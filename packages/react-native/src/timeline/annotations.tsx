@@ -35,7 +35,7 @@ import {
 } from "react-native";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import {
   annotationSourceTestId,
   measureQuoteAnchors,
@@ -43,7 +43,9 @@ import {
   type QuoteAnchorQuery,
   type QuoteBox,
 } from "./text-selection";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { LabelText } from "./label-text";
+import { touchTargetSlop, TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    Timeline annotations at phone width: the quote cards in sent messages, the
@@ -517,7 +519,7 @@ function NotePreview({ note, ordinal }: { note: string; ordinal: number }) {
               ? t("timelineAnnotationChrome.showLessAnnotationOrdinal", { ordinal })
               : t("timelineAnnotationChrome.showMoreAnnotationOrdinal", { ordinal })
           }
-          hitSlop={8}
+          hitSlop={TEXT_CONTROL_SLOP}
           onPress={() => setExpanded((current) => !current)}
           style={{ alignSelf: "flex-start", paddingVertical: 4 }}
         >
@@ -614,9 +616,8 @@ export function AnnotationsChip({
           opacity: pressed ? 0.6 : 1,
         })}
       >
-        <Icon name="quote" size={compact ? 11 : 13} color={c.accent} />
-        <Text
-          numberOfLines={1}
+        <Icon scaleWithText name="quote" size={compact ? 11 : 13} color={c.accent} />
+        <LabelText
           style={{
             ...fontStyle(theme, 500),
             fontSize: compact ? theme.size.xs : theme.size.sm,
@@ -624,7 +625,7 @@ export function AnnotationsChip({
           }}
         >
           {countLabel}
-        </Text>
+        </LabelText>
       </Pressable>
       {onClear ? (
         <Pressable
@@ -680,6 +681,7 @@ export function AnnotationsSheet({
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const inputs = useRef(new Map<string, NoteInput>());
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -756,7 +758,7 @@ export function AnnotationsSheet({
             else onClose();
           }}
           style={({ pressed }) => ({
-            height: 44,
+            minHeight: 44,
             paddingHorizontal: 12,
             justifyContent: "center",
             opacity: pressed ? 0.5 : 1,
@@ -767,7 +769,7 @@ export function AnnotationsSheet({
           </Text>
         </Pressable>
       </View>
-      <ScrollView
+      <BottomSheetScrollView
         ref={scroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12, gap: 18 }}
@@ -803,6 +805,7 @@ export function AnnotationsSheet({
                   </View>
                   {editable && onRemove ? (
                     <Pressable
+                      hitSlop={touchTargetSlop(36)}
                       accessibilityRole="button"
                       accessibilityLabel={t("timelineAnnotationsDialog.removeAnnotationOrdinal", {
                         ordinal,
@@ -824,6 +827,7 @@ export function AnnotationsSheet({
                 </View>
                 {editable && onUpdate ? (
                   <TextInput
+                    {...textFieldColors}
                     ref={(node) => {
                       if (node) inputs.current.set(annotation.id, node);
                       else inputs.current.delete(annotation.id);
@@ -874,7 +878,7 @@ export function AnnotationsSheet({
             {t("composerMessages.addANoteToEach")}
           </Text>
         ) : null}
-      </ScrollView>
+      </BottomSheetScrollView>
     </BottomSheet>
   );
 }

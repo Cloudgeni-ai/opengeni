@@ -1,5 +1,4 @@
-// Organization settings: General, People, Workspaces, Organization identity,
-// Models, Integrations, Insights, Billing, Developer and Security & data.
+// Organization settings: General, People, Workspaces, Models, Integrations, Insights, Billing, Developer and Security & data.
 // They render inside the settings shell's Organization section
 // (components/settings/workspace-settings-shell.tsx); pages this person can't
 // use are hidden from the rail (lib/organization-settings-access.ts).
@@ -13,7 +12,7 @@ import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import type { ModelsView } from "@opengeni/react/app/lib/models-route";
 import { OrganizationBillingPage } from "@/components/organization/billing-page";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
-import { OrganizationIdentityPage } from "@/components/organization/identity-page";
+import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import {
   OrganizationDirectoryProvider,
   useOptionalOrganizationDirectory,
@@ -39,6 +38,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import {
   canInviteOrganizationRole,
@@ -173,6 +173,7 @@ export function OrgSettingsRoute({
   workspace?: string | undefined;
 }) {
   const context = useAppContext();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const navigate = useNavigate();
   const client = context.client;
   const activeWorkspace =
@@ -189,8 +190,6 @@ export function OrgSettingsRoute({
     canReadBilling,
     canManageBilling,
     canManageAutomaticTopUp,
-    canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
     canManageOrganizationApiKeys,
     canManageOwnerLevelApiKeys,
     canManageOrganizationIntegrations,
@@ -232,7 +231,7 @@ export function OrgSettingsRoute({
   // funnel event. The Stripe return is a full page load, so the event waits for
   // the analytics module instead of the not-yet-installed observer shim.
   useEffect(() => {
-    if (!checkout) return;
+    if (!checkout || !showPurchasePrompts) return;
     if (takeCheckoutReturn(checkout)) {
       void import("@/lib/analytics")
         .then(({ captureAnalyticsEvent }) =>
@@ -258,9 +257,11 @@ export function OrgSettingsRoute({
       search: requestedSection ? { section: requestedSection } : {},
       replace: true,
     });
-  }, [checkout, checkoutSession, navigate, requestedSection, workspaceId]);
+  }, [checkout, checkoutSession, navigate, requestedSection, showPurchasePrompts, workspaceId]);
   // Kept past the URL cleanup above, which drops the session id right away.
-  const [celebratedCheckout] = useState(() => checkoutSession ?? null);
+  const [celebratedCheckout] = useState(() =>
+    showPurchasePrompts ? (checkoutSession ?? null) : null,
+  );
 
   const createWorkspace = useCallback(
     async (name: string, operationId: string): Promise<string | null> => {
@@ -409,6 +410,7 @@ export function OrgSettingsRoute({
   // Models is for owners and admins, account administrators (a key or service
   // with account:admin) and signed-in members; anyone else gets a plain refusal.
   const modelsRefused = requestedSection === "models" && !visibleSections.has("models");
+  const showInsights = section === "insights" && !modelsRefused;
 
   const subPage =
     // A workspace picked in "Models for" is a scope of the same page, so it keeps the header.
@@ -448,7 +450,7 @@ export function OrgSettingsRoute({
       onDeleteWorkspace={deleteWorkspace}
     >
       {checkoutCelebration}
-      {section === "insights" ? (
+      {showInsights ? (
         <Suspense fallback={null}>
           <OrganizationInsightsWithName
             organizationId={accountId}
@@ -460,7 +462,7 @@ export function OrgSettingsRoute({
           />
         </Suspense>
       ) : null}
-      {section === "insights" ? null : (
+      {showInsights ? null : (
         <OrganizationSettingsFrame
           workspaceId={workspaceId}
           fallbackLabel={fallbackLabel}
@@ -475,7 +477,16 @@ export function OrgSettingsRoute({
             </p>
           ) : null}
 
-          {!modelsRefused && section === "general" ? <OrganizationGeneralPage /> : null}
+          {/* Owners and admins rename the organization; a direct link says who can. */}
+          {!modelsRefused && section === "general" ? (
+            administrator ? (
+              <OrganizationGeneralPage />
+            ) : (
+              <p className="m-0 text-sm leading-5 text-fg-muted">
+                Only admins manage the organization.
+              </p>
+            )
+          ) : null}
 
           {!modelsRefused && section === "people" ? (
             <OrganizationPeoplePage
@@ -519,15 +530,6 @@ export function OrgSettingsRoute({
                 view={modelsView}
               />
             </Suspense>
-          ) : null}
-
-          {!modelsRefused && section === "identity" ? (
-            <OrganizationIdentityPage
-              workspaceId={workspaceId}
-              identityKey={identityKey}
-              canManage={canManageOrganizationKnowledge}
-              canManageAgentPolicy={canManageCompanyProfileAgentPolicy}
-            />
           ) : null}
 
           {!modelsRefused && section === "shared" ? (
@@ -763,8 +765,12 @@ function OrganizationSettingsFrame({
   children: ReactNode;
 }) {
   const directory = useOptionalOrganizationDirectory();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const nav = useOrganizationNavigation(workspaceId);
   const organizationLabel = directory?.overview.value?.organization.name ?? fallbackLabel;
+  const placeTabs = useSettingsPlaceTabs();
+  // A tab of a place (Billing › Usage) is headed by the place, like workspace pages.
+  const placeLabel = useSettingsPlaceLabel();
   let actions: ReactNode = null;
   if (section === "people" && canInviteOrganizationRole(actorRole, "member")) {
     actions = (
@@ -788,17 +794,20 @@ function OrganizationSettingsFrame({
     <>
       {hideHeader ? null : (
         <PageHeader
-          title={organizationSettingsLabel(section)}
+          title={placeLabel ?? organizationSettingsLabel(section)}
           description={
             hideDescription
               ? undefined
-              : organizationSettingsDescription(
-                  section,
-                  organizationLabel,
-                  directory?.canAdminister ?? true,
-                )
+              : section === "billing" && !showPurchasePrompts
+                ? "Your plan, credit balance and workspace budgets."
+                : organizationSettingsDescription(
+                    section,
+                    organizationLabel,
+                    directory?.canAdminister ?? true,
+                  )
           }
           actions={actions}
+          tabs={placeTabs}
         />
       )}
       <div className={hideHeader ? undefined : "mt-6"}>{body}</div>

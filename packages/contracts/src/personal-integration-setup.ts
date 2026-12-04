@@ -82,6 +82,15 @@ export function permissionSetCovers(permissions: readonly string[], permission: 
 const REVIEWED_SOURCES = new Set(["built_in", "configured", "registry"]);
 
 /**
+ * Whether a catalog row comes from a reviewed source (built in, configured by
+ * the operator, or an imported registry row). The server turns any of these
+ * sources sent by a workspace member into `manual`.
+ */
+export function isReviewedCatalogSource(source: string | null | undefined): boolean {
+  return typeof source === "string" && REVIEWED_SOURCES.has(source);
+}
+
+/**
  * Whether this deployment cannot start a new connection to a catalog
  * integration: the provider needs an operator-registered OAuth client that is
  * missing here, or the operator has switched the integration's setup off. The
@@ -167,6 +176,21 @@ export function personalIntegrationSetupAccess(
   return can("capabilities:manage") || isPersonalIntegrationSetupCandidate(item)
     ? "personal"
     : null;
+}
+
+/**
+ * Whether this person may connect a catalog item from a Connect page, the
+ * rule `catalogConnectAccess` (apps/web) shows and the readiness check on
+ * Enable reads: an item that is already on, or isn't an MCP integration,
+ * never blocks; anything else follows {@link personalIntegrationSetupAccess}.
+ */
+export function catalogItemConnectable(
+  grant: Parameters<typeof personalIntegrationSetupAccess>[0],
+  item: Parameters<typeof personalIntegrationSetupAccess>[1],
+  memberIntegrationSetup?: MemberIntegrationSetup,
+): boolean {
+  if (item.kind !== "mcp" || item.enabled) return true;
+  return personalIntegrationSetupAccess(grant, item, memberIntegrationSetup) !== null;
 }
 
 /**

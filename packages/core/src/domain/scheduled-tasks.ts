@@ -58,6 +58,7 @@ import {
   type KnowledgeContext,
   dbSql,
   deleteScheduledTask,
+  enqueueScheduledTaskScheduleReconciliation,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -130,6 +131,11 @@ import {
 } from "./scheduled-task-audience";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import {
+  agentTriggerTurnsOn,
+  eventTriggersUseGitHub,
+  requireAgentTriggerReady,
+} from "./ready-made-setup-readiness";
 import {
   resolveSessionToolPolicy,
   workspaceSessionToolPolicyDefaultServerIds,
@@ -258,7 +264,7 @@ export async function scheduledConnectionTools(
   db: Database,
   workspaceId: string,
   settings: Settings,
-  target: Session | null,
+  target: Pick<Session, "tools" | "toolPolicy" | "mcpServers"> | null,
   taskTools: ToolRef[],
   subjectId?: string,
 ): Promise<ToolRef[]> {
@@ -669,6 +675,18 @@ export async function createValidatedScheduledTask(input: {
     ownerSubjectId: ownerSubjectId ?? input.grant.subjectId ?? null,
     privateTask: visibility === "user_private" || (visibility as string) === "private",
   });
+  // A ready-made agent's trigger stays off until its required connections
+  // are on. Checked once the agent is known to be the caller's to use, so a
+  // private agent's id never earns a readiness message.
+  if (input.payload.status !== "paused")
+    await requireAgentTriggerReady(input, input.grant, agentConfig.agentId, {
+      githubEvents: () =>
+        eventTriggersUseGitHub(
+          input.db,
+          input.grant.workspaceId,
+          "events" in input.payload ? input.payload.events?.triggers : undefined,
+        ),
+    });
   // Every run is billed as whoever set the task up: in the app, plan credit
   // first; over the API, credits only.
   const billingOrigin = await resolveTurnBillingOrigin(input.db, {
@@ -1057,10 +1075,11 @@ export async function assertScheduledTaskMutationOwner(
     if (task?.creatorLocked)
       throw new HTTPException(403, {
         message:
-          "This schedule is locked to the app or key that created it, so only that creator can change, run or delete it. A workspace admin can pause it.",
+          "This schedule is locked to the app or key that created it, so only that creator can change, run or delete it. A workspace admin can pause or resume it.",
       });
     throw new HTTPException(403, {
-      message: "Only the schedule owner can change or run it. Copy it to create your own schedule.",
+      message:
+        "Only the schedule owner can change or run it. A workspace admin can pause or resume it. Copy it to create your own schedule.",
     });
   }
 }
@@ -1081,17 +1100,118 @@ async function assertSiteMayReachScheduledTask(
     throw new HTTPException(404, { message: "scheduled task not found" });
 }
 
+/** Audit actions for an admin turning a schedule they may not edit off or on. */
+export const SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION = "scheduled_task.admin_paused";
+export const SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION = "scheduled_task.admin_resumed";
+
+type AdminToggledTask = Pick<ScheduledTask, "workspaceId" | "id" | "status" | "ownerSubjectId">;
+
+async function recordScheduledTaskAdminToggle(
+  tx: Database,
+  grant: AccessGrant,
+  task: AdminToggledTask,
+  action: string,
+): Promise<void> {
+  await recordAuditEvent(tx, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    action,
+    targetType: "scheduled_task",
+    targetId: task.id,
+    metadata: {
+      principalKind: grant.principalKind ?? null,
+      ownerSubjectId: task.ownerSubjectId,
+      previousStatus: task.status,
+    },
+  });
+}
+
 /**
- * An admin's pause of a schedule they do not own. Pausing is reversible and
- * changes nothing else; only the owner can change, run or resume it again.
+ * An admin's pause of a schedule they may not edit. Pausing is reversible and
+ * changes nothing else; `resumeScheduledTaskAsAdmin` undoes it. Only the
+ * owner can change or run it. Audited, so the owner can see who paused it.
  */
 export async function pauseScheduledTaskAsAdmin(
   db: Database,
-  workspaceId: string,
-  taskId: string,
+  grant: AccessGrant,
+  existing: AdminToggledTask,
 ): Promise<ScheduledTask> {
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, workspaceId, taskId, { status: "paused" }),
+    updateScheduledTask(db, existing.workspaceId, existing.id, {
+      status: "paused",
+      beforeUpdateCommit: async (tx: Database) => {
+        await recordScheduledTaskAdminToggle(
+          tx,
+          grant,
+          existing,
+          SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
+        );
+      },
+    }),
+  );
+}
+
+/**
+ * An admin's resume of a schedule they may not edit: the undo of
+ * `pauseScheduledTaskAsAdmin`, so turning it off and on needs the same
+ * permission. It changes nothing else, so it runs as its owner again, exactly
+ * as before the pause, and its event triggers are re-armed. This also turns
+ * on one its owner paused; the audit event records who did. It deliberately
+ * skips the owner's edit checks (such as a target chat still existing): those
+ * run under the owner's grant, and every run re-checks them as the owner.
+ */
+export async function resumeScheduledTaskAsAdmin(
+  db: Database,
+  grant: AccessGrant,
+  existing: ScheduledTask,
+  settings: Settings,
+): Promise<ScheduledTask> {
+  // An active one is already on, unless it ran once and needs re-arming.
+  if (existing.status === "active" && !(await scheduledTaskFinishedOnce(db, existing)))
+    return existing;
+  // Turning it back on (or re-arming one that finished its one run) needs
+  // its ready-made agent's required connections, the owner's: runs use the
+  // owner's access, not the admin's.
+  await requireAgentTriggerReady(
+    { db, settings },
+    existing.ownerSubjectId ? { ...grant, subjectId: existing.ownerSubjectId } : grant,
+    existing.agentConfig.agentId,
+    {
+      githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
+      forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
+    },
+  );
+  return await withScheduledTaskAuthorityWriteErrors(() =>
+    updateScheduledTask(db, existing.workspaceId, existing.id, {
+      status: "active",
+      beforeUpdateCommit: async (tx: Database) => {
+        await rearmScheduledTaskEventsOnResume(tx, existing);
+        await recordScheduledTaskAdminToggle(
+          tx,
+          grant,
+          existing,
+          SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
+        );
+      },
+    }),
+  );
+}
+
+/**
+ * Whether an admin's pause or resume takes the status-only path: someone
+ * else's schedule, or one locked to the app or key that created it. An admin
+ * may turn either off and on, but never edit it.
+ */
+export function scheduledTaskTogglesAsAdmin(
+  viewer: { subjectId: string | null; admin: boolean },
+  task: Pick<ScheduledTask, "ownerSubjectId" | "creatorLocked">,
+): boolean {
+  return (
+    viewer.admin &&
+    (viewer.subjectId === null ||
+      task.ownerSubjectId !== viewer.subjectId ||
+      task.creatorLocked === true)
   );
 }
 
@@ -1527,6 +1647,28 @@ export async function validatedScheduledTaskUpdate(
       privateTask: visibility === "user_private",
     });
   }
+  // Turning a trigger on, re-arming one that finished its one run, or
+  // pointing an active one at another agent, needs that ready-made agent's
+  // required connections (after the agent check).
+  if (
+    agentTriggerTurnsOn({
+      previousStatus: input.existing.status,
+      previousAgentId: input.existing.agentConfig.agentId,
+      nextStatus: update.status ?? input.existing.status,
+      nextAgentId,
+    }) ||
+    (update.status === "active" &&
+      input.existing.status === "active" &&
+      (await scheduledTaskFinishedOnce(input.db, input.existing)))
+  )
+    await requireAgentTriggerReady(input, input.grant, nextAgentId, {
+      githubEvents: () =>
+        eventTriggersUseGitHub(
+          input.db,
+          input.grant.workspaceId,
+          input.payload.events?.triggers ?? input.existing.events?.triggers,
+        ),
+    });
   const audited = withScheduledTaskAgentChatChangeAudit(
     input.grant,
     input.existing,
@@ -2351,13 +2493,76 @@ export async function restoreScheduledTask(
   });
 }
 
+/**
+ * Temporal could not be reached, or did not answer in time, while a saved task
+ * was being brought in line. The external write's outcome is unknown; a later
+ * sync from the saved row converges it either way.
+ */
+export class ScheduledTaskScheduleUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleUnavailableError";
+  }
+}
+
+/**
+ * Why a scheduled-task write could not be brought in line with Temporal:
+ * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
+ *   be queued durably either.
+ * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
+ *   repeating the same write is expected to fail the same way.
+ * - `storage_error`: the writer lock or its transaction commit failed.
+ */
+export type ScheduledTaskSyncFailureReason =
+  | "scheduler_unavailable"
+  | "scheduler_error"
+  | "storage_error";
+
 export class ScheduledTaskSyncError extends Error {
   readonly persistenceRestored: boolean;
+  readonly reason: ScheduledTaskSyncFailureReason;
 
-  constructor(cause: unknown, persistenceRestored: boolean) {
+  constructor(
+    cause: unknown,
+    persistenceRestored: boolean,
+    reason: ScheduledTaskSyncFailureReason = cause instanceof ScheduledTaskScheduleUnavailableError
+      ? "scheduler_unavailable"
+      : "scheduler_error",
+  ) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskSyncError";
     this.persistenceRestored = persistenceRestored;
+    this.reason = reason;
+  }
+}
+
+/**
+ * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
+ * unreachable, the saved write stands, and the lifecycle pump installs it from
+ * the outbox once Temporal answers again.
+ */
+export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
+
+/**
+ * Keep a saved write when Temporal is only unreachable. The task row is the
+ * desired state and the outbox pump rereads it, so the write needs no undo;
+ * undoing it would turn a short scheduler outage into a lost request. Runs in
+ * the synchronizer's locked transaction; a savepoint keeps a failed enqueue
+ * from poisoning the compensation that follows it.
+ */
+async function deferUnavailableScheduleSync(
+  db: Database,
+  task: Pick<ScheduledTask, "id" | "workspaceId">,
+  error: unknown,
+): Promise<boolean> {
+  if (!(error instanceof ScheduledTaskScheduleUnavailableError)) return false;
+  try {
+    await db.transaction(async (tx) => {
+      await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -2409,11 +2614,16 @@ export async function syncCreatedScheduledTask(input: {
   db: Database;
   workflowClient: SessionWorkflowClient;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           // The synchronizer keeps its lock through compensation and commit.
@@ -2432,8 +2642,9 @@ export async function syncCreatedScheduledTask(input: {
     if (error instanceof ScheduledTaskSyncError) throw error;
     // Lock admission or transaction commit failed. No committed restoration
     // was acknowledged; never compensate outside the synchronizer's lock.
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 async function requireUnchangedScheduledTaskForCompensation(
@@ -2459,11 +2670,16 @@ export async function syncUpdatedScheduledTask(input: {
   workflowClient: SessionWorkflowClient;
   previous: ScheduledTaskRestoreState;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           await db.transaction(async (tx) => {
@@ -2496,8 +2712,9 @@ export async function syncUpdatedScheduledTask(input: {
     });
   } catch (error) {
     if (error instanceof ScheduledTaskSyncError) throw error;
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 export function scheduledTaskTemporalScheduleId(taskId: string): string {

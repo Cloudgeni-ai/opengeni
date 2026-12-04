@@ -33,9 +33,11 @@ interface SettingsTopic {
  * when they don't know the page's name.
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
-  "workspace:general": ["workspace name", "workspace id", "preferences"],
-  "workspace:access": ["people", "members", "invite", "permissions", "roles", "share"],
+  "workspace:general": ["workspace name", "workspace id", "meetings"],
+  // "access" and "available here" are the pages' former names.
+  "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
+    "available here",
     "available",
     "shared",
     "owner",
@@ -47,11 +49,13 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "connectors",
   ],
   "workspace:learning": ["knowledge", "skills", "instructions", "memory", "review", "learn"],
-  "workspace:usage": ["budget", "spend", "limit", "monthly", "cost"],
+  "workspace:usage": ["budget", "spend", "limit", "monthly", "cost", "your usage"],
   "workspace:api-keys": ["token", "bearer", "sdk", "key"],
   "workspace:developer": ["webhooks", "credential provider", "events", "sdk", "integration"],
   "account:mine": [
     "my things",
+    "your logins",
+    "plans",
     "my logins",
     "only me",
     "personal",
@@ -59,7 +63,22 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "my machines",
     "my subscriptions",
   ],
-  "workspace:/workspaces/$workspaceId/insights": ["usage", "spend", "tokens", "cost", "analytics"],
+  "workspace:/workspaces/$workspaceId/insights": [
+    "insights",
+    "usage",
+    "spend",
+    "tokens",
+    "cost",
+    "analytics",
+  ],
+  "workspace:/workspaces/$workspaceId/insights?view=activity": [
+    "insights",
+    "activity",
+    "blockers",
+    "sessions",
+    "automations",
+    "outcomes",
+  ],
   "workspace:/workspaces/$workspaceId/secrets": [
     "passwords",
     "vault",
@@ -84,10 +103,15 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "server",
     "self-hosted",
   ],
-  "workspace:/workspaces/$workspaceId/computer-use": [
+  "account:this-computer": [
     "permissions",
     "computer use",
     "this computer",
+    "macos permissions",
+    "input monitoring",
+    "voice",
+    "calls",
+    "meetings",
     "screen control",
     "screen recording",
     "accessibility",
@@ -104,13 +128,6 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
   "organization:general": ["organization name", "organization id", "rename organization"],
   "organization:people": ["members", "invite", "roles", "owner", "admin", "team"],
   "organization:workspaces": ["new workspace", "create workspace", "delete workspace"],
-  "organization:identity": [
-    "identity and mission",
-    "mission",
-    "company profile",
-    "about",
-    "documents",
-  ],
   "organization:shared": [
     "shared",
     "available",
@@ -139,6 +156,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "compaction",
   ],
   "organization:integrations": [
+    "connected tools",
     "allowed connected tools",
     "integrations",
     "connectors",
@@ -146,6 +164,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "plugins",
   ],
   "organization:agents": [
+    "connected agents",
+    "outside agents",
     "mcp",
     "mcp server",
     "claude code",
@@ -155,7 +175,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "ide",
     "install",
   ],
-  "organization:insights": ["usage", "spend", "tokens", "cost", "analytics"],
+  "organization:insights": ["insights", "usage", "spend", "tokens", "cost", "analytics"],
   "organization:billing": [
     "credits",
     "payments",
@@ -187,7 +207,24 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "admin access",
     "full access",
   ],
+  "account:preferences": [
+    "appearance",
+    "theme",
+    "dark mode",
+    "light mode",
+    "colors",
+    "accent",
+    "font",
+    "text size",
+    "high contrast",
+    "simplified interface",
+    "sidebar",
+    "private chats",
+    "learning",
+  ],
   "account:security": [
+    "account",
+    "security",
     "password",
     "passkeys",
     "sign-in methods",
@@ -212,6 +249,11 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     { label: "Sandbox environment", keywords: ["default sandbox", "rig"] },
     { label: "Sandbox image", keywords: ["docker", "container"] },
     { label: "Voice input", keywords: ["transcription", "dictation", "microphone", "speech"] },
+    {
+      label: "Meeting defaults",
+      keywords: ["meetings", "recordings", "notes", "retention", "transcripts"],
+      search: { view: "meetings" },
+    },
     { label: "Video generation", keywords: ["video"] },
     {
       label: "Use connected tools automatically",
@@ -226,9 +268,10 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     { label: "Create API key", keywords: ["new key", "token"], search: { key: "new" } },
   ],
   // Only in the desktop app, like its page: dictating into any app with a shortcut.
-  "workspace:/workspaces/$workspaceId/computer-use": [
+  "account:this-computer": [
     {
       label: "Dictation",
+      search: { view: "dictation" },
       keywords: [
         "dictate",
         "voice typing",
@@ -250,6 +293,34 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Credential provider",
       keywords: ["run credentials"],
       search: { view: "credential-provider" },
+    },
+  ],
+  "organization:general": [
+    {
+      label: "Organization identity",
+      keywords: ["identity and mission", "mission", "company profile", "agent changes"],
+    },
+  ],
+  "account:preferences": [
+    {
+      label: "Appearance",
+      keywords: [
+        "theme",
+        "dark mode",
+        "light mode",
+        "system",
+        "colors",
+        "accent",
+        "background",
+        "foreground",
+        "font",
+        "text size",
+      ],
+    },
+    { label: "Simplified interface", keywords: ["geni", "shorter menus", "show all features"] },
+    {
+      label: "Agent learning in your private chats",
+      keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
     },
   ],
   "organization:people": [
@@ -357,24 +428,30 @@ function withSearch(link: ReactElement, extra: Record<string, string> | undefine
 /** Every page in the rail and the settings inside them, in rail order. */
 export function settingsSearchEntries(
   sections: readonly SettingsRailSection[],
+  showPurchasePrompts = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
   for (const section of sections) {
     for (const group of section.groups) {
+      // Under Advanced, a page's place is the scope it belongs to.
+      const location = section.collapsible && group.label ? group.label : section.label;
       for (const item of group.items) {
+        const limitedBilling = item.id === "organization:billing" && !showPurchasePrompts;
         entries.push({
           id: item.id,
           label: item.label,
-          location: section.label,
+          location,
           icon: item.icon,
           link: item.link,
-          keywords: PAGE_KEYWORDS[item.id] ?? [],
+          keywords: limitedBilling
+            ? ["credit balance", "plan", "workspace budgets"]
+            : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of PAGE_TOPICS[item.id] ?? []) {
+        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? [])) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
-            location: `${section.label} · ${item.label}`,
+            location: `${location} · ${item.label}`,
             icon: item.icon,
             link: withSearch(item.link, topic.search),
             keywords: topic.keywords ?? [],
@@ -383,14 +460,25 @@ export function settingsSearchEntries(
       }
     }
     for (const page of section.searchOnly ?? []) {
+      const location = page.location ?? section.label;
       entries.push({
         id: page.id,
         label: page.label,
-        location: section.label,
+        location,
         icon: page.icon,
         link: page.link,
-        keywords: page.keywords ?? [],
+        keywords: page.keywords ?? PAGE_KEYWORDS[page.id] ?? [],
       });
+      for (const topic of PAGE_TOPICS[page.id] ?? []) {
+        entries.push({
+          id: `${page.id}#${topic.label}`,
+          label: topic.label,
+          location: `${location} · ${page.label}`,
+          icon: page.icon,
+          link: withSearch(page.link, topic.search),
+          keywords: topic.keywords ?? [],
+        });
+      }
     }
   }
   return entries;

@@ -4,7 +4,7 @@ import { defineConfig } from "tsup";
 // external so its published/engine-internal siblings (@opengeni/contracts,
 // @opengeni/config, @opengeni/db, @opengeni/events, @opengeni/runtime,
 // @opengeni/codex) are resolved by the consumer rather than inlined.
-// @modelcontextprotocol/sdk and hono stay normal runtime `dependencies` and are
+// hono stays a normal runtime `dependency` and is
 // externalized. NOTE: this is the behavior-preserving move pass — the domain
 // still throws Hono `HTTPException`, so `hono` is a real runtime dep here (the
 // typed-errors carve-out is deferred). The type-only devDependencies

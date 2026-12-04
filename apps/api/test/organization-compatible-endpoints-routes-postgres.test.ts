@@ -12,6 +12,7 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
 
@@ -174,6 +175,8 @@ async function call(
       "content-type": "application/json",
       origin,
       "sec-fetch-site": origin === ORIGIN ? "same-origin" : "cross-site",
+      // A current browser tab, as outside `test` (see asDeployment).
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -182,6 +185,39 @@ async function call(
 
 const endpointsPath = (organizationId: string) =>
   `/v1/organizations/${organizationId}/model-providers/openai_compatible/endpoints`;
+
+/** Whether the endpoint list says this endpoint sends a key. */
+async function listedHasKey(who: Human, endpointId: string): Promise<boolean | undefined> {
+  const listed = await call(who, "GET", endpointsPath(who.accountId));
+  return (listed.json.endpoints as { id: string; hasKey: boolean }[]).find(
+    (endpoint) => endpoint.id === endpointId,
+  )?.hasKey;
+}
+
+/**
+ * Run as a hosted (cloud) or self-hosted deployment: `test` itself lets every
+ * private target through, so the network policy is only visible outside it.
+ */
+async function asDeployment<T>(
+  allowPrivateNetworkTargets: boolean | "model endpoints only",
+  use: () => Promise<T>,
+): Promise<T> {
+  const saved = {
+    environment: settings.environment,
+    integrationsAllowPrivateNetworkTargets: settings.integrationsAllowPrivateNetworkTargets,
+    modelEndpointsAllowPrivateNetworkTargets: settings.modelEndpointsAllowPrivateNetworkTargets,
+  };
+  Object.assign(settings, {
+    environment: "production",
+    integrationsAllowPrivateNetworkTargets: allowPrivateNetworkTargets === true,
+    modelEndpointsAllowPrivateNetworkTargets: allowPrivateNetworkTargets !== false,
+  });
+  try {
+    return await use();
+  } finally {
+    Object.assign(settings, saved);
+  }
+}
 
 let owner: Human;
 let member: Human;
@@ -217,6 +253,7 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       baseUrl: "https://inference.example.com/v1",
       api: "chat",
       label: "Acme",
+      hasKey: true,
       models: [{ upstreamModelId: "acme/fast-1" }],
     });
     expect(JSON.stringify(first.json)).not.toContain("sk-first");
@@ -281,21 +318,29 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
     expect(after.json.endpoints).toHaveLength(before.json.endpoints.length);
   });
 
-  test("only public HTTPS base URLs are accepted, and nothing is sent to others", async () => {
+  test("a hosted deployment accepts only public HTTPS base URLs, and sends nothing to others", async () => {
     const sent = checks.length;
-    for (const baseUrl of [
-      "http://inference.example.com/v1",
-      "https://127.0.0.1/v1",
-      "https://user:pass@inference.example.com/v1",
-    ]) {
-      const response = await call(owner, "POST", endpointsPath(owner.accountId), {
-        operationId: crypto.randomUUID(),
-        baseUrl,
-        apiKey: "sk-x",
-        model: "any",
-      });
-      expect(response.status).toBe(422);
-    }
+    await asDeployment(false, async () => {
+      for (const [baseUrl, message] of [
+        [
+          "http://localhost:11434/v1",
+          "localhost and private addresses mean our network, not yours",
+        ],
+        ["https://127.0.0.1/v1", "localhost and private addresses mean our network, not yours"],
+        ["http://192.168.1.20:1234/v1", "Use a public HTTPS URL, for example through a tunnel"],
+        ["https://models.local/v1", "Opengeni’s servers call this URL"],
+        ["http://inference.example.com/v1", "public HTTPS base URL"],
+        ["https://user:pass@inference.example.com/v1", "base URL"],
+      ] as const) {
+        const response = await call(owner, "POST", endpointsPath(owner.accountId), {
+          operationId: crypto.randomUUID(),
+          baseUrl,
+          model: "any",
+        });
+        expect(response.status).toBe(422);
+        expect(JSON.stringify(response.json)).toContain(message);
+      }
+    });
     expect(checks).toHaveLength(sent);
   });
 
@@ -486,5 +531,133 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       listPrice: null,
     });
     expect(stale.status).toBe(409);
+  });
+
+  test("a local deployment profile connects a model at localhost with no other setting", async () => {
+    const admin = await signIn("local-profile-owner", true);
+    checks.length = 0;
+    // The single-machine profile allows private addresses for model endpoints only.
+    const created = await asDeployment("model endpoints only", () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "http://localhost:11434/v1",
+        model: "qwen2.5:1.5b",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(checks).toEqual([
+      {
+        url: "http://localhost:11434/v1/chat/completions",
+        authorization: null,
+        model: "qwen2.5:1.5b",
+      },
+    ]);
+  });
+
+  test("a self-hosted deployment connects a local http endpoint without a key; a key can be added later", async () => {
+    const admin = await signIn("keyless-owner", true);
+    checks.length = 0;
+    const created = await asDeployment(true, () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "http://localhost:11434/v1",
+        model: "llama3.2:3b",
+        label: "Ollama",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.json).toMatchObject({
+      baseUrl: "http://localhost:11434/v1",
+      label: "Ollama",
+      hasKey: false,
+      models: [{ upstreamModelId: "llama3.2:3b" }],
+    });
+    // No key: the check carries no Authorization header, and nothing stands in for one.
+    expect(checks).toEqual([
+      {
+        url: "http://localhost:11434/v1/chat/completions",
+        authorization: null,
+        model: "llama3.2:3b",
+      },
+    ]);
+    const endpointPath = `${endpointsPath(admin.accountId)}/${created.json.id}`;
+    // Further models are checked keyless too.
+    const added = await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "qwen3:8b",
+      }),
+    );
+    expect(added.status).toBe(201);
+    expect(checks.at(-1)).toMatchObject({ authorization: null, model: "qwen3:8b" });
+    // Adding a key later checks it, then uses it.
+    const keyed = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: created.json.version,
+        apiKey: "sk-added-later",
+      }),
+    );
+    expect(keyed.status).toBe(200);
+    expect(keyed.json.hasKey).toBe(true);
+    expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later" });
+    expect(await listedHasKey(admin, created.json.id)).toBe(true);
+    const another = await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "phi4",
+      }),
+    );
+    expect(another.status).toBe(201);
+    expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later", model: "phi4" });
+    // An empty key makes it keyless again; the reserved no-key marker is not a key.
+    const marker = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: " opengeni:no-api-key ",
+      }),
+    );
+    expect(marker.status).toBe(422);
+    const unkeyed = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: "",
+      }),
+    );
+    expect(unkeyed.status).toBe(200);
+    expect(unkeyed.json.hasKey).toBe(false);
+    expect(checks.at(-1)).toMatchObject({ authorization: null });
+    expect(await listedHasKey(admin, created.json.id)).toBe(false);
+    await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "gemma3",
+      }),
+    );
+    expect(checks.at(-1)).toMatchObject({ authorization: null, model: "gemma3" });
+  });
+
+  test("a hosted endpoint can be connected without a key too", async () => {
+    const admin = await signIn("keyless-hosted-owner", true);
+    checks.length = 0;
+    const created = await asDeployment(false, () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "https://open-models.example.com/v1",
+        apiKey: "   ",
+        model: "open-model",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.json.hasKey).toBe(false);
+    expect(checks).toEqual([
+      {
+        url: "https://open-models.example.com/v1/chat/completions",
+        authorization: null,
+        model: "open-model",
+      },
+    ]);
   });
 });

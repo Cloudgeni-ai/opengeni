@@ -4,6 +4,7 @@ import {
 } from "../integrations/oauth-browser-binding";
 import { createHash, createHmac } from "node:crypto";
 import {
+  assertCompatibleModelBaseUrlAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -64,6 +65,7 @@ import {
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
   ConnectionResponse,
@@ -141,7 +143,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { ConnectionMetadata as ConnectionMetadataRecord } from "@opengeni/contracts";
 import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -190,7 +192,7 @@ import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
-import { prepareGoogleOAuthDisconnect } from "../integrations/google-oauth-revocation";
+import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
 import { parsePathParam } from "../http/path-identifier";
 
 type OpenGeniSlackInstallState = {
@@ -314,6 +316,23 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
+      // The no-key marker is reserved: a person can't enter it as an endpoint's key.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        typeof payload.credential.apiKey === "string" &&
+        payload.credential.apiKey.trim() === COMPATIBLE_MODEL_NO_API_KEY
+      )
+        throw new HTTPException(422, { message: "Enter the key your endpoint gave you" });
+      // An OpenAI-compatible endpoint can need no key (a local model server):
+      // it then stores the no-key marker and its requests carry no Authorization.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        (payload.credential.apiKey === undefined ||
+          (typeof payload.credential.apiKey === "string" && !payload.credential.apiKey.trim()))
+      )
+        payload.credential = { ...payload.credential, apiKey: COMPATIBLE_MODEL_NO_API_KEY };
       if (
         !config.success ||
         payload.subjectId !== null ||
@@ -327,22 +346,18 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ) {
         throw new HTTPException(422, {
           message:
-            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or a public HTTPS base URL for an OpenAI-compatible API)",
+            "Invalid model connection: provide a model, the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API) and its key (optional for an OpenAI-compatible API)",
         });
       }
-      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
+      if (config.data.provider === "openai_compatible")
+        assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
         const modelFetch =
           deps.directModelFetch ??
-          (config.data.provider === "openai_compatible"
-            ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-                pinnedFetch(input as string | URL | Request, init, settings, {
-                  label: "Model endpoint",
-                  requireHttpsOutsideLocalTest: true,
-                })) as typeof fetch)
-            : undefined);
+          (config.data.provider === "openai_compatible" ? modelEndpointFetch(settings) : undefined);
         const { reportedModel } = await verifyDirectModelAccess(
           config.data,
           payload.credential.apiKey as string,
@@ -1418,12 +1433,13 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     // Each writer records the disconnect in its own transaction.
     const audit = disconnectAuditActor(c, { subjectId: grant.subjectId, grant });
-    // Google OAuth: drop the stored tokens in the revoke write, then end the
-    // grant at Google once that write committed.
-    const googleDisconnect =
+    // A provider that revokes on disconnect (Google): drop the stored tokens
+    // in the revoke write, then end the grant there once that write committed,
+    // unless another live connection anywhere may hold the same grant.
+    const grantDisconnect =
       isPersonalGitHub || isOpenGeniSlackBotConnection(existing) || workspaceProviderKind
         ? undefined
-        : await prepareGoogleOAuthDisconnect(deps, existing, grant.subjectId);
+        : await prepareOAuthGrantDisconnect(deps, existing);
     const connection = isPersonalGitHub
       ? await disconnectPersonalGitHub(deps, {
           workspaceId,
@@ -1461,7 +1477,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
               existing.version,
               {
                 audit,
-                replacementCredentialEncrypted: googleDisconnect?.replacementCredentialEncrypted,
+                replacementCredentialEncrypted: grantDisconnect?.replacementCredentialEncrypted,
               },
             );
     if (!connection) {
@@ -1469,7 +1485,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     // A Nango connection is deleted in Nango too, so its billing stops.
     await deleteNangoConnectionFor({ db, settings }, existing);
-    await googleDisconnect?.revokeAtGoogle?.();
+    await grantDisconnect?.revokeAtProvider?.();
     return c.json(ConnectionResponse.parse({ connection }));
   });
 

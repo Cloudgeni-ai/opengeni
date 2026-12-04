@@ -1,5 +1,108 @@
 # @opengeni/browserd
 
+## 0.4.69
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/interaction@6.45.1
+
+## 0.4.68
+
+### Patch Changes
+
+- ec7ba6a: On macOS, the first reading of a Chromium-based app's window (Chrome, Edge, Electron apps) is now read again until two readings agree, for up to 5 seconds, before it is returned. Chromium builds its page accessibility only once something first reads the app and keeps rebuilding it for a few seconds; a page element pressed in that time reported the press delivered while the page never acted on it. Each app process pays this once; other apps and later readings are read once, as before.
+- 25f7924: Typing into a Tart virtual machine window now reaches the guest as the typed text. The CUA driver sent each character as a Unicode payload on the A key, which Tart passes to the guest as the key itself, so text arrived as a row of "a" while the receipt counted every character as sent. The pinned driver now types into Tart as physical US-keyboard keys, as it already did for Screen Sharing, the iOS Simulator and UTM, and every forwarded modifier carries its left key's device bit, which Tart reads instead of the general Shift or Control flag.
+- e425750: Typing with mode "keys" now sends key events at least 15 ms apart, Shift included. Remote-desktop viewers forward each key at once, and a remote side such as QEMU's VNC server takes one key event per 10 ms and drops events past its queue limit, so long typed lines arrived late and with characters missing.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/interaction@6.45.0
+
+## 0.4.67
+
+### Patch Changes
+
+- b7e880b: A browser fill replaces the field text in one edit, as typing over a selection does, so a field that refills itself when empty (a quantity that falls back to 1) ends up with the requested value instead of the old digit in front of it. An empty fill still clears the field.
+- 1a8b5c1: A click on an element its own container draws a transparent layer over (a shop's variant swatch whose `::after` selection ring covers its image) now lands, as a person's click does, instead of being refused as "only its own container is at its center, where it is clipped or hidden". The container's `::before` or `::after` must be on top with the element showing under it at that point; a layer fixed over the whole window, such as a loading mask, is still refused.
+- 5c2be2e: Clicking a login field in a person's own Chrome while a password manager shows its inline menu works reliably again: browserd now reads the extension's recorded events before dropping a tab whose debugging Chrome ended, so the click is finished on the new attachment instead of coming back as an unknown outcome. A page read whose attachment changes mid-read now reads again instead of failing with "Browser tab attachment changed"; an action that already sent input in that case reports an unknown outcome rather than `target_stale`. A background tab's first draw before input gets up to 10 s in total, so a slow answer on a busy machine no longer fails as a tab that "has not drawn its page".
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/interaction@6.44.0
+
+## 0.4.66
+
+### Patch Changes
+
+- 8d1025e: The live browser view gets about ten frames a second again instead of about five. The frame stream waited a full 100 ms after each capture finished, and skipped a round whenever its own last frame was under 100 ms old, so a capture that took about 100 ms halved the rate. The period now runs from when the last round started, and only a frame from elsewhere (such as the refresh after an action) skips a round.
+- c8bf6d7: A machine at its limit of computer sessions now makes room for a new one by ending its least recently used session on the machine's own screen that has been unused for at least three minutes and has no action running. Such a session holds no state of its own, and the server opens it again on its next request. Before, sessions from chats that had finished were never ended, so after enough chats the machine refused every new computer session with `capacity_exhausted` until the machine agent restarted. Isolated virtual seats, which own their display and apps, are never ended this way.
+- 5597839: Typing into a field of an iOS Simulator device (or another app that shows a device's screen, such as Screen Sharing, iPhone Mirroring or UTM) after clicking it now reaches that field. The device's fields are not in the app's accessibility tree, so the CUA driver's focus step at the clicked point either failed ("focus pixel-click ... failed", nothing typed) or left the focus where it was, and the text went into the field focused before. The pinned driver now clicks the point in such an app, which moves the device's focus.
+- b9ab16c: A Windows launch now observes the window the app actually shows. A packaged app such as Calculator leaves its old frame parked off screen after being minimized, and an empty frame for a moment after it closes; launching it again could return that frame, or give up at once because the frame had nothing to read. The launch now looks at shown windows before parked ones, keeps waiting while it has found only parked or empty frames, and waits up to 5 seconds on Windows for the app's frame host to show it.
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/interaction@6.43.0
+
+## 0.4.65
+
+### Patch Changes
+
+- @opengeni/contracts@6.42.1
+- @opengeni/interaction@6.42.1
+
+## 0.4.64
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/contracts@6.42.0
+  - @opengeni/interaction@6.42.0
+
+## 0.4.63
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/interaction@6.41.0
+
+## 0.4.62
+
+### Patch Changes
+
+- 8f8ea7f: A managed browser launched through the desktop image's browser wrapper from an image older than its profile fix is recorded with its process again. The controller now names its own profile to the wrapper, and the process check accepts that same profile switch repeated, so the browser can be continued after it stops instead of being refused as having no recorded browser process. Sandboxes keep the image they were created from, so this reaches them without an image change.
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/contracts@6.40.0
+  - @opengeni/interaction@6.40.0
+
 ## 0.4.61
 
 ### Patch Changes

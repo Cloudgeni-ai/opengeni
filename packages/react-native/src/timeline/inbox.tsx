@@ -7,6 +7,7 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
+import { formatRelativeTime } from "@opengeni/react/time-format";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -41,6 +42,7 @@ export {
   useNativeInbox,
   type NativeInboxClient,
 } from "./inbox-state";
+import { LabelText } from "./label-text";
 
 const KIND_ICON: Record<InboxEntry["kind"], NativeIconName> = {
   question: "message-circle-question",
@@ -109,12 +111,11 @@ function NotificationContent({ item }: { item: InboxEntry }) {
   return (
     <>
       {item.subtitle ? (
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 20, color: c["fg-subtle"] }}
         >
           {item.subtitle}
-        </Text>
+        </LabelText>
       ) : null}
       {blocks.length > 0 ? (
         <View style={{ gap: 6, marginTop: 2 }}>
@@ -154,8 +155,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
         <View style={{ marginTop: 8, gap: 2 }}>
           {item.facts.map((fact) => (
             <View key={fact.label} style={{ flexDirection: "row", gap: 16 }}>
-              <Text
-                numberOfLines={1}
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   width: labelWidth,
@@ -165,9 +165,8 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.label}
-              </Text>
-              <Text
-                numberOfLines={1}
+              </LabelText>
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   flex: 1,
@@ -178,7 +177,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.value}
-              </Text>
+              </LabelText>
             </View>
           ))}
         </View>
@@ -367,19 +366,6 @@ function SwipeRow(props: {
   );
 }
 
-function relative(t: OpenGeniText, iso: string): string {
-  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  if (seconds < 60) return t("native.timeline.inbox.justNow");
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return t("native.timeline.inbox.minutesMinAgo", { minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1
-    ? t("native.timeline.inbox.yesterday")
-    : t("native.timeline.inbox.daysDaysAgo", { days });
-}
-
 function tomorrowMorning(): Date {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -390,7 +376,11 @@ function tomorrowMorning(): Date {
 /** How long ago, or until when a snoozed item stays hidden. */
 function when(t: OpenGeniText, item: InboxEntry): string {
   if (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= Date.now()) {
-    return relative(t, item.updatedAt);
+    const updatedAt = Date.parse(item.updatedAt);
+    if (Number.isNaN(updatedAt)) return "";
+    // An item stamped a little ahead of this clock was just now.
+    const now = Date.now();
+    return formatRelativeTime(Math.min(updatedAt, now), { now, text: t });
   }
   const until = new Date(item.snoozedUntil);
   const time = until.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -846,12 +836,12 @@ export function NativeInboxList({
               ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={2}
+              <LabelText
+                lines={2}
                 style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
               >
                 {item.title}
-              </Text>
+              </LabelText>
               {item.kind === "notification" ? (
                 <NotificationContent item={item} />
               ) : item.kind === "reply" && item.body ? (
@@ -868,8 +858,7 @@ export function NativeInboxList({
                 </Text>
               ) : null}
               <View style={{ flexDirection: "row", marginTop: 2 }}>
-                <Text
-                  numberOfLines={1}
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     flexShrink: 1,
@@ -879,9 +868,8 @@ export function NativeInboxList({
                   }}
                 >
                   {meta(item)}
-                </Text>
-                <Text
-                  numberOfLines={1}
+                </LabelText>
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     fontSize: 12,
@@ -890,7 +878,7 @@ export function NativeInboxList({
                   }}
                 >
                   {` · ${when(t, item)}`}
-                </Text>
+                </LabelText>
               </View>
               {rowActions ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>

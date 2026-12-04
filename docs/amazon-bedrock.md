@@ -1,6 +1,6 @@
 # Amazon Bedrock
 
-A self-hosted Opengeni can run Claude on Amazon Bedrock in your own AWS account,
+A self-hosted Opengeni can run Claude and Amazon Ergo on Amazon Bedrock in your own AWS account,
 with credentials from the pod's AWS identity and no stored keys. Model traffic
 goes from the worker to `bedrock-runtime` in the region you choose, or to your
 VPC endpoint.
@@ -11,6 +11,13 @@ Version 4. The Messages transport is the one used for Anthropic's API
 ([Native Claude Messages](./model-providers.md#native-claude-messages)), so
 tool calls, adaptive thinking, prompt caching, images and streaming behave
 the same way.
+
+Amazon Ergo 1.0 runs on Bedrock's OpenAI-compatible
+`/openai/v1/chat/completions` route with the same signing, credentials and
+attribution. Opengeni sends it the Chat Completions format it uses for other
+OpenAI-compatible providers ([model providers](./model-providers.md)). In the
+model list it is a second provider, `bedrock-chat`, next to Claude's
+`bedrock`; both are labelled Amazon Bedrock.
 
 ## Configure
 
@@ -28,7 +35,9 @@ account offers in the region at startup and every 15 minutes
 (`ListInferenceProfiles`, `ListFoundationModels`): system inference profiles
 (`global.` and the region's geography), on-demand models and application
 inference profiles. Discovery lists Claude models Opengeni has a native profile
-for; `OPENGENI_BEDROCK_MODELS` adds others. A listed model can still be refused
+for, and Amazon Ergo's `global.amazon.ergo-1.0` and `us.amazon.ergo-1.0`
+profiles (Bedrock offers Ergo on no other profile or in-Region id);
+`OPENGENI_BEDROCK_MODELS` adds other Claude ids. A listed model can still be refused
 if IAM or model access does not allow it.
 
 For a Bedrock-only deployment, set the default and the allowed list to Bedrock
@@ -54,6 +63,12 @@ role. The SDK refreshes temporary credentials before they expire, so long
 sessions keep working. The API and worker pods use the chart's one service
 account (`serviceAccount` in `deploy/helm/opengeni/values.yaml`).
 
+Configured Bedrock models are selectable in the model picker without a prior
+identity check. Credentials are fetched when a request is sent, so a pod that
+cannot get them fails that turn with "Amazon Bedrock could not get AWS
+credentials for this deployment (…)", and IAM or model-access refusals show
+Bedrock's error.
+
 - **IRSA:** create an IAM role trusted by the cluster's OIDC provider for
   `system:serviceaccount:<namespace>:<service account>` and set
   `serviceAccount.annotations."eks.amazonaws.com/role-arn"` to its ARN.
@@ -76,6 +91,15 @@ so the foundation-model resources use a wildcard region:
         "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
         "arn:aws:bedrock:*:<account id>:inference-profile/*anthropic.claude-*",
         "arn:aws:bedrock:*:<account id>:application-inference-profile/*"
+      ]
+    },
+    {
+      "Sid": "InvokeErgo",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+        "arn:aws:bedrock:*:<account id>:inference-profile/*amazon.ergo-1.0"
       ]
     },
     {
@@ -126,7 +150,8 @@ other model calls, and work started by no person (such as scheduled runs
 without an initiating human), use the pod role. Converse `requestMetadata` is not used: it reaches
 invocation logs, not CUR.
 
-The attribution role carries the same `InvokeClaude` statement as above. Its
+The attribution role carries the same `InvokeClaude` and `InvokeErgo`
+statements as above. Its
 trust policy lets the pod role assume it:
 
 ```json
@@ -147,11 +172,33 @@ The pod role also needs `sts:AssumeRole` on the attribution role. If assuming it
 fails or STS does not answer within 10 seconds, that person's request fails
 with the role name and STS error; it does not fall back to the pod role.
 
+## Amazon Ergo prompt caching
+
+Bedrock caches Ergo's prompt prefix when a request asks for explicit caching
+(`prompt_cache_options: {"mode": "explicit"}`) and marks content parts with
+`prompt_cache_breakpoint: {"mode": "explicit"}`; explicit mode without a
+marker caches nothing. Opengeni adds both, at the places it marks for Claude:
+the system prompt, the end of the previous request's conversation and the
+newest message. Entries last at least 30 minutes, are kept per region, and need
+at least 1,024 tokens. Cache reads and writes come back in
+`usage.prompt_tokens_details` (`cached_tokens`, `cache_write_tokens`) and are
+billed at their own rates.
+
+If Bedrock refuses the markers, the request is sent once more with only the
+system prompt's marker, then with no cache fields, and that model keeps the
+reduced form for an hour. A request that sets its own `prompt_cache_options`
+or markers is sent unchanged.
+
 ## Prices, usage and residency
 
 Usage is recorded at Bedrock's rate for the route: Anthropic's list price for
 `global.` profiles, 10% more for geographic profiles (`eu.`, `us.`, …) and
 in-Region model ids, and the rate of the profile an application profile copies.
+Amazon Ergo 1.0 costs, per million tokens, $1 input, $3 output, $0.03 cache
+reads and $1.25 cache writes on the global profile, and 10% more on the US
+profile. It always reasons (`low` to `max`, default `medium`; reasoning is
+billed as output), takes text only, and has a 1M-token context and 131,072
+output tokens.
 `OPENGENI_MODEL_PRICING_JSON` overrides a price by product id, for example
 for negotiated rates. Residency follows the profile: `eu.` profiles and EU
 in-Region models are EU, `global.` profiles are global
@@ -160,8 +207,10 @@ unknown unless it copies a global profile.
 
 ## Not supported
 
-- Models other than Claude. Bedrock's Converse API is not used, so Llama, Nova,
-  Mistral and other vendors cannot be selected.
+- Models other than Claude and Amazon Ergo. Bedrock's Converse API is not used,
+  and other models on the Chat Completions route are not offered until their
+  limits and prices are reviewed, so Llama, Nova, Mistral and other vendors
+  cannot be selected.
 - Anthropic's server-side web search. Bedrock does not offer it; Opengeni's own
   web search tool still works when a web search provider is configured.
 - AWS access keys or Bedrock API keys entered in Settings → Models. Bedrock is a

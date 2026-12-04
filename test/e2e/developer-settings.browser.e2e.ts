@@ -105,7 +105,7 @@ describe("Developer settings in Chromium", () => {
         await main.getByText("staging.product.example/opengeni/events").click();
         await main.getByRole("heading", { name: "Deliveries" }).waitFor();
         expect(await main.getByText("gave up after 12 attempts").isVisible()).toBe(true);
-        expect(await main.getByText(/attempt 3 of 12 · next try in \d+ min/).isVisible()).toBe(
+        expect(await main.getByText(/attempt 3\sof 12 · next try in \d+\smin/).isVisible()).toBe(
           true,
         );
         await main.getByRole("button", { name: "Send test event" }).click();
@@ -128,7 +128,7 @@ describe("Developer settings in Chromium", () => {
         await main.getByText("Connected", { exact: true }).waitFor();
         expect(await main.getByText("GITHUB_TOKEN", { exact: false }).isVisible()).toBe(true);
         const result = await main.locator("[data-slot=endpoint-test-result]").innerText();
-        expect(result).toMatch(/They expire in \d+ min/);
+        expect(result).toMatch(/They expire in \d+\smin/);
         // Names only: the fixture's provider never returns values to the page.
         expect(result).not.toContain("ghs_");
         await expectAccessibleAndUnclipped(page);

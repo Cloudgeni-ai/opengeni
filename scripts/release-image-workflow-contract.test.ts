@@ -21,6 +21,8 @@ type WorkflowStep = {
   run?: string;
   with?: Record<string, unknown>;
   "working-directory"?: string;
+  "continue-on-error"?: boolean;
+  "timeout-minutes"?: number;
 };
 
 type ParsedWorkflow = {
@@ -211,29 +213,42 @@ describe("release image workflow contract", () => {
       workflow("ci.yml"),
       workflow("release-candidate.yml"),
     ]);
+    const ciJobs = (Bun.YAML.parse(ci) as ParsedWorkflow).jobs;
+    const candidateSteps = (Bun.YAML.parse(candidate) as ParsedWorkflow).jobs.candidate!.steps!;
+    // Main CI compiles in the key-less api-agent-bake job before release
+    // approval and signs in the approved api-image job; the release candidate
+    // compiles and signs in one job. Both keep every build step away from the
+    // key and give it to the signing step alone.
     const consumers = [
       {
-        steps: (Bun.YAML.parse(ci) as ParsedWorkflow).jobs["api-image"]!.steps!,
-        checkout: exactCiSource,
+        build: ciJobs["api-agent-bake"]!.steps!,
+        sign: ciJobs["api-image"]!.steps!,
+        checkout: "${{ github.sha }}",
         buildId: "${{ github.sha }}",
         installName: "Install canary interaction dependencies",
+        buildTools: "scripts/install-agent-build-tools.sh zigbuild",
+        signTools: "scripts/install-agent-build-tools.sh rsign",
       },
       {
-        steps: (Bun.YAML.parse(candidate) as ParsedWorkflow).jobs.candidate!.steps!,
+        build: candidateSteps,
+        sign: candidateSteps,
         checkout: "${{ inputs.source_sha }}",
         buildId: "${{ inputs.source_sha }}",
         installName: "Install source interaction dependencies",
+        buildTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
+        signTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
       },
     ];
     const keyed = (step: WorkflowStep | undefined) =>
       JSON.stringify(step ?? {}).includes("OPENGENI_AGENT_MINISIGN_KEY");
     const validConsumer = (consumer: (typeof consumers)[number]) => {
-      const steps = consumer.steps;
+      const steps = consumer.build;
+      const signSteps = consumer.sign;
+      const sameJob = steps === signSteps;
       const bake = steps.findIndex((step) => step.run === "scripts/bake-agent.sh build");
-      const tools = steps.findIndex(
-        (step) => step.run === "scripts/install-agent-build-tools.sh zigbuild rsign",
-      );
-      const sign = steps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
+      const tools = steps.findIndex((step) => step.run === consumer.buildTools);
+      const signTools = signSteps.findIndex((step) => step.run === consumer.signTools);
+      const sign = signSteps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
       const install = steps.findIndex((step) => step.name === consumer.installName);
       const setup = steps.findLastIndex(
         (step, index) => index < bake && step.uses?.startsWith("oven-sh/setup-bun@"),
@@ -242,6 +257,7 @@ describe("release image workflow contract", () => {
         (step) =>
           step.uses?.startsWith("actions/checkout@") && step.with?.ref === consumer.checkout,
       );
+      const allSteps = sameJob ? steps : [...steps, ...signSteps];
       return (
         checkout >= 0 &&
         setup > checkout &&
@@ -257,63 +273,90 @@ describe("release image workflow contract", () => {
         // signing key; the signing step alone receives it.
         tools > install &&
         bake > tools &&
-        sign > bake &&
         steps[tools]?.if === steps[bake]?.if &&
-        steps[sign]?.if === steps[bake]?.if &&
-        steps[sign]?.env?.OPENGENI_AGENT_MINISIGN_KEY ===
+        (sameJob
+          ? sign > bake && signSteps[sign]?.if === steps[bake]?.if
+          : // A separate build job never signs, and the signing job never
+            // compiles agent code or installs its build tools.
+            sign >= 0 &&
+            !steps.some((step) => step.run === "scripts/bake-agent.sh sign") &&
+            !signSteps.some(
+              (step) =>
+                step.run === "scripts/bake-agent.sh build" ||
+                /\b(?:bun install|zigbuild)\b/.test(step.run ?? ""),
+            )) &&
+        signTools >= 0 &&
+        signTools < sign &&
+        signSteps[signTools]?.if === signSteps[sign]?.if &&
+        signSteps[sign]?.env?.OPENGENI_AGENT_MINISIGN_KEY ===
           "${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}" &&
-        Object.keys(steps[sign]?.env ?? {}).length === 1 &&
-        steps.filter(keyed).length === 1
+        Object.keys(signSteps[sign]?.env ?? {}).length === 1 &&
+        allSteps.filter(keyed).length === 1
       );
     };
     for (const consumer of consumers) {
       expect(validConsumer(consumer)).toBe(true);
       for (const mutate of [
-        (steps: WorkflowStep[]) => {
+        ({ build: steps }: (typeof consumers)[number]) => {
           const install = steps.find((step) => step.name === consumer.installName)!;
           install.run = "bun install";
         },
-        (steps: WorkflowStep[]) => {
+        ({ build: steps }: (typeof consumers)[number]) => {
           const install = steps.find((step) => step.name === consumer.installName)!;
           install["working-directory"] = ".release/controller";
         },
-        (steps: WorkflowStep[]) => {
+        ({ build: steps }: (typeof consumers)[number]) => {
           const install = steps.findIndex((step) => step.name === consumer.installName);
           steps.push(...steps.splice(install, 1));
         },
-        (steps: WorkflowStep[]) => {
+        ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
           delete bake.env!.OPENGENI_RUNTIME_BUILD_ID;
         },
-        (steps: WorkflowStep[]) => {
+        ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
           bake.env!.OPENGENI_AGENT_MINISIGN_KEY = "${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}";
         },
-        (steps: WorkflowStep[]) => {
-          const tools = steps.find(
-            (step) => step.run === "scripts/install-agent-build-tools.sh zigbuild rsign",
-          )!;
+        ({ build: steps }: (typeof consumers)[number]) => {
+          const tools = steps.find((step) => step.run === consumer.buildTools)!;
           tools.env = { OPENGENI_AGENT_MINISIGN_KEY: "${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}" };
         },
-        (steps: WorkflowStep[]) => {
-          const sign = steps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
-          const bake = steps.findIndex((step) => step.run === "scripts/bake-agent.sh build");
-          steps.splice(bake, 0, ...steps.splice(sign, 1));
+        ({ sign: steps }: (typeof consumers)[number]) => {
+          const tools = steps.find((step) => step.run === consumer.signTools)!;
+          tools.env = { OPENGENI_AGENT_MINISIGN_KEY: "${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}" };
         },
-        (steps: WorkflowStep[]) => {
-          const tools = steps.findIndex(
-            (step) => step.run === "scripts/install-agent-build-tools.sh zigbuild rsign",
-          );
+        ({ build, sign: signSteps }: (typeof consumers)[number]) => {
+          // Signing before the build (one job) or inside the build job.
+          const sign = signSteps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
+          const [moved] = signSteps.splice(sign, 1);
+          const bake = build.findIndex((step) => step.run === "scripts/bake-agent.sh build");
+          build.splice(bake, 0, moved!);
+        },
+        ({ build: steps }: (typeof consumers)[number]) => {
+          const tools = steps.findIndex((step) => step.run === consumer.buildTools);
           steps.splice(tools, 1);
+        },
+        ({ sign: steps }: (typeof consumers)[number]) => {
+          const tools = steps.findIndex((step) => step.run === consumer.signTools);
+          steps.splice(tools, 1);
+        },
+        ({ sign: steps }: (typeof consumers)[number]) => {
+          const sign = steps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
+          const tools = steps.findIndex((step) => step.run === consumer.signTools);
+          steps.splice(tools, 0, ...steps.splice(sign, 1));
         },
       ]) {
         const invalid = structuredClone(consumer);
-        mutate(invalid.steps);
+        mutate(invalid);
         expect(validConsumer(invalid)).toBe(false);
       }
     }
+    // The signing job of main CI never compiles agent code itself.
+    const compilingSigner = structuredClone(consumers[0]!);
+    compilingSigner.sign.splice(1, 0, { run: "scripts/bake-agent.sh build" });
+    expect(validConsumer(compilingSigner)).toBe(false);
     const wrongControllerIdentity = structuredClone(consumers[1]!);
-    wrongControllerIdentity.steps.find(
+    wrongControllerIdentity.build.find(
       (step) => step.run === "scripts/bake-agent.sh build",
     )!.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ github.sha }}";
     expect(validConsumer(wrongControllerIdentity)).toBe(false);
@@ -638,6 +681,10 @@ describe("release image workflow contract", () => {
     expect(dockerfile).toContain(
       "curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL https://aka.ms/InstallAzureCLIDeb",
     );
+    const azureLayer = dockerfile.slice(dockerfile.indexOf("InstallAzureCLIDeb"));
+    expect(azureLayer.slice(0, azureLayer.search(/\n\n/u))).toContain(
+      "rm -rf /var/lib/apt/lists/*",
+    );
     expect(dockerfile).toContain("ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6");
     expect(dockerfile).toContain(
       'az extension add --name azure-devops --version "$AZURE_DEVOPS_EXTENSION_VERSION"',
@@ -931,6 +978,59 @@ describe("release image workflow contract", () => {
     const candidateSteps = parsed.jobs.candidate?.steps ?? [];
     const candidateStepIndex = (id: string) => candidateSteps.findIndex((step) => step.id === id);
     expect(candidateStepIndex("reuse")).toBeGreaterThan(-1);
+    // lane=release promotes only the three images main CI builds with the
+    // candidate's exact inputs, behind the rollback variable; the rest, and
+    // every hotfix image, never take a main CI digest.
+    const mainReuse = candidateSteps[candidateStepIndex("main-reuse")];
+    expect(mainReuse?.if).toBe(
+      "${{ inputs.lane == 'release' && vars.RELEASE_REUSE_MAIN_CI_IMAGES == 'true' }}",
+    );
+    expect(mainReuse?.run).toContain(
+      'bun scripts/release/plan-main-image-reuse.ts "$GITHUB_WORKSPACE/evidence/release-candidate-reuse.json"',
+    );
+    expect(mainReuse?.run).toContain("cd .release/controller");
+    // Reuse is optional: a crash, hang or failed attestation rebuilds.
+    expect(mainReuse?.["continue-on-error"]).toBe(true);
+    expect(mainReuse?.["timeout-minutes"]).toBe(10);
+    // The source's ci.yml and the controller's candidate recipe are compared.
+    expect(mainReuse?.env).toMatchObject({
+      SOURCE_CI_WORKFLOW: "${{ github.workspace }}/.github/workflows/ci.yml",
+      CANDIDATE_WORKFLOW:
+        "${{ github.workspace }}/.release/controller/.github/workflows/release-candidate.yml",
+    });
+    const promotionAttest = candidateSteps[candidateStepIndex("attest-main-promotion")];
+    expect(promotionAttest?.name).toBe("Attest the main CI image promotion");
+    expect(promotionAttest?.uses).toBe(
+      "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+    );
+    expect(promotionAttest?.with?.["subject-path"]).toBe("evidence/release-candidate-reuse.json");
+    expect(promotionAttest?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && (steps.main-reuse.outputs.sandbox == 'true' || steps.main-reuse.outputs.relay == 'true' || steps.main-reuse.outputs.desktop == 'true') }}",
+    );
+    expect(promotionAttest?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("attest-main-promotion")).toBeGreaterThan(
+      candidateStepIndex("main-reuse"),
+    );
+    // Only an attested promotion is accepted; otherwise its record is dropped.
+    const promoted = candidateSteps[candidateStepIndex("main-promoted")];
+    expect(promoted?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && steps.attest-main-promotion.outcome == 'success' }}",
+    );
+    expect(promoted?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("main-promoted")).toBeGreaterThan(
+      candidateStepIndex("attest-main-promotion"),
+    );
+    const dropRecord = candidateSteps.find(
+      (step) => step.name === "Drop an unattested main CI promotion record",
+    );
+    expect(dropRecord?.if).toBe(
+      "${{ inputs.lane == 'release' && steps.main-promoted.outcome != 'success' }}",
+    );
+    expect(dropRecord?.run).toBe("rm -f evidence/release-candidate-reuse.json");
+    expect(candidateSteps.indexOf(dropRecord!)).toBeGreaterThan(
+      candidateStepIndex("main-promoted"),
+    );
+    const mainReusable = new Set(["sandbox", "relay", "desktop"]);
     for (const role of [
       "api",
       "worker",
@@ -943,12 +1043,69 @@ describe("release image workflow contract", () => {
     ]) {
       const key = role.replaceAll("-", "_");
       expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("reuse"));
+      expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("main-reuse"));
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
-        `\${{ steps.reuse.outputs.${key} != 'true' }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-promoted.outputs.${key} != 'true' }}`
+          : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
-        `\${{ steps.reuse.outputs.${key}_digest }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key}_digest || steps.main-promoted.outputs.${key}_digest }}`
+          : `\${{ steps.reuse.outputs.${key}_digest }}`,
       );
+    }
+    // A promoted relay still frees the runner unless the sandbox was promoted too.
+    expect(
+      candidateSteps.find((step) => step.name === "Make room for the relay candidate")?.if,
+    ).toBe(
+      "${{ steps.reuse.outputs.relay != 'true' && (steps.main-promoted.outputs.relay != 'true' || steps.main-promoted.outputs.sandbox != 'true') }}",
+    );
+    // Main CI signs the provenance the candidate requires, only on main pushes.
+    const ciParsed = Bun.YAML.parse(await workflow("ci.yml")) as {
+      jobs: Record<
+        string,
+        {
+          if?: string;
+          needs?: string[];
+          permissions?: unknown;
+          steps?: WorkflowStep[];
+          "continue-on-error"?: boolean;
+        }
+      >;
+    };
+    const provenanceJob = ciParsed.jobs["canary-image-provenance"];
+    expect(provenanceJob?.if).toBe(
+      "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}",
+    );
+    expect(provenanceJob?.needs).toEqual(["plan", "sandbox-image", "relay-image", "desktop-image"]);
+    expect(provenanceJob?.permissions).toEqual({
+      contents: "read",
+      attestations: "write",
+      "id-token": "write",
+    });
+    // Canary and artifact runtime publication need a green main run; a failed
+    // attestation must only cost the reuse, never main CI.
+    expect(provenanceJob?.["continue-on-error"]).toBe(true);
+    // The whole run (and so canary admission) waits for it: keep it short.
+    expect((provenanceJob as { "timeout-minutes"?: number })?.["timeout-minutes"]).toBe(5);
+    expect(
+      (provenanceJob?.steps ?? []).map((step) => [
+        step.uses,
+        step.with?.["subject-name"],
+        step.with?.["subject-digest"],
+      ]),
+    ).toEqual(
+      ["sandbox", "relay", "desktop"].map((role) => [
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        `ghcr.io/cloudgeni-ai/opengeni-${role}`,
+        `\${{ needs.${role}-image.outputs.${role}_digest }}`,
+      ]),
+    );
+    // Nothing in CI waits on the provenance job.
+    for (const [name, job] of Object.entries(ciParsed.jobs)) {
+      if (name === "canary-image-provenance") continue;
+      expect([job.needs ?? []].flat()).not.toContain("canary-image-provenance");
     }
     expect(parsed.jobs["artifact-runtime"]?.needs).toBe("admission");
     expect(parsed.jobs.candidate?.needs).toEqual(["admission", "artifact-runtime"]);
@@ -1187,12 +1344,14 @@ describe("release image workflow contract", () => {
     for (const jobName of ["sandbox-image", "desktop-image"]) {
       expect(parsed.jobs[jobName]?.needs).toEqual(["automation-admission", "plan"]);
     }
-    // The protected API image additionally waits for pre-image validation.
+    // The protected API image additionally waits for pre-image validation and
+    // for the unsigned agent bakes compiled before its approval.
     expect(parsed.jobs["api-image"]?.needs).toEqual([
       "automation-admission",
       "plan",
       "artifact-runtime",
       "release-image-validation",
+      "api-agent-bake",
     ]);
     expect(parsed.jobs.images?.name).toBe("Workload image builds");
     expect(parsed.jobs.images?.needs).toEqual([
@@ -1217,7 +1376,7 @@ describe("release image workflow contract", () => {
       );
     }
     // Same selection as its peers, plus: a main push requests public-release
-    // approval only after every non-image lane succeeded.
+    // approval only after every non-image lane and both agent bakes succeeded.
     // A batch builds it in batch-api-image instead, without that gate.
     expect(parsed.jobs["api-image"]?.if).toBe(
       parsed.jobs["artifact-materializer-image"]!.if!.replace(
@@ -1225,7 +1384,7 @@ describe("release image workflow contract", () => {
         "needs.artifact-runtime.result == 'success' && !startsWith(github.ref, 'refs/heads/batch/') && ",
       ).replace(
         / \}\}$/u,
-        " && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.release-image-validation.result == 'success') }}",
+        " && (github.event_name != 'push' || github.ref != 'refs/heads/main' || (needs.release-image-validation.result == 'success' && needs.api-agent-bake.result == 'success')) }}",
       ),
     );
     for (const jobName of [
@@ -1239,7 +1398,8 @@ describe("release image workflow contract", () => {
     expect(parsed.jobs.images?.if).toBe(
       "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}",
     );
-    expect(images.match(/packages: write/g)).toHaveLength(8);
+    // Seven image jobs, the batch API image and the speaker models publish job.
+    expect(images.match(/packages: write/g)).toHaveLength(9);
     for (const jobName of leafNames) {
       const login = parsed.jobs[jobName]?.steps?.find((step) => step.name === "Log in to GHCR");
       expect(login?.with).toEqual({
@@ -1250,24 +1410,93 @@ describe("release image workflow contract", () => {
     }
     const apiSteps = parsed.jobs["api-image"]?.steps ?? [];
     const mainPush = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
-    const tools = apiSteps.find(
-      (step) => step.name === "Install pinned canary agent build and signing tools",
+    // The agent compiles before approval in a key-less, registry-less job
+    // that runs only for the exact main push and uploads an unsigned bake.
+    const bakeJob = parsed.jobs["api-agent-bake"] as {
+      name?: string;
+      needs?: string[];
+      if?: string;
+      environment?: unknown;
+      permissions?: Record<string, string>;
+      strategy?: { matrix?: { arch?: string[] } };
+      outputs?: Record<string, string>;
+      steps?: WorkflowStep[];
+    };
+    expect(bakeJob.needs).toEqual(["automation-admission", "plan"]);
+    expect(bakeJob.if).toBe(
+      "${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
     );
+    expect(bakeJob.environment).toBeUndefined();
+    expect(bakeJob.permissions).toEqual({ contents: "read" });
+    expect(JSON.stringify(bakeJob)).not.toContain("secrets.");
+    expect(bakeJob.strategy?.matrix?.arch).toEqual(["x86_64", "aarch64"]);
+    expect(bakeJob.outputs).toEqual({
+      bake_sha256_x86_64: "${{ steps.pack.outputs.bake_sha256_x86_64 }}",
+      bake_sha256_aarch64: "${{ steps.pack.outputs.bake_sha256_aarch64 }}",
+    });
+    const bakeSteps = bakeJob.steps ?? [];
+    expect(bakeSteps.every((step) => step.if === undefined)).toBe(true);
+    const bake = bakeSteps.find((step) => step.name === "Bake exact-SHA canary agent");
+    expect(bake?.env).toEqual({
+      OPENGENI_RUNTIME_BUILD_ID: "${{ github.sha }}",
+      OGE_BAKE_TARGETS: "${{ matrix.arch }}-unknown-linux-musl",
+    });
+    expect(bake?.run).toBe("scripts/bake-agent.sh build");
+    expect(bakeSteps.some((step) => step.run === "scripts/bake-agent.sh sign")).toBe(false);
+    const pack = bakeSteps.find((step) => step.id === "pack");
+    expect(bakeSteps.indexOf(bake!)).toBeLessThan(bakeSteps.indexOf(pack!));
+    expect(pack?.run).toContain('test ! -e "agent/install/baked/$asset.minisig"');
+    expect(pack?.run).toContain('echo "bake_sha256_$ARCH=$digest" >> "$GITHUB_OUTPUT"');
+    const upload = bakeSteps.find((step) => step.name === "Upload unsigned canary agent bake");
+    expect(bakeSteps.indexOf(upload!)).toBe(bakeSteps.length - 1);
+    expect(upload?.with).toEqual({
+      name: "api-agent-bake-${{ matrix.arch }}-${{ github.sha }}",
+      path: "${{ runner.temp }}/api-agent-bake/agent-${{ matrix.arch }}.tar",
+      "if-no-files-found": "error",
+      "retention-days": 3,
+    });
+    // After approval, api-image stages only bakes whose digest matches the
+    // bake job's own outputs, outside the Docker build context, then signs.
+    for (const arch of ["x86_64", "aarch64"]) {
+      const download = apiSteps.find(
+        (step) => step.name === `Download unsigned ${arch} canary agent bake`,
+      );
+      expect(download?.if).toBe(mainPush);
+      // A missing bake reaches the staging step's fail-closed recovery message.
+      expect(download?.["continue-on-error"]).toBe(true);
+      expect(download?.with).toEqual({
+        name: `api-agent-bake-${arch}-\${{ github.sha }}`,
+        path: `\${{ runner.temp }}/api-agent-bake/${arch}`,
+      });
+    }
+    const stage = apiSteps.find(
+      (step) => step.name === "Stage verified unsigned canary agent bakes",
+    );
+    expect(stage?.if).toBe(mainPush);
+    expect(stage?.["continue-on-error"]).toBeUndefined();
+    // The verbose listing is captured before grep, so grep exiting early can
+    // never SIGPIPE tar into a pipefail "no match".
+    expect(stage?.run).toContain('listing="$(tar -tvf "$archive")"');
+    expect(stage?.run).toContain("grep -qv '^-' <<<\"$listing\"");
+    expect(stage?.run).not.toMatch(/tar -tvf "\$archive" \|/);
+    expect(stage?.env).toEqual({
+      BAKE_ARCHIVE_DIR: "${{ runner.temp }}/api-agent-bake",
+      BAKE_SHA256_X86_64: "${{ needs.api-agent-bake.outputs.bake_sha256_x86_64 }}",
+      BAKE_SHA256_AARCH64: "${{ needs.api-agent-bake.outputs.bake_sha256_aarch64 }}",
+    });
+    expect(apiSteps.some((step) => step.run === "scripts/bake-agent.sh build")).toBe(false);
+    const tools = apiSteps.find((step) => step.name === "Install pinned canary agent signing tool");
     expect(tools?.if).toBe(mainPush);
     expect(tools?.env).toBeUndefined();
-    expect(tools?.run).toBe("scripts/install-agent-build-tools.sh zigbuild rsign");
-    const bake = apiSteps.find((step) => step.name === "Bake exact-SHA canary agent");
-    expect(bake?.if).toBe(mainPush);
-    expect(bake?.env).toEqual({ OPENGENI_RUNTIME_BUILD_ID: "${{ github.sha }}" });
-    expect(bake?.run).toBe("scripts/bake-agent.sh build");
+    expect(tools?.run).toBe("scripts/install-agent-build-tools.sh rsign");
     const sign = apiSteps.find((step) => step.name === "Sign exact-SHA canary agent");
     expect(sign?.if).toBe(mainPush);
     expect(sign?.env).toEqual({
       OPENGENI_AGENT_MINISIGN_KEY: "${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}",
     });
     expect(sign?.run).toBe("scripts/bake-agent.sh sign");
-    expect(apiSteps.indexOf(tools!)).toBeLessThan(apiSteps.indexOf(bake!));
-    expect(apiSteps.indexOf(bake!)).toBeLessThan(apiSteps.indexOf(sign!));
+    expect(apiSteps.indexOf(stage!)).toBeLessThan(apiSteps.indexOf(tools!));
+    expect(apiSteps.indexOf(tools!)).toBeLessThan(apiSteps.indexOf(sign!));
     const requireBake = apiSteps.find(
       (step) => step.name === "Require complete exact-SHA canary agent bake",
     );
@@ -1371,6 +1600,75 @@ describe("release image workflow contract", () => {
     expect(images).toContain("canary-images.sha256");
     expect(images).toContain("'^sha256:[0-9a-f]{64}$'");
     expect(images).not.toMatch(/:latest(?:['"}\s]|$)/);
+  });
+
+  test("api-image stages only exact regular-file agent bakes and explains a missing one", async () => {
+    const parsed = Bun.YAML.parse(await workflow("ci.yml")) as ParsedWorkflow;
+    const stage = (parsed.jobs["api-image"]?.steps ?? []).find(
+      (step) => step.name === "Stage verified unsigned canary agent bakes",
+    );
+    expect(stage?.run).toBeDefined();
+    const dir = mkdtempSync(join(tmpdir(), "api-agent-bake-stage-"));
+    try {
+      const script = join(dir, "stage.sh");
+      writeFileSync(script, stage!.run!);
+      // One archive per arch; `link` makes the checksum a symlink instead of
+      // a regular file, with otherwise identical names.
+      const stageWith = (
+        options: { link?: boolean; missing?: boolean; tampered?: boolean } = {},
+      ) => {
+        const work = mkdtempSync(join(dir, "run-"));
+        const bakes = join(work, "bakes");
+        mkdirSync(join(work, "agent/install/baked"), { recursive: true });
+        const env: Record<string, string> = { BAKE_ARCHIVE_DIR: bakes };
+        for (const arch of ["x86_64", "aarch64"]) {
+          const asset = `opengeni-agent-${arch}-unknown-linux-musl`;
+          const src = join(work, `src-${arch}`);
+          mkdirSync(src);
+          mkdirSync(join(bakes, arch), { recursive: true });
+          writeFileSync(join(src, asset), `agent ${arch}\n`);
+          const sum = createHash("sha256").update(`agent ${arch}\n`).digest("hex");
+          if (options.link) {
+            writeFileSync(join(src, "real.sha256"), `${sum}  ${asset}\n`);
+            spawnSync("ln", ["-s", "real.sha256", `${asset}.sha256`], { cwd: src });
+          } else {
+            writeFileSync(join(src, `${asset}.sha256`), `${sum}  ${asset}\n`);
+          }
+          const archive = join(bakes, arch, `agent-${arch}.tar`);
+          spawnSync("tar", ["-cf", archive, "-C", src, asset, `${asset}.sha256`]);
+          const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
+          env[`BAKE_SHA256_${arch.toUpperCase()}`] = digest;
+          if (options.missing && arch === "aarch64") rmSync(archive);
+          // Replaced after api-agent-bake reported its digest.
+          if (options.tampered && arch === "x86_64") writeFileSync(archive, "tampered");
+        }
+        return spawnSync("bash", ["-e", "-o", "pipefail", script], {
+          cwd: work,
+          env: { PATH: process.env.PATH ?? "", ...env },
+          encoding: "utf8",
+        });
+      };
+      const good = stageWith();
+      expect(good.stderr + good.stdout).toContain(
+        "Staged unsigned opengeni-agent-aarch64-unknown-linux-musl",
+      );
+      expect(good.status).toBe(0);
+      const linked = stageWith({ link: true });
+      expect(linked.status).not.toBe(0);
+      expect(linked.stdout).toContain(
+        "the x86_64 bake archive must hold exactly opengeni-agent-x86_64-unknown-linux-musl and its checksum as regular files",
+      );
+      const missing = stageWith({ missing: true });
+      expect(missing.status).not.toBe(0);
+      const tampered = stageWith({ tampered: true });
+      expect(tampered.status).not.toBe(0);
+      expect(tampered.stdout).toContain("refusing to sign it");
+      expect(missing.stdout).toContain(
+        "the unsigned aarch64 bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise re-run all jobs",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("final release promotes accepted manifests and has no image build boundary", async () => {

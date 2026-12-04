@@ -44,7 +44,22 @@ A stopping command (Stop, Pause or Cancel) is still claimed, because that
 claim delivers the cancellation to the agent. A Stop of one command also
 sends the cancellation from the API at once, so the process ends without
 waiting for the next maintenance pass; the claim delivers it when that
-attempt fails.
+attempt fails. The claim may wake the sandbox for it during the first 15
+minutes after the stop was requested (`CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS`),
+aged by the database's clock, and never after that, even while the sandbox
+has a holder: a held sandbox may still nap. A working agent answers the first waking
+delivery, and a few retries cover a wake refused while its host is full or the
+sandbox moves. Otherwise the claim sends the cancellation without waking
+(`Opengeni-No-Wake`), with its usual back-off: a running sandbox's agent
+receives it, and the host answers it unanswered at once for a sleeping one,
+without queueing it. When the host reports the sandbox awake again, for any
+reason, `recordComputeSandboxPower` makes the stops pending on its agent
+connection due at once, so the next pass (within the reaper period) delivers
+them while it runs; the back-off retry is only a safety net. So a stop whose
+agent is gone or hung (one killed and never started again, say, which the
+host's session outlives while the sandbox sleeps) leaves the sandbox asleep
+instead of waking it every few minutes for good. The command stays stopping
+meanwhile; it does not run while its sandbox sleeps.
 
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
@@ -66,14 +81,18 @@ the sandbox's enrollment is revoked or another agent process holds its
 connection, because that agent retains nothing.
 
 Every request Opengeni sends on its own behalf (the release itself, the
-collection of output an inventory answer kept, and the reconciler's recovery
-query) is a no-wake request (`Opengeni-No-Wake: 1`). The host delivers it only
+collection of output an inventory answer kept, the reconciler's recovery
+query, and its delivery of a stop past the wake window above) is a no-wake
+request (`Opengeni-No-Wake: 1`). The host
+delivers it only
 while the sandbox runs and its agent holds the link, and otherwise answers
 `Opengeni-Agent-Unanswered` itself, so housekeeping never wakes a sandbox. An
 unanswered release or collection records nothing and is left to the agent's
 next inventory; an unanswered recovery query defers its command
 (`provider_unanswered`) until the agent reports again, so nothing contacts the
-sandbox or its host again on a timer. The transport never depends on what the
+sandbox or its host again on a timer. Only a stop the agent has not answered is
+retried on its back-off (at most every five minutes), as a no-wake request the
+host answers at once while the sandbox sleeps. The transport never depends on what the
 database says about the runner, so a failed read cannot turn a recovery query
 into a waking one. The gateway logs such a request to a
 sandbox it last saw asleep at debug, never as a wake.
@@ -300,6 +319,21 @@ skips sandbox enrollments, and machine routes list machines only.
   keeps memory and disk; Opengeni never drains a compute lease for being idle
   (migration 0859 and the drain points in `packages/db/src/index.ts`). The
   next turn finds the same sandbox and its first request wakes it.
+  Compute's own rules release the memory of a sleeping box: it stays paused
+  in host RAM until the host needs that memory, or until three idle days
+  pass (`evict_after_ms`); then its machine ends and only its files are
+  kept, so the next request boots it from them. When the compute leader removes a spare
+  host it first sleeps that host's idle sandboxes with their programs and
+  moves them off (compute ADR 45); they wake on another host.
+  Its lease stays warm while it sleeps, so every box count that bounds new
+  boxes (the organization and person running-box limits, viewer-only limits,
+  the unpaid fleet cap and fleet pressure) leaves out a compute lease with
+  `compute_asleep_since` set that no turn holds (migration 1574); it counts
+  again once the gateway records it awake. A box a turn holds always counts,
+  napping or not. Waking a sleeping box no turn holds is admitted like
+  starting a new box: while the organization is at its running-box limit, a
+  turn that would wake it parks as `organization_sandbox_capacity` and a
+  viewer or operation is refused.
 - **Group end**: deleting the chat or workspace marks the lease
   (`group_end_requested_at`, migration 0861) and drains it at once. The reaper
   then deletes the sandbox through the control service without a tar capture and revokes its

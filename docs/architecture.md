@@ -665,14 +665,9 @@ unique exact-text anchors; full replacement requires explicit intent. Active-hea
 CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 [`knowledge.md`](knowledge.md).
 
-Organization identity has a separate organization-owner autonomy policy: Off rejects
-agent-authored changes before proposal creation, Review first (`suggest`) binds human
-confirmation, and Automatic activates eligible proposals without another
-prompt. Every mode requires an exact live turn from the active organization
-owner and the company-profile compare-and-swap lifecycle; workspace Learning
-mode and admin authority cannot widen this scope. The web app shows it as an
-owner-only row on Settings > Agent learning, in the same Off / Review first /
-Automatic words as the workspace modes, while each store stays separate.
+The organization identity (company profile) is retired: it never reaches a
+prompt, and its agent tools are no longer offered (see
+[`company-profile.md`](company-profile.md)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -1390,6 +1385,8 @@ provider require boundaries without requiring a full runtime dependency tree.
 ### 4.1 Request and event path
 
 1. `apps/api` establishes perimeter, trace, authentication, workspace/grant.
+   iOS app inference admission checks the signed-in person's current
+   [AI processing consent](product-integration.md#native-app-ai-processing-consent).
 2. Routes call `@opengeni/core`; validated state/events/queue/control/audit/wake
    intent commit in Postgres.
 3. Child spans time creation; fanout/wake start post-commit, detached from
@@ -1857,7 +1854,9 @@ data-handling facts) follow the session's frozen first-request tools revision
 it keep both in every request; newer sessions find them through tool search by
 exact name whenever the turn has the search router for other tools, and keep
 them in the request when it does not, so they never bring the router on their
-own. Authorized first-party harness control
+own. From revision 2, `tool_result_read` (the reader of tool results too large
+to show whole) is in every request instead of behind search; earlier sessions
+keep it deferred. Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -1985,8 +1984,7 @@ Library, Instructions and Review tabs on the Knowledge page (`/state`).
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
-home per scope in the web app: workspace and private-chat defaults (plus the
-owner-only organization identity row) on Settings > Agent learning (also opened
+home per scope in the web app: workspace and private-chat defaults on Settings > Agent learning (also opened
 from Knowledge's ⋯ menu), and one
 chat's override in the session dock's Settings tab beside its identity and
 capabilities (`packages/react/src/app/components/session/agent-configuration-panel.tsx`);
@@ -2752,8 +2750,9 @@ ungranted input, clipboard, power and display changes. Default frame/action
 convergence does not complete the legacy desktop-seat and producer migration.
 
 Connected Machine canaries [embed matching helpers](../scripts/bake-agent.sh).
-The install API refuses partial baked targets. Embedded helpers precede adjacent
-downloads. See [distribution](deployment.md#agent-binary-distribution).
+Only the agent is baked; the install API refuses partial baked targets and
+answers 404 for a baked target's standalone helpers. Embedded helpers precede
+adjacent downloads. See [distribution](deployment.md#agent-binary-distribution).
 
 Managed download tools use the existing explicit workspace-save API; bytes stay controller-private until saved.
 
@@ -3070,7 +3069,10 @@ not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
-pair (`NewConversation` is the standalone assembled component). The stock
+pair (`NewConversation` is the standalone assembled component), keeping the
+controller above its view switch: from Send until creation settles it renders
+the conversation with a `null` id and the controller's `pendingPrompt`, and the
+same mounted conversation continues with the created id. The stock
 controller owns a click's immutable request/idempotency key, uncertain retry,
 scope fences, and unsent draft/file/policy handoff. `initialDraft` on the native
 composer seeds local content without inventing its server revision. Host
@@ -3499,6 +3501,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Advisory work discovery or durable work claims | `packages/contracts/src/work-claims.ts`, `packages/db/src/work-claims.ts`, `packages/db/src/index.ts`, `apps/api/src/` | [`work-discovery.md`](work-discovery.md), [`agent-session-authority.md`](agent-session-authority.md) |
 | Schema, repository, RLS, or migration | `packages/db/src/`, `packages/db/drizzle/` | [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md) |
 | Organization, personal resources, or private sessions | `packages/db/src/`, `packages/core/src/access/` | [`organization-tenancy.md`](organization-tenancy.md) |
+| Human account deletion | `apps/api/src/routes/account-deletion.ts`, `apps/worker/src/workflows/account-deletion.ts`, `packages/db/src/account-deletion.ts` | [`account-deletion.md`](account-deletion.md) |
 | Opengeni Console review, managed workspaces, review level or audit log | `packages/contracts/src/console.ts`, `packages/db/src/console.ts`, `apps/api/src/routes/console.ts`, the web app's `/console` routes | [`opengeni-console.md`](opengeni-console.md) |
 | Organization API-key policies, presets, or shared-workspace scope | `packages/contracts/src/organization-access.ts`, `packages/core/src/access/`, `apps/api/src/routes/api-keys.ts` | [`product-integration.md`](product-integration.md#explicit-organization-key-policies) |
 | Organization recovery custody or workspace ownership | `packages/contracts/src/organization-recovery.ts`, `packages/db/src/organization-recovery.ts`, `apps/api/src/routes/organization-recovery.ts` | [`organization-recovery.md`](organization-recovery.md), [`organization-tenancy.md`](organization-tenancy.md) |
@@ -3538,7 +3541,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | App server code (`site.server.fetch`, Dynamic Workers) | `packages/contracts/src/app-server.ts`, `packages/db/src/app-server.ts`, `apps/api/src/app-server/`, `apps/api/src/routes/app-server.ts`, `apps/api/src/mcp/app-server-tools.ts`, `apps/site-gateway/src/app-server.ts`, `packages/sdk/src/site-server.ts` | [`app-server-code.md`](app-server-code.md) |
 | App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/service.ts`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
 | Site Data (Site collections, files, access modes, quotas, App change events) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `packages/db/src/app-activity-events.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
-| App packages (export, install, upgrade, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts` | [`app-packages.md`](app-packages.md) |
+| App packages (export, install, upgrade with Skills and automations, updates and going back, the Apps page, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts`, `packages/react/src/app/routes/apps.tsx` | [`app-packages.md`](app-packages.md) |
 | Generated images or media | `apps/worker/src/activities/generated-images.ts`, `packages/contracts/src/image-generation.ts` | [`image-generation.md`](image-generation.md) |
 | Composer voice input and dictation | `packages/contracts/src/recordings.ts`, `apps/api/src/routes/recordings.ts`, `packages/react/src/hooks/use-voice-input.ts` | [`transcription.md`](transcription.md) |
 | Stateless model calls (chat and typed decisions) or session titles | `apps/api/src/model-calls/`, `apps/api/src/routes/chat-completions.ts`, `apps/api/src/routes/decisions.ts`, `packages/runtime/src/single-model-call.ts`, `packages/runtime/src/configured-decision-model.ts` | [`chat-completions.md`](chat-completions.md), [`model-inference.md`](model-inference.md) |

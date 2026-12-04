@@ -96,6 +96,7 @@ export * from "./secret-approvals-schema";
 export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
+export * from "./scheduled-task-start-pacing-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -394,6 +395,8 @@ export const siteSidebarStates = pgTable(
     siteId: uuid("site_id").notNull(),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** This person muted the app's sidebar badge (migration 1728). */
+    badgeMutedAt: timestamp("badge_muted_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -501,6 +504,63 @@ export const workspaceMemberExecutionDefaults = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// Personal instructions (1723): one person's own instruction text per
+// workspace. RLS: own subject only.
+export const personalInstructionRevisions = pgTable(
+  "personal_instruction_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    content: text("content").notNull(),
+    source: text("source").$type<"human" | "agent" | "undo">().notNull(),
+    status: text("status").$type<"applied" | "pending" | "dismissed">().notNull(),
+    baseRevisionId: uuid("base_revision_id"),
+    sessionId: uuid("session_id"),
+    operationId: uuid("operation_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("personal_instruction_revisions_subject_idx").on(
+      table.workspaceId,
+      table.subjectId,
+      table.createdAt.desc(),
+    ),
+    uniqueIndex("personal_instruction_revisions_operation_idx")
+      .on(table.workspaceId, table.subjectId, table.operationId)
+      .where(sql`${table.operationId} is not null`),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const personalInstructionHeads = pgTable(
+  "personal_instruction_heads",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => personalInstructionRevisions.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    index("personal_instruction_heads_revision_idx").on(table.revisionId),
     foreignKey({
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
@@ -5361,6 +5421,12 @@ export const sessions = pgTable(
     // not part of this row model; see `sessionSkillSets` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // The workspace persona this chat's system prompt is built from, pinned by
+    // its first turn (session-prompt-persona.ts); null until then.
+    promptWorkspacePersona: jsonb("prompt_workspace_persona").$type<{
+      identity: string | null;
+      template: string | null;
+    } | null>(),
     // Frozen creator fact. This is used for creation attribution and for the
     // idempotent first-turn repair only; later turns capture their own actor.
     createdByKind: text("created_by_kind").notNull().default("service"),
@@ -8067,6 +8133,11 @@ export const sessionTurns = pgTable(
       table.sessionId,
       table.position,
     ),
+    // A session's person/API turns, for the effective-policy fallback after a
+    // settings write, without visiting every automated turn (migration 1589).
+    sessionPersonApi: index("session_turns_session_person_api_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(sql`${table.source} in ('user','api')`),
     oneCurrentInference: uniqueIndex("session_turns_one_current_inference_uq")
       .on(table.workspaceId, table.sessionId)
       .where(sql`${table.status} in ('running','requires_action','recovering','waiting_capacity')`),
@@ -9853,7 +9924,7 @@ export const sessionGoals = pgTable(
     rootConstraints: jsonb("root_constraints").$type<string[]>().notNull().default([]),
     evidence: text("evidence"), // set by goal_complete
     rationale: text("rationale"), // set by goal_pause
-    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits
+    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits | GoalAdmissionPausedReason | model_plan (open text)
     createdBy: text("created_by").notNull().default("api"), // api | agent | scheduled_task
     version: integer("version").notNull().default(1), // bumped on every set/update; progress signal
     // Semantic objective changes use a separate fence. `version` remains the
@@ -10799,6 +10870,12 @@ export const sandboxCheckpointArtifacts = pgTable(
       table.sandboxGroupId,
       table.sourceLeaseId,
     ),
+    // Tombstone prune walk (1585).
+    state: index("sandbox_checkpoint_artifacts_state_idx").on(
+      table.state,
+      table.deletedAt,
+      table.id,
+    ),
     sourceValid: check(
       "sandbox_checkpoint_artifacts_source_check",
       sql`${table.sourceLeaseEpoch} >= 0
@@ -11120,6 +11197,13 @@ export const sandboxLeases = pgTable(
           and ${table.liveness} in ('warming', 'warm')
           and ${table.rotationRequestedAt} is null`,
       ),
+    // Checkpoint GC and the artifact reference validator probe these (1583, 1584).
+    currentCheckpoint: index("sandbox_leases_current_checkpoint_idx")
+      .on(table.currentCheckpointArtifactId)
+      .where(sql`${table.currentCheckpointArtifactId} is not null`),
+    previousCheckpoint: index("sandbox_leases_previous_checkpoint_idx")
+      .on(table.previousCheckpointArtifactId)
+      .where(sql`${table.previousCheckpointArtifactId} is not null`),
     workspaceGenerationValid: check(
       "sandbox_leases_workspace_generation_check",
       sql`${table.workspaceGeneration} >= 0`,
@@ -11375,6 +11459,12 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     // instead of probing every attempt the session ever ran (migration 0879).
     unsettledSession: index("sandbox_workspace_mutation_admissions_unsettled_session_idx")
       .on(table.workspaceId, table.sessionId)
+      .where(sql`${table.settledAt} is null`),
+    // A lease's open requests for the lost-provider session lookup (1696).
+    // Without it a generic plan read every settled request of the lease
+    // through the scoped id index (39k rows on the busiest production lease).
+    unsettledLease: index("sandbox_workspace_mutation_admissions_unsettled_lease_idx")
+      .on(table.accountId, table.workspaceId, table.leaseId)
       .where(sql`${table.settledAt} is null`),
     attempt: index("sandbox_workspace_mutation_admissions_attempt_idx").on(
       table.workspaceId,
@@ -13959,6 +14049,11 @@ export const creditLedgerEntries = pgTable(
       .where(
         sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
       ),
+    modelDebitSource: index("credit_ledger_entries_model_debit_source_idx")
+      .on(table.accountId, table.sourceId)
+      .where(
+        sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
+      ),
     accountCreated: index("credit_ledger_entries_account_created_idx").on(
       table.accountId,
       table.createdAt,
@@ -15649,7 +15744,7 @@ export const organizationModelProviderConnections = pgTable(
     credentialEncrypted: text("credential_encrypted").notNull(),
     /**
      * Non-secret base URL: Azure OpenAI's `https://<resource>.openai.azure.com/openai/v1`,
-     * or an OpenAI-compatible endpoint's public HTTPS base URL; null for every other kind.
+     * or an OpenAI-compatible endpoint's base URL; null for every other kind.
      */
     endpoint: text("endpoint"),
     /** OpenAI-compatible endpoints only: the API format they follow. */
@@ -15715,7 +15810,7 @@ export const organizationModelProviderConnections = pgTable(
     ),
     endpointCheck: check(
       "organization_model_provider_connections_endpoint_chk",
-      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 9 and 2048 and ${table.endpoint} ~ '^https://[!-~]+$'))`,
+      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 8 and 2048 and ${table.endpoint} ~ '^https?://[!-~]+$'))`,
     ),
     compatibleApiCheck: check(
       "organization_model_provider_connections_compatible_api_chk",
@@ -15865,6 +15960,11 @@ export const organizationModelProviderCustomModels = pgTable(
     priceBasisModelId: text("price_basis_model_id"),
     /** The administrator's own list rate for the model, in USD micros per 1M tokens. */
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    /**
+     * `chat` for a model agents and chat completions use; `embedding`
+     * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
+     */
+    kind: text("kind").$type<"chat" | "embedding">().notNull().default("chat"),
     version: integer("version").notNull().default(1),
     createOperationId: uuid("create_operation_id").notNull(),
     createRequestHash: text("create_request_hash").notNull(),
@@ -15940,6 +16040,10 @@ export const organizationModelProviderCustomModels = pgTable(
     listPriceCheck: check(
       "organization_model_provider_custom_models_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or ${table.providerKind} in ('openai', 'azure_openai', 'openai_compatible')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
+    kindCheck: check(
+      "organization_model_provider_custom_models_kind_chk",
+      sql`${table.kind} in ('chat', 'embedding') and (${table.kind} = 'chat' or ${table.providerKind} in ('openai', 'azure_openai'))`,
     ),
   }),
 );

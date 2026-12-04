@@ -28,7 +28,7 @@ import {
   effectiveSessionPolicyQuery,
   getComposerDraftInTransaction,
   getSession,
-  requireSessionArchiveMemberAuthority,
+  requireSessionArchivePersonalWorkspaceOwner,
   retireArchivedChatWaits,
   requestSessionArchive,
   unarchiveSession,
@@ -1056,6 +1056,14 @@ function scheduleHumanControlPostCommit(
  * (`confirmActiveSubChats`). Unarchiving within the window returns the chat
  * exactly as it was; after it, the chat is live again and anything already in
  * long-term storage is restored in the background. Both need session control.
+ *
+ * Session control is all they need in a shared workspace: Archive is a
+ * session-control action for the whole workspace, not per-member personal
+ * state, so a workspace or organization API key with session control archives
+ * and restores any chat there, just as it can message, pause or cancel it. A
+ * Personal workspace still takes its owner's verified proof, as every session
+ * surface there does. Pins and read state, which are personal, keep their
+ * workspace-membership check.
  */
 export async function archiveHumanSessionWorkstream(
   deps: Parameters<typeof controlHumanSessionWorkstreamWithOutcome>[0] & {
@@ -1069,7 +1077,7 @@ export async function archiveHumanSessionWorkstream(
     archived: boolean;
     /** Sub-chats in use the caller saw and chose to archive too. */
     confirmActiveSubChats?: readonly string[];
-    /** Verified owning-user proof, for a Personal workspace (see requireSessionArchiveMemberAuthority). */
+    /** Verified owning-user proof, for a Personal workspace (see requireSessionArchivePersonalWorkspaceOwner). */
     personalWorkspaceOwnerException?: boolean;
   },
 ): Promise<{
@@ -1079,7 +1087,7 @@ export async function archiveHumanSessionWorkstream(
   restoringSessionIds?: string[];
 } | null> {
   await authorizeHumanSessionCommand(deps, context, "session.control");
-  await requireSessionArchiveMemberAuthority(deps.db, {
+  await requireSessionArchivePersonalWorkspaceOwner(deps.db, {
     workspaceId: context.workspaceId,
     subjectId: context.subjectId,
     personalWorkspaceOwnerException: input.personalWorkspaceOwnerException === true,

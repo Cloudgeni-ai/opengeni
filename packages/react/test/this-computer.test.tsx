@@ -92,8 +92,9 @@ test("embedded products own downloads and the account handoff without a console 
     />,
   );
   expect(html).toContain("Download Acme");
-  expect(html).toContain("acme://connect?destination=opaque");
-  expect(html).toContain("Open app and connect");
+  // The handoff is the third step; the first offers only the download.
+  expect(html).toContain("Step 1\u00a0of 3");
+  expect(html).not.toContain("acme://connect?destination=opaque");
   expect(html).not.toContain("curl");
   expect(html).not.toContain("app.opengeni.ai");
 });

@@ -85,17 +85,46 @@ pub fn config_dir() -> Result<PathBuf, ConfigError> {
     Ok(home.join(".config").join("opengeni").join("agent"))
 }
 
-/// Best-effort home-directory resolution without pulling in an extra crate.
+/// The account's home directory: `$HOME`, then `%USERPROFILE%`, then the
+/// operating system's own record for the account. A program that starts
+/// processes with a cleared environment (an automation tool launching Chrome,
+/// which then starts the browser native host) must not hide the agent's config.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
+    home_dir_from(|name| std::env::var_os(name), account_home)
+}
+
+fn home_dir_from(
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    account: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| variable(name).filter(|home| !home.is_empty()))
         .map(PathBuf::from)
-        .or_else(|| {
-            // Windows fallback.
-            std::env::var_os("USERPROFILE")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(account)
+}
+
+/// The current account's home directory as the operating system records it,
+/// independent of the process environment.
+#[cfg(unix)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+        .filter(|home| home.is_absolute())
+}
+
+/// The current account's profile directory as Windows records it,
+/// independent of the process environment.
+#[cfg(windows)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    opengeni_agent_windows_ffi::user_profile_dir()
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    None
 }
 
 /// Directory containing one independently replaceable credential document per
@@ -520,6 +549,38 @@ fn restrict_permissions(_path: &Path) -> Result<(), ConfigError> {
 pub(crate) mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+
+    #[test]
+    fn home_prefers_the_environment_then_the_account_record() {
+        let account = || Some(PathBuf::from("/accounts/me"));
+        assert_eq!(
+            home_dir_from(|_| None, account),
+            Some(PathBuf::from("/accounts/me"))
+        );
+        assert_eq!(
+            home_dir_from(|name| (name == "HOME").then(|| "".into()), account),
+            Some(PathBuf::from("/accounts/me")),
+            "an empty variable is no home"
+        );
+        assert_eq!(
+            home_dir_from(
+                |name| (name == "USERPROFILE").then(|| "/profiles/me".into()),
+                account
+            ),
+            Some(PathBuf::from("/profiles/me"))
+        );
+        assert_eq!(
+            home_dir_from(|_| Some("/home/me".into()), || None),
+            Some(PathBuf::from("/home/me"))
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_operating_system_names_the_account_home() {
+        let home = account_home().expect("the account has a home");
+        assert!(home.is_absolute(), "{}", home.display());
+    }
 
     /// `$OPENGENI_CONFIG_DIR` is process-global, so the config tests (which each
     /// point it at their own temp dir) must not run concurrently or they clobber

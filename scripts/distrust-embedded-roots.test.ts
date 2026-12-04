@@ -174,8 +174,7 @@ test("every published server image trusts the current Debian store, not its base
     if (header) stages.set(header[2]!, { from: header[1]!, body: block });
   }
   expect(stages.get("trust-store")?.body).toContain(
-    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS trust-store\n" +
-      "USER root\n" +
+    "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store\n" +
       "RUN apt-get update \\\n" +
       "  && apt-get install -y --no-install-recommends ca-certificates \\\n",
   );
@@ -219,8 +218,42 @@ test("every published server image trusts the current Debian store, not its base
     });
   }
   for (const target of ["web", "artifact-outbox-dispatcher"]) {
-    expect(stages.get(target)!.body).toContain(
-      "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n" + trustStore,
+    expect(stages.get(target)!.body).toStartWith(
+      `FROM server-runtime-base AS ${target}\n` + trustStore,
     );
+  }
+});
+
+// Every published server image starts from one slim base that holds the
+// distrusted Bun once. An oven/bun base would ship its own Bun underneath ours.
+test("published server images ship exactly one Bun, the distrusted one", async () => {
+  const dockerfile = await readFile(join(repository, "docker/opengeni.Dockerfile"), "utf8");
+  expect(dockerfile).toContain(
+    "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS bun-layer\n" +
+      "COPY --from=bun-distrusted /out/bun /out/usr/local/bin/bun\n",
+  );
+  expect(dockerfile).toContain(
+    "FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base\n" +
+      "COPY --link --from=bun-layer /out/ /\n",
+  );
+  // The runtime's Debian release is the builders' (checked in source-base).
+  expect(dockerfile).toStartWith("ARG BUN_VERSION=");
+  expect(dockerfile).toMatch(/^ARG DEBIAN_RELEASE=[a-z]+\n/mu);
+  expect(dockerfile).toContain('test "$VERSION_CODENAME" = "$DEBIAN_RELEASE"');
+  expect(dockerfile.match(/debian:trixie/gu)).toBeNull();
+  for (const target of [
+    "api",
+    "artifact-materializer",
+    "artifact-outbox-dispatcher",
+    "web",
+    "worker",
+  ]) {
+    expect(dockerfile).toContain(`FROM server-runtime-base AS ${target}\n`);
+  }
+  const finalStageBodies = dockerfile
+    .split(/^(?=FROM )/mu)
+    .filter((block) => /^FROM server-runtime-base AS /u.test(block));
+  for (const body of finalStageBodies) {
+    expect(body).not.toContain("/usr/local/bin/bun\n");
   }
 });

@@ -144,10 +144,13 @@ export const SECTION_KEYS = [
   "page-schedules",
   "page-schedule-form",
   "page-agent-trigger",
+  "page-enable",
+  "page-agents-job-card",
   "page-meetings",
   "page-meeting-reminders",
   "page-dictation",
   "page-knowledge",
+  "page-personal-instructions",
   "page-org-people",
   "page-org-connectors",
   "page-connection-health",
@@ -156,6 +159,7 @@ export const SECTION_KEYS = [
   "page-admin-step-up",
   "page-github-integration",
   "page-sidebar",
+  "page-appearance",
 ] as const;
 
 export type SectionKey = (typeof SECTION_KEYS)[number];
@@ -1072,6 +1076,15 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-sidebar"),
   },
   {
+    key: "page-appearance",
+    group: "Pages",
+    title: "Appearance",
+    purpose:
+      "A person's own look: light, dark or system, a theme for each (preset, accent, background, foreground), fonts and text size, applied to the whole app at once.",
+    usedOn: "Settings > Preferences > Appearance",
+    load: () => import("./page-appearance"),
+  },
+  {
     key: "page-agent-trigger",
     group: "Pages",
     title: "Agent: Add trigger",
@@ -1079,6 +1092,24 @@ export const SECTIONS: readonly SectionMeta[] = [
       "Production Starts when section and its Add trigger dialog with an in-memory API fixture.",
     usedOn: "Agents > agent > Starts when",
     load: () => import("./page-agent-trigger"),
+  },
+  {
+    key: "page-enable",
+    group: "Pages",
+    title: "Get started and Enable",
+    purpose:
+      "Production Get started showcase, Enable page and first-run question with an in-memory API fixture.",
+    usedOn: "Get started; Agents and Capabilities > Ready-made",
+    load: () => import("./page-enable"),
+  },
+  {
+    key: "page-agents-job-card",
+    group: "Pages",
+    title: "Agents: job card",
+    purpose:
+      "Production Agents list, ready-made preview and agent page (with Add trigger) over an in-memory API fixture.",
+    usedOn: "Agents; Agents > ready-made agent; Agents > agent",
+    load: () => import("./page-agents-job-card"),
   },
   {
     key: "page-models-sharing",
@@ -1137,6 +1168,15 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "What your agents know and how they learn: Library, Instructions and Review.",
     usedOn: "Main rail",
     load: () => import("./page-knowledge"),
+  },
+  {
+    key: "page-personal-instructions",
+    group: "Pages",
+    title: "Personal instructions",
+    purpose:
+      "Knowledge > Instructions > Personal and the chat receipt with Undo: production components with fixture text.",
+    usedOn: "Knowledge > Instructions; chats",
+    load: () => import("./page-personal-instructions"),
   },
   {
     key: "page-org-people",

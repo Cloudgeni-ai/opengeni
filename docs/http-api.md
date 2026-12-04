@@ -27,6 +27,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET /v1/access/me`
 - `POST /v1/workspaces/:workspaceId/decisions` (stateless typed judgments;
   see [`model-inference.md`](model-inference.md))
+- `POST /v1/workspaces/:workspaceId/embeddings` (stateless OpenAI-compatible
+  embeddings on an organization embedding model; see [`embeddings.md`](embeddings.md))
 - `GET /v1/organization-memberships` (managed-human self membership and personal-workspace identity)
 - `POST /v1/organizations/additional` (managed-human creation of another isolated organization with its first shared workspace)
 - bounded/keyset `GET /v1/organization-invitations` and exact subject-bound
@@ -34,6 +36,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET|POST /v1/organizations/:id/invitations` for bounded admin listing and
   creation, plus explicit invitation revoke
 - `GET /v1/organizations/:id/members` and revision-fenced member lifecycle `PATCH`
+- `GET /v1/organizations/:id/product-users` for the end users a product
+  manages through the API, which the member list leaves out
 - `GET|PATCH /v1/organizations/:id/retention-policy`
 - `/v1/organizations/:id/console/*` for organization owners and admins, and
   members by Console role (`GET access`, `GET|PUT member-roles`):
@@ -141,7 +145,9 @@ the archive state); messages to an archived session return 409
 `GET /v1/config/client` reports `sessionArchive: { enabled, idleDays }` when the
 deployment archives idle sessions. `PUT
 /v1/workspaces/:workspaceId/sessions/:sessionId/archive` with
-`{ "archived": true }` archives a chat for everyone (`sessions:control`), and
+`{ "archived": true }` archives a chat for everyone (`sessions:control`; any
+principal with it, including a workspace or organization API key that is not a
+workspace member; in a Personal workspace only its verified owner), and
 `{ "archived": false }` brings it back: exactly within ten seconds, and later
 by restoring its stored content in the background (`retention.archive.restoring`
 until done; 409 `session_archive_busy` while it is being stored or its stopped

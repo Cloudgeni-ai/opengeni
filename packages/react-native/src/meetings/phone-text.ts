@@ -1,4 +1,5 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
+import { uploadWait } from "@opengeni/react/recordings";
 import type { MeetingRecorder } from "./recorder";
 
 type RecorderError = NonNullable<MeetingRecorder["error"]>;
@@ -46,10 +47,18 @@ export function phoneUploadLine(msg: OpenGeniText, recorder: MeetingRecorder): s
       ? msg("native.meetings.phoneText.pausedWhileAnotherAppUses")
       : msg("meetings.recorderPanel.nothingIsRecordedWhilePaused");
   }
-  if (upload?.retryingAfterError) {
+  // A phone has no word of its own on being online: the upload says whether
+  // anything answered. Refused while online is kept and retried, not offline.
+  const waiting = uploadWait(upload);
+  if (waiting === "offline") {
     return capturing
       ? msg("native.meetings.phoneText.noConnectionRecordingContinues")
       : msg("native.meetings.phoneText.noConnectionTheAudioStays");
+  }
+  if (waiting === "blocked") {
+    return capturing
+      ? msg("native.meetings.phoneText.cantUploadRightNowRecording")
+      : msg("native.meetings.phoneText.cantUploadRightNowThe");
   }
   if (capturing) return msg("native.meetings.phoneText.keepsRecordingWhenLocked");
   if (recorder.state === "starting") return null;

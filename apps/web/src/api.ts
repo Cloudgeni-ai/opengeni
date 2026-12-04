@@ -1,3 +1,4 @@
+import { heedeoSignupToken } from "@/lib/heedeo";
 import { teamsAuthReturnPath } from "@/lib/teams-connect";
 import type { ChatClient } from "@opengeni/sdk";
 // The console primarily uses `@opengeni/sdk`. Bootstrap, managed-session,
@@ -90,6 +91,8 @@ const signInLostListeners = new Set<(reason: "signed_out" | "forbidden") => void
 let managedActorMutationCount = 0;
 const MANAGED_ACTOR_EPOCH_HEADER = "x-opengeni-actor-epoch";
 const MANAGED_ACTOR_STATE_HEADER = "x-opengeni-actor-state";
+// How long an answered no-content response may hold its stream open.
+const NO_CONTENT_BODY_GRACE_MS = 1_000;
 
 function abortManagedActorRequests(reason: DOMException): void {
   for (const managedRequest of [...managedActorRequests]) {
@@ -396,13 +399,43 @@ export async function managedActorFetch(
     }
     // Native fetch can expose an empty stream even when HTTP forbids a body.
     // Wrapping it would construct an invalid Response for 204/205/304 statuses.
+    // Read that stream to its end rather than cancelling it: Chromium reports
+    // a no-content response whose body was cancelled, or never read, as
+    // net::ERR_ABORTED even though the server answered it.
+    // Over HTTP/2 a server may send the headers and never end the stream, so
+    // bound the read: after a grace period, abort the native fetch (which
+    // rejects the pending read) and keep the answered status.
     if (
       requestMethod(input, init) === "HEAD" ||
       response.status === 204 ||
       response.status === 205 ||
       response.status === 304
     ) {
-      void response.body?.cancel().catch(() => undefined);
+      let emptyBodyTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          response.arrayBuffer().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            emptyBodyTimer = setTimeout(() => {
+              controller.abort(
+                new DOMException(
+                  "The no-content response did not end its stream in time",
+                  "AbortError",
+                ),
+              );
+              resolve();
+            }, NO_CONTENT_BODY_GRACE_MS);
+          }),
+        ]);
+      } finally {
+        if (emptyBodyTimer !== null) clearTimeout(emptyBodyTimer);
+      }
+      if (responseIsStale()) {
+        throw new DOMException(
+          "Ignored a response from the previous browser account",
+          "AbortError",
+        );
+      }
       finishRequest(response.status);
       return new Response(null, {
         status: response.status,
@@ -975,10 +1008,12 @@ export async function signUpEmail(input: {
   password: string;
 }): Promise<unknown> {
   const attribution = signupAttribution();
+  const heedeoToken = await heedeoSignupToken();
   return await authRequest<unknown>("/sign-up/email", {
     method: "POST",
     body: JSON.stringify({
       ...input,
+      ...(heedeoToken ? { heedeoToken } : {}),
       // The verification link returns here with a one-shot marker and the
       // first-touch campaign parameters; no browser storage is involved.
       callbackURL: signupReturnPath(authReturnBase(), "email_verified"),
@@ -1075,6 +1110,7 @@ export async function signInEmail(input: {
   email: string;
   password: string;
   rememberMe?: boolean;
+  signupChallengeToken?: string;
 }): Promise<unknown> {
   return await authRequest<unknown>("/sign-in/email", {
     method: "POST",
@@ -1164,14 +1200,21 @@ export async function signUpPasskey(input: {
   name: string;
   signupChallengeToken?: string;
 }): Promise<unknown> {
+  // Identify alongside the ceremony so the passkey prompt never waits on it.
+  const heedeo = heedeoSignupToken();
   const ceremony = await authRequest<PasskeyCeremony>("/passkey/sign-up/options", {
     method: "POST",
     body: JSON.stringify(input),
   });
   const response = await createPasskey(ceremony);
+  const heedeoToken = await heedeo;
   return await authRequest<unknown>("/passkey/sign-up", {
     method: "POST",
-    body: JSON.stringify({ challengeId: ceremony.challengeId, response }),
+    body: JSON.stringify({
+      challengeId: ceremony.challengeId,
+      response,
+      ...(heedeoToken ? { heedeoToken } : {}),
+    }),
   });
 }
 
@@ -1200,7 +1243,7 @@ function authReturnBase(): string {
 }
 
 export async function startManagedSocialSignIn(
-  provider: "google" | "github",
+  provider: "google" | "github" | "apple" | "microsoft",
   signupChallengeToken?: string,
 ): Promise<void> {
   const reauthentication = window.location.pathname === "/settings/security";
@@ -1211,11 +1254,14 @@ export async function startManagedSocialSignIn(
       : signupReturnPath(authReturnBase(), `${provider}_signin`),
   );
   const attribution = reauthentication ? null : signupAttribution();
+  // A social sign-in may create an account, so each one identifies.
+  const heedeoToken = reauthentication ? undefined : await heedeoSignupToken();
   const response = await authRequest<{ url?: unknown }>("/sign-in/social", {
     method: "POST",
     body: JSON.stringify({
       provider,
       ...(signupChallengeToken ? { signupChallengeToken } : {}),
+      ...(heedeoToken ? { heedeoToken } : {}),
       callbackURL,
       errorCallbackURL: reauthentication
         ? callbackURL

@@ -1,8 +1,7 @@
 import type { WorkspaceModelCatalogModel } from "@opengeni/sdk";
-import { SearchIcon } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
-import { TextInput } from "@opengeni/react/ui/field";
+import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 
 /* ----------------------------------------------------------------------------
    One list of a workspace's models, grouped by who serves them, for the
@@ -57,21 +56,14 @@ export function ModelSearchField({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="relative block min-w-0">
-      <span className="sr-only">Search models</span>
-      <SearchIcon
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fg-subtle"
-      />
-      <TextInput
-        type="search"
-        value={value}
+    <Toolbar>
+      <ToolbarSearch
+        aria-label="Search models"
         placeholder="Search models"
-        suppressAutofill
-        onChange={(event) => onChange(event.target.value)}
-        className="pl-9"
+        value={value}
+        onValueChange={onChange}
       />
-    </label>
+    </Toolbar>
   );
 }
 

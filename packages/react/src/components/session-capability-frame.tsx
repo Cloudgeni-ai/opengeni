@@ -33,8 +33,10 @@ export type SessionCapabilityFrameProps = {
   /** A short kind label for the setup dialog's subtitle; the card itself shows none. */
   typeLabel: string;
   /**
-   * A quiet label beside the name, only where it tells a person what they are
-   * trusting (a server someone added by hand). Reviewed services show none.
+   * A quiet kind label in the line under the name ("MCP server"), only where
+   * it tells a person what they are trusting (a server someone added by
+   * hand) before they connect it. Reviewed services show none, and a
+   * connected card drops it: its status is the one thing it says.
    */
   badge?: string | undefined;
   description: string;
@@ -70,6 +72,16 @@ export type SessionCapabilityFrameProps = {
   details?: ReactNode;
   /** Protected setup can stay in the conversation instead of opening a dialog. */
   inlineSetup?: ReactNode;
+  /**
+   * Still finding out whether setup is needed: show the description only, with
+   * no action, so the card never offers a step it may not need.
+   */
+  pending?: boolean | undefined;
+  /**
+   * The card couldn't check its state: the description is the announced
+   * problem and the action only retries, so there is nothing to authorize.
+   */
+  problem?: boolean | undefined;
 };
 
 const MARK_ICONS: Readonly<Record<IntegrationExperienceIcon, LucideIcon>> = {
@@ -92,17 +104,20 @@ function Mark({
   src,
   name,
   icon,
+  blank = false,
 }: {
   src: string | null;
   name: string;
   icon?: IntegrationExperienceIcon | undefined;
+  /** Still checking: an empty tile, so initials never swap for the logo. */
+  blank?: boolean;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const Icon = icon ? MARK_ICONS[icon] : null;
   return (
     <span
       className="og-session-capability-logo"
-      data-mark={src && failed !== src ? "image" : Icon ? "icon" : "initials"}
+      data-mark={src && failed !== src ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
       aria-hidden
     >
       {src && failed !== src ? (
@@ -111,11 +126,12 @@ function Mark({
           alt=""
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(src)}
         />
       ) : Icon ? (
         <Icon size={18} strokeWidth={1.75} />
-      ) : (
+      ) : blank ? null : (
         capabilityMarkInitials(name)
       )}
     </span>
@@ -150,6 +166,8 @@ export function SessionCapabilityFrame({
   actionUnavailable,
   details,
   inlineSetup,
+  pending = false,
+  problem = false,
 }: SessionCapabilityFrameProps) {
   const t = useOpenGeniText();
   const localOpener = useRef<HTMLButtonElement>(null);
@@ -159,14 +177,15 @@ export function SessionCapabilityFrame({
   const portalStyle = usePortalTokenStyle(sectionRef.current);
   // A row without a better name is titled by its domain; never say it twice.
   const shownSubtitle = subtitle.trim().toLowerCase() === name.trim().toLowerCase() ? "" : subtitle;
+  // One quiet line under the name; the kind label only before connecting.
+  const meta = [complete ? "" : badge, shownSubtitle].filter(Boolean).join(" · ");
   const identity = (
     <>
-      <Mark src={logo} name={name} icon={icon} />
+      <Mark src={logo} name={name} icon={icon} blank={pending} />
       <div className="og-session-capability-identity">
         <h3>{name}</h3>
-        {shownSubtitle ? <span>{shownSubtitle}</span> : null}
+        {meta ? <span>{meta}</span> : null}
       </div>
-      {badge ? <span className="og-session-capability-type">{badge}</span> : null}
     </>
   );
   return (
@@ -177,31 +196,35 @@ export function SessionCapabilityFrame({
         ref={sectionRef}
         tabIndex={-1}
         aria-label={t("sessionCapabilityFrame.nameSetup", { name })}
-        data-state={complete ? "complete" : expanded ? "setup" : "suggested"}
+        data-state={complete ? "complete" : pending ? "pending" : expanded ? "setup" : "suggested"}
         className="og-session-capability-shell"
       >
-        <div className="og-session-capability-header">
-          {identity}
-          {complete ? <CheckIcon size={16} aria-hidden /> : null}
-        </div>
+        <div className="og-session-capability-header">{identity}</div>
         {complete ? (
-          // Focusable so a card that just finished can keep keyboard focus.
-          <p role="status" tabIndex={-1} className="og-session-capability-copy">
+          // One status, its check beside it. Focusable so a card that just
+          // finished can keep keyboard focus.
+          <p
+            role="status"
+            tabIndex={-1}
+            className="og-session-capability-copy og-session-capability-status"
+          >
+            <CheckIcon size={14} aria-hidden />
             {completeLabel ??
               (skill
-                ? t("sessionCapabilityFrame.installedWorkspace")
-                : t("sessionCapabilityFrame.connectedAvailableInThisConversation"))}
+                ? t("sessionCapabilityFrame.installed")
+                : t("sessionCapabilityFrame.connected"))}
           </p>
         ) : (
           <>
             <p
+              role={problem ? "status" : undefined}
               className="og-session-capability-copy"
               data-clamp={clampDescription ? "" : undefined}
               title={clampDescription ? description : undefined}
             >
               {description}
             </p>
-            {inlineSetup ? (
+            {pending ? null : inlineSetup ? (
               <div className="og-session-capability-setup">{inlineSetup}</div>
             ) : actionUnavailable ? (
               <div className="og-session-capability-actions" data-unavailable="">
@@ -212,12 +235,14 @@ export function SessionCapabilityFrame({
               </div>
             ) : (
               <div className="og-session-capability-actions">
-                <span>
-                  <ShieldCheckIcon size={13} aria-hidden />
-                  {skill
-                    ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
-                    : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
-                </span>
+                {problem ? null : (
+                  <span>
+                    <ShieldCheckIcon size={13} aria-hidden />
+                    {skill
+                      ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
+                      : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
+                  </span>
+                )}
                 <button
                   ref={buttonRef}
                   type="button"
@@ -234,11 +259,11 @@ export function SessionCapabilityFrame({
         )}
         {details}
       </section>
-      {!complete && !dialogOnly && note ? (
+      {!complete && !pending && !dialogOnly && note ? (
         <p className="og-session-capability-note">{note}</p>
       ) : null}
       <Dialog.Root
-        open={expanded && !complete}
+        open={expanded && !complete && !pending}
         onOpenChange={(open) => {
           if (!open && !busy) onClose();
         }}

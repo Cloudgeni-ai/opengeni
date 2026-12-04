@@ -2,10 +2,9 @@
 // last 30 days), its chats with the version each runs and what each cost, and
 // for a chat that changed the agent's settings, what it changed (the agent's
 // value beside the chat's), with a link to the session's Console page.
-import type { OrgAgent, OrgAgentSessionEntry } from "@opengeni/contracts";
+import type { OrgAgent, OrgAgentSessionEntry, OrgAgentUsageResponse } from "@opengeni/contracts";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeftIcon, ArrowUpRightIcon } from "lucide-react";
-import { useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
@@ -19,10 +18,12 @@ import { StatGroup, StatTile } from "@opengeni/react/ui/stat-tile";
 import { hasOverrides, overrideEntries, type OrgAgentsApi } from "@/lib/organization-agents";
 import {
   ConsoleLoadError,
+  ConsoleQueryState,
   EndUserName,
   formatMicros,
   useConsole,
-  useConsoleQuery,
+  useConsolePagedRead,
+  useConsoleRead,
 } from "./console-shared";
 import { sessionStatus } from "./sessions";
 
@@ -43,17 +44,14 @@ export function AgentSessions({
   selected: string | undefined;
   onSelect: (sessionId: string | undefined) => void;
 }) {
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [pages, setPages] = useState<OrgAgentSessionEntry[]>([]);
-  const page = useConsoleQuery(
-    async (signal) => {
-      const response = await api.listSessions(agent.id, { cursor, signal });
-      setPages((current) => (cursor ? [...current, ...response.sessions] : response.sessions));
-      return response;
-    },
-    [api, agent.id, cursor],
+  const page = useConsolePagedRead(
+    "agent-sessions",
+    [],
+    (cursor, signal) => api.listSessions(agent.id, { cursor, ...(signal ? { signal } : {}) }),
+    { items: (response) => response.sessions, next: (response) => response.nextCursor },
+    { scope: agent.id },
   );
-  const rows = pages;
+  const rows = page.items;
   const open = selected ? rows.find((session) => session.id === selected) : undefined;
 
   if (selected && open) {
@@ -64,69 +62,84 @@ export function AgentSessions({
     <div className="mt-6 flex flex-col gap-6">
       <AgentUsage agent={agent} api={api} />
       <DetailSection title="Sessions">
-        {page.error && rows.length === 0 ? (
-          <ConsoleLoadError error={page.error} onRetry={page.reload} />
-        ) : page.loading && rows.length === 0 ? (
-          <ListRowSkeleton count={3} />
-        ) : rows.length === 0 ? (
-          <EmptyState
-            title="No sessions yet"
-            description="Chats your product starts with this agent appear here."
-          />
-        ) : (
-          <div className="flex flex-col gap-4">
-            <RowList
-              variant="table"
-              label="Sessions"
-              nameLabel="Session"
-              columns={[
-                { id: "user", label: "End user", width: 176 },
-                { id: "version", label: "Version", width: 80 },
-                { id: "cost", label: "Cost", width: 96 },
-                { id: "updated", label: "Updated", width: 112 },
-              ]}
-            >
-              {rows.map((session) => (
-                <ListRow
-                  key={session.id}
-                  title={chatTitle(session)}
-                  // A quiet line under the title, so the title keeps its width.
-                  meta={hasOverrides(session.overrides) ? [CHANGED_BY_CHAT] : undefined}
-                  status={sessionStatus(session.status)}
-                  cells={{
-                    user: <EndUserName endUser={session.endUser} />,
-                    version: `v${session.agentVersion}`,
-                    cost: session.costMicros === undefined ? "—" : formatMicros(session.costMicros),
-                    updated: <RelativeTime date={session.updatedAt} />,
-                  }}
-                  onOpen={() => onSelect(session.id)}
-                />
-              ))}
-            </RowList>
-            {page.data?.nextCursor ? (
-              <div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page.loading}
-                  onClick={() => setCursor(page.data?.nextCursor ?? null)}
-                >
-                  Show more
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        )}
+        <ConsoleQueryState
+          query={page.first}
+          className="flex flex-col gap-4"
+          skeleton={<ListRowSkeleton count={3} />}
+          empty={
+            rows.length === 0 ? (
+              <EmptyState
+                title="No sessions yet"
+                description="Chats your product starts with this agent appear here."
+              />
+            ) : null
+          }
+        >
+          <RowList
+            variant="table"
+            label="Sessions"
+            nameLabel="Session"
+            columns={[
+              { id: "user", label: "End user", width: 176 },
+              { id: "version", label: "Version", width: 80 },
+              { id: "cost", label: "Cost", width: 96 },
+              { id: "updated", label: "Updated", width: 112 },
+            ]}
+          >
+            {rows.map((session) => (
+              <ListRow
+                key={session.id}
+                title={chatTitle(session)}
+                // A quiet line under the title, so the title keeps its width.
+                meta={hasOverrides(session.overrides) ? [CHANGED_BY_CHAT] : undefined}
+                status={sessionStatus(session.status)}
+                cells={{
+                  user: <EndUserName endUser={session.endUser} />,
+                  version: `v${session.agentVersion}`,
+                  cost: session.costMicros === undefined ? "—" : formatMicros(session.costMicros),
+                  updated: <RelativeTime date={session.updatedAt} />,
+                }}
+                onOpen={() => onSelect(session.id)}
+              />
+            ))}
+          </RowList>
+          {page.moreError ? (
+            <ConsoleLoadError error={page.moreError} onRetry={() => void page.loadMore()} />
+          ) : page.nextCursor ? (
+            <div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page.loadingMore}
+                onClick={() => void page.loadMore()}
+              >
+                {page.loadingMore ? "Loading…" : "Show more"}
+              </Button>
+            </div>
+          ) : null}
+        </ConsoleQueryState>
       </DetailSection>
     </div>
   );
 }
 
+/** 30-day usage totals change slowly: a return to the tab rechecks them at most every 5 minutes. */
+export const AGENT_USAGE_STALE_MS = 5 * 60_000;
+
 /** The agent's chats and cost in the last 30 days, in total and per version. */
 export function AgentUsage({ agent, api }: { agent: Pick<OrgAgent, "id">; api: OrgAgentsApi }) {
-  const usage = useConsoleQuery((signal) => api.usage(agent.id, { signal }), [api, agent.id]);
-  const data = usage.data;
-  if (usage.error && !data) return <ConsoleLoadError error={usage.error} onRetry={usage.reload} />;
+  const usage = useConsoleRead("agent-usage", [], (signal) => api.usage(agent.id, { signal }), {
+    scope: agent.id,
+    staleTimeMs: AGENT_USAGE_STALE_MS,
+  });
+  return (
+    <ConsoleQueryState query={usage} skeleton={<AgentUsageBody data={null} />}>
+      <AgentUsageBody data={usage.data} />
+    </ConsoleQueryState>
+  );
+}
+
+function AgentUsageBody({ data }: { data: OrgAgentUsageResponse | null }) {
   return (
     <div className="flex flex-col gap-4">
       <StatGroup label="Last 30 days" columns={2}>

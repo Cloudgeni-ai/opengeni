@@ -1043,6 +1043,39 @@ describe("contracts", () => {
     ).toBe(false);
   });
 
+  test("a voice start keeps the person's account picks and Your GitHub repository", () => {
+    // The composer adds the github:personal pick whenever a Your GitHub
+    // repository is selected; a voice start from it must not be refused.
+    const parsed = CreateSessionRequest.parse({
+      startMode: "realtime",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/Cloudgeni-ai/opengeni",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          credentialBindingId: "00000000-0000-4000-8000-000000000010",
+          repositoryId: "9007199254740993",
+          access: "write",
+        },
+      ],
+      connectionAccounts: [
+        { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
+      ],
+    });
+    expect(parsed.connectionAccounts).toEqual([
+      { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
+    ]);
+    // A personal-resource attachment still needs a typed first turn.
+    expect(
+      CreateSessionRequest.safeParse({
+        startMode: "realtime",
+        personalResourceAttachment: { mode: "session", sharedOutputWarningVersion: 1 },
+      }).success,
+    ).toBe(false);
+  });
+
   test("accepts validated inline session skills", () => {
     const parsed = CreateSessionRequest.parse({
       initialMessage: "prepare release",

@@ -226,10 +226,14 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   it, or an explicit choice, into the turn as consent restricted to that exact
   session and connection, so another sender never inherits it. A turn without
   a signed-in initiating person (scheduled and service turns) gets no such
-  consent. Live membership, resource generation and effective
+  consent. One service turn is its owner's own: an Only me meeting summary
+  (`docs/recordings.md`), whose chat the database proved belongs to the
+  owner of that Only me meeting, freezes that owner's own accounts as their
+  first message in the chat would. Live membership, resource generation and effective
   personal-account policy still apply. Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
-  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`.
+  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
+  `apps/worker/test/meeting-summary-postgres.test.ts`.
 - **SUB-ELIG-06** Unknown or stale quota stays unknown. Missing metadata never
   manufactures exhaustion: an account with unknown quota is eligible and
   counts as able to serve. Ordinary primary/spread ordering applies equally
@@ -373,7 +377,9 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   a resume that finds no capacity waits on rather than ending the turn (D-54).
   Verification: `packages/db/test/helpers/subscription-core-conformance.ts`, `test/integration/subscription-core-codex-wait.integration.ts`, `apps/worker/test/subscription-core-codex-waits.test.ts`, `packages/db/test/subscription-core-codex-waits-postgres.test.ts`.
 - **SUB-WAIT-03** Waits survive worker loss, workflow continue-as-new and
-  replay of existing workflow histories. Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
+  replay of existing workflow histories. A parked wait sleeps in a fresh, short
+  workflow run, so waking it replays only a few events however long it has
+  waited. Verification: `test/integration/subscription-core-codex-wait.integration.ts`, `test/integration/temporal-workflow.integration.ts`.
 - **SUB-WAIT-04** Pause, resume and cancel are respected while waiting.
   Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
 - **SUB-WAIT-05** A wait that cannot be armed surfaces as an explicit,
@@ -661,15 +667,15 @@ The former shadow protocol had these isolation guarantees:
   only through its frozen initiating human and never through an empty subject.
   A personal (user-scope) pool is read as that human, as the legacy selector
   reads it; other pools never read personal rows;
-- its statements are SELECTs in one transaction, bounded by
-  `OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS` (default 250 ms, at most
-  1000 ms), and no statement starts after that deadline. The transaction is
+- its statements were SELECTs in one transaction, bounded by a 250 ms
+  timeout, and no statement started after that deadline. The transaction was
   `READ ONLY` for Codex. For Claude and SuperGrok, the credentials' row
   security records and removes its own transient capability row, exactly as
   legacy reads of those pools do, so those reads are not `READ ONLY`.
 
-`OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED=false` turns it off; it is on by
-default. It records only content-free data, in fixed-label metrics:
+It recorded only content-free data, in fixed-label metrics. Its former
+settings, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED` and
+`OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS`, are now ignored:
 
 - `opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`:
   whether the legacy account is inside the core's eligible set (security

@@ -162,6 +162,29 @@ if (previewParameters.get("scenario") === "keyboard-focus") {
   );
 }
 
+if (previewParameters.get("scenario") === "automation-runs") {
+  // Default is flooded by two automations, as in a workspace whose PR reviewer
+  // runs every few minutes. Their runs fold into one row each, so the next
+  // page of Default holds no new row until the runs end; the person's own
+  // chats are older than every run.
+  const run = (number: number, title: string, taskId: string, age: number): Session => ({
+    ...session(number, title, null, age),
+    metadata: { scheduledTaskId: taskId },
+  });
+  rows.splice(
+    rows.findIndex((row) => row.channelId === null),
+    1,
+    ...Array.from({ length: 140 }, (_, index) =>
+      index % 2 === 0
+        ? run(3000 + index, "PR reviewer: When a pull request opens", "pr-reviewer", index + 1)
+        : run(3000 + index, "Shadow PR reviewer", "shadow-reviewer", index + 1),
+    ),
+    ...Array.from({ length: 10 }, (_, index) =>
+      session(3200 + index, `Planning chat ${index + 1}`, null, 400 + index * 10),
+    ),
+  );
+}
+
 const siteConversationId = (number: number) =>
   `00000000-0000-4000-9000-${String(number).padStart(12, "0")}`;
 const usageSiteHtml = `<!doctype html><html><head><style>
@@ -242,7 +265,14 @@ if (sitesScenario) {
     session(7, "Pricing page copy", redesignId, 400),
     session(8, "Flaky checkout test", bugfixesId, 200),
     siteConversation(901, "Time filters across all graphs", usage, null, 2),
-    siteConversation(902, "Weekly active users by plan", usage, null, 180),
+    // `?splitApp=1`: one of the app's chats sits in another project.
+    siteConversation(
+      902,
+      "Weekly active users by plan",
+      usage,
+      previewParameters.get("splitApp") === "1" ? redesignId : null,
+      180,
+    ),
     siteConversation(903, "Export usage to CSV", usage, null, 2600),
     siteConversation(904, "Compare IPO filings", ipo, redesignId, 44),
   );
@@ -266,6 +296,19 @@ if (sitesScenario) {
       updatedAt: timeBefore(2880),
     },
   );
+  // `?manyApps=1`: three more apps, seven in all.
+  if (previewParameters.get("manyApps") === "1")
+    for (const [index, title] of [
+      "Churn dashboard",
+      "Roadmap tracker",
+      "Hiring pipeline",
+    ].entries())
+      createdSites.push({
+        siteId: `00000000-0000-4000-a000-00000000001${index}`,
+        title,
+        channelId: null,
+        updatedAt: timeBefore(3000 + index * 60),
+      });
   if (rowActionsScenario) {
     // A workstream whose agent spawned a chat, nested under it in the rail.
     const parent = rows.find((row) => row.title === "Slack community connection test")!;
@@ -819,7 +862,7 @@ export const client = {
   listChannels: async () =>
     [
       { id: redesignId, name: "Website redesign", position: 0 },
-      { id: bugfixesId, name: "Bugfixes", position: 1 },
+      { id: bugfixesId, name: "Bugfixes", position: 1, description: "Fixes for reported bugs." },
     ].map((project) => ({
       ...project,
       workspaceId,

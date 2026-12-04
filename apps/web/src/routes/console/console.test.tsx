@@ -62,6 +62,9 @@ const { ConsoleNewApiKeyRoute } = await import("./api-keys");
 const { ConsoleApiKeysRoute } = await import("./api-keys");
 const { ConsoleMembersRoute } = await import("./organization-pages");
 const { ConsoleSessionRoute } = await import("./session-detail");
+const { ConsoleWorkspacesRoute } = await import("./workspaces");
+const { RouterFrame } = await import("@/lib/list-search-test-router");
+const { forgetListSearches } = await import("@opengeni/react/app/lib/list-search");
 
 function session(index: number, reviewLevel: "full" | "metadata") {
   return {
@@ -257,25 +260,29 @@ let root: Root;
 
 let consoleAccess: "viewer" | "editor" | "full" = "full";
 
-async function render(node: ReactNode) {
+async function render(node: ReactNode, url = "/console") {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
     root.render(
       createElement(
-        ConsoleContext.Provider,
-        {
-          value: {
-            client: client as never,
-            organizationId,
-            organizationLabel: "Kontali",
-            search: { org: organizationId },
-            appWorkspaceId: workspaceId,
-            access: consoleAccess,
+        RouterFrame,
+        { url },
+        createElement(
+          ConsoleContext.Provider,
+          {
+            value: {
+              client: client as never,
+              organizationId,
+              organizationLabel: "Kontali",
+              search: { org: organizationId },
+              appWorkspaceId: workspaceId,
+              access: consoleAccess,
+            },
           },
-        },
-        node,
+          node,
+        ),
       ),
     );
   });
@@ -312,6 +319,7 @@ beforeEach(async () => {
   document.body.innerHTML = "";
   navigate.mockClear();
   for (const fn of Object.values(client)) fn.mockClear();
+  forgetListSearches();
 });
 
 describe("Console sessions", () => {
@@ -341,6 +349,72 @@ describe("Console sessions", () => {
     expect(container.textContent).toContain("user-2");
     const search = container.querySelector<HTMLInputElement>('input[aria-label="Search sessions"]');
     expect(search?.placeholder).toBe("Search people and workspaces");
+  });
+});
+
+describe("Console lists keep their search", () => {
+  function searchBox(label: string) {
+    const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    if (!input) throw new Error(`Missing search: ${label}`);
+    return input;
+  }
+  async function typeInto(input: HTMLInputElement, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      const key = Object.keys(input).find((property) => property.startsWith("__reactProps$"))!;
+      (
+        input as unknown as Record<
+          string,
+          { onChange: (event: { target: HTMLInputElement }) => void }
+        >
+      )[key]!.onChange({ target: input });
+    });
+  }
+
+  test("Sessions: Back and a session's ← Sessions find the same search", async () => {
+    reviewLevel = "full";
+    // The browser's Back lands on the list's address, which keeps the search.
+    await render(
+      createElement(ConsoleSessionsRoute),
+      `/console/sessions?org=${organizationId}&q=ada`,
+    );
+    expect(searchBox("Search sessions").value).toBe("ada");
+    expect(client.listConsoleSessions).toHaveBeenLastCalledWith(
+      organizationId,
+      expect.objectContaining({ q: "ada" }),
+    );
+    // Typing replaces the address rather than adding a history entry per key.
+    await typeInto(searchBox("Search sessions"), "refund");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replace: true, search: expect.objectContaining({ q: "refund" }) }),
+    );
+    await act(async () => root.unmount());
+
+    await render(createElement(ConsoleSessionRoute));
+    const back = [...container.querySelectorAll("button")].find(
+      (each) => each.textContent?.trim() === "Sessions",
+    );
+    await act(async () => back!.click());
+    await act(async () => root.unmount());
+    await render(createElement(ConsoleSessionsRoute), `/console/sessions?org=${organizationId}`);
+    expect(searchBox("Search sessions").value).toBe("refund");
+  });
+
+  test("Workspaces: the search and kind come back with the address", async () => {
+    await render(
+      createElement(ConsoleWorkspacesRoute),
+      `/console/workspaces?org=${organizationId}&q=nothing&kind=managed`,
+    );
+    expect(searchBox("Search workspaces").value).toBe("nothing");
+    expect(client.listConsoleWorkspaces).toHaveBeenLastCalledWith(
+      organizationId,
+      expect.objectContaining({ kind: "managed" }),
+    );
+    expect(container.textContent).not.toContain("Analysts");
+    await typeInto(searchBox("Search workspaces"), "ana");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replace: true, search: expect.objectContaining({ q: "ana" }) }),
+    );
   });
 });
 

@@ -33,7 +33,7 @@ export const ScopeSwitcherTrigger = forwardRef<
     >
       {compact ? null : (
         <Avatar size="sm" className="rounded-md">
-          <AvatarFallback className="rounded-md bg-brand-strong/25 text-2xs font-semibold text-brand">
+          <AvatarFallback className="rounded-md bg-brand-strong/25 text-2xs font-semibold text-fg-label">
             {icon}
           </AvatarFallback>
         </Avatar>

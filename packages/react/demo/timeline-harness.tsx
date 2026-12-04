@@ -7,12 +7,15 @@ import {
   groupTimeline,
   LightboxProvider,
   MessageTimeline,
+  OpenGeniProvider,
   TimelineRow,
   TooltipProvider,
   TurnSummary,
   type ActivityItem,
   type TimelineGroup,
+  type ToolRows,
 } from "@opengeni/react";
+import { MockOpenGeniClient } from "./mock";
 import {
   authNeededEvents,
   cancelledTurnEvents,
@@ -83,6 +86,8 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
      ?expand=all        — force every collapsible (rows + folded turns) open via
                           the real DisclosureDefaultsProvider context, and reveal
                           the renderer catalog so the whole matrix is on screen.
+     ?toolRows=static   — render with OpenGeniProvider `toolRows="static"`, so
+                          tool-call rows stay single lines (failed rows still open).
 
    These only seed initial state; the live components and animations are untouched.
    -------------------------------------------------------------------------- */
@@ -92,6 +97,8 @@ const params =
     : new URLSearchParams();
 const INITIAL_THEME: "dark" | "light" = params.get("theme") === "light" ? "light" : "dark";
 const FORCE_EXPAND_ALL = params.get("expand") === "all";
+const TOOL_ROWS: ToolRows = params.get("toolRows") === "static" ? "static" : "expandable";
+const client = new MockOpenGeniClient();
 
 function Harness() {
   const [theme, setTheme] = useState<"dark" | "light">(INITIAL_THEME);
@@ -335,7 +342,13 @@ function durationBetween(startedAt: string, endedAt: string): number | undefined
 }
 
 createRoot(document.getElementById("root")!).render(
-  <TooltipProvider>
-    <Harness />
-  </TooltipProvider>,
+  <OpenGeniProvider
+    client={client}
+    workspaceId="11111111-2222-4333-8444-555555555555"
+    toolRows={TOOL_ROWS}
+  >
+    <TooltipProvider>
+      <Harness />
+    </TooltipProvider>
+  </OpenGeniProvider>,
 );

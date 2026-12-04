@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE } from "@opengeni/contracts";
+import { ENTRA_SSO_REQUIRED_CODE } from "../auth/entra-sso-sign-in";
 import {
   ManagedPasskeyCeremony,
   ManagedPasskeySignInRequest,
@@ -37,6 +38,7 @@ import {
   verifyManagedPasskeySignIn,
 } from "../auth/managed-passkeys";
 import type { ManagedAuthNewSignupsGate } from "../auth/new-signups-gate";
+import { heedeoSignupRequestFrom, runWithHeedeoSignup } from "../auth/heedeo-signup";
 import { runWithSignupChallenge, verifySignupChallenge } from "../auth/signup-challenge";
 import { parseRequestBody } from "../http/request-body";
 import {
@@ -168,6 +170,9 @@ async function signInVerifiedPerson(
   }
   if (refusedCode === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
     return refusal(403, refusedCode, "This email can't sign in here");
+  }
+  if (refusedCode === ENTRA_SSO_REQUIRED_CODE) {
+    return refusal(403, refusedCode, "Your organization requires signing in with Microsoft");
   }
   if (!session?.token) {
     return refusal(403, "PASSKEY_SIGN_IN_REFUSED", "This account can't sign in right now");
@@ -537,15 +542,17 @@ export function registerManagedPasskeyRoutes(
       let user: { id: string } | null;
       try {
         user = await runManagedAuthProvider("passkey", () =>
-          runWithSignupChallenge(ceremony.signupChallengeVerified === true, () =>
-            internal.createUser(
-              {
-                id: userId,
-                email: passkeyOnlyAccountEmail(userId),
-                name: ceremony.name ?? "Passkey user",
-                emailVerified: true,
-              },
-              { method: "passkey" },
+          runWithHeedeoSignup(heedeoSignupRequestFrom(context.req.raw, request.heedeoToken), () =>
+            runWithSignupChallenge(ceremony.signupChallengeVerified === true, () =>
+              internal.createUser(
+                {
+                  id: userId,
+                  email: passkeyOnlyAccountEmail(userId),
+                  name: ceremony.name ?? "Passkey user",
+                  emailVerified: true,
+                },
+                { method: "passkey" },
+              ),
             ),
           ),
         );

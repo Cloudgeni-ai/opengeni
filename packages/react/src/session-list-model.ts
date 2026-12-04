@@ -16,6 +16,7 @@ import { modelDisplayName } from "@opengeni/sdk/model-display";
 import { findPickerRow, type PickerModelRow } from "./model-policy";
 import { sessionDisplayStatus, type SessionDisplayStatus } from "./session-status-model";
 import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
+import { formatRelativeTime } from "./lib/format";
 
 // Title ranking shared with the web command menu, so chat search on every
 // surface orders matches the same way.
@@ -363,40 +364,9 @@ export function groupSessionsForRail<T extends SessionListRow>(
   return { running, grouped };
 }
 
+/** The compact relative time a session row shows: "now", "5m", "3h", "2d", then "14 Aug". */
 export function relativeTimeLabel(t: OpenGeniText, value: string, now: Date = new Date()): string {
-  const timestamp = Date.parse(value);
-  if (Number.isNaN(timestamp)) {
-    return "";
-  }
-  const diffSeconds = Math.max(0, Math.floor((now.getTime() - timestamp) / 1000));
-  if (diffSeconds < 45) {
-    return "now";
-  }
-  // 45 to 59 seconds reads as a minute, never "0m".
-  const minutes = Math.max(1, Math.floor(diffSeconds / 60));
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-  // Past a day, count calendar days in the viewer's time zone, like the long
-  // form ("4 days ago"), so both read the same for the same chat.
-  const days = Math.max(1, localCalendarDaysBetween(new Date(timestamp), now));
-  if (days < 7) {
-    return `${days}d`;
-  }
-  return new Date(timestamp).toLocaleDateString(t.locale, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function localCalendarDaysBetween(from: Date, to: Date): number {
-  const start = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
-  const end = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
-  return Math.round((end - start) / 86_400_000);
+  return formatRelativeTime(t, value, now);
 }
 
 /** Codex subscription product ids are prefixed `codex/`. */

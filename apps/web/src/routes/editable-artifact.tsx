@@ -40,6 +40,8 @@ export function EditableArtifactRoute({
   artifactId: string;
   fromSession?: string | undefined;
   embedded?: boolean;
+  /** `slides`: the phone app's viewer, a presentation looked through slide by slide. */
+  presentationDisplay?: "editor" | "slides" | undefined;
 }>) {
   if (embedded) return <EditableArtifactContent {...params} embedded />;
   return (
@@ -60,7 +62,13 @@ function EditableArtifactContent({
   workspaceId,
   artifactId,
   embedded = false,
-}: Readonly<{ workspaceId: string; artifactId: string; embedded?: boolean }>) {
+  presentationDisplay,
+}: Readonly<{
+  workspaceId: string;
+  artifactId: string;
+  embedded?: boolean;
+  presentationDisplay?: "editor" | "slides" | undefined;
+}>) {
   const context = useAppContext();
   const insecureLoopback =
     absoluteApiBaseUrl.protocol === "http:" && isLoopbackHost(absoluteApiBaseUrl.hostname);
@@ -78,6 +86,7 @@ function EditableArtifactContent({
           context.accessContext,
         ])}
         showHeader={!embedded}
+        presentationDisplay={presentationDisplay}
         // No Download on a deployment that reports it cannot export: the
         // request would only pin a version and then be refused.
         downloadArtifact={

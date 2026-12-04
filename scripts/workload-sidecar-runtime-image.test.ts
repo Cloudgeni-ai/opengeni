@@ -18,7 +18,7 @@ test("sidecar images ship only self-contained bundles and their runtime assets",
   const dockerfile = await readFile(join(root, "docker/opengeni.Dockerfile"), "utf8");
   for (const name of ["artifact-outbox-dispatcher", "artifact-materializer"]) {
     const runtime = stage(dockerfile, name);
-    expect(runtime).toStartWith(`FROM oven/bun:\${BUN_VERSION}-slim AS ${name}`);
+    expect(runtime).toStartWith(`FROM server-runtime-base AS ${name}`);
     expect(runtime).toContain("USER bun");
     expect(runtime).toContain("NODE_ENV=production");
     expect(runtime).toContain("OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION");

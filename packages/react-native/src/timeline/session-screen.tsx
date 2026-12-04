@@ -30,7 +30,15 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
-import { ActivityIndicator, Alert, Pressable, Text, View, type TextInput } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  Text,
+  View,
+  type TextInput,
+} from "react-native";
 import { annotationHasNote } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
@@ -45,12 +53,14 @@ import {
   useNativeComposerAttachments,
   type NativeComposerAttachment,
 } from "../stored-file-image";
-import { SessionComposer, type SessionComposerProps } from "./composer";
+import { composerRestingBottom, SessionComposer, type SessionComposerProps } from "./composer";
+import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
 import {
   ApprovalStrip,
   HumanInputCard,
+  useApprovalStripCollapse,
   type ApprovalStripProps,
   type HumanInputCardProps,
 } from "./decisions";
@@ -83,6 +93,12 @@ import {
   InteractiveAnswerProvider,
   type InteractiveAnswerStore,
 } from "@opengeni/react/interactive-answer-model";
+import {
+  platformTouchGap,
+  platformTouchTarget,
+  touchTargetSlop,
+  TEXT_CONTROL_SLOP,
+} from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -305,6 +321,10 @@ function SessionScreenBody({
   const m = useNativeTimelineMessages();
   const signals = resolveAgentSignals(agentSignals);
   const { composer, queue, humanInput, approvals, control, attachments } = controller;
+  // A pinned approval arrives unfolded and folds once the reader scrolls the
+  // conversation, so the history it covers can be read; its bar stays until
+  // it is answered.
+  const [approvalsFolded, setApprovalsFolded] = useApprovalStripCollapse(approvals);
   // With the full client, each approval card reads the server's saved review
   // of its action after any review of the host's own: a Code Mode request
   // carries no inline arguments, so without it the card can't say what it does.
@@ -340,6 +360,10 @@ function SessionScreenBody({
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.
   const [composerHeight, setComposerHeight] = useState(120);
+  // iOS lifts the whole room with the host's live keyboard frame; Android
+  // keeps the composer's own lift, measured against the resized window.
+  const keyboardFrame = useNativeKeyboardFrame();
+  const liftFrame = Platform.OS === "android" ? null : keyboardFrame;
   const conversation = useMemo(
     () => conversationTimeline(controller.timeline, queue, composer),
     [controller.timeline, queue, composer],
@@ -432,238 +456,264 @@ function SessionScreenBody({
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.bg }}>
       {topBar}
-      <MessageTimeline
-        onAnnotate={composer.addAnnotation}
-        draftAnnotations={composer.annotations}
-        onDraftAnnotationSelect={composer.requestAnnotationReview}
-        annotationRevealRef={annotationReveal}
-        followLatestSignal={followLatestSignal}
-        {...timelineProps}
-        agentSignals={agentSignals}
-        hasOlder={controller.hasOlder}
-        loadingOlder={controller.loadingOlder}
-        onLoadOlder={controller.loadOlder}
-        contentInsetBottom={composerHeight + 20}
-        overlayInsetBottom={composerHeight}
-        renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
-        renderAuthNeeded={renderAuthNeeded}
-        renderUserAttachments={
-          timelineProps.renderUserAttachments ??
-          (client
-            ? (item) => (
-                <NativeMessageAttachments
-                  client={client}
-                  workspaceId={controller.workspaceId}
-                  sessionId={controller.sessionId}
-                  resources={item.resources}
-                />
-              )
-            : undefined)
-        }
-        items={items}
-        events={controller.events}
-        status={status}
-        pause={timelineLivePause(
-          queue.effectiveControl ?? controller.session.session?.effectiveControl,
-        )}
-        emptyState={
-          empty && failed ? (
-            <LoadFailure
-              message={loadFailureMessage(controller.error, m.connectionFailed)}
-              onRetry={() => void controller.refresh()}
-            />
-          ) : empty && controller.initialLoading ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
-              <ActivityIndicator color={theme.colors["fg-muted"]} />
-            </View>
-          ) : (
-            timelineProps.emptyState
-          )
-        }
-        trailing={
-          <>
-            {controller.admissionBlocked && !paused && controller.session.session ? (
-              <StuckCard
-                session={controller.session.session}
-                client={controller.client}
-                workspaceId={controller.workspaceId}
-                busy={composer.resuming || control.controlling}
-                onSessionChanged={async () => {
-                  await Promise.all([controller.session.refresh(), queue.refresh()]);
-                }}
-              />
-            ) : null}
-            {waitingOnInput ? (
-              <HumanInputCard
-                requests={humanInput.requests}
-                respondingRequestId={humanInput.respondingRequestId}
-                error={humanInput.mutationError?.message}
-                messages={humanInputMessages}
-                renderMarkdown={timelineProps.renderMarkdown}
-                onSubmit={(requestId, response) =>
-                  humanInput.respond(requestId, response).then(() => undefined)
-                }
-              />
-            ) : null}
-            {trailing}
-          </>
-        }
-      />
-      {(renderComposer ?? renderSharedComposer)({
-        floating: true,
-        onHeightChange: (height) => setComposerHeight(Math.round(height)),
-        onActionFeedback: composerSlots?.onActionFeedback,
-        value: composer.value,
-        onChangeText: composer.setValue,
-        // A quote without its note cannot be sent: Send opens that note instead
-        // of staying disabled with no reason given.
-        onSend: () => {
-          if (annotationsIncomplete) composer.requestAnnotationReview?.();
-          else {
-            followLatest();
-            void composer.send();
+      {/* The conversation and its floating composer share the room under the
+          host's top bar, which bounds how tall the composer's cards may grow.
+          With a live keyboard frame from the host, the room itself ends at the
+          keyboard, so both follow it frame by frame (an interactive dismissal
+          included) without re-measuring the composer. */}
+      <KeyboardLiftColumn
+        frame={liftFrame}
+        restingBottom={composerRestingBottom({ floating: true, ios: true, bottomInset })}
+        keyboardBottomOffset={keyboardBottomOffset ?? 0}
+        style={{ flex: 1 }}
+      >
+        <MessageTimeline
+          onAnnotate={composer.addAnnotation}
+          draftAnnotations={composer.annotations}
+          onDraftAnnotationSelect={composer.requestAnnotationReview}
+          annotationRevealRef={annotationReveal}
+          followLatestSignal={followLatestSignal}
+          {...timelineProps}
+          onReaderScrollStart={() => {
+            timelineProps.onReaderScrollStart?.();
+            if (approvals.length > 0) setApprovalsFolded(true);
+          }}
+          agentSignals={agentSignals}
+          hasOlder={controller.hasOlder}
+          loadingOlder={controller.loadingOlder}
+          onLoadOlder={controller.loadOlder}
+          contentInsetBottom={composerHeight + 20}
+          overlayInsetBottom={composerHeight}
+          renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
+          renderAuthNeeded={renderAuthNeeded}
+          renderUserAttachments={
+            timelineProps.renderUserAttachments ??
+            (client
+              ? (item) => (
+                  <NativeMessageAttachments
+                    client={client}
+                    workspaceId={controller.workspaceId}
+                    sessionId={controller.sessionId}
+                    resources={item.resources}
+                  />
+                )
+              : undefined)
           }
-        },
-        // The other choice beside Send while the agent works: Queue when
-        // Send steers, Steer when Send queues.
-        alternateSend: composer.alternateSend ?? null,
-        ...(composer.sendAlternate
-          ? {
-              onAlternateSend: () => {
-                if (annotationsIncomplete) {
-                  composer.requestAnnotationReview?.();
-                  return;
-                }
-                followLatest();
-                void composer.sendAlternate?.();
-              },
-            }
-          : {}),
-        canSend: (composer.canSend || (annotationsIncomplete && !composer.sending)) && !busy,
-        sending: composer.sending,
-        running: controller.runActive,
-        paused: paused,
-        pauseBusy: composer.pausing || composer.resuming,
-        onPause: () => void composer.pause(),
-        onResume: () => void composer.resume(),
-        onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
-        onPasteImages: (files) => void attachments.addFiles(files),
-        renderLeading: composerSlots?.renderLeading,
-        options: composerSlots?.options,
-        placeholder: composerSlots?.placeholder,
-        bottomInset: bottomInset,
-        keyboardBottomOffset: keyboardBottomOffset,
-        inputRef: composerInput,
-        messages: composerSlots?.messages,
-        voice: composerSlots?.voice,
-        call: composerSlots?.call,
-        below: composer.draftConflict ? (
-          <DraftConflictStrip
-            messages={composerSlots?.messages}
-            onResolve={(choice) => void composer.resolveDraftConflict(choice)}
-          />
-        ) : null,
-        header: (
-          <>
-            {composerSlots?.header}
-            <AttachmentChips
-              attachments={attachments}
-              restoredResources={composer.restoredResources}
-              onRemoveRestoredResource={composer.removeRestoredResource}
-              fileSource={composer.fileSource}
-            />
-            {draftAnnotations.length > 0 && composer.removeAnnotation ? (
-              <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
-                <AnnotationsChip
-                  annotations={draftAnnotations}
-                  onPress={() => composer.requestAnnotationReview?.()}
-                  onClear={() => {
-                    const removeAll = () => {
-                      for (const annotation of draftAnnotations) {
-                        composer.removeAnnotation?.(annotation.id);
-                      }
-                    };
-                    // Bare quotes go at once; written notes are worth one confirm,
-                    // since the × sits right beside the chip.
-                    if (!draftAnnotations.some((item) => annotationHasNote(item.note))) {
-                      removeAll();
-                      return;
-                    }
-                    Alert.alert(
-                      t("native.timeline.annotations.removeAllTitle", {
-                        count: draftAnnotations.length,
-                      }),
-                      t("native.timeline.annotations.removeAllMessage", {
-                        count: draftAnnotations.filter((item) => annotationHasNote(item.note))
-                          .length,
-                      }),
-                      [
-                        { text: t("native.timeline.annotations.cancel"), style: "cancel" },
-                        {
-                          text: t("native.timeline.annotations.removeAllConfirm"),
-                          style: "destructive",
-                          onPress: removeAll,
-                        },
-                      ],
-                    );
+          items={items}
+          events={controller.events}
+          status={status}
+          pause={timelineLivePause(
+            queue.effectiveControl ?? controller.session.session?.effectiveControl,
+          )}
+          emptyState={
+            empty && failed ? (
+              <LoadFailure
+                message={loadFailureMessage(controller.error, m.connectionFailed)}
+                onRetry={() => void controller.refresh()}
+              />
+            ) : empty && controller.initialLoading ? (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <ActivityIndicator color={theme.colors["fg-muted"]} />
+              </View>
+            ) : timelineProps.emptyState !== undefined ? (
+              timelineProps.emptyState
+            ) : (
+              // Never blank: a chat with nothing said yet (one whose only call ended
+              // before anyone spoke, say) reads as an empty conversation, as on the web.
+              <EmptyConversation />
+            )
+          }
+          trailing={
+            <>
+              {controller.admissionBlocked && !paused && controller.session.session ? (
+                <StuckCard
+                  session={controller.session.session}
+                  client={controller.client}
+                  workspaceId={controller.workspaceId}
+                  busy={composer.resuming || control.controlling}
+                  onSessionChanged={async () => {
+                    await Promise.all([controller.session.refresh(), queue.refresh()]);
                   }}
                 />
-              </View>
-            ) : null}
-          </>
-        ),
-        above: (
-          <>
-            <QueueDock
-              queue={queue}
-              composer={composer}
-              singleSend={composer.singleSend === true}
-              fileSource={composer.fileSource ?? attachments.fileSource}
-              onComposerFocus={() => composerInput.current?.focus()}
-              onReviewAnnotations={setQueuedReview}
-              leading={
-                signals.goal || signals.agents || signals.commands ? (
-                  <SessionSignals
-                    goal={signals.goal ? controller.goal : null}
-                    agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
-                    commandsCount={
-                      signals.commands
-                        ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
-                        : 0
-                    }
-                    onOpenSession={timelineProps.onOpenSession}
-                    models={models}
-                    readOnly={status === "failed" || status === "cancelled" || controller.archived}
-                    renderCommands={() =>
-                      client ? (
-                        <NativeSessionCommands
-                          client={client}
-                          workspaceId={controller.workspaceId}
-                          sessionId={controller.sessionId}
-                        />
-                      ) : null
-                    }
-                  />
-                ) : null
+              ) : null}
+              {waitingOnInput ? (
+                <HumanInputCard
+                  requests={humanInput.requests}
+                  respondingRequestId={humanInput.respondingRequestId}
+                  error={humanInput.mutationError?.message}
+                  messages={humanInputMessages}
+                  renderMarkdown={timelineProps.renderMarkdown}
+                  onSubmit={(requestId, response) =>
+                    humanInput.respond(requestId, response).then(() => undefined)
+                  }
+                />
+              ) : null}
+              {trailing}
+            </>
+          }
+        />
+        {(renderComposer ?? renderSharedComposer)({
+          floating: true,
+          // The lifted room already clears the keyboard.
+          ...(liftFrame ? { liftWithKeyboard: false } : {}),
+          onHeightChange: (height) => setComposerHeight(Math.round(height)),
+          onActionFeedback: composerSlots?.onActionFeedback,
+          value: composer.value,
+          onChangeText: composer.setValue,
+          // A quote without its note cannot be sent: Send opens that note instead
+          // of staying disabled with no reason given.
+          onSend: () => {
+            if (annotationsIncomplete) composer.requestAnnotationReview?.();
+            else {
+              followLatest();
+              void composer.send();
+            }
+          },
+          // The other choice beside Send while the agent works: Queue when
+          // Send steers, Steer when Send queues.
+          alternateSend: composer.alternateSend ?? null,
+          ...(composer.sendAlternate
+            ? {
+                onAlternateSend: () => {
+                  if (annotationsIncomplete) {
+                    composer.requestAnnotationReview?.();
+                    return;
+                  }
+                  followLatest();
+                  void composer.sendAlternate?.();
+                },
               }
+            : {}),
+          canSend: (composer.canSend || (annotationsIncomplete && !composer.sending)) && !busy,
+          sending: composer.sending,
+          running: controller.runActive,
+          paused: paused,
+          pauseBusy: composer.pausing || composer.resuming,
+          onPause: () => void composer.pause(),
+          onResume: () => void composer.resume(),
+          onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
+          onPasteImages: (files) => void attachments.addFiles(files),
+          renderLeading: composerSlots?.renderLeading,
+          options: composerSlots?.options,
+          placeholder: composerSlots?.placeholder,
+          bottomInset: bottomInset,
+          keyboardBottomOffset: keyboardBottomOffset,
+          inputRef: composerInput,
+          messages: composerSlots?.messages,
+          voice: composerSlots?.voice,
+          call: composerSlots?.call,
+          below: composer.draftConflict ? (
+            <DraftConflictStrip
+              messages={composerSlots?.messages}
+              onResolve={(choice) => void composer.resolveDraftConflict(choice)}
             />
-            {/* The pause's other approvals stay up while a decision resumes the turn. */}
-            {approvals.length > 0 && approvalsDecidable(status) ? (
-              <ApprovalStrip
-                approvals={approvals}
-                messages={approvalMessages}
-                loadReview={approvalReviews}
-                onDecide={(id, decision, answer) =>
-                  (decision === "approve"
-                    ? control.approve(id, undefined, answer)
-                    : control.reject(id)
-                  ).then(() => undefined)
+          ) : null,
+          header: (
+            <>
+              {composerSlots?.header}
+              <AttachmentChips
+                attachments={attachments}
+                restoredResources={composer.restoredResources}
+                onRemoveRestoredResource={composer.removeRestoredResource}
+                fileSource={composer.fileSource}
+              />
+              {draftAnnotations.length > 0 && composer.removeAnnotation ? (
+                <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
+                  <AnnotationsChip
+                    annotations={draftAnnotations}
+                    onPress={() => composer.requestAnnotationReview?.()}
+                    onClear={() => {
+                      const removeAll = () => {
+                        for (const annotation of draftAnnotations) {
+                          composer.removeAnnotation?.(annotation.id);
+                        }
+                      };
+                      // Bare quotes go at once; written notes are worth one confirm,
+                      // since the × sits right beside the chip.
+                      if (!draftAnnotations.some((item) => annotationHasNote(item.note))) {
+                        removeAll();
+                        return;
+                      }
+                      Alert.alert(
+                        t("native.timeline.annotations.removeAllTitle", {
+                          count: draftAnnotations.length,
+                        }),
+                        t("native.timeline.annotations.removeAllMessage", {
+                          count: draftAnnotations.filter((item) => annotationHasNote(item.note))
+                            .length,
+                        }),
+                        [
+                          { text: t("native.timeline.annotations.cancel"), style: "cancel" },
+                          {
+                            text: t("native.timeline.annotations.removeAllConfirm"),
+                            style: "destructive",
+                            onPress: removeAll,
+                          },
+                        ],
+                      );
+                    }}
+                  />
+                </View>
+              ) : null}
+            </>
+          ),
+          above: (
+            <>
+              <QueueDock
+                queue={queue}
+                composer={composer}
+                singleSend={composer.singleSend === true}
+                fileSource={composer.fileSource ?? attachments.fileSource}
+                onComposerFocus={() => composerInput.current?.focus()}
+                onReviewAnnotations={setQueuedReview}
+                leading={
+                  signals.goal || signals.agents || signals.commands ? (
+                    <SessionSignals
+                      goal={signals.goal ? controller.goal : null}
+                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
+                      commandsCount={
+                        signals.commands
+                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
+                          : 0
+                      }
+                      onOpenSession={timelineProps.onOpenSession}
+                      models={models}
+                      readOnly={
+                        status === "failed" || status === "cancelled" || controller.archived
+                      }
+                      renderCommands={() =>
+                        client ? (
+                          <NativeSessionCommands
+                            client={client}
+                            workspaceId={controller.workspaceId}
+                            sessionId={controller.sessionId}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : null
                 }
               />
-            ) : null}
-          </>
-        ),
-      })}
+              {/* The pause's other approvals stay up while a decision resumes the turn. */}
+              {approvals.length > 0 && approvalsDecidable(status) ? (
+                <ApprovalStrip
+                  approvals={approvals}
+                  collapsed={approvalsFolded}
+                  onCollapsedChange={setApprovalsFolded}
+                  messages={approvalMessages}
+                  loadReview={approvalReviews}
+                  onDecide={(id, decision, answer) =>
+                    (decision === "approve"
+                      ? control.approve(id, undefined, answer)
+                      : control.reject(id)
+                    ).then(() => undefined)
+                  }
+                />
+              ) : null}
+            </>
+          ),
+        })}
+      </KeyboardLiftColumn>
       <AnnotationsSheet
         open={reviewOpen}
         onClose={closeReview}
@@ -722,12 +772,48 @@ function loadFailureMessage(error: Error | null, connectionFailed: string): stri
   return error.message;
 }
 
+/** The built-in empty state; a host replaces it by passing its own `emptyState`. */
+function EmptyConversation() {
+  const theme = useNativeTimelineTheme();
+  const m = useNativeTimelineMessages();
+  return (
+    <View
+      accessible
+      accessibilityRole="summary"
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8, padding: 24 }}
+    >
+      <Icon scaleWithText name="messages-square" size={20} color={theme.colors["fg-muted"]} />
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: 15,
+          color: theme.colors.fg,
+          textAlign: "center",
+        }}
+      >
+        {m.emptyTitle}
+      </Text>
+      <Text
+        style={{
+          ...fontStyle(theme),
+          fontSize: 13,
+          lineHeight: 18,
+          color: theme.colors["fg-muted"],
+          textAlign: "center",
+        }}
+      >
+        {m.emptyBody}
+      </Text>
+    </View>
+  );
+}
+
 function LoadFailure({ message, onRetry }: { message?: string | undefined; onRetry: () => void }) {
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
-      <Icon name="circle-alert" size={20} color={theme.colors["status-failed"]} />
+      <Icon scaleWithText name="circle-alert" size={20} color={theme.colors["status-failed"]} />
       <Text style={{ ...fontStyle(theme, 500), fontSize: 15, color: theme.colors.fg }}>
         {m.loadFailedTitle}
       </Text>
@@ -840,7 +926,7 @@ function StuckCard({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name={approved ? "clock-3" : "circle-alert"} size={16} color={tone} />
+        <Icon scaleWithText name={approved ? "clock-3" : "circle-alert"} size={16} color={tone} />
         <Text style={{ ...fontStyle(theme, 600), fontSize: 15, color: c.fg, flexShrink: 1 }}>
           {machine
             ? t("sessionAdmission.needsDifferentMachineTitle")
@@ -1015,12 +1101,15 @@ export function AttachmentChips({
       ? attachments.remove(item.id)
       : onRemoveRestoredResource?.(item.restoredIndex);
   if (items.length === 0) return null;
+  // On Android a ✕'s 48 dp frame reaches 10 dp past its tile's corner; the
+  // next tile starts 8 dp beyond that (Material's spacing between targets).
+  const spaced = platformTouchGap() > 0;
   return (
     <View
       style={{
         flexDirection: "row",
         flexWrap: "wrap",
-        gap: 6,
+        gap: spaced ? REMOVE_FRAME_OVERHANG + platformTouchGap() : 6,
         paddingHorizontal: 12,
         paddingTop: 10,
       }}
@@ -1137,29 +1226,13 @@ export function AttachmentChips({
                   </View>
                 ) : null}
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
+              <RemoveAttachmentButton
+                placement="corner"
                 accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                   name: item.name,
                 })}
                 onPress={() => remove(item)}
-                hitSlop={8}
-                style={{
-                  position: "absolute",
-                  top: -6,
-                  right: -6,
-                  width: 20,
-                  height: 20,
-                  borderRadius: 10,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: c.fg,
-                  borderWidth: 1.5,
-                  borderColor: c["surface-1"],
-                }}
-              >
-                <Icon name="x" size={10} color={c.bg} />
-              </Pressable>
+              />
             </View>
           );
         }
@@ -1177,6 +1250,7 @@ export function AttachmentChips({
             }}
           >
             <Pressable
+              hitSlop={TEXT_CONTROL_SLOP}
               accessibilityRole="button"
               accessibilityLabel={
                 failed
@@ -1213,21 +1287,83 @@ export function AttachmentChips({
                 </Text>
               ) : null}
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            <RemoveAttachmentButton
+              placement="inline"
               accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                 name: item.name,
               })}
               onPress={() => remove(item)}
-              hitSlop={6}
-              style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
-            >
-              <Icon name="x" size={12} color={c["fg-subtle"]} />
-            </Pressable>
+            />
           </View>
         );
       })}
     </View>
+  );
+}
+
+/** The remove control's round mark, the same on a picture's corner and in a file's chip. */
+const REMOVE_MARK = 20;
+/** Where a picture's remove mark sits on Android: just inside its corner. */
+const REMOVE_CORNER_INSET = 4;
+/**
+ * How far a picture's 48 dp remove frame reaches past its tile on Android:
+ * half the frame, less the mark's half and its inset.
+ */
+const REMOVE_FRAME_OVERHANG = 48 / 2 - REMOVE_MARK / 2 - REMOVE_CORNER_INSET;
+
+/**
+ * Removes one draft attachment. One look for every kind: a small round mark
+ * on the surface colour with the border and a muted ×, sitting on a picture's
+ * corner or at the end of a file's chip, with a whole touch target centred on
+ * the mark (44 pt on iOS, 48 dp on Android). On iOS a picture's mark sits on
+ * its corner; on Android just inside it, so the larger frame stays clear of
+ * the next tile.
+ */
+function RemoveAttachmentButton({
+  placement,
+  accessibilityLabel,
+  onPress,
+}: {
+  placement: "corner" | "inline";
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const frame = placement === "corner" ? REMOVE_MARK : 28;
+  const spaced = platformTouchGap() > 0;
+  const corner = spaced ? REMOVE_CORNER_INSET : -6;
+  return (
+    <Pressable
+      testID="remove-attachment"
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      hitSlop={touchTargetSlop(frame, frame, platformTouchTarget())}
+      style={{
+        width: frame,
+        height: frame,
+        alignItems: "center",
+        justifyContent: "center",
+        ...(placement === "corner" ? { position: "absolute", top: corner, right: corner } : {}),
+      }}
+    >
+      <View
+        testID="remove-attachment-mark"
+        style={{
+          width: REMOVE_MARK,
+          height: REMOVE_MARK,
+          borderRadius: REMOVE_MARK / 2,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: c["surface-1"],
+          borderWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        <Icon name="x" size={12} color={c["fg-muted"]} />
+      </View>
+    </Pressable>
   );
 }
 
@@ -1258,14 +1394,14 @@ function DraftConflictStrip(props: {
       </Text>
       <Pressable
         accessibilityRole="button"
-        hitSlop={10}
+        hitSlop={TEXT_CONTROL_SLOP}
         onPress={() => props.onResolve("use_remote")}
       >
         <Text style={{ ...text, textDecorationLine: "underline" }}>{messages.useOtherDraft}</Text>
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        hitSlop={10}
+        hitSlop={TEXT_CONTROL_SLOP}
         onPress={() => props.onResolve("keep_mine")}
       >
         <Text

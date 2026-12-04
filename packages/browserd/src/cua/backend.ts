@@ -72,6 +72,10 @@ type Target = {
   /** A macOS window that is minimized or whose app is hidden: reading it
    * first brings it back on screen, behind the person's front window. */
   restorable: boolean;
+  /** A Windows window that is minimized: parked by Windows far off screen
+   * until restored. A packaged app (Calculator, Settings) leaves its old
+   * frame parked there while a launch shows it in a new one. */
+  parked: boolean;
 };
 type Frame = {
   targetId: string;
@@ -149,6 +153,16 @@ const SETTLE_TEXT_MAX_MS = 2_500;
  * that finishes is seen within about a tenth of a second. */
 const SETTLE_POLL_MS = 100;
 
+/** Chromium on macOS builds the accessibility of its pages only once an
+ * assistive client first reads the app, and keeps rebuilding it for a few
+ * seconds afterwards (a heading gains its level, an element is replaced).
+ * A page element pressed meanwhile reports the press delivered, but the
+ * page never acts on it. So the first reading of such an app's window is
+ * read again until two readings agree, for up to this long, before it is
+ * returned; a press on its elements then lands. Each app pays this once. */
+const FIRST_READ_SETTLE_MAX_MS = 5_000;
+const FIRST_READ_POLL_MS = 250;
+
 /** CUA owns OS delivery. Opengeni owns authority, receipts and public media.
  * Every call is serialized, including preview captures and shutdown. */
 export class CuaComputerBackend implements ComputerBackend {
@@ -174,6 +188,12 @@ export class CuaComputerBackend implements ComputerBackend {
   /** Readings the app did not answer (see unansweredObservation). They show
    * no focused element, so keys are not sent on them. */
   private readonly unansweredReadings = new WeakSet<ComputerBackendObservation>();
+  /** Readings of a window whose app is Chromium-based (CUA's
+   * web_content_takes_press): its page accessibility is built lazily. */
+  private readonly webContentReadings = new WeakSet<ComputerBackendObservation>();
+  /** The processes of the Chromium-based apps whose first reading was
+   * already read until it settled (see FIRST_READ_SETTLE_MAX_MS). */
+  private readonly settledWebApps = new Set<number>();
   /** CUA's element token behind each ref of a window's latest reading. CUA
    * accepts only the tokens of a window's latest snapshot; a ref outlives
    * readings for as long as its element stays (see stabilizeRefs). */
@@ -296,7 +316,11 @@ export class CuaComputerBackend implements ComputerBackend {
         options.parentPid ?? procParentPid,
         await runStepsStopsAtStaleTokens(runtime),
         options.launchWindowWaitMs ??
-          (platform === "macos" ? MACOS_LAUNCH_WINDOW_WAIT_MS : LAUNCH_WINDOW_WAIT_MS),
+          (platform === "macos"
+            ? MACOS_LAUNCH_WINDOW_WAIT_MS
+            : platform === "windows"
+              ? WINDOWS_LAUNCH_WINDOW_WAIT_MS
+              : LAUNCH_WINDOW_WAIT_MS),
         platform === "macos" ? (options.macWindows ?? null) : null,
         platform === "windows" ? (options.frontWindow ?? null) : null,
         platform === "macos" ? (options.personInput ?? null) : null,
@@ -389,7 +413,7 @@ export class CuaComputerBackend implements ComputerBackend {
   observe(targetId: string): Promise<ComputerBackendObservation> {
     return this.run(async () => {
       const observation = await this.whileOnScreen(false, () =>
-        this.readOnScreen(targetId, () => this.observeTarget(targetId)),
+        this.readOnScreen(targetId, () => this.observeSettledApp(targetId)),
       );
       const personInputSecondsAgo = this.recentPersonInput();
       return personInputSecondsAgo === undefined
@@ -775,6 +799,30 @@ export class CuaComputerBackend implements ComputerBackend {
     const again = await this.observeTarget(targetId).catch(() => null);
     if (!again && latest) this.recentObservations.set(targetId, recent);
     return again;
+  }
+
+  /** A reading of the window, read again until two readings agree when it
+   * is the first of a Chromium-based app (see FIRST_READ_SETTLE_MAX_MS).
+   * Each reading taken meanwhile replaces the one before it, so the refs
+   * the caller gets come from the settled tree. */
+  private async observeSettledApp(targetId: string): Promise<ComputerBackendObservation> {
+    let reading = await this.observeTarget(targetId);
+    const pid = reading.target.processId;
+    if (!this.webContentReadings.has(reading) || pid === null || this.settledWebApps.has(pid))
+      return reading;
+    this.settledWebApps.add(pid);
+    while (this.settledWebApps.size > 64)
+      this.settledWebApps.delete(this.settledWebApps.values().next().value!);
+    const start = Date.now();
+    while (Date.now() + FIRST_READ_POLL_MS < start + FIRST_READ_SETTLE_MAX_MS) {
+      await new Promise((resolve) => setTimeout(resolve, FIRST_READ_POLL_MS));
+      const again = await this.rereadInPlace(reading);
+      if (again?.target.id !== reading.target.id) break;
+      const settled = sameTree(reading, again);
+      reading = again;
+      if (settled) break;
+    }
+    return reading;
   }
 
   /** After an element action macOS did not confirm: the window's reading if
@@ -1206,6 +1254,7 @@ export class CuaComputerBackend implements ComputerBackend {
         appName: window.app_name,
         onScreen,
         restorable,
+        parked: this.identity.platform === "windows" && parkedWindowsWindow(window),
         native: {
           id,
           targetGeneration: old?.native.targetGeneration ?? randomUUID(),
@@ -1841,6 +1890,7 @@ export class CuaComputerBackend implements ComputerBackend {
     this.observations.set(targetId, observation);
     this.progress.set(observation, signs);
     this.documents.set(observation, document);
+    if (state.web_content_takes_press === true) this.webContentReadings.add(observation);
     while (this.observations.size > 32)
       this.observations.delete(this.observations.keys().next().value!);
     const recent = (this.recentObservations.get(targetId) ?? []).slice(-(RECENT_OBSERVATIONS - 1));
@@ -2718,20 +2768,35 @@ export class CuaComputerBackend implements ComputerBackend {
         this.identity.platform === "macos" && launched.pid !== null
           ? started + MACOS_LAUNCH_REOPEN_AFTER_MS
           : Number.POSITIVE_INFINITY;
+      // On Windows, a launch can find its app's windows before the one it
+      // shows: a packaged app's old frame parked off screen while minimized,
+      // or a frame of one that closed, kept a moment with nothing in it. Its
+      // own window follows shortly, so the launch waits for a window that is
+      // on screen and has something to read, and falls back to a parked one
+      // that does only when none comes.
+      const windows = this.identity.platform === "windows";
+      let parkedReading: ComputerBackendObservation | null = null;
       for (let attempt = 0; ; attempt++) {
         const current = launched;
         const found = await this.run(async () => {
-          const windows = await this.launchedWindows(current, command.targetId);
-          for (const windowTarget of windows) {
+          const candidates = await this.launchedWindows(current, command.targetId);
+          let parked: ComputerBackendObservation | null = null;
+          for (const windowTarget of candidates) {
             const reading = await this.observeTarget(windowTarget).catch(() => null);
-            if (reading) return { windows: windows.length, reading };
+            if (!reading) continue;
+            if (!windows) return { windows: candidates.length, reading, parked };
+            if (reading.roots.length === 0) continue;
+            if (!this.targetsById.get(windowTarget)?.parked)
+              return { windows: candidates.length, reading, parked };
+            parked ??= reading;
           }
-          return { windows: windows.length, reading: null };
+          return { windows: candidates.length, reading: null, parked };
         });
         if (found.reading) return found.reading;
-        // A window that exists but cannot be read will not become readable by
-        // waiting for it.
-        if (found.windows > 0) break;
+        parkedReading = found.parked ?? parkedReading;
+        // Elsewhere, a window that exists but cannot be read will not become
+        // readable by waiting for it.
+        if (found.windows > 0 && !windows) break;
         const now = performance.now();
         const remaining = deadline - now;
         if (remaining <= 0 || this.closing) break;
@@ -2751,7 +2816,7 @@ export class CuaComputerBackend implements ComputerBackend {
       // No window of the app: the action's own target is not the app's (it
       // would have been found), so observing it would pass another app's
       // window off as the launched one.
-      return null;
+      return parkedReading;
     } catch {
       return null;
     }
@@ -2786,9 +2851,14 @@ export class CuaComputerBackend implements ComputerBackend {
       .filter((target) => ownsWindow(target.processId))
       .map((target) => target.id);
     const found = new Set([...reported, ...owned]);
+    // A window parked off screen comes after every one that is shown.
+    const shownFirst = [...found].sort(
+      (left, right) =>
+        Number(this.targetsById.get(left)!.parked) - Number(this.targetsById.get(right)!.parked),
+    );
     const candidates = found.has(preferred)
-      ? [preferred, ...[...found].filter((id) => id !== preferred)]
-      : [...found];
+      ? [preferred, ...shownFirst.filter((id) => id !== preferred)]
+      : shownFirst;
     const inner = (id: string) => this.sheetHosts(this.targetsById.get(id)!).length > 0;
     return [...candidates.filter((id) => !inner(id)), ...candidates.filter((id) => inner(id))];
   }
@@ -2920,6 +2990,20 @@ const NAMED_STEP_FIND_MS = 1_000;
 /** Roles pressed alike: CUA's step that names one may use the one element
  * of the other with that name, once the window has settled. */
 const PRESSED_ALIKE_ROLES: ReadonlySet<string> = new Set(["button", "link"]);
+
+/** Whether two readings of a window show the same elements in the same
+ * order, with the same roles, names, values, states and actions, wherever
+ * each sits and whichever refs they carry. */
+function sameTree(a: ComputerBackendObservation, b: ComputerBackendObservation): boolean {
+  const content = (node: InteractionSemanticNodeValue) =>
+    JSON.stringify(node, (key, value: unknown) =>
+      key === "bounds" || key === "ref" ? undefined : value,
+    );
+  return (
+    a.roots.length === b.roots.length &&
+    a.roots.every((node, index) => content(node) === content(b.roots[index]!))
+  );
+}
 
 /** CUA's ambiguity message, worded for an action here: CUA's lookup can take
  * an `nth`, while an action here names one element of several by its ref.
@@ -3108,6 +3192,16 @@ function isCuaWorkerApp(appName: string | null | undefined): boolean {
   return appName?.replace(/\.exe$/i, "").toLowerCase() === CUA_WORKER_APP;
 }
 
+/** Windows parks a minimized window near (-32000, -32000); newer CUA also
+ * reports it as not on screen. */
+const WINDOWS_PARKED_COORDINATE = -30_000;
+function parkedWindowsWindow(window: ListedWindow): boolean {
+  return (
+    window.is_on_screen === false ||
+    (window.bounds.x <= WINDOWS_PARKED_COORDINATE && window.bounds.y <= WINDOWS_PARKED_COORDINATE)
+  );
+}
+
 /** A Linux process's parent from /proc, or null when it cannot be read. */
 function procParentPid(pid: number): number | null {
   try {
@@ -3130,6 +3224,9 @@ const MACOS_LAUNCH_WINDOW_WAIT_MS = 6_000;
 /** How long a launched macOS app may show no window before it is reopened. */
 const MACOS_LAUNCH_REOPEN_AFTER_MS = 2_000;
 const LAUNCH_WINDOW_WAIT_MS = 1_000;
+/** A packaged Windows app shows its window through a separate frame host,
+ * seconds after the launch on a busy machine. */
+const WINDOWS_LAUNCH_WINDOW_WAIT_MS = 5_000;
 const LAUNCH_WINDOW_FAST_POLL_MS = 250;
 const LAUNCH_WINDOW_SLOW_POLL_MS = 500;
 

@@ -1,5 +1,40 @@
 # @opengeni/network
 
+## 6.45.1
+
+## 6.45.0
+
+### Minor Changes
+
+- 1809c7c: A model server on the same computer works with locally run Opengeni without other setup. The single-machine and local Kubernetes profiles accept `http` and private, LAN and localhost OpenAI-compatible model endpoints, through the new `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers model endpoints only (other integrations keep their own setting) and keeps link-local and cloud metadata addresses refused. When Opengeni runs in a container, a loopback model URL (`localhost`, `127.0.0.1`, `::1`) is tried in the container first and, when nothing answers there, dialed at the computer it runs on, keeping its URL and `Host` header: at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` (a hostname or IP; the single-machine profile sets the node's IP), or at `host.docker.internal` (Podman: `host.containers.internal`) where it resolves. Opengeni's own ports go straight to the computer, so a model server on 8000 is not shadowed by the API. A model server inside the container or sharing its network keeps working as before. If nothing answers on the computer either, connecting says to check the server runs and listens on more than the computer's own localhost. `@opengeni/network` adds `modelEndpointFetch`, `modelEndpointPrivateNetworkAllowed`, `modelEndpointLocalhostReroute` and `LocalhostRerouteUnreachableError`. Hosted deployments are unchanged and stay public-HTTPS-only.
+
+## 6.44.0
+
+### Minor Changes
+
+- b2df3ed: OpenAI-compatible model endpoints can be connected without an API key, for servers such as Ollama, LM Studio, vLLM and llama.cpp that need none: `apiKey` is optional on `createOrganizationCompatibleEndpoint`, a workspace endpoint accepts an empty key, and such an endpoint's setup check, model listing reads and model calls carry no `Authorization` header. A key can be added later, or removed with an empty key, through `replaceOrganizationCompatibleEndpointKey`. Deployments that allow private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, usually self-hosted) also accept `http` and private, LAN and localhost base URLs, through the same DNS-pinned transport (new `requireHttpsUnlessPrivateNetworkAllowed` option and `allowsPrivateNetworkTargets` in `@opengeni/network`). Hosted deployments stay public-HTTPS-only and now explain that Opengeni's servers call the URL, so `localhost` and private addresses mean Opengeni's network, not the person's. The server decides which addresses it accepts (`compatibleModelBaseUrlRefusal` in `@opengeni/core`); `CompatibleModelBaseUrl` checks only the URL's shape.
+
+### Patch Changes
+
+- bf58405: Turns start faster. An OpenAI or Azure OpenAI turn now opens its model WebSocket while the rest of the turn is prepared, so the first model request no longer waits for its own handshake; nothing is sent to the provider until the real request, and a skipped warm-up is logged with its reason. Saving a turn's tool catalog no longer reads every entry back from the database and re-verifies it when the row was just inserted. The Console opened directly no longer downloads the chat's code, and the production web bundle budget is now checked in CI.
+
+## 6.43.0
+
+### Patch Changes
+
+- e4b5533: A Codex WebSocket response that keeps sending only status events (such as `response.in_progress`) after the model stops making progress now fails within 10 minutes as a `progress_stream` timeout, and the turn recovers, instead of running to the 30-minute whole-request deadline. Status-only frames no longer count as progress; reasoning, output and tool-call events do. HTTP responses keep only the 5-minute silence bound. The SSE progress scanner the OpenAI-compatible idle timeout uses moves to `@opengeni/network/stream-progress` so both share it.
+- 31d82e7: Persistent Responses WebSockets now send a protocol ping as each request starts and every 30 seconds while it streams, and record the answers. Each request's transport receipt carries `liveness` (pings sent, pongs received, time since the socket's last pong, socket age and the idle gap before a reused socket's request), and a Codex response timeout carries the same record as `socketLiveness` and `socketReused`. This is measurement only: a missing pong never closes, retires or retries a socket, a failed ping is ignored, and pongs never count as response progress or reset any timeout.
+- 5932b7c: The stream progress scanner recognises a status or keepalive event by its SSE `event:` name, or by its top-level JSON `type` in any property order, so status frames such as `{"sequence_number":1,"type":"response.in_progress"}` no longer count as model progress and cannot hold off a progress deadline.
+- bbb0e01: The stream progress scanner judges each SSE event when the blank line ends it, with its fields in any order, the way an SSE client dispatches it: an `event:` name after the data still marks a keepalive, multi-line data is read as one value, and a CRLF split across chunks no longer ends an event early.
+
+## 6.42.1
+
+## 6.42.0
+
+## 6.41.0
+
+## 6.40.0
+
 ## 6.39.0
 
 ## 6.38.0

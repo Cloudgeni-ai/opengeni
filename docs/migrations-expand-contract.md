@@ -292,6 +292,16 @@ sandbox counts withheld, with the same caller check, and 1479 granted them and
 removed the check; 1479 ships in the release after the one that contains 1475.
 1486 created the unpaid sandbox fleet counts withheld and 1490 grants them; 1490
 ships in the release after the one that contains 1486.
+1492 created the managed warm box count withheld and 1575 grants it; both
+the pinned previous release and production already contain 1492.
+1599 created the setup connection request withheld and 1679 grants it; both
+the pinned previous release and production already contain 1599.
+1359 created the session content collector and its inventory withheld and
+1697 grants them; both the pinned previous release and production already
+contain 1359.
+1711 created the Slack open-thread check and 1714 the idle pumps' due-time
+reader withheld, and 1715 grants both; both the pinned previous release and
+production already contain 1711 and 1714.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs

@@ -205,10 +205,14 @@ bun test --timeout 30000 ./apps/api/test/native-report-delivery.test.ts \\
       expect(wait?.run).toBe(
         `bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "${parsed.jobs["artifact-runtime"]?.name}"`,
       );
-      expect(
-        job?.steps?.find((step) => step.name === "Download exact artifact runtime inputs")?.with
-          ?.name,
-      ).toBe("${{ steps.runtime_inputs.outputs.artifact_name }}");
+      const download = job?.steps?.find(
+        (step) => step.name === "Download exact artifact runtime inputs",
+      )?.with;
+      expect(download?.name).toBe("${{ steps.runtime_inputs.outputs.artifact_name }}");
+      // The download finds the artifact through the same REST listing the wait
+      // read; the action's default lookup lags it.
+      expect(download?.["github-token"]).toBe("${{ github.token }}");
+      expect(download?.["run-id"]).toBe("${{ github.run_id }}");
     }
 
     const serverBuilds = [

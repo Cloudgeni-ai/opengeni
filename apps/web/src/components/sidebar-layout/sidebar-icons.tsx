@@ -227,8 +227,3 @@ export function useLinkIcon(workspaceId: string, url: string, enabled: boolean):
   }, [client, enabled, key, url, workspaceId]);
   return icon;
 }
-
-/** For tests: forget the site icons. */
-export function resetLinkIcons(): void {
-  linkIcons.clear();
-}

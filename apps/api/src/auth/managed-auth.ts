@@ -6,6 +6,7 @@ import {
   managedAuthPasswordBreached,
   type PasswordBreachLookup,
 } from "./password-breach";
+import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
 import { requireSignupChallenge } from "./signup-challenge";
 import { canonicalPublicOrigin, managedUserEmailAllowed, type Settings } from "@opengeni/config";
 import {
@@ -13,6 +14,7 @@ import {
   MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
 } from "@opengeni/contracts";
+import { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
 import { isConsoleHostname } from "@opengeni/contracts/console-sign-in";
 import {
   configureManagedUserAdmission,
@@ -30,6 +32,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
+  isEntraSsoDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -58,6 +61,13 @@ import {
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import { managedAppleProviderOptions } from "./apple-sign-in";
+import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
+import {
+  admitEntraSsoSession,
+  admitMicrosoftLink,
+  completeEntraSsoSignIn,
+} from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
@@ -215,6 +225,22 @@ export function managedAuthOAuthCallbackRefusal(error: unknown, path: string | u
   const message = error.body?.message ?? error.message;
   if (!message) return error;
   return new APIError(error.status, { code: message.split(" ").join("_"), message });
+}
+
+/**
+ * The Microsoft OAuth callback itself, where Microsoft has just signed the
+ * person in. Console and app handoffs run under the original session's
+ * provider but never on this path.
+ */
+export function isMicrosoftOAuthCallback(
+  context: { path?: string | undefined; params?: unknown } | null | undefined,
+): boolean {
+  const params = context?.params as { id?: unknown } | undefined;
+  return (
+    currentManagedAuthProviderId() === "microsoft" &&
+    Boolean(context?.path?.startsWith("/callback/")) &&
+    params?.id === "microsoft"
+  );
 }
 
 export function managedAuthUserCreateAdmission(
@@ -467,6 +493,8 @@ export function createManagedAuth(
     newSignupsGate?: ManagedAuthNewSignupsGate;
     /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
     passwordBreachLookup?: PasswordBreachLookup;
+    /** Heedeo signup scoring's HTTP client; fetch unless a test replaces it. */
+    heedeoFetcher?: typeof fetch;
   } = {},
 ): ManagedAuth | null {
   if (settings.productAccessMode !== "managed") {
@@ -486,6 +514,10 @@ export function createManagedAuth(
   // The deployment ceiling is static Better Auth configuration; the runtime
   // switch is checked per user create in the hook below.
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
+  const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
+  const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
+    ssoDomain: (email) => isEntraSsoDomain(db, email),
+  });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
@@ -625,6 +657,12 @@ export function createManagedAuth(
         updatedAt: "updated_at",
       },
       additionalFields: {
+        nativeAppPlatform: {
+          type: "string",
+          fieldName: "native_app_platform",
+          input: false,
+          required: false,
+        },
         identityId: {
           type: "string",
           fieldName: "identity_id",
@@ -664,6 +702,13 @@ export function createManagedAuth(
           input: false,
           returned: false,
         },
+        microsoftTenantId: {
+          type: "string",
+          fieldName: "microsoft_tenant_id",
+          input: false,
+          returned: false,
+          required: false,
+        },
       },
     },
     account: {
@@ -698,6 +743,8 @@ export function createManagedAuth(
       storeStateStrategy: "database",
     },
     socialProviders: {
+      ...(apple ? { apple } : {}),
+      ...(microsoft ? { microsoft } : {}),
       ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
         ? {
             google: {
@@ -831,17 +878,29 @@ export function createManagedAuth(
     databaseHooks: {
       account: {
         create: {
-          before: async (account) => ({
-            data: {
-              ...account,
-              ...(currentManagedSignInConnectIntent()
-                ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
-                : {}),
-            },
-          }),
+          before: async (account, context) => {
+            if (account.providerId === "microsoft" && typeof account.userId === "string") {
+              try {
+                await admitMicrosoftLink(db, {
+                  authUserId: account.userId,
+                  microsoftAccountId: String(account.accountId),
+                });
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
+            return {
+              data: {
+                ...account,
+                ...(currentManagedSignInConnectIntent()
+                  ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
+                  : {}),
+              },
+            };
+          },
           after: async (account) => {
             if (
-              !["google", "github"].includes(account.providerId) ||
+              !ManagedSignInProvider.safeParse(account.providerId).success ||
               currentManagedSignInConnectIntent()
             )
               return;
@@ -869,6 +928,23 @@ export function createManagedAuth(
               if (!user?.email_verified) return false;
             }
             const providerId = currentManagedAuthProviderId();
+            // Entra SSO: Require SSO and a paused person (docs/entra-sso.md).
+            // A discarded provider session never becomes a sign-in.
+            let sso: { microsoftTenantId?: string } = {};
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              try {
+                const admitted = await admitEntraSsoSession(db, {
+                  authUserId: session.userId,
+                  providerId,
+                  freshMicrosoftSignIn: isMicrosoftOAuthCallback(context),
+                });
+                if (admitted.microsoftTenantId) {
+                  sso = { microsoftTenantId: admitted.microsoftTenantId };
+                }
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
             await ensureCanonicalHumanIdentityForAuthUser(db, session.userId);
             const preflightProjection = await getCanonicalHumanIdentityProjection(
               db,
@@ -914,6 +990,7 @@ export function createManagedAuth(
                   loginBindingId: recoveryBinding!.id,
                   loginBindingRevision: recoveryBinding!.revision,
                   managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                  ...sso,
                 },
               };
             }
@@ -954,13 +1031,23 @@ export function createManagedAuth(
                 loginBindingId: exactBinding.id,
                 loginBindingRevision: exactBinding.revision,
                 managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                ...sso,
               },
             };
           },
-          after: async (session) => {
+          after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
-            if (!shouldDiscardCurrentManagedAuthProviderSession()) return;
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              if (isMicrosoftOAuthCallback(context)) {
+                await completeEntraSsoSignIn(
+                  db,
+                  { authUserId: session.userId, name: null },
+                  (message, attributes) => options.observability?.warn(message, attributes),
+                );
+              }
+              return;
+            }
             await db.execute(sql`delete from auth_sessions where id = ${session.id}`);
           },
         },
@@ -986,12 +1073,30 @@ export function createManagedAuth(
               // After the refusals a retry can't fix, so a social click that
               // skipped the challenge while sign-ups are paused says so.
               requireSignupChallenge(settings);
+              // Heedeo scoring last, just before the account exists. Fails
+              // open; only enforce mode refuses, with the generic refusal.
+              const providerId = currentManagedAuthProviderId();
+              if (
+                (await heedeoSignupAdmission({
+                  settings,
+                  db,
+                  user,
+                  providerId,
+                  ...(options.heedeoFetcher ? { fetcher: options.heedeoFetcher } : {}),
+                  warn: (message, attributes) => options.observability?.warn(message, attributes),
+                })) === "refuse"
+              ) {
+                return false;
+              }
               return admission;
             } catch (error) {
               throw managedAuthOAuthCallbackRefusal(error, context?.path);
             }
           },
           after: async (user, context) => {
+            recordHeedeoSignupAfterCreate(db, user.id, (message, attributes) =>
+              options.observability?.warn(message, attributes),
+            );
             await funnel?.recordSignUp(context);
             if (!user.emailVerified) return;
             await ensureManagedAccessForUser(db, {
@@ -1012,7 +1117,7 @@ export function createManagedAuth(
 
 export type ManagedAuthOAuthAttempt = {
   transactionId: string;
-  provider: "google" | "github";
+  provider: ManagedSignInProvider;
   authorityHash: string;
   transactionSecretHash: string;
   expectedGeneration: string;
@@ -1046,7 +1151,7 @@ export async function findManagedAuthOAuthState(
 export async function resolveManagedAuthOAuthAttempt(
   auth: ManagedAuth,
   request: Request,
-  provider: "google" | "github",
+  provider: ManagedSignInProvider,
   /** The public base URL, or every public origin sign-in may start from. */
   publicOrigins: string | readonly string[],
 ): Promise<ManagedAuthOAuthAttempt | null> {
@@ -1274,7 +1379,11 @@ export async function sendManagedAuthEmail(
   // account created with only a passkey, can never receive mail.
   if (input.to.toLowerCase().endsWith(".invalid")) return;
   const result = await transport.send({ ...input, from: transport.sender });
-  if (result.status !== "sent") throw new Error(`managed email ${result.status}`);
+  // The transport logs the provider's answer; the bounded errorClass here lets
+  // Better Auth's own error line say which failure it was.
+  if (result.status !== "sent") {
+    throw new Error(`managed email ${result.status}: ${result.errorClass}`);
+  }
 }
 
 // Verification can sign the clicker in (autoSignInAfterVerification), so an

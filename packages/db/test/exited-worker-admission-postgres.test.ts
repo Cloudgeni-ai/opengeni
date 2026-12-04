@@ -21,8 +21,10 @@ import {
   initializeSessionStartAtomically,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   reconcileSessionAttemptQuiescence,
   recoverSessionDispatch,
+  repairMissingQuiescenceReceiptWakes,
   requestSessionTurnRecovery,
   settleSessionAttemptInterruptions,
   steerQueuedTurnInTransaction,
@@ -393,17 +395,15 @@ describe("a request left by a turn worker that went away", () => {
     expect(await crashed.reconcile(false)).toEqual({ action: "pending", events: [] });
     expect(await admission(crashed.requestId)).toEqual({ provider_outcome: null, settled: false });
 
-    // A worker-death closure takes no receipt: the reconciliation is `stale`,
-    // and only the wake brings the closing workflow run back to the session.
-    expect(await crashed.reconcile(true)).toEqual({ action: "stale", events: [] });
+    // With its request settled the worker-death attempt quiesces like a
+    // worker-shutdown one, and the wake brings the closing workflow run back.
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
     expect(await admission(crashed.requestId)).toEqual({
       provider_outcome: "rejected",
       settled: true,
     });
-    expect(await wakeReason(crashed.sessionId)).toEqual({
-      reason: "exited_worker_admissions_settled",
-      pending: true,
-    });
+    expect(await quiesced(crashed.attemptId)).toBe(true);
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
     expect(
       (await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).kind,
     ).toBe("runnable");
@@ -444,6 +444,106 @@ describe("a request left by a turn worker that went away", () => {
     await shared.admin`delete from session_workflow_wake_outbox where session_id = ${crashed.sessionId}`;
     expect((await crashed.reconcile(true)).action).toBe("quiesced");
     expect(await wakeReason(crashed.sessionId)).toBeNull();
+  });
+});
+
+/** The worker died with the request open, and the reconciliation right after
+ * the heartbeat timeout could not settle it yet (inside the exit deadline);
+ * the closing workflow run is gone and every wake was delivered. Now the
+ * closure is old enough for the reaper. */
+async function strandedWorkerDeath(options: { paused?: boolean } = {}) {
+  const crashed = await closedAttempt({
+    closure: "worker_death",
+    operation: "execCommand",
+    closedAgoMs: 5_000,
+  });
+  expect(await crashed.reconcile(true)).toEqual({
+    action: "pending",
+    events: [],
+  });
+  if (options.paused) await controlSession(crashed.grant, crashed.sessionId, "pause");
+  await shared.admin`update session_turn_attempts
+    set closed_at = now() - make_interval(secs => ${QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS + 60})
+    where id = ${crashed.attemptId}`;
+  await ageWakes(crashed.sessionId);
+  return crashed;
+}
+
+async function ageWakes(sessionId: string) {
+  await shared.admin`update session_workflow_wake_outbox
+    set delivered_revision = wake_revision, updated_at = now() - interval '20 minutes'
+    where session_id = ${sessionId}`;
+}
+
+async function repairWakes() {
+  let cursor = null;
+  do {
+    const lap = await repairMissingQuiescenceReceiptWakes(client.db, 100, cursor);
+    expect(lap.failed).toBe(0);
+    cursor = lap.cursor;
+  } while (cursor);
+}
+
+async function statusOf(sessionId: string) {
+  const [row] = await shared.admin<{ session: string; turn: string }[]>`
+    select session.status as session, turn.status as turn
+    from sessions session join session_turns turn on turn.id = session.active_turn_id
+    where session.id = ${sessionId}`;
+  return row!;
+}
+
+describe("a worker death whose request outlived its first reconciliation", () => {
+  test("is woken again by the repair, settles its request and resumes the turn", async () => {
+    const crashed = await strandedWorkerDeath();
+    // It used to stay `recovering` with nothing left to wake it.
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "recovering",
+      turn: "recovering",
+    });
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
+    expect(await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: crashed.attemptId,
+    });
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
+    expect(await admission(crashed.requestId)).toEqual({
+      provider_outcome: "rejected",
+      settled: true,
+    });
+    const next = await claimNext(crashed);
+    expect(next.action).toBe("claimed");
+    if (next.action !== "claimed") return;
+    expect(next.turn.id).toBe(crashed.turnId);
+  });
+
+  test("under Pause it is parked idle once settled, and left for Resume", async () => {
+    const crashed = await strandedWorkerDeath({ paused: true });
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "recovering",
+      turn: "recovering",
+    });
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
+    expect(await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: crashed.attemptId,
+    });
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
+    // The chat shows its real state: paused and idle, its turn kept for Resume.
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "idle",
+      turn: "recovering",
+    });
+    const [parked] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_events
+      where session_id = ${crashed.sessionId} and type = 'session.status.changed'
+        and payload ->> 'reason' = 'paused_recovery_settled'`;
+    expect(parked!.count).toBe(1);
+    // Nothing wakes it again until Resume.
+    await ageWakes(crashed.sessionId);
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(false);
   });
 });
 

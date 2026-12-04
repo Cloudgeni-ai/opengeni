@@ -109,6 +109,79 @@ pub fn stop(args: &ServiceScopeArgs) -> Result<(), String> {
     lifecycle("stop", scope(args))
 }
 
+/// The pid of the agent the service manager runs in `install_scope`, if it runs
+/// one now. `None` too when the manager cannot be asked.
+#[must_use]
+pub fn running_pid(install_scope: ServiceScope) -> Option<u32> {
+    match ServiceSpec::backend() {
+        ServiceBackend::Systemd => {
+            let mut args = if install_scope == ServiceScope::User {
+                vec!["--user"]
+            } else {
+                vec![]
+            };
+            args.extend(["show", service::ids::SYSTEMD_UNIT, "--property=MainPID"]);
+            systemd_main_pid(&capture_systemctl(&args).ok()?)
+        }
+        ServiceBackend::Launchd if install_scope == ServiceScope::User => {
+            let target = format!("gui/{}/{}", unsafe_uid(), service::ids::LAUNCHD_LABEL);
+            launchd_pid(&capture("launchctl", &["print", &target]).ok()?)
+        }
+        _ => None,
+    }
+}
+
+/// `MainPID=<pid>` from `systemctl show`; systemd reports 0 for no process.
+fn systemd_main_pid(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("MainPID="))
+        .and_then(|pid| pid.parse().ok())
+        .filter(|pid| *pid != 0)
+}
+
+/// Whether the systemd system service is installed (its unit file exists),
+/// running or not. Other service managers have no system service here.
+#[must_use]
+pub fn system_service_installed() -> bool {
+    matches!(ServiceSpec::backend(), ServiceBackend::Systemd)
+        && systemd_unit_path_for_scope(ServiceScope::System).is_ok_and(|path| path.exists())
+}
+
+/// Restarts the running service in `install_scope` through its manager, so it
+/// starts again from the binary its definition names.
+///
+/// # Errors
+///
+/// The manager's error, or that this platform's service can't be restarted.
+pub fn restart(install_scope: ServiceScope) -> Result<(), String> {
+    match ServiceSpec::backend() {
+        ServiceBackend::Systemd => {
+            let mut args = if install_scope == ServiceScope::User {
+                vec!["--user"]
+            } else {
+                vec![]
+            };
+            args.extend(["restart", service::ids::SYSTEMD_UNIT]);
+            systemctl(&args)
+        }
+        ServiceBackend::Launchd if install_scope == ServiceScope::User => {
+            let target = format!("gui/{}/{}", unsafe_uid(), service::ids::LAUNCHD_LABEL);
+            run_tool("launchctl", &["kickstart", "-k", &target])
+        }
+        _ => Err("this service can't be restarted here".to_owned()),
+    }
+}
+
+/// The `pid = <pid>` line of a running job in `launchctl print`.
+fn launchd_pid(output: &str) -> Option<u32> {
+    output.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("pid = ")
+            .and_then(|pid| pid.trim().parse().ok())
+    })
+}
+
 /// Prints the ordinary background service status.
 pub fn show_status(args: &ServiceStatusArgs) -> Result<(), String> {
     if args.json {
@@ -845,22 +918,29 @@ fn windows_user_scope(install_scope: ServiceScope) -> Result<(), String> {
 fn uninstall(install_scope: ServiceScope) -> Result<(), String> {
     match ServiceSpec::backend() {
         ServiceBackend::Systemd => {
-            let unit = service::ids::SYSTEMD_UNIT;
-            match install_scope {
-                ServiceScope::User => {
-                    let _ = systemctl(&["--user", "disable", "--now", unit]);
-                }
-                ServiceScope::System => {
-                    let _ = systemctl(&["disable", "--now", unit]);
+            // Best effort and quiet: a unit that is not there, or a user
+            // manager that is not running, is the ordinary case here.
+            let teardown = systemd_teardown_args(install_scope, systemd_booted());
+            if let Some([disable, _]) = &teardown {
+                if let Err(error) = capture_systemctl(disable) {
+                    info!(%error, "could not disable the unit (none installed is the usual reason)");
                 }
             }
             let unit_path = systemd_unit_path_for_scope(install_scope)?;
             let _ = std::fs::remove_file(&unit_path);
-            let _ = match install_scope {
-                ServiceScope::User => systemctl(&["--user", "daemon-reload"]),
-                ServiceScope::System => systemctl(&["daemon-reload"]),
-            };
-            println!("uninstalled the opengeni-agent service.");
+            if let Some([_, reload]) = &teardown {
+                if let Err(error) = capture_systemctl(reload) {
+                    info!(%error, "could not reload systemd after removing the unit");
+                }
+            }
+            println!(
+                "uninstalled the opengeni-agent {} service.",
+                if install_scope == ServiceScope::System {
+                    "system"
+                } else {
+                    "user"
+                }
+            );
             Ok(())
         }
         ServiceBackend::Launchd => {
@@ -1079,6 +1159,36 @@ fn scope_label(s: ServiceScope) -> &'static str {
     }
 }
 
+/// Whether systemd manages this host, as `sd_booted(3)` checks. Without it
+/// every `systemctl` call fails.
+fn systemd_booted() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+}
+
+/// The `systemctl` calls that stop the unit in `install_scope` and, once its
+/// file is removed, forget it; none when systemd does not run this host.
+fn systemd_teardown_args(
+    install_scope: ServiceScope,
+    booted: bool,
+) -> Option<[Vec<&'static str>; 2]> {
+    if !booted {
+        return None;
+    }
+    let scoped = |args: &[&'static str]| {
+        let mut all = if install_scope == ServiceScope::User {
+            vec!["--user"]
+        } else {
+            vec![]
+        };
+        all.extend_from_slice(args);
+        all
+    };
+    Some([
+        scoped(&["disable", "--now", service::ids::SYSTEMD_UNIT]),
+        scoped(&["daemon-reload"]),
+    ])
+}
+
 /// Runs `systemctl` with args, mapping a non-zero exit to an error string.
 fn systemctl(args: &[&str]) -> Result<(), String> {
     run_tool_path(&systemd_tool("systemctl"), args)
@@ -1168,6 +1278,26 @@ mod tests {
     use super::*;
     use crate::cli::ServiceScopeArgs;
     use std::fs;
+
+    #[test]
+    fn uninstall_leaves_systemctl_alone_where_systemd_does_not_run() {
+        assert!(systemd_teardown_args(ServiceScope::User, false).is_none());
+        assert!(systemd_teardown_args(ServiceScope::System, false).is_none());
+        assert_eq!(
+            systemd_teardown_args(ServiceScope::User, true),
+            Some([
+                vec!["--user", "disable", "--now", "opengeni-agent.service"],
+                vec!["--user", "daemon-reload"],
+            ])
+        );
+        assert_eq!(
+            systemd_teardown_args(ServiceScope::System, true),
+            Some([
+                vec!["disable", "--now", "opengeni-agent.service"],
+                vec!["daemon-reload"],
+            ])
+        );
+    }
 
     #[test]
     fn explicit_pause_and_resume_persist_without_replacing_systemd_definition() {
@@ -1448,6 +1578,22 @@ mod tests {
         )
         .expect("confirm the replacement after an uncertain bootstrap reply");
         assert!(replies.is_empty());
+    }
+
+    #[test]
+    fn the_running_service_pid_is_read_from_its_manager() {
+        assert_eq!(systemd_main_pid("MainPID=4242\n"), Some(4242));
+        // systemd reports 0 for a stopped unit.
+        assert_eq!(systemd_main_pid("MainPID=0\n"), None);
+        assert_eq!(systemd_main_pid(""), None);
+        assert_eq!(
+            launchd_pid("gui/501/ai.opengeni.agent = {\n\tstate = running\n\tpid = 917\n}"),
+            Some(917)
+        );
+        assert_eq!(
+            launchd_pid("gui/501/ai.opengeni.agent = {\n\tstate = not running\n}"),
+            None
+        );
     }
 
     #[test]

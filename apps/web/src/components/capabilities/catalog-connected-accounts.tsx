@@ -42,8 +42,9 @@ const ACCOUNT_STATUS = {
   revoked: "not_connected",
 } as const satisfies Record<ConnectionMetadata["status"], ProductStatus>;
 
+/** The address diagnostic MCP setup saved on this account, which stays usable and retried. */
 export function mcpDestinationConnectionError(account: ConnectionMetadata | null) {
-  return account?.status === "error"
+  return account && account.status !== "revoked"
     ? Object.values(MCP_DESTINATION_CONNECTION_ERRORS).find(
         (message) => message === account.lastError,
       )

@@ -33,10 +33,20 @@ warns about, so new permissions must always be optional.
   only one). A tab the person drags out stays out until that control ends,
   and a tab opened from a controlled tab leaves the group unless an agent
   takes it. The group's title ends in an unseen zero-width mark, so a group
-  the person names after the product is never taken for it. Groups left
-  behind when Chrome restarts are found by that title and colour. A tab the
-  agent closes leaves the group first, but a group still open when Chrome
-  closes may be kept in Chrome's saved groups, out of the extension's reach.
+  the person names after the product is never taken for it. A window's group
+  is found by its controlled tabs, or else by that title and colour, so a
+  group left by an earlier run is reused rather than joined by another. Chrome
+  keeps every group among the person's saved groups (chips in the bookmarks
+  bar) until it is dissolved. A group holding no controlled tab is dissolved
+  whenever the extension sees it: when it starts, when control ends, and when
+  Chrome opens one again (session restore, or the person clicking its chip),
+  which deletes the saved chip too. A tab the agent closes leaves the group
+  first, but a group still open when its window closes or Chrome quits stays
+  a closed saved group, which no extension API can list or delete; clicking
+  its chip lets the extension remove it. Turning the tab group off puts its
+  tabs back as when control ends. Two installs of the same brand in one
+  profile (a store and a development build) share the title, so each takes
+  the other's group for one left behind; keep one of them on.
 - `src/tab-icon.ts`: the page's own icon links are set aside and the cursor
   added once each page has loaded, and they are put back exactly, with any
   icon the page set meanwhile. Titles and content are left alone. Pages load

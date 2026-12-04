@@ -141,10 +141,26 @@ test("computer offers use the embedding product's app flow", async () => {
     />,
   );
   await waitFor(
-    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    () => Boolean(view.container.querySelector('a[href="https://example.com/download"]')),
     "The product's computer flow did not render",
   );
   expect(view.container.textContent).toContain("Download Acme");
+  // One step at a time: the app link shows once the download and install steps are done.
+  expect(view.container.querySelector('a[href="acme://connect?destination=current"]')).toBeNull();
+  const download = view.container.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.com/download"]',
+  )!;
+  download.addEventListener("click", (event) => event.preventDefault());
+  await actRun(() => download.click());
+  const installed = [...view.container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "It's installed",
+  );
+  expect(installed).toBeDefined();
+  await actRun(() => installed!.click());
+  await waitFor(
+    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    "The product's open-app step did not render",
+  );
   expect(view.container.textContent).not.toContain("curl");
   expect(view.container.querySelector('a[href*="app.opengeni.ai"]')).toBeNull();
   await view.unmount();
@@ -339,7 +355,7 @@ for (const mode of [
       );
       if (mode === "pending") {
         const queueButton = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-          (button) => button.textContent?.includes("1 queued"),
+          (button) => button.textContent?.includes("1\u00a0queued"),
         );
         if (queueButton?.getAttribute("aria-expanded") === "true")
           await actRun(() => queueButton.click());
@@ -659,9 +675,9 @@ test("complete conversation loads queue and provides queue actions beside compos
     const surface = view.container.querySelector("[data-og-conversation]");
     expect(surface?.classList.contains("bg-og-bg")).toBe(true);
     expect(surface?.classList.contains("text-og-fg")).toBe(true);
-    expect(view.container.textContent).toContain("2 queued");
+    expect(view.container.textContent).toContain("2\u00a0queued");
     const button = [...view.container.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes("2 queued"),
+      node.textContent?.includes("2\u00a0queued"),
     );
     expect(button).toBeDefined();
     if (button!.getAttribute("aria-expanded") !== "true") {

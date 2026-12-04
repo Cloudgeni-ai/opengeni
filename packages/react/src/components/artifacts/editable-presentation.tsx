@@ -32,6 +32,8 @@ import {
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
 } from "./presentation-editor";
+import { PresentationSlideViewer } from "./presentation-slide-viewer";
+import { cn } from "../../lib/cn";
 import { EditableArtifactDownloadButton, type EditableArtifactDownload } from "./artifact-download";
 import {
   ArtifactSubmissionProvider,
@@ -79,6 +81,12 @@ export type EditablePresentationArtifactSurfaceProps = Omit<
   onCommit?: PresentationCommitHandler | undefined;
   /** Host-authenticated PPTX export; omitted for hosts without export support. */
   download?: EditableArtifactDownload | undefined;
+  /**
+   * `slides` shows the deck to look through, one slide at a time and swiped
+   * (the phone app's viewer); read-only, without the editor's tools. Default
+   * `editor`.
+   */
+  display?: "editor" | "slides" | undefined;
 };
 
 export type ComposedPresentationProjection = Readonly<{
@@ -116,6 +124,7 @@ function EditablePresentationArtifactSurfaceSession({
   onCommandError,
   download,
   actions: actionsProp,
+  display = "editor",
   ...surfaceProps
 }: EditablePresentationArtifactSurfaceProps) {
   const t = useOpenGeniText();
@@ -338,6 +347,15 @@ function EditablePresentationArtifactSurfaceSession({
   const projection = state.composed?.projection ?? null;
   const status = editableArtifactStatusLabel(t, view);
   const accessRevoked = editableArtifactAccessRevoked(view);
+  // The viewer is full-bleed: the host's screen is its frame.
+  const surfaceClassName =
+    display === "slides"
+      ? cn(surfaceProps.className, "rounded-none border-0 shadow-none")
+      : surfaceProps.className;
+  if (projection && !accessRevoked && display === "slides")
+    return (
+      <PresentationSlideViewer projection={projection} title={title} className={surfaceClassName} />
+    );
   return projection && !accessRevoked ? (
     <PresentationProjectionArtifactSurface
       {...surfaceProps}
@@ -366,7 +384,7 @@ function EditablePresentationArtifactSurfaceSession({
       subtitle={subtitle ?? status}
       actions={accessRevoked ? actionsProp : actions}
       busy={!accessRevoked && !state.error}
-      className={surfaceProps.className}
+      className={surfaceClassName}
     >
       <EditableArtifactMessage
         title={

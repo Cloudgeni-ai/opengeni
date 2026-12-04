@@ -646,9 +646,7 @@ export async function withFormerConnectedMachine<T>(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    bus.getOpStreamConnection
+    ...(enrollment.opStream === true && bus.getOpStreamConnection
       ? {
           opStream: {
             transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
@@ -769,8 +767,11 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
-/** How often a request that joined a box still starting reads its lease. */
-const WARMING_POLL_INTERVAL_MS = 250;
+/** How often a request that joined a box still starting reads its lease while
+ * most starts finish; after that quick window it reads every
+ * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
+export const WARMING_POLL_INTERVAL_MS = 250;
+export const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
 
 async function withChannelAOperation<T>(
   services: ChannelAServices,
@@ -984,9 +985,7 @@ async function withChannelAOperation<T>(
           workspaceId,
           sessionId: session.id,
         }),
-        ...(settings.agentOpStreamEnabled === true &&
-        enrollment?.opStream === true &&
-        bus.getOpStreamConnection
+        ...(enrollment?.opStream === true && bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -1356,6 +1355,7 @@ async function withChannelAOperation<T>(
         live = await waitWhileLeaseWarming(db, workspaceId, sandboxGroupId, {
           timeoutMs: settings.sandboxWarmingTimeoutMs,
           pollMs: WARMING_POLL_INTERVAL_MS,
+          maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
           signal: ctx.waitSignal,
         });
         // The spawner's commit to warm raises the epoch by one: that box is

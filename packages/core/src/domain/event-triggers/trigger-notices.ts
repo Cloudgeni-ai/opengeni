@@ -23,6 +23,34 @@ function triggerNoticeKey(taskId: string): string {
   return `automation-trigger-${taskId}`;
 }
 
+/** A blocked stream is first checked again after this long. */
+export const BLOCKED_RETRY_MIN_MS = 15 * 60_000;
+/** ...and, while the app isn't answering, never less often than this. */
+export const BLOCKED_RETRY_MAX_MS = 6 * 60 * 60_000;
+
+/** Blocks that back off: the app isn't answering or can't be used. A block a person fixes (a sign-in, a permission) keeps the short wait. */
+const BACKS_OFF: ReadonlySet<string> = new Set(["not_answering", "unavailable"]);
+
+/**
+ * When to check a blocked stream again. While the app isn't answering: after
+ * as long as it has been failing, so the wait roughly doubles each time, from
+ * 15 minutes up to 6 hours. A block a person fixes, such as reconnecting,
+ * is checked every 15 minutes, so the fix takes hold soon; saving the
+ * automation checks at once.
+ */
+export function blockedRetryAt(
+  failingSince: Date | null,
+  now: Date,
+  reasonCode: string | null,
+): Date {
+  if (reasonCode === null || !BACKS_OFF.has(reasonCode)) {
+    return new Date(now.getTime() + BLOCKED_RETRY_MIN_MS);
+  }
+  const failingFor = failingSince ? now.getTime() - failingSince.getTime() : 0;
+  const wait = Math.min(BLOCKED_RETRY_MAX_MS, Math.max(BLOCKED_RETRY_MIN_MS, failingFor));
+  return new Date(now.getTime() + wait);
+}
+
 function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -43,7 +71,7 @@ export async function postTriggerNotices(
             key,
             title: "Automation stopped receiving events",
             subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
-            body: `${change.reason}. Opengeni keeps trying every 15 minutes and the automation picks up again once this is fixed.`,
+            body: `${change.reason}. Opengeni keeps checking, and the automation picks up again once this is fixed. Saving the automation checks again at once.`,
             urgency: "normal",
             replaced: false,
           }),

@@ -3,8 +3,9 @@ import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
 export const ManagedSignInProvider = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["google", "github"]),
+  z.enum(["google", "github", "apple", "microsoft"]),
 );
+export type ManagedSignInProvider = z.infer<typeof ManagedSignInProvider>;
 
 export {
   accountContactEmail,
@@ -74,6 +75,8 @@ export const ManagedPasskeySignUpRequest = /* @__PURE__ */ defineSchema(() =>
     .object({
       challengeId: z.string().min(16).max(128),
       response: ManagedPasskeyCredentialResponse,
+      /** Heedeo signup scoring token; ignored when not a string within bounds. */
+      heedeoToken: z.string().max(4096).optional().catch(undefined),
     })
     .strict(),
 );
@@ -147,7 +150,7 @@ export const ManagedSignInMethods = /* @__PURE__ */ defineSchema(() =>
     freshAuthenticationRequired: primitives.boolean,
     methods: z.array(
       z.object({
-        provider: z.enum(["credential", "google", "github"]),
+        provider: z.enum(["credential", "google", "github", "apple", "microsoft"]),
         connected: primitives.boolean,
         available: primitives.boolean,
         canDisconnect: primitives.boolean,

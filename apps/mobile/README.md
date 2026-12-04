@@ -64,8 +64,17 @@ A rounded bar at the bottom (the content ends above it) moves between **Chats** 
 **Meetings** and **Inbox** (with a count of the questions and approvals
 waiting on you). Home stays at the bottom of the stack and
 the other places swap in place above it, so switching never grows the stack.
-The chats menu opens from the header's menu button or, on iOS, with a swipe
-right from the left edge of any of these places.
+The chats menu is a side drawer over the whole app. It opens from the header's
+menu button or, on iOS, with a swipe right from the left edge of any of these
+places, and the drawer follows the finger. A swipe left on the drawer or on the
+dimmed page beside it closes it the same way. Release settles it open or closed
+by position and speed.
+
+On iOS the keyboard's live frame comes from react-native-keyboard-controller,
+so the chat's composer and conversation follow the keyboard frame by frame,
+including while a swipe down the conversation drags it away. A waiting approval
+above the composer folds into a one-line bar when you scroll the conversation
+or tap its chevron, and unfolds with a tap.
 
 The chats menu also shows the workspace's sidebar links, as the web rail does
 above the chats: groups as headings, app links (opened in the app viewer at
@@ -77,16 +86,22 @@ see [Sidebar layout](../../docs/sidebar-layout.md#clients).
 
 **Artifacts** lists the workspace's Sites, documents, presentations,
 spreadsheets, images and files, newest change first, as large cards with a
-still (a Site's page drawn without scripts, an image's own pixels, the type
-glyph otherwise). Search and type chips filter it; pull down to refresh.
+preview: a Site's page drawn once per version at a desktop width with its own
+scripts (in an incognito web view with no bridge that can't call for data),
+captured and cached on the device; a picture of a document's, spreadsheet's or presentation's first
+page, sheet or slide; an image's own pixels; the type glyph otherwise, and for a
+page that draws nothing. Search and type chips filter it; pull down to refresh.
 
 Tapping a card opens the viewer. Sites and editors show in the web app's
 chromeless pages (`/native-view/…`), signed in from the device session through
 `POST /v1/native-app/web-session`, so a Site's data and the editors work as on
-the web. Images open zoomable on iOS. On iOS, PDFs, text and media draw in
+the web. A presentation shows one slide at a time, fitted to the screen in
+either orientation, with a swipe between slides and a slide counter under them
+(read-only; it is edited on the web). Images open zoomable on iOS. On iOS, PDFs, text and media draw in
 place (without scripts); other files open outside the app. The header has Share and the
-web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download in
-the original format (HTML, the file itself, XLSX), and Delete… for documents,
+web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download (a
+Site as HTML, a file as itself, a spreadsheet as XLSX when the server can
+export; documents and presentations once it exports DOCX and PPTX), and Delete… for documents,
 spreadsheets and presentations. An artifact linked on its own line in a chat
 is a card that opens the same viewer.
 
@@ -152,11 +167,32 @@ profile, so a release build installed from Xcode registers for the sandbox.
 
 ## Message rendering limits
 
-The shared native timeline renders Markdown only up to 8,192 UTF-16 code units
-(roughly 1,300 words), including math delimiter normalization. Longer messages
-use selectable plain-text pages; Previous/Next expose the complete source without
-mounting it all or running Markdown, math or interactive-preview parsers over it.
-The original message and copy action are unchanged.
+The shared native timeline never gives one Markdown parse more than 8,192 UTF-16
+code units (roughly 1,300 words), including math delimiter normalization. A longer
+message is cut into chunks of about 4,096 where markdown-it's own block parser
+starts a top-level block (or, in a list longer than one chunk, an item). The parser
+that cuts sees display math as the one block the math parser draws, so each chunk
+parses to the same blocks a single parse would give, and a fence is code or a
+preview as on a single parse. The exceptions come from the math pass, which tracks
+code fences by a simpler rule than markdown-it and splits lines only at LF: in a
+message with math where the two disagree (a list-item fence closer it reads as an
+opener, lone-CR line endings), a chunk can be math-normalized differently from a
+single parse, which changes that math and, rarely, the block around it. Each chunk
+is math-normalized and parsed on its own, so the inline work grows linearly. The
+block pass over the whole message is linear and runs when the text changes; while a
+message streams, only its last blocks are block-parsed again, and unchanged chunks
+are not prepared or parsed again. A top-level code fence too long to share a chunk
+is drawn directly: an `opengeni-html` / `opengeni-site` preview of any size loads in
+its web view, and any other code block over one chunk uses plain-text pages. A long
+message mounts one chunk-sized slice per frame. Link reference definitions only
+resolve within their own chunk, and an ordered list whose items are all numbered
+`1.` restarts at 1 after a cut.
+
+Messages over 65,536 code units (roughly 10,000 words), and a single text block
+longer than one chunk, use selectable plain-text pages; Previous/Next expose the
+complete source without mounting it all or running Markdown, math or
+interactive-preview parsers over it. The original message and copy action are
+unchanged.
 
 This app has a separate lockfile: its overrides pin `markdown-it` 14.3.1,
 `linkify-it` 5.0.2 and `decode-uri-component` 0.5.1. The root install pins the
@@ -185,3 +221,78 @@ The app signs in to `https://app.opengeni.ai` by default. Point a development
 build at another deployment with `EXPO_PUBLIC_OPENGENI_URL`, or choose
 **Change server** on the sign-in screen. A deployment must allow its web
 origin to reach `/v1` on the same origin, as it does in production.
+
+## Build for the iOS App Store
+
+Build on a Mac with a version of Xcode and the iOS SDK accepted by App Store
+Connect, Node, CocoaPods, and the Bun version in `.bun-version`. Use a clean
+checkout of the exact source revision to release. The native project is
+generated; there is no EAS or Fastlane dependency.
+
+```sh
+# From the repository root:
+bun install --frozen-lockfile --filter '@opengeni/react-native'
+cd apps/mobile
+bun install --frozen-lockfile
+
+# Set in the build shell (no signing secrets in the Expo config):
+export OPENGENI_IOS_APP_STORE=1
+export OPENGENI_IOS_APPLE_TEAM_ID='<distribution-team-id>'
+export OPENGENI_IOS_BUILD_NUMBER='<unused-positive-build-number>'
+export EXPO_PUBLIC_OPENGENI_URL=https://app.opengeni.ai
+CI=1 bun run prebuild:ios:store
+(cd ios && pod install)
+
+# Archive, without uploading. Use a fresh path for each archive.
+xcodebuild -workspace ios/Opengeni.xcworkspace -scheme Opengeni \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -archivePath "$PWD/Opengeni.xcarchive" archive
+```
+
+The marketing version is `expo.version` in `app.json`. Choose a fresh build
+number for every App Store upload; prebuild applies it to both the app and
+the embedded control. The App Store profile uses `ai.opengeni.ios` with Push
+Notifications and Time Sensitive Notifications, and `ai.opengeni.ios.CallControl`
+as a separate App ID without those capabilities. The development defaults and
+Android package are unchanged. Use the same team for both targets. Export the
+archive locally using Xcode's App Store Connect distribution
+option, or `xcodebuild -exportArchive` with an `app-store-connect` export
+options plist and the appropriate signing assets for both IDs.
+
+Before upload, verify both signed bundle IDs, team IDs, matching versions, and
+production `aps-environment` on the main app in the exported binary. Inspect
+the generated Xcode privacy report from the archive (including SDK manifests);
+the required-reason declarations do not substitute for App Store Connect's
+data collection and tracking answers. Run the Release app in the simulator
+without Metro, then on a physical device verify real sign-in, notifications,
+and locked-device incoming calls. For production APNs delivery, the public
+server needs `ai.opengeni.ios` in `OPENGENI_NATIVE_APP_IDS` alongside any
+existing app IDs, and APNs credentials for the distribution team (see
+Notifications). The server has one APNs credential set: don't replace it if
+that would break another iOS app served by the same deployment.
+
+## Privacy and account controls on iOS
+
+- **Hosted pages.** Every deployment page the iOS app opens itself (Settings
+  links, the organization row, Open on the web, chats and artifacts shown in a
+  web view) carries `client=ios`, so the hosted pages show their in-app
+  context without purchase prompts. It is added where the app opens the page
+  (`markHostedUrl` and `hostedUrl` in `src/web-links.ts`), never in `webUrl`,
+  which also builds the app's own API requests and the links people share.
+- **AI providers.** Before the first Send, call, dictation, recording or audio
+  import, the app reads `GET /v1/me/ai-processing-consent`. When it is
+  required, the server's disclosure (its title, text, providers and privacy
+  link) is shown, and nothing is sent until the person taps Allow; Not now
+  keeps the draft. A `403 ai_processing_consent_required` from any request
+  asks again, and a stale grant (`409`) shows the new text, never accepting it
+  for them. Settings › AI providers shows the choice and withdraws it. When the
+  state can't be read the app goes ahead: the server still refuses without
+  permission, and that refusal asks. The gate is `src/ai-consent-gate.ts`.
+- **Delete account.** Settings › Delete account shows what `GET
+  /v1/me/account-deletion` says closes and what the person leaves, any
+  organization only they own (with a link to its members on the web), and
+  asks for `DELETE` typed in full. On `202` the app forgets the account on
+  this device and says what happens next.
+
+Development builds have a lab with these screens and example data:
+`opengeni://lab-app-review`.

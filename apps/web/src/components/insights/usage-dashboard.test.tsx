@@ -267,6 +267,82 @@ describe("Insights usage dashboard", () => {
     }
   });
 
+  test("agent rows show each agent's own avatar, and initials only without one", async () => {
+    nextUsage = fixtureUsage({ groupBy: "agent" });
+    const listAgents = mock(async (workspaceId: string) => [
+      {
+        id: "66666666-0000-4000-8000-000000000001",
+        workspaceId,
+        name: "PR reviewer",
+        avatar: { kind: "icon", icon: "bot", hue: 210 },
+      },
+      {
+        id: "66666666-0000-4000-8000-000000000002",
+        workspaceId,
+        name: "Release notes",
+        avatar: null,
+      },
+    ]);
+    (context.client as Record<string, unknown>).listAgents = listAgents;
+    const view = await render({ group: "agent" });
+    try {
+      expect(listAgents).toHaveBeenCalledWith(WORKSPACE.workspaceId);
+      const kinds = [
+        ...view.container.querySelectorAll('[role="table"] [role="row"] [data-session-avatar]'),
+      ].map((tile) => tile.getAttribute("data-session-avatar"));
+      expect(kinds.sort()).toEqual(["icon", "letters"]);
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
+      await view.unmount();
+    }
+  });
+
+  test("organization agent rows show avatars from the workspaces the usage covers", async () => {
+    const ORG = {
+      kind: "organization" as const,
+      accountId: "22222222-2222-4222-8222-222222222222",
+      workspaceId: null,
+    };
+    nextUsage = fixtureUsage({ groupBy: "agent", scope: ORG });
+    const orgAgents = mock(async (workspaceId: string) =>
+      workspaceId === "33333333-0000-4000-8000-000000000001"
+        ? [
+            {
+              id: "66666666-0000-4000-8000-000000000001",
+              workspaceId,
+              name: "PR reviewer",
+              avatar: { kind: "icon", icon: "bot", hue: 210 },
+            },
+          ]
+        : [],
+    );
+    (context.client as Record<string, unknown>).listAgents = orgAgents;
+    // Across an organization the rows carry no workspace: the covered workspaces are read.
+    const org = await render({ group: "agent" }, ORG);
+    try {
+      expect(orgAgents).toHaveBeenCalledWith("33333333-0000-4000-8000-000000000001");
+      const kinds = [
+        ...org.container.querySelectorAll('[role="table"] [role="row"] [data-session-avatar]'),
+      ].map((tile) => tile.getAttribute("data-session-avatar"));
+      expect(kinds).toContain("icon");
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
+      await org.unmount();
+    }
+  });
+
+  test("other groupings read no agents", async () => {
+    const listAgents = mock(async () => []);
+    (context.client as Record<string, unknown>).listAgents = listAgents;
+    const view = await render({ group: "model" });
+    try {
+      expect(listAgents).not.toHaveBeenCalled();
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
+      await view.unmount();
+    }
+  });
+
   test("switching the group-by keeps the filters", async () => {
     nextUsage = fixtureUsage({ groupBy: "payer" });
     const view = await render({ group: "payer", prov: "anthropic" });
@@ -341,6 +417,56 @@ describe("Insights usage dashboard", () => {
         from: "2026-09-01",
         to: "2026-09-15",
       });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a period from More checks no Period option, and every option stays one click away", async () => {
+    nextUsage = { ...fixtureUsage(), range: "today" };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "24 hours",
+        "7 days",
+        "30 days",
+        "90 days",
+      ]);
+      expect(options.filter((option) => option.getAttribute("aria-checked") === "true")).toEqual(
+        [],
+      );
+      await act(async () => options[0]!.click());
+      expect(view.changes.at(-1)).toMatchObject({ range: "24h" });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a few periods are all in the Period control, with no More menu", async () => {
+    const base = fixtureUsage();
+    nextUsage = {
+      ...base,
+      range: "today",
+      capabilities: { ...base.capabilities, ranges: ["today", "week", "month", "ytd"] },
+    };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Today",
+        "7 days",
+        "Month",
+        "Year",
+      ]);
+      expect(options[0]!.getAttribute("aria-checked")).toBe("true");
+      expect(view.container.querySelector('[aria-label="More periods"]')).toBeNull();
     } finally {
       await view.unmount();
     }

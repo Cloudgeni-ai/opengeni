@@ -2806,6 +2806,74 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("the first reading of a Chromium app waits until its page accessibility settles", async () => {
+    // Chrome builds its page accessibility once something first reads it:
+    // the first reading lacks the heading's level, and a press on a page
+    // element sent before the tree settles is dropped, though CUA reports
+    // it delivered.
+    class ChromiumFixture extends Fixture {
+      chromium = true;
+      /** Tree readings served so far. */
+      reads = 0;
+      pressed = false;
+      override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        // Chrome acts on the press only once its tree has stopped changing,
+        // which a reading sees from the third on.
+        if (name === "click" && this.reads >= 3) this.pressed = true;
+        const response = await super.callTool(name, argumentsJson);
+        if (name !== "get_window_state" || !args.include_accessibility_tree) return response;
+        this.reads++;
+        const state = JSON.parse(response.structuredJson!);
+        state.elements.push({
+          element_index: 2,
+          element_token: `${state.snapshot_id}:2`,
+          role: "AXHeading",
+          label: "Before you continue",
+          ...(this.reads > 1 || !this.chromium ? { value: "1" } : {}),
+          actions: [],
+        });
+        if (this.chromium) state.web_content_takes_press = true;
+        response.structuredJson = JSON.stringify(state);
+        return response;
+      }
+    }
+    const treeReads = (fixture: Fixture) =>
+      fixture.calls.filter(
+        (call) => call.name === "get_window_state" && call.args.include_accessibility_tree,
+      ).length;
+
+    const fixture = new ChromiumFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const target = (await backend.targets())[0]!;
+      const first = await backend.observe(target.id);
+      // Read until two readings agreed: the first, a changed one, the same.
+      expect(treeReads(fixture)).toBe(3);
+      expect(first.roots.find((node) => node.name === "Before you continue")?.value).toBe("1");
+      await backend.dispatch(command(first));
+      expect(fixture.pressed).toBe(true);
+      // The app's later readings are read once.
+      const before = treeReads(fixture);
+      await backend.observe(target.id);
+      expect(treeReads(fixture)).toBe(before + 1);
+    } finally {
+      await backend.close();
+    }
+
+    // Another app reads once.
+    const native = new ChromiumFixture();
+    native.chromium = false;
+    const nativeBackend = await CuaComputerBackend.open(native, "macos");
+    try {
+      const target = (await nativeBackend.targets())[0]!;
+      await nativeBackend.observe(target.id);
+      expect(treeReads(native)).toBe(1);
+    } finally {
+      await nativeBackend.close();
+    }
+  });
+
   test("the reading after an action waits for the work it started, such as a save", async () => {
     // Pressing Apply disables it as "Saving..." and shows "Loading…" text for
     // two readings; the third shows the result.
@@ -6141,4 +6209,71 @@ describe("CUA desktop boundary", () => {
       });
     });
   });
+});
+
+test("a Windows launch of a packaged app observes the window it shows, not an old frame", async () => {
+  // Calculator runs in a frame owned by the frame host (1156). After it was
+  // minimized, its old frame stays parked far off screen; after it closed, a
+  // frame with nothing in it lingers a moment. Launching it again shows it
+  // in a new frame a moment later.
+  const shown = {
+    pid: 1156,
+    window_id: 328414,
+    title: "Calculator",
+    app_name: "ApplicationFrameHost.exe",
+    bounds: { x: 47, y: 32, width: 322, height: 534 },
+  };
+  const parked = {
+    ...shown,
+    window_id: 393476,
+    bounds: { x: -31993, y: -32000, width: 146, height: 28 },
+  };
+  const closed = { ...shown, window_id: 787828 };
+  for (const old of [parked, closed]) {
+    class PackagedAppFixture extends WindowsFixture {
+      launched = false;
+      listingsAfterLaunch = 0;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "launch_app") {
+          this.calls.push({ name, args });
+          this.launched = true;
+          return result({ pid: 1156, windows: [old] });
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows") {
+          const data = JSON.parse(response.structuredJson!);
+          data.windows.push(old);
+          if (this.launched && ++this.listingsAfterLaunch > 2) data.windows.push(shown);
+          response.structuredJson = JSON.stringify(data);
+        }
+        if (name === "get_window_state" && args.pid === 1156) {
+          const data = JSON.parse(response.structuredJson!);
+          const window = args.window_id === parked.window_id ? parked : shown;
+          Object.assign(data, {
+            pid: 1156,
+            window_id: args.window_id,
+            window_bounds: window.bounds,
+          });
+          if (args.window_id === closed.window_id && data.elements) data.elements = [];
+          response.structuredJson = JSON.stringify(data);
+        }
+        return response;
+      }
+    }
+    const fixture = new PackagedAppFixture();
+    const backend = await CuaComputerBackend.open(fixture, "windows");
+    try {
+      const desktop = (await backend.targets()).find((target) => target.processId === 42)!;
+      const observation = await backend.observe(desktop.id);
+      const launched = await backend.dispatch({
+        ...command(observation),
+        action: { type: "launch", applicationId: "calc.exe" },
+      });
+      expect(launched?.target.id).toBe("cua:window:1156:328414");
+      expect(launched?.roots.length).toBeGreaterThan(0);
+    } finally {
+      await backend.close();
+    }
+  }
 });

@@ -140,6 +140,68 @@ describe("chart helpers in a DOM", () => {
     expect(el.querySelector(".og-empty")!.textContent).toBe("Nothing yet");
   });
 
+  test("kpis: big money reads compact with the exact figure on hover, and a trend draws a sparkline", () => {
+    const el = mount();
+    og.kpis(el, [
+      { label: "Won", value: 494525, format: "money", trend: [1, 3, null, 2, 5] },
+      { label: "Weighted", value: 69303, format: "money", trend: "up" },
+      { label: "Per deal", value: 6303, format: "money", trend: [4] },
+      { label: "Exact", value: 69303, format: { type: "money", compact: false } },
+    ]);
+    const values = [...el.querySelectorAll(".og-kpi-value")];
+    expect(values.map((v) => v.textContent)).toEqual(["$494.5K", "$69.3K", "$6,303", "$69,303"]);
+    expect(values.map((v) => v.getAttribute("title"))).toEqual(["$494,525", "$69,303", null, null]);
+    const sparks = el.querySelectorAll("svg.og-kpi-spark");
+    expect(sparks).toHaveLength(1);
+    expect(sparks[0]!.getAttribute("aria-hidden")).toBe("true");
+    expect(sparks[0]!.querySelector("path")!.getAttribute("d")!.match(/M/g)).toHaveLength(2);
+    // The other cards keep the sparkline's space, so their changes line up.
+    expect(el.querySelectorAll(".og-kpi-spark-none")).toHaveLength(3);
+    const plain = mount();
+    og.kpis(plain, [{ label: "No trend", value: 1 }]);
+    expect(plain.querySelectorAll(".og-kpi-spark")).toHaveLength(0);
+  });
+
+  test("line: points that share a label with the one before are labelled once", () => {
+    const labels = (data: unknown[], x: string) => {
+      const el = mount();
+      og.line(el, { data, x, y: "v" });
+      return [...el.querySelectorAll("svg > text")]
+        .map((t) => t.textContent!)
+        .filter((t) => /[A-Za-z]/.test(t));
+    };
+    const hourly = labels(
+      Array.from({ length: 72 }, (_, i) => ({
+        t: new Date(Date.UTC(2026, 10, 22, i)).toISOString(),
+        v: i % 5,
+      })),
+      "t",
+    );
+    expect(hourly.length).toBeGreaterThan(1);
+    expect(new Set(hourly).size).toBe(hourly.length);
+    // A label that comes back later (the next year's quarters) is kept.
+    const quarters = labels(
+      ["Q1", "Q2", "Q3", "Q4", "Q1", "Q2", "Q3", "Q4"].map((q, i) => ({ q, v: i })),
+      "q",
+    );
+    expect(quarters.filter((q) => q === "Q1")).toHaveLength(2);
+  });
+
+  test("table: a long table opens at 15 rows unless limit says otherwise", () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ name: `r${i}`, v: i }));
+    const columns = [{ key: "name" }, { key: "v" }];
+    const long = mount();
+    og.table(long, { rows, columns });
+    expect(long.querySelectorAll("tbody tr")).toHaveLength(15);
+    expect(long.querySelector(".og-more")!.textContent).toBe("Show all 40");
+    const all = mount();
+    og.table(all, { rows, columns, limit: false });
+    expect(all.querySelectorAll("tbody tr")).toHaveLength(40);
+    const few = mount();
+    og.table(few, { rows: rows.slice(0, 25), columns });
+    expect(few.querySelectorAll("tbody tr")).toHaveLength(25);
+  });
+
   test("formats: date-only strings are local dates and rounded-to-zero deltas are flat", () => {
     const tz = process.env.TZ;
     process.env.TZ = "America/New_York";

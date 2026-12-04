@@ -263,12 +263,13 @@ replica, in separate budgets so one kind can't use up another:
 - Connect cards for people who message the bot: one per person per ten minutes,
   six per person and 200 per tenant per day, 2,000 per hour overall.
 - Welcomes when someone installs the app: one per person and 25 per tenant per
-  day, 500 per hour overall. A tenant that pre-installs the app for everyone
-  gets only a few cards.
+  day, 500 per hour overall, then the short replies' budget below sends the
+  same welcome card.
 - Short 1:1 text replies, once a person's or tenant's cards are used up: no
   cooldown, 30 per person and 1,000 per tenant per day, 5,000 per hour
   overall. They carry no card or identity proof and point to `help`, which
-  always answers with the Connect your organization card. The work or school
+  always answers with the Connect your organization card; for an install, this
+  budget sends the welcome card instead. The work or school
   account notice for personal Microsoft accounts uses the card budget, then
   this one. The reply to a 1:1 message with only a file, an image or no text
   uses only this one.
@@ -327,8 +328,9 @@ Staging acceptance for self-serve, in the dedicated test tenant:
 
 1. Setting off: a non-allowlisted person in an unconnected admitted tenant gets
    no reply, and setup without operator approval is refused.
-2. Setting on: the person gets the welcome once; a repeat within ten minutes
-   gets nothing.
+2. Setting on: the person gets the welcome card once; a redelivery of the
+   same install gets nothing, and removing and adding the app again gets a new
+   one.
 3. A non-administrator completes the Microsoft sign-in and sees the ask-your-admin
    message; nothing is connected.
 4. Signing in to Microsoft as a different user than the Teams sender is refused.
@@ -423,6 +425,13 @@ export OPENGENI_TEAMS_APP_NAME='Opengeni Assistant'
 # Optional: the publisher name and Microsoft AI Cloud Partner Program ID.
 export OPENGENI_TEAMS_DEVELOPER_NAME='Opengeni'
 export OPENGENI_TEAMS_MPN_ID='7181379'
+# Optional: the guide (publisherDocsUrl and the help, get-started and contact
+# links), the sign-up link and the support address in the description.
+# export OPENGENI_TEAMS_DOCS_URL='https://docs.opengeni.ai/guides/microsoft-teams'
+# The sign-up link defaults to the web app (OPENGENI_WEB_BASE_URL, else the
+# public base URL) with ?mode=signup.
+# export OPENGENI_TEAMS_SIGNUP_URL='https://app.opengeni.ai/?mode=signup'
+# export OPENGENI_TEAMS_SUPPORT_EMAIL='support@opengeni.ai'
 bun scripts/generate-teams-app-manifest.ts --package-dir /absolute/private/path/teams-package
 ```
 
@@ -458,12 +467,15 @@ The short and full descriptions are generated for the enabled scopes. They name
 Microsoft Teams on first reference, say that the app is an AI agent whose
 replies can be wrong and how to report one, state the one-time administrator
 setup, the Opengeni account in the connected organization and the
-account link, with the website as the way to sign up, and list the main
-limitations (text messages only; approvals and private information requests
-open Opengeni in a web browser). Copy `description.short` and
+account link, and list the main limitations (text messages only; approvals and
+private information requests open Opengeni in a web browser). The full
+description ends with one link per line: sign up, get started, help and
+commands, and contact support (the support address, or the guide's support
+section when the address is left out). The guide is
+also the manifest's `publisherDocsUrl`. Copy `description.short` and
 `description.full` verbatim from the submitted `manifest.json` into Partner
 Center, and update both whenever you regenerate the package (the copy depends
-on the app name, scope flags, website URL and generator version):
+on the app name, scope flags, links and generator version):
 the Store requires them to match.
 
 The bot declares `commandLists`: in personal chats `help`, `link`, `unlink` and
@@ -486,7 +498,7 @@ and the personal-only package. In it:
   connect it.
 - Once a person's or tenant's cards are used up, a short text reminder answers
   instead: "Your organization hasn't connected Opengeni yet. Send **help** to
-  see how to connect it." (after "Welcome to Opengeni." for an install).
+  see how to connect it." An install gets the whole welcome card instead.
   `help` is never limited, so it always answers with the card.
 - A personal Microsoft account (the consumer tenant) is told on install, for
   messages, and in `help` and `unlink`, that Opengeni needs a work or school
@@ -661,18 +673,29 @@ welcome and help content is chosen by the person's state (personal or shared
 conversation, organization connected or not, account linked or not).
 
 - **Welcome.** Adding the bot in personal scope (an authenticated
-  `conversationUpdate` naming the bot in `membersAdded`) sends one welcome: what
-  Opengeni does, that replies are AI-generated, the account requirement, the main
-  limitations and how to get help. An unlinked person in a connected organization
-  also gets a "Link account" button. The welcome holds no identity proof, since
-  proofs expire after ten minutes and a welcome may be read much later: the button
-  sends `link` as the person, whose authenticated message gets a fresh link card.
-  Teams can deliver one install several times and to any API replica, so each
-  replica first claims the chat's welcome in `teams_bot_welcomes` (a hash of the
-  tenant and conversation, no content); an install of the same chat within ten
-  minutes isn't welcomed again on any replica, and messages never repeat it.
-  Claims older than a day are removed as later welcomes are sent. The install
-  never fails once a welcome may
+  `conversationUpdate` naming the bot in `membersAdded`) sends one welcome
+  card, in every state: what the bot does, the setup steps (an administrator
+  connects the organization once, each person links their account), the
+  commands (with `switch`, `in Workspace: …` and `Agent name: …` when workspace
+  routing is on), the limits (1:1 chats only unless group chats or channels are
+  enabled, text only, AI-generated replies, an Opengeni account is needed), a
+  sign-up link on this deployment's web app and a contact link, and **Get
+  started** and **Help** buttons to the
+  [Teams guide](https://docs.opengeni.ai/guides/microsoft-teams). The card
+  carries the person's next step: in an organization that hasn't connected
+  Opengeni, a **Connect your organization** button with a fresh setup proof (see
+  [Self-serve organization setup](#self-serve-organization-setup)); for an
+  unlinked person in a connected organization, a **Link account** button that
+  sends `link` as the person, whose authenticated message gets a fresh link
+  card, since link proofs expire after ten minutes and a welcome may be read
+  much later; a linked person is told to send a message. Teams can deliver one
+  install several times and to any API replica, so each replica first claims
+  the install's welcome in `teams_bot_welcomes` (a hash of the tenant,
+  conversation and install event id, no content); a delivery of an install
+  already claimed within ten minutes isn't welcomed again on any replica, a
+  reinstall (a new install event) is welcomed at once, and messages never
+  repeat it. Claims older than a day are removed as later welcomes are sent.
+  The install never fails once a welcome may
   have arrived. When Teams clearly refused the send, the claim is given back,
   and a throttled or unreachable send answers 503 so that Teams redelivers.
   When the send may have arrived (a timeout, a Teams 5xx), or the replica
@@ -680,10 +703,7 @@ conversation, organization connected or not, account linked or not).
   welcome rather than a second one. Teams may accept a message with a card with
   an empty 202 and no message id; that counts as delivered. A linked person's
   first 1:1 chat adds one line
-  about AI and `help` to the "Started" notice. In an organization that hasn't
-  connected Opengeni and has self-serve on, the installer gets the
-  "Connect your organization" card instead of this welcome; see
-  [Self-serve organization setup](#self-serve-organization-setup).
+  about AI and `help` to the "Started" notice.
   The bot only answers in tenants enabled for rollout, so a tenant used to
   review the app must be in
   `OPENGENI_TEAMS_BOT_ALLOWED_TENANT_IDS` (or broad rollout must be on).

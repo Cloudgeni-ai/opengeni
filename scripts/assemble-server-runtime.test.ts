@@ -7,6 +7,8 @@ import {
   API_RUNTIME_COMMAND_ENTRIES,
   API_RUNTIME_PACKAGE_SCRIPTS,
   WORKER_RUNTIME_EXTERNALS,
+  WORKER_UNLOADED_DEPENDENCIES,
+  WORKER_UNLOADED_FILES,
   DATABASE_COMMAND_RUNNERS,
   finalizeCommandEntry,
 } from "./assemble-server-runtime";
@@ -46,6 +48,37 @@ test("only the worker image retains the native Documents parser", () => {
   expect(API_RUNTIME_EXTERNALS).toContain("sharp");
   expect(API_RUNTIME_EXTERNALS).toContain("ws");
   expect(WORKER_RUNTIME_EXTERNALS).toContain("ws");
+});
+
+test("the worker closure leaves out only the workflow compiler and LiteParse's fallback natives", async () => {
+  // Production loads the prebuilt workflow bundle; the patched SDK requires
+  // its bundler (the only user of these packages) only when it is called.
+  expect(WORKER_UNLOADED_DEPENDENCIES).toEqual({
+    "@temporalio/worker": [
+      "@swc/core",
+      "swc-loader",
+      "webpack",
+      "source-map-loader",
+      "memfs",
+      "unionfs",
+    ],
+  });
+  const patch = await readFile(
+    join(repositoryRoot, "patches/@temporalio%2Fworker@1.22.0.patch"),
+    "utf8",
+  );
+  expect(patch).toContain('-var bundler_1 = require("./workflow/bundler");');
+  expect(patch).toContain('-const bundler_1 = require("./workflow/bundler");');
+  const index = await readFile(join(repositoryRoot, "apps/worker/src/index.ts"), "utf8");
+  expect(index).toContain('new URL("./workflow-bundle.js", moduleUrl)');
+
+  const unloaded = WORKER_UNLOADED_FILES["@llamaindex/liteparse"]!;
+  expect(unloaded("liteparse.linux-x64-gnu.node")).toBe(true);
+  expect(unloaded("libpdfium.so")).toBe(true);
+  expect(unloaded("dist/lib.js")).toBe(false);
+  expect(unloaded("package.json")).toBe(false);
+  // The per-platform package, whose build the loader resolves first, is kept whole.
+  expect(Object.keys(WORKER_UNLOADED_FILES)).toEqual(["@llamaindex/liteparse"]);
 });
 
 test("both images ship the 1Password SDK as a package, so its WASM core travels with it", () => {

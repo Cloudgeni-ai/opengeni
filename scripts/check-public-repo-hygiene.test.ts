@@ -207,6 +207,15 @@ describe("public repository hygiene", () => {
     ).toEqual([]);
   });
 
+  test("allows the image's bun account only as an exact home segment", () => {
+    expect(auditPublicText("Dockerfile", "WORKDIR /home/bun/app")).toEqual([]);
+    for (const account of ["bunny", "bun-dev"]) {
+      expect(
+        auditPublicText("Dockerfile", ["/home/", account, "/app"].join("")).map((f) => f.reason),
+      ).toEqual(["non-generic home path"]);
+    }
+  });
+
   test("treats dot segments as no account, but not names that merely start with dots", () => {
     expect(auditPublicText("fixture.rs", 'let invalid = ["/Users/..", "/home/."];')).toEqual([]);
     expect(

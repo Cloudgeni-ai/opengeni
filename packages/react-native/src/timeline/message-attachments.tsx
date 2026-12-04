@@ -11,6 +11,7 @@ import { Icon } from "./icon";
 import { NativeImageViewer, type NativeViewerImage } from "./image-viewer";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 type AttachmentClient = Pick<ChatClient<OpenGeniClient>, "getFile" | "createFileDownloadUrl">;
 type FileResource = Extract<ResourceRef, { kind: "file" }>;
@@ -155,6 +156,7 @@ function Attachment(props: {
   }
   return (
     <Pressable
+      hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 34)}
       accessibilityRole="button"
       accessibilityLabel={t("native.timeline.messageAttachments.openName", { name })}
       onPress={() => void open()}
@@ -163,7 +165,7 @@ function Attachment(props: {
         alignItems: "center",
         gap: 6,
         maxWidth: 240,
-        height: 34,
+        minHeight: 34,
         paddingHorizontal: 10,
         borderRadius: 10,
         borderWidth: 1,
@@ -172,6 +174,7 @@ function Attachment(props: {
       })}
     >
       <Icon
+        scaleWithText
         name={asset?.contentType.toLowerCase().startsWith("video/") ? "video" : "file-text"}
         size={14}
         color={c["fg-muted"]}

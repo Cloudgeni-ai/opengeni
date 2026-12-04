@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -11,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { copyRuntimeDependencies } from "./copy-runtime-dependencies";
+import { copyRuntimeDependencies, detectRuntimeLibc } from "./copy-runtime-dependencies";
 
 test("copies only frozen runtime dependencies, preserving aliases, versions and optional peers", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "opengeni-runtime-closure-"));
@@ -59,6 +60,102 @@ test("copies only frozen runtime dependencies, preserving aliases, versions and 
     expect(await readFile(join(outA, "native.node"), "utf8")).toBe("1");
   } finally {
     await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("keeps only the image libc build of native optional packages and drops type-only packages", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "opengeni-runtime-closure-libc-"));
+  try {
+    const root = join(fixture, "source");
+    const store = join(root, "node_modules/.bun");
+    async function pkg(name: string, extra: Record<string, unknown> = {}) {
+      const path = join(store, `${name.replace("/", "+")}@1`, "node_modules", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "package.json"), JSON.stringify({ name, version: "1", ...extra }));
+      return path;
+    }
+    const gnu = await pkg("native-linux-x64-gnu", { libc: ["glibc"] });
+    const musl = await pkg("native-linux-x64-musl", { libc: ["musl"] });
+    const portable = await pkg("native-wasm");
+    const types = await pkg("@types/node");
+    const bunTypes = await pkg("bun-types");
+    const native = await pkg("native", {
+      dependencies: { "@types/node": "1", "bun-types": "1" },
+      optionalDependencies: {
+        "native-linux-x64-gnu": "1",
+        "native-linux-x64-musl": "1",
+        "native-wasm": "1",
+      },
+    });
+    for (const [name, target] of [
+      ["native-linux-x64-gnu", gnu],
+      ["native-linux-x64-musl", musl],
+      ["native-wasm", portable],
+      ["@types/node", types],
+      ["bun-types", bunTypes],
+    ] as const) {
+      const link = join(dirname(native), name);
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(relative(dirname(link), target), link);
+    }
+    await mkdir(join(root, "apps/worker/node_modules"), { recursive: true });
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), native),
+      join(root, "apps/worker/node_modules/native"),
+    );
+
+    const glibc = await copyRuntimeDependencies(
+      root,
+      join(fixture, "glibc"),
+      "apps/worker",
+      ["native"],
+      {
+        libc: "glibc",
+      },
+    );
+    expect(glibc.map((path) => path.split("/").at(-1)).sort()).toEqual([
+      "native",
+      "native-linux-x64-gnu",
+      "native-wasm",
+    ]);
+    const copiedNative = join(fixture, "glibc", relative(root, native));
+    expect((await readdir(dirname(copiedNative))).sort()).toEqual([
+      "native",
+      "native-linux-x64-gnu",
+      "native-wasm",
+    ]);
+
+    const muslOnly = await copyRuntimeDependencies(
+      root,
+      join(fixture, "musl"),
+      "apps/worker",
+      ["native"],
+      {
+        libc: "musl",
+      },
+    );
+    expect(muslOnly.map((path) => path.split("/").at(-1)).sort()).toEqual([
+      "native",
+      "native-linux-x64-musl",
+      "native-wasm",
+    ]);
+    expect(["glibc", "musl"]).toContain(detectRuntimeLibc());
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("refuses to guess the libc when the runtime reports neither", () => {
+  const report = process.report;
+  const getReport = report.getReport;
+  report.getReport = (() => ({ header: {} })) as typeof report.getReport;
+  try {
+    const musl =
+      existsSync("/lib") && readdirSync("/lib").some((name) => name.startsWith("ld-musl-"));
+    if (musl) expect(detectRuntimeLibc()).toBe("musl");
+    else expect(() => detectRuntimeLibc()).toThrow("Cannot detect the C library");
+  } finally {
+    report.getReport = getReport;
   }
 });
 
@@ -162,6 +259,73 @@ test("the unscoped opengeni CLI workspace link keeps only its published files", 
       "package.json",
       "src",
     ]);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("leaves out dependencies and files the runtime never loads, keeping shared packages", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "opengeni-runtime-closure-unloaded-"));
+  try {
+    const root = join(fixture, "source");
+    const store = join(root, "node_modules/.bun");
+    async function pkg(name: string, extra: Record<string, unknown> = {}) {
+      const path = join(store, `${name.replace("/", "+")}@1`, "node_modules", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "package.json"), JSON.stringify({ name, version: "1", ...extra }));
+      return path;
+    }
+    const host = await pkg("host", { dependencies: { compiler: "1", shared: "1" } });
+    const compiler = await pkg("compiler", { dependencies: { "compiler-only": "1", shared: "1" } });
+    const compilerOnly = await pkg("compiler-only");
+    const shared = await pkg("shared");
+    const parser = await pkg("parser");
+    await writeFile(join(parser, "fallback.linux-x64-gnu.node"), "x");
+    await writeFile(join(parser, "libfallback.so"), "x");
+    await mkdir(join(parser, "dist"));
+    await writeFile(join(parser, "dist/lib.js"), "export {}");
+    await writeFile(join(parser, "dist/kept.node"), "x");
+    for (const [from, name, target] of [
+      [host, "compiler", compiler],
+      [host, "shared", shared],
+      [compiler, "compiler-only", compilerOnly],
+      [compiler, "shared", shared],
+    ] as const) {
+      await mkdir(dirname(from), { recursive: true });
+      await symlink(relative(dirname(from), target), join(dirname(from), name));
+    }
+    await mkdir(join(root, "apps/worker/node_modules"), { recursive: true });
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), host),
+      join(root, "apps/worker/node_modules/host"),
+    );
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), parser),
+      join(root, "apps/worker/node_modules/parser"),
+    );
+
+    const output = join(fixture, "runtime");
+    const packages = await copyRuntimeDependencies(
+      root,
+      output,
+      "apps/worker",
+      ["host", "parser"],
+      {
+        libc: "glibc",
+        unloadedDependencies: { host: ["compiler"] },
+        unloadedFiles: { parser: (path) => !path.includes("/") && /\.(?:node|so)$/u.test(path) },
+      },
+    );
+    expect(packages.map((path) => path.split("/").at(-1)).sort()).toEqual([
+      "host",
+      "parser",
+      "shared",
+    ]);
+    expect(existsSync(join(output, relative(root, compiler)))).toBe(false);
+    expect(existsSync(join(output, relative(root, compilerOnly)))).toBe(false);
+    const outParser = join(output, relative(root, parser));
+    expect((await readdir(outParser)).sort()).toEqual(["dist", "package.json"]);
+    expect((await readdir(join(outParser, "dist"))).sort()).toEqual(["kept.node", "lib.js"]);
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }

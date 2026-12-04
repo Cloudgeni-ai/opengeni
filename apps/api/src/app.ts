@@ -1,10 +1,21 @@
 import { observedSdkVersion } from "./http/sdk-version";
 import {
+  emailSignInChallengeRequired,
   oauthSignupChallengeVerified,
   runWithSignupChallenge,
+  verifyEmailSignInChallenge,
   verifySignupChallenge,
   verifySocialSignupChallenge,
 } from "./auth/signup-challenge";
+import {
+  heedeoClientConfig,
+  heedeoKeysConfigured,
+  heedeoOAuthState,
+  heedeoSignupRequestFrom,
+  heedeoToken,
+  heedeoTokenFromOAuthState,
+  runWithHeedeoSignup,
+} from "./auth/heedeo-signup";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 
@@ -56,10 +67,12 @@ import {
   type DictationModelOption,
 } from "@opengeni/contracts";
 import {
+  declaredRejectionReason,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
   rejectedCallerLogAttributes,
+  rejectedTargetLogAttributes,
   type HttpRejectionFacts,
 } from "./http/rejection-telemetry";
 import {
@@ -154,6 +167,7 @@ import {
   updateOrganizationMcpConnectionSettings,
   admitMcpConnectionRateLimit,
   type OrganizationMcpConnectionSettings,
+  readHeedeoSignupMode,
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability } from "@opengeni/events";
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
@@ -192,6 +206,7 @@ import {
   insufficientCreditsHttpError,
   DATABASE_CONTENTION_ERROR_DETAIL_CODE,
   DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE,
+  apiErrorRetryAfterSeconds,
   databaseContentionHttpError,
   databaseUnavailableHttpError,
   modelPolicyRefusedHttpError,
@@ -206,6 +221,10 @@ import {
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
 } from "./http/api-error";
+import {
+  isNativeIosRequest,
+  neutralPurchaseRefusalMessage,
+} from "./http/native-purchase-presentation";
 import {
   isRequestBodyValidationError,
   parseRequestBody,
@@ -222,7 +241,12 @@ import {
   registeredHandlerRoutePath,
 } from "./http/registered-route-label";
 import type { ApiRouteDeps, AppDependencies } from "@opengeni/core";
-import { createGitHubSkillSourceClient, readSkillRepository } from "@opengeni/core";
+import {
+  createGitHubSkillSourceClient,
+  readSkillRepository,
+  setSetupReadinessMetricsSink,
+  setGitHubAppBindingReader,
+} from "@opengeni/core";
 import {
   eventTriggersEnabled,
   PersonalWorkspacesOffError,
@@ -296,6 +320,8 @@ import {
 import { createManagedEmailTransport } from "./auth/managed-email";
 import { startManagedSignInNotificationDelivery } from "./auth/managed-sign-in-notifications";
 import { startBillingAutoTopUpMaintenance } from "./billing-auto-top-up-maintenance";
+import { startEntraSsoChecks } from "./auth/entra-sso-recheck";
+import { registerEntraSsoRoutes } from "./routes/entra-sso";
 import {
   assertManagedEmailTransportMetadata,
   assertOrganizationUserSetupQueryTransportConfigured,
@@ -451,6 +477,7 @@ import {
 } from "./routes/session-history-imports";
 import { registerSocialRoutes } from "./routes/social";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { registerPersonalInstructionRoutes } from "./routes/personal-instructions";
 import { registerUsageAllowanceRoutes } from "./routes/usage-allowances";
 import { registerWorkspaceInstructionPolicyRoutes } from "./routes/workspace-instruction-policies";
 import { registerWorkspaceLearningRoutes } from "./routes/workspace-learning";
@@ -499,12 +526,24 @@ import {
   registerManagedSignInMethodRoutes,
   handleManagedSignInConnectCallback,
 } from "./routes/managed-sign-in-methods";
+import { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
+import {
+  appleCallbackProviderRequest,
+  managedSocialClientId,
+  redirectAppleFormPost,
+} from "./auth/apple-sign-in";
 import {
   managedPasskeySignInOffered,
   managedPasskeySignUpOffered,
   registerManagedPasskeyRoutes,
 } from "./routes/managed-passkeys";
 import { registerNativeAppAuthRoutes } from "./routes/native-app-auth";
+import {
+  registerAiProcessingConsentRoutes,
+  requireAiProcessingConsent,
+} from "./routes/ai-processing-consent";
+import { registerAccountDeletionRoutes } from "./routes/account-deletion";
+import { registerAppearanceRoutes } from "./routes/appearance";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -523,6 +562,7 @@ import { createFfmpegTranscriptionSegmenter } from "@opengeni/core/transcription
 import { registerTeamsBotRoutes } from "./integrations/teams-bot";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
 import { resolveSignedStateSecret } from "./signed-state-secret";
+import { githubAppBoundReader } from "./github-access";
 
 export { allowedCorsOrigin } from "./http/cors";
 
@@ -608,7 +648,8 @@ export function createAppComposition(
   deps: AppDependencies,
   lifecycle: {
     /** A router alone cannot own a background charge loop. Only opt in when
-     * the host will call stopBillingAutoTopUps before closing its database. */
+     * the host will call stopBillingAutoTopUps before closing its database.
+     * The daily Entra SSO check runs with it. */
     startBillingAutoTopUps?: boolean;
   } = {},
 ): {
@@ -617,8 +658,9 @@ export function createAppComposition(
   /** One pass renewing the holds of the browsers agent sessions hold; the
    * server runs it on a timer (see `startBrowserHoldRenewalPump`). */
   renewBrowserHolds: () => Promise<BrowserHoldRenewal>;
-  /** Stop admission synchronously, then drain the current top-up pass before
-   * closing the database. Embedded composition owners must call this too. */
+  /** Stop admission synchronously, then drain the current top-up pass (and
+   * Entra SSO check) before closing the database. Embedded composition owners
+   * must call this too. */
   stopBillingAutoTopUps: () => Promise<void>;
 } {
   assertOrganizationUserSetupQueryTransportConfigured(deps.settings);
@@ -635,16 +677,18 @@ export function createAppComposition(
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
-  const managedEmailTransport =
-    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings);
-  assertManagedEmailTransportMetadata(managedEmailTransport);
   const observability =
     deps.observability ?? createObservability(deps.settings, { component: "api" });
+  const managedEmailTransport =
+    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
+  assertManagedEmailTransportMetadata(managedEmailTransport);
   // Connect attempt state lives in the db layer; count its committed
   // transitions with bounded provider/state labels (integration-connect-metrics).
   setConnectAttemptTransitionObserver((transition) =>
     observeConnectAttemptTransition(observability, transition),
   );
+  // Readiness checks that couldn't run (and so didn't hold a trigger back).
+  setSetupReadinessMetricsSink(observability);
   const managedAuthNewSignupsGate = createManagedAuthNewSignupsGate({
     db: deps.db,
     settings: deps.settings,
@@ -845,6 +889,9 @@ export function createAppComposition(
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
   };
+  // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
+  // resume) reads the GitHub App as the GitHub integration page does.
+  setGitHubAppBindingReader(routeDeps.db, githubAppBoundReader(routeDeps));
   const app = new Hono();
   // Body/auth middleware may replace c.req.raw. The Hono context remains the
   // same for the response, diagnostic and completion log of this request.
@@ -1179,6 +1226,11 @@ export function createAppComposition(
               ? httpRejectionFactsFromEnvelope(
                   await readRejectionEnvelope(c.res),
                   errorCodeForStatus(status),
+                  {
+                    status,
+                    declared: declaredRejectionReason(c.req.raw),
+                    thrown: c.error,
+                  },
                 )
               : null;
           observeInteractionRouteOutcome(observability, {
@@ -1215,6 +1267,7 @@ export function createAppComposition(
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
+            ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
@@ -1232,7 +1285,7 @@ export function createAppComposition(
             status,
             durationSeconds,
           });
-          const rejection = httpRejectionFactsFromError(error, errorCode);
+          const rejection = httpRejectionFactsFromError(error, errorCode, status);
           observeInteractionRouteOutcome(observability, {
             method: c.req.method,
             route,
@@ -1403,22 +1456,39 @@ export function createAppComposition(
   registerManagedSignInMethodRoutes(app, routeDeps);
   registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
   registerNativeAppAuthRoutes(app, routeDeps);
+  registerAiProcessingConsentRoutes(app, routeDeps);
+  registerAppearanceRoutes(app, routeDeps);
+  registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
     app.on(["GET", "POST"], "/v1/auth/*", async (c) => {
       const pathname = new URL(c.req.url).pathname;
       const oauthCallbackProvider = managedAuthOAuthCallbackProvider(pathname);
+      if (oauthCallbackProvider === "apple" && c.req.method === "POST") {
+        if (!managedSocialClientId(deps.settings, "apple")) return c.notFound();
+        return redirectAppleFormPost(managedAuth, c.req.raw);
+      }
       let signupChallengeVerified = false;
-      if (deps.settings.signupChallengeEnabled && oauthCallbackProvider) {
+      // The browser's Heedeo token for this attempt (docs/signup-abuse-protection.md,
+      // "Heedeo shadow scoring"); only the user-create hook sends it.
+      let heedeoSignupToken: string | null = null;
+      const heedeoConfigured = heedeoKeysConfigured(deps.settings);
+      if ((deps.settings.signupChallengeEnabled || heedeoConfigured) && oauthCallbackProvider) {
         const state = new URL(c.req.url).searchParams.get("state");
         const stored = state ? await findManagedAuthOAuthState(managedAuth, state) : null;
         if (stored && new Date(stored.expiresAt).getTime() > Date.now()) {
-          signupChallengeVerified = oauthSignupChallengeVerified(
-            stored.value,
-            oauthCallbackProvider,
-          );
+          signupChallengeVerified =
+            deps.settings.signupChallengeEnabled &&
+            oauthSignupChallengeVerified(stored.value, oauthCallbackProvider);
+          if (heedeoConfigured) {
+            heedeoSignupToken = heedeoTokenFromOAuthState(stored.value, oauthCallbackProvider);
+          }
         }
       }
+      const runSignup = <T>(operation: () => T): T =>
+        runWithHeedeoSignup(heedeoSignupRequestFrom(c.req.raw, heedeoSignupToken), () =>
+          runWithSignupChallenge(signupChallengeVerified, operation),
+        );
       if (
         pathname === "/v1/auth/sign-up/email" &&
         c.req.method === "POST" &&
@@ -1441,7 +1511,31 @@ export function createAppComposition(
         await verifySignupChallenge(deps.settings, input?.signupChallengeToken);
         signupChallengeVerified = true;
       }
-      let signupProviderRequest = c.req.raw;
+      if (heedeoConfigured && pathname === "/v1/auth/sign-up/email" && c.req.method === "POST") {
+        const input = await c.req.raw
+          .clone()
+          .json()
+          .catch(() => null);
+        heedeoSignupToken = heedeoToken(input?.heedeoToken);
+      }
+      if (
+        emailSignInChallengeRequired(deps.settings) &&
+        pathname === "/v1/auth/sign-in/email" &&
+        c.req.method === "POST"
+      ) {
+        // Credential stuffing guesses passwords here; the sign-in form sends
+        // the same challenge token as sign-up. A sign-in creates no account,
+        // so it never grants the sign-up proof.
+        const input = await c.req.raw
+          .clone()
+          .json()
+          .catch(() => null);
+        await verifyEmailSignInChallenge(deps.settings, input?.signupChallengeToken);
+      }
+      let signupProviderRequest =
+        oauthCallbackProvider === "apple"
+          ? await appleCallbackProviderRequest(managedAuth, c.req.raw)
+          : c.req.raw;
       if (pathname === "/v1/auth/sign-in/social" && c.req.method === "POST") {
         const body = await c.req.raw
           .clone()
@@ -1449,7 +1543,7 @@ export function createAppComposition(
           .catch(() => null);
         if (
           !body ||
-          !["google", "github"].includes(body.provider) ||
+          !ManagedSignInProvider.safeParse(body.provider).success ||
           Object.prototype.hasOwnProperty.call(body, "idToken")
         ) {
           return c.json(
@@ -1479,8 +1573,13 @@ export function createAppComposition(
           opengeniSignupChallenge: verified
             ? { provider: body.provider, expiresAt: Date.now() + 600_000 }
             : null,
+          // Server-owned: a browser-sent value is always replaced.
+          opengeniHeedeo: heedeoConfigured
+            ? (heedeoOAuthState(body.provider, body.heedeoToken) ?? null)
+            : null,
         };
         delete body.signupChallengeToken;
+        delete body.heedeoToken;
         signupProviderRequest = new Request(c.req.raw, { body: JSON.stringify(body) });
       }
       if (oauthCallbackProvider) {
@@ -1488,6 +1587,7 @@ export function createAppComposition(
           c,
           routeDeps,
           oauthCallbackProvider,
+          signupProviderRequest,
         );
         if (connectResponse) return connectResponse;
       }
@@ -1518,14 +1618,9 @@ export function createAppComposition(
         return oauthCallbackProvider
           ? await runManagedAuthProvider(
               oauthCallbackProvider,
-              async () =>
-                await runWithSignupChallenge(signupChallengeVerified, () =>
-                  managedAuth.handler(signupProviderRequest),
-                ),
+              async () => await runSignup(() => managedAuth.handler(signupProviderRequest)),
             )
-          : await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(signupProviderRequest),
-            );
+          : await runSignup(() => managedAuth.handler(signupProviderRequest));
       }
       requireManagedAuthProviderRouteAllowed(c.req.method, pathname);
       // Provider authentication/recovery is isolated from whichever actor the
@@ -1544,15 +1639,16 @@ export function createAppComposition(
         if (!attempt || !authority || attempt.authorityHash !== managedAuthSha256(authority)) {
           throw new HTTPException(409, { message: "provider_route_blocked" });
         }
-        const isolated = await isolatedManagedAuthOAuthCallbackRequest(managedAuth, c.req.raw);
+        const isolated = await isolatedManagedAuthOAuthCallbackRequest(
+          managedAuth,
+          signupProviderRequest,
+        );
         preserveCookieNames = [isolated.stateCookieName];
         const handled = await runManagedAuthAttempt(
           attempt.transactionId,
           oauthCallbackProvider,
           async () => {
-            const response = await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(isolated.request),
-            );
+            const response = await runSignup(() => managedAuth.handler(isolated.request));
             return {
               response,
               authSessionId: currentManagedAuthCreatedSessionId(),
@@ -1620,14 +1716,9 @@ export function createAppComposition(
           deps.settings.managedAuthSessionSetMode === "broker" || authority !== undefined;
         providerResponse = discardProviderSession
           ? await runManagedAuthDiscardedProviderSession(
-              async () =>
-                await runWithSignupChallenge(signupChallengeVerified, () =>
-                  managedAuth.handler(providerRequest),
-                ),
+              async () => await runSignup(() => managedAuth.handler(providerRequest)),
             )
-          : await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(providerRequest),
-            );
+          : await runSignup(() => managedAuth.handler(providerRequest));
       }
       let replacementCookies: readonly string[] | undefined;
       if (deps.settings.managedAuthSessionSetMode === "broker") {
@@ -1972,8 +2063,7 @@ export function createAppComposition(
           maxDurationSeconds: deps.settings.voiceInputMaxDurationSeconds,
           maxSizeBytes: deps.settings.voiceInputMaxSizeBytes,
           acceptedMimeTypes: [...VOICE_INPUT_ACCEPTED_MIME_TYPES],
-          ...(deps.settings.voiceInputResumableEnabled &&
-          objectStorage &&
+          ...(objectStorage &&
           transcription &&
           transcriptionSegmenter &&
           voiceInputAvailable &&
@@ -1999,6 +2089,9 @@ export function createAppComposition(
           deps.settings.productAccessMode === "managed"
             ? await managedAuthNewSignupsGate.signupsOpen()
             : true,
+          deps.settings.productAccessMode === "managed" && heedeoKeysConfigured(deps.settings)
+            ? heedeoClientConfig(deps.settings, await readHeedeoSignupMode(deps.db))
+            : undefined,
         ),
         documentationUrl: deps.settings.documentationUrl,
         analytics: clientAnalyticsConfig(deps.settings),
@@ -2520,6 +2613,7 @@ export function createAppComposition(
         workspaceId,
         "workspace:read",
       );
+      if (operation === "invoke") await requireAiProcessingConsent(c, routeDeps);
       let fence: TargetAuthorityFence | undefined;
       const options = {
         signal: c.req.raw.signal,
@@ -2706,6 +2800,7 @@ export function createAppComposition(
       workspaceId,
       "workspace:read",
     );
+    await requireAiProcessingConsent(c, routeDeps);
     const parsed = parseRequestBody(ToolGatewayCallRequest, await c.req.json().catch(() => null), {
       status: 400,
       message: "Invalid tool gateway call",
@@ -2907,6 +3002,7 @@ export function createAppComposition(
   registerDesktopDistributionRoutes(app, routeDeps);
   registerInteractionResourceRoutes(app, routeDeps);
   registerWorkspaceRoutes(app, routeDeps);
+  registerPersonalInstructionRoutes(app, routeDeps);
   registerUsageAllowanceRoutes(app, routeDeps);
   registerOfficeWorkbookRoutes(app, routeDeps);
   registerInsightsRoutes(app, routeDeps);
@@ -2977,6 +3073,7 @@ export function createAppComposition(
   registerAgentCallRoutes(app, routeDeps);
   registerWorkspaceIntegrationRoutes(app, routeDeps);
   registerOrganizationIntegrationRoutes(app, routeDeps);
+  registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
@@ -3033,7 +3130,7 @@ export function createAppComposition(
     );
   });
 
-  app.onError((rawError, c) => {
+  app.onError(async (rawError, c) => {
     const requestId = correlationIds.get(c) ?? crypto.randomUUID();
     c.header(OPENGENI_CORRELATION_HEADER, requestId);
     if (new URL(c.req.url).pathname.startsWith("/v1/")) {
@@ -3101,19 +3198,38 @@ export function createAppComposition(
     ) {
       c.header("retry-after", "1");
     }
+    // A refusal that names when to retry (a sandbox limit, a rate limit)
+    // says so in the standard header too, for clients that honor it.
+    const retryAfterSeconds = apiErrorRetryAfterSeconds(apiError);
+    if (retryAfterSeconds !== null) c.header("retry-after", String(retryAfterSeconds));
+    const purchaseCode = apiError?.details?.code;
+    const nativePurchaseMessage =
+      apiError && typeof purchaseCode === "string"
+        ? neutralPurchaseRefusalMessage(
+            purchaseCode,
+            apiError.message,
+            /\/recordings(?:\/|$)/u.test(c.req.path) ? "transcription" : "model",
+          )
+        : null;
+    const hidePurchase = nativePurchaseMessage !== null && (await isNativeIosRequest(c, routeDeps));
+    const details =
+      hidePurchase && apiError?.details
+        ? Object.fromEntries(Object.entries(apiError.details).filter(([key]) => key !== "action"))
+        : apiError?.details;
     const envelope = ErrorEnvelope.parse({
       error: {
         status,
         code,
         message: apiError
-          ? (boundedPublicMessage(apiError.message) ?? "Request failed.")
+          ? (boundedPublicMessage(hidePurchase ? nativePurchaseMessage : apiError.message) ??
+            "Request failed.")
           : publicErrorMessage(error, status),
         retryable: apiError?.retryable ?? retryableHttpStatus(status),
         ...((apiError?.outcomeUnknown ?? mutationOutcomeUnknown(error, c.req.method))
           ? { outcomeUnknown: true }
           : {}),
         requestId,
-        ...(apiError?.details ? { details: apiError.details } : {}),
+        ...(details ? { details } : {}),
       },
     });
     return c.json(envelope, status as ContentfulStatusCode);
@@ -3122,11 +3238,15 @@ export function createAppComposition(
   const billingAutoTopUps = lifecycle.startBillingAutoTopUps
     ? startBillingAutoTopUpMaintenance(routeDeps)
     : null;
+  // The daily Entra SSO check runs where the Microsoft credentials are: the API process.
+  const entraSsoChecks = lifecycle.startBillingAutoTopUps ? startEntraSsoChecks(routeDeps) : null;
   return {
     app,
     routeDeps,
     renewBrowserHolds: browserSessionRoutes.renewBrowserHolds,
-    stopBillingAutoTopUps: () => billingAutoTopUps?.stop() ?? Promise.resolve(),
+    stopBillingAutoTopUps: async () => {
+      await Promise.all([billingAutoTopUps?.stop(), entraSsoChecks?.stop()]);
+    },
   };
 }
 
@@ -3139,9 +3259,9 @@ function rejectionLogAttributes(rejection: HttpRejectionFacts) {
   };
 }
 
-function managedAuthOAuthCallbackProvider(pathname: string): "google" | "github" | null {
-  const match = pathname.match(/^\/v1\/auth\/callback\/(google|github)$/u);
-  return match?.[1] === "google" || match?.[1] === "github" ? match[1] : null;
+function managedAuthOAuthCallbackProvider(pathname: string): ManagedSignInProvider | null {
+  const match = pathname.match(/^\/v1\/auth\/callback\/([a-z]+)$/u);
+  return ManagedSignInProvider.safeParse(match?.[1]).data ?? null;
 }
 
 function mutationOutcomeUnknown(error: unknown, method: string): boolean {
@@ -3316,7 +3436,11 @@ async function requireMcpAccessGrantAuthorization(
   return authorization;
 }
 
-function clientAuthConfig(settings: AppDependencies["settings"], newSignupsEnabled: boolean) {
+function clientAuthConfig(
+  settings: AppDependencies["settings"],
+  newSignupsEnabled: boolean,
+  heedeo?: { publishableKey: string; scriptUrl: string },
+) {
   if (settings.productAccessMode === "managed") {
     return {
       mode: "managedSession" as const,
@@ -3328,14 +3452,11 @@ function clientAuthConfig(settings: AppDependencies["settings"], newSignupsEnabl
       ...(settings.signupChallengeEnabled
         ? { signupChallengeSiteKey: settings.signupChallengeSiteKey }
         : {}),
-      socialProviders: [
-        ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
-          ? (["google"] as const)
-          : []),
-        ...(settings.managedAuthGithubClientId && settings.managedAuthGithubClientSecret
-          ? (["github"] as const)
-          : []),
-      ],
+      ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
+      ...(heedeo ? { heedeo } : {}),
+      socialProviders: ManagedSignInProvider.options.filter((provider) =>
+        managedSocialClientId(settings, provider),
+      ),
     };
   }
   if (settings.productAccessMode === "configured") {
@@ -3459,7 +3580,6 @@ export function assertConfiguredCodemodeSessionProxyPath(
         memory: "knowledge_search",
         "instruction-policy": "instruction_policy_get",
         preferences: "preference_registry_get",
-        "company-profile": "company_profile_propose",
         artifacts: "artifacts_list",
         "scheduled-tasks": "scheduled_tasks_list",
         automations: "scheduled_tasks_list",
@@ -4796,9 +4916,10 @@ export function isApiContractProtectedMutation(method: string, pathname: string)
     pathname === "/v1/enrollments/device/start" ||
     pathname === "/v1/enrollments/device/poll" ||
     pathname === "/v1/enrollments/token/exchange" ||
-    // The runner authenticates this protocol with its install-key proof, not
-    // a browser cookie or the product-client revision header.
+    // The runner authenticates these with its install-key proof, not a
+    // browser cookie or the product-client revision header.
     pathname === "/v1/enrollments/renew" ||
+    pathname === "/v1/enrollments/remove" ||
     // The Site gateway's signed protocol carries its own signature version (v1).
     pathname.startsWith("/v1/site-runtime/")
   ) {

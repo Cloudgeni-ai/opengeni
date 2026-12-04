@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { userErrorText } from "@opengeni/react/ui/api-error";
+import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
 import {
   beginOrganizationAdminOperation,
   isOrganizationConflict,
@@ -35,10 +35,13 @@ import {
 } from "@opengeni/react/app/lib/organization-admin";
 import type {
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
   OrganizationInvitation,
   OrganizationMember,
   OrganizationMemberNames,
   OrganizationMembershipRole,
+  OrganizationProductUser,
+  OrganizationProductUsers,
   OrganizationWorkspaceAccess,
   OrganizationWorkspaceAccessMember,
 } from "@opengeni/react/app/types";
@@ -46,6 +49,12 @@ import type {
 /* ----------------------------------------------------------------------------
    The organization's people, invitations and shared workspaces, loaded once
    for the People, Workspaces and General pages, with every change they make.
+
+   Shared workspaces arrive in pages (an organization can hold thousands):
+   `overview.value.workspaces` is the pages read so far, in name order, and
+   `loadMoreWorkspaces` reads the next. Re-reads after a change keep as many
+   workspaces loaded as before. Lists that must reach a workspace the pages
+   haven't (a search, a person's access) read pages straight from the server.
 
    Each read and write keeps the ownership fence it had before: a response
    that arrives after the signed-in identity or a newer request changed is
@@ -111,6 +120,40 @@ export interface OrganizationDirectory {
   you: OrganizationMember | null;
   reload: () => Promise<void>;
   loadMoreInvitations: () => Promise<void>;
+  /** Every shared workspace is in `overview.value.workspaces`. */
+  workspacesComplete: boolean;
+  loadingMoreWorkspaces: boolean;
+  /** Reads the next page of shared workspaces into `overview`. */
+  loadMoreWorkspaces: () => Promise<void>;
+  /** One page of shared workspaces read straight from the server (searches, pickers). */
+  readWorkspacePage: (
+    page: OrganizationAdministrationOverviewQuery,
+  ) => Promise<OrganizationAdministrationOverview>;
+  /**
+   * One shared workspace with one page of its roster (null when it isn't a
+   * shared workspace of this organization), read straight from the server.
+   */
+  readWorkspace: (
+    workspaceId: string,
+    options?: { organizationMembershipId?: string; memberLimit?: number },
+  ) => Promise<OrganizationWorkspaceAccess | null>;
+  /**
+   * A workspace opened by id, read with its whole roster when the loaded
+   * pages lack it or part of its roster; null until `loadWorkspaceDetail`.
+   */
+  workspaceDetail: (workspaceId: string) => Loaded<OrganizationWorkspaceAccess | null> | null;
+  loadWorkspaceDetail: (workspaceId: string) => Promise<void>;
+  /** Reads the next page of an opened workspace's roster. */
+  loadMoreWorkspaceMembers: (workspaceId: string) => Promise<void>;
+  /**
+   * A shared workspace's name when known, null when it's known to be gone,
+   * undefined when no page read so far has it.
+   */
+  workspaceName: (workspaceId: string) => string | null | undefined;
+  /** Looks up the names `workspaceName` doesn't know yet. */
+  resolveWorkspaceNames: (workspaceIds: readonly string[]) => Promise<void>;
+  /** Changes after every workspace or access change, so independent reads refresh. */
+  accessRevision: number;
 
   renameOrganization: (name: string) => Promise<void>;
   createWorkspace: (name: string) => Promise<string | null>;
@@ -134,6 +177,20 @@ export interface OrganizationDirectory {
     role: OrganizationMembershipRole,
   ) => Promise<void>;
   transitionMember: (member: OrganizationMember, action: MemberAction) => Promise<void>;
+  /**
+   * One page of the organization's product users (an embedding product's end
+   * users, which `members` leaves out), read straight from the server.
+   */
+  readProductUsers: (page: {
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  }) => Promise<OrganizationProductUsers>;
+  /** Suspends, restores or removes a product user (the same member transition); returns them after. */
+  transitionProductUser: (
+    user: OrganizationProductUser,
+    action: MemberAction,
+  ) => Promise<OrganizationProductUser>;
   invite: (input: {
     emails: string[];
     role: OrganizationMembershipRole;
@@ -185,6 +242,27 @@ function failure(error: unknown, conflict: string): DirectoryActionError {
 export const INVITATION_LIFETIME_MS = 48 * 60 * 60 * 1000;
 
 const EMPTY_INVITATIONS = { invitations: [] as OrganizationInvitation[], nextCursor: null };
+/** The most access rows one read returns (the server's page limit). */
+const ROSTER_PAGE = 200;
+
+/** A later page appended to the pages read so far; the later page's summary wins. */
+function appendWorkspacePage(
+  pages: OrganizationAdministrationOverview,
+  page: OrganizationAdministrationOverview,
+): OrganizationAdministrationOverview {
+  const seen = new Set(pages.workspaces.map((workspace) => workspace.id));
+  return {
+    ...page,
+    workspaces: [
+      ...pages.workspaces,
+      ...page.workspaces.filter((workspace) => !seen.has(workspace.id)),
+    ],
+  };
+}
+
+function isNotFound(error: unknown): boolean {
+  return apiErrorFacts(error).status === 404;
+}
 const NO_MEMBER_NAMES: OrganizationMemberNames = { available: false, members: [] };
 
 export function OrganizationDirectoryProvider({
@@ -231,6 +309,20 @@ export function OrganizationDirectoryProvider({
     loading: true,
     error: null,
   });
+  // How many workspaces the pages hold, so a re-read keeps the list as deep.
+  const loadedWorkspacesRef = useRef({ ownerKey: "", count: 0 });
+  const [loadingMoreWorkspaces, setLoadingMoreWorkspaces] = useState(false);
+  const [details, setDetails] = useState<{
+    ownerKey: string;
+    value: Record<string, Loaded<OrganizationWorkspaceAccess | null>>;
+  }>({ ownerKey: "", value: {} });
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
+  const [knownNames, setKnownNames] = useState<{
+    ownerKey: string;
+    value: Record<string, string | null>;
+  }>({ ownerKey: "", value: {} });
+  const [accessRevision, setAccessRevision] = useState(0);
   const [members, setMembers] = useState<Owned<OrganizationMember[]>>({
     ownerKey: "",
     value: [],
@@ -386,14 +478,191 @@ export function OrganizationDirectoryProvider({
       error: null,
     }));
     try {
-      const value = await client.getOrganizationAdministrationOverview(identity.organizationId);
+      const loaded = loadedWorkspacesRef.current;
+      const keep = loaded.ownerKey === identityKey ? loaded.count : 0;
+      let value = await client.getOrganizationAdministrationOverview(identity.organizationId);
+      while (value.nextCursor && value.workspaces.length < keep) {
+        if (!owns(operation)) return;
+        value = appendWorkspacePage(
+          value,
+          await client.getOrganizationAdministrationOverview(identity.organizationId, {
+            cursor: value.nextCursor,
+          }),
+        );
+      }
       if (!owns(operation)) return;
+      loadedWorkspacesRef.current = { ownerKey: identityKey, count: value.workspaces.length };
       setOverview({ ownerKey: identityKey, value, loading: false, error: null });
     } catch (error) {
       if (!owns(operation)) return;
       setOverview({ ownerKey: identityKey, value: null, loading: false, error: asError(error) });
     }
   }, [canAdminister, claim, client, identity.organizationId, identityKey, managedSession, owns]);
+
+  const loadMoreWorkspaces = useCallback(async () => {
+    const current = overview.ownerKey === identityKey ? overview.value : null;
+    const cursor = current?.nextCursor;
+    if (!cursor) return;
+    setLoadingMoreWorkspaces(true);
+    try {
+      const page = await client.getOrganizationAdministrationOverview(identity.organizationId, {
+        cursor,
+      });
+      if (!ownsIdentity()) return;
+      // A re-read that replaced the pages meanwhile ends at another cursor.
+      setOverview((state) => {
+        if (state.ownerKey !== identityKey || state.value?.nextCursor !== cursor) return state;
+        const value = appendWorkspacePage(state.value, page);
+        loadedWorkspacesRef.current = { ownerKey: identityKey, count: value.workspaces.length };
+        return { ...state, value };
+      });
+    } catch (error) {
+      throw failure(error, "The workspaces changed. Refresh and try again.");
+    } finally {
+      setLoadingMoreWorkspaces(false);
+    }
+  }, [client, identity.organizationId, identityKey, overview, ownsIdentity]);
+
+  const rememberNames = useCallback(
+    (workspaces: readonly { id: string; name: string }[]) => {
+      if (workspaces.length === 0) return;
+      setKnownNames((current) => ({
+        ownerKey: identityKey,
+        value: {
+          ...(current.ownerKey === identityKey ? current.value : {}),
+          ...Object.fromEntries(workspaces.map((workspace) => [workspace.id, workspace.name])),
+        },
+      }));
+    },
+    [identityKey],
+  );
+
+  const readWorkspacePage = useCallback(
+    async (page: OrganizationAdministrationOverviewQuery) => {
+      const value = await client.getOrganizationAdministrationOverview(
+        identity.organizationId,
+        page,
+      );
+      if (ownsIdentity()) rememberNames(value.workspaces);
+      return value;
+    },
+    [client, identity.organizationId, ownsIdentity, rememberNames],
+  );
+
+  const readWorkspace = useCallback(
+    async (
+      workspaceId: string,
+      options: { organizationMembershipId?: string; memberLimit?: number } = {},
+    ) => {
+      try {
+        return await client.getOrganizationWorkspace(identity.organizationId, workspaceId, options);
+      } catch (error) {
+        if (isNotFound(error)) return null;
+        throw error;
+      }
+    },
+    [client, identity.organizationId],
+  );
+
+  /** A workspace with its roster read until it holds at least `keep` rows. */
+  const readWholeWorkspace = useCallback(
+    async (workspaceId: string, keep: number) => {
+      let value = await readWorkspace(workspaceId, { memberLimit: ROSTER_PAGE });
+      while (value?.membersNextCursor && value.members.length < keep) {
+        const page = await client.getOrganizationWorkspace(identity.organizationId, workspaceId, {
+          memberCursor: value.membersNextCursor,
+          memberLimit: ROSTER_PAGE,
+        });
+        value = { ...page, members: [...value.members, ...page.members] };
+      }
+      return value;
+    },
+    [client, identity.organizationId, readWorkspace],
+  );
+
+  const setDetail = useCallback(
+    (
+      workspaceId: string,
+      next: (
+        current: Loaded<OrganizationWorkspaceAccess | null> | undefined,
+      ) => Loaded<OrganizationWorkspaceAccess | null>,
+    ) =>
+      setDetails((current) => {
+        const value = current.ownerKey === identityKey ? current.value : {};
+        return {
+          ownerKey: identityKey,
+          value: { ...value, [workspaceId]: next(value[workspaceId]) },
+        };
+      }),
+    [identityKey],
+  );
+
+  const loadWorkspaceDetail = useCallback(
+    async (workspaceId: string) => {
+      const known = detailsRef.current;
+      const keep =
+        known.ownerKey === identityKey ? (known.value[workspaceId]?.value?.members.length ?? 0) : 0;
+      setDetail(workspaceId, (current) => ({
+        value: current?.value ?? null,
+        loading: true,
+        error: null,
+      }));
+      try {
+        const value = await readWholeWorkspace(workspaceId, keep);
+        if (!ownsIdentity()) return;
+        setDetail(workspaceId, () => ({ value, loading: false, error: null }));
+        if (value) rememberNames([value]);
+      } catch (error) {
+        if (!ownsIdentity()) return;
+        setDetail(workspaceId, (current) => ({
+          value: current?.value ?? null,
+          loading: false,
+          error: asError(error),
+        }));
+      }
+    },
+    [identityKey, ownsIdentity, readWholeWorkspace, rememberNames, setDetail],
+  );
+
+  const loadMoreWorkspaceMembers = useCallback(
+    async (workspaceId: string) => {
+      const known = detailsRef.current;
+      const current = known.ownerKey === identityKey ? known.value[workspaceId]?.value : null;
+      const cursor = current?.membersNextCursor;
+      if (!current || !cursor) return;
+      try {
+        const page = await client.getOrganizationWorkspace(identity.organizationId, workspaceId, {
+          memberCursor: cursor,
+          memberLimit: ROSTER_PAGE,
+        });
+        if (!ownsIdentity()) return;
+        setDetail(workspaceId, (state) =>
+          state?.value?.membersNextCursor === cursor
+            ? {
+                ...state,
+                value: { ...page, members: [...state.value.members, ...page.members] },
+              }
+            : (state ?? { value: null, loading: false, error: null }),
+        );
+      } catch (error) {
+        throw failure(error, "This workspace changed. Refresh and try again.");
+      }
+    },
+    [client, identity.organizationId, identityKey, ownsIdentity, setDetail],
+  );
+
+  /** Re-reads every opened workspace after a change. */
+  const refreshWorkspaceDetails = useCallback(async () => {
+    const known = detailsRef.current;
+    if (known.ownerKey !== identityKey) return;
+    await Promise.all(Object.keys(known.value).map((id) => loadWorkspaceDetail(id)));
+  }, [identityKey, loadWorkspaceDetail]);
+
+  /** After any change to workspaces or access: the pages, opened workspaces and readers. */
+  const workspacesChanged = useCallback(async () => {
+    setAccessRevision((revision) => revision + 1);
+    await Promise.all([loadOverview(), refreshWorkspaceDetails()]);
+  }, [loadOverview, refreshWorkspaceDetails]);
 
   const loadMembers = useCallback(async () => {
     if (!peopleEnabled) {
@@ -500,8 +769,14 @@ export function OrganizationDirectoryProvider({
   );
 
   const reload = useCallback(async () => {
-    await Promise.all([loadOverview(), loadMembers(), loadMemberNames(), loadInvitations()]);
-  }, [loadInvitations, loadMemberNames, loadMembers, loadOverview]);
+    await Promise.all([
+      loadOverview(),
+      refreshWorkspaceDetails(),
+      loadMembers(),
+      loadMemberNames(),
+      loadInvitations(),
+    ]);
+  }, [loadInvitations, loadMemberNames, loadMembers, loadOverview, refreshWorkspaceDetails]);
 
   useEffect(() => {
     void reload();
@@ -560,14 +835,14 @@ export function OrganizationDirectoryProvider({
       try {
         const id = await onCreateWorkspace(request.name, request.operationId);
         settle(key);
-        if (ownsIdentity()) await loadOverview();
+        if (ownsIdentity()) await workspacesChanged();
         return id;
       } catch (error) {
         settle(key, error);
         throw failure(error, "That workspace changed. Refresh and try again.");
       }
     },
-    [attempt, loadOverview, onCreateWorkspace, ownsIdentity, settle],
+    [attempt, onCreateWorkspace, ownsIdentity, settle, workspacesChanged],
   );
 
   const renameWorkspace = useCallback(
@@ -577,14 +852,14 @@ export function OrganizationDirectoryProvider({
       try {
         await client.updateOrganizationWorkspace(identity.organizationId, workspace.id, request);
         settle(key);
-        if (ownsIdentity()) await loadOverview();
+        if (ownsIdentity()) await workspacesChanged();
       } catch (error) {
         settle(key, error);
-        if (isOrganizationConflict(error) && ownsIdentity()) await loadOverview();
+        if (isOrganizationConflict(error) && ownsIdentity()) await workspacesChanged();
         throw failure(error, "Someone else changed this workspace. Check its name and try again.");
       }
     },
-    [attempt, client, identity.organizationId, loadOverview, ownsIdentity, settle],
+    [attempt, client, identity.organizationId, ownsIdentity, settle, workspacesChanged],
   );
 
   const deleteWorkspace = useCallback(
@@ -594,9 +869,22 @@ export function OrganizationDirectoryProvider({
       } catch (error) {
         throw failure(error, "This workspace changed. Refresh and try again.");
       }
-      if (ownsIdentity()) await loadOverview();
+      if (!ownsIdentity()) return;
+      setDetails((current) => {
+        if (current.ownerKey !== identityKey || !(workspace.id in current.value)) return current;
+        const { [workspace.id]: _deleted, ...rest } = current.value;
+        return { ...current, value: rest };
+      });
+      setKnownNames((current) => ({
+        ownerKey: identityKey,
+        value: {
+          ...(current.ownerKey === identityKey ? current.value : {}),
+          [workspace.id]: null,
+        },
+      }));
+      await workspacesChanged();
     },
-    [loadOverview, onDeleteWorkspace, ownsIdentity],
+    [identityKey, onDeleteWorkspace, ownsIdentity, workspacesChanged],
   );
 
   // Slack agents are listed per organization through any workspace the reader
@@ -644,7 +932,7 @@ export function OrganizationDirectoryProvider({
         if (isOrganizationConflict(error) && ownsIdentity()) await reload();
         throw failure(error, "Someone else changed this access. We refreshed it; try again.");
       }
-      if (ownsIdentity()) await Promise.all([loadOverview(), loadMembers()]);
+      if (ownsIdentity()) await Promise.all([workspacesChanged(), loadMembers()]);
       if (organizationMembershipId === you(members, identity)?.id) await onAuthorityChanged();
     },
     [
@@ -652,7 +940,7 @@ export function OrganizationDirectoryProvider({
       client,
       identity,
       loadMembers,
-      loadOverview,
+      workspacesChanged,
       members,
       onAuthorityChanged,
       ownsIdentity,
@@ -687,7 +975,7 @@ export function OrganizationDirectoryProvider({
         if (isOrganizationConflict(error) && ownsIdentity()) await reload();
         throw failure(error, "Someone else changed this access. We refreshed it; try again.");
       }
-      if (ownsIdentity()) await Promise.all([loadOverview(), loadMembers()]);
+      if (ownsIdentity()) await Promise.all([workspacesChanged(), loadMembers()]);
       if (member.subjectId === identity.subjectId) await onAuthorityChanged();
     },
     [
@@ -695,7 +983,7 @@ export function OrganizationDirectoryProvider({
       client,
       identity,
       loadMembers,
-      loadOverview,
+      workspacesChanged,
       onAuthorityChanged,
       ownsIdentity,
       reload,
@@ -751,19 +1039,54 @@ export function OrganizationDirectoryProvider({
         throw failure(error, "Someone else changed this person. We refreshed their details.");
       }
       // Suspending and removing also end workspace access.
-      if (ownsIdentity()) await Promise.all([loadOverview(), loadMembers()]);
+      if (ownsIdentity()) await Promise.all([workspacesChanged(), loadMembers()]);
     },
     [
       claim,
       client,
       identity,
       loadMembers,
-      loadOverview,
+      workspacesChanged,
       onAuthorityChanged,
       owns,
       ownsIdentity,
       replaceMember,
     ],
+  );
+
+  const readProductUsers = useCallback(
+    async (page: { q?: string; cursor?: string; limit?: number }) => {
+      return await client.listOrganizationProductUsers(identity.organizationId, page);
+    },
+    [client, identity.organizationId],
+  );
+
+  const transitionProductUser = useCallback(
+    async (user: OrganizationProductUser, action: MemberAction) => {
+      let updated: { status: string; authorizationRevision: number };
+      try {
+        updated = await client.updateOrganizationMember(identity.organizationId, user.id, {
+          kind: action,
+          expectedAuthorizationRevision: user.authorizationRevision,
+          operationId: crypto.randomUUID(),
+          reason: `${action} product user from the organization administration console`,
+        });
+      } catch (error) {
+        throw failure(error, "Someone else changed this product user. Refresh and try again.");
+      }
+      // Suspending and removing also end workspace access.
+      if (ownsIdentity()) await workspacesChanged();
+      const ended = action !== "reactivate";
+      const status: OrganizationProductUser["status"] =
+        updated.status === "suspended" ? "suspended" : "active";
+      return {
+        ...user,
+        status,
+        authorizationRevision: updated.authorizationRevision,
+        ...(ended ? { sharedWorkspaceAccess: [], sharedWorkspaceCount: 0 } : {}),
+      };
+    },
+    [client, identity.organizationId, ownsIdentity, workspacesChanged],
   );
 
   const invite = useCallback(
@@ -925,12 +1248,64 @@ export function OrganizationDirectoryProvider({
     if (cursor) await loadInvitations(cursor, true);
   }, [identityKey, invitations, loadInvitations]);
 
+  const workspaceName = useCallback(
+    (workspaceId: string): string | null | undefined => {
+      const pages = overview.ownerKey === identityKey ? overview.value : null;
+      const listed = pages?.workspaces.find((workspace) => workspace.id === workspaceId);
+      if (listed) return listed.name;
+      const opened = details.ownerKey === identityKey ? details.value[workspaceId]?.value : null;
+      if (opened) return opened.name;
+      const known = knownNames.ownerKey === identityKey ? knownNames.value : {};
+      if (workspaceId in known) return known[workspaceId];
+      // Every page read and none has it: it's gone.
+      return pages && !pages.nextCursor ? null : undefined;
+    },
+    [details, identityKey, knownNames, overview],
+  );
+
+  const resolveWorkspaceNames = useCallback(
+    async (workspaceIds: readonly string[]) => {
+      const unknown = [...new Set(workspaceIds)].filter((id) => workspaceName(id) === undefined);
+      if (unknown.length === 0) return;
+      const found: (readonly [string, string | null] | null)[] = [];
+      // A few at a time: one read per workspace.
+      for (let start = 0; start < unknown.length; start += 8) {
+        found.push(
+          ...(await Promise.all(
+            unknown.slice(start, start + 8).map(async (id) => {
+              try {
+                const workspace = await readWorkspace(id, { memberLimit: 0 });
+                return [id, workspace?.name ?? null] as const;
+              } catch {
+                // Unknown stays unknown; the next look tries again.
+                return null;
+              }
+            }),
+          )),
+        );
+        if (!ownsIdentity()) return;
+      }
+      if (!ownsIdentity()) return;
+      const named = found.filter((entry) => entry !== null);
+      if (named.length === 0) return;
+      setKnownNames((current) => ({
+        ownerKey: identityKey,
+        value: {
+          ...(current.ownerKey === identityKey ? current.value : {}),
+          ...Object.fromEntries(named),
+        },
+      }));
+    },
+    [identityKey, ownsIdentity, readWorkspace, workspaceName],
+  );
+
   const value = useMemo<OrganizationDirectory>(() => {
     const visible = <Value,>(state: Owned<Value>, empty: Value): Loaded<Value> =>
       state.ownerKey === identityKey
         ? { value: state.value, loading: state.loading, error: state.error }
         : { value: empty, loading: true, error: null };
     const visibleMembers = visible(members, []);
+    const visibleOverview = visible(overview, null);
     return {
       plan: planState.ownerKey === identityKey ? planState.plan : null,
       plans: planState.ownerKey === identityKey ? planState.plans : [],
@@ -940,7 +1315,7 @@ export function OrganizationDirectoryProvider({
       canAdminister,
       singleUser,
       managedSession,
-      overview: visible(overview, null),
+      overview: visibleOverview,
       members: visibleMembers,
       memberNames: visible(memberNames, NO_MEMBER_NAMES),
       invitations: visible(invitations, EMPTY_INVITATIONS),
@@ -948,6 +1323,18 @@ export function OrganizationDirectoryProvider({
       you: visibleMembers.value.find((member) => member.subjectId === identity.subjectId) ?? null,
       reload,
       loadMoreInvitations,
+      workspacesComplete: visibleOverview.value !== null && !visibleOverview.value.nextCursor,
+      loadingMoreWorkspaces,
+      loadMoreWorkspaces,
+      readWorkspacePage,
+      readWorkspace,
+      workspaceDetail: (workspaceId) =>
+        details.ownerKey === identityKey ? (details.value[workspaceId] ?? null) : null,
+      loadWorkspaceDetail,
+      loadMoreWorkspaceMembers,
+      workspaceName,
+      resolveWorkspaceNames,
+      accessRevision,
       renameOrganization,
       createWorkspace,
       renameWorkspace,
@@ -957,13 +1344,25 @@ export function OrganizationDirectoryProvider({
       removeWorkspaceAccess,
       changeOrganizationRole,
       transitionMember,
+      readProductUsers,
+      transitionProductUser,
       invite,
       retryInvitation,
       revokeInvitation,
     };
   }, [
+    accessRevision,
     accessibleWorkspaceIds,
     actorRole,
+    details,
+    loadMoreWorkspaceMembers,
+    loadMoreWorkspaces,
+    loadWorkspaceDetail,
+    loadingMoreWorkspaces,
+    readWorkspace,
+    readWorkspacePage,
+    resolveWorkspaceNames,
+    workspaceName,
     canAdminister,
     changeOrganizationRole,
     createWorkspace,
@@ -988,6 +1387,8 @@ export function OrganizationDirectoryProvider({
     singleUser,
     slackAgentNames,
     transitionMember,
+    readProductUsers,
+    transitionProductUser,
     youLabel,
   ]);
 

@@ -1,0 +1,288 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { act, createElement, type ReactNode } from "react";
+import type { NativeRealtimeCall } from "../src/realtime/native-call";
+import { registerDom, renderComponent } from "../../react/test/render-hook";
+
+/*
+ * The call screen at the largest accessibility text size on the smallest
+ * phone (iOS AX5, React Native's font scale 3.571, on a 375×667 iPhone SE),
+ * and the failed state a call that could not use the microphone ends in.
+ *
+ * Bun cannot lay out native views, so host components are DOM stand-ins that
+ * record what layout depends on: a text's size, its size cap and line limit,
+ * which texts sit inside a pressable row, and whether the screen scrolls.
+ * Widths come from the view's own styles: 24 pt screen padding, 72 pt round
+ * buttons, a 16 pt gap beside a row's button, and 88 pt columns under them.
+ */
+let fontScale = 1;
+const openedSettings: string[] = [];
+type Style = { fontSize?: number };
+function flatten(style: unknown): Style {
+  if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
+  return (style ?? {}) as Style;
+}
+function host(tag: string) {
+  return function Host(props: { children?: ReactNode; testID?: string }) {
+    return createElement(tag, { "data-testid": props.testID }, props.children);
+  };
+}
+mock.module("react-native", () => ({
+  View: host("div"),
+  ScrollView: host("section"),
+  Text: (props: {
+    children?: ReactNode;
+    numberOfLines?: number;
+    maxFontSizeMultiplier?: number;
+    style?: unknown;
+    testID?: string;
+    accessibilityRole?: string;
+  }) =>
+    createElement(
+      "span",
+      {
+        "data-testid": props.testID,
+        "data-lines": props.numberOfLines === undefined ? "none" : String(props.numberOfLines),
+        "data-max-scale":
+          props.maxFontSizeMultiplier === undefined ? "none" : String(props.maxFontSizeMultiplier),
+        "data-size": String(flatten(props.style).fontSize ?? 0),
+        role: props.accessibilityRole,
+      },
+      props.children,
+    ),
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    onPress?(): void;
+    disabled?: boolean;
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+  }) =>
+    createElement(
+      "button",
+      { "aria-label": props.accessibilityLabel, disabled: props.disabled, onClick: props.onPress },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    ),
+  Linking: {
+    openSettings: async () => void openedSettings.push("settings"),
+  },
+  useWindowDimensions: () => ({ width: 375, height: 667, fontScale }),
+  Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+}));
+mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+mock.module("../src/timeline/thinking-orb", () => ({
+  ThinkingOrb: (props: { state: string; displaySize: number }) =>
+    createElement("i", { "data-orb": props.state, "data-size": String(props.displaySize) }),
+}));
+
+registerDom();
+
+const { OpenGeniNativeCallView } = await import("../src/realtime/call-view");
+
+/** React Native's multiplier at iOS's largest accessibility size (AX5). */
+const AX5 = 3.571;
+const SCREEN = 375;
+const CONTENT = SCREEN - 2 * 24;
+const ROW_LABEL = CONTENT - 72 - 16;
+const COLUMN_LABEL = 88;
+/**
+ * An average advance per glyph, in ems: the system font's lowercase Latin
+ * averages about 0.53 em at medium weight; this leaves some room above it.
+ */
+const EM_PER_GLYPH = 0.56;
+
+/** The labels and title from the report, as a Norwegian host words them. */
+const labels = {
+  connecting: "Kobler til…",
+  failed: "Samtalen mislyktes",
+  mute: "Slå av mikrofonen",
+  unmute: "Slå på mikrofonen",
+  speaker: "Høyttaler",
+  end: "Avslutt",
+  close: "Lukk",
+  openSettings: "Åpne Innstillinger",
+  minimize: "Tilbake til chatten",
+};
+const permissionError =
+  "Appen har ikke tilgang til mikrofonen. Slå på mikrofonen for appen i Innstillinger, og prøv igjen.";
+
+function call(overrides: Partial<NativeRealtimeCall> = {}): NativeRealtimeCall {
+  return {
+    phase: "connecting",
+    muted: false,
+    speaker: true,
+    route: "speaker",
+    error: null,
+    systemCall: true,
+    canStart: false,
+    start: async () => undefined,
+    end: async () => undefined,
+    setMuted: () => undefined,
+    setSpeaker: () => undefined,
+    ...overrides,
+  };
+}
+
+const failedCall = (microphoneFailure: NativeRealtimeCall["microphoneFailure"]) =>
+  call({ phase: "failed", error: permissionError, microphoneFailure });
+
+async function render(
+  scale: number,
+  value: NativeRealtimeCall,
+  handlers: { onClose?: () => void; onMinimize?: () => void } = {},
+) {
+  fontScale = scale;
+  const rendered = await renderComponent(
+    createElement(OpenGeniNativeCallView, {
+      call: value,
+      title: "Ny samtale",
+      labels,
+      onMinimize: handlers.onMinimize ?? (() => undefined),
+      onClose: handlers.onClose,
+    }),
+  );
+  return { root: rendered.container as HTMLElement, unmount: rendered.unmount };
+}
+
+function textOf(root: HTMLElement, text: string): HTMLElement {
+  const span = [...root.querySelectorAll<HTMLElement>("span[data-size]")]
+    .filter((node) => node.textContent === text)
+    .at(-1);
+  if (!span) throw new Error(`No text "${text}"`);
+  return span;
+}
+
+/** The size a text draws at: its size grown with the text size, up to its cap. */
+function shownSize(span: HTMLElement): number {
+  const cap = span.getAttribute("data-max-scale");
+  const scale = cap === "none" ? fontScale : Math.min(fontScale, Number(cap));
+  return Number(span.getAttribute("data-size")) * scale;
+}
+
+/** Whether every word of a text fits its line whole, so lines break only between words. */
+function wordsFit(span: HTMLElement, width: number): boolean {
+  const longest = Math.max(...(span.textContent ?? "").split(/\s+/).map((word) => word.length));
+  return longest * EM_PER_GLYPH * shownSize(span) <= width;
+}
+
+const buttons = (root: HTMLElement) =>
+  [...root.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+describe("call screen at accessibility text sizes", () => {
+  afterEach(() => {
+    fontScale = 1;
+    openedSettings.length = 0;
+  });
+
+  test("at AX5 on an iPhone SE the screen scrolls as one column and every word stays whole", async () => {
+    const { root, unmount } = await render(AX5, call({ error: permissionError }));
+    // One scrolling column: the title, status, error and controls stack
+    // instead of overflowing onto each other.
+    const scroll = root.querySelector('[data-testid="opengeni-call-scroll"]')!;
+    expect(scroll).not.toBeNull();
+    for (const id of ["opengeni-call-status", "opengeni-call-error", "opengeni-call-controls"]) {
+      expect(scroll.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+    }
+    // The orb gives the text room.
+    expect(root.querySelector("i[data-orb]")?.getAttribute("data-size")).toBe("96");
+
+    // The title wraps, grown like a heading, and its words fit the screen.
+    const title = textOf(root, "Ny samtale");
+    expect(title.getAttribute("data-lines")).toBe("none");
+    expect(title.getAttribute("data-max-scale")).toBe("2");
+    expect(wordsFit(title, CONTENT)).toBe(true);
+
+    // Each control is a row whose label sits beside the button with the
+    // width to wrap between words: no "mikr ofo nen".
+    for (const label of [labels.mute, labels.speaker, labels.end]) {
+      const span = textOf(root, label);
+      expect(span.closest("button")?.getAttribute("aria-label")).toBe(label);
+      expect(span.getAttribute("data-lines")).toBe("none");
+      expect(wordsFit(span, ROW_LABEL)).toBe(true);
+    }
+    // Status and error stay body text: they grow fully and wrap.
+    expect(textOf(root, labels.connecting).getAttribute("data-max-scale")).toBe("none");
+    expect(textOf(root, permissionError).getAttribute("data-max-scale")).toBe("none");
+    await unmount();
+  });
+
+  test("a label under a fixed-width button would break inside a word at AX5", async () => {
+    // Why the controls become rows: the default column is 88 pt wide.
+    const { root, unmount } = await render(1, call());
+    const span = textOf(root, labels.mute);
+    fontScale = AX5;
+    span.setAttribute("data-max-scale", "none");
+    expect(wordsFit(span, COLUMN_LABEL)).toBe(false);
+    await unmount();
+  });
+
+  test("at the default size the screen keeps its layout", async () => {
+    const { root, unmount } = await render(1, call({ phase: "active" }));
+    expect(root.querySelector('[data-testid="opengeni-call-scroll"]')).toBeNull();
+    expect(root.querySelector("i[data-orb]")?.getAttribute("data-size")).toBe("176");
+    expect(textOf(root, "Ny samtale").getAttribute("data-lines")).toBe("2");
+    for (const label of [labels.mute, labels.speaker, labels.end]) {
+      const span = textOf(root, label);
+      // Under its round button, not inside it.
+      expect(span.closest("button")).toBeNull();
+      expect(shownSize(span)).toBe(13);
+      expect(wordsFit(span, COLUMN_LABEL)).toBe(true);
+    }
+    await unmount();
+  });
+
+  test("at the largest ordinary size, labels under the buttons keep whole words", async () => {
+    const { root, unmount } = await render(1.353, call({ phase: "active" }));
+    expect(root.querySelector('[data-testid="opengeni-call-scroll"]')).toBeNull();
+    for (const label of [labels.mute, labels.speaker, labels.end]) {
+      expect(wordsFit(textOf(root, label), COLUMN_LABEL)).toBe(true);
+    }
+    await unmount();
+  });
+});
+
+describe("a failed call", () => {
+  afterEach(() => {
+    fontScale = 1;
+    openedSettings.length = 0;
+  });
+
+  test.each([1, AX5])(
+    "at text size %p, a denied microphone shows the failure and the way out",
+    async (scale) => {
+      const closed: string[] = [];
+      const { root, unmount } = await render(scale, failedCall("permission_denied"), {
+        onClose: () => closed.push("close"),
+      });
+      // The failure is the screen's state, not a call still connecting.
+      expect(root.textContent).toContain(labels.failed);
+      expect(root.textContent).not.toContain(labels.connecting);
+      expect(textOf(root, permissionError).getAttribute("role")).toBe("alert");
+      expect(root.querySelector("i[data-orb]")?.getAttribute("data-orb")).toBe("breathing");
+      // The call controls give way to Open Settings and Close.
+      expect(buttons(root)).toEqual([labels.minimize, labels.openSettings, labels.close]);
+      await act(async () =>
+        root
+          .querySelector<HTMLButtonElement>(`button[aria-label="${labels.openSettings}"]`)!
+          .click(),
+      );
+      expect(openedSettings).toEqual(["settings"]);
+      await act(async () =>
+        root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.close}"]`)!.click(),
+      );
+      expect(closed).toEqual(["close"]);
+      await unmount();
+    },
+  );
+
+  test("a failure settings cannot fix offers only Close, which defaults to minimizing", async () => {
+    const minimized: string[] = [];
+    const { root, unmount } = await render(1, failedCall("device_not_found"), {
+      onMinimize: () => minimized.push("minimize"),
+    });
+    expect(buttons(root)).toEqual([labels.minimize, labels.close]);
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.close}"]`)!.click(),
+    );
+    expect(minimized).toEqual(["minimize"]);
+    await unmount();
+  });
+});

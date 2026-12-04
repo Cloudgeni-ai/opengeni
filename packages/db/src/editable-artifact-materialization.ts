@@ -56,8 +56,12 @@ export type ClaimedEditableArtifactMaterialization = Readonly<{
   sourceContentHash: string;
   sourceMimeType: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /**
+   * Spreadsheet snapshots carry their CRDT operation and state versions.
+   * Document and presentation snapshots have neither, so both are null.
+   */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: EditableArtifactMaterializationFormat;
   codecId: string;
   normalizedOptions: string;
@@ -78,6 +82,13 @@ export type ClaimEditableArtifactMaterializationsRequest = Readonly<{
   owner: string;
   leaseDurationMs: number;
   limit: number;
+  /**
+   * Called for a claimed job this code cannot read (for example a newer
+   * artifact type during a rolling deploy). The job is left out of the batch
+   * and its lease expires, so a worker that can read it claims it later; the
+   * rest of the batch is unaffected.
+   */
+  onUnreadableJob?: (error: unknown) => void;
 }>;
 
 export type EditableArtifactMaterializationLease = Readonly<{
@@ -266,7 +277,23 @@ export class PostgresEditableArtifactMaterializationRepository implements Editab
     if (rows.length > limit) {
       throw contractViolation("Materialization claim returned more rows than requested");
     }
-    const jobs = rows.map((row) => claimedJobFromRow(row, owner));
+    const jobs: ClaimedEditableArtifactMaterializationJob[] = [];
+    for (const row of rows) {
+      // A lease that isn't ours is a database contract violation, never skipped.
+      if (validateDatabaseOwner(row.lease_owner) !== owner) {
+        throw contractViolation("Claimed materialization lease owner differs from the claimant");
+      }
+      try {
+        jobs.push(claimedJobFromRow(row, owner));
+      } catch (error) {
+        if (!(error instanceof EditableArtifactMaterializationPersistenceError)) throw error;
+        try {
+          request.onUnreadableJob?.(error);
+        } catch {
+          // Observability is never part of the correctness boundary.
+        }
+      }
+    }
     const identities = new Set<string>();
     for (const job of jobs) {
       const identity = `${job.scope.accountId}\0${job.scope.workspaceId}\0${job.artifactId}\0${job.jobId}`;
@@ -468,17 +495,15 @@ function claimedJobFromRow(
       1,
       2_147_483_647,
     ),
-    operationProtocolVersion: databaseInteger(
+    operationProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.operation_protocol_version,
       "materialization source operation protocol version",
-      1,
-      2_147_483_647,
     ),
-    snapshotProtocolVersion: databaseInteger(
+    snapshotProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.snapshot_protocol_version,
       "materialization source snapshot protocol version",
-      1,
-      2_147_483_647,
     ),
     format,
     codecId: validateDatabaseText(row.codec_id, "codec id", 128),
@@ -707,6 +732,19 @@ function validateInteger(value: unknown, label: string, minimum: number, maximum
     throw new TypeError(`${label} must be an integer between ${minimum} and ${maximum}`);
   }
   return value as number;
+}
+
+/** Present for spreadsheet snapshots only, matching the snapshot table's check. */
+function spreadsheetOnlyVersion(
+  modality: EditableArtifactMaterializationModality,
+  value: unknown,
+  label: string,
+): number | null {
+  if (modality === "spreadsheet") return databaseInteger(value, label, 1, 2_147_483_647);
+  if (value !== null) {
+    throw contractViolation(`Materialization row contains an invalid ${label}`);
+  }
+  return null;
 }
 
 function databaseInteger(value: unknown, label: string, minimum: number, maximum: number): number {

@@ -75,7 +75,12 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * (1487), and the managed warm box count fleet pressure reads (1492), and
  * the subscription needs-sign-in notice sync (1503), and the one-statement
  * lookup of the Slack event sources a shared Slack bot reaches (1552), and
- * the inbox notice sync for a blocked automation with no chat (1562).
+ * the inbox notice sync for a blocked automation with no chat (1562), and
+ * the admins' inbox notice when a member asks for a connection (1599), and
+ * the deployment-wide checks for connections sharing one provider OAuth
+ * grant (1611, granted with the Google family pinned by 1694), and the
+ * Slack answer pump's check whether any thread waits for an answer (1711),
+ * and the idle pumps' read of when their work next comes due (1714).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -122,6 +127,13 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
+  "account_deletion_user_v1(text, jsonb)",
+  "account_deletion_work_v1(text, jsonb)",
+  "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
+  "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
+  "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+  "slack_interaction_delivery_open_v1()",
+  "queue_earliest_due_v1(text)",
 ] as const;
 
 /**
@@ -156,8 +168,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted it, 1283 withheld it again and 1361 grants it.
  * 1344 withholds the end of a call's ring on the other phones; until it is
  * granted, settling a call sends no ended push and those phones ring out.
- * 1359 withholds the session content collector and its inventory; until they
- * are granted, unreferenced content blobs stay until the session is archived.
+ * 1359 withheld the session content collector and its inventory and 1697
+ * granted them.
  * 1404 withheld the inventory of cold sandboxes whose chats are all archived
  * and 1502 grants it.
  * 1475 withheld the organization-wide sandbox counts and 1479 granted them.
@@ -165,8 +177,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * stands for and 1487 the listing of live Nango rows' owners; 1499 granted
  * both.
  * 1486 withheld the unpaid sandbox fleet counts and 1490 granted them.
- * 1492 withholds the managed warm box count; until it is granted, fleet
- * pressure reads the warm count of every lease, self-hosted ones included.
+ * 1492 withheld the managed warm box count and 1575 granted it.
  * 1501 withholds the discard of a refused keyed session create; until it is
  * granted, such a shell stays (as before).
  * 1503 withholds the subscription needs-sign-in notice sync; until it is
@@ -175,8 +186,11 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * or resolves a notice, and the person dismisses one left after a reconnect.
  * 1552 withholds the shared Slack bot's one-statement source lookup; until it
  * is granted, a Slack callback keeps 1538's per-workspace probe.
- * 1562 withholds the inbox notice sync for a blocked automation with no chat;
- * until it is granted, such an owner is told only on the automation's page.
+ * 1599 withheld the admins' notice for a member's connection request and 1679
+ * granted it.
+ * 1711 withheld the check whether any Slack thread waits for its chat's
+ * answer and 1714 the idle pumps' read of when their work next comes due;
+ * 1715 granted both.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -185,14 +199,10 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_member_names_v1(uuid)",
   "list_due_slack_agent_update_installations_v1(integer)",
   "end_agent_call_rings_v1(uuid)",
-  "session_content_garbage_candidates_v1(integer)",
-  "collect_session_content_garbage_v1(uuid, uuid, integer)",
-  "sandbox_fleet_warm_boxes_v1()",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
-  "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -203,6 +213,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
+  "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],
   "prune_event_intake_v1(integer, integer, integer)": ["event_deliveries", "inbound_events"],
   "list_stalled_recording_work_v1(integer)": ["recording_transcript_versions", "recordings"],
@@ -326,7 +338,30 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
   ],
   "nango_connections_in_use_v1(text[])": ["connections"],
+  "slack_interaction_delivery_open_v1()": [
+    "slack_interactions",
+    "sessions",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
+  "queue_earliest_due_v1(text)": [
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "opengeni_private.usage_maintenance_due",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "account_deletion_requests",
+    "scheduled_task_schedule_outbox",
+  ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
+  "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
+    "connections",
+    "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])": [
+    "connections",
+    "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
   "sandbox_unpaid_fleet_v1(uuid, boolean)": [
     "sandbox_leases",
     "usage_events",
@@ -354,6 +389,12 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "sync_scheduled_task_blocker_inbox_notice_v1(uuid)": [
     "scheduled_tasks",
     "scheduled_task_blocker_reviews",
+    "opengeni_private.inbox_items",
+  ],
+  "request_setup_connection_v1(uuid, uuid, text, text, text, text)": [
+    "workspaces",
+    "organization_memberships",
+    "workspace_memberships",
     "opengeni_private.inbox_items",
   ],
   "deliver_app_notification_v1(uuid)": [
@@ -2078,6 +2119,7 @@ const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINE_SET = new Set<string>(
  * commit as the migration so startup cannot silently accept an unreviewed gap.
  */
 export const FORCE_RLS_TABLES = [
+  "account_deletion_requests",
   "additional_organization_creation_receipts",
   "agent_call_host_phones",
   "agent_calls",
@@ -2090,9 +2132,12 @@ export const FORCE_RLS_TABLES = [
   "agent_slack_installs",
   "agent_workspace_access",
   "agents",
+  "ai_processing_consents",
   "api_keys",
   "app_notifications",
   "app_package_exports",
+  "app_package_installs",
+  "app_package_snapshots",
   "app_server_runs",
   "app_sync_keys",
   "app_sync_queue",
@@ -2184,6 +2229,8 @@ export const FORCE_RLS_TABLES = [
   "connector_action_requests",
   "credential_profiles",
   "credit_debit_allocations",
+  // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
+  "credit_ledger_account_totals",
   "credit_ledger_entries",
   "device_enrollment_requests",
   "document_authority_reclassifications",
@@ -2212,6 +2259,9 @@ export const FORCE_RLS_TABLES = [
   "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_source_feeds",
   "event_sources",
@@ -2381,6 +2431,9 @@ export const FORCE_RLS_TABLES = [
   "personal_github_repository_selection_heads",
   "personal_github_repository_selection_operations",
   "personal_github_repository_selections",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "personal_resource_once_consumption_receipts",
   "plan_credit_periods",
   "pr_review_app_registrations",
@@ -2401,6 +2454,8 @@ export const FORCE_RLS_TABLES = [
   "recording_notes",
   "recording_people",
   "recording_segment_edits",
+  // 1570_recording_shares: the team workspace a Personal workspace meeting is shared with.
+  "recording_shares",
   "recording_speaker_assignments",
   "recording_speaker_voices",
   "recording_tracks",
@@ -2439,6 +2494,7 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_run_personal_resource_snapshots",
   "scheduled_task_runs",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "scheduled_tasks",
   "secret_approval_rules",
   "secret_use_approvals",
@@ -2484,6 +2540,9 @@ export const FORCE_RLS_TABLES = [
   "session_title_operations",
   "session_turn_app_action_grants",
   "session_turn_attempts",
+  // 1663_session_turn_credit_totals: per-turn credit sums its triggers keep.
+  "session_turn_credit_calls",
+  "session_turn_credit_totals",
   "session_turn_machine_consents",
   "session_turn_startup_milestones",
   "session_turns",
@@ -2498,6 +2557,8 @@ export const FORCE_RLS_TABLES = [
   "site_abuse_reports",
   "site_auth_codes",
   "site_auth_connections",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
   "site_data_changes",
   "site_data_collections",
   "site_data_files",
@@ -2614,6 +2675,7 @@ export const FORCE_RLS_TABLES = [
   "turn_personal_resource_snapshots",
   "turn_timing_profiles",
   "usage_events",
+  "user_appearance_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -2710,6 +2772,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "api_keys",
   // 1542_app_package_exports: stored app package files and their sweep.
   "app_package_exports",
+  // 1669_app_package_installs: installed app packages and their saved earlier states.
+  "app_package_installs",
+  "app_package_snapshots",
   // 1554_app_server_code: runs of an app's server code (inserts, prune deletes).
   "app_server_runs",
   // 1541_app_sync_paging_and_leases: the keys each sync wrote (removeMissing).
@@ -2770,6 +2835,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  // 1703_microsoft_sign_in_entra_sso: an organization's Entra SSO connection, domains and users.
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_ingress_routes",
   "event_source_feeds",
@@ -2838,6 +2907,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_tool_servers",
   "organization_webhook_deliveries",
   "organization_webhooks",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "pr_review_app_registrations",
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
@@ -2847,6 +2919,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "recording_notes",
   "recording_people",
   "recording_segment_edits",
+  // 1570_recording_shares: a meeting shared with a team workspace (owner adds, changes, removes).
+  "recording_shares",
   "recording_speaker_assignments",
   "recording_speaker_voices",
   "recording_tracks",
@@ -2873,6 +2947,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "secret_approval_rules",
   "secret_use_approvals",
   "session_admin_access",
@@ -2900,6 +2975,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_title_operations",
   "session_turn_app_action_grants",
   "session_turn_attempts",
+  // 1663_session_turn_credit_totals: written and deleted only by the
+  // session_events, usage_events and sessions invoker triggers (RLS admits
+  // runtime writes at pg_trigger_depth() > 0).
+  "session_turn_credit_calls",
+  "session_turn_credit_totals",
   "session_turns",
   "session_workflow_wake_outbox",
   "sessions",
@@ -2907,6 +2987,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "sidebar_layouts",
   "site_abuse_reports",
   "site_auth_codes",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
   "site_data_changes",
   "site_data_collections",
   "site_data_files",
@@ -3185,6 +3267,7 @@ export const RUNTIME_READ_INSERT_TABLES = [
 export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "agent_calls",
   "agent_publish_operations",
+  "ai_processing_consents",
   "attached_browser_devices",
   "attached_browser_inventories",
   "auth_runs",
@@ -3206,6 +3289,9 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "capability_skill_facets",
   "capability_skill_files",
   "computer_sessions",
+  // 1576_credit_ledger_account_totals: written only by the ledger's invoker
+  // triggers (RLS admits runtime writes at pg_trigger_depth() > 0).
+  "credit_ledger_account_totals",
   "editable_artifact_session_links",
   "editable_artifacts",
   "external_identity_links",
@@ -3229,6 +3315,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   // 1557_sticky_tool_data_marks: when a manager last reset a target.
   "site_tool_data_resets",
   "slack_user_link_access_requests",
+  // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
+  "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
 
@@ -3237,6 +3325,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
  * The ordinary application role must have no direct table privileges on them.
  */
 export const PROTECTED_NO_DIRECT_DML_TABLES = [
+  "account_deletion_requests",
   "additional_organization_creation_receipts",
   "agent_instruction_operations",
   "agent_learning_revisions",
@@ -7488,15 +7577,98 @@ export function reportRuntimeDatabaseDegraded(
   };
 }
 
+/**
+ * How long a passing readiness inspection stands for one process (pod).
+ *
+ * Freshness: a probe within this long of the start of the last passing full
+ * inspection only proves the database answers (`select 1`). Any failed probe
+ * (unreachable database, a fatal finding, a timeout that settles as an error)
+ * clears the pass, so every following probe inspects in full until one
+ * passes again: an incompatible posture is never cached, and it reports
+ * unready on every probe. A posture that turns incompatible after a pass is
+ * seen by the first full inspection after the pass expires, at most this long
+ * plus one probe period later. That is safe because migrations run before a
+ * rollout: a change a running pod sees late is additive for its release.
+ * Degraded findings are reported at each full inspection.
+ */
+export const RUNTIME_DATABASE_READINESS_TTL_MS = 60_000;
+
+/** Per-process readiness state: the catalog cache and the last passing inspection. */
+export type RuntimeDatabaseReadinessState = {
+  catalogCache: RuntimeDatabaseCatalogPostureCache;
+  /** Start of the last passing full inspection; cleared by any failed probe. */
+  passedAt?: number | undefined;
+};
+
+export function createRuntimeDatabaseReadinessState(): RuntimeDatabaseReadinessState {
+  return { catalogCache: createRuntimeDatabaseCatalogPostureCache() };
+}
+
+export type RuntimeDatabaseReadinessCacheOptions = {
+  /** Defaults to {@link RUNTIME_DATABASE_READINESS_TTL_MS}; 0 inspects every probe. */
+  ttlMs?: number;
+  now?: () => number;
+};
+
+/**
+ * One readiness probe under {@link RUNTIME_DATABASE_READINESS_TTL_MS}'s
+ * freshness rule: a full posture inspection, or within the TTL of a passing
+ * one a connectivity check. Throws like {@link assertRuntimeDatabaseReadiness}.
+ */
+export async function checkRuntimeDatabaseReadiness(
+  db: Database,
+  options: RuntimeDatabasePostureOptions,
+  state: RuntimeDatabaseReadinessState,
+  onDegraded?: RuntimeDatabaseDegradedListener,
+  cache: RuntimeDatabaseReadinessCacheOptions = {},
+): Promise<"inspected" | "cached"> {
+  return await runCachedRuntimeDatabaseReadiness(
+    state,
+    {
+      connect: async () => {
+        await db.execute(sql`select 1`);
+      },
+      inspect: async () => {
+        await assertRuntimeDatabaseReadiness(db, options, onDegraded, state.catalogCache);
+      },
+    },
+    cache,
+  );
+}
+
+/** {@link checkRuntimeDatabaseReadiness}'s freshness rule over its two probes. */
+export async function runCachedRuntimeDatabaseReadiness(
+  state: Pick<RuntimeDatabaseReadinessState, "passedAt">,
+  probes: { connect: () => Promise<void>; inspect: () => Promise<void> },
+  cache: RuntimeDatabaseReadinessCacheOptions = {},
+): Promise<"inspected" | "cached"> {
+  const ttlMs = cache.ttlMs ?? RUNTIME_DATABASE_READINESS_TTL_MS;
+  const now = cache.now ?? Date.now;
+  const startedAt = now();
+  const passedAt = state.passedAt;
+  // Cleared first: a probe that throws (or never settles) leaves no pass.
+  state.passedAt = undefined;
+  if (passedAt !== undefined && startedAt >= passedAt && startedAt - passedAt < ttlMs) {
+    await probes.connect();
+    state.passedAt = passedAt;
+    return "cached";
+  }
+  await probes.inspect();
+  state.passedAt = startedAt;
+  return "inspected";
+}
+
 export function runtimeDatabaseReadyCheck(
   db: Database,
   options: RuntimeDatabasePostureOptions,
   onDegraded?: RuntimeDatabaseDegradedListener,
+  cache?: RuntimeDatabaseReadinessCacheOptions,
 ): () => Promise<void> {
   let inFlight: Promise<void> | undefined;
-  // Every probe evaluates the full posture; the catalogs are re-read only
-  // when they changed since the previous probe.
-  const catalogCache = createRuntimeDatabaseCatalogPostureCache();
+  // A passing posture stands for RUNTIME_DATABASE_READINESS_TTL_MS (see its
+  // freshness rule); full inspections re-read the catalogs only when they
+  // changed since the previous one.
+  const state = createRuntimeDatabaseReadinessState();
   return () => {
     // The HTTP timeout cannot cancel a driver query. Concurrent probes share
     // the outstanding inspection, as the worker readiness check does, so slow
@@ -7504,7 +7676,7 @@ export function runtimeDatabaseReadyCheck(
     // next probe after it settles always runs a fresh inspection.
     if (inFlight) return inFlight;
     inFlight = (async () => {
-      await assertRuntimeDatabaseReadiness(db, options, onDegraded, catalogCache);
+      await checkRuntimeDatabaseReadiness(db, options, state, onDegraded, cache);
     })().finally(() => {
       inFlight = undefined;
     });

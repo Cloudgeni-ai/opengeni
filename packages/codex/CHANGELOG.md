@@ -1,5 +1,105 @@
 # @opengeni/codex
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/network@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- e4b5533: A Codex WebSocket response that keeps sending only status events (such as `response.in_progress`) after the model stops making progress now fails within 10 minutes as a `progress_stream` timeout, and the turn recovers, instead of running to the 30-minute whole-request deadline. Status-only frames no longer count as progress; reasoning, output and tool-call events do. HTTP responses keep only the 5-minute silence bound. The SSE progress scanner the OpenAI-compatible idle timeout uses moves to `@opengeni/network/stream-progress` so both share it.
+- 31d82e7: Persistent Responses WebSockets now send a protocol ping as each request starts and every 30 seconds while it streams, and record the answers. Each request's transport receipt carries `liveness` (pings sent, pongs received, time since the socket's last pong, socket age and the idle gap before a reused socket's request), and a Codex response timeout carries the same record as `socketLiveness` and `socketReused`. This is measurement only: a missing pong never closes, retires or retries a socket, a failed ping is ignored, and pongs never count as response progress or reset any timeout.
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [e4b5533]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [31d82e7]
+- Updated dependencies [5932b7c]
+- Updated dependencies [bbb0e01]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/network@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.42.1
+- @opengeni/network@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/contracts@6.42.0
+  - @opengeni/network@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/network@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/contracts@6.40.0
+  - @opengeni/network@6.40.0
+
 ## 6.39.0
 
 ### Patch Changes

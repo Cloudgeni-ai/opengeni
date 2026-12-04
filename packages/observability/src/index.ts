@@ -1,5 +1,6 @@
 export {
   failureOrigin,
+  isCustomerEndpointMetricProvider,
   isCustomerManagedMetricProvider,
   isProviderAccountRefusal,
   PROVIDER_ACCOUNT_REFUSALS,
@@ -28,15 +29,19 @@ import {
 import { ExportQueue } from "./export-queue";
 import { failureDiagnostic, type FailureDiagnosticInput } from "./failure-diagnostic";
 import { projectErrorCauseAttributes, projectErrorCauseMessage } from "./error-cause";
+import { MESSAGE_FINGERPRINT_PATTERN } from "./message-fingerprint";
 import { operationalErrorDiagnostic } from "./operational-error";
 export {
   errorCauseAttributes,
   errorCauseMessage,
+  errorCauseSourceMessage,
   ERROR_CAUSE_MESSAGE_MAX_BYTES,
   PUBLIC_ERROR_CAUSE_NAMES,
   PUBLIC_INTERACTION_ERROR_CODES,
+  PUBLIC_SANDBOX_FENCE_CODES,
   type ErrorCauseAttributes,
 } from "./error-cause";
+export { messageFingerprint, normalizeFingerprintMessage } from "./message-fingerprint";
 export type { FailureDiagnosticInput } from "./failure-diagnostic";
 export {
   AGENT_TOOL_CALL_OUTCOMES,
@@ -541,6 +546,12 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["callerCorrelationId", /^turn_[0-9a-f]{32}$/],
   ["callerCredentialKey", /^cred_[0-9a-f]{32}$/],
   ["callerAgent", /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/],
+  // Which target a refused request named (apps/api rejectedTargetLogAttributes):
+  // domain-separated hashes of the request path and of its workspace id, so
+  // one target refused many times can be told from many targets. Never the
+  // path or an identifier. Log only, never a metric label.
+  ["rejectionTargetKey", /^tgt_[0-9a-f]{32}$/],
+  ["rejectionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
   // Web error beacon: a route PATTERN of lowercase literal and `$param`
   // segments (never a concrete path or id) and the bundle revision token, in
   // the exact wire grammar the API route admits.
@@ -621,6 +632,16 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcribeWallSeconds",
   "segmentWallSeconds",
   "finishWallSeconds",
+]);
+
+/** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
+ * process resident set at an activity's start and peak, their difference, and
+ * how many activities ran beside it. Non-negative numbers only. */
+const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
+  "startRssBytes",
+  "peakRssBytes",
+  "peakRssGrowthBytes",
+  "concurrentActivities",
 ]);
 
 /**
@@ -735,6 +756,7 @@ const PUBLIC_TELEMETRY_ERROR_CLASSES = new Set([
   "IndependentSessionTitleError",
   "InteractionControllerOperationError",
   "KnowledgeIndexOperationError",
+  "ManagedEmailDeliveryError",
   "McpLifecycleError",
   "McpOperationError",
   "MemoryEmbeddingOperationError",
@@ -745,6 +767,7 @@ const PUBLIC_TELEMETRY_ERROR_CLASSES = new Set([
   "ParallelSessionTitlePersistenceError",
   "RunCredentialRenewalOperationError",
   "SandboxChannelAOperationError",
+  "SandboxReaperOperationError",
   "SessionArchiveOperationError",
   "SnapshotOperationError",
   "StartupDependencyError",
@@ -827,6 +850,8 @@ const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "sandbox_channel_a_operation_failed",
   "sandbox_channel_a_provider_busy",
   "sandbox_channel_a_provider_unavailable",
+  "sandbox_reaper_drain_failed",
+  "sandbox_reaper_settlement_failed",
   "screenshot_capture_failed",
   "session_event_live_publish_failed",
   "session_archive_failed",
@@ -2046,10 +2071,12 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       ...projectApiFatalDiagnosticAttributes(attributes),
       ...projectHttpDiagnosticAttributes(attributes),
       ...projectSnapshotDiagnosticAttributes(attributes),
-      ...projectKnowledgeIndexDiagnosticAttributes(attributes),
+      ...projectSqlStateDiagnosticAttributes(attributes),
+      ...projectSandboxReaperDiagnosticAttributes(attributes),
       ...projectIndependentSessionTitleDiagnosticAttributes(attributes),
       ...projectTemporalSdkDiagnosticAttributes(attributes),
       ...projectContextCompactionAttributes(attributes),
+      ...projectManagedEmailDeliveryDiagnosticAttributes(attributes),
       ...projectPublicDiagnosticAttributes(attributes),
     };
   }
@@ -2059,7 +2086,10 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
-        if (PUBLIC_RECORDING_NUMBER_FIELDS.has(key)) {
+        if (
+          PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
+          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
+        ) {
           return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
         const clientErrorField = PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES.get(key);
@@ -2233,17 +2263,83 @@ function projectPublicChannelADiagnosticAttributes(attributes: Attributes): Attr
   };
 }
 
+/** Error classes a failed workspace save or restore may log by name. */
+const SNAPSHOT_CAUSE_NAMES = new Set([
+  "SnapshotTimeoutError",
+  "SandboxProviderCaptureTimeoutError",
+  "SandboxProviderError",
+  "SandboxArchiveError",
+  "SandboxSnapshotError",
+  "SandboxRuntimeError",
+  "SandboxLifecycleError",
+  "WorkspaceArchiveIntegrityError",
+]);
+
+/** The Agents SDK's sandbox error codes and the workspace archive integrity
+ * codes (`WorkspaceArchiveIntegrityCode`, packages/runtime). */
+const SNAPSHOT_INTEGRITY_CODES = new Set([
+  "archive_error",
+  "snapshot_error",
+  "runtime_error",
+  "lifecycle_error",
+  "provider_error",
+  "archive_metadata_missing",
+  "archive_metadata_invalid",
+  "archive_base64_invalid",
+  "archive_hash_mismatch",
+  "archive_hydration_failed",
+  "archive_object_missing",
+  "archive_storage_unavailable",
+  "workspace_fingerprint_unavailable",
+  "workspace_changed_during_capture",
+  "workspace_fingerprint_mismatch",
+  "native_snapshot_reference_invalid",
+  "native_snapshot_fallback_unverified",
+  "workspace_capture_timeout",
+]);
+
+/** Why the archive check refused a workspace archive, as a closed class. */
+export const SNAPSHOT_ARCHIVE_REASONS = [
+  "hardlink_member",
+  "symlink_member",
+  "unsupported_member_type",
+  "unsafe_member_path",
+  "duplicate_member",
+  "descends_through_non_directory",
+  "protected_path_overlap",
+  "member_count_limit",
+  "extracted_size_limit",
+  "input_size_limit",
+  "truncated_archive",
+  "invalid_tar_header",
+  "other_archive_check",
+  "tar_exit_nonzero",
+] as const;
+export type SnapshotArchiveReason = (typeof SNAPSHOT_ARCHIVE_REASONS)[number];
+
 function projectSnapshotDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "SnapshotOperationError") return {};
   const projected: Attributes = {};
   const causeName = attributes.causeName;
-  if (
-    typeof causeName === "string" &&
-    ["SnapshotTimeoutError", "SandboxProviderCaptureTimeoutError", "SandboxProviderError"].includes(
-      causeName,
-    )
-  )
+  if (typeof causeName === "string" && SNAPSHOT_CAUSE_NAMES.has(causeName))
     projected.causeName = causeName;
+  const integrityCode = attributes.integrityCode;
+  if (typeof integrityCode === "string" && SNAPSHOT_INTEGRITY_CODES.has(integrityCode))
+    projected.integrityCode = integrityCode;
+  const archiveReason = attributes.archiveReason;
+  if (
+    typeof archiveReason === "string" &&
+    (SNAPSHOT_ARCHIVE_REASONS as readonly string[]).includes(archiveReason)
+  )
+    projected.archiveReason = archiveReason;
+  const archiveExitCode = attributes.archiveExitCode;
+  if (
+    typeof archiveExitCode === "number" &&
+    Number.isInteger(archiveExitCode) &&
+    archiveExitCode >= 0 &&
+    archiveExitCode <= 255
+  )
+    projected.archiveExitCode = archiveExitCode;
   const name = attributes.providerErrorName;
   if (
     typeof name === "string" &&
@@ -2282,8 +2378,50 @@ function projectSnapshotDiagnosticAttributes(attributes: Attributes): Attributes
   return projected;
 }
 
-function projectKnowledgeIndexDiagnosticAttributes(attributes: Attributes): Attributes {
-  if (attributes.errorClass !== "KnowledgeIndexOperationError") return {};
+const SANDBOX_REAPER_CAUSE_CLASS_PATTERN = /^[A-Z][A-Za-z0-9]{0,63}$/;
+
+/**
+ * A sandbox reaper drain or retained-process settlement that failed
+ * (worker retained-process-diagnostics.ts): the hashed lease key, backend and
+ * epoch, the reviewed cause classification (class, fence code, SQLSTATE), and
+ * a one-way fingerprint of the cause's message. Never message text or IDs;
+ * the protected diagnostic named by `correlationId` holds the throw site.
+ */
+function projectSandboxReaperDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (attributes.errorClass !== "SandboxReaperOperationError") return {};
+  const { backend, leaseEpoch, sandboxLeaseKey, causeFingerprint, causeClass } = attributes;
+  return {
+    ...(typeof backend === "string" && SANDBOX_OPERATION_BACKENDS.has(backend) ? { backend } : {}),
+    ...(typeof leaseEpoch === "number" && Number.isSafeInteger(leaseEpoch) && leaseEpoch >= 0
+      ? { leaseEpoch }
+      : {}),
+    ...(typeof sandboxLeaseKey === "string" &&
+    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("sandboxLeaseKey")?.test(sandboxLeaseKey)
+      ? { sandboxLeaseKey }
+      : {}),
+    ...(typeof causeFingerprint === "string" && MESSAGE_FINGERPRINT_PATTERN.test(causeFingerprint)
+      ? { causeFingerprint }
+      : {}),
+    // The thrown error's class name (a code identifier, never message text).
+    ...(typeof causeClass === "string" && SANDBOX_REAPER_CAUSE_CLASS_PATTERN.test(causeClass)
+      ? { causeClass }
+      : {}),
+    ...projectErrorCauseAttributes(attributes),
+  };
+}
+
+/** Error classes whose logs may name the SQLSTATE of the database step that failed. */
+const SQLSTATE_DIAGNOSTIC_ERROR_CLASSES = new Set([
+  "KnowledgeIndexOperationError",
+  "SessionArchiveOperationError",
+]);
+
+function projectSqlStateDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (
+    typeof attributes.errorClass !== "string" ||
+    !SQLSTATE_DIAGNOSTIC_ERROR_CLASSES.has(attributes.errorClass)
+  )
+    return {};
   const sqlState = attributes.sqlState;
   // A SQLSTATE is a five-character protocol code, never message or SQL text.
   return typeof sqlState === "string" && /^[0-9A-Z]{5}$/.test(sqlState) ? { sqlState } : {};
@@ -2309,6 +2447,55 @@ function projectIndependentSessionTitleDiagnosticAttributes(attributes: Attribut
     REALTIME_PROVIDER_ERROR_TOKEN_PATTERN.test(providerErrorType)
       ? { providerErrorType }
       : {}),
+  };
+}
+
+const MANAGED_EMAIL_KINDS = new Set([
+  "email_verification",
+  "password_reset",
+  "organization_user_setup",
+  "sign_in_method_changed",
+  "account_deletion_completed",
+  "billing_credit_notification",
+  "site_abuse_notice",
+]);
+const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
+const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
+  // The delivery's bounded outcome, the provider's identifier-shaped error name
+  // (its HTTP status travels as `status`) and the deployment's own sender
+  // domain. Recipients, bodies, links and provider message text never cross.
+  const {
+    deliveryOutcome,
+    deliveryErrorClass,
+    emailKind,
+    emailProvider,
+    providerErrorName,
+    senderDomain,
+    builtInSender,
+  } = attributes;
+  return {
+    ...(deliveryOutcome === "failed" || deliveryOutcome === "outcome_unknown"
+      ? { deliveryOutcome }
+      : {}),
+    ...(typeof deliveryErrorClass === "string" &&
+    MANAGED_EMAIL_ERROR_CLASS_PATTERN.test(deliveryErrorClass)
+      ? { deliveryErrorClass }
+      : {}),
+    ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
+    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(typeof providerErrorName === "string" &&
+    MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
+      ? { providerErrorName }
+      : {}),
+    ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
+      ? { senderDomain }
+      : {}),
+    ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };
 }
 

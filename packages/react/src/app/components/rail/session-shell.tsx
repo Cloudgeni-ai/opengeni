@@ -55,6 +55,7 @@ import { SubscriptionAccountIndicator } from "../session/subscription-account-in
 import { subscriptionAccountProvider } from "../session/subscription-account";
 import { PrivateSessionIndicator } from "../session/private-session-indicator";
 import { Button } from "../../../ui/button";
+import { segmentedOptionClassName, segmentedTrackClassName } from "../../../ui/segmented-styles";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../../../ui/sheet";
 import { TooltipProvider } from "../../../ui/tooltip";
 import { Link, useNavigate, useRouterState } from "../../lib/navigation";
@@ -66,6 +67,7 @@ import { useAppContext } from "../../app-context";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { isIntelligenceEffort } from "../../lib/session-tools";
 import { useSessionRepliesMute } from "../../lib/inbox";
+import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionAdminAccess } from "../session/session-admin-access";
 import { applySessionArchiveProjection } from "../../lib/session-pagination";
 import { notifySessionListChanged } from "../../lib/session-list-invalidation";
@@ -125,7 +127,7 @@ export function RailBody() {
                     moveMobileTab("workspace");
                   }
                 }}
-                className="mx-3 mt-3 grid shrink-0 grid-cols-2 rounded-lg bg-surface-2/70 p-1"
+                className={cn("mx-3 mt-3 grid shrink-0 grid-cols-2", segmentedTrackClassName)}
               >
                 <button
                   ref={sessionsTabRef}
@@ -137,10 +139,8 @@ export function RailBody() {
                   tabIndex={mobileSection === "sessions" ? 0 : -1}
                   onClick={() => setMobileSection("sessions")}
                   className={cn(
-                    "flex h-10 items-center justify-center gap-2 rounded-md text-sm font-normal transition-colors",
-                    mobileSection === "sessions"
-                      ? "bg-surface-3 text-fg shadow-sm"
-                      : "text-fg-label hover:text-fg",
+                    "flex h-10 items-center justify-center gap-2 text-sm",
+                    segmentedOptionClassName(mobileSection === "sessions"),
                   )}
                 >
                   <MessagesSquareIcon className="size-4" />
@@ -156,10 +156,8 @@ export function RailBody() {
                   tabIndex={mobileSection === "workspace" ? 0 : -1}
                   onClick={() => setMobileSection("workspace")}
                   className={cn(
-                    "flex h-10 items-center justify-center gap-2 rounded-md text-sm font-normal transition-colors",
-                    mobileSection === "workspace"
-                      ? "bg-surface-3 text-fg shadow-sm"
-                      : "text-fg-label hover:text-fg",
+                    "flex h-10 items-center justify-center gap-2 text-sm",
+                    segmentedOptionClassName(mobileSection === "workspace"),
                   )}
                 >
                   <Settings2Icon className="size-4" />
@@ -456,6 +454,7 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   const lineage = useSessionLineage(context.session?.id ?? null, {
     events: sessionEvents,
     pollIntervalMs: 30_000,
+    viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
 

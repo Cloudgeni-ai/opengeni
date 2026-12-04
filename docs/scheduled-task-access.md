@@ -145,6 +145,12 @@ Already-admitted occurrences retain their frozen execution settings. Text in a
 launcher prompt naming a child model is also unchanged; editing that instruction
 is a separate content change, not an effect of changing these defaults.
 
+Both scheduled and event-driven occurrences targeting a chat use that chat's
+effective model settings at admission. A saved settings change takes effect
+without waiting for another turn; an older queued turn starting later does not
+undo it. If the effective settings change while a fresh occurrence is being
+admitted, the database rejects the stale snapshot so the worker can read again.
+
 ## Who owns a schedule
 
 A schedule's owner is the person who saved it: a managed human (or a verified
@@ -211,6 +217,16 @@ organization allows Only me chats.
   With admin visibility off the list is empty and admins cannot pause them,
   exactly like private chats. A deployment can require it to stay on with
   `OPENGENI_PRIVACY_ADMIN_SCHEDULE_SUMMARIES_REQUIRED=true`.
+- A workspace admin can pause and resume someone else's Workspace schedule, or
+  one locked to the app or key that created it
+  (`POST …/scheduled-tasks/:taskId/pause` and `…/resume`, and the
+  `scheduled_tasks_pause` and `scheduled_tasks_resume` tools), so turning it
+  off and on needs the same permission. Resuming changes nothing else: the
+  schedule runs as its owner again, exactly as before the pause, and its event
+  triggers are re-armed. This also turns on one its owner paused. Each admin
+  pause and resume is audited (`scheduled_task.admin_paused` and
+  `scheduled_task.admin_resumed`, with the owner). Changing or running it stays
+  with its owner.
 
 The audience is not execution configuration: like the name and status it is
 left out of the execution digest, so changing it never invalidates accepted
@@ -448,6 +464,43 @@ in-app:
 
 A proactive channel (email or a Slack message from the bot) would need its own
 durable delivery outbox and is not part of this change.
+
+## Start pacing
+
+Schedules of one organization that are due at the same instant start one
+after another, 2 seconds apart, instead of all at once: each start of a
+clock schedule reserves the organization's next free slot in
+`scheduled_task_start_pacing` (one row per organization, FORCE RLS, holding
+only the next slot time) and waits for it. The first start after a quiet spell
+goes at once, so a single schedule is never delayed. No start waits more than
+60 seconds: once the queue reaches that bound (the 31st start at the defaults),
+further starts share the last slot and start together. An interval schedule
+never waits half its own period or more, so a paced start cannot run into the
+schedule's next occurrence and be skipped or buffered by the overlap policy.
+Later occurrences of each schedule keep their own times. Event triggers,
+manual runs and retries are not paced. Reserving is best effort: if it fails, the run
+starts at once. A paced start is logged as `scheduled task start paced`.
+
+Pacing is per organization. Schedules of different organizations that are due
+at the same instant are not paced against each other and still start together.
+
+The maximum delay can be lowered but never raised above 120 seconds
+(`SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS`): the configuration rejects larger
+values and the workflow clamps any wait to the same limit.
+
+Rolling back to a release without pacing is not replay-safe for starts that are
+still waiting for their slot (at most the maximum delay, 60 seconds by
+default): those workflow runs fail replay on the older worker. Roll back
+outside a busy minute, or set `OPENGENI_SCHEDULED_TASK_START_SPACING_MS=0` and
+wait out the delay first.
+
+Why: 30 or more runs starting in the same second each open fresh database
+connections and plan their first statements against cold caches, which made
+one minute a day use most of the production database's CPU. Spreading them
+keeps that minute's concurrency, and with it the connection and planning
+cost, to a fraction. Operators tune or disable it with
+`OPENGENI_SCHEDULED_TASK_START_SPACING_MS` and
+`OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` ([`deployment.md`](deployment.md)).
 
 ## Runs waiting on a person
 

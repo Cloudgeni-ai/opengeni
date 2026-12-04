@@ -18,6 +18,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { isNonRetryableInteractionError } from "../lib/interaction-errors";
+import { orderBrowserTargets, replaceBrowserTarget } from "./browser-target-order";
 import { usePageLiveActivity } from "./internal";
 import { useOpenGeniText } from "../messages/runtime";
 
@@ -55,11 +56,16 @@ export type UseBrowserSessionResult = {
   error: Error | null;
   inputFailure: BrowserInputFailure | null;
   refresh: () => Promise<void>;
+  /** Re-read the session and its tabs, for example after the live picture shows
+   * a new page. Unlike `refresh`, it leaves a pending input result in place. */
+  refreshTargets: () => Promise<void>;
   observeForInput: () => Promise<BrowserObservation>;
   actFromObservation: (
     action: BrowserAction,
     observation: BrowserObservation,
   ) => Promise<BrowserActionReceipt>;
+  /** Shows `targetId` as selected at once and its live picture can attach while
+   * the browser switches; returns to the previous tab if the switch fails. */
   selectTarget: (targetId: string) => Promise<BrowserTarget>;
   openTarget: (url?: string) => Promise<BrowserTarget>;
   closeTarget: (targetId: string) => Promise<void>;
@@ -310,6 +316,7 @@ export function useBrowserSession(options: UseBrowserSessionOptions): UseBrowser
   );
 
   const refresh = useCallback(async () => await refreshInventory(true), [refreshInventory]);
+  const refreshTargets = useCallback(async () => await refreshInventory(), [refreshInventory]);
 
   const refreshSemantic = useCallback(async (): Promise<void> => {
     if (!enabled || !browserSessionId || !isCurrentSource()) return;
@@ -541,43 +548,79 @@ export function useBrowserSession(options: UseBrowserSessionOptions): UseBrowser
           let targets = visible.targets;
           let target: BrowserTarget;
           let observation: BrowserObservation;
+          // Show the chosen tab at once; the live picture attaches to it while
+          // the browser brings it to the front.
+          const previousTargetId = selectedTargetIdRef.current;
+          const chosen = targets.find((candidate) => candidate.id === targetId) ?? null;
+          const optimistic = chosen !== null && chosen.id !== previousTargetId;
+          if (optimistic) {
+            selectedTargetIdRef.current = chosen.id;
+            selectedTargetRef.current = chosen;
+            setState((current) =>
+              isCurrentSelection() &&
+              current.source === source &&
+              current.browserSessionId === browserSessionId
+                ? { ...current, selectedTargetId: chosen.id }
+                : current,
+            );
+          }
+          const restorePrevious = () => {
+            if (!optimistic || !isCurrentSelection() || selectedTargetIdRef.current !== targetId)
+              return;
+            const previous = targets.find((candidate) => candidate.id === previousTargetId) ?? null;
+            selectedTargetIdRef.current = previous?.id ?? null;
+            selectedTargetRef.current = previous;
+            setState((current) =>
+              current.source === source && current.browserSessionId === browserSessionId
+                ? { ...current, selectedTargetId: previous?.id ?? null }
+                : current,
+            );
+          };
           try {
             observation = await client.selectBrowserTarget(workspaceId, browserSessionId, targetId);
             target = observation.target;
           } catch (cause) {
-            if (!isCurrentSelectionRead() || !isMissingBrowserTarget(cause)) throw cause;
+            if (!isCurrentSelectionRead() || !isMissingBrowserTarget(cause)) {
+              restorePrevious();
+              throw cause;
+            }
             // A physical/attached tab may disappear between inventory and click.
             // Reconcile once from the authoritative controller inventory and move
             // to its live selected/first page instead of leaving a dead tab ID in
             // React state. Session-level 404s are deliberately not swallowed.
-            const response = await client.listBrowserTargets(workspaceId, browserSessionId);
-            if (!isCurrentSelectionRead()) throw cause;
-            targets = response.targets;
-            const fallback = chooseTarget(targets, null);
-            if (!fallback) {
-              selectedTargetIdRef.current = null;
-              selectedTargetRef.current = null;
-              observationRef.current = { browserSessionId, observation: null };
-              setState((current) =>
-                isCurrentSelection() &&
-                current.source === source &&
-                current.browserSessionId === browserSessionId
-                  ? {
-                      ...current,
-                      targets,
-                      selectedTargetId: null,
-                      observation: null,
-                    }
-                  : current,
+            try {
+              const response = await client.listBrowserTargets(workspaceId, browserSessionId);
+              if (!isCurrentSelectionRead()) throw cause;
+              targets = response.targets;
+              const fallback = chooseTarget(targets, null);
+              if (!fallback) {
+                selectedTargetIdRef.current = null;
+                selectedTargetRef.current = null;
+                observationRef.current = { browserSessionId, observation: null };
+                setState((current) =>
+                  isCurrentSelection() &&
+                  current.source === source &&
+                  current.browserSessionId === browserSessionId
+                    ? {
+                        ...current,
+                        targets,
+                        selectedTargetId: null,
+                        observation: null,
+                      }
+                    : current,
+                );
+                throw cause;
+              }
+              observation = await client.selectBrowserTarget(
+                workspaceId,
+                browserSessionId,
+                fallback.id,
               );
-              throw cause;
+              target = observation.target;
+            } catch (fallbackCause) {
+              restorePrevious();
+              throw fallbackCause;
             }
-            observation = await client.selectBrowserTarget(
-              workspaceId,
-              browserSessionId,
-              fallback.id,
-            );
-            target = observation.target;
           }
           if (!isCurrentSelectionRead()) return target;
           selectedTargetIdRef.current = target.id;
@@ -966,7 +1009,7 @@ export function useBrowserSession(options: UseBrowserSessionOptions): UseBrowser
 
   return {
     session: visible.session,
-    targets: visible.targets,
+    targets: orderBrowserTargets(visible.targets, visible.session),
     selectedTarget:
       visible.targets.find((target) => target.id === visible.selectedTargetId) ?? null,
     observation: visible.observation,
@@ -975,6 +1018,7 @@ export function useBrowserSession(options: UseBrowserSessionOptions): UseBrowser
     error: visible.error,
     inputFailure: visible.inputFailure,
     refresh,
+    refreshTargets,
     observeForInput,
     actFromObservation,
     selectTarget,
@@ -1016,9 +1060,7 @@ function chooseTarget(
 }
 
 function replaceTarget(targets: readonly BrowserTarget[], target: BrowserTarget): BrowserTarget[] {
-  const next = targets.filter((candidate) => candidate.id !== target.id);
-  next.push(target);
-  return next.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return replaceBrowserTarget(targets, target);
 }
 
 function sameObservationTarget(

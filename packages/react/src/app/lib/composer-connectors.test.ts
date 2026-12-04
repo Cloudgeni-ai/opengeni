@@ -1,6 +1,7 @@
 import { newSessionDraftToolPolicy } from "./session-tools";
 import { sessionPolicyPickerIds } from "./session-tools";
 import { describe, expect, test } from "bun:test";
+import { configureContentHosting } from "../../lib/content-hosting";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
 import {
@@ -325,5 +326,25 @@ describe("connection logos", () => {
       asset,
     );
     expect([...logos]).toEqual([["bare", "/v1/catalog-assets/mail.svg"]]);
+  });
+
+  test("a service's site icon comes only after a logo filed under its domain", () => {
+    configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
+    try {
+      const items = [
+        item("mail", { logoAssetPath: "mail.svg", providerDomain: "mail.example" }),
+        item("bare", {
+          logoAssetPath: null,
+          providerDomain: "mail.example",
+          mcpUrl: "https://mcp.mail.example/mcp",
+        }),
+        item("vendor", { logoAssetPath: null, mcpUrl: "https://mcp.vendor.io/mcp" }),
+      ];
+      const resolve = connectionLogoResolver(items, asset);
+      expect(resolve(items[1], "mail.example")).toBe("/v1/catalog-assets/mail.svg");
+      expect(resolve(items[2], null)).toBe("https://vendor.io/favicon.ico");
+    } finally {
+      configureContentHosting({});
+    }
   });
 });

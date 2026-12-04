@@ -1,5 +1,6 @@
 import {
   failureOrigin,
+  isCustomerEndpointMetricProvider,
   isCustomerManagedMetricProvider,
   type FailureOrigin,
 } from "@opengeni/observability";
@@ -240,7 +241,14 @@ export function runtimeMetricsHooksForObservability(
   observability: Observability,
 ): RuntimeMetricsHooks {
   return {
-    onModelCall: ({ provider, outcome, durationSeconds, httpStatus, providerAccountRefusal }) => {
+    onModelCall: ({
+      provider,
+      outcome,
+      durationSeconds,
+      httpStatus,
+      providerAccountRefusal,
+      transportFailure,
+    }) => {
       completedOperationSpan(observability, "worker.model.call", durationSeconds, {
         provider,
         outcome,
@@ -253,9 +261,11 @@ export function runtimeMetricsHooksForObservability(
           outcome,
           failure_origin: failureOrigin({
             customerManaged: isCustomerManagedMetricProvider(provider),
+            customerEndpoint: isCustomerEndpointMetricProvider(provider),
             outcome,
             ...(httpStatus !== undefined ? { httpStatus } : {}),
             ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+            ...(transportFailure ? { transportFailure } : {}),
           }),
         },
       });
@@ -604,6 +614,12 @@ export function initializeWorkerOutcomeMetrics(observability: Observability): vo
     name: "opengeni_turns_total",
     help: "Total agent turns by terminal outcome.",
     labels: { outcome: "failed", failure_origin: "customer_provider" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_plan" },
     amount: 0,
   });
   for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {
@@ -1544,6 +1560,72 @@ export function recordCreditBalanceGauges(
 }
 
 /**
+ * The latest sampled consistency check of the per-account ledger totals that
+ * balance reads use: how many sampled accounts differ from a recount of their
+ * ledger. Anything above zero is drift and is also logged with the accounts.
+ */
+export function recordCreditLedgerTotalsCheck(
+  observability: Observability,
+  check: { checked: number; mismatchedAccountIds: string[] },
+): void {
+  observability.setGauge({
+    name: "opengeni_credit_ledger_totals_mismatched_accounts",
+    help: "Sampled accounts whose kept credit ledger totals differ from a ledger recount.",
+    value: check.mismatchedAccountIds.length,
+  });
+  if (check.mismatchedAccountIds.length > 0) {
+    observability.warn("credit ledger totals differ from the ledger", {
+      checked: check.checked,
+      accountIds: check.mismatchedAccountIds.join(","),
+    });
+  }
+}
+
+export function recordSessionTurnCreditTotalsCheck(
+  observability: Observability,
+  /** Null when the check failed: both gauges read -1, never "no drift". */
+  check: { checked: number; skipped?: number; mismatchedTurnIds: string[] } | null,
+): void {
+  // Mismatched 0 with checked 0 means nothing was compared, not "no drift".
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_checked_turns",
+    help: "Sampled turns whose kept credit totals were compared with a full recount; -1 when the check failed.",
+    value: check ? check.checked : -1,
+  });
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_skipped_turns",
+    help: "Sampled kept turns left out of the full recount because they have too many calls; -1 when the check failed.",
+    value: check ? (check.skipped ?? 0) : -1,
+  });
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_mismatched_turns",
+    help: "Sampled turns whose kept credit totals give a different usage than a full recount; -1 when the check failed.",
+    value: check ? check.mismatchedTurnIds.length : -1,
+  });
+  if (check && check.mismatchedTurnIds.length > 0) {
+    observability.warn("session turn credit totals differ from a full recount", {
+      checked: check.checked,
+      turnIds: check.mismatchedTurnIds.join(","),
+    });
+  }
+}
+
+/** Up to `count` distinct ids chosen uniformly at random (partial Fisher-Yates). */
+export function sampleAccountIds(
+  accountIds: readonly string[],
+  count: number,
+  random: () => number = Math.random,
+): string[] {
+  const pool = [...accountIds];
+  const size = Math.min(count, pool.length);
+  for (let index = 0; index < size; index += 1) {
+    const pick = index + Math.floor(random() * (pool.length - index));
+    [pool[index], pool[pick]] = [pool[pick]!, pool[index]!];
+  }
+  return pool.slice(0, size);
+}
+
+/**
  * Distinct managed people with authenticated browser activity in each fixed
  * window (migration 0565 presence). Every control worker publishes the same
  * global value, so dashboards must aggregate with `max()` across pods, never
@@ -1907,6 +1989,20 @@ export function recordSandboxProviderMissingBeforeCapture(
   });
 }
 
+/** Only call after the exact draining->cold commit reports wentCold: the box
+ * was already gone when a drain resumed its saved (or discarded) teardown. */
+export function recordSandboxProviderGoneAfterSave(
+  observability: Observability,
+  backend: string,
+): void {
+  const safeBackend = SandboxBackend.safeParse(backend).success ? backend : "unknown";
+  observability.incrementCounter({
+    name: "opengeni_sandbox_provider_gone_after_save_total",
+    help: "Exact sandbox cold commits whose provider box was already gone after its workspace save, before the drain stopped it.",
+    labels: { backend: safeBackend },
+  });
+}
+
 /** Host workspace directory outcome after a Docker drain's exact-container
  * teardown (`retained` means the directory stays on disk). */
 export function recordSandboxDockerWorkspaceRelease(
@@ -2140,6 +2236,46 @@ export const SANDBOX_DRAIN_CAPTURE_CONSECUTIVE_FAILURE_BUCKETS = [1, 2, 3, 5, 8,
 
 function safeSandboxBackend(backend: string): string {
   return SandboxBackend.safeParse(backend).success ? backend : "unknown";
+}
+
+/** Closed reasons a drain pass left its box running. A drain is retried every
+ * reaper period, so a box that keeps skipping must say why on each pass
+ * instead of looking idle until its provider deadline. */
+export const SANDBOX_DRAIN_SKIP_REASONS = [
+  // The lease is gone, warm again, held again or on a newer epoch.
+  "lease_gone",
+  "lease_changed",
+  // The capture claim's own refusals (claimWorkspaceArchiveCapture).
+  "lease_fenced",
+  "attempt_fenced",
+  "reaper_held",
+  "holder_in_progress",
+  "throttled",
+  "clean",
+  // An open request or supervised command still owns writes on a live box.
+  "mutation_in_progress",
+  // The capture preflight, termination or cold commit was fenced.
+  "capture_preflight_fenced",
+  "not_terminated",
+  "cold_commit_fenced",
+] as const;
+export type SandboxDrainSkipReason = (typeof SANDBOX_DRAIN_SKIP_REASONS)[number];
+
+/** One drain pass that left its box running, by fixed reason. */
+export function recordSandboxDrainSkipped(
+  observability: Observability,
+  input: { backend: string; reason: SandboxDrainSkipReason },
+): void {
+  const reason = (SANDBOX_DRAIN_SKIP_REASONS as readonly string[]).includes(input.reason)
+    ? input.reason
+    : "unknown";
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_skipped_total",
+      help: "Drain passes that left an idle sandbox running, by backend and fixed reason. A box whose drain keeps skipping for the same reason is waiting on that blocker.",
+      labels: { backend: safeSandboxBackend(input.backend), reason },
+    }),
+  );
 }
 
 /** Drain metrics are diagnostics: a sink that lacks a method or throws must
@@ -2665,6 +2801,8 @@ export type TurnStartupPhase =
   | "tool_server_construction"
   | "tool_required_connect"
   | "tool_optional_connect"
+  | "tool_eager_tool_list"
+  | "tool_list_join"
   | "tool_attempt_catalog_build"
   | "tool_attempt_catalog_persist"
   | "tool_workspace_gateway_catalog_build"

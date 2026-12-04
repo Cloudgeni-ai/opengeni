@@ -582,6 +582,11 @@ export function managedChromeArguments(input: {
     "--disable-backgrounding-occluded-windows",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
+    // A tab on the browser's error page stays there until the agent or the
+    // person loads it again. Chromium otherwise reloads a shown error page by
+    // itself, which changes the tab under the agent, and while a reload waits
+    // on a server that never answers, every read of the tab is held.
+    "--disable-auto-reload",
     ...(input.windowed ? [] : ["--headless=new", "--window-size=1280,720"]),
     // Headless Chrome elsewhere keeps WebGL through SwiftShader, as on Linux.
     ...(!input.windowed && input.platform !== "linux" ? ["--enable-unsafe-swiftshader"] : []),
@@ -1719,6 +1724,13 @@ function launchEnvironment(
   }
   Object.assign(environment, options.environment);
   if (options.timezone) environment.TZ = supportedTimezone(options.timezone);
+  // The desktop image's browser wrapper adds a default profile of its own
+  // unless this names one. A wrapper from an image older than its fix adds it
+  // even next to the controller's own --user-data-dir, and a sandbox keeps the
+  // image it was created from, so name the controller's profile: every
+  // profile switch then names the same directory and the browser stays
+  // provably this controller's.
+  environment.OPENGENI_BROWSER_PROFILE = resolve(options.profileDirectory);
   if (browserLaunch?.backgroundBrowserExecutable) {
     environment.OPENGENI_BACKGROUND_BROWSER_EXECUTABLE = browserLaunch.backgroundBrowserExecutable;
     environment.OPENGENI_BACKGROUND_BROWSER_PID_FILE = browserPidFile;

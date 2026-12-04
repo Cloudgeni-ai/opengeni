@@ -1,19 +1,30 @@
 export type {
+  AccountDeletionRequest,
+  AccountDeletionBlocker,
+  AccountDeletionPreview,
+  StartAccountDeletionRequest,
+  StartAccountDeletionResponse,
+} from "@opengeni/contracts";
+export type {
   AppPackage,
   AppPackageExportRequest,
   AppPackageExportResponse,
   AppPackageInstallRequest,
   AppPackageInstallResponse,
   AppPackageProblem,
+  AppPackageStatus,
   AppPackageUpgradePlan,
   AppPackageUpgradeRequest,
   AppPackageUpgradeResponse,
   AppTemplate,
+  ListAppPackageStatusResponse,
   ListAppTemplatesResponse,
 } from "@opengeni/contracts";
 export type {
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
   DecisionQuestion,
   DecisionResult,
   DecisionUsage,
@@ -23,6 +34,8 @@ export type {
   DecisionPredicateQuestion,
   DecisionChoiceQuestion,
   DecisionScoreQuestion,
+  DecisionAssets,
+  DecisionImageAsset,
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
@@ -68,6 +81,14 @@ export type {
   AgentToolPermissionRule,
   CreateAgentFromTemplateRequest,
   ListAgentTemplatesResponse,
+  ReadyMadeSetup,
+  SetupConnection,
+  SetupGuardrail,
+  SetupConnectionState,
+  SetupMissing,
+  SetupReadiness,
+  SetupReadinessResponse,
+  AgentReadinessListResponse,
   AgentViewerAccess,
   AgentVisibility,
   CreateAgentRequest,
@@ -282,6 +303,7 @@ export type {
   ResolvedSidebarLayoutOptions,
   ResolvedSidebarLiveList,
   SidebarItemIcon,
+  SidebarAppsPlacement,
   SidebarItemOrigin,
   SidebarLayoutChange,
   SidebarLayoutOptions,
@@ -611,6 +633,16 @@ export type {
   UpdateEditableArtifactVisibilityRequest,
 } from "./editable-artifact-resources";
 export {
+  EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_OFFICE_FORMAT,
+  exportEditableArtifact,
+} from "./editable-artifact-export";
+export type {
+  EditableArtifactExport,
+  EditableArtifactExportClient,
+  ExportEditableArtifactOptions,
+} from "./editable-artifact-export";
+export {
   OpenGeniApiContractMismatchError,
   OpenGeniApiError,
   OpenGeniSetupError,
@@ -692,6 +724,7 @@ export {
   openGeniLinkScheme,
   parseRetainedFileReference,
   parseSessionReference,
+  parseMeetingReference,
   parseSandboxLink,
   SESSION_SCOPE_HEADER,
 } from "./message-links";
@@ -756,13 +789,14 @@ export type {
   CodexRealtimeDiagnosticKind,
   CodexRealtimeControllerSnapshot,
   CodexRealtimeControllerStatus,
+  CodexRealtimeFailureCode,
   CodexRealtimeMicrophoneState,
   CodexRealtimeOwnerStorage,
   CodexRealtimeRefusal,
   CreateCodexRealtimeControllerOptions,
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
-export { codexRealtimeRefusal } from "./codex-realtime-controller";
+export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
 export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,
@@ -809,6 +843,7 @@ export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stre
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
 export type {
+  WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
@@ -816,6 +851,8 @@ export type {
   WorkspaceLiveStreamTransport,
 } from "./workspace-live-stream";
 export type {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -1092,6 +1129,8 @@ export type {
   OrganizationAdministrationMember,
   OrganizationAdministrationMemberWorkspaceAccess,
   OrganizationAdministrationOverview,
+  OrganizationProductUser,
+  ListOrganizationProductUsersResponse,
   OrganizationApiKeyAccess,
   OrganizationAccessPreset,
   OrganizationWorkspaceScope,
@@ -1246,6 +1285,7 @@ export type {
   OrganizationProviderCustomModel,
   OrganizationProviderCustomModelsResponse,
   CreateOrganizationProviderCustomModelRequest,
+  OrganizationCustomModelKind,
   DeleteOrganizationProviderCustomModelRequest,
   OrganizationCompatibleEndpoint,
   OrganizationCompatibleEndpointsResponse,
@@ -2030,6 +2070,10 @@ export type {
   WorkspaceSettings,
   WorkspaceDefaultExecutionTarget,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructionRevision,
+  PersonalInstructions,
   WorkspaceVideoGenerationSettings,
   WorkspaceVoiceInputSettings,
   VoiceInputProviderId,

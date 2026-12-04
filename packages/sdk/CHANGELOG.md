@@ -1,5 +1,163 @@
 # @opengeni/sdk
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/connect@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e2a6007: `allowAgentsOnComputer` from `@opengeni/sdk/this-computer` now throws the exported `ComputerNotListedError` (`code: "computer_not_listed"`, same message) when the workspace doesn't list the computer's connection as the person's own, so hosts can tell this expected answer from a real failure with `isComputerNotListedError` instead of matching text. `@opengeni/agent-host` sets the computer up as new in another workspace only on that error; any other failure to let agents in is reported instead of enrolling the computer a second time. Both packages export the error, its code and the check.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/connect@6.45.0
+
+## 6.44.0
+
+### Minor Changes
+
+- eb6c41f: An organization's OpenAI-compatible endpoint now reports `hasKey`, false when it was connected without an API key. Its page offers Add key instead of Replace key for such an endpoint, and Remove key to stop sending a key (an empty `replaceOrganizationCompatibleEndpointKey`).
+- b2df3ed: OpenAI-compatible model endpoints can be connected without an API key, for servers such as Ollama, LM Studio, vLLM and llama.cpp that need none: `apiKey` is optional on `createOrganizationCompatibleEndpoint`, a workspace endpoint accepts an empty key, and such an endpoint's setup check, model listing reads and model calls carry no `Authorization` header. A key can be added later, or removed with an empty key, through `replaceOrganizationCompatibleEndpointKey`. Deployments that allow private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, usually self-hosted) also accept `http` and private, LAN and localhost base URLs, through the same DNS-pinned transport (new `requireHttpsUnlessPrivateNetworkAllowed` option and `allowsPrivateNetworkTargets` in `@opengeni/network`). Hosted deployments stay public-HTTPS-only and now explain that Opengeni's servers call the URL, so `localhost` and private addresses mean Opengeni's network, not the person's. The server decides which addresses it accepts (`compatibleModelBaseUrlRefusal` in `@opengeni/core`); `CompatibleModelBaseUrl` checks only the URL's shape.
+
+### Patch Changes
+
+- da4e39d: Sign in with Microsoft, and Microsoft Entra ID single sign-on for organizations. "Continue with Microsoft" works for work, school and personal Microsoft accounts. In Organization settings > Security & data, an owner or admin connects the organization's Entra tenant (admin consent, no DNS step: domains come from Entra), picks the covered domains and turns single sign-on on; people at those domains then join as members when they sign in with Microsoft. Owners can turn on Require SSO, which ends other sign-ins for those domains and keeps the owner's password and passkey for emergencies. Microsoft re-checks each SSO person about daily; a person disabled in Entra is signed out, their MCP agents disconnected and their API keys paused. `ManagedSignInProvider` gains `"microsoft"`, and managed auth errors gain `sso_required`. See docs/entra-sso.md.
+- e0a40f3: A voice call that can't start for a reason other than the microphone now reads in the host's words instead of the server's raw text (for example "API 422: Connected Codex subscription is not compatible with realtime V3 Reference: …"). The API gives these failures a stable `details.reason` (WebSocket-provider failures and session-state conflicts gained one; status, code, message and retryable are unchanged), the SDK exposes it as `failureCode` on the realtime snapshot and through `codexRealtimeFailureCode(error)` for a rejected start (codes: `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `realtime_voice_unavailable`, `region_restricted`, `incompatible`, `entitlement_denied`, `subscription_disabled`, `reconnect_required`, `credential_unavailable`, `model_unavailable`, `voice_unavailable`, `rate_limited`, `timeout`, `cancelled`, `network_error`, `provider_error`, `invalid_provider_response`, `invalid_request`, `realtime_active`, `control_not_active`, `session_cancelled`), and `realtimeErrorText`, `realtimeStartFailureText` and the new `realtimeFailureText` word them from `realtime.startFailure.*` keys, falling back to `realtime.startFailure.generic` for an uncoded failure; the server's text stays in `error` for logs. The web voice control words refusals the same way. `NativeSessionScreen` now draws a built-in "Start a conversation" empty state when the host passes no `emptyState` (pass `null` for none), so a chat with nothing in it, such as one whose only call ended before anyone spoke, is never blank.
+- 14e743f: The meeting recorder no longer says Offline when the device is online but the upload is refused. `RecordingUploadStatus` gains an optional `retryingWhileOnline`: true when the last retried failure came with an answer (an HTTP error from the API or storage, or storage unreachable right after the API answered, as with a cross-origin refusal), false when nothing answered. `uploadWait` in `@opengeni/react/recordings` combines it with the browser's online state, and the web recorder, the meeting page and the phone recorder now say "Can't upload right now. The audio is kept on this device and keeps retrying." for a refused upload, keeping "Offline" for a device that is offline. Audio is kept and retried in both cases, as before.
+- 93ab3bf: A viewer attach whose caller went away by the time its holder exists (it cold-started the box, or the tab closed during stream setup) now releases that holder and answers 499, so the box can stop instead of staying warm until the viewer timeout.
+
+  A viewer heartbeat now reads the chat's sandbox group, touches its holder and renews the lease in one database transaction, and takes the renewed lease from that write instead of reading it again (before: a full chat read, the heartbeat and a lease reread). A viewer attach that waits for a box another holder is still starting reads the lease every 100 ms for the first 10 seconds, where most starts finish, then once a second, and stops as soon as its request goes away, releasing its holder; requests that join a starting box through file and terminal operations read every 250 ms for the first 10 seconds, then once a second. `attachViewer` in the SDK takes an optional `signal`, and the session capabilities hook passes it, so switching chats or closing the panel frees a viewer still waiting on a starting box. Viewer refusals a wait can lift (a computer limit) are now retryable and name when to retry in `details.retryAfterSeconds` and `Retry-After`, as the sandbox route's compute refusals do; an exhausted monthly warm allowance names no retry time.
+
+- c59e09a: A voice call whose microphone can't start now says why in the host's language.
+
+  - **SDK:** a denied microphone permission on React Native is now `permission_denied`. React Native WebRTC rejects with a plain `MediaStreamError` object (`SecurityError`), which was read as `acquisition_failed`.
+  - **SDK:** the controller snapshot keeps the failed capture's code in `microphone` after the call ends, beside its English `error`.
+  - **Clients:** `@opengeni/react` and `@opengeni/react-native` word `permission_denied`, `device_not_found`, `device_unavailable`, `track_ended` and `acquisition_failed` from `realtime.microphoneFailure.*` message keys. The native call's start failure and its call screen use the app wording; the web voice control uses the browser wording.
+  - **Helpers:** `realtimeErrorText`, `realtimeStartFailureText`, `realtimeMicrophoneFailureText` and `realtimeMicrophoneFailureCode` are exported from `@opengeni/react/session-realtime`.
+  - **Fallback:** other failures keep the SDK text.
+
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/connect@6.44.0
+
+## 6.43.0
+
+### Minor Changes
+
+- bc56bf0: App packages can carry Skills (`skills`, SKILL.md folders) and automations (`automations`, added switched off), and a `packageVersion`. Install adds the Skills as workspace Skills linked to the app; upgrades plan and update them (`plan.skills`, `plan.automations`, `plan.packageVersion`) and warn about changes made here (`plan.localChanges`). `AppPackageUpgradeRequest` takes `previous: true` instead of `package` to go back to the app's state before its last upgrade. `listAppPackageStatus` lists installed apps with their version, Modified, Skills, automations, a previous version and any ready-made update. The artifact catalog takes `excludeKind`. The console gets an Apps page (installed and ready-made apps, Update available, Restore previous version); Artifacts no longer lists apps, and its old Apps tab links open the Apps page.
+- 240a57e: Artifact cards show what each artifact looks like. An app's card renders the page with its own scripts at a desktop width, scaled down, in an opaque-origin frame that can run scripts and load public scripts, styles, fonts and images, but can't call for data or reach workspace tools or credentials; a page that draws nothing keeps its type glyph instead of a blank tile, and a frame runs only while its card is near the viewport. Documents, spreadsheets and presentations show a picture of their first page, sheet or slide, from the new `GET /v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview` (`client.getEditableArtifactPreview`). `@opengeni/sdk/site-preview` builds the app preview document.
+- 2d054b6: Decisions can be about pictures. `POST /v1/workspaces/:workspaceId/decisions` and `client.decide` take optional named `assets` (`{ type: "image", format: "jpeg" | "png", dataBase64 }`), referred to by writing the asset's name in `input` or a question. Each image may be up to 4 MiB and a request's images up to 12 MiB in total, decoded. The OpenAI and OpenRouter-shaped decision adapters (including Azure AI Foundry decision models) send them on; a decision model that cannot read images answers 400 `unsupported_parameter` with `param: "assets"` before any provider call. Usage settles exactly as before, with image input counted in input tokens, and HTTP adapters now also read `prompt_tokens`/`completion_tokens` when a host reports usage under those names.
+- b9a1fd6: Agents can link a recorded meeting as `[its title](meeting:<recordingId>)`, and a new `meeting_update` tool renames a meeting, shares it with the workspace or makes it Only me, and names its speakers, as the person could on the meeting page. `meetings_search` and `meeting_read` results carry each meeting's `link`. `parseOpenGeniLink` returns a `meeting` target (`parseMeetingReference` reads one href) and `openGeniConsolePath` maps it to the workspace's meeting page; the web console opens it in place, and a host that doesn't resolve it shows just its title.
+
+  Who can open a meeting is decided in one place, `meetingSharingTargets` and `meetingSharingDecision` from `@opengeni/contracts`, which the meeting page's Share menu and `meeting_update` both use, so they send the same request and refuse the same choices.
+
+- 78df5ae: The organization administration overview works for organizations of any size. `GET /v1/organizations/:organizationId/overview` now returns `workspaceCount` and one page of shared workspaces (at most 200, `nextCursor` for the next page, `query` to search by name, `limit: 0` for the summary only), each with `memberCount` and one page of its access roster (`memberLimit`, `membersNextCursor`). The new `GET /v1/organizations/:organizationId/workspaces/:workspaceId` (SDK `getOrganizationWorkspace`) reads one shared workspace and pages its roster. Members list entries add `sharedWorkspaceCount` and preview at most 50 workspaces. Previously an organization with more than 500 shared workspaces got a 500 from the overview and from every route that checks organization administration; a size refusal that remains is a classified 422. The Workspaces and People pages page through workspaces, search them on the server, and open any workspace by id. `deleteOrganizationWorkspaceWithReconciliation` now confirms a deletion by reading the workspace itself, so its client needs `getOrganizationWorkspace`.
+- 1450728: Embeddings. `POST /v1/workspaces/:workspaceId/embeddings` and `client.embed` take the OpenAI embeddings request (`model`, `input` as a string or up to 2,048 strings, optional `dimensions` and `encoding_format`, and a reporting-only `tenantLabel`) on an organization OpenAI model or Azure OpenAI embeddings deployment, and answer with the provider's response byte for byte, so vectors are never rounded or re-encoded. Organization custom models take `kind: "embedding"` (OpenAI and Azure OpenAI only), checked with an embeddings request and kept out of chat catalogs. Calls are admitted and settled like chat completions on the same model, with `tenantLabel` recorded on the usage; a chat model answers 400 `model_not_embedding`, provider rate limits answer 429 with the provider's `retry-after-ms` and `retry-after` passed on, provider refusals 400 and other failures 502. `text-embedding-3-large` and `text-embedding-3-small` get reviewed list rates.
+- 214dec3: Meetings can be imported from a text transcript: `POST /v1/workspaces/:workspaceId/recordings/import-transcript` (`ImportRecordingTranscriptRequest`, and `importRecordingTranscript` on `OpenGeniRecordingsClient`) makes a ready meeting with no audio, its speakers named as given, and the same built-in notes a recorded meeting gets. Its transcript version has `providerId: "import"` and `model: "text"` (`recordingTranscriptImported`); transcribing it again answers 409 `no_audio`. The web and phone meeting pages show "Imported transcript" where the model's name would be, and no player, audio notice or Transcribe again for it.
+- 3b59865: Apps built on the Site UI kit look cleaner by default: one type scale with nothing under 12px (`--og-text-xs` to `--og-text-2xl`), spacing on a 4px grid, a tighter title and card rhythm, equal-height cards in a grid, KPI cards that no longer stretch across the page, 44px touch targets on phones (an app's own buttons and fields get the height, not the width), readable dark-theme red, chart labels no longer crossed by lines, and KPI changes that never split mid-value. The new `@opengeni/sdk/site-ui-qa` module checks a rendered app for these defects (`siteVisualDefects`) and lints styles for off-scale sizes (`lintSiteStyles`); a Chromium gallery test keeps the kit free of them.
+
+  Dashboards lead with numbers instead of prose: `og.kpis` takes a `trend` and draws a sparkline under the value, money KPIs of 10,000 or more read compact so a row never mixes `$69,303` with `$494.5K` (the exact figure shows on hover), line charts label a run of hours under their day once, tables over 25 rows open at 15 behind Show all (a change for existing apps; `limit: false` shows every row as before), and `og-lede` styles a one-line answer. The sites Skill's dashboard guidance asks for three to five KPIs, label headings, one question per chart and no explanatory paragraphs, and `siteDashboardFindings` flags prose in the first screen, sentence headings, crowded line charts and long tables.
+
+  Publishing an app (`artifacts_create`, `artifacts_publish`) now warns, without blocking, when an inline script will fail before it runs and leave the page blank: a syntax error, a top-level `const`/`let`/`class` named like a browser global (`const top = …`), or a name declared again by a later script. The scripts are only compiled, never run.
+
+### Patch Changes
+
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/connect@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/connect@6.42.1
+- @opengeni/contracts@6.42.1
+
+## 6.42.0
+
+### Minor Changes
+
+- bf87544: Support Sign in with Apple as an optional managed sign-in method, including native browser sign-in and personal Security settings. Sign Apple client secrets automatically and expose a token revocation helper for account deletion flows.
+- cd461f0: Add versioned AI provider disclosure and consent for native app requests, with authenticated self-service API and SDK methods to review, grant and withdraw permission.
+- 42dc05c: People can put the rail's built-in entries in their own order. "New session", Inbox, Agents, Apps, the Setup group and the pages inside it can be dragged to another place, onto Setup's name to move a page into it, or out of it; Alt+ArrowUp and Alt+ArrowDown move the focused entry one place. The order is saved in the person's own layout as two new options, `navOrder` (the top, with `setup` for the group and `new_session`) and `navSetup` (inside the group). Entries an order doesn't name keep their place, and Reset brings back the default. `sidebar_layout_update` takes the same options.
+
+  `@opengeni/react` exports `RailNewSessionLink`, and a surface that sets the new `primaryNavPlacesNewSession` slot places "New session" among its own entries.
+
+  Insights usage broken down by agent shows each agent's own avatar beside its name, as the Agents page does, and its initials only when it has none.
+
+- 826dcce: Ready-made agents and apps can say what they need: `setup` lists their connections (required or optional, with why), whether they need a repository, one agent they work well with, what they won't do without asking (each line backed by one of its Can use rules: `{ text, permission, connector, tools }`), a first message and a first job. `getAgentTemplateReadiness` (optionally for one suggested `trigger`), `getAgentReadiness` and `listAgentReadiness` (every visible agent in one read) report, for the caller, which connections are already on, which they may connect (the Connect pages' rule, `catalogItemConnectable`) and, for GitHub, how (`connectVia`), and what keeps it off in words. A trigger on GitHub events needs the workspace's GitHub App; one on a schedule also accepts the caller's own GitHub. A ready-made agent's triggers can't be turned on until its required connections are (`agent_setup_incomplete`), on every path that creates or turns one on. No ready-made agent requires another agent any more: hand-offs to PR reviewer or Bug fixer happen only when that agent exists.
+- b7064b0: Ask an admin on the Enable page now sends a real request: `client.requestSetupConnection(workspaceId, { provider, name, returnPath })` puts a "Connect X" notice in the inbox of the workspace's admins with a link back to the same Enable step, and returns `{ status: "requested", adminsAsked }`, or `{ status: "already_asked" }` while that request is still open. When the server can't send requests yet it returns `{ status: "unavailable" }` and the page falls back to copying the link.
+- ebca2a8: Add the self-service account deletion API, its SDK methods, and the managed membership and erasure lifecycle behind it.
+
+### Patch Changes
+
+- 9d0896d: Email sign-in can now require the same Turnstile challenge as email sign-up, to stop scripted password guessing. Turn it on with `OPENGENI_SIGN_IN_CHALLENGE_ENABLED=true` (default off; needs the signup challenge on). The client config then reports `signInChallengeRequired`, the Sign in form shows the widget and sends its token, and refusals use sign-up's error codes.
+
+  Failed rows in the missing quiescence-receipt wake repair now log their error class and PostgreSQL SQLSTATE (no IDs or messages), so the worker's repair failures can be diagnosed.
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/contracts@6.42.0
+  - @opengeni/connect@6.42.0
+
+## 6.41.0
+
+### Minor Changes
+
+- bbbeecf: Add Heedeo signup scoring, off by default. An operator mode (`heedeoSignupMode`: `off`, `shadow` or `enforce`, through the signup network velocity setter) and the `OPENGENI_HEEDEO_*` keys turn it on. Shadow scores each new account once, just before it is created, and stores the verdict without acting on it; enforce refuses a signup in Heedeo's `block` band. Heedeo failures never block a signup. The client config gains an optional `auth.heedeo` (publishable key and script URL) while scoring is on.
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/connect@6.41.0
+
+## 6.40.0
+
+### Minor Changes
+
+- 8a8579a: Add `setSessionModelSettings` and its HTTP endpoint so integration servers can change future session model defaults without sending a message. An optional comparison protects against overwriting a concurrent change, and retrying with the same key does not apply the update twice.
+- 2a4f625: The sidebar layout's options add `appsPlacement`: apps as rows in the Sessions list (`sessions`, the default), in an Apps section of their own below Sessions (`section`), or hidden (`hidden`). `sessionsShowApps` stays and follows it (`false` is `hidden`), so saved layouts and existing callers keep working; a `tab` a preview saved reads as `section`. With `SessionShellSlots.appsPlacement` `section`, the Sessions list draws an Apps section below the list, with the same header style as Sessions, showing the first five apps and Show more for the rest; its view menu offers the choice when the surface passes `onAppsPlacementChange`. The agent page's Can use lists tools by readable name (the tool's own title, a curated GitHub name, or its code name in words); one GitHub action is one row covering Opengeni's built-in name and GitHub MCP's, so a choice there sets both.
+
+### Patch Changes
+
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/contracts@6.40.0
+  - @opengeni/connect@6.40.0
+
 ## 6.39.0
 
 ### Minor Changes

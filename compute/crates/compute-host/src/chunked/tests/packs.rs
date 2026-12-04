@@ -225,6 +225,65 @@ async fn chunks_left_in_a_mostly_replaced_pack_are_stored_again() {
     );
 }
 
+/// An image file of eight chunks at `path`, chunk `i` holding `marks[i]`
+/// a few times.
+fn image_of(path: &Path, marks: [u8; 8]) {
+    let bytes: Vec<(u64, Vec<u8>)> = (0_u64..)
+        .zip(marks)
+        .map(|(index, mark)| (at_chunk(index, 1), vec![mark; 64]))
+        .collect();
+    let writes: Vec<(u64, &[u8])> = bytes.iter().map(|(at, b)| (*at, b.as_slice())).collect();
+    sparse(path, at_chunk(8, 0), &writes);
+}
+
+/// An image built over another names what that one's stored copy holds
+/// at the same offsets, so only the chunk that changed is uploaded (ADR
+/// 40); stored without it, the whole image is packed again.
+#[tokio::test]
+async fn an_image_built_over_another_stores_only_what_changed() {
+    use crate::store::Store as _;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(Counted::default());
+    let store = packed(&backend);
+    let first_path = dir.path().join("first");
+    image_of(&first_path, *b"abcdefgh");
+    let first = store.put_rootfs(&first_path, None).await.unwrap();
+    let first_packs = listed(&backend, "t/packs").await;
+    assert_eq!(first_packs.len(), 1);
+
+    let next_path = dir.path().join("next");
+    image_of(&next_path, *b"abcdefgZ");
+    let next = store.put_rootfs(&next_path, Some(first)).await.unwrap();
+    let new: Vec<_> = listed(&backend, "t/packs")
+        .await
+        .into_iter()
+        .filter(|pack| !first_packs.contains(pack))
+        .collect();
+    assert_eq!(new.len(), 1);
+    assert!(
+        new[0].1 * 4 < first_packs[0].1,
+        "the new pack holds the one chunk that changed: {new:?} beside {first_packs:?}"
+    );
+    let fetched = dir.path().join("fetched");
+    assert!(store.fetch_image(next, &fetched, None).await.unwrap());
+    assert_eq!(fs::read(&fetched).unwrap(), fs::read(&next_path).unwrap());
+
+    let alone_path = dir.path().join("alone");
+    image_of(&alone_path, *b"abcdefgY");
+    let before = listed(&backend, "t/packs").await;
+    store.put_rootfs(&alone_path, None).await.unwrap();
+    let alone: Vec<_> = listed(&backend, "t/packs")
+        .await
+        .into_iter()
+        .filter(|pack| !before.contains(pack))
+        .collect();
+    assert_eq!(alone.len(), 1);
+    assert!(
+        alone[0].1 * 2 > first_packs[0].1,
+        "without the image before, every chunk is packed again: {alone:?}"
+    );
+}
+
 /// A fetch reads the chunks of a file that follow one another in a pack
 /// with one request, where chunks stored on their own take one each.
 #[tokio::test]

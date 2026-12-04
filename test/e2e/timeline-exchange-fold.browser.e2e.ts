@@ -857,7 +857,7 @@ describe("readable timeline browser regression", () => {
         const header = page.locator('[data-og-work-header="outer"]');
         await header.click();
         await page.waitForTimeout(300);
-        const before = await page.evaluate(() => {
+        await page.evaluate(() => {
           const node = document.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
           const section = node.querySelector<HTMLElement>("[data-og-work-section]")!;
           const trigger = section.querySelector<HTMLButtonElement>(
@@ -865,14 +865,29 @@ describe("readable timeline browser regression", () => {
           )!;
           trigger.dataset.retainedTrigger = "true";
           trigger.focus({ preventScroll: true });
-          node.scrollTop +=
-            section.getBoundingClientRect().top - node.getBoundingClientRect().top + 100;
+          // The reader stays clearly away from the tip. At 1280px the section
+          // ends near the bottom, so scrolling it 100px past the top landed
+          // within the pin threshold: the timeline pinned again and followed
+          // the next delta, and the row moved by it whenever the camera ran
+          // before the measurement.
+          node.scrollTop = Math.min(
+            node.scrollTop +
+              section.getBoundingClientRect().top -
+              node.getBoundingClientRect().top +
+              100,
+            node.scrollHeight - node.clientHeight - 120,
+          );
           const row = [...section.querySelectorAll<HTMLElement>("[data-og-item]")].find(
             (item) => item.getBoundingClientRect().top > node.getBoundingClientRect().top + 100,
           )!;
           row.dataset.retainedTool = "true";
-          return row.getBoundingClientRect().top;
         });
+        // The scroll-away has reached the timeline before the next delta.
+        await nextPaint(page);
+        expect((await sample(page)).following).toBe(false);
+        const before = await page.evaluate(
+          () => document.querySelector("[data-retained-tool]")!.getBoundingClientRect().top,
+        );
         await page.evaluate((count) => window.exchangeFoldHarness!.show(count), nextProgress + 1);
         await nextPaint(page);
         const after = await page.evaluate(() => ({
@@ -951,7 +966,7 @@ describe("readable timeline browser regression", () => {
           await page.waitForSelector("[data-og-conversation]");
           await page.waitForSelector("[data-og-wide-table-message]");
           if (mode === "pending") {
-            const queue = page.getByRole("button", { name: /1 queued/ });
+            const queue = page.getByRole("button", { name: /1\squeued/ });
             if ((await queue.getAttribute("aria-expanded")) === "true") await queue.click();
           }
           await nextPaint(page);
@@ -1367,7 +1382,7 @@ describe("readable timeline browser regression", () => {
           expect(await header.textContent()).toContain("Worked for");
           expect(
             await page.locator('[data-og-recorded-outcome="wait"] summary').textContent(),
-          ).toContain("Waiting for 2 agents");
+          ).toContain("Waiting for 2\u00a0agents");
           const output = process.env.OPENGENI_TIMELINE_PREVIEW_DIR;
           if (output) {
             mkdirSync(output, { recursive: true });

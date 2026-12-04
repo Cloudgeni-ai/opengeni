@@ -30,9 +30,11 @@ import {
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useNativeActivityOptions } from "./activity";
-import { Icon, type NativeIconName } from "./icon";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    Conversation landmarks at phone width: goal pills, context compaction,
@@ -99,7 +101,7 @@ function Pill({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" }}>
-        <Icon name={icon} size={14} color={colors.fg} />
+        <Icon name={icon} size={14} scaleWithText color={colors.fg} />
         <Text
           numberOfLines={wraps ? undefined : 1}
           style={{
@@ -183,7 +185,7 @@ export function NativeCompactionRow({ item }: { item: CompactionItem }) {
                   accessibilityRole="button"
                   accessibilityState={{ expanded: open }}
                   onPress={() => setOpen((value) => !value)}
-                  hitSlop={10}
+                  hitSlop={TEXT_CONTROL_SLOP}
                   style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingVertical: 2 }}
                 >
                   <Text
@@ -192,7 +194,7 @@ export function NativeCompactionRow({ item }: { item: CompactionItem }) {
                     {t("messageTimeline.details")}
                   </Text>
                   <View style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }}>
-                    <Icon name="chevron-down" size={12} color={colors.fg} />
+                    <Icon scaleWithText name="chevron-down" size={12} color={colors.fg} />
                   </View>
                 </Pressable>
               ) : null}
@@ -289,7 +291,7 @@ export function NativeMachineInputBatchRow({ item }: { item: MachineInputBatchIt
           clockTime: formatClockTime(t, item.occurredAt),
         })}
         onPress={() => setOpen((value) => !value)}
-        hitSlop={6}
+        hitSlop={TEXT_CONTROL_SLOP}
         style={{
           flexDirection: "row",
           alignItems: "center",
@@ -304,14 +306,13 @@ export function NativeMachineInputBatchRow({ item }: { item: MachineInputBatchIt
         }}
       >
         <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={14} color={colors.fg} />
+          <Icon name="chevron-right" size={14} scaleWithText color={colors.fg} />
         </View>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), flexShrink: 1, fontSize: theme.size.sm, color: colors.fg }}
         >
           {label}
-        </Text>
+        </LabelText>
       </Pressable>
       {open ? (
         <View
@@ -463,6 +464,7 @@ function NativeVideoResultRow({ member }: { member: MachineInputMember }) {
       }}
     >
       <Icon
+        scaleWithText
         name={failed ? "circle-x" : "video"}
         size={16}
         color={failed ? c["status-failed"] : c["fg-muted"]}
@@ -542,6 +544,7 @@ function NativeAgentRow({
   const c = theme.colors;
   const { onOpenSession } = useNativeActivityOptions();
   const [open, setOpen] = useState(false);
+  const scaled = useTextScale();
   const hasBody = sections.length > 0;
   const titleColor = failed ? c["status-failed"] : c.fg;
   const row = (
@@ -555,15 +558,27 @@ function NativeAgentRow({
         paddingVertical: 10,
       }}
     >
-      <View style={{ marginTop: 3, width: 14, transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-        {hasBody ? <Icon name="chevron-right" size={14} color={c["fg-subtle"]} /> : null}
+      <View
+        style={{
+          marginTop: scaled(3),
+          width: scaled(14),
+          transform: [{ rotate: open ? "90deg" : "0deg" }],
+        }}
+      >
+        {hasBody ? (
+          <Icon name="chevron-right" size={14} scaleWithText color={c["fg-subtle"]} />
+        ) : null}
       </View>
-      <View style={{ marginTop: 3 }}>
-        <Icon name={icon} size={14} color={failed ? c["status-failed"] : c["fg-subtle"]} />
+      <View style={{ marginTop: scaled(3) }}>
+        <Icon
+          name={icon}
+          size={14}
+          scaleWithText
+          color={failed ? c["status-failed"] : c["fg-subtle"]}
+        />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), fontSize: theme.size.base, lineHeight: 20, color: c.fg }}
         >
           {title.name ? (
@@ -578,7 +593,7 @@ function NativeAgentRow({
           {meta ? (
             <Text style={{ fontSize: theme.size.xs, color: c["fg-subtle"] }}>{`  ${meta}`}</Text>
           ) : null}
-        </Text>
+        </LabelText>
         {preview && !open ? (
           <Text
             numberOfLines={2}
@@ -705,7 +720,7 @@ function CalmNotice({
       }}
     >
       <View style={{ marginTop: 2 }}>
-        <Icon name={icon} size={16} color={c["status-waiting"]} />
+        <Icon scaleWithText name={icon} size={16} color={c["status-waiting"]} />
       </View>
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={{ ...fontStyle(theme, 500), fontSize: 14, lineHeight: 20, color: c.fg }}>
@@ -757,7 +772,7 @@ export function NativeSessionUsageLimitRow({
       : null;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <Icon name="gauge" size={14} color={c["status-waiting"]} />
+      <Icon scaleWithText name="gauge" size={14} color={c["status-waiting"]} />
       <Text style={{ ...fontStyle(theme), flex: 1, fontSize: theme.size.sm, color: c["fg-muted"] }}>
         <Text style={{ ...fontStyle(theme, 500), color: c.fg }}>{labels.reachedTitle}</Text>
         {amount ? ` · ${amount}` : ""}

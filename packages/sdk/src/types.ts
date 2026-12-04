@@ -4697,6 +4697,7 @@ export type FirstPartyMcpToolName =
   | "meetings_search"
   | "meeting_read"
   | "meeting_notes_save"
+  | "meeting_update"
   | "knowledge_retain_message"
   | "knowledge_archive"
   | "instruction_policy_save"
@@ -5410,6 +5411,8 @@ export type ConnectedModelListPrice =
   | { basis: "model"; modelId: string }
   | { basis: "custom"; pricing: ConnectedModelListPricing };
 export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
+  /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+  kind?: OrganizationCustomModelKind | undefined;
   /**
    * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
    * report no cost): the price the model was given, or null.
@@ -5443,7 +5446,17 @@ export type SetWorkspaceModelKeyListPriceRequest = {
 export type ModelPriceBasisModelsResponse = {
   priceBasisModelIds: string[];
 };
-export type CreateOrganizationProviderCustomModelRequest = CreateWorkspaceGatewayCustomModelRequest;
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
+export type CreateOrganizationProviderCustomModelRequest =
+  CreateWorkspaceGatewayCustomModelRequest & {
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind?: OrganizationCustomModelKind | undefined;
+  };
 export type DeleteOrganizationProviderCustomModelRequest = DeleteWorkspaceGatewayCustomModelRequest;
 
 /**
@@ -5473,11 +5486,13 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The public HTTPS base URL, usually ending in `/v1`. */
+  /** The base URL, usually ending in `/v1`. */
   baseUrl: string;
   /** `chat` for Chat Completions, `responses` for the Responses API. */
   api: "chat" | "responses";
   label: string | null;
+  /** Whether requests carry an API key; false for an endpoint that needs none. */
+  hasKey: boolean;
   /** The endpoint's active models. */
   models: OrganizationCompatibleEndpointModel[];
   createdAt: string;
@@ -5521,16 +5536,19 @@ export type UpdateOrganizationAnthropicApiKeyRequest = {
  * Connect an endpoint with its first model; the API checks it with a short
  * test request first. Without `reasoning`, the model's levels are read from
  * the endpoint's model listing when it publishes them; `null` declares none.
+ * Omit `apiKey` for an endpoint that needs none (a local Ollama or LM Studio
+ * server): its requests then carry no Authorization header.
  */
 export type CreateOrganizationCompatibleEndpointRequest = {
   operationId: string;
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string | undefined;
   model: string;
   api?: "chat" | "responses" | undefined;
   label?: string | undefined;
   reasoning?: CompatibleModelReasoning | null | undefined;
 };
+/** Replace an endpoint's key, add one, or with an empty `apiKey` stop sending one. */
 export type ReplaceOrganizationCompatibleEndpointKeyRequest = {
   operationId: string;
   expectedVersion: number;
@@ -6462,13 +6480,17 @@ export type ClientAuthConfig =
       /** Defaults to true when omitted by an older deployment. */
       emailVerificationRequired?: boolean;
       /** Configured managed sign-in providers; omitted by older deployments. */
-      socialProviders?: ("google" | "github")[];
+      socialProviders?: ("google" | "github" | "apple" | "microsoft")[];
       /**
        * False while the deployment has paused new account creation; existing
        * accounts can still sign in. Omitted (treat as true) by older deployments.
        */
       newSignupsEnabled?: boolean;
       signupChallengeSiteKey?: string | undefined;
+      /** Email sign-in also needs the challenge (same site key); omitted means no. */
+      signInChallengeRequired?: boolean | undefined;
+      /** Heedeo signup scoring's browser script; present only while scoring is on. */
+      heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */
       passkeySignIn?: boolean;
       /** Create an account with only a name and a passkey; omitted (false) by older deployments. */
@@ -7028,10 +7050,47 @@ export type OrganizationAdministrationMember = {
   role: OrganizationMembershipRole;
   status: "provisioning" | "active" | "suspended" | "revoked";
   authorizationRevision: number;
+  /** The member's first shared-workspace grants in name order (at most 50). */
   sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the member can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
   revokedAt: string | null;
   createdAt: string;
   updatedAt: string;
+};
+/**
+ * An end user an embedding product manages through the API (`asUser`). Not an
+ * organization member: never in the member list, seats or people pickers.
+ * Suspend or remove one with `updateOrganizationMember` and its `id`.
+ */
+export type OrganizationProductUser = {
+  /** The organization membership id. */
+  id: string;
+  organizationId: string;
+  subjectId: string;
+  /** The product's namespace for its ids (`identity.source`). */
+  source: string | null;
+  /** The product's own id for the user (`asUser(id)`), when known. */
+  externalId: string | null;
+  /** The name the product sent; display only. */
+  displayName: string | null;
+  /** The email the product sent, as given; display only. */
+  email: string | null;
+  status: "provisioning" | "active" | "suspended";
+  authorizationRevision: number;
+  /** The first shared-workspace grants in name order (at most 50). */
+  sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the product user can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+/** One page of product users, by source and then name. */
+export type ListOrganizationProductUsersResponse = {
+  productUsers: OrganizationProductUser[];
+  nextCursor: string | null;
+  /** Every product user the query matches, across pages. */
+  total: number;
 };
 export type OrganizationSummary = {
   id: string;
@@ -7059,12 +7118,38 @@ export type OrganizationWorkspaceAccess = {
   slug: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Every access row of the workspace; `members` is one page of them. */
+  memberCount: number;
+  /** One page of the roster in name order. */
   members: OrganizationWorkspaceAccessMember[];
+  /** Pass as `memberCursor` for the roster's next page; null when this page ends it. */
+  membersNextCursor: string | null;
 };
 export type OrganizationAdministrationOverview = {
   organization: OrganizationSummary;
   roles: OrganizationWorkspaceRoleDefinition[];
+  /** Every shared workspace in the organization, whatever the page or query. */
+  workspaceCount: number;
+  /** One page of shared workspaces in name order. */
   workspaces: OrganizationWorkspaceAccess[];
+  /** Pass as `cursor` (with the same query) for the next page; null at the end. */
+  nextCursor: string | null;
+};
+export type OrganizationAdministrationOverviewQuery = {
+  cursor?: string;
+  /** Workspaces per page, 0-200 (default 200); 0 reads only the summary. */
+  limit?: number;
+  /** Case-insensitive part of a workspace name. */
+  query?: string;
+  /** Access rows per workspace, 0-200 (default 100). */
+  memberLimit?: number;
+  /** Only this organization member's access in each roster. */
+  organizationMembershipId?: string;
+};
+export type OrganizationWorkspaceAccessQuery = {
+  memberCursor?: string;
+  memberLimit?: number;
+  organizationMembershipId?: string;
 };
 export type OrganizationWorkspaceRoleDefinition = {
   role: AssignableWorkspaceMemberRole;
@@ -7354,6 +7439,45 @@ export type WorkspaceDefaultExecutionTarget =
 export type MemberDefaultExecutionTarget = {
   target: WorkspaceDefaultExecutionTarget | null;
   usable: boolean;
+};
+
+/**
+ * `/v1/workspaces/:id/personal-instructions`: the caller's own standing
+ * instruction text in the workspace (Knowledge > Instructions > Personal).
+ * Only they can read or change it.
+ */
+export type PersonalInstructionRevision = {
+  id: string;
+  content: string;
+  source: "human" | "agent" | "undo";
+  status: "applied" | "pending" | "dismissed";
+  baseRevisionId: string | null;
+  sessionId: string | null;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
+export type PersonalInstructions = {
+  content: string;
+  revisionId: string | null;
+  /** Compare-and-set version for the next save. */
+  version: number;
+  changedAt: string | null;
+  /** Agent suggestions waiting for Apply or Dismiss, newest first. */
+  pending: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionHistory = {
+  currentRevisionId: string | null;
+  revisions: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionChange = {
+  revision: PersonalInstructionRevision;
+  state: "applied" | "pending" | "dismissed" | "undone" | "superseded";
+  /** The text this change replaced (or would replace, while pending). */
+  previousContent: string;
 };
 
 export type WorkspaceSettings = {
@@ -12625,6 +12749,12 @@ export type VaultPolicy = { mode: "all" } | { mode: "selected"; vaultIds: string
 
 export type WorkspaceAgentDefaults = {
   capabilities?: AgentCapabilities | undefined;
+  /**
+   * @deprecated Accepted but ignored: new chats no longer take a workspace
+   * agent identity. Put standing guidance in workspace instructions, and give a
+   * distinct agent its own identity through Agents or the per-chat
+   * `agent.identity`.
+   */
   identity?: string | null | undefined;
   renderer?: AgentRenderer | undefined;
 };

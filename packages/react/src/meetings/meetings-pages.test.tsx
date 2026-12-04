@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 // The DOM comes first: dialogs and menus portal only where a document existed at load.
@@ -23,8 +23,9 @@ afterAll(() => {
   if (ownsDom) GlobalRegistrator.unregister();
 });
 
+const { SILENT_MICROPHONE_AFTER_MS } = await import("../recordings");
 const { MeetingsListPage } = await import("./meetings-list-page");
-const { MeetingDetailPage } = await import("./meeting-detail-page");
+const { MeetingDetailPage, meetingShareTargets } = await import("./meeting-detail-page");
 const {
   createMeetingRecorderStore,
   MeetingRecorderProvider,
@@ -32,7 +33,7 @@ const {
   useMeetingRecorder,
   useMeetingRecorderControls,
 } = await import("./recorder-context");
-const { createMeetingsFixture, ELSEWHERE_RECORDING_ID, FAILED_RECORDING_ID } =
+const { createMeetingsFixture, ELSEWHERE_RECORDING_ID, FAILED_RECORDING_ID, TEAMMATE_SUBJECT_ID } =
   await import("../testing/meetings-fixture");
 
 async function render(node: React.ReactNode, host?: (container: HTMLElement) => void) {
@@ -386,6 +387,92 @@ describe("Meetings list", () => {
     try {
       await settle();
       expect(view.container.textContent).toContain("No meetings yet");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a host's renderEmpty replaces the empty state and knows the search and recorder", async () => {
+    const fixture = createMeetingsFixture({ state: "empty" });
+    const seen: { query: string | null; recordingOff: boolean }[] = [];
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={fixture.client}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderEmpty={(state) => {
+          seen.push(state);
+          return <p>Host empty state</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host empty state");
+      expect(view.container.textContent).not.toContain("No meetings yet");
+      expect(seen.at(-1)).toEqual({ query: null, recordingOff: false });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a failed list shows the page's own error with Try again", async () => {
+    const fixture = createMeetingsFixture();
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async () => {
+            throw new Error("The network is offline");
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Couldn't load meetings");
+      expect(view.container.textContent).toContain("The network is offline");
+      expect(view.container.textContent).toContain("Try again");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a host's renderError gets the error and a retry that loads the list again", async () => {
+    const fixture = createMeetingsFixture();
+    let fail = true;
+    let retry: (() => Promise<void>) | null = null;
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async (...args: Parameters<typeof fixture.client.listRecordings>) => {
+            if (fail) throw new Error("The network is offline");
+            return await fixture.client.listRecordings(...args);
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderError={(state) => {
+          retry = state.retry;
+          return <p>{`Host error: ${state.error.message}`}</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host error: The network is offline");
+      expect(view.container.textContent).not.toContain("Couldn't load meetings");
+      fail = false;
+      await act(async () => {
+        await retry?.();
+      });
+      await waitFor(() => !(view.container.textContent ?? "").includes("Host error"));
+      expect(
+        view.container.querySelectorAll("[data-slot='row-list'] a, a[href^='/meetings/']").length,
+      ).toBeGreaterThan(0);
     } finally {
       await view.unmount();
     }
@@ -899,7 +986,7 @@ describe("Meeting page", () => {
     );
     try {
       // The transcript has loaded once the header counts its speakers.
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const text = view.container.textContent ?? "";
       expect(text).toContain("Weekly product sync");
@@ -907,13 +994,13 @@ describe("Meeting page", () => {
       expect(text).toContain("Tomas Eriksen");
       expect(text).toContain("Speaker 2");
       expect(text).toContain("Version 1");
-      expect(text).toContain("4 speakers");
+      expect(text).toContain("4\u00a0speakers");
       // Speakers still to name sit at the top of the transcript, and each
       // unnamed turn says it can be named.
       const review = view.container.querySelector('[aria-label="Speakers to review"]');
       expect(review?.textContent).toContain("Speaker 2");
       expect(review?.textContent).not.toContain("Tomas Eriksen");
-      expect(text).toContain("Who spoke? 1 speaker to name, 1 name to confirm.");
+      expect(text).toContain("Who spoke? 1\u00a0speaker to name, 1\u00a0name to confirm.");
       expect(
         view.container.querySelectorAll('ol [aria-label="Speaker 2, name this speaker"]').length,
       ).toBeGreaterThan(0);
@@ -949,7 +1036,7 @@ describe("Meeting page", () => {
       />,
     );
     try {
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const items = [...view.container.querySelectorAll("ol > li")];
       const lines = items.filter((item) => item.hasAttribute("data-unrecorded"));
@@ -1128,7 +1215,7 @@ describe("Meeting page", () => {
     );
     try {
       // The transcript has loaded once the header counts its speakers.
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const turns = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
       expect(turns.length).toBeGreaterThan(3);
@@ -1270,11 +1357,12 @@ describe("Meeting page", () => {
         viewerSubjectId={fixture.viewerSubjectId}
         recordings={fixture.client}
         onBack={() => {}}
+        onOpenChat={() => {}}
       />,
     );
     try {
       await waitForText(view.container, "mocks both pricing tables");
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       const summary = () => view.container.querySelector('[data-meeting-tab="summary"]')!;
       const edit = [...summary().querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Edit",
@@ -1334,7 +1422,7 @@ describe("Meeting page", () => {
       const leaChip = () =>
         [...view.container.querySelectorAll("[data-mention]")].map((chip) => chip.textContent);
       await waitForText(view.container, "mocks both pricing tables");
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       expect(leaChip()).toContain("Lea Haugen");
       const text = view.container.textContent ?? "";
       expect(text).toContain("Suggested by voice");
@@ -1351,7 +1439,7 @@ describe("Meeting page", () => {
       const after = view.container.textContent ?? "";
       expect(after).not.toContain("Suggested by voice");
       expect(after).toContain("Speaker 3");
-      expect(after).toContain("Who spoke? 2 speakers have no name yet.");
+      expect(after).toContain("Who spoke? 2\u00a0speakers have no name yet.");
     } finally {
       await view.unmount();
     }
@@ -1377,6 +1465,186 @@ describe("Meeting page", () => {
     }
   });
 
+  test("a meeting where no speech was found can be deleted from there, by its owner", async () => {
+    const fixture = createMeetingsFixture({ silent: true });
+    const page = (viewerSubjectId: string) => (
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />
+    );
+    const deleteButton = (container: HTMLElement) =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Delete meeting",
+      );
+    const view = await render(page(fixture.viewerSubjectId));
+    try {
+      await waitForText(view.container, "No speech was found in this recording.");
+      const button = deleteButton(view.container);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      await waitFor(() => (document.body.textContent ?? "").includes("This can't be undone."));
+    } finally {
+      await view.unmount();
+    }
+    // Someone else in the workspace reads the same state without the button.
+    const other = await render(page("user:someone-else"));
+    try {
+      await waitForText(other.container, "No speech was found in this recording.");
+      expect(deleteButton(other.container)).toBeUndefined();
+    } finally {
+      await other.unmount();
+    }
+  });
+
+  test("the owner shares a Personal workspace meeting with one of their team workspaces, and back to Only me", async () => {
+    const fixture = createMeetingsFixture();
+    const sales = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
+    await fixture.client.updateRecording(fixture.workspaceId, fixture.readyId, {
+      visibility: "private",
+    });
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        reachWorkspaces={[
+          { id: fixture.workspaceId, name: "Ingrid", personal: true },
+          { id: sales, name: "Sales" },
+          { id: "e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b", name: "Design" },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+    const trigger = () =>
+      view.container.querySelector<HTMLElement>('[aria-label^="Who can see this"]')!;
+    const choose = async (name: string) => {
+      await act(async () => {
+        trigger().dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      });
+      await settle(50);
+      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      // Only me, then each of their team workspaces, never their Personal one.
+      expect(items.map((item) => item.textContent?.trim())).toEqual(["Only me", "Sales", "Design"]);
+      await act(async () => items.find((item) => item.textContent?.trim() === name)!.click());
+      await settle(300);
+    };
+    try {
+      await waitForText(view.container, "4\u00a0speakers");
+      expect(trigger().getAttribute("aria-label")).toBe("Who can see this: Only me");
+      await choose("Sales");
+      expect(await fixture.client.getRecording(fixture.workspaceId, fixture.readyId)).toMatchObject(
+        { visibility: "workspace", sharedWorkspaceId: sales },
+      );
+      expect(trigger().getAttribute("aria-label")).toBe("Who can see this: Sales");
+      await choose("Only me");
+      expect(await fixture.client.getRecording(fixture.workspaceId, fixture.readyId)).toMatchObject(
+        { visibility: "private", sharedWorkspaceId: null },
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("an owner who left the workspace it is shared with can still make it Only me", async () => {
+    const fixture = createMeetingsFixture();
+    await fixture.client.updateRecording(fixture.workspaceId, fixture.readyId, {
+      visibility: "workspace",
+      sharedWorkspaceId: "e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b",
+    });
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        reachWorkspaces={[{ id: fixture.workspaceId, name: "Ingrid", personal: true }]}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "4\u00a0speakers");
+      const trigger = view.container.querySelector<HTMLElement>('[aria-label^="Who can see this"]');
+      expect(trigger?.getAttribute("aria-label")).toBe("Who can see this: Only me");
+      await act(async () => {
+        trigger!.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      });
+      await settle(50);
+      const onlyMe = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "Only me",
+      );
+      await act(async () => onlyMe!.click());
+      await settle(300);
+      expect(await fixture.client.getRecording(fixture.workspaceId, fixture.readyId)).toMatchObject(
+        { visibility: "private", sharedWorkspaceId: null },
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a meeting a teammate shared from their Personal workspace is read only here", async () => {
+    const fixture = createMeetingsFixture({ sharedFromPersonal: true });
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "mocks both pricing tables");
+      await waitForText(view.container, "4\u00a0speakers");
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("Shared with the workspace");
+      expect(view.container.querySelector('[aria-label^="Who can see this"]')).toBeNull();
+      expect(view.container.querySelector('[aria-label^="More actions for"]')).toBeNull();
+      const buttons = () =>
+        [...view.container.querySelectorAll("button")].map((button) => button.textContent?.trim());
+      expect(buttons()).not.toContain("Edit");
+      expect(buttons()).not.toContain("Transcribe again");
+      // The chat that wrote the notes stays its owner's.
+      expect(buttons()).not.toContain("Open the chat");
+      await openTab(view.container, "Transcript");
+      await waitFor(() => view.container.querySelector('ol[aria-label="Transcript"]') !== null);
+      expect(view.container.textContent).toContain("Tomas Eriksen");
+      expect(view.container.querySelector('[aria-label^="Correct the words"]')).toBeNull();
+      expect(view.container.querySelector('[aria-label$="name this speaker"]')).toBeNull();
+      expect(view.container.querySelector('[aria-label="Speakers to review"]')).toBeNull();
+      await openTab(view.container, "Notepad");
+      expect(view.container.querySelector("textarea")).toBeNull();
+      expect(view.container.textContent).toContain("Tomas: schema review");
+    } finally {
+      await view.unmount();
+    }
+    // Its owner still changes it, and shares it.
+    const owner = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={TEAMMATE_SUBJECT_ID}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await waitForText(owner.container, "mocks both pricing tables");
+      expect(owner.container.querySelector('[aria-label^="More actions for"]')).not.toBeNull();
+    } finally {
+      await owner.unmount();
+    }
+  });
+
   test("a meeting whose audio retention deleted keeps its transcript and says why", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
@@ -1395,6 +1663,52 @@ describe("Meeting page", () => {
         (button) => button.textContent?.trim() === "Transcribe again",
       );
       expect(again?.disabled).toBe(true);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a meeting imported as text says so, with no player, audio notice or Transcribe again", async () => {
+    const fixture = createMeetingsFixture({ imported: true });
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Imported transcript");
+      const text = view.container.textContent ?? "";
+      expect(text).not.toContain("The audio was deleted");
+      expect(text).not.toContain("Scribe");
+      const buttons = () =>
+        [...view.container.querySelectorAll("button")].map((button) => button.textContent?.trim());
+      expect(buttons()).not.toContain("Transcribe again");
+      await act(async () => {
+        view.container
+          .querySelector<HTMLElement>('[aria-label^="More actions for"]')!
+          .dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+          );
+      });
+      await settle(50);
+      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      );
+      expect(items).toContain("Delete meeting");
+      expect(items.some((item) => item?.includes("Transcribe"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await openTab(view.container, "Transcript");
+      await waitFor(() => view.container.querySelector('ol[aria-label="Transcript"]') !== null);
+      // Named as the transcript gave them, and no time to play from.
+      expect(view.container.textContent).toContain("Sam Okafor");
+      expect(view.container.querySelector('[aria-label^="Play from"]')).toBeNull();
+      expect(view.container.querySelector("audio")).toBeNull();
     } finally {
       await view.unmount();
     }
@@ -1790,12 +2104,45 @@ describe("Meeting page", () => {
   });
 });
 
+describe("Share targets", () => {
+  const personal = { id: "p", name: "Personal", personal: true };
+  const sales = { id: "s", name: "Sales" };
+  const design = { id: "d", name: "Design", shareable: false };
+  const meeting = (visibility: "private" | "workspace", sharedWorkspaceId: string | null) => ({
+    workspaceId: "p",
+    visibility,
+    sharedWorkspaceId,
+    sourceWorkspace: null,
+  });
+
+  test("only team workspaces where the person can start work are offered", () => {
+    expect(
+      meetingShareTargets(meeting("private", null), [personal, sales, design], "Workspace"),
+    ).toEqual({ targets: [{ id: "s", name: "Sales" }], current: null });
+    expect(
+      meetingShareTargets(meeting("workspace", "s"), [personal, sales, design], "Workspace")
+        .current,
+    ).toBe("s");
+    // Shared with a workspace where they can no longer start work, it still says so.
+    expect(
+      meetingShareTargets(meeting("workspace", "d"), [personal, sales, design], "Workspace")
+        .current,
+    ).toBe("d");
+  });
+
+  test("shared with a workspace its owner has left reads Only me", () => {
+    expect(
+      meetingShareTargets(meeting("workspace", "gone"), [personal, sales], "Workspace").current,
+    ).toBeNull();
+  });
+});
+
 describe("Retention settings", () => {
   test("names periods and warns only when a change deletes sooner", async () => {
     const { retentionPeriodName, retentionChangeWarning } = await import("./meeting-settings");
-    expect(retentionPeriodName(30)).toBe("30 days");
-    expect(retentionPeriodName(365)).toBe("1 year");
-    expect(retentionPeriodName(730)).toBe("2 years");
+    expect(retentionPeriodName(30)).toBe("30\u00a0days");
+    expect(retentionPeriodName(365)).toBe("1\u00a0year");
+    expect(retentionPeriodName(730)).toBe("2\u00a0years");
     expect(retentionChangeWarning(undefined, { transcriptDays: 365 })?.confirmLabel).toBe(
       "Delete old meetings",
     );
@@ -1840,7 +2187,7 @@ describe("Transcription model picker", () => {
       "Connect your ChatGPT subscription first",
     );
     const scribe = { ...entry, providerName: "ElevenLabs", funding: "workspace_key" as const };
-    expect(transcriptionModelMeta({ ...scribe, usdPerHour: 0.22 })).toBe("$0.22 per hour");
+    expect(transcriptionModelMeta({ ...scribe, usdPerHour: 0.22 })).toBe("$0.22\u00a0per hour");
     expect(transcriptionModelUnavailableReason(scribe)).toBe("Connect ElevenLabs first");
     const azure = { ...entry, providerName: "Azure Speech", funding: "deployment" as const };
     expect(transcriptionModelMeta(azure)).toBe("Azure Speech");
@@ -2024,6 +2371,41 @@ describe("Live transcript", () => {
     }
   });
 
+  test("a microphone that sends only silence says so within seconds, until sound arrives", async () => {
+    const fixture = createMeetingsFixture();
+    const { recorder, recordingId } = await fakeRecorder("recording");
+    let level = 0;
+    const silentRecorder = { ...recorder, levels: () => ({ 0: level }) };
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={recordingId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await act(async () => view.store.set(silentRecorder));
+      await waitForText(view.container, "Platform standup");
+      const warning = "No sound is reaching the microphone";
+      expect(view.container.textContent).not.toContain(warning);
+      // A few seconds of nothing but digital silence.
+      setSystemTime(new Date(Date.now() + SILENT_MICROPHONE_AFTER_MS + 100));
+      await waitForText(view.container, warning);
+      const status = view.container.querySelector(
+        'section[aria-label="Recording"] [role="status"]',
+      );
+      expect(status?.textContent).toContain("site settings");
+      // Sound arriving clears it.
+      level = 0.01;
+      await waitFor(() => !(view.container.textContent ?? "").includes(warning));
+    } finally {
+      setSystemTime();
+      await view.unmount();
+    }
+  });
+
   test("after Stop the meeting reads Transcribing, never Uploading", async () => {
     const fixture = createMeetingsFixture();
     // Stop waits for the last few seconds of audio, then the recorder is stopped.
@@ -2085,15 +2467,65 @@ describe("Live transcript", () => {
       await act(async () =>
         view.store.set({
           ...recorder,
-          upload: { ...recorder.upload!, retryingAfterError: "Failed to fetch" },
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Failed to fetch",
+            retryingWhileOnline: false,
+          },
         }),
       );
       text = view.container.textContent ?? "";
       expect(text).toContain("Offline");
       expect(text).not.toContain("Transcribing.");
+      // Storage refusing it while online is not called offline.
+      await act(async () =>
+        view.store.set({
+          ...recorder,
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+            retryingWhileOnline: true,
+          },
+        }),
+      );
+      text = view.container.textContent ?? "";
+      expect(text).toContain(
+        "Can't upload right now. The audio is kept on this device and keeps retrying.",
+      );
+      expect(text).not.toContain("Offline");
     } finally {
       await view.unmount();
     }
+  });
+
+  test("the recorder says Offline only when offline, and Can't upload when refused while online", async () => {
+    const { uploadLine } = await import("./recorder-panel");
+    const { recorder } = await fakeRecorder("recording");
+    const retrying = (retryingAfterError: string, retryingWhileOnline?: boolean) => ({
+      ...recorder,
+      upload: {
+        ...recorder.upload!,
+        retryingAfterError,
+        ...(retryingWhileOnline === undefined ? {} : { retryingWhileOnline }),
+      },
+    });
+    // The browser says it's offline.
+    expect(uploadLine(recorder, false)).toStartWith("Offline. Recording continues");
+    // Online, with a retry error where nothing answered.
+    expect(uploadLine(retrying("Failed to fetch", false), true)).toStartWith("Offline.");
+    // Online, with a retry error the browser can't tell apart from offline,
+    // which the browser's online decides.
+    expect(uploadLine(retrying("Failed to fetch"), true)).toBe(
+      "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+    );
+    // Online, with an HTTP error from storage, while recording and after Stop.
+    const refused = retrying("Storage refused a chunk upload (HTTP 403).", true);
+    expect(uploadLine(refused, true)).toStartWith("Can't upload right now. Recording continues");
+    expect(uploadLine({ ...refused, state: "stopped" }, true)).toBe(
+      "Can't upload right now. The audio is kept on this device and keeps retrying.",
+    );
+    // Offline still wins when the browser says so.
+    expect(uploadLine(refused, false)).toStartWith("Offline.");
   });
 
   test("the list says Transcribing for a meeting just stopped here", async () => {

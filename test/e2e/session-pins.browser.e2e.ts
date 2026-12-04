@@ -689,7 +689,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     }
   }, 120_000);
 
-  test("keeps rail shortcuts and the Setup group usable at every viewport height", async () => {
+  test("keeps rail shortcuts and the More group usable at every viewport height", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
@@ -699,16 +699,18 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await page.goto(webBaseUrl);
       await workspaceFromPage(page);
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
-      // Setup is closed by default and opens only when asked.
-      const setup = page.getByRole("button", { name: "Setup", exact: true });
-      expect(await setup.getAttribute("aria-expanded")).toBe("false");
+      expect(await page.getByRole("button", { name: "Setup", exact: true }).count()).toBe(0);
+      // More is closed by default and opens only when asked.
+      const more = page
+        .locator("[data-rail-scroll-viewport]")
+        .getByRole("button", { name: "More", exact: true });
+      expect(await more.getAttribute("aria-expanded")).toBe("false");
       expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       await page.setViewportSize({ width: 1280, height: 600 });
-      await setup.click();
+      await more.click();
       await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      await setup.click();
+      await more.click();
       expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       for (const height of [400, 300]) {
         await page.setViewportSize({ width: 1280, height });
@@ -751,7 +753,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
+      // The rail's one More is the group: no overflow More/Less toggle.
+      expect(
+        await page
+          .locator("[data-rail-scroll-viewport]")
+          .getByRole("button", { name: "More", exact: true })
+          .count(),
+      ).toBe(1);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
     } finally {
       await context.close();
@@ -1025,7 +1033,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(
         await page
           .getByRole("group", { name: emptyProject.name })
-          .getByRole("button", { name: /Show \d+ more|Load older|Retry/ })
+          .getByRole("button", { name: /Show \d+\smore|Load older|Retry/ })
           .count(),
       ).toBe(0);
       expect(
@@ -1240,7 +1248,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       }, groupedRoots.length);
       const rootCountAnnouncement = await liveRegion.textContent();
-      expect(rootCountAnnouncement).toMatch(/^\d+ matching sessions?\.$/);
+      expect(rootCountAnnouncement).toMatch(/^\d+\smatching sessions?\.$/);
 
       // Browse grouping keeps root-only pagination and lazy child loading. The
       // child must not appear beside its manager as another top-level result.
@@ -3065,7 +3073,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // result only means the child went idle, so it never says "finished".
       const deliveredLabel = (await delivered.locator("summary").first().textContent()) ?? "";
       expect(
-        ["2 agent results received", "2 updates from "].some((label) =>
+        ["2\u00a0agent results received", "2\u00a0updates from "].some((label) =>
           deliveredLabel.startsWith(label),
         ),
       ).toBe(true);
@@ -3440,7 +3448,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await goalChip.waitFor();
       await activityButton.waitFor();
       await activityButton.click();
-      await chrome.getByRole("button", { name: /^\d+ agents?$/ }).waitFor();
+      await chrome.getByRole("button", { name: /^\d+\sagents?$/ }).waitFor();
       await activityButton.click();
       await composer.waitFor();
       expect(await desktopPage.getByTestId("session-chrome").count()).toBe(1);
@@ -4888,23 +4896,33 @@ async function expectRowPrompt(
 // A 44px target is either a 44px box or a slimmer box with an invisible hit
 // area (::before); for the latter, hit-test points 22px either side of the centre.
 async function expectTouchTarget(locator: ReturnType<Page["getByRole"]>): Promise<void> {
-  const hits = await locator.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    if (box.width >= 44 && box.height >= 44) return [true, true, true, true];
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
-    const reach = 21.5;
-    return [
-      [x - reach, y],
-      [x + reach, y],
-      [x, y - reach],
-      [x, y + reach],
-    ].map(([px, py]) => {
-      const hit = document.elementFromPoint(px!, py!);
-      return hit !== null && element.contains(hit);
-    });
-  });
-  expect(hits).toEqual([true, true, true, true]);
+  // Visible is not the same as stable: the mobile composer can still be
+  // settling while its status chips are already visible. The actionable point
+  // must pass on every side once the layout settles, not necessarily on the
+  // first frame that produced a chip.
+  await waitFor(
+    async () => {
+      const hits = await locator.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        if (box.width >= 44 && box.height >= 44) return [true, true, true, true];
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const reach = 21.5;
+        return [
+          [x - reach, y],
+          [x + reach, y],
+          [x, y - reach],
+          [x, y + reach],
+        ].map(([px, py]) => {
+          const hit = document.elementFromPoint(px!, py!);
+          return hit !== null && element.contains(hit);
+        });
+      });
+      if (!hits.every(Boolean)) throw new Error(`Touch target hit test: ${JSON.stringify(hits)}`);
+      return true;
+    },
+    { timeoutMs: 3_000 },
+  );
 }
 
 async function expectContainedInViewport(

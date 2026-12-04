@@ -7,8 +7,11 @@ import {
   UpcomingMeetingsResponse,
   CreateRecordingTranscriptRequest,
   CreateRecordingUploadsRequest,
+  ImportRecordingTranscriptRequest,
+  importedRecordingTranscriptSegments,
   RecordingCapturePurpose,
   RecordingClientTimings,
+  recordingTranscriptImported,
   RECORDING_UPLOAD_BATCH_MAX,
   FinalizeRecordingRequest,
   RecordingNoteKind,
@@ -53,6 +56,8 @@ import {
   getRecordingTrackPreparedObject,
   getRecordingTranscriptPage,
   getWorkspace,
+  importRecordingTranscript,
+  importedRecordingNoAudioError,
   workspaceMemberDisplayName,
   listRecordingChunks,
   listRecordingLiveSegments,
@@ -63,6 +68,7 @@ import {
   ownMeetingsReaching,
   ownRecordingWorkspaces,
   recordingVisible,
+  sharedRecordingHome,
   listRecordingTranscriptVersions,
   markRecordingChunksUploaded,
   markRecordingDeleting,
@@ -98,6 +104,7 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { ApiHttpError } from "../http/api-error";
 import { parseRequestJson } from "../http/request-body";
+import { aiProcessingConsentRefusal, requireAiProcessingConsent } from "./ai-processing-consent";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import {
   createSpeechToTextDeployment,
@@ -248,6 +255,11 @@ export function registerRecordingRoutes(
    * they belong to, so it is read and changed where it is stored, as them, and
    * only with the access this request has there (the same permission, for the
    * same person). Without it the meeting is not found.
+   *
+   * A meeting shared with this workspace from its owner's Personal workspace
+   * is read there too, as the person, with this workspace's access: it is
+   * read only for them, so only its owner may change it, with their own
+   * access there.
    */
   async function actorFor(c: Context, permission: "sessions:read" | "sessions:create") {
     const workspaceId = c.req.param("workspaceId") ?? "";
@@ -269,20 +281,45 @@ export function registerRecordingRoutes(
     ) {
       return actor;
     }
+    const shared = await sharedRecordingHome(db, { ...actor, recordingId });
+    if (shared && shared.ownerSubjectId !== actor.subjectId) {
+      if (permission !== "sessions:read") {
+        throw new ApiHttpError(403, {
+          code: "forbidden",
+          message: "Only the person who recorded this meeting can change it.",
+          retryable: false,
+        });
+      }
+      return { ...actor, workspaceId: shared.workspaceId };
+    }
     const home = await ownRecordingHome(db, {
       subjectId: actor.subjectId,
       recordingId,
       workspaces: await ownRecordingWorkspaces(db, actor),
       reachingWorkspaceId: await ownMeetingsReaching(db, actor),
     });
-    const there = home ? await sameGrantIn(c, home.id, permission, actor) : null;
-    if (!home || !there) return actor;
+    // Their own meeting they shared with this workspace opens as their own.
+    const own =
+      home ??
+      (shared
+        ? ((await ownRecordingWorkspaces(db, actor)).find(
+            (workspace) => workspace.id === shared.workspaceId,
+          ) ?? null)
+        : null);
+    const there = own ? await sameGrantIn(c, own.id, permission, actor) : null;
+    if (!own || !there) {
+      // Their own meeting shared here, on access that reaches only here: they
+      // read it here as everyone it is shared with does.
+      return shared && permission === "sessions:read"
+        ? { ...actor, workspaceId: shared.workspaceId }
+        : actor;
+    }
     return {
       ...actor,
-      workspaceId: home.id,
+      workspaceId: own.id,
       accountId: there.accountId,
       creditAttribution: creditDebitAttributionForGrant(there),
-      sourceWorkspace: { id: home.id, name: home.name },
+      sourceWorkspace: { id: own.id, name: own.name },
     };
   }
 
@@ -1053,6 +1090,44 @@ export function registerRecordingRoutes(
     return c.json(result.recording, result.created ? 201 : 200);
   });
 
+  /**
+   * A meeting from a transcript that already exists, such as one exported
+   * from another meeting tool, or a fixture for tests: ready at once, with
+   * no audio and nothing to pay for. Its notes are written as a recorded
+   * meeting's are once its transcript is ready.
+   */
+  app.post(`${base}/import-transcript`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
+    const actor = await actorFor(c, "sessions:create");
+    const body = await parseRequestJson(c, ImportRecordingTranscriptRequest);
+    const workspace = await getWorkspace(db, actor.workspaceId);
+    const settings = resolveWorkspaceRecordingSettings(workspace?.settings);
+    const result = await guard(() =>
+      importRecordingTranscript(db, {
+        ...actor,
+        recordingId: body.recordingId ?? crypto.randomUUID(),
+        versionId: crypto.randomUUID(),
+        title: body.title,
+        startedAt: body.startedAt ? new Date(body.startedAt) : undefined,
+        visibility: body.visibility ?? settings.defaultVisibility ?? "private",
+        externalRef: body.externalRef,
+        metadata: body.metadata,
+        language: body.language,
+        segments: importedRecordingTranscriptSegments(body.segments),
+      }),
+    );
+    // Starting it again for a repeated import does nothing once it has run,
+    // and starts it when the first attempt's start was lost.
+    await deps.workflowClient.startImportedRecordingSummary?.({
+      accountId: actor.accountId,
+      workspaceId: result.recording.workspaceId,
+      recordingId: result.recording.id,
+      versionId: result.version.id,
+      ownerSubjectId: result.recording.ownerSubjectId,
+    });
+    return c.json(result.recording, result.created ? 201 : 200);
+  });
+
   // The caller's own meetings about to start, with the links that join them,
   // for a reminder that joins one and starts its recording (the desktop app's).
   app.get("/v1/workspaces/:workspaceId/upcoming-meetings", async (c) => {
@@ -1091,14 +1166,50 @@ export function registerRecordingRoutes(
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, UpdateRecordingRequest);
-    // Sharing shares with the workspace that stores the meeting, so it is
-    // done there, where everyone it is shared with sees it.
-    if (actor.sourceWorkspace && body.visibility !== undefined && body.visibility !== "private") {
+    // A team workspace to share it with implies sharing it.
+    const sharedWorkspaceId =
+      body.sharedWorkspaceId === actor.workspaceId ? null : body.sharedWorkspaceId;
+    if (sharedWorkspaceId && body.visibility === "private") {
+      throw invalid("sharedWorkspaceId needs visibility workspace");
+    }
+    const visibility = body.sharedWorkspaceId ? (body.visibility ?? "workspace") : body.visibility;
+    // Sharing without naming a workspace shares with the one that stores the
+    // meeting, so it is done there, where everyone it is shared with sees it.
+    if (
+      actor.sourceWorkspace &&
+      visibility === "workspace" &&
+      body.sharedWorkspaceId === undefined
+    ) {
       throw new ApiHttpError(409, {
         code: "conflict",
         message: "Share this meeting from the workspace it was recorded in.",
         retryable: false,
       });
+    }
+    // Another workspace to share it with: one of the owner's team workspaces
+    // of the organization where they may start work, for a meeting stored in
+    // their Personal workspace. A meeting a team workspace stores is shared
+    // only there, where it always shows once shared.
+    if (sharedWorkspaceId) {
+      // A meeting this person can't change here is not found, as elsewhere.
+      await guard(() => getRecording(db, { ...actor, recordingId }));
+      if ((await ownMeetingsReaching(db, actor)) !== null) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: actor.sourceWorkspace
+            ? `This meeting belongs to ${actor.sourceWorkspace.name}, so it can be shared only there.`
+            : "This meeting belongs to this workspace, so it can be shared only here.",
+          retryable: false,
+        });
+      }
+      const target = (await ownRecordingWorkspaces(db, actor)).find(
+        (workspace) => workspace.id === sharedWorkspaceId && workspace.personal !== true,
+      );
+      if (!target || !(await sameGrantIn(c, target.id, "sessions:create", actor))) {
+        throw invalid(
+          "sharedWorkspaceId must be a team workspace of this organization you belong to",
+        );
+      }
     }
     // Where an Only me meeting works: the owner's own other workspaces of the
     // organization. Its own workspace and their Personal workspace always
@@ -1120,6 +1231,8 @@ export function registerRecordingRoutes(
             ...actor,
             recordingId,
             ...body,
+            visibility,
+            ...(body.sharedWorkspaceId === undefined ? {} : { sharedWorkspaceId }),
             ...(reachWorkspaceIds === undefined ? {} : { reachWorkspaceIds }),
           }),
         ),
@@ -1299,14 +1412,17 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
-      // Capture always ends here. A transcript the payer can't pay for is stored
-      // failed with the refusal's code, so the meeting says what to fix and can
-      // be transcribed again once it is fixed, instead of staying unfinished.
-      const { refused, ...transcription } = await versionChoice(
-        actor,
-        current,
-        current.transcription,
-      );
+      // Finish saving captured audio even when we cannot process it. Do not
+      // select a provider or bill for a transcription the person hasn't allowed.
+      const consentRefusal = await aiProcessingConsentRefusal(c, deps);
+      const { refused, ...transcription } = consentRefusal
+        ? {
+            providerId: current.transcription.providerId ?? "not_selected",
+            model: current.transcription.model ?? "not_selected",
+            options: storedTranscription(current.transcription),
+            refused: consentRefusal,
+          }
+        : await versionChoice(actor, current, current.transcription);
       const result = await guard(() =>
         finalizeRecording(db, {
           ...actor,
@@ -1319,7 +1435,10 @@ export function registerRecordingRoutes(
         }),
       );
       // Finalizing again restarts a lost start; a running workflow is left alone.
-      if (result.version.state === "queued" || result.version.state === "processing") {
+      if (
+        !consentRefusal &&
+        (result.version.state === "queued" || result.version.state === "processing")
+      ) {
         await startTranscript(actor.accountId, result.recording, result.version.id);
       }
       // A live charge whose debit failed is paid now rather than on the
@@ -1431,12 +1550,19 @@ export function registerRecordingRoutes(
   });
 
   app.post(`${base}/:recordingId/transcripts`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingTranscriptRequest);
     const recording = await guard(() => getRecording(db, { ...actor, recordingId }));
     if (recording.purpose === "dictation" && body.transcription) {
       throw invalid("A dictation uses the workspace's voice input model");
+    }
+    // Said before choosing a model, which a meeting without audio never needs.
+    if (recordingTranscriptImported(recording.transcript)) {
+      await guard(async () => {
+        throw importedRecordingNoAudioError();
+      });
     }
     // Dictations are paid for with credits, which their ledger debit counts.
     if (recording.purpose !== "dictation") await admitRecordingUsage(actor);
@@ -1829,6 +1955,7 @@ export function registerRecordingRoutes(
    * single-use credential, never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingLiveSessionRequest);

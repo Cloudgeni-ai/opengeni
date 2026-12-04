@@ -1,5 +1,87 @@
 # @opengeni/desktop
 
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.45.1
+- @opengeni/agent-host@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [e2a6007]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/agent-host@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- Updated dependencies [eb6c41f]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [da4e39d]
+- Updated dependencies [e0a40f3]
+- Updated dependencies [14e743f]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [c59e09a]
+  - @opengeni/sdk@6.44.0
+  - @opengeni/agent-host@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [3b59865]
+  - @opengeni/sdk@6.43.0
+  - @opengeni/agent-host@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.42.1
+- @opengeni/sdk@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/sdk@6.42.0
+  - @opengeni/agent-host@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+  - @opengeni/sdk@6.41.0
+  - @opengeni/agent-host@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+  - @opengeni/sdk@6.40.0
+  - @opengeni/agent-host@6.40.0
+
 ## 6.39.0
 
 ### Patch Changes

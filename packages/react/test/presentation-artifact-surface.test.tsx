@@ -143,7 +143,7 @@ describe("presentation artifact surface", () => {
         );
         expect(
           rendered.container.querySelector('[role="application"]')?.getAttribute("aria-label"),
-        ).toBe("Slide 2 editor");
+        ).toBe("Slide 2\u00a0editor");
         const state = rendered.container.querySelector("[data-og-presentation-editor]")!;
         expect(state.getAttribute("data-og-command-state")).toBe(
           reason === "prior_writer" ? "pending" : "error",

@@ -60,13 +60,11 @@ async function creditTurnImageGeneration(input: {
       enabledModelIds: [],
       defaultModelId: null,
     }),
-    spyOn(db, "ensureSessionSkillCatalog").mockImplementation(async (_db, value) => value.catalog),
-    spyOn(db, "ensureSessionWorkspaceFilesystem").mockImplementation(
-      async (_db, value) => value.layout,
-    ),
-    spyOn(db, "ensureSessionWorkspaceGovernance").mockImplementation(
-      async (_db, value) => value.governance,
-    ),
+    spyOn(db, "ensureSessionTurnContextSnapshots").mockImplementation(async (_db, value) => ({
+      skillCatalog: value.catalog,
+      governance: value.governance,
+      layout: value.layout,
+    })),
     spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   );
   const remembered: GeneratedImageReceipt[] = [];

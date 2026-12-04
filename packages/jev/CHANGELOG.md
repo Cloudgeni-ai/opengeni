@@ -1,5 +1,54 @@
 # @opengeni/jev
 
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [2d054b6]
+  - @opengeni/decisions@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.40.0
+
 ## 6.39.0
 
 ### Patch Changes

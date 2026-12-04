@@ -15,6 +15,11 @@ export type SessionShellSlots = Readonly<{
   /** Primary navigation after "New session" (inbox, workspace shortcuts). */
   primaryNav?: ReactNode;
   /**
+   * The primary navigation renders "New session" itself (RailNewSessionLink),
+   * among its entries, so the person can order it; the rail leaves out its own.
+   */
+  primaryNavPlacesNewSession?: boolean;
+  /**
    * The workspace's customizable links and groups (docs/sidebar-layout.md),
    * under the primary navigation and above the sessions.
    */
@@ -41,6 +46,15 @@ export type SessionShellSlots = Readonly<{
    * redrawing. Default true.
    */
   sessionsShowApps?: boolean | null | undefined;
+  /**
+   * Where apps show (docs/sidebar-layout.md, `appsPlacement`): rows in the
+   * Sessions list, an Apps section of their own below Sessions, or hidden (as
+   * `sessionsShowApps: false`). Null: not known yet, so the list waits.
+   * Unset: `sessionsShowApps` decides.
+   */
+  appsPlacement?: "sessions" | "section" | "hidden" | null | undefined;
+  /** Changes the person's apps placement; the list's view menu offers it only with this. */
+  onAppsPlacementChange?: ((placement: "sessions" | "section" | "hidden") => void) | undefined;
   /**
    * "Add to sidebar" in an app row's menu: `has` says whether the app is
    * already in the person's sidebar (the item is left out then).

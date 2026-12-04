@@ -1741,6 +1741,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "decidePersonalInstructionChange",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
+    "permission": "sessions:create"
+  },
+  {
     "id": "declineAgentCall",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/agent-calls/:callId/decline",
@@ -1783,6 +1795,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "DELETE /v1/organizations/:organizationId/codex/accounts/:accountId",
     "method": "DELETE",
     "path": "/v1/organizations/:organizationId/codex/accounts/:accountId",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "DELETE /v1/organizations/:organizationId/sso/microsoft",
+    "method": "DELETE",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
     "request": [],
     "response": []
   },
@@ -2937,6 +2956,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "GET /v1/organizations/:organizationId/sso/microsoft",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "GET /v1/organizations/:scopeId/model-connections/:kind/:connectionId/access",
     "method": "GET",
     "path": "/v1/organizations/:scopeId/model-connections/:kind/:connectionId/access",
@@ -3564,6 +3590,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "Agent",
+      "AgentReadinessListResponse",
       "AgentResponse"
     ]
   },
@@ -3597,6 +3624,32 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "AgentLearningSettingsRecord"
+    ]
+  },
+  {
+    "id": "getAgentReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/:agentId/readiness",
+    "request": [],
+    "query": [
+      "trigger"
+    ],
+    "response": [
+      "SetupReadiness",
+      "SetupReadinessResponse"
+    ]
+  },
+  {
+    "id": "getAgentTemplateReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agent-templates/:templateKey/readiness",
+    "request": [],
+    "query": [
+      "trigger"
+    ],
+    "response": [
+      "SetupReadiness",
+      "SetupReadinessResponse"
     ]
   },
   {
@@ -4058,6 +4111,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getEditableArtifactPreview",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview",
+    "request": [],
+    "query": [
+      "replicaId"
+    ],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "getEventSource",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/event-sources/:sourceId",
@@ -4300,7 +4364,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "getOrganizationAdministrationOverview",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/overview",
-    "request": [],
+    "request": [
+      "OrganizationAdministrationOverviewQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "memberLimit",
+      "organizationMembershipId",
+      "query"
+    ],
     "response": [
       "OrganizationAdministrationOverview"
     ]
@@ -4522,6 +4595,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationWorkspace",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/workspaces/:workspaceId",
+    "request": [
+      "OrganizationWorkspaceAccessQuery"
+    ],
+    "query": [
+      "memberCursor",
+      "memberLimit",
+      "organizationMembershipId"
+    ],
+    "response": [
+      "OrganizationWorkspaceAccess"
+    ]
+  },
+  {
     "id": "getOwnResourceReach",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/own-resources/reach",
@@ -4535,6 +4624,26 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "OwnResourceReachResponse"
     ]
+  },
+  {
+    "id": "getPersonalInstructionChange",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "permission": "workspace:read"
+  },
+  {
+    "id": "getPersonalInstructions",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "getPreferenceRegistry",
@@ -5461,7 +5570,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "AppPackageInstallRequest"
     ],
-    "response": []
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "installFikenConnection",
@@ -5589,6 +5699,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAgentReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/readiness",
+    "request": [],
+    "response": [
+      "AgentReadinessListResponse"
+    ]
+  },
+  {
     "id": "listAgentRevisions",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/agents/:agentId/revisions",
@@ -5680,6 +5799,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAppBadges",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-badges",
+    "request": [],
+    "response": [
+      "AppBadgesResponse"
+    ],
+    "permission": "artifacts:read"
+  },
+  {
+    "id": "listAppPackageStatus",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-packages/status",
+    "request": [],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "listAppServerRuns",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server/runs",
@@ -5729,6 +5866,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "query": [
       "cursor",
+      "excludeKind",
       "includeSubSessions",
       "kind",
       "limit",
@@ -6645,6 +6783,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "it acts on the person's own account across organizations (creating an organization, listing their memberships or invitations, accepting an invitation), and an agent works in one organization"
   },
   {
+    "id": "listOrganizationProductUsers",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/product-users",
+    "request": [
+      "ListOrganizationProductUsersQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "q"
+    ],
+    "response": [
+      "ListOrganizationProductUsersResponse"
+    ]
+  },
+  {
     "id": "listOrganizationProviderCustomModels",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models",
@@ -6786,6 +6940,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "GitHubRepositoryBranchesResponse"
     ],
     "permission": "connections:read"
+  },
+  {
+    "id": "listPersonalInstructionHistory",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/history",
+    "request": [],
+    "response": [
+      "PersonalInstructionHistory"
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listPreferenceRegistry",
@@ -7614,6 +7778,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "PATCH /v1/organizations/:organizationId/sso/microsoft",
+    "method": "PATCH",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "PATCH /v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
@@ -7870,6 +8041,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "secretFields": [
       "response.userCode"
     ]
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/sso/microsoft/connect",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/sso/microsoft/connect",
+    "request": [],
+    "response": []
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/chat/completions",
@@ -9458,6 +9636,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "requestSetupConnection",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/setup-connection-requests",
+    "request": [
+      "SetupConnectionRequest"
+    ],
+    "response": [
+      "SetupConnectionRequestResponse"
+    ]
+  },
+  {
     "id": "requestSlackUserLinkWorkspaceAccess",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/integrations/slack/user-link-intents/:requestId/request-access",
@@ -9943,6 +10132,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "NewSessionDraft"
     ],
+    "permission": "sessions:create"
+  },
+  {
+    "id": "savePersonalInstructions",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [
+      "PersonalInstructionsSaveRequest"
+    ],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
     "permission": "sessions:create"
   },
   {
@@ -11802,7 +12005,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "AppPackageUpgradeRequest"
     ],
-    "response": []
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "upgradeBillingSubscription",

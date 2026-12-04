@@ -854,17 +854,15 @@ Rows you have show a status line in place of the description, with whose it
 is where that is known ("Installed · Workspace", "Installed · Yours"), and no
 glyph unless they need attention (`ConnectionInstalled`).
 
-**Ready-made** lists ready-made agents (`packages/core/src/agent-templates`),
-apps (`packages/core/src/app-templates`, [app packages](app-packages.md#ready-made-apps))
+**Ready-made** lists ready-made agents (`packages/core/src/agent-templates`)
 and reviewed library skills (`GET /v1/workspaces/:workspaceId/skills/library`,
 SDK `listLibrarySkills`, every installable library skill with `enabled` once
-added; the capability catalog lists only added ones), grouped by each item's own `team` (agent and app
-templates' `team`, a library skill's `metadata.team`), alphabetically, with
+added; the capability catalog lists only added ones), grouped by each item's own `team` (an agent
+template's `team`, a library skill's `metadata.team`), alphabetically, with
 items without one under **More**. One click adds an item through the same
-paths as elsewhere: `createAgentFromTemplate`, `installAppPackage` with the
-template's package (one idempotency key per ready-made app, so adding it
-again opens the same app), and `installLibrarySkill`. An added item opens
-instead.
+paths as elsewhere: `createAgentFromTemplate` and `installLibrarySkill`. An
+added item opens instead. Ready-made apps are on the Apps page
+([app packages](app-packages.md#ready-made-apps)).
 
 The **Connections** tab has two top-level sections: **Integrations** and
 **Connectors**, both connections - something that holds an identity in another
@@ -1391,8 +1389,9 @@ already-hydrated upstream document or a precomputed `importRows` snapshot for
 offline reruns.
 Every refresh also screens logos: it fetches each row's `logoSourceUrl` and
 clears it when the image is only a generated letter placeholder (an SVG of
-rectangles and one or two text characters), so the product's own monogram
-shows instead of a hotlinked letter. The header's `logoScreen` lists
+rectangles and one or two text characters), so the product's own fallback (the
+service's site icon through the image proxy, else the monogram) shows instead
+of a hotlinked letter. The header's `logoScreen` lists
 the cleared rows and counts unreachable logos, which are left unchanged.
 `bun run catalog:screen-logos` reruns the screen on the committed snapshot;
 run `bun run format` on the snapshot afterwards. The importer and the vendoring
@@ -1580,8 +1579,9 @@ through the same validation as vendored logos, including the SVG active-content
 check, and the first that passes is stored digest-keyed under
 `catalog-assets/mcp-icons/<server host>/` and recorded as the item's
 `logoAssetPath`. The browser therefore never loads an icon from the server's
-host. A server without a usable icon keeps the monogram, and icon problems
-never fail the connection. Shared registry rows keep their curated logo, and
+host. A server without a usable icon shows its site's own icon instead, where
+the page loads remote images through its image proxy, else the monogram; icon
+problems never fail the connection. Shared registry rows keep their curated logo, and
 editing a custom item keeps the logo its server supplied. An existing
 connection picks up its server's icon the next time it is connected or
 enabled.

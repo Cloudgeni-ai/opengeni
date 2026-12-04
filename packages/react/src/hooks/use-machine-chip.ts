@@ -4,6 +4,7 @@ import type { SessionCapabilitiesState } from "./use-session-capabilities";
 import { sandboxAcceptsLiveIo } from "../lib/sandbox-liveness";
 import { connectionStatusForState } from "../types/machines";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { formatRelativeTime, inSentence } from "../ui/time-format";
 
 /** The one truthful machine indicator. Managed cold compute is sleeping; a
  *  Connected Machine that is genuinely unreachable remains offline. */
@@ -11,7 +12,7 @@ export type MachineChipState = "live" | "waking" | "offline";
 
 export type MachineChip = {
   state: MachineChipState;
-  /** A ready-to-render label ("Live" / "Waking…" / "Sleeping · saved 3m ago"). */
+  /** A ready-to-render label ("Live" / "Waking…" / "Sleeping · saved 3 min ago"). */
   label: string;
   /** The capture time backing an offline/stale label (ISO), or null. M4 may
    *  reformat this; `label` already embeds a relative form. */
@@ -38,18 +39,12 @@ export type DeriveMachineChipInput = {
   now?: number | undefined;
 };
 
-/** Compact relative-time for the "as of" label. Pure, no Intl dependency. */
+/** The relative time for the "as of" label, mid-sentence: "just now", "3 min ago", "14 Aug". */
 export function formatAsOf(t: OpenGeniText, capturedAt: string, now: number): string {
   const then = Date.parse(capturedAt);
   if (Number.isNaN(then)) return "recently";
-  const seconds = Math.max(0, Math.round((now - then) / 1000));
-  if (seconds < 45) return t("hooks.useMachineChip.justNow");
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return `${days}d ago`;
+  // A capture stamped a little ahead of this clock was just now.
+  return inSentence(formatRelativeTime(Math.min(then, now), { now, text: t }), t);
 }
 
 /**

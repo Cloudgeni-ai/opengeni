@@ -516,7 +516,8 @@ the system prompt or tools, and the next request is a full write.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item
-counts 1, 2, 4, … and the full count). `model_call_facts.prompt_cache_diagnostics`
+counts 1, 2, 4, … and the full count, plus a digest of the latest compaction
+summary in the history when there is one). `model_call_facts.prompt_cache_diagnostics`
 stores that fingerprint, Claude's dropped signed-thinking counts by reason,
 and, when a call reads much less cache than the previous call of the same model
 in the session, a warm-miss class: `idle_gap`, `context_replaced`,
@@ -526,12 +527,15 @@ the first diverging checkpoint), `thinking_dropped`, `account_changed`,
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
 is blamed. `context_replaced` needs the prompt to fall below 60% of the
-previous one in tokens or in items, or the history's first item to change:
+previous one in tokens or in items, the history's first item to change, or a
+compaction summary to appear or change:
 compaction keeps the tools, the system prompt and a summary, so a large fixed
 prefix can hold the token count up while the item count collapses, and a
 compacted history starts anew, while every in-place change keeps its first
 item. The first-item test also covers a call whose baseline was the compaction
-request itself, which is shorter than the history built from it. On Claude a
+request itself, which is shorter than the history built from it. A compaction
+that keeps the context items the session restores ahead of its summary, and
+most of the length, shows only through the summary digest. On Claude a
 compacted history's leading system items join the system prompt, so the system
 digest changes with it; that costs nothing beyond the replaced history and is
 not `system_changed`. Each fingerprint records the deployment revision that built the

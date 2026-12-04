@@ -59,11 +59,10 @@ to check:
    print it: `chromium --headless --no-sandbox --log-level=3
    --user-data-dir=/tmp/pdf-profile --no-pdf-header-footer
    --print-to-pdf=out.pdf in.html`.
-   Managed sandboxes already include python-docx, Chromium and the
-   `pdftotext`/`pdfinfo` readers, and no LibreOffice, pandoc or PDF editing
-   library, so do not check for tools or install any for a new file; run
-   `pip install <package>` only if an import fails or a sent PDF needs a
-   library.
+   Managed sandboxes already include python-docx, pypdf, Chromium and the
+   `pdftotext`/`pdfinfo` readers, and no LibreOffice or pandoc, so do not
+   check for tools or install any for a new file; on an import or missing
+   dependency error, run `pip install <package>` and continue.
 2. When editing a sent file, open the original and change only what was asked,
    keeping its other content, formatting and objects.
 3. Read the result back to check the content. For a PDF made from HTML, check
@@ -98,8 +97,8 @@ to check:
 6. Share the result as the live artifact's `artifactReference` link:
    `[Title](artifact:<artifactId>)`, using the exact returned ID. Export
    only formats the `opengeni__editable_artifact_export` tool description lists
-   (current deployments serve spreadsheet XLSX only, so no document DOCX/PDF/
-   image export); never attempt or promise an unlisted format. When a format is
+   (such as DOCX); never attempt or
+   promise an unlisted format. When a format is
    listed, `opengeni__editable_artifact_export_status` returns a durable
    workspace `fileId`; it does not write into the sandbox. Download that file
    only if local bytes are needed.

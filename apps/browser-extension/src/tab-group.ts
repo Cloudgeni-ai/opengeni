@@ -20,14 +20,25 @@
  *   grouped again. A group the person drags to another window stays the
  *   group.
  * - Every session shares the window's one group: the extension cannot tell
- *   which session holds which tab.
+ *   which session holds which tab. A window's group is found by the tabs in
+ *   it, or else by its title and colour, so a group this run did not make
+ *   (left by an earlier run, or opened again by Chrome) is reused, never
+ *   joined by another.
+ * - Chrome keeps every group in the person's saved groups (shown in the
+ *   bookmarks bar) until it is dissolved or deleted; a group still open when
+ *   its window closes or Chrome quits stays there, out of the extension's
+ *   reach (no API lists or deletes closed saved groups). So a group holding
+ *   no controlled tab is dissolved whenever it is seen: when a run starts,
+ *   when control ends, and when Chrome opens one again (session restore, or
+ *   the person opening it from the bookmarks bar), which also deletes its
+ *   saved copy.
  * - Pinned tabs and tabs outside normal windows cannot be grouped; they are
  *   left as they are.
  * - The state is recorded in storage that outlives the worker and an
  *   extension update or reload (which end every control), so the next run
- *   puts tabs back where they were. Only when the recorded groups are gone
- *   (Chrome restarted, and restored them with new ids) are groups found by
- *   their title and colour.
+ *   puts tabs back where they were.
+ * - Once the person turns the group off, its tabs go back as when control
+ *   ends.
  */
 
 /** The part of Chrome's tabs and tabGroups APIs this uses. */
@@ -45,7 +56,11 @@ export type TabGroupChrome = {
   };
   tabGroups: {
     get(groupId: number): Promise<GroupLook>;
-    query(query: { title: string; color: TabGroupColor }): Promise<{ id: number }[]>;
+    query(query: {
+      title: string;
+      color: TabGroupColor;
+      windowId?: number;
+    }): Promise<{ id: number; title?: string; color?: TabGroupColor }[]>;
     update(groupId: number, properties: GroupLook): Promise<unknown>;
   };
 };
@@ -129,6 +144,9 @@ export class TabGroup {
   private readonly cancel: (timer: unknown) => void;
 
   private readonly title: string;
+  // The tabs an agent controls now, as of the last resume.
+  private controlled: () => Iterable<number> = () => [];
+  private disposed = false;
 
   constructor(
     private readonly chrome: TabGroupChrome,
@@ -150,15 +168,29 @@ export class TabGroup {
       if (this.indicated.has(tabId) || this.declined.has(tabId)) return;
       const tab = await this.chrome.tabs.get(tabId).catch(() => null);
       if (!tab || tab.pinned) return;
-      const existing = await this.groupInWindow(tab.windowId);
+      const existing = await this.groupInWindow(tab);
+      // The tabs a group left behind holds besides this one.
+      const leftovers = existing?.leftBehind
+        ? (await this.chrome.tabs.query({ groupId: existing.groupId }).catch(() => []))
+            .map((other) => other.id)
+            .filter((id): id is number => id !== undefined && id !== tabId)
+        : [];
+      // A group of this indicator's, even one left behind, is never the
+      // person's to go back to.
       const restoreGroupId =
-        tab.groupId !== NO_GROUP && tab.groupId !== existing ? tab.groupId : null;
+        tab.groupId !== NO_GROUP &&
+        tab.groupId !== existing?.groupId &&
+        !(await this.isOurs(tab.groupId))
+          ? tab.groupId
+          : null;
       const restoreGroup = restoreGroupId === null ? null : await this.lookIfOnly(tab);
       let groupId: number;
       try {
         groupId =
           existing !== null
-            ? await this.edit(() => this.chrome.tabs.group({ groupId: existing, tabIds: [tabId] }))
+            ? await this.edit(() =>
+                this.chrome.tabs.group({ groupId: existing.groupId, tabIds: [tabId] }),
+              )
             : await this.newGroup(tabId, tab.windowId);
       } catch {
         // A tab in a popup or app window, or one closed meanwhile, or a group
@@ -178,6 +210,67 @@ export class TabGroup {
         moved && moved.windowId === tab.windowId && moved.index !== tab.index ? tab.index : null;
       this.indicated.set(tabId, { groupId, restoreGroupId, restoreGroup, restoreIndex });
       this.changed();
+      // A group left behind that this tab now holds: the tabs left in it,
+      // and any other group left behind in the window, leave unless an agent
+      // takes them within the release delay.
+      if (existing?.leftBehind) this.tidyLater(tab.windowId, groupId, leftovers);
+    });
+  }
+
+  private tidyLater(windowId: number, groupId: number, leftovers: number[]): void {
+    this.schedule(() => {
+      void this.run(async () => {
+        const live = new Set(this.controlled());
+        const left: number[] = [];
+        for (const tabId of leftovers) {
+          if (this.indicated.has(tabId) || live.has(tabId)) continue;
+          const tab = await this.chrome.tabs.get(tabId).catch(() => null);
+          if (tab?.groupId === groupId) left.push(tabId);
+        }
+        if (left.length > 0)
+          await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+        await this.dissolveLeftBehind(windowId);
+      });
+    }, this.options.releaseDelayMs);
+  }
+
+  /** A group was made or changed (tabGroups.onCreated, onUpdated). One of
+   * this indicator's that Chrome opened again (restoring a session, or the
+   * person opening it from their saved groups) holds no controlled tab: it is
+   * dissolved, unless an agent takes one of its tabs within the release
+   * delay. */
+  appeared(group: { id: number; title?: string; color?: TabGroupColor }): void {
+    if (this.disposed || group.title !== this.title || group.color !== this.options.color) return;
+    this.schedule(() => {
+      void this.run(async () => {
+        if (await this.isOurs(group.id)) await this.dissolveIfLeftBehind(group.id);
+      });
+    }, this.options.releaseDelayMs);
+  }
+
+  /** The person turned the group off: every tab in it goes back as when
+   * control ends, and nothing changes the tab strip afterwards. */
+  dispose(): Promise<void> {
+    for (const timer of [...this.releases.values(), ...this.retries.values()]) this.cancel(timer);
+    this.releases.clear();
+    this.retries.clear();
+    return this.run(async () => {
+      const groups = new Set([...this.indicated.values()].map((entry) => entry.groupId));
+      for (const [tabId, entry] of this.indicated) {
+        await this.putBack(tabId, entry).catch(() =>
+          this.edit(() => this.chrome.tabs.ungroup([tabId])).catch(() => undefined),
+        );
+      }
+      this.indicated.clear();
+      this.declined.clear();
+      this.controlled = () => [];
+      this.changed();
+      // Without the permission Chrome hides tabGroups, so the groups are
+      // dissolved through the tabs they hold: tabs opened from controlled
+      // tabs, or controlled ones not yet shown, leave too.
+      for (const groupId of groups) await this.dissolveIfLeftBehind(groupId);
+      await this.dissolveLeftBehind();
+      this.disposed = true;
     });
   }
 
@@ -216,7 +309,12 @@ export class TabGroup {
       const hadDecline = this.declined.delete(tabId);
       const entry = this.indicated.get(tabId);
       if (!entry) {
-        if (hadDecline) this.changed();
+        if (hadDecline) {
+          this.changed();
+          // The person may have dragged it back into a group of this
+          // indicator's, which nothing else holds now.
+          await this.dissolveLeftBehind();
+        }
         return;
       }
       this.indicated.delete(tabId);
@@ -240,6 +338,7 @@ export class TabGroup {
         this.changed();
       }
       await this.dissolveIfUnused(entry.groupId);
+      await this.dissolveLeftBehind();
     });
   }
 
@@ -256,6 +355,7 @@ export class TabGroup {
       this.indicated.delete(tabId);
       this.changed();
       await this.dissolveIfUnused(entry.groupId);
+      await this.dissolveLeftBehind();
     });
   }
 
@@ -274,6 +374,11 @@ export class TabGroup {
       } else {
         this.indicated.delete(tabId);
         this.declined.add(tabId);
+        this.changed();
+        // Its last controlled tab gone, the group goes, with tabs opened from
+        // it or dragged into it.
+        await this.dissolveIfUnused(entry.groupId);
+        return;
       }
       this.changed();
     });
@@ -282,31 +387,27 @@ export class TabGroup {
   /**
    * A new run carries on with the state the last one recorded: tabs no
    * longer controlled leave the group and go back where they were;
-   * controlled tabs get the indicator. A recorded group that is gone means
-   * Chrome restarted and restored its groups with new ids: then groups with
-   * this title and colour that hold no controlled tab are dissolved.
-   * `controlled` is read once the record is, so a tab attached meanwhile
-   * counts.
+   * controlled tabs get the indicator. Groups with this title and colour
+   * that hold no controlled tab (left by an earlier run, or restored by
+   * Chrome with new ids) are dissolved. `controlled` is read once the record
+   * is, so a tab attached meanwhile counts.
    */
   resume(
     recorded: TabGroupState | null | Promise<TabGroupState | null>,
     controlled: () => Iterable<number>,
   ): Promise<void> {
+    this.controlled = controlled;
     return this.run(async () => {
       const state = await Promise.resolve(recorded).catch(() => null);
       const live = new Set(controlled());
-      let lost = false;
       for (const [tab, entry] of Object.entries(state?.tabs ?? {})) {
         const tabId = Number(tab);
-        if (!(await this.isOurs(entry.groupId))) {
-          lost = true;
-          continue;
-        }
+        if (!(await this.isOurs(entry.groupId))) continue;
         const current = await this.chrome.tabs.get(tabId).catch(() => null);
         if (current?.groupId === entry.groupId) this.indicated.set(tabId, entry);
       }
       for (const tabId of state?.declined ?? []) if (live.has(tabId)) this.declined.add(tabId);
-      if (lost) await this.dissolveLeftBehind();
+      await this.dissolveLeftBehind();
       this.changed();
     }).then(async () => {
       // Read again: a tab attached or detached while the record was checked
@@ -368,7 +469,13 @@ export class TabGroup {
     const tab = await this.chrome.tabs.get(tabId).catch(() => null);
     if (!tab || tab.groupId !== entry.groupId) return;
     const restoreGroupId = entry.restoreGroupId;
-    if (restoreGroupId !== null && (await this.exists(restoreGroupId))) {
+    // A record from before groups of this indicator's were never restore
+    // groups may name one.
+    if (
+      restoreGroupId !== null &&
+      !(await this.isOurs(restoreGroupId)) &&
+      (await this.exists(restoreGroupId))
+    ) {
       await this.edit(() => this.chrome.tabs.group({ groupId: restoreGroupId, tabIds: [tabId] }));
       return;
     }
@@ -381,8 +488,10 @@ export class TabGroup {
       const moved = await this.chrome.tabs.get(tabId);
       if (moved.groupId !== NO_GROUP) await this.edit(() => this.chrome.tabs.ungroup([tabId]));
     }
-    if (entry.restoreGroup)
-      await this.rejoin(tabId, tab.windowId, null, entry.restoreGroup, tab.active ?? false);
+    // A record from before may hold the look of a group of this indicator's.
+    const look = entry.restoreGroup;
+    if (look && !(look.title === this.title && look.color === this.options.color))
+      await this.rejoin(tabId, tab.windowId, null, look, tab.active ?? false);
   }
 
   /** Puts the tab in the person's group it came from, or makes that group
@@ -404,52 +513,97 @@ export class TabGroup {
     );
     // Collapsing the group of the active tab would make another tab active.
     const shown = active ? { ...look, collapsed: false } : look;
-    await this.edit(() => this.chrome.tabGroups.update(made, shown)).catch(() => undefined);
+    await this.edit(() => this.chrome.tabGroups.update(made, shown)).catch(async () => {
+      // An untitled group is not theirs (Chrome hides tabGroups once the
+      // person removes the permission): the tab is just ungrouped.
+      await this.edit(() => this.chrome.tabs.ungroup([tabId])).catch(() => undefined);
+    });
   }
 
-  private exists(groupId: number): Promise<boolean> {
-    return this.chrome.tabGroups.get(groupId).then(
-      () => true,
-      () => false,
-    );
+  private async exists(groupId: number): Promise<boolean> {
+    if ((await this.group(groupId)) !== null) return true;
+    // Chrome hides tabGroups once the person removes the permission; the
+    // tabs API still tells.
+    const tabs = await this.chrome.tabs.query({ groupId }).catch(() => []);
+    return tabs.length > 0;
   }
 
-  /** Dissolves groups with this title and colour holding no controlled tab. */
-  private async dissolveLeftBehind(): Promise<void> {
-    const groups = await this.chrome.tabGroups
-      .query({ title: this.title, color: this.options.color })
-      .catch(() => []);
-    for (const group of groups) {
-      const tabs = await this.chrome.tabs.query({ groupId: group.id }).catch(() => []);
-      if (tabs.some((tab) => tab.id !== undefined && this.indicated.has(tab.id))) continue;
-      const left = tabs.map((tab) => tab.id).filter((id): id is number => id !== undefined);
-      if (left.length > 0)
-        await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+  private async group(groupId: number): Promise<GroupLook | null> {
+    try {
+      return await this.chrome.tabGroups.get(groupId);
+    } catch {
+      return null;
     }
+  }
+
+  /** This indicator's groups, in the window or in every window. */
+  private async ours(windowId?: number): Promise<number[]> {
+    try {
+      const query = { title: this.title, color: this.options.color };
+      const groups = await this.chrome.tabGroups.query(
+        windowId === undefined ? query : { ...query, windowId },
+      );
+      return groups
+        .filter(
+          (group) =>
+            (group.title ?? this.title) === this.title &&
+            (group.color ?? this.options.color) === this.options.color,
+        )
+        .map((group) => group.id);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Dissolves this indicator's groups (in the window, or in every window)
+   * that hold no controlled tab. */
+  private async dissolveLeftBehind(windowId?: number): Promise<void> {
+    for (const groupId of await this.ours(windowId)) await this.dissolveIfLeftBehind(groupId);
+  }
+
+  /** Dissolves the group, with any tab the person dragged into it, unless it
+   * holds a controlled tab (one shown, or one an agent took whose turn to be
+   * shown has not come yet). */
+  private async dissolveIfLeftBehind(groupId: number): Promise<void> {
+    const ids = (await this.chrome.tabs.query({ groupId }).catch(() => []))
+      .map((tab) => tab.id)
+      .filter((id): id is number => id !== undefined);
+    // A controlled tab the person took out of the group does not hold one
+    // they drag it back into.
+    const live = new Set(this.controlled());
+    const held = (tabId: number) =>
+      this.indicated.has(tabId) || (live.has(tabId) && !this.declined.has(tabId));
+    if (ids.some(held)) return;
+    if (ids.length > 0) await this.edit(() => this.chrome.tabs.ungroup(ids)).catch(() => undefined);
   }
 
   /** Whether the group exists with this indicator's title and colour. */
   private async isOurs(groupId: number): Promise<boolean> {
-    const group = await this.chrome.tabGroups.get(groupId).catch(() => null);
+    const group = await this.group(groupId);
     return group?.title === this.title && group.color === this.options.color;
   }
 
-  private async groupInWindow(windowId: number): Promise<number | null> {
+  /** The window's group: the one its controlled tabs are in, or else the
+   * tab's own group or another in its window with this title and colour,
+   * left behind. */
+  private async groupInWindow(
+    tab: GroupedTab,
+  ): Promise<{ groupId: number; leftBehind: boolean } | null> {
     const groups = new Set([...this.indicated.values()].map((entry) => entry.groupId));
     for (const groupId of groups) {
       const tabs = await this.chrome.tabs.query({ groupId }).catch(() => []);
-      if (tabs.some((tab) => tab.windowId === windowId)) return groupId;
+      if (tabs.some((other) => other.windowId === tab.windowId))
+        return { groupId, leftBehind: false };
     }
-    return null;
+    if (tab.groupId !== NO_GROUP && (await this.isOurs(tab.groupId)))
+      return { groupId: tab.groupId, leftBehind: true };
+    const [left] = await this.ours(tab.windowId);
+    return left === undefined ? null : { groupId: left, leftBehind: true };
   }
 
   private async dissolveIfUnused(groupId: number): Promise<void> {
     if ([...this.indicated.values()].some((entry) => entry.groupId === groupId)) return;
-    const left = (await this.chrome.tabs.query({ groupId }).catch(() => []))
-      .map((tab) => tab.id)
-      .filter((id): id is number => id !== undefined);
-    if (left.length > 0)
-      await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+    await this.dissolveIfLeftBehind(groupId);
   }
 
   private async edit<T>(change: () => Promise<T>): Promise<T> {
@@ -479,9 +633,11 @@ export class TabGroup {
   }
 
   private run(work: () => Promise<void>): Promise<void> {
-    const next = this.queue.then(work).catch((error: unknown) => {
-      console.warn("could not update the controlled tabs' group", error);
-    });
+    const next = this.queue
+      .then(() => (this.disposed ? undefined : work()))
+      .catch((error: unknown) => {
+        console.warn("could not update the controlled tabs' group", error);
+      });
     this.queue = next;
     return next;
   }

@@ -8,6 +8,7 @@ import {
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,
+  microphoneSilenceWatch,
   tidyLiveText,
   tidyPartialText,
   useRecordingModels,
@@ -51,6 +52,21 @@ import {
   useMeetingRecorder,
   type MeetingRecorder,
 } from "./recorder";
+import { LabelText } from "../timeline/label-text";
+
+/** What {@link MeetingsListProps.renderEmpty} gets. */
+export type MeetingsListEmptyState = {
+  /** `recordingOff` replaces the recorder here, so the list can't suggest recording one. */
+  recordingOff: boolean;
+};
+
+/** What {@link MeetingsListProps.renderError} gets. */
+export type MeetingsListErrorState = {
+  /** Why the list couldn't load. */
+  error: Error;
+  /** Load the list again, and call `onRefresh`, as pulling the list does. */
+  retry: () => Promise<void>;
+};
 
 export type MeetingsListProps = {
   /** The SDK client. The `OpenGeniProvider`'s client otherwise. */
@@ -78,6 +94,18 @@ export type MeetingsListProps = {
   recordingOff?: ReactNode;
   /** Above the recorder, scrolled with the list. */
   header?: ReactNode;
+  /**
+   * Shown instead of the list's own line when there are no meetings yet, for
+   * example your app's empty state. Return null to show nothing.
+   */
+  renderEmpty?: (state: MeetingsListEmptyState) => ReactNode;
+  /**
+   * Shown instead of the list's own line when the meetings couldn't load and
+   * none are shown, for example your app's error state with a retry button.
+   * Return null to show nothing. Once some meetings have loaded, a later failed
+   * refresh keeps showing them.
+   */
+  renderError?: (state: MeetingsListErrorState) => ReactNode;
   /**
    * The screen is in front. Pass your navigator's focus (`useIsFocused()`) so
    * the list refreshes when the person comes back to it.
@@ -110,6 +138,8 @@ export function MeetingsList({
   liveTranscriptDefault,
   recordingOff,
   header,
+  renderEmpty,
+  renderError,
   focused,
   onRefresh,
   bottomInset = 0,
@@ -140,6 +170,9 @@ export function MeetingsList({
     () => Promise.all([refreshList(), Promise.resolve(hostRefresh.current?.())]),
     [refreshList],
   );
+  const retry = useCallback(async () => {
+    await refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
     if (focused) void refreshAll();
@@ -208,46 +241,58 @@ export function MeetingsList({
           }
         />
       ) : null}
-      <Text
-        accessibilityRole="header"
-        style={{
-          ...fontStyle(theme, 600),
-          fontSize: 12,
-          color: c["fg-muted"],
-          marginTop: 24,
-          marginBottom: 4,
-          paddingHorizontal: 4,
-        }}
-      >
-        {msg("native.meetings.meetingsList.recent")}
-      </Text>
+      {/* The heading names a list, so it shows only over meetings: never over the
+          loading spinner, an empty or failed list, or the host's own states. */}
+      {list.recordings.length > 0 ? (
+        <Text
+          accessibilityRole="header"
+          style={{
+            ...fontStyle(theme, 600),
+            fontSize: 12,
+            color: c["fg-muted"],
+            marginTop: 24,
+            marginBottom: 4,
+            paddingHorizontal: 4,
+          }}
+        >
+          {msg("native.meetings.meetingsList.recent")}
+        </Text>
+      ) : null}
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
       ) : list.error && list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            color: c.danger,
-            padding: 4,
-          }}
-        >
-          {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
-        </Text>
+        renderError ? (
+          renderError({ error: list.error, retry })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              color: c.danger,
+              padding: 4,
+            }}
+          >
+            {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
+          </Text>
+        )
       ) : list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            lineHeight: 20,
-            color: c["fg-muted"],
-            padding: 4,
-          }}
-        >
-          {recordingOff
-            ? msg("meetings.listPage.noMeetingsYet")
-            : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
-        </Text>
+        renderEmpty ? (
+          renderEmpty({ recordingOff: Boolean(recordingOff) })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              lineHeight: 20,
+              color: c["fg-muted"],
+              padding: 4,
+            }}
+          >
+            {recordingOff
+              ? msg("meetings.listPage.noMeetingsYet")
+              : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
+          </Text>
+        )
       ) : (
         <View
           style={{
@@ -343,8 +388,8 @@ function MeetingRow(props: {
       })}
     >
       <View style={{ flex: 1, gap: 3 }}>
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{
             ...fontStyle(theme, 500),
             fontSize: 15,
@@ -353,13 +398,13 @@ function MeetingRow(props: {
           }}
         >
           {meetingTitle(recording, msg)}
-        </Text>
+        </LabelText>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {recording.visibility === "private" ? (
-            <Icon name="lock" size={11} color={c["fg-subtle"]} />
+            <Icon scaleWithText name="lock" size={11} color={c["fg-subtle"]} />
           ) : null}
-          <Text
-            numberOfLines={2}
+          <LabelText
+            lines={2}
             style={{
               ...fontStyle(theme),
               fontSize: 13,
@@ -368,7 +413,7 @@ function MeetingRow(props: {
             }}
           >
             {facts.join(" · ")}
-          </Text>
+          </LabelText>
         </View>
       </View>
       {props.live ? (
@@ -380,7 +425,7 @@ function MeetingRow(props: {
           spinning={status.tone === "progress"}
         />
       ) : null}
-      <Icon name="chevron-right" size={14} color={c["fg-subtle"]} />
+      <Icon scaleWithText name="chevron-right" size={14} color={c["fg-subtle"]} />
     </Pressable>
   );
 }
@@ -566,7 +611,7 @@ function RecorderCard({
               backgroundColor: pressed ? withAlpha(c["danger-fill"], 0.85) : c["danger-fill"],
             })}
           >
-            <Icon name="mic" size={20} color={c["danger-fg"]} />
+            <Icon scaleWithText name="mic" size={20} color={c["danger-fg"]} />
             <Text
               style={{
                 ...fontStyle(theme, 600),
@@ -963,13 +1008,6 @@ function LivePreview({ recorder }: { recorder: MeetingRecorder }) {
   );
 }
 
-/* The microphone's level, read a few times a second; a flat bar while paused. */
-// Input levels are RMS x 4. A working microphone's own noise stays well above
-// this (about -112 dBFS) even in a quiet room between sentences; a muted,
-// blocked or broken one delivers digital silence.
-const SILENT_LEVEL = 0.00001;
-const SILENT_AFTER_MS = 10_000;
-
 /**
  * True once a running recording has heard nothing at all since it started or
  * resumed. A microphone that has delivered sound is working, so a pause in
@@ -986,14 +1024,13 @@ function useSilentMicrophone(recorder: MeetingRecorder, active: boolean): boolea
       setSilent(false);
       return;
     }
-    const since = Date.now();
+    // The same rule as the web recorder's: digital silence from the start,
+    // held for a few seconds.
+    const watch = microphoneSilenceWatch(Date.now());
     const timer = setInterval(() => {
-      if ((levels()[0] ?? 0) > SILENT_LEVEL) {
-        setSilent(false);
-        clearInterval(timer);
-        return;
-      }
-      setSilent(Date.now() - since > SILENT_AFTER_MS);
+      const silence = watch(levels()[0], Date.now());
+      setSilent(silence === "silent");
+      if (silence === "heard") clearInterval(timer);
     }, 500);
     return () => clearInterval(timer);
   }, [checking, levels]);

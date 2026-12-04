@@ -1,6 +1,9 @@
 export * from "./billing-credit-notifications";
 export { readSessionAttachmentFiles } from "./domain/session-file-access";
 export {
+  assertCompatibleModelBaseUrlAllowed,
+  COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
+  compatibleModelBaseUrlRefusal,
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
@@ -90,6 +93,7 @@ export * from "./recording-transcription";
 export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
 export * from "./side-feature-availability";
@@ -170,6 +174,7 @@ export * from "./domain/automation-templates";
 export * from "./domain/agents";
 export * from "./agent-templates";
 export * from "./app-templates";
+export * from "./domain/ready-made-setup-readiness";
 export * from "./domain/org-agent-config";
 export * from "./domain/org-agents";
 export * from "./domain/org-agent-runs-on";

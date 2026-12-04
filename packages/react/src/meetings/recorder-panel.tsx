@@ -47,7 +47,7 @@ import { Input } from "../ui/input";
 import { Notice } from "../ui/notice";
 import { cn } from "../app/lib/utils";
 
-import { formatClock, ownerLiveLaneName } from "../recordings";
+import { formatClock, microphoneSilenceWatch, ownerLiveLaneName, uploadWait } from "../recordings";
 import type { MeetingRecorder, MeetingStartRequest } from "./recorder-context";
 import { canStartRecording } from "./recorder-state";
 import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-transcript";
@@ -160,10 +160,18 @@ export function uploadLine(
     return msg("meetings.recorderPanel.uploadFailedMessage", { message: upload.failed.message });
   if (upload?.finalized) return msg("meetings.recorderPanel.uploaded");
   if (upload?.discarded) return msg("meetings.recorderPanel.nothingWasRecordedSoNo");
-  if (!online || upload?.retryingAfterError) {
+  // Offline only when it is; an upload refused while online is kept here and
+  // retried, and never blamed on the connection.
+  const waiting = uploadWait(upload, online);
+  if (waiting === "offline") {
     return capturing
       ? msg("meetings.recorderPanel.notUploadingNoConnectionRecording")
       : msg("meetings.recorderPanel.notUploadingNoConnectionThe");
+  }
+  if (waiting === "blocked") {
+    return capturing
+      ? msg("meetings.recorderPanel.cantUploadRightNowRecording")
+      : msg("meetings.recorderPanel.cantUploadRightNowThe");
   }
   if (recorder.state === "paused")
     return msg("meetings.recorderPanel.nothingIsRecordedWhilePaused");
@@ -206,6 +214,44 @@ export function lostTrack(
 ): MeetingRecorder["tracks"][number] | null {
   if (recorder.state !== "recording" && recorder.state !== "paused") return null;
   return recorder.tracks.find((track) => track.lost) ?? null;
+}
+
+/**
+ * True once the microphone has delivered nothing but digital silence since
+ * the recording started or resumed ({@link microphoneSilenceWatch}): it is
+ * muted, switched off by the system, or not the one the person speaks into.
+ * Once it has delivered any sound it is working, and a long pause in the
+ * conversation never counts. Tab or computer audio is often silent, so only
+ * the microphone is watched.
+ */
+export function useSilentMicrophone(
+  recorder: Pick<MeetingRecorder, "state" | "tracks" | "levels">,
+): boolean {
+  const microphone = recorder.tracks.find((track) => track.source === "microphone");
+  const trackNumber =
+    recorder.state === "recording" && microphone && !microphone.lost
+      ? microphone.trackNumber
+      : null;
+  const levels = recorder.levels;
+  const [silent, setSilent] = useState(false);
+  useEffect(() => {
+    if (trackNumber === null) {
+      setSilent(false);
+      return;
+    }
+    const watch = microphoneSilenceWatch(Date.now());
+    const timer = setInterval(() => {
+      // No level at all means the browser can't meter this track (no audio
+      // graph), which says nothing about the microphone.
+      const level = levels()[trackNumber];
+      if (level === undefined) return;
+      const silence = watch(level, Date.now());
+      setSilent(silence === "silent");
+      if (silence === "heard") clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [trackNumber, levels]);
+  return silent;
 }
 
 /** Whether every track's source went away, so nothing is being recorded. */
@@ -364,9 +410,29 @@ function RecorderStatusLine({
 }) {
   const msg = useOpenGeniText();
   const recovered = useRecoveredTrack(recorder, msg);
+  const silent = useSilentMicrophone(recorder);
   const [opening, setOpening] = useState(false);
   const lost = recorder.upload?.failed ? null : lostTrack(recorder);
   if (!lost) {
+    if (silent && !recorder.upload?.failed) {
+      return (
+        <p
+          className="mt-3 flex min-w-0 items-start gap-2 text-xs leading-4.5 font-medium text-fg-label"
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            aria-hidden="true"
+            className="mt-1.5 size-1.5 shrink-0 rounded-full bg-status-waiting"
+          />
+          <span>
+            {recorder.systemAudioKind === "desktop"
+              ? msg("meetings.recorderPanel.noSoundReachesTheMicrophoneApp")
+              : msg("meetings.recorderPanel.noSoundReachesTheMicrophone")}
+          </span>
+        </p>
+      );
+    }
     if (!recovered || recorder.upload?.failed) {
       const line = quiet && !stalled ? null : uploadLine(recorder, online, msg);
       if (!line) return null;
@@ -449,11 +515,9 @@ function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** True while audio is waiting on this device because the connection is down. */
+/** True while audio is waiting on this device: offline, or online but refused for now. */
 export function uploadStalled(recorder: MeetingRecorder, online: boolean): boolean {
-  const upload = recorder.upload;
-  if (upload?.failed || upload?.finalized || upload?.discarded) return false;
-  return !online || Boolean(upload?.retryingAfterError);
+  return uploadWait(recorder.upload, online) !== null;
 }
 
 /** Whether the browser says it's online, kept current. */

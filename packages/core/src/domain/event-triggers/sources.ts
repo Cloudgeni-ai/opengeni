@@ -142,7 +142,10 @@ export async function requireEventSource(
   return source;
 }
 
-export function eventSourceForClient(source: EventSourceRecord, baseUrl: string): EventSource {
+export function eventSourceForClient(
+  source: EventSourceRecord & { triggersBlocked?: true },
+  baseUrl: string,
+): EventSource {
   return {
     id: source.id,
     workspaceId: source.workspaceId,
@@ -156,6 +159,7 @@ export function eventSourceForClient(source: EventSourceRecord, baseUrl: string)
     statusReason: source.statusReason,
     statusReasonCode: source.statusReasonCode,
     statusReasonDetail: source.statusReasonDetail,
+    ...(source.triggersBlocked ? { triggersBlocked: true as const } : {}),
     webhookUrl:
       source.kind === "webhook" && source.routeId
         ? eventSourceWebhookUrl(baseUrl, source.routeId)

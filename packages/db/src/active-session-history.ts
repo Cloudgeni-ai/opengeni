@@ -147,6 +147,8 @@ export type ActiveSessionHistoryRow = {
   turnId: string | null;
   item: Record<string, unknown>;
   providerArtifactInvalidatedAt: Date | null;
+  /** When the row was stored; absent from rows built outside the database. */
+  createdAt?: Date;
 };
 
 /** How an over-limit history was bounded for compaction. */
@@ -717,6 +719,7 @@ async function pageActiveHistory(
       elided: boolean;
       itemCodecVersion: number | null;
       providerArtifactInvalidatedAt: Date | null;
+      createdAt: Date;
     }> = await scopedDb
       .select({
         id: history.id,
@@ -726,6 +729,7 @@ async function pageActiveHistory(
         elided,
         itemCodecVersion: history.itemCodecVersion,
         providerArtifactInvalidatedAt: history.providerArtifactInvalidatedAt,
+        createdAt: history.createdAt,
       })
       .from(history)
       .where(

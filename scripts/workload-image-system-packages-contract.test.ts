@@ -50,7 +50,7 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
     !api.includes("TESSDATA_PREFIX=") &&
     api.includes("apt-get install -y --no-install-recommends docker-ce-cli") &&
     api.includes("docker --version") &&
-    worker.startsWith("FROM oven/bun:${BUN_VERSION}-slim AS worker") &&
+    worker.startsWith("FROM server-runtime-base AS worker") &&
     aptTransactions(worker) === 1 &&
     worker.includes(
       "apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng",
@@ -74,7 +74,9 @@ describe("workload image system package contract", () => {
     expect(builder).toContain("COPY --from=workspace-manifests / /app/");
     expect(builder).toContain("bun run --cwd apps/web build");
     expect(builder).toContain("bun build apps/web/src/server.ts --target=bun");
-    expect(runtime).toStartWith("FROM oven/bun:${BUN_VERSION} AS web");
+    expect(runtime).toStartWith("FROM server-runtime-base AS web");
+    // Web inherits its whole runtime base, which must not need emulation either.
+    expect(stage(dockerfile, "server-runtime-base")).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toContain("node_modules");
     expect(runtime).toContain("/app/apps/web/dist ./apps/web/dist");
@@ -119,13 +121,13 @@ describe("workload image system package contract", () => {
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingApiDockerCli)).toBe(false);
 
     const duplicateApiTransaction = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS api\n",
-      "FROM oven/bun:${BUN_VERSION}-slim AS api\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
+      "FROM server-runtime-base AS api\n",
+      "FROM server-runtime-base AS api\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(duplicateApiTransaction)).toBe(false);
 
     const inheritedWorkerCommonInstall = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\n",
+      "FROM server-runtime-base AS worker\n",
       "FROM base AS worker\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedWorkerCommonInstall)).toBe(false);
@@ -137,8 +139,8 @@ describe("workload image system package contract", () => {
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingWorkerSourceControlTools)).toBe(false);
 
     const duplicateWorkerTransaction = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\n",
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
+      "FROM server-runtime-base AS worker\n",
+      "FROM server-runtime-base AS worker\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(duplicateWorkerTransaction)).toBe(false);
   });

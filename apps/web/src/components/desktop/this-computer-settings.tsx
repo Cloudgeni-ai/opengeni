@@ -352,7 +352,13 @@ function useScreenSharedHere(
 }
 
 /** Computer use on this computer: the switch for it, then what agents may do here. */
-export function ThisComputerAgentSettings({ className }: { className?: string }) {
+export function ThisComputerAgentSettings({
+  className,
+  title,
+}: {
+  className?: string;
+  title?: string;
+}) {
   const desktop = useDesktopThisComputer();
   const caps = useComputerCapabilities();
   const status = desktop?.computer.status ?? null;
@@ -427,6 +433,7 @@ export function ThisComputerAgentSettings({ className }: { className?: string })
   return (
     <Section
       variant="group"
+      title={title}
       className={className}
       description={switchable && caps.bridge ? RESTARTS_HERE : undefined}
     >
@@ -459,28 +466,15 @@ export function ThisComputerAgentSettings({ className }: { className?: string })
           )
         }
       >
-        {view.kind !== "on" ? null : firstMissing ? (
+        {view.kind === "on" && firstMissing ? (
           // Not an error: a calm line naming what's missing. The Computer use
           // row above has the one Open System Settings for it, which asks for
-          // these in turn.
+          // these in turn. Once allowed, they show once, in the permissions list.
           <SettingRow
             label={missingPermissionNames(screenMissing)}
             description="Not allowed yet."
           />
-        ) : (
-          view.permissions.map((permission) => {
-            const row =
-              SCREEN_PERMISSION_ROWS[permission.id as keyof typeof SCREEN_PERMISSION_ROWS];
-            return (
-              <SettingRow
-                key={permission.id}
-                label={row.label}
-                description={row.description}
-                control={<Allowed />}
-              />
-            );
-          })
-        )}
+        ) : null}
       </SettingRow>
       <SettingRow
         label="Google Chrome"
@@ -568,7 +562,7 @@ export function ThisComputerMicrophoneSettings({
   const pending = caps.saving === "microphone";
   const detection = meetings.status;
   return (
-    <Section variant="group" title="Voice" className={className}>
+    <Section variant="group" title="Microphone and calls" className={className}>
       <SettingRow
         label="Microphone"
         description={
@@ -588,7 +582,8 @@ export function ThisComputerMicrophoneSettings({
           />
         }
       >
-        {on && permission !== "unknown" ? (
+        {/* On a Mac only while it is missing: once allowed, the permissions list says so. */}
+        {on && permission !== "unknown" && (permission !== "granted" || platform !== "macos") ? (
           <PermissionRow
             label="Microphone access"
             description={

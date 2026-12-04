@@ -29,11 +29,12 @@ import {
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
+import { useListSearch } from "@opengeni/react/app/lib/list-search";
+import { useLocation } from "@opengeni/react/app/lib/navigation";
 
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
 import {
-  IdentityPage,
   InstructionsEditPage,
   InstructionsHistoryPage,
   InstructionsPage,
@@ -41,14 +42,23 @@ import {
   useWorkspaceInstructions,
 } from "./knowledge-instructions";
 import {
+  PersonalInstructionsEditPage,
+  PersonalInstructionsHistoryPage,
+  PersonalInstructionsTabBody,
+  usePersonalInstructions,
+} from "./personal-instructions-pages";
+import { InstructionsScopeSwitch } from "./personal-instructions-panel";
+import {
   AGENT_LEARNING_TITLE,
   learningSummary,
   reviewEmptyLine,
   useLearningDefaults,
 } from "./knowledge-learning";
 import {
-  initialLibraryView,
+  LIBRARY_SEARCH_PARAMS,
   libraryFilesView,
+  librarySearchFromView,
+  libraryViewFromSearch,
   LibraryTab,
   type EntryRowActions,
   type LibraryView,
@@ -56,6 +66,9 @@ import {
 import {
   entrySearch,
   keepAgentContext,
+  knowledgeLibraryKey,
+  parseKnowledgeSearch,
+  showsLibraryList,
   useKnowledgeNavigation,
   type KnowledgeSearch,
   type KnowledgeTab,
@@ -115,7 +128,22 @@ export function KnowledgePage({
   // goes back to that agent.
   const fromAgentId = search.entry ? (search.agent ?? null) : null;
   const fromAgent = useAgent(workspaceId, fromAgentId).agent ?? null;
-  const [library, setLibrary] = useState<LibraryView>(() => initialLibraryView());
+  // The Library's search and filters are the address's, so Back (the
+  // browser's or a back link) from an entry finds them again.
+  // Whether the list shows is read from the same address the hook reads: the
+  // router moves its location a render before the route's search follows, and
+  // in that render an entry's address must not count as an empty Library.
+  const location = useLocation();
+  const librarySearch = useListSearch(knowledgeLibraryKey(workspaceId), LIBRARY_SEARCH_PARAMS, {
+    active: showsLibraryList(parseKnowledgeSearch(location.search)),
+  });
+  const library = libraryViewFromSearch(librarySearch.values);
+  const setLibraryValues = librarySearch.set;
+  const setLibrary = useCallback(
+    (next: LibraryView | ((current: LibraryView) => LibraryView)) =>
+      setLibraryValues(librarySearchFromView(typeof next === "function" ? next(library) : next)),
+    [library, setLibraryValues],
+  );
   const [refresh, setRefresh] = useState(0);
   const changed = useCallback(() => setRefresh((value) => value + 1), []);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -123,21 +151,19 @@ export function KnowledgePage({
   const [libraryEmpty, setLibraryEmpty] = useState(false);
 
   // Old links: Files is a Library filter now, the Review flag is a tab. A
-  // scope link (Organization documents) opens the Library filtered to it.
+  // scope link (Organization documents) is the Library's own scope filter.
   const legacyFiles = search.view === "files";
   const legacyReview = search.review === true && search.view !== "review";
-  const scopeLink = search.scope;
   useEffect(() => {
     if (legacyFiles) {
       setLibrary(libraryFilesView);
       nav.replace(search.file ? { file: search.file } : {});
     } else if (legacyReview) {
       nav.replace({ view: "review" });
-    } else if (scopeLink) {
-      setLibrary((current) => ({ ...current, scope: scopeLink }));
-      nav.replace({});
     }
-  }, [legacyFiles, legacyReview, scopeLink, nav, search.file]);
+    // setLibrary changes with the Library's values; this runs for the old link only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [legacyFiles, legacyReview, nav, search.file]);
 
   const tab: KnowledgeTab =
     search.view === "instructions" || search.view === "review" || legacyReview
@@ -158,6 +184,10 @@ export function KnowledgePage({
   });
   const shared = useLearningDefaults(workspaceId, "workspace");
   const instructions = useWorkspaceInstructions(workspaceId);
+  // A Personal workspace is already the person's own: no Personal switch.
+  const personalInstructions = usePersonalInstructions(workspaceId, !personal);
+  const showPersonalInstructions = !personal && search.instructions === "personal";
+  const backToPersonalInstructions = () => nav.showTab("instructions", { personal: true });
   const archive = useArchiveKnowledge(workspaceId, changed);
 
   const createScope: KnowledgeEntryScope =
@@ -311,15 +341,6 @@ export function KnowledgePage({
         />
       );
     }
-    if (search.page === "identity") {
-      return (
-        <IdentityPage
-          workspaceId={workspaceId}
-          canManageOrganization={canWriteOrganization}
-          onBack={() => nav.showTab("instructions")}
-        />
-      );
-    }
     if (search.page === "edit-instructions" && canEditInstructions) {
       return (
         <InstructionsEditPage
@@ -327,6 +348,23 @@ export function KnowledgePage({
           personal={personal}
           instructions={instructions}
           onClose={() => nav.openPage("instructions", { view: "instructions" })}
+        />
+      );
+    }
+    if (search.page === "edit-personal-instructions" && !personal) {
+      return (
+        <PersonalInstructionsEditPage
+          state={personalInstructions}
+          onClose={backToPersonalInstructions}
+        />
+      );
+    }
+    if (search.page === "personal-instructions-history" && !personal) {
+      return (
+        <PersonalInstructionsHistoryPage
+          workspaceId={workspaceId}
+          state={personalInstructions}
+          onClose={backToPersonalInstructions}
         />
       );
     }
@@ -531,17 +569,51 @@ export function KnowledgePage({
           />
         </LineTabsContent>
         <LineTabsContent value="instructions">
-          <InstructionsTab
-            workspaceId={workspaceId}
-            workspaceName={workspaceName}
-            personal={personal}
-            instructions={instructions}
-            onOpenInstructions={withScroll(() =>
-              nav.openPage("instructions", { view: "instructions" }),
-            )}
-            onOpenIdentity={withScroll(() => nav.openPage("identity", { view: "instructions" }))}
-            onGoToLibrary={() => nav.showTab("library")}
-          />
+          {showPersonalInstructions ? (
+            <div className="flex min-w-0 flex-col gap-4 pt-6">
+              <InstructionsScopeSwitch
+                value="personal"
+                onValueChange={(scope) =>
+                  nav.showTab("instructions", { replace: true, personal: scope === "personal" })
+                }
+              />
+              <PersonalInstructionsTabBody
+                state={personalInstructions}
+                onEdit={withScroll(() =>
+                  nav.openPage("edit-personal-instructions", { view: "instructions" }),
+                )}
+                onOpenHistory={withScroll(() =>
+                  nav.openPage("personal-instructions-history", { view: "instructions" }),
+                )}
+              />
+            </div>
+          ) : (
+            <InstructionsTab
+              {...(personal
+                ? {}
+                : {
+                    header: (
+                      <InstructionsScopeSwitch
+                        value="workspace"
+                        onValueChange={(scope) =>
+                          nav.showTab("instructions", {
+                            replace: true,
+                            personal: scope === "personal",
+                          })
+                        }
+                      />
+                    ),
+                  })}
+              workspaceId={workspaceId}
+              workspaceName={workspaceName}
+              personal={personal}
+              instructions={instructions}
+              onOpenInstructions={withScroll(() =>
+                nav.openPage("instructions", { view: "instructions" }),
+              )}
+              onGoToLibrary={() => nav.showTab("library")}
+            />
+          )}
         </LineTabsContent>
         {showReview ? (
           <LineTabsContent value="review" className="pt-6">

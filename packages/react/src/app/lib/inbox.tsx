@@ -16,6 +16,8 @@ import { toast } from "./toast";
 import { useAppContext, type AppContextValue } from "../app-context";
 import { userErrorText } from "../../ui/api-error";
 import { inboxBillingAccountIds } from "./inbox-billing";
+import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
+import { appViewerKey } from "./viewer-key";
 
 /**
  * The inbox as the app shows it: items from chats and notices about something
@@ -56,12 +58,33 @@ export function hasInbox(context: Parameters<typeof accessContextHasInbox>[0]): 
   return accessContextHasInbox(context);
 }
 
+function currentPath(): string {
+  return typeof window === "undefined" ? "" : window.location.pathname;
+}
+
+/** True when `path` is the address of this chat (`…/sessions/<id>`, or a view inside it). */
+function isChatPath(path: string, sessionId: string): boolean {
+  const segments = path.split("/");
+  const at = segments.lastIndexOf(sessionId);
+  return at > 0 && segments[at - 1] === "sessions";
+}
+
 export class InboxStore {
   private state: InboxState = EMPTY;
   private listeners = new Set<() => void>();
-  private inFlight: Promise<void> | null = null;
+  /** The read in flight; it resolves to its items as the API listed them, or null when it failed. */
+  private inFlight: Promise<readonly InboxEntry[] | null> | null = null;
   private generation = 0;
   private active = true;
+  /** When the shown list was read (epoch ms), or null before the first good read. */
+  private loadedAt: number | null = null;
+  /**
+   * The page load's first read, as the API listed it, and the address the
+   * page was at when it started. Only the chat that address opens may take it,
+   * once, moments after it, and only while no later read has started.
+   */
+  private loadRead: { path: string; items: readonly InboxEntry[]; at: number } | null = null;
+  private readsStarted = 0;
   private billingReads = new Map<string, Promise<void>>();
   private readBillingIds = new Set<string>();
 
@@ -82,29 +105,90 @@ export class InboxStore {
   }
 
   refresh = async (): Promise<void> => {
-    if (!this.active) return;
-    if (this.inFlight) return await this.inFlight;
+    await this.read();
+  };
+
+  private read(): Promise<readonly InboxEntry[] | null> {
+    if (!this.active) return Promise.resolve(null);
+    if (this.inFlight) return this.inFlight;
     const request = ++this.generation;
-    this.inFlight = this.client
+    this.readsStarted += 1;
+    // A later read replaces what the page load listed.
+    this.loadRead = null;
+    const path = currentPath();
+    const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
-      .then((data) => {
-        if (request !== this.generation) return;
+      .then((data): readonly InboxEntry[] | null => {
+        if (request !== this.generation) return null;
         // A body without an item list is not an inbox (a proxy or stub answered);
         // treat it like a failed load rather than let the rail badge crash the app.
         if (!Array.isArray(data?.items)) {
           this.set({ error: new Error("The inbox response had no items."), loading: false });
-          return;
+          return null;
         }
         this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
+        this.loadedAt = Date.now();
+        // Only the page load's first read, while no later read has started.
+        if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
+        return data.items;
       })
       .catch((error: unknown) => {
         // Keep the last good list on a transient failure; the page says so.
         if (request === this.generation) this.set({ error, loading: false });
+        return null;
       })
       .finally(() => {
-        this.inFlight = null;
+        if (this.inFlight === read) this.inFlight = null;
       });
-    return await this.inFlight;
+    this.inFlight = read;
+    return read;
+  }
+
+  /**
+   * A reader's first read on mount: the rail entry and the Inbox page mount
+   * moments apart, so a list read under `maxAgeMs` ago (or in flight) serves
+   * both. Polls, focus and actions still read anew through `refresh`.
+   */
+  refreshUnlessRecent = async (maxAgeMs: number): Promise<void> => {
+    if (this.loadedAt !== null && this.state.data && Date.now() - this.loadedAt < maxAgeMs) return;
+    return await this.refresh();
+  };
+
+  /**
+   * The items of the read in flight now, or else of a read started now (which
+   * the rail then shows), as the API listed them; `failed` when that read
+   * failed, null when the viewer retired (read without the store). Never a
+   * list read earlier, so a reply that arrived since then is in it.
+   */
+  currentItems = async (): Promise<readonly InboxEntry[] | "failed" | null> => {
+    if (!this.active) return null;
+    const items = await this.read();
+    if (!this.active) return null;
+    return items ?? "failed";
+  };
+
+  /**
+   * The items a chat being opened reads. A deep link loads the page at the
+   * chat: the rail's first read of that load is the chat's opening read too,
+   * though the chat's code arrives after it settled. Any other opening (a
+   * later click, a reopen, a read since) takes {@link currentItems}. Any
+   * opening spends the page load's read, so a reopen always reads anew.
+   */
+  openingItems = async (sessionId: string): Promise<readonly InboxEntry[] | "failed" | null> => {
+    const load = this.loadRead;
+    this.loadRead = null;
+    if (
+      this.active &&
+      load &&
+      isChatPath(load.path, sessionId) &&
+      Date.now() - load.at < MOUNT_READ_REUSE_MS
+    ) {
+      return load.items;
+    }
+    const items = await this.currentItems();
+    // The read this opening joined or started may be the page load's first.
+    this.loadRead = null;
+    return items;
   };
 
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
@@ -172,10 +256,11 @@ const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>
 export function inboxStoreFor(
   context: Pick<AppContextValue, "client" | "accessContext" | "accessKeyVersion" | "authSession">,
 ): InboxStore {
-  const { client, accessContext, accessKeyVersion, authSession } = context;
-  // The SDK client can outlive a cookie/key change. Include live grants so a
-  // demotion cannot keep showing the previous owner's billing information.
-  const identity = JSON.stringify([accessKeyVersion, authSession?.user.id, accessContext]);
+  const { client } = context;
+  // The SDK client can outlive a cookie/key change; the viewer key includes
+  // live grants so a demotion cannot keep showing the previous owner's billing
+  // information.
+  const identity = appViewerKey(context);
   let current = stores.get(client);
   if (!current || current.identity !== identity) {
     current?.store.retire();
@@ -210,7 +295,7 @@ export function useInbox(
       if (document.visibilityState === "hidden") return;
       void store.refresh();
     };
-    refresh();
+    if (document.visibilityState !== "hidden") void store.refreshUnlessRecent(MOUNT_READ_REUSE_MS);
     const timer = window.setInterval(refresh, pollMs);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -302,9 +387,15 @@ export function useReadSessionInbox(sessionId: string) {
   const store = inboxStoreFor(context);
   useEffect(() => {
     if (!personal) return;
-    const read = async () => {
-      const data = await client.listInbox().catch(() => null);
-      const unread = (data?.items ?? []).filter(
+    // Opening the chat reads through the rail's store (joining its read in
+    // flight, or taking the read of a page loaded at this chat), so a deep
+    // link's rail read and this one are one request; leaving always reads anew.
+    const read = async (opening: boolean) => {
+      const current = opening ? await store.openingItems(sessionId) : null;
+      if (current === "failed") return;
+      const listed: readonly InboxEntry[] | undefined =
+        current ?? (await client.listInbox().catch(() => null))?.items;
+      const unread = (listed ?? []).filter(
         (item) =>
           item.sessionId === sessionId &&
           item.unread &&
@@ -322,8 +413,8 @@ export function useReadSessionInbox(sessionId: string) {
         ),
       );
     };
-    void read();
-    return () => void read();
+    void read(true);
+    return () => void read(false);
   }, [client, personal, sessionId, store]);
 }
 

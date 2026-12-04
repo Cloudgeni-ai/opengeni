@@ -65,14 +65,14 @@ test("folders disclose four at a time independently of their cached pages", asyn
   expect(await defaultFolder.locator("a[data-session-row]").count()).toBe(4);
   expect(await bugfixes.getByText("Bugfix conversation 5").count()).toBe(0);
   for (let shown = 4; shown < 55; shown += 4) {
-    await bugfixes.getByRole("button", { name: /^Show \d+ more sessions in Bugfixes$/ }).click();
+    await bugfixes.getByRole("button", { name: /^Show \d+\smore sessions in Bugfixes$/ }).click();
     await bugfixes.getByText(`Bugfix conversation ${Math.min(shown + 4, 55)}`).waitFor();
   }
   await bugfixes.getByText("Bugfix conversation 55").waitFor();
   expect(await defaultFolder.locator("a[data-session-row]").count()).toBe(4);
   for (let shown = 4; shown < 65; shown += 4) {
     await defaultFolder
-      .getByRole("button", { name: /^Show \d+ more sessions in Default$/ })
+      .getByRole("button", { name: /^Show \d+\smore sessions in Default$/ })
       .click();
     await defaultFolder
       .getByText(`Default conversation ${Math.min(shown + 4, 65)}`, { exact: true })

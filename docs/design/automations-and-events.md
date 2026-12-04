@@ -347,13 +347,31 @@ are the facts workspace webhooks already send, by the same type names.
   again returns the existing one, so clients add it on first use without a
   setup step. A workspace-level caller (an API key alone) gets 422.
 - **A feed read as the owner.** It has no route and is read like Gmail's
-  feed, but every 15 seconds and from the database: both fact tables, under
+  feed, but from the database, woken by a commit-time hint when a fact is
+  written (a 5-minute safety read otherwise): both fact tables, under
   the owner's row security, so a trigger only ever sees what its owner may
   see (their own recordings and chats and those shared with the workspace;
   workspace usage for administrators, a member's usage for that member).
   Facts are stamped when written, not when committed, so each read looks
   back 10 minutes and skips events the source already stored; the first read
   only learns where "now" is.
+- **Private events stay with the owner.** Each event's `data.visibility` says
+  whether everyone in the workspace may see it (`workspace`) or only the
+  owner (`private`: their Only me meeting or chat, an Only me App, a member's
+  usage). A run caused by a private event is an Only me chat of the
+  automation's owner, whatever the automation's visibility, like the
+  meeting's own summary chat. An automation that continues one shared chat
+  leaves such events out when it claims them, before batching or the hourly
+  limit, with one skipped run (reason `owner_only_event`) and one notice to
+  the owner on that chat per streak, naming no event. The chat the run lands
+  in decides, not the automation's visibility: a shared automation that
+  continues an Only me chat of its owner runs on them there. Others
+  reading the run history see only which event it was, not its title or
+  summary; history stored before this applies counts as private. The
+  owner's own agent still reads their events, as it reads their meetings.
+  The database fences
+  (`guard_session_authority_write`, the generated-session fence) accept that
+  Only me chat only for an occurrence Opengeni marked `ownerOnly`.
 - **Types** are the outbound workspace webhook types
   (`WORKSPACE_WEBHOOK_EVENT_TYPES`) less an explicit exclusion list
   (`session.status.changed`, `session.notification.withdrawn`), so a new
@@ -684,6 +702,13 @@ the thread delivery from the wake; recurring ones don't. See [../session-status-
   Meetings, and the "Also run for what Opengeni does" switch is offered for
   "This workspace" as well as GitHub and Slack. A run the chain limit left
   out shows as skipped with reason "chain limit".
+  Each event starts at most one run per agent (`agentConfig.agentId`) and
+  owner: when several such automations match it, one queues it (not one held
+  back by the storm guard or a blocker its owner was told about, then the
+  oldest). An automation left with none of the delivery's events records a
+  skipped run with reason `duplicate_agent_run` (migration 1565), once per
+  streak. Automations of different agents or owners, and ones without an
+  agent, each run.
   Event sources have a page with their endpoint, status and delivery log. Chats
   show what they are waiting for: the chat row's mark and hover card, the
   command menu and the chat header name the event and its source ("Waiting

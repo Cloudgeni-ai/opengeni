@@ -63,13 +63,13 @@ export {
   type SoftSetupFailure,
 } from "./sandbox-setup-soft-failure";
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
-import { sharedKnowledgeGuidance } from "./agent-instructions/modules/knowledge";
+import { KNOWLEDGE_GUIDANCE } from "./agent-instructions/modules/knowledge";
 import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
 import { measureMcpPhase } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
 import { createMcpTransportLogger } from "./mcp-transport-logger";
 import { withCallingWorkspaceProof } from "./calling-workspace";
-import { mcpStreamableHttpClientOptions } from "./mcp-client";
+import { McpToolCallObservation, mcpStreamableHttpClientOptions } from "./mcp-client";
 import {
   repositoryRemovalCommand,
   repositoryRemovalPlan,
@@ -93,6 +93,7 @@ export {
 } from "./anthropic-compaction";
 export {
   AnthropicProviderRejection,
+  AnthropicProtocolError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
@@ -222,7 +223,6 @@ import {
   approvalIdentifier,
   INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
   RequestHumanInteractionToolInput,
-  CAPABILITY_DESCRIPTORS,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
@@ -253,6 +253,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   rarelyUsedRuntimeToolsSearchable,
+  toolResultReaderInEveryRequest,
   type ResolvedAgentConfig,
   AttemptToolResult,
   type AttemptToolCatalog,
@@ -550,13 +551,10 @@ import {
   Capabilities,
   Manifest,
   SandboxAgent,
-  azureBlobMount,
   dir,
   file,
   filesystem,
   gitRepo,
-  inContainerMountStrategy,
-  s3Mount,
   renderManifestDescription,
   shell,
   type SandboxClient,
@@ -564,7 +562,6 @@ import {
   type SandboxSessionState,
   type SandboxRunConfig,
 } from "@openai/agents/sandbox";
-import { ModalCloudBucketMountStrategy } from "@openai/agents-extensions/sandbox/modal";
 import OpenAI from "openai";
 import {
   CODEX_APPS_MCP_SERVER_ID,
@@ -967,6 +964,7 @@ export {
   resolveTurnModel,
   vercelGatewayRoutingFetch,
   warmCodexResponsesWebSocket,
+  warmOpenAIResponsesWebSocket,
 } from "./model-provider";
 export {
   InferenceRegionRestrictedError,
@@ -986,6 +984,7 @@ export {
   CompanyProfilePromptLimitError,
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
+  renderPromptPersonaChangeNote,
   WorkspaceGovernancePromptLimitError,
   type WorkspaceGovernanceContext,
 } from "./workspace-governance";
@@ -1330,8 +1329,13 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
-      /** Record a destination refusal against the exact native credential used for setup. */
+      /**
+       * Record a destination refusal against the exact native credential used
+       * for setup. A diagnostic only: the connection stays usable and retried.
+       */
       reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
+      /** Clear that saved diagnostic once setup reached the address. */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -2765,8 +2769,10 @@ export type BuildAgentOptions = {
    * The session's frozen first-request tools revision
    * (`sessions.first_request_tools_revision`). From revision 1, `list_models`
    * and `privacy_facts` are found through tool search on a turn that expects
-   * the search router anyway. Omitted is revision 0: they stay in every
-   * request, byte-identical to earlier requests.
+   * the search router anyway. From revision 2, `tool_result_read` is in every
+   * request instead of behind search. Omitted is revision 0: they stay in
+   * every request and the reader stays searchable, byte-identical to earlier
+   * requests.
    */
   firstRequestToolsRevision?: number;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
@@ -3174,8 +3180,7 @@ export type BuildAgentOptions = {
   credentials?: CredentialEnvironment | null;
   /**
    * The session's finished background commands, delivered with the next
-   * plain-text tool result (command-completion-delivery.ts). Applied while
-   * settings.experimentCutPolling is on.
+   * plain-text tool result (command-completion-delivery.ts).
    */
   commandCompletionDelivery?: CommandCompletionDelivery | null;
   /**
@@ -3217,13 +3222,12 @@ export type CoreInstructionsSession = {
 export function coreInstructions(
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string[] {
   return [
     "If the session has a goal, you own it: keep working until you call opengeni__goal_complete with concrete evidence or opengeni__goal_pause with a rationale; revise it with opengeni__goal_update; create one with opengeni__goal_set when given a long-running objective. Resume a paused goal with opengeni__goal_resume when the user asks you to continue, regardless of who paused it, or when the blocker you paused for has cleared. A question alone is not such a request: answer it and leave the goal paused.",
     "Goal completion records short ledger proof, not the user-facing deliverable. After goal_complete succeeds, finish the same turn with the requested answer, or a concise summary and retained artifact link. Never use evidence as the final reply. A later child result after completion is context to integrate, not a reason to stay silent or restart the completed goal.",
-    ...sharedKnowledgeGuidance(experiments?.knowledgeRetrievalGuidance === true),
+    ...KNOWLEDGE_GUIDANCE,
     ...(workspaceEnvironment ? workspaceEnvironmentInstructions(workspaceEnvironment) : []),
     // Rig doctrine (M3): data-conditional, inside the non-bypassable CORE so a
     // white-label persona template can never drop it. Absent for rig-less sessions.
@@ -3246,10 +3250,9 @@ export function composeAgentInstructions(
   template: string,
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string {
-  const core = coreInstructions(workspaceEnvironment, rig, experiments, session).join(" ");
+  const core = coreInstructions(workspaceEnvironment, rig, session).join(" ");
   if (template.includes(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER)) {
     return template.split(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER).join(core);
   }
@@ -3486,10 +3489,8 @@ export function agentPromptResourcesFor(
     ...(options.unattended ? { unattended: true } : {}),
     ...(settings.githubPersonalOauthEnabled ? { personalGitHub: true } : {}),
     // The worker attaches finished commands to later tool results whenever a
-    // sandbox is active and cut polling is on (see installCommandCompletionDelivery).
-    ...(backend !== "none" && settings.experimentCutPolling
-      ? { commandCompletionDelivery: true }
-      : {}),
+    // sandbox is active (see installCommandCompletionDelivery).
+    ...(backend !== "none" ? { commandCompletionDelivery: true } : {}),
     ...(repositoryIdentities.length > 0 ? { repositoryIdentities } : {}),
     // A host-supplied index that lists no Skill: nothing to read this turn.
     ...(options.skillCatalog?.length === 0 ? { skillsReadable: false } : {}),
@@ -3540,7 +3541,6 @@ export function agentPromptExperimentsFor(settings: Settings): {
   experiments?: AgentPromptExperiments;
 } {
   const experiments: AgentPromptExperiments = {
-    ...(settings.experimentKnowledgeRetrievalGuidance ? { knowledgeRetrievalGuidance: true } : {}),
     ...(settings.experimentApplyPatchThen ? { applyPatchThenGuidance: true } : {}),
   };
   return Object.keys(experiments).length > 0 ? { experiments } : {};
@@ -3601,7 +3601,6 @@ function inspectModularAgentInstructions(
     workspaceGovernance: options.workspaceGovernance,
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
-    ...(settings.experimentSystemPromptCacheSplit ? { stablePrefix: true } : {}),
   });
   recordStableSystemPromptPrefix(composed.stablePrefix);
   return { layers: composed.layers, composed: composed.composed };
@@ -3621,7 +3620,6 @@ export function inspectPersistentAgentInstructions(
       personaTemplate,
       options.workspaceEnvironment,
       options.rig,
-      agentPromptExperimentsFor(settings).experiments,
       options.unattended ? { unattended: true } : undefined,
     ),
     settings,
@@ -3725,25 +3723,23 @@ export function inspectPersistentAgentInstructions(
     }
     push("workspace_memory", "Workspace memory", options.workspaceMemory);
   }
-  if (settings.experimentSystemPromptCacheSplit) {
-    // The deployment persona with no workspace environment or sandbox
-    // environment is shared by every interactive session; a workspace
-    // persona is not. An agent chat extends it through the agent's
-    // instructions, which every chat of that agent shares.
-    let stable = sharedPersona
-      ? `${operationalInstructions}\n\n${personaAndCore}`
-      : operationalInstructions;
-    if (sharedPersona && agentLayer) {
-      const through = layers.findIndex((layer) => layer.id === "agent_instructions");
-      const directives = layers.slice(2, through);
-      if (
-        through > 1 &&
-        directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
-      )
-        stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
-    }
-    recordStableSystemPromptPrefix(stable);
+  // The deployment persona with no workspace environment or sandbox
+  // environment is shared by every interactive session; a workspace
+  // persona is not. An agent chat extends it through the agent's
+  // instructions, which every chat of that agent shares.
+  let stable = sharedPersona
+    ? `${operationalInstructions}\n\n${personaAndCore}`
+    : operationalInstructions;
+  if (sharedPersona && agentLayer) {
+    const through = layers.findIndex((layer) => layer.id === "agent_instructions");
+    const directives = layers.slice(2, through);
+    if (
+      through > 1 &&
+      directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
+    )
+      stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
   }
+  recordStableSystemPromptPrefix(stable);
   return { layers, composed: joinPersistentAgentInstructionLayers(layers) };
 }
 
@@ -4470,7 +4466,7 @@ export function buildOpenGeniAgent(
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
-    if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+    if (options.commandCompletionDelivery) {
       installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
     }
     installSandboxSetupNoticeDelivery(agent, {
@@ -4494,7 +4490,7 @@ export function buildOpenGeniAgent(
     ),
     // The model reads the workspace from the layout history item
     // (`workspaceFilesystemLayout`), never from the system prompt: the layout
-    // names the active machine's root, and per-turn file mounts are described
+    // names the active machine's root, and per-turn attached files are described
     // by the turn's attachment notice.
     manifestInstructions: false,
     capabilities: buildAgentCapabilitiesFromComposition(settings, skillComposition, {
@@ -4637,7 +4633,7 @@ export function buildOpenGeniAgent(
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
-  if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+  if (options.commandCompletionDelivery) {
     installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
   }
   installSandboxSetupNoticeDelivery(agent, {
@@ -4794,6 +4790,7 @@ function maybeInstallLazyToolTransport(
     options.toolRouterExpected !== false,
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
+    toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6287,9 +6284,6 @@ function buildAgentCapabilitiesFromComposition(
     options.secretResolver ||
     options.credentials
       ? createTurnToolCancellationController(options.turnCancellationSignal, {
-          cutPolling: settings.experimentCutPolling,
-          // The floor needs the lean schema, which offers `background`.
-          finishFloor: settings.experimentCutPolling && settings.experimentOutputCost,
           sandboxTemporaryDirectory:
             (options.sandboxEnvironment ?? collectSandboxEnvironment(settings)).TMPDIR || "/tmp",
           ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
@@ -6443,21 +6437,17 @@ function buildAgentCapabilitiesFromComposition(
       return original.call(this).map((tool) => withCommandNotStartedCallProof(tool as never));
     };
   }
-  // Lean non-strict `exec_command` schema (settings.experimentOutputCost, on by
-  // default; OPENGENI_EXPERIMENT_OUTPUT_COST=false disables). Outermost, so every
-  // inner layer (SDK parser, turn cancellation, routing fence) sees canonical
-  // arguments. Its wait text and `background` flag describe the finish floor,
-  // which the turn-cancellation controller applies exactly when both this
-  // schema and cut polling are on.
-  if (settings.experimentOutputCost) {
-    const finishFloor = settings.experimentCutPolling && toolCancellation !== null;
-    for (const capability of caps) {
-      const target = capability as unknown as { tools(): Tool<unknown>[] };
-      const original = target.tools;
-      target.tools = function () {
-        return withLeanExecCommandArguments(original.call(this), { finishFloor });
-      };
-    }
+  // Lean non-strict `exec_command` schema. Outermost, so every inner layer
+  // (SDK parser, turn cancellation, routing fence) sees canonical arguments.
+  // Its wait text and `background` flag describe the finish floor, which the
+  // turn-cancellation controller applies whenever it is installed.
+  const finishFloor = toolCancellation !== null;
+  for (const capability of caps) {
+    const target = capability as unknown as { tools(): Tool<unknown>[] };
+    const original = target.tools;
+    target.tools = function () {
+      return withLeanExecCommandArguments(original.call(this), { finishFloor });
+    };
   }
   // `then` on the function apply_patch runs through the final exec_command
   // above, so this link is installed after every other tool wrapper.
@@ -6513,6 +6503,13 @@ export type PreparedAgentTools = {
   ready?: Promise<PreparedAgentTools>;
   /** Start the same deferred preparation on first provider dispatch or earlier tool demand. */
   startDeferredPreparation?: () => void;
+  /**
+   * Only with `eagerToolListing: "host-joins"`: the eager servers' tool
+   * lists, still in flight when this handle is returned. The host must await
+   * it before it builds or runs the Agent; a required server's listing
+   * failure rejects it with the same error the default mode throws.
+   */
+  eagerToolsListed?: Promise<void>;
 };
 
 /**
@@ -6547,6 +6544,7 @@ export type ToolPreparationPhase =
   | "server_construction"
   | "required_connect"
   | "optional_connect"
+  | "eager_tool_list"
   | "attempt_catalog_build"
   | "attempt_catalog_persist"
   | "workspace_gateway_catalog_build";
@@ -6562,6 +6560,14 @@ export type ToolPreparationPhaseMeasurement = {
 export type PrepareToolsOptions = {
   /** Current-caller request lifetime; does not change attempt-owned lifetimes. */
   requestSignal?: AbortSignal;
+  /**
+   * With deferred preparation, eager servers are connected before this
+   * returns. "before-return" (default) also lists their tools first.
+   * "host-joins" returns while the lists are in flight, on
+   * `eagerToolsListed`, so the host can overlap its own pre-request work and
+   * join before the Agent is built.
+   */
+  eagerToolListing?: "before-return" | "host-joins";
   /**
    * Connectors configured for this turn that the caller already left out, by
    * server id, with the plain reason. Tool discovery reports them beside the
@@ -7666,12 +7672,17 @@ export async function prepareAgentTools(
     await Promise.all(deferredEntries.map((entry) => entry.server.close().catch(() => undefined)));
     await closePublishedServers();
   };
+  // Set below only in host-joins mode, before any deferred preparation runs.
+  let eagerToolsListed: Promise<void> | undefined;
   const completePreparation = async (): Promise<PreparedAgentTools> => {
     const execution = exposesDeferredPreparation ? "background" : "blocking";
     let attemptToolEnvironment: AttemptToolEnvironment | null = null;
     let toolGatewayCatalog: ToolGatewayCatalog | null = null;
     let toolGateway: ToolGateway | null = null;
     try {
+      // Nothing in the deferred catalog may outrun a failed eager list,
+      // whichever starts first.
+      if (eagerToolsListed) await eagerToolsListed;
       const connectedDeferred = await connectEntryGroups(
         deferredRequiredEntries,
         deferredBestEffortEntries,
@@ -7818,17 +7829,38 @@ export async function prepareAgentTools(
     },
   );
   void ready.catch(() => undefined);
+  const hostJoinsEagerListing = options.eagerToolListing === "host-joins";
   try {
     const eagerActive = [
       ...(connectedEagerRequired?.active ?? []),
       ...(connectedEagerBestEffort?.active ?? []),
     ];
     PrefixedMcpServer.sequenceAggregateBudget(aggregateToolBudget, eagerActive);
-    await Promise.all(
-      eagerActive.map(async (server) => {
-        if (server instanceof PrefixedMcpServer) await server.freezeTools();
-      }),
+    const listing = measureToolPreparationPhase(
+      options,
+      "eager_tool_list",
+      async () => {
+        await Promise.all(
+          eagerActive.map(async (server) => {
+            if (server instanceof PrefixedMcpServer) await server.freezeTools();
+          }),
+        );
+      },
+      hostJoinsEagerListing ? "background" : "blocking",
     );
+    if (hostJoinsEagerListing) {
+      // The handle below is published now, so its owner releases every
+      // server through close(). A failed list fences later demand exactly as
+      // the blocking path does; the host's join rethrows the same error.
+      eagerToolsListed = listing.catch((error: unknown) => {
+        preparationClosed = true;
+        if (!preparation) rejectReady(error);
+        throw error;
+      });
+      void eagerToolsListed.catch(() => undefined);
+    } else {
+      await listing;
+    }
   } catch (error) {
     // Publication did not complete, so no caller can own these resources.
     // Join the bounded deferred preparation and let its complete owner close
@@ -7897,6 +7929,7 @@ export async function prepareAgentTools(
     unreachableMcpServers,
     ready,
     startDeferredPreparation,
+    ...(eagerToolsListed ? { eagerToolsListed } : {}),
   };
 }
 
@@ -8806,18 +8839,19 @@ function connectionBrokerFetch(
     if (!(await authorizeResolvedProviderRequest(first))) {
       return await authNeeded(request, providerRequestAuthorizationDenied(connectionRef, first));
     }
+    const setupRequest =
+      request.method === "server/discover" ||
+      request.method === "initialize" ||
+      request.method === "tools/list";
     const send = async (credential: typeof first) => {
+      let response: Response;
       try {
-        return await baseFetch(
+        response = await baseFetch(
           fetchInputForAttempt(input),
           withConnectionHeaders(input, init, credential.headers),
         );
       } catch (error) {
-        if (
-          request.method === "server/discover" ||
-          request.method === "initialize" ||
-          request.method === "tools/list"
-        ) {
+        if (setupRequest) {
           const refusal = mcpDestinationRefusal(
             mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason,
           );
@@ -8828,6 +8862,18 @@ function connectionBrokerFetch(
         }
         throw error;
       }
+      // Any answer, even 401, proves this deployment found and allowed the
+      // address, so a saved destination diagnostic no longer holds.
+      const clear = setupRequest ? credential.clearMcpDestinationRefusal : undefined;
+      if (clear) {
+        try {
+          // The broker guards this write by the exact version it resolved.
+          await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      return response;
     };
     if (request.method === "tools/call") {
       assertMcpOperationObservationAuthority({
@@ -9568,29 +9614,32 @@ function exactErrorMessage(error: unknown): string {
   }
 }
 
-/**
- * Read and remove the first-party server's mark that it refused the caller's
- * arguments. The mark is honored only from the first-party server, and is
- * removed so the result every caller sees is unchanged.
- */
-function takeFirstPartyArgumentRejection(
-  result: AttemptToolResultValue,
-  firstParty: boolean,
-): { result: AttemptToolResultValue; argumentRejected: boolean } {
+/** Preserve the existing first-party result projection; do not strip external metadata. */
+function stripFirstPartyArgumentRejection(result: AttemptToolResultValue): AttemptToolResultValue {
   const meta = result._meta;
-  if (!firstParty || !meta || !Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY)) {
-    return { result, argumentRejected: false };
+  if (!meta || !Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY)) {
+    return result;
   }
-  const { [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: mark, ...rest } = meta;
+  const { [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: _mark, ...rest } = meta;
   const { _meta: _removed, ...withoutMeta } = result;
-  return {
-    result: Object.keys(rest).length > 0 ? { ...withoutMeta, _meta: rest } : withoutMeta,
-    argumentRejected: mark === true && result.isError === true,
-  };
+  return Object.keys(rest).length > 0 ? { ...withoutMeta, _meta: rest } : withoutMeta;
 }
 
-function mcpThrownToolCallOutcome(error: unknown, signal?: AbortSignal): McpToolCallOutcome {
+function hasMcpArgumentRejectionMark({ _meta: meta }: AttemptToolResultValue): boolean {
+  return (
+    !!meta &&
+    Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY) &&
+    meta[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true
+  );
+}
+
+function mcpThrownToolCallOutcome(
+  error: unknown,
+  wireInvalidParams: boolean,
+  signal?: AbortSignal,
+): McpToolCallOutcome {
   try {
+    if (wireInvalidParams && signal?.aborted !== true) return "rejected";
     // The MCP SDK owns a precise timeout marker; check it before cancellation
     // because a timeout implementation may also abort its underlying request.
     if (isMcpRequestTimeoutError(error)) return "timeout";
@@ -11703,6 +11752,8 @@ export class PrefixedMcpServer implements MCPServer {
     const exchange =
       recordsPhysicalCall && this.inner.callToolResult ? requestedExchange : undefined;
     const startedAt = recordsPhysicalCall ? performance.now() : 0;
+    const toolCallObservation =
+      recordsPhysicalCall && !this.firstPartyCatalog ? new McpToolCallObservation() : undefined;
     let metricRecorded = false;
     const recordOutcome = (outcome: McpToolCallOutcome): void => {
       if (!recordsPhysicalCall || metricRecorded) return;
@@ -11767,7 +11818,7 @@ export class PrefixedMcpServer implements MCPServer {
         throw new McpAccountParameterChoiceError(accountFill.parameter, accountFill.choices);
       }
       const providerArgs = accountFill?.arguments ?? args ?? {};
-      const physicalCall = async (callArgs: Record<string, unknown>) => {
+      const dispatch = async (callArgs: Record<string, unknown>) => {
         if (!exchange) {
           return this.inner.callToolResult
             ? await this.inner.callToolResult(unprefixed, callArgs, meta, innerOptions)
@@ -11792,6 +11843,9 @@ export class PrefixedMcpServer implements MCPServer {
           return MCP_INPUT_PENDING_RESULT;
         }
       };
+      const physicalCall = toolCallObservation
+        ? (callArgs: Record<string, unknown>) => toolCallObservation.run(() => dispatch(callArgs))
+        : dispatch;
       const projectedOutput =
         this.refreshOwnedCommand && (unprefixed === "command_read" || unprefixed === "command_wait")
           ? await executeCommandReadWithRefresh({
@@ -11830,10 +11884,8 @@ export class PrefixedMcpServer implements MCPServer {
           });
         },
       });
-      const { result, argumentRejected } = takeFirstPartyArgumentRejection(
-        AttemptToolResult.parse(output),
-        this.firstPartyCatalog,
-      );
+      const parsed = AttemptToolResult.parse(output);
+      const result = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
       assertMcpPayloadWithinBytes(
         result,
         options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
@@ -11842,7 +11894,7 @@ export class PrefixedMcpServer implements MCPServer {
       recordOutcome(
         result.isError !== true || exchange?.requested
           ? "success"
-          : argumentRejected
+          : hasMcpArgumentRejectionMark(parsed)
             ? "rejected"
             : "provider_declared_error",
       );
@@ -11880,7 +11932,11 @@ export class PrefixedMcpServer implements MCPServer {
             ? "outcome_uncertain"
             : isAuthNeededMcpError(error)
               ? "auth_needed"
-              : mcpThrownToolCallOutcome(error, options?.signal),
+              : mcpThrownToolCallOutcome(
+                  error,
+                  toolCallObservation?.wireInvalidParams === true,
+                  options?.signal,
+                ),
         );
         throw error;
       }
@@ -11954,7 +12010,13 @@ export class PrefixedMcpServer implements MCPServer {
           structuredContent: { ok: false, error: integrationFailure },
         });
       }
-      recordOutcome(mcpThrownToolCallOutcome(error, options?.signal));
+      recordOutcome(
+        mcpThrownToolCallOutcome(
+          error,
+          toolCallObservation?.wireInvalidParams === true,
+          options?.signal,
+        ),
+      );
       // Best-effort INVOCATION isolation (sibling to the listTools guard). When
       // the model calls a best-effort server's tool and the call throws for ANY
       // other reason — a raw transport 401/403 that never became the broker's
@@ -11979,6 +12041,7 @@ export class PrefixedMcpServer implements MCPServer {
       }
       throw error;
     } finally {
+      toolCallObservation?.close();
       completeWait?.(false);
       if (operationId) {
         this.connectorAttachmentAuthority?.releaseOperation(operationId);
@@ -13798,6 +13861,9 @@ export async function runOwnedSandboxSetup(
       timeoutMs: number;
       execute: () => Promise<void>;
     }) => Promise<"executed" | "reused">;
+    /** Wraps the one command that runs the rig's setup script (see
+     * `SandboxLifecycleHookContext.runRigSetupScript`). */
+    runRigSetupScript?: SandboxLifecycleHookContext["runRigSetupScript"];
   },
 ): Promise<void> {
   const { settings, environment } = opts;
@@ -13852,6 +13918,7 @@ export async function runOwnedSandboxSetup(
     ...(ownedCodemodeTokenFile ? { codemodeTokenFile: ownedCodemodeTokenFile } : {}),
     ...(ownedCodemodeClientDownload ? { codemodeClientDownload: ownedCodemodeClientDownload } : {}),
     ...(ownedRigSetup ? { rigSetup: ownedRigSetup } : {}),
+    ...(opts.runRigSetupScript ? { runRigSetupScript: opts.runRigSetupScript } : {}),
     ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
     onSetupNotice: sandboxSetupNoticeSink(agent, opts.preparedInput),
   };
@@ -14346,11 +14413,17 @@ export type WorkspacePlacement = {
 
 /**
  * The manifest of a turn's workspace: its root and the resources Opengeni
- * puts there. A managed sandbox has `/workspace` with repositories and files
- * mounted. A Connected Machine is the person's own machine: its reported root
- * and no resource entries (repositories are not cloned there, and files reach
- * it by download only). File mounts follow the box the turn runs on, which is
- * also the backend its pre-signed downloads were decided for.
+ * puts there. A managed sandbox has `/workspace` with its repositories and an
+ * ordinary directory for each attached file. A Connected Machine is the
+ * person's own machine: its reported root and no resource entries
+ * (repositories are not cloned there).
+ *
+ * Attached files always arrive as verified downloads, never as object-storage
+ * mounts. A file is a per-turn input, but a box lives across turns: later turns
+ * resume it or restore it from its archive. A mount is applied only when a box
+ * is created (Modal's cloud bucket mounts; the SDK refuses to add a mount to a
+ * live box), so a file attached to a later message was silently missing from
+ * its path. A download lands the same way on every box, first turn or later.
  */
 export function buildManifest(
   settings: Settings,
@@ -14363,7 +14436,6 @@ export function buildManifest(
   if (onConnectedMachine && !placement.sandboxWorkspaceRoot) {
     throw new Error("A Connected Machine workspace requires its reported workspace root");
   }
-  const boxBackend = placement.activeSandboxBackend ?? settings.sandboxBackend;
   assertUniqueResourceMountPaths(resources);
   const entries: Record<string, any> = {};
   const downloadsByFileId = new Map(
@@ -14389,9 +14461,12 @@ export function buildManifest(
     if (resource.kind === "file") {
       const mountPath = resourceMountPath(resource);
       const download = downloadsByFileId.get(resource.fileId);
-      entries[mountPath] = download
-        ? sandboxDownloadDirectory(download, mountPath)
-        : objectStorageFileMount(settings, boxBackend, `files/${resource.fileId}/original`);
+      if (!download) {
+        throw new Error(
+          `File resource ${resource.fileId} has no verified download; attached files reach a sandbox only as downloads`,
+        );
+      }
+      entries[mountPath] = sandboxDownloadDirectory(download, mountPath);
     }
   }
   // No extraPathGrants here: remote sandbox clients (Modal) reject manifests
@@ -14499,133 +14574,6 @@ function sandboxDownloadDirectory(download: SandboxFileDownload, mountPath: stri
     });
   }
   return dir();
-}
-
-function objectStorageFileMount(
-  settings: Settings,
-  sandboxBackend: Settings["sandboxBackend"],
-  prefix: string,
-): any {
-  // Descriptor-driven: a native bucket-mount backend (modal) mounts via the
-  // provider's own bucket-mount strategy and cannot mount Azure Blob entries —
-  // it needs pre-signed downloads instead. Reading the descriptor (not a
-  // hard-coded backend name) keeps this honest as providers are added.
-  const nativeBucketMount = CAPABILITY_DESCRIPTORS[sandboxBackend].bucketMount === "native";
-  if (settings.objectStorageBackend === "azure-blob") {
-    if (nativeBucketMount) {
-      throw new Error(
-        "Modal sandbox Azure Blob file resources require pre-signed download materialization because the current OpenAI Agents SDK Modal client does not support Azure Blob mount entries.",
-      );
-    }
-    const config = azureBlobMountConfig(settings);
-    return azureBlobMount({
-      container: config.container,
-      prefix,
-      accountName: config.accountName,
-      accountKey: config.accountKey,
-      endpointUrl: config.endpointUrl,
-      readOnly: true,
-      mountStrategy: inContainerMountStrategy({
-        pattern: { type: "rclone", mode: "fuse" },
-      }),
-    });
-  }
-  if (settings.objectStorageBackend === "aws-s3" || settings.objectStorageBackend === "gcs") {
-    throw new Error(
-      `${settings.objectStorageBackend} file resources require pre-signed download materialization`,
-    );
-  }
-  const config = s3CompatibleMountConfig(settings);
-  return s3Mount({
-    bucket: config.bucket,
-    prefix,
-    endpointUrl: config.endpointUrl,
-    region: config.region,
-    s3Provider: config.s3Provider,
-    accessKeyId: config.accessKeyId,
-    secretAccessKey: config.secretAccessKey,
-    readOnly: true,
-    mountStrategy: nativeBucketMount
-      ? new ModalCloudBucketMountStrategy()
-      : inContainerMountStrategy({ pattern: { type: "rclone", mode: "fuse" } }),
-  });
-}
-
-function s3CompatibleMountConfig(settings: Settings): {
-  bucket: string;
-  endpointUrl: string;
-  region: string;
-  s3Provider: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-} {
-  const endpointUrl = settings.objectStorageSandboxEndpoint ?? settings.objectStorageEndpoint;
-  if (
-    !endpointUrl ||
-    !settings.objectStorageAccessKeyId ||
-    !settings.objectStorageSecretAccessKey
-  ) {
-    throw new Error("File resources require configured S3-compatible object storage");
-  }
-  return {
-    bucket: settings.objectStorageBucket,
-    endpointUrl,
-    region: settings.objectStorageRegion,
-    s3Provider: settings.objectStorageS3Provider,
-    accessKeyId: settings.objectStorageAccessKeyId,
-    secretAccessKey: settings.objectStorageSecretAccessKey,
-  };
-}
-
-function azureBlobMountConfig(settings: Settings): {
-  container: string;
-  accountName: string;
-  accountKey: string;
-  endpointUrl?: string;
-} {
-  const parsed = settings.objectStorageAzureConnectionString
-    ? parseAzureConnectionString(settings.objectStorageAzureConnectionString)
-    : {};
-  const accountName = settings.objectStorageAzureAccountName ?? parsed.AccountName;
-  const accountKey = settings.objectStorageAzureAccountKey ?? parsed.AccountKey;
-  if (!accountName || !accountKey) {
-    throw new Error("File resources require Azure Blob account name and account key");
-  }
-  const endpointUrl = azureBlobManifestEndpoint(
-    settings.objectStorageAzureEndpoint ?? parsed.BlobEndpoint,
-    accountName,
-  );
-  return {
-    container: settings.objectStorageBucket,
-    accountName,
-    accountKey,
-    ...(endpointUrl ? { endpointUrl } : {}),
-  };
-}
-
-function azureBlobManifestEndpoint(
-  endpoint: string | undefined,
-  accountName: string,
-): string | undefined {
-  if (!endpoint) {
-    return undefined;
-  }
-  const normalized = endpoint.replace(/\/+$/, "");
-  const standardAccountEndpoint = `https://${accountName}.blob.core.windows.net`;
-  return normalized === standardAccountEndpoint ? undefined : normalized;
-}
-
-function parseAzureConnectionString(value: string): Record<string, string> {
-  return Object.fromEntries(
-    value
-      .split(";")
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const index = part.indexOf("=");
-        return index === -1 ? [part, ""] : [part.slice(0, index), part.slice(index + 1)];
-      }),
-  );
 }
 
 function normalizeManifestPath(path: string): string {
@@ -14799,6 +14747,14 @@ export type SandboxLifecycleHookContext = {
   // M3: the rig setup descriptor for the rig-setup hook (the script + marker
   // version id + the rig's own timeout). Present only on a rig-bound turn.
   rigSetup?: RigSetupDescriptor;
+  /**
+   * Wraps the one command that runs the rig's setup script, the only setup
+   * step that runs the person's own commands. Its read-only marker probe and
+   * the staging of a large script run outside it, so a caller can tell a
+   * setup that never started the script (safe to run again) from one whose
+   * script may have run.
+   */
+  runRigSetupScript?: <T>(run: () => Promise<T>) => Promise<T>;
   commandRunner?: SandboxLifecycleCommandRunner;
   /**
    * Model-facing text a hook needs the agent to read, such as where a
@@ -18542,7 +18498,11 @@ export async function runRigSetupHook(
       }
     }
     if (result === undefined) {
-      result = await runSandboxLifecycleCommand(session, execArgs, context.commandRunner);
+      const runScript = async () =>
+        await runSandboxLifecycleCommand(session, execArgs, context.commandRunner);
+      result = context.runRigSetupScript
+        ? await context.runRigSetupScript(runScript)
+        : await runScript();
     }
   } catch (error) {
     const message = errorMessage(error);

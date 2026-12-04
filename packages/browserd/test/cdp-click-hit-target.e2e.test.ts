@@ -116,6 +116,44 @@ e2e(
 );
 
 e2e(
+  "a click reaches a target under its own container's drawn overlay, not under a window mask",
+  async () => {
+    // A shop's variant swatch: the image sits in the swatch, which draws a
+    // transparent ::after over the whole image (a selection ring). Every
+    // point of the image hits the swatch first, as a person's click does,
+    // and the swatch handles the click.
+    const fixture = await openFixture(
+      '<!doctype html><title>Swatch</title><style>body{margin:0;padding:40px}.swatch{position:relative;display:inline-block;width:64px;height:64px;padding:3px;box-sizing:border-box;cursor:pointer}.swatch::after{content:"";position:absolute;top:50%;left:50%;width:58px;height:58px;transform:translate(-50%,-50%);border:1px solid transparent}.swatch img{display:block;width:58px;height:58px;overflow:clip}#mask.on::after{content:"";position:fixed;inset:0}</style><div id="mask"><div class="swatch" id="swatch"><img alt="Blue 50 pcs" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2258%22 height=%2258%22%3E%3Crect width=%2258%22 height=%2258%22 fill=%22%2336c%22/%3E%3C/svg%3E"></div></div><script>globalThis.picked=0;swatch.addEventListener("click",()=>picked++);</script>',
+    );
+    try {
+      // Precondition: the swatch, not the image, is on top at the image's
+      // centre, with the image drawn under it.
+      expect(
+        await fixture.evaluate(
+          "(() => { const img = document.querySelector('img'); const r = img.getBoundingClientRect(); return document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).slice(0, 2).map((node) => node.tagName); })()",
+        ),
+      ).toEqual(["DIV", "IMG"]);
+      const view = await fixture.driver.observe(fixture.initial.target.id);
+      const accepted = await fixture.click(view, "", "click", "img[alt='Blue 50 pcs']");
+      expect(accepted.error ?? null).toBeNull();
+      expect(accepted.state).toBe("completed");
+      expect(await fixture.evaluate("picked")).toBe(1);
+
+      // A container whose drawn overlay is fixed over the whole window (a
+      // loading mask) is not the target's own: the click is refused.
+      await fixture.evaluate('mask.className = "on"; "ok"');
+      const masked = await fixture.driver.observe(fixture.initial.target.id);
+      const refused = await fixture.click(masked, "", "click", "img[alt='Blue 50 pcs']");
+      expect(refused.state).not.toBe("completed");
+      expect(await fixture.evaluate("picked")).toBe(1);
+    } finally {
+      await fixture.close();
+    }
+  },
+  60_000,
+);
+
+e2e(
   "a layer that appears over the target as the pointer arrives receives no click",
   async () => {
     // Nothing covers "Confirm" when it is hit-tested, but moving the pointer

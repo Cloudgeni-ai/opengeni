@@ -35,6 +35,8 @@ import {
   sendTestEvent,
   updateEventSourceForViewer,
   withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
+  withTriggerHealth,
   type ApiRouteDeps,
   type EventSourceViewer,
 } from "@opengeni/core";
@@ -46,6 +48,7 @@ import { githubAppWebhookPort } from "../github-access";
 import { handleVerifiedGitHubAppDelivery } from "../github-installation-sync";
 import { integrationBaseUrl } from "../integrations/oauth-client";
 import { parseRequestBody, parseRequestJson, readBoundedRawBody } from "../http/request-body";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
 
 /**
  * Event sources: webhook endpoints and connected apps that deliver events into
@@ -97,10 +100,14 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/event-sources", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
-    const sources = await withSlackSourceSharing(
+    const sources = await withTriggerHealth(
       db,
-      { accountId: grant.accountId, workspaceId },
-      await listEventSources(db, workspaceId, viewer.subjectId),
+      workspaceId,
+      await withSlackSourceSharing(
+        db,
+        { accountId: grant.accountId, workspaceId },
+        await listEventSources(db, workspaceId, viewer.subjectId),
+      ),
     );
     return c.json(
       ListEventSourcesResponse.parse({
@@ -158,7 +165,8 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     const [source] = await withSlackSourceSharing(db, { accountId: grant.accountId, workspaceId }, [
       await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "use"),
     ]);
-    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(source!, baseUrl(c)))));
+    const [shown] = await withTriggerHealth(db, workspaceId, [source!]);
+    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(shown!, baseUrl(c)))));
   });
 
   app.patch("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
@@ -192,7 +200,11 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
             statusReasonCode: shared!.statusReasonCode,
             statusReasonDetail: shared!.statusReasonDetail,
           };
-    return c.json(EventSource.parse(forViewer(viewer, shown)));
+    return c.json(
+      EventSource.parse(
+        forViewer(viewer, await changedSourceWithTriggerHealth(db, workspaceId, source, shown)),
+      ),
+    );
   });
 
   app.delete("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
@@ -217,6 +229,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post("/v1/workspaces/:workspaceId/event-sources/:sourceId/test", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
+    await requireAiProcessingConsent(c, deps);
     const source = await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "manage");
     const body = await c.req.json().catch(() => ({}));
     const request = parseRequestBody(SendTestEventRequest, body ?? {}, {
@@ -240,6 +253,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     "/v1/workspaces/:workspaceId/event-sources/:sourceId/deliveries/:deliveryId/replay",
     async (c) => {
       const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
+      await requireAiProcessingConsent(c, deps);
       const source = await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "manage");
       const deliveryId = c.req.param("deliveryId");
       if (!z.string().uuid().safeParse(deliveryId).success) {

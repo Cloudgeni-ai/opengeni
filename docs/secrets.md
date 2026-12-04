@@ -549,6 +549,21 @@ workspace or task). The submitted value is written to a vault in the same
 transaction as the answer; the agent receives only the reference, username and
 vault name.
 
+- The card is a page of the app that shows it, not of the site the secret is
+  for, so it never asks a password manager to fill it: a stored login there
+  would be the app's own. The web value field is `autocomplete="new-password"`
+  (browsers never fill saved logins into it), the username is `off` and not
+  named like a username, and every field carries the 1Password, LastPass,
+  Bitwarden, Dashlane and Proton Pass opt-outs. The native card sets no
+  password or username content type. The card names the site from `website`
+  ("Your login for example.com") so the person knows whose login to type or
+  paste.
+- Save to lists the destinations this person can write as a visible choice,
+  each saying who can use the value, with the agent's `saveTo` preselected
+  and marked Suggested. Only the person changes it. Answering again for an
+  item name that already exists in the chosen vault saves a new version of
+  that item (the old value stays as `#previous`); a chat limited to its own
+  answers gets a new, suffixed item instead.
 - Only hosted vaults can be the target. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
   embedding host's `asUser()` can do the same with `secrets:write`. This saves

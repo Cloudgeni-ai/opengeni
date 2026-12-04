@@ -329,6 +329,51 @@ Provider OAuth keys are per workspace (the workspace is part of the key), as
 those connections are. Reconnecting picks the live row of the provider
 principal before any revoked duplicate.
 
+### Shared provider grants
+
+Some providers end a whole grant (one provider account and one OAuth client)
+when any one of its refresh tokens is revoked or refused: Google ends Gmail,
+Drive, Calendar and a Google Integration together when they use the same
+client, in every workspace and organization. `OAUTH_GRANT_FAMILIES`
+(`packages/db/src/oauth-grant-siblings.ts`) lists these providers: their token
+endpoint origins, provider domains, `providerFamily` and the verified metadata
+keys of the account ID and email. Siblings are matched by family, client and
+account, never by provider domain or `account_identity_key` (which is per
+integration).
+
+- **Disconnect** destroys the stored tokens in the revoke write. Only after it
+  commits, and only when migration 1611's deployment-wide check answers that no
+  other live (not revoked) connection anywhere may hold the grant (the same
+  family, the same or an unknown client, and not provably another account;
+  unknown identity counts as the same account), does
+  `apps/api/src/integrations/oauth-grant-revocation.ts` call the provider's
+  RFC 7009 revocation endpoint. The check returns only yes or no, and the
+  decision is logged without tokens. While the check is not granted, or when it
+  fails, the grant is kept.
+- **A refused refresh** (`invalid_grant`) of such a provider looks up every
+  other active connection that may hold the same grant: the same token
+  endpoint, the same known client and the same account (Google's account ID
+  when both have one, else the email), at most 100. One token's refusal
+  doesn't prove the grant ended (a password change, the per-client token cap
+  or an unused token's expiry ends only that token), so the broker then
+  refreshes each one with its own token under its own refresh lock and
+  version check, detached from the failing request. Only a connection whose
+  own refresh is refused moves to `needs_reauth`, through the normal path
+  (provider adapter, or the generic transition with
+  `SHARED_GRANT_REFUSED_ERROR`), and its owner is told once without a turn,
+  since no chat of the refused connection carries another owner's notice. A sibling that still works stays connected with fresh tokens.
+
+Migration 1611 creates both definers withheld from the runtime role (the
+previous release rejects a grant on a definer it doesn't know). Migration 1680
+grants them once that release is the previous one, and pins the families they
+accept in SQL: the family arguments must be exactly the Google family, so an
+EXECUTE holder can't match connections by metadata keys it chooses. Adding a
+provider family therefore takes a migration that pins it first. Rows with no
+stored account identity stay conservative: they block a revoke and are never
+marked. A self-hosted install whose runtime role owns the functions (it ran the
+migrations itself) already holds EXECUTE, so both checks are active there as
+soon as 1611 runs.
+
 An exact `connectionRef.connectionId` remains pinned to that account, including
 custom API instances. Multi-account selectors are unpinned; the explicit
 `accountSelection: "all_eligible"` mode cannot be combined with a connection ID,
@@ -445,6 +490,17 @@ working, and `capability_catalog_search` returns them in `setup.reconnect`.
 automatically when exactly one account fits) posts a card that reconnects the
 same account rather than a fresh Connect, which the already-connected account
 would refuse. An account added in another workspace is reconnected there.
+
+Only the credential decides whether an account needs reconnecting. When this
+deployment refuses the connector's address or cannot find it (DNS answers that
+the host does not exist), setup keeps the account `active` and saves one of
+the safe `MCP_DESTINATION_CONNECTION_ERRORS` diagnostics in `last_error`,
+guarded by the exact version it resolved and without advancing the authority
+generation. Connect refusals, timeouts and 5xx answers change nothing at all.
+Every later setup tries the address again, and the first one that gets any
+HTTP answer from it clears the diagnostic. Connection settings show the
+diagnostic beside the account. Migration 1698 moved the accounts an older
+release had put in `error` for these two diagnostics back to `active`.
 Later workspace participants cannot borrow the
 prior sender's personal accounts. Results posted in a shared session remain
 visible to that session's participants.

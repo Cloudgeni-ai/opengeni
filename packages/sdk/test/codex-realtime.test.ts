@@ -260,6 +260,7 @@ describe("Codex realtime browser negotiation", () => {
         expect(constraints).toEqual({ audio: true });
         return fixture.media;
       },
+      // Deprecated: accepted for compatibility, never sent.
       instructions: "Current session context",
       voice: "cove",
       negotiate: async (request, options) => {
@@ -269,7 +270,6 @@ describe("Codex realtime browser negotiation", () => {
           browserActivation: "required",
           sdp: offer,
           version: "v3",
-          instructions: "Current session context",
           voice: "cove",
         });
         expect(JSON.stringify(request)).not.toContain("Authorization");
@@ -417,6 +417,32 @@ describe("Codex realtime browser negotiation", () => {
       }
       expect(negotiationCalls).toBe(0);
       expect(fixture.calls).toEqual(expect.arrayContaining(["events.close", "peer.close"]));
+    });
+  }
+
+  // React Native WebRTC rejects with a plain `MediaStreamError` object, not an
+  // Error: `SecurityError` when the person denied microphone permission.
+  for (const [name, code] of [
+    ["SecurityError", "permission_denied"],
+    ["NotAllowedError", "permission_denied"],
+    ["PermissionDeniedError", "permission_denied"],
+    ["NotFoundError", "device_not_found"],
+  ] as const) {
+    test(`maps a React Native ${name} rejection object to ${code}`, async () => {
+      const fixture = browserFixture();
+      const rejection = await startCodexRealtimeWebrtc({
+        ...lifecycleProof,
+        createPeerConnection: () => fixture.peer,
+        getUserMedia: async () => {
+          throw { name, message: "Permission denied." };
+        },
+        negotiate: async () => negotiated,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(rejection).toBeInstanceOf(CodexRealtimeMicrophoneError);
+      expect((rejection as CodexRealtimeMicrophoneError).code).toBe(code);
     });
   }
 

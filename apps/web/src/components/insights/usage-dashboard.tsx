@@ -38,6 +38,7 @@ import {
   type UsageGroupBy,
   type UsageMeasures,
   type UsagePayerId,
+  type UsageRange,
   type UsageResponse,
   type UsageScope,
 } from "./usage-contract";
@@ -84,6 +85,7 @@ import {
 } from "./usage-source";
 import { SitesUsageSection } from "./sites-usage-section";
 import { PartlyUnpricedMark, Quiet, Unpriced } from "./usage-values";
+import { UsageAgentAvatar, useUsageAgentAvatars } from "./usage-agent-avatars";
 import {
   activeFilterCount,
   CUSTOM_MAX_MS,
@@ -110,6 +112,37 @@ export interface UsageDashboardProps {
 }
 
 const PANEL = "min-w-0 rounded-lg border border-border";
+
+/** Short labels for the periods in the Period control. */
+const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
+  "24h": "24 hours",
+  week: "7 days",
+  "30d": "30 days",
+  "90d": "90 days",
+  today: "Today",
+  month: "Month",
+  ytd: "Year",
+};
+/** The periods one click away when there are many; the others sit in "More". */
+const PRESET_RANGES: ReadonlySet<UsageRange> = new Set(["24h", "week", "30d", "90d"]);
+/** Up to this many periods all fit in the Period control, with no "More" menu. */
+const MAX_SEGMENTED_PERIODS = 5;
+/** Order of a short Period control, shortest first, as in Insights activity. */
+const SHORT_ORDER: readonly UsageRange[] = [
+  "1h",
+  "3h",
+  "today",
+  "24h",
+  "week",
+  "30d",
+  "month",
+  "90d",
+  "ytd",
+];
+const shortRank = (range: UsageRange) => {
+  const index = SHORT_ORDER.indexOf(range);
+  return index === -1 ? SHORT_ORDER.length : index;
+};
 const PANEL_TITLE = "text-sm leading-5 font-semibold text-fg";
 
 /**
@@ -492,6 +525,27 @@ function FilterBar(props: {
     });
   const ranges = RANGES.filter((range) => capabilities.ranges.includes(range.id));
   const custom = props.query.range === "custom";
+  // A few periods are all one click away. Otherwise the common ones are, and
+  // the rest (hours, calendar, custom) sit in "More".
+  const fewRanges = ranges.length <= MAX_SEGMENTED_PERIODS;
+  const presetRanges = fewRanges
+    ? [...ranges].sort((a, b) => shortRank(a.id) - shortRank(b.id))
+    : ranges.filter((range) => PRESET_RANGES.has(range.id));
+  const moreRanges = fewRanges ? [] : ranges.filter((range) => !PRESET_RANGES.has(range.id));
+  // The period just picked shows at once; the loaded one only if the server swapped it.
+  const selectedRange: UsageRange = ranges.some((range) => range.id === props.query.range)
+    ? props.query.range
+    : props.usage.range;
+  const presetSelected = presetRanges.some((range) => range.id === selectedRange);
+  const choosePeriod = (range: UsageRange) =>
+    range === "custom"
+      ? props.onChange({
+          range,
+          // Start from the window on screen, its end rounded up to the next minute.
+          from: minuteInstant(Date.parse(props.usage.windowStart)),
+          to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
+        })
+      : props.onChange({ range });
   // Custom bounds as milliseconds, whether the link holds instants or older UTC days.
   const customStart = custom && props.query.from ? customBoundMs(props.query.from, "start") : null;
   const customEnd = custom && props.query.to ? customBoundMs(props.query.to, "end") : null;
@@ -512,27 +566,31 @@ function FilterBar(props: {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div role="group" aria-label="Filters" className="flex min-w-0 flex-wrap items-center gap-2">
-        <SelectMenu
+        <SegmentedControl<UsageRange>
           aria-label="Period"
           size="sm"
-          value={custom ? "custom" : props.usage.range}
-          onValueChange={(range) =>
-            range === "custom"
-              ? props.onChange({
-                  range,
-                  // Start from the window on screen, its end rounded up to the next minute.
-                  from: minuteInstant(Date.parse(props.usage.windowStart)),
-                  to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
-                })
-              : props.onChange({ range })
-          }
-          options={ranges.map((range) => ({
+          value={presetSelected ? selectedRange : null}
+          onValueChange={choosePeriod}
+          options={presetRanges.map((range) => ({
             value: range.id,
-            label: range.label,
-            ...(range.group ? { group: range.group } : {}),
+            label: PRESET_LABELS[range.id] ?? range.label,
           }))}
-          className="w-40"
         />
+        {moreRanges.length > 0 ? (
+          <SelectMenu
+            aria-label="More periods"
+            size="sm"
+            placeholder="More"
+            value={presetSelected ? null : selectedRange}
+            onValueChange={choosePeriod}
+            options={moreRanges.map((range) => ({
+              value: range.id,
+              label: range.label,
+              ...(range.group ? { group: range.group } : {}),
+            }))}
+            className="w-36"
+          />
+        ) : null}
         {custom && customStart !== null && customEnd !== null ? (
           <span className="flex w-full min-w-0 flex-col gap-2 text-sm text-fg-muted sm:inline-flex sm:w-auto sm:flex-row sm:items-center sm:gap-1.5">
             <DateTimeField
@@ -1230,6 +1288,22 @@ function BreakdownPanel(props: {
   const filterAllowed = usage.capabilities.filters.includes(FILTER_FIELD_OF[groupBy]);
   const legacyLimit =
     props.scope.kind === "workspace" && !usage.capabilities.filters.includes("payer");
+  // Agents show their own avatars, as on the Agents page.
+  const byAgent = groupBy === "agent";
+  const agentOf = (row: BreakdownRow) =>
+    byAgent && row.kind === "item" && row.filter?.field === "agentId"
+      ? row.filter.values[0]
+      : undefined;
+  // Across an organization the agent rows carry no workspace: read the
+  // workspaces the usage covers, those with rows first.
+  const agentWorkspaceIds =
+    props.scope.kind === "workspace"
+      ? [props.scope.workspaceId]
+      : [
+          ...rows.flatMap((row) => (row.workspaceId ? [row.workspaceId] : [])),
+          ...usage.facets.workspaces.map((workspace) => workspace.id),
+        ];
+  const agentAvatars = useUsageAgentAvatars(agentWorkspaceIds, byAgent);
 
   return (
     <section aria-label="Breakdown" className="flex min-w-0 flex-col gap-3">
@@ -1306,6 +1380,25 @@ function BreakdownPanel(props: {
               return (
                 <ListRow
                   key={row.id}
+                  {...(agentOf(row) &&
+                  (row.workspaceId ??
+                    props.scope.workspaceId ??
+                    agentAvatars.get(agentOf(row)!.toLowerCase())?.workspaceId)
+                    ? {
+                        leading: (
+                          <UsageAgentAvatar
+                            agentId={agentOf(row)!}
+                            name={row.label}
+                            known={agentAvatars.get(agentOf(row)!.toLowerCase())}
+                            workspaceId={
+                              (row.workspaceId ??
+                                props.scope.workspaceId ??
+                                agentAvatars.get(agentOf(row)!.toLowerCase())?.workspaceId)!
+                            }
+                          />
+                        ),
+                      }
+                    : {})}
                   title={row.label}
                   titleAddon={
                     row.you ? <span className="text-xs text-fg-subtle">You</span> : undefined
@@ -1552,8 +1645,8 @@ function DashboardSkeleton() {
         Loading Insights
       </span>
       <div className="flex gap-2">
-        <span className="h-8 w-40 rounded-[8px] bg-surface-2 motion-safe:animate-pulse" />
-        <span className="h-8 w-24 rounded-[8px] bg-surface-2 motion-safe:animate-pulse" />
+        <span className="h-8 w-40 rounded-[8px] bg-surface-2 animate-og-skeleton" />
+        <span className="h-8 w-24 rounded-[8px] bg-surface-2 animate-og-skeleton" />
       </div>
       <StatGroup columns={4}>
         <StatTile label="Spend" loading />
@@ -1562,8 +1655,8 @@ function DashboardSkeleton() {
         <StatTile label="Cache hit rate" loading />
       </StatGroup>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <div className={cn(PANEL, "h-72 motion-safe:animate-pulse")} />
-        <div className={cn(PANEL, "h-72 motion-safe:animate-pulse")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
       </div>
       <div className="flex flex-col">
         {[0, 1, 2, 3, 4].map((index) => (

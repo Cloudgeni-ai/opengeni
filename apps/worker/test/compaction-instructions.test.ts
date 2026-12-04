@@ -124,7 +124,7 @@ describe("standalone compaction instructions (AC16)", () => {
     expect(standaloneCompactionInstructions({ settings, session: legacy, ...context })).toBe(
       appendWorkspaceMemory(
         appendSessionInstructions(
-          composeAgentInstructions(DEFAULT_AGENT_INSTRUCTIONS, undefined, context.rig, undefined, {
+          composeAgentInstructions(DEFAULT_AGENT_INSTRUCTIONS, undefined, context.rig, {
             unattended: true,
           }),
           "SESSION",

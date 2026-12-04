@@ -135,7 +135,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -1095,5 +1096,66 @@ describe("native MCP card with your own login", () => {
     expect(buttonNamed("Continue to Example Calendar")).toBeDefined();
     expect(enabled).toEqual([]);
     expect(signIns).toEqual([]);
+  });
+
+  test("a card whose first check fails offers Retry, never Connect, and Retry settles it", async () => {
+    let failures = 2;
+    const client = new Proxy(
+      {
+        listCapabilities: async () => ({
+          items: [
+            {
+              id: "mcp:example-calendar",
+              kind: "mcp",
+              source: "library",
+              stale: false,
+              authKind: "oauth2",
+              metadata: {},
+              name: "Example Calendar",
+              description: "Read and plan your calendar.",
+              providerDomain: "calendar.example.com",
+              mcpUrl: "https://calendar.example.com/mcp",
+              enabled: true,
+              connectionRef: SUBJECT_BINDING,
+              tools: [],
+            },
+          ],
+        }),
+        listOwnConnectionAccounts: async () => {
+          if (failures > 0) {
+            failures -= 1;
+            throw new Error("Network request failed");
+          }
+          return [ownLogin({ turnedOnHere: true, turnedOnHereGrantId: "grant-standing" })];
+        },
+        getSession: async () => ({ toolPolicy: { mode: "explicit", selectedIds: [] }, tools: [] }),
+        connectTransport: () => fakeTransport({}).transport,
+      },
+      { get: (target, key) => (key in target ? Reflect.get(target, key) : async () => ({})) },
+    );
+    mounted = await renderComponent(
+      <NativeMcpCapabilityCard
+        client={client as never}
+        workspaceId="workspace-retry"
+        sessionId="session-retry"
+        capabilityId="mcp:example-calendar"
+        name="Example Calendar"
+        rationale="To read your calendar."
+        personalOnly={false}
+        options={{
+          browser: { openAuthSession: async () => undefined },
+          returnUrl: "https://console.example/return",
+        }}
+      />,
+    );
+    await settle();
+    const actions = () =>
+      buttonLabels().filter((label) => /^(Connect|Reconnect)/.test(label ?? ""));
+    expect(buttonNamed("Retry")).toBeDefined();
+    expect(actions()).toEqual([]);
+    await act(async () => buttonNamed("Retry")!.click());
+    await settle();
+    expect(buttonNamed("Retry")).toBeUndefined();
+    expect(actions()).toEqual([]);
   });
 });

@@ -67,7 +67,7 @@ describe("EventTriggerSummary", () => {
     const items = view.container.querySelectorAll("li");
     expect(items).toHaveLength(1);
     expect([...(items[0]?.querySelectorAll("p") ?? [])].map((line) => line.textContent)).toEqual([
-      "pull_request.opened",
+      "Pull request opened",
       "From Acme GitHub, only when data.repository is acme/api",
     ]);
     const link = view.container.querySelector("a");
@@ -141,7 +141,7 @@ describe("EventTriggerSummary", () => {
       </OpenGeniMessagesProvider>,
     );
     expect([...view.container.querySelectorAll("p")].map((line) => line.textContent)).toEqual([
-      "pull_request.opened eller issues.opened",
+      "Pull request opened eller issue opened",
       "Fra Acme GitHub, bare når data.repository er acme/api",
     ]);
     await view.unmount();

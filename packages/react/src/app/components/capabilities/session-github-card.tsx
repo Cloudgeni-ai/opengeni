@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
-import { Input } from "../../../ui/input";
+import { Toolbar, ToolbarSearch } from "../../../ui/toolbar";
 import { ListRow, ListRowSkeleton, RowList } from "../../../ui/list-row";
 import { LogoTile } from "../../../ui/logo-tile";
 import { Notice } from "../../../ui/notice";
@@ -657,17 +657,17 @@ function GitHubRepositoryPanel({
             </span>
           </div>
           {total >= GITHUB_CARD_SEARCH_THRESHOLD ? (
-            <Input
-              type="search"
-              aria-label="Search repositories"
-              placeholder="Search repositories…"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisible(GITHUB_CARD_PAGE_SIZE);
-              }}
-              className="my-2 h-8 text-xs"
-            />
+            <Toolbar className="my-2">
+              <ToolbarSearch
+                aria-label="Search repositories"
+                placeholder="Search repositories…"
+                value={query}
+                onValueChange={(next) => {
+                  setQuery(next);
+                  setVisible(GITHUB_CARD_PAGE_SIZE);
+                }}
+              />
+            </Toolbar>
           ) : null}
           {chooser.attachError ? (
             <Notice tone="failed" live="assertive" className="my-2 text-xs">

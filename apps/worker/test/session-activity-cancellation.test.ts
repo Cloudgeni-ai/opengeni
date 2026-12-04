@@ -6,6 +6,7 @@ import {
   TimeoutFailure,
 } from "@temporalio/workflow";
 import {
+  boundPreClaimContractSkew,
   escapedMcpTimeoutRecoveryDetail,
   isTurnActivityFenceCancellation,
   postClaimDatabaseRecoveryDetail,
@@ -17,6 +18,7 @@ import {
   ESCAPED_MCP_TIMEOUT_RECOVERY_FAILURE_TYPE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_MESSAGE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
+  PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS,
   PRE_CLAIM_FAILURE_MESSAGE,
   PRE_CLAIM_FAILURE_TYPE,
 } from "../src/activities/types";
@@ -204,6 +206,63 @@ describe("pre-claim admission failure wire classification", () => {
         ),
       ),
     ).toBeUndefined();
+  });
+
+  test("carries a contract-skew retry and the safe error class", () => {
+    const wrap = (value: unknown) =>
+      activityFailure(
+        ApplicationFailure.create({
+          message: PRE_CLAIM_FAILURE_MESSAGE,
+          type: PRE_CLAIM_FAILURE_TYPE,
+          nonRetryable: true,
+          details: [value],
+        }),
+      );
+    expect(
+      preClaimFailureDetail(
+        wrap({ disposition: "retryable", code: "contract_skew", errorClass: "ZodError" }),
+      ),
+    ).toEqual({ disposition: "retryable", code: "contract_skew", errorClass: "ZodError" });
+    expect(
+      preClaimFailureDetail(
+        wrap({ disposition: "permanent", code: "claim_invariant", errorClass: "TypeError" }),
+      ),
+    ).toEqual({ disposition: "permanent", code: "claim_invariant", errorClass: "TypeError" });
+    // Only the activity's retryable form is accepted on the wire.
+    expect(
+      preClaimFailureDetail(wrap({ disposition: "permanent", code: "contract_skew" })),
+    ).toBeUndefined();
+    // Anything that is not a class identifier is dropped, never forwarded.
+    expect(
+      preClaimFailureDetail(
+        wrap({ disposition: "permanent", code: "claim_invariant", errorClass: "SECRET text" }),
+      ),
+    ).toEqual({ disposition: "permanent", code: "claim_invariant" });
+    expect(
+      preClaimFailureDetail(
+        wrap({ disposition: "retryable", code: "db_deadlock", errorClass: "ZodError" }),
+      ),
+    ).toEqual({ disposition: "retryable", code: "db_deadlock" });
+  });
+
+  test("contract skew stays retryable for the rollout window, then turns permanent", () => {
+    const skew = {
+      disposition: "retryable" as const,
+      code: "contract_skew" as const,
+      errorClass: "ZodError",
+    };
+    const since = 1_000_000;
+    expect(boundPreClaimContractSkew(skew, since, since)).toEqual(skew);
+    expect(
+      boundPreClaimContractSkew(skew, since, since + PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS - 1),
+    ).toEqual(skew);
+    expect(
+      boundPreClaimContractSkew(skew, since, since + PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS),
+    ).toEqual({ ...skew, disposition: "permanent" });
+    // Other classifications pass through untouched.
+    const invariant = { disposition: "permanent" as const, code: "claim_invariant" as const };
+    expect(boundPreClaimContractSkew(invariant, since, since + 10 ** 9)).toBe(invariant);
+    expect(boundPreClaimContractSkew(undefined, since, since + 10 ** 9)).toBeUndefined();
   });
 });
 

@@ -1,3 +1,4 @@
+import { heedeoSignupToken, preloadHeedeo } from "@/lib/heedeo";
 import { useSocialSignupChallenge } from "@/components/signup-challenge";
 import { BrowserAccountsApiError, createBrowserAccountsClient } from "@opengeni/sdk/accounts";
 import { Loader2Icon } from "lucide-react";
@@ -20,7 +21,7 @@ import {
 import { readOrganizationInvitationContinuation } from "@/lib/organization-invitation-continuation";
 import { readSignInCallbackError } from "@/lib/sign-in-feedback";
 import { signupAttribution } from "@/lib/signup-attribution";
-import { SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE } from "@/lib/signups-paused";
+import { SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE, SSO_REQUIRED_MESSAGE } from "@/lib/signups-paused";
 import { socialProvidersForHost } from "@/lib/console-route";
 
 const browserAccountsApiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
@@ -38,6 +39,8 @@ export function accountAuthFailureMessage(error: unknown): string {
   switch (error.code) {
     case "sign_in_email_not_allowed":
       return SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE;
+    case "sso_required":
+      return SSO_REQUIRED_MESSAGE;
     case "email_not_verified":
       return "Verify your email before signing in.";
     case "sign_in_refused":
@@ -156,6 +159,7 @@ export function AccountAuthRoute({
         if (config.auth.newSignupsEnabled !== false) {
           setChallengeSiteKey(config.auth.signupChallengeSiteKey);
         }
+        preloadHeedeo(config.auth.heedeo);
       })
       .catch(() => undefined);
     return () => {
@@ -235,6 +239,8 @@ export function AccountAuthRoute({
       // First-touch campaign tokens the opener carried into this window's URL;
       // the server counts them only if the provider callback creates an account.
       const attribution = signupAttribution();
+      // Fresh for every click: it may create an account.
+      const heedeoToken = await heedeoSignupToken();
       const result = await client.startSocialTransaction({
         operationId: attempt.operationId,
         expectedGeneration: attempt.expectedGeneration,
@@ -243,6 +249,7 @@ export function AccountAuthRoute({
         ...(attempt.signupChallengeToken
           ? { signupChallengeToken: attempt.signupChallengeToken }
           : {}),
+        ...(heedeoToken ? { heedeoToken } : {}),
         ...(attribution ? { attribution } : {}),
       });
       socialStartAttempt.current = null;

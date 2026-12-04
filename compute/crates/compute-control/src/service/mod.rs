@@ -31,7 +31,7 @@ use crate::store::{SandboxRow, Spec, Store, StoreError, Write, replace};
 use crate::view::{Refused, Target, Unplaced, View, shape_key};
 
 pub use holds::Depth;
-pub use moves::{Drained, Resize};
+pub use moves::{Drained, Leaving, Resize, leaving};
 pub use reach::Reached;
 pub use requests::request_digest;
 pub use templates::{COLLECT_EVERY, TEMPLATE_PREFIX, UNUSED_FOR};
@@ -793,11 +793,14 @@ impl<S: Store> Service<S> {
             .call(&target, Some(epoch), &request, REMOVE_WAIT)
             .await
             .map_err(|error| Failure::Unavailable(error.to_string()))?;
-        let gone = match answered.outcome() {
-            Outcome::Done => true,
+        let (gone, unheld) = match answered.outcome() {
+            Outcome::Done => (true, false),
             // Final only once no create or adopt sent under the epoch can
             // still land there.
-            Outcome::NotFound => row.sends.settled(self.settings.terms, epoch, answered.at()),
+            Outcome::NotFound => (
+                row.sends.settled(self.settings.terms, epoch, answered.at()),
+                true,
+            ),
             Outcome::Refused | Outcome::Other => match answered.code() {
                 Some(ErrorCode::Stale) => return Ok(false),
                 _ => return Err(host_failure(&answered)),
@@ -807,6 +810,19 @@ impl<S: Store> Service<S> {
             return Err(Failure::Unavailable(
                 "its host may still be creating it; try again in a few seconds".into(),
             ));
+        }
+        // A host that no longer holds the sandbox may have handed it off
+        // before the row heard, its copy published under this epoch: a
+        // removal it answers removes nothing stored. Leave a tombstone
+        // under the epoch, as a delete with no owner does, so no copy
+        // outlives its row with nothing to delete it.
+        if unheld && let Some(archive) = &self.archive {
+            match archive.delete_pointer(&row.id.to_string(), epoch).await {
+                Ok(()) => {}
+                // Adopted meanwhile: remove it from its new owner.
+                Err(compute_storage::Error::Fenced { .. }) => return Ok(false),
+                Err(error) => return Err(Failure::Archive(error.to_string())),
+            }
         }
         Ok(self
             .store

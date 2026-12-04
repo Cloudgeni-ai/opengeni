@@ -130,8 +130,11 @@ describe("options before the layout arrives", () => {
       expect(reload.result.current.layout).toBeNull();
       expect(reload.result.current.options).toEqual({
         sessionsShowApps: false,
+        appsPlacement: "hidden",
         hiddenNavEntries: ["meetings"],
         settingsMore: null,
+        navOrder: null,
+        navSetup: null,
       });
     } finally {
       await reload.unmount();
@@ -164,8 +167,11 @@ describe("options before the layout arrives", () => {
       await flush();
       expect(hook.result.current.options).toEqual({
         sessionsShowApps: true,
+        appsPlacement: "sessions",
         hiddenNavEntries: [],
         settingsMore: null,
+        navOrder: null,
+        navSetup: null,
       });
     } finally {
       await hook.unmount();

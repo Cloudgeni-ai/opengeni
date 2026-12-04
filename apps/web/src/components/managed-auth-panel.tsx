@@ -1,3 +1,4 @@
+import { preloadHeedeo, type HeedeoClientConfig } from "@/lib/heedeo";
 import { SignupChallenge, useSocialSignupChallenge } from "./signup-challenge";
 import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
+  SOCIAL_PROVIDER_LABELS,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {
@@ -32,6 +34,8 @@ import {
   SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
+  SSO_REQUIRED_CODE,
+  SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
 import {
   browserSupportsPasskeys,
@@ -65,6 +69,9 @@ export function passkeyFailure(
   if (error instanceof AuthApiError && error.code === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
     return { message: SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE, switchTo: null };
   }
+  if (error instanceof AuthApiError && error.code === SSO_REQUIRED_CODE) {
+    return { message: SSO_REQUIRED_MESSAGE, switchTo: null };
+  }
   if (error instanceof AuthApiError && error.code?.startsWith("PASSKEY_")) {
     return { message: error.message, switchTo: null };
   }
@@ -88,6 +95,10 @@ export function ManagedAuthPanel(props: {
    */
   newSignupsEnabled?: boolean;
   signupChallengeSiteKey?: string;
+  /** Email sign-in also needs the challenge (the deployment's `signInChallengeRequired`). */
+  signInChallengeRequired?: boolean;
+  /** Heedeo signup scoring's script, loaded on this page while scoring is on. */
+  heedeo?: HeedeoClientConfig | undefined;
   /** An expired or invalid email-verification link returned the person here. */
   verificationLinkError?: VerificationLinkError | null;
   /**
@@ -184,10 +195,19 @@ export function ManagedAuthPanel(props: {
   useEffect(() => {
     if (ownsLocationLinkError) clearVerificationLinkErrorFromLocation(window);
   }, [ownsLocationLinkError]);
+  const heedeoScript = props.heedeo?.scriptUrl;
+  const heedeoKey = props.heedeo?.publishableKey;
+  useEffect(() => {
+    if (heedeoScript && heedeoKey)
+      preloadHeedeo({ scriptUrl: heedeoScript, publishableKey: heedeoKey });
+  }, [heedeoScript, heedeoKey]);
   const [signupChallengeToken, setSignupChallengeToken] = useState<string>();
   const [challengeReset, setChallengeReset] = useState(0);
+  // Email sign-in carries the same challenge as sign-up while it is enabled.
   const challengeRequired =
-    mode === "signup" && !emailOnlyMode && Boolean(props.signupChallengeSiteKey);
+    !emailOnlyMode &&
+    Boolean(props.signupChallengeSiteKey) &&
+    (mode === "signup" || props.signInChallengeRequired === true);
   // Google or GitHub may sign someone in or create their account, so a click
   // on either tab carries a challenge token while new accounts are open.
   const socialChallenge = useSocialSignupChallenge(
@@ -264,7 +284,11 @@ export function ManagedAuthPanel(props: {
     setVerificationEmail(null);
     if (Object.keys(validationErrors).length > 0) return;
     if (challengeRequired && !signupChallengeToken) {
-      setFormError("Complete the signup verification.");
+      setFormError(
+        mode === "signin"
+          ? "Complete the verification to sign in."
+          : "Complete the signup verification.",
+      );
       return;
     }
     setBusy(true);
@@ -373,7 +397,7 @@ export function ManagedAuthPanel(props: {
     setFormError(null);
     setFormActionMode(null);
     setSuccessMessage(null);
-    // The Sign up tab may already hold a solved token; it is used up here.
+    // The email form's visible widget may already hold a solved token; it is used up here.
     let token = challengeRequired ? signupChallengeToken : undefined;
     if (token) {
       setSignupChallengeToken(undefined);
@@ -390,9 +414,7 @@ export function ManagedAuthPanel(props: {
     try {
       await props.onSocialSubmit(provider, token);
     } catch {
-      setFormError(
-        `Couldn't continue with ${provider === "google" ? "Google" : "GitHub"}. Try again.`,
-      );
+      setFormError(`Couldn't continue with ${SOCIAL_PROVIDER_LABELS[provider]}. Try again.`);
       setFormActionMode(null);
       setSocialBusy(null);
     }

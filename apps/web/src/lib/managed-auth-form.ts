@@ -6,6 +6,8 @@ import {
   SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
+  SSO_REQUIRED_CODE,
+  SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
 
 import {
@@ -87,6 +89,14 @@ export function managedAuthFailure(mode: ManagedAuthMode, error: unknown): Manag
       return {
         fields: {},
         message: SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
+        switchTo: null,
+        canResendVerification: false,
+      };
+    }
+    if (error.code === SSO_REQUIRED_CODE) {
+      return {
+        fields: {},
+        message: SSO_REQUIRED_MESSAGE,
         switchTo: null,
         canResendVerification: false,
       };

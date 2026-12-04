@@ -895,17 +895,10 @@ workspace's value; a language the person picks in the voice menu overrides both.
 The reference consumer is `demo/realtime.html`. Run `bun run demo` from
 `packages/react`, then open `http://localhost:3100/realtime.html?mode=mock` for
 deterministic selection/start/mute/stop/reconnect/error testing. Use
-`?mode=live&workspaceId=…&sessionId=…` against the web server's same-origin
-`/demo-api` proxy for a real local Opengeni environment. Configure
-`OPENGENI_DEMO_API_URL` and, only on the server, optional demo API/access
-credentials; the browser receives neither credential. Prefer the deployment's
-normal browser authentication. If the proxy needs a server credential, create a
-dedicated tenant-scoped, least-privilege key for the reference demo and never
-reuse a deployment-wide runtime secret. Helm deployments can mount a Secret
-containing only `api-key` and/or `access-key` with
-`web.demoApiCredentialsSecret`; those values are mounted read-only rather than
-exposed as container environment variables. Local non-Kubernetes servers may
-instead use `OPENGENI_DEMO_API_KEY` and/or `OPENGENI_DEMO_ACCESS_KEY`.
+`?mode=live&workspaceId=…&sessionId=…` against the demo server's same-origin
+`/demo-api` proxy for a real local Opengeni environment. The demo's Vite dev
+server provides that proxy; point it at a non-default API with
+`OPENGENI_REACT_DEMO_API_TARGET`.
 
 The container-responsive reference is `demo/composer-responsive.html`. It keeps
 the browser viewport wide while resizing one child composer through 280, 320,
@@ -1366,6 +1359,22 @@ The timeline is extensible: `createToolRegistry` / `defaultToolRegistry` plug
 per-tool renderers, and the rendering primitives (`ActivityDisclosure`,
 `ScreenshotFigure`, `TermBlock`, `LightboxProvider`, …) compose custom rows with
 the same semantics.
+
+To keep tool-call rows from opening at all, pass `toolRows="static"` to
+`OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is; a failed custom row passed `expandable={false}` has no such body and
+stays a line. A row its renderer opens by default (`defaultOpen`) also stays as it
+is, because its body is the result: a generated image, or a published file and
+its download. Reasoning and other non-tool rows, and the turn's collapsed work
+summary, still open. The default, `"expandable"`, is unchanged.
+
+```tsx
+<OpenGeniProvider client={client} workspaceId={workspaceId} toolRows="static">
+  <SessionConversation sessionId={sessionId} />
+</OpenGeniProvider>
+```
 
 Collapsed turn summaries can also be customized per `MessageTimeline` instance.
 Omit `turnSummary` to keep the built-in facets unchanged, use `add`/`remove` for
@@ -1854,6 +1863,12 @@ let go. On the last level, pushing past the end (or holding the arrow key there)
 works too. A tap never turns it on. The first time someone lands on such a level
 the control says "Hold for Ultrafast" once, and its usage cost shows when it
 turns on.
+
+`ultrafast: "always"` instead runs a level at Ultrafast whenever its model can,
+and at standard speed when it can't. Such a level looks like any plain level:
+no hold, hint, cost or Ultrafast mark. Picking it (and a new chat that starts on
+it) sets Ultrafast, and a chat on its model and effort shows as that level at
+either speed.
 
 Omit `levels`, or pass an empty list, to show the full picker; that is the
 switch for people who should keep every model. Levels whose model the workspace

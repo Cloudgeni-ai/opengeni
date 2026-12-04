@@ -16,6 +16,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  getSessionTurnSurfaces,
   initializeSessionStartAtomically,
   recordUsageEvent,
   registerHostExportConsumer,
@@ -360,6 +361,41 @@ describe("turn surface analytics (real PostgreSQL)", () => {
     const agentTurn = await claimNext(ctx);
     expect(agentTurn.claimed.turn.source).toBe("system");
     expect(await turnSurface(agentTurn.claimed.turn.id)).toBe("agent");
+  });
+
+  test("a turn's surfaces name where the person reads the chat: the latest person-entered turn", async () => {
+    // A host app's chat: the person writes from the host, then scheduled runs continue it.
+    const host = await startedSession("host-reader", "embedded");
+    const hostRun = await submit(host, { text: "scheduled run", surface: "scheduled" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, hostRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "embedded",
+    });
+    // A later console message makes the console the place the person reads it.
+    const web = await submit(host, { text: "from the console", surface: "web" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, web.turnId)).toEqual({
+      surface: "web",
+      personSurface: "web",
+    });
+    const consoleRun = await submit(host, { text: "next scheduled run", surface: "scheduled" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, consoleRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "web",
+    });
+    // ...but an earlier turn is judged from what came before it, not after.
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, hostRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "embedded",
+    });
+
+    // A chat no person wrote to has no person surface.
+    const scheduled = await startedSession("scheduled-reader", "scheduled");
+    expect(await getSessionTurnSurfaces(app.db, scheduled.workspaceId, scheduled.turn.id)).toEqual({
+      surface: "scheduled",
+      personSurface: null,
+    });
+    // A turn outside this workspace is not found.
+    expect(await getSessionTurnSurfaces(app.db, scheduled.workspaceId, hostRun.turnId)).toBeNull();
   });
 
   test("the surface is immutable after admission and both columns are fixed-list checked", async () => {

@@ -1,6 +1,7 @@
 import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
+import { APIConnectionTimeoutError } from "openai";
 import { SandboxCapabilitiesChangedError } from "./provider-dispatch-barrier";
 import { findPersonalMachineAccessRequiredError } from "./machine-access";
 import {
@@ -70,6 +71,7 @@ import {
   UNKNOWN_MODEL_FINISH_REASON_CODE,
   IncompleteChatCompletionError,
   AnthropicRequestError,
+  AnthropicProtocolError,
   findAnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   type AnthropicRequestSize,
@@ -861,6 +863,16 @@ function preClaimBlockReason(
  * workflow history. Operational failures retry; other persistence rejections
  * retain accepted work behind a durable explicit-recheck fence. Repeating the
  * same rejected transaction without changed conditions is not recovery.
+ *
+ * Durable data a newer release wrote (a tool name, union member, literal or
+ * key this worker's contracts do not know) is not an invariant breach: during
+ * a rolling deploy an older turn worker can pick up work a newer control
+ * worker or API accepted. That attempt retries like an operational failure,
+ * so a worker that understands the data claims it; the workflow bounds how
+ * long it waits for one (PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS).
+ *
+ * `errorClass` names the underlying error's class (an identifier, never its
+ * message), so a failure that is not retried still says what went wrong.
  */
 export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
   const persistenceFailure = isSessionEventPersistenceError(error) ? error : null;
@@ -869,27 +881,97 @@ export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
     persistenceFailure?.details.stage === "session_attempts.claim" &&
     persistenceFailure.details.retryOutcome === "not_retryable" &&
     !retryableCode;
-  const detail: PreClaimFailureDetail = {
-    disposition: rejectedClaim
-      ? "blocked"
-      : persistenceFailure || retryableCode
-        ? "retryable"
-        : "permanent",
-    code: retryableCode ?? persistenceFailure?.details.code ?? "claim_invariant",
-    ...(persistenceFailure && rejectedClaim
-      ? {
-          sqlState: persistenceFailure.details.sqlState,
-          reason: preClaimBlockReason(persistenceFailure),
-          retryPolicy: "explicit_recheck" as const,
-        }
-      : {}),
-  };
+  const contractSkew = !persistenceFailure && !retryableCode && isContractSkewError(error);
+  const errorClass = preClaimErrorClass(error);
+  const detail: PreClaimFailureDetail = contractSkew
+    ? { disposition: "retryable", code: "contract_skew", ...(errorClass ? { errorClass } : {}) }
+    : {
+        disposition: rejectedClaim
+          ? "blocked"
+          : persistenceFailure || retryableCode
+            ? "retryable"
+            : "permanent",
+        code: retryableCode ?? persistenceFailure?.details.code ?? "claim_invariant",
+        ...(persistenceFailure && rejectedClaim
+          ? {
+              sqlState: persistenceFailure.details.sqlState,
+              reason: preClaimBlockReason(persistenceFailure),
+              retryPolicy: "explicit_recheck" as const,
+            }
+          : {}),
+        ...(!persistenceFailure && !retryableCode && errorClass ? { errorClass } : {}),
+      };
   return ApplicationFailure.create({
     message: PRE_CLAIM_FAILURE_MESSAGE,
     type: PRE_CLAIM_FAILURE_TYPE,
     nonRetryable: true,
     details: [detail],
   });
+}
+
+/** A class name is code, not data; anything else is left out. */
+const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * The class of the innermost error in a `cause` chain (bounded, cycle-safe):
+ * wrappers such as transaction errors are named after what they carry.
+ */
+export function preClaimErrorClass(error: unknown): string | undefined {
+  let current: unknown = error;
+  let found: string | undefined;
+  const seen = new Set<unknown>();
+  try {
+    for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const record = current as { name?: unknown; constructor?: { name?: unknown } };
+      // A subclass that does not set `name` inherits "Error"; its constructor
+      // carries the real class.
+      const names = [record.name, record.constructor?.name].filter(
+        (name): name is string => typeof name === "string" && SAFE_ERROR_CLASS.test(name),
+      );
+      const name = names.find((candidate) => candidate !== "Error") ?? names[0];
+      if (name) found = name;
+      current = (current as { cause?: unknown }).cause;
+    }
+  } catch {
+    // Best effort: an unreadable property never replaces the classification.
+  }
+  return found;
+}
+
+/** Zod issues that only a value from a newer contract produces. */
+function isUnrecognizedContractValueIssue(issue: unknown): boolean {
+  if (!issue || typeof issue !== "object") return false;
+  const record = issue as { code?: unknown; discriminator?: unknown };
+  return (
+    record.code === "invalid_value" ||
+    record.code === "unrecognized_keys" ||
+    (record.code === "invalid_union" && typeof record.discriminator === "string")
+  );
+}
+
+/**
+ * A contract parse failure whose every issue is a value this release does not
+ * know: an enum option or literal, a discriminated-union member, or a key of a
+ * strict object. A wrong type, a missing field or a broken refinement is a
+ * real invariant breach and is not matched.
+ */
+export function isContractSkewError(error: unknown): boolean {
+  const graph = structuredRecoveryCauseGraph(error);
+  if (!graph) return false;
+  for (const node of graph.keys()) {
+    const record = node as { name?: unknown; issues?: unknown };
+    if (
+      record.name === "ZodError" &&
+      Array.isArray(record.issues) &&
+      record.issues.length > 0 &&
+      record.issues.every(isUnrecognizedContractValueIssue)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Complete structured-cause graph or no recovery authority. Budget distinct
@@ -1893,9 +1975,18 @@ function providerHttpStatus(error: unknown): number | undefined {
 /**
  * A fetch-layer timeout: the runtime's DOMException `TimeoutError` (message
  * "The operation timed out."), possibly wrapped by SDK/runner `cause` chains.
+ * The OpenAI SDK replaces that fetch timeout with its own statusless
+ * `APIConnectionTimeoutError` ("Request timed out.") and drops the original as
+ * `cause`, so the SDK class is matched too (by class, never by its bare text,
+ * which has no provider provenance). Confirmed Codex turns opt out of that
+ * match: their SDK timeouts keep the Codex fail-closed policy however wrapped.
  * Explicit cancellation (`AbortError`) is deliberately not matched.
  */
-export function isTransportTimeoutError(error: unknown): boolean {
+export function isTransportTimeoutError(
+  error: unknown,
+  options: { matchSdkRequestTimeout?: boolean } = {},
+): boolean {
+  const matchSdkRequestTimeout = options.matchSdkRequestTimeout !== false;
   let current: unknown = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
@@ -1903,6 +1994,12 @@ export function isTransportTimeoutError(error: unknown): boolean {
     seen.add(current);
     const value = current as { name?: unknown; message?: unknown; cause?: unknown };
     if (value.name === "TimeoutError" || value.message === "The operation timed out.") {
+      return true;
+    }
+    if (
+      matchSdkRequestTimeout &&
+      (current instanceof APIConnectionTimeoutError || value.name === "APIConnectionTimeoutError")
+    ) {
       return true;
     }
     current = value.cause;
@@ -2595,17 +2692,19 @@ function classifyAgentRunFailurePayload(
   // proved nothing about the history: a dropped connection, a fetch that
   // never left, a pre-dispatch check. The next request may pass, so retry the
   // same turn under the bounded provider recovery policy rather than failing
-  // it and holding the session. Only the unclassified fallback is replaced;
-  // every typed failure above keeps its own classification.
+  // it and holding the session. Only the unclassified fallback and the
+  // generic transport timeout are replaced; every other typed failure above
+  // keeps its own classification.
   if (
-    failure.code === undefined &&
-    failure.retryable === undefined &&
+    ((failure.code === undefined && failure.retryable === undefined) ||
+      (failure.code === "provider_unavailable" && failure.timeoutClass === "transport")) &&
     isUnansweredCompactionProviderFailure(error)
   ) {
     return {
       error: "The context checkpoint request did not finish. The same turn will retry it.",
       code: "provider_unavailable",
       retryable: true,
+      ...(failure.timeoutClass === "transport" ? { timeoutClass: "transport" as const } : {}),
       detail: error.message,
     };
   }
@@ -2626,6 +2725,20 @@ function classifyAgentRunFailurePayload(
       ...(anthropic.request_id ? { requestId: anthropic.request_id } : {}),
     };
   }
+  // A malformed completed Claude response: keep what it held (stop reason,
+  // block types) so the failure explains itself.
+  const protocol =
+    error instanceof AnthropicProtocolError
+      ? error
+      : error instanceof Error && error.cause instanceof AnthropicProtocolError
+        ? error.cause
+        : undefined;
+  if (protocol?.detail)
+    return {
+      ...failure,
+      detail: protocol.detail,
+      ...(protocol.requestId ? { requestId: protocol.requestId } : {}),
+    };
   return diagnostic ? { ...failure, materializationDiagnostic: diagnostic } : failure;
 }
 
@@ -2919,6 +3032,7 @@ function baseAgentRunFailurePayload(
       error: "SuperGrok stopped sending valid response events. Partial output was preserved.",
       code: "xai_response_stream_idle_timeout",
       retryable: false,
+      timeoutClass: xaiStreamTimeout.timeoutClass,
       responseObserved: xaiStreamTimeout.responseObserved,
       eventCount: xaiStreamTimeout.eventCount,
       silenceDurationMs: xaiStreamTimeout.silenceDurationMs,
@@ -3050,7 +3164,8 @@ function baseAgentRunFailurePayload(
   }
   // A generic model stream that went silent mid-response (typed idle bound) or
   // a transport timeout ("The operation timed out." DOMException TimeoutError
-  // from the fetch layer) is a dead upstream connection, not a request fault:
+  // from the fetch layer, or the OpenAI SDK's APIConnectionTimeoutError that
+  // replaces it) is a dead upstream connection, not a request fault:
   // checkpoint durable truth and recover the same turn within the finite
   // provider recovery budget. Codex/SuperGrok typed timeouts are classified
   // above under their own transport policy.
@@ -3071,7 +3186,10 @@ function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (status === undefined && isTransportTimeoutError(error)) {
+  if (
+    status === undefined &&
+    isTransportTimeoutError(error, { matchSdkRequestTimeout: options.isCodexTurn !== true })
+  ) {
     return {
       error:
         "The model provider connection timed out. The same turn will retry after a short delay.",
@@ -3376,11 +3494,6 @@ export function codexUsageLimitFailurePayload(
     ...(detail ? { detail } : {}),
   };
 }
-
-// A usage cap that won't reset for a long time should not pin a Temporal timer
-// open indefinitely for a goal-bearing session; cap the continuation hold so the
-// goal re-evaluates at most this far out (it will re-pause if still capped).
-export const CODEX_USAGE_LIMIT_MAX_RESUME_MS = 60 * 60_000; // 1h
 
 /**
  * Claude's classification of a failed model request as a shared provider

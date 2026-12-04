@@ -34,7 +34,7 @@ test("PR CI reserves a bounded PR lane without cancelling main or batch", () => 
   expect(
     pr.jobs.plan.steps.some((s: any) => /github-pr-ci.ts (priority|admit-fast)/.test(s.run ?? "")),
   ).toBe(false);
-  expect(Object.keys(pr.jobs).sort()).toEqual(["browser", "e2e", "fast", "plan", "ready"]);
+  expect(Object.keys(pr.jobs).sort()).toEqual(["agent", "browser", "e2e", "fast", "plan", "ready"]);
   expect(pr.jobs.fast.needs).toBe("plan");
   expect(pr.jobs.fast["timeout-minutes"]).toBe(15);
   expect(pr.jobs.fast.strategy).toBeUndefined();
@@ -68,7 +68,7 @@ test("required aggregate covers docs and every selected job at exact head", () =
   const { jobs } = workflow("pr-ci");
   expect(jobs.fast.steps.some((s: any) => s.run === "bun run lint")).toBe(true);
   expect(jobs.ready.name).toBe("PR CI");
-  expect(jobs.ready.needs).toEqual(["plan", "fast", "e2e", "browser"]);
+  expect(jobs.ready.needs).toEqual(["plan", "fast", "e2e", "browser", "agent"]);
   expect(jobs.ready.if).toBe("${{ always() }}");
   const aggregate = jobs.ready.steps[0].run;
   for (const required of [
@@ -76,6 +76,7 @@ test("required aggregate covers docs and every selected job at exact head", () =
     'test "$FAST" = success',
     'if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi',
     'if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi',
+    'if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi',
   ])
     expect(aggregate).toContain(required);
   expect(jobs.fast.if).toBeUndefined();
@@ -149,6 +150,11 @@ test("PR fast checks build the production web bundle whenever the plan selects i
   expect(pr.if).toBe("${{ needs.plan.outputs.web_bundle == 'true' }}");
   expect(pr.env).toEqual({ NODE_ENV: "production" });
   expect(pr.run).toContain("bun run --cwd apps/web build");
+  expect(pr.run).toContain("bun run check:web-bundle-budget");
+  const batch = workflow("ci").jobs["package-contracts"].steps.find(
+    (step: any) => step.name === "Web bundle budget",
+  );
+  expect(batch.run).toContain("bun run check:web-bundle-budget");
   expect(pr["continue-on-error"]).toBeUndefined();
   expect(steps.indexOf(pr)).toBeLessThan(
     steps.findIndex((step) => step.name === "Test every selected unit file"),
@@ -224,4 +230,30 @@ test("Version release explicitly queues hosted exact-head CI after trusted valid
     "steps.version_ci.outputs.automation_head_sha",
   );
   expect(workflow("ci")["run-name"]).toContain("Version PR {0} head {1}");
+});
+
+test("PR runs Agent CI's PR subset at the exact head when agent paths change", () => {
+  const { jobs } = workflow("pr-ci");
+  expect(jobs.plan.outputs.agent).toBe("${{ steps.identity.outputs.agent }}");
+  expect(jobs.agent).toEqual({
+    name: "PR Agent CI",
+    needs: "plan",
+    if: "${{ needs.plan.outputs.agent == 'true' }}",
+    uses: "./.github/workflows/agent-ci.yml",
+    with: { ref: "${{ needs.plan.outputs.head }}", pr: true },
+  });
+  const agent = workflow("agent-ci");
+  expect(agent.on.workflow_call.inputs.ref.required).toBe(true);
+  expect(agent.on.workflow_call.inputs.pr.default).toBe(false);
+  // The PR subset: fmt + clippy, Rust 1.82, and Linux and Windows test + build.
+  for (const name of ["lint", "msrv", "test"]) {
+    expect(agent.jobs[name].if ?? "").not.toContain("inputs.pr");
+    const checkout = agent.jobs[name].steps.find((s: any) =>
+      s.uses?.startsWith("actions/checkout@"),
+    );
+    expect(checkout.with.ref).toBe("${{ inputs.ref }}");
+  }
+  expect(agent.jobs.test.strategy.matrix.os).toContain('"ubuntu-24.04","windows-latest"');
+  for (const name of ["cua-linux", "cua-windows", "native-command-supervisor", "install-smoke"])
+    expect(agent.jobs[name].if).toStartWith("${{ !inputs.pr && ");
 });

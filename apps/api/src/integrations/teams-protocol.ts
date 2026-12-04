@@ -489,6 +489,7 @@ export function teamsContextRevision(raw: unknown): TeamsContextRevision | null 
 
 const PersonalInstall = z.object({
   type: z.literal("conversationUpdate"),
+  id: opaque.optional(),
   channelId: z.literal("msteams"),
   serviceUrl: z.string().url(),
   from: z
@@ -510,6 +511,11 @@ export type TeamsPersonalInstall = {
   tenantId: string;
   /** The person who added the bot, when Teams names a person (never a bot). */
   actorId: string | null;
+  /**
+   * The install event's id, the same on every delivery of one install and
+   * new for a reinstall; null when Teams doesn't send one.
+   */
+  activityId: string | null;
   conversationId: string;
   serviceUrl: string;
   botId: string;
@@ -538,6 +544,7 @@ export function teamsPersonalInstall(raw: unknown): TeamsPersonalInstall | null 
   return {
     tenantId,
     actorId: person?.aadObjectId?.toLowerCase() ?? null,
+    activityId: a.id ?? null,
     conversationId: a.conversation.id,
     serviceUrl,
     botId: a.recipient.id,

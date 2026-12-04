@@ -11,6 +11,7 @@ type Finding = { file: string; line?: number; reason: string };
 
 const GENERIC_HOME_NAMES = new Set([
   "app",
+  "bun",
   "me",
   "node",
   "root",

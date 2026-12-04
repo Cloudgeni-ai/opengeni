@@ -54,6 +54,7 @@ import {
 } from "../editable-artifact-audience";
 import {
   editableArtifactActorForGrant,
+  editableArtifactExportFormats,
   editableArtifactHttpError,
   isInvisibleListCandidate,
   type EditableArtifactRouteDependencies,
@@ -246,7 +247,8 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
     let kinds = ArtifactCatalogKind.options.filter(
       (kind) =>
         (kind === "image" || kind === "file" ? filesAllowed : artifactsAllowed) &&
-        (!query.kind || kind === query.kind),
+        (!query.kind || kind === query.kind) &&
+        kind !== query.excludeKind,
     );
     if (!deps.editableArtifacts) {
       if (query.kind && editableKinds.has(query.kind) && artifactsAllowed)
@@ -569,6 +571,7 @@ async function projectCandidate(
         artifact.modality !== row.kind
       )
         throw new Error("Artifact application returned mismatched catalog metadata");
+      const exportFormats = editableArtifactExportFormats(deps, artifact);
       return {
         ...item,
         title: artifact.title,
@@ -583,6 +586,7 @@ async function projectCandidate(
           },
           editableArtifactAudienceViewer(grant),
         ),
+        ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
       };
     } catch (error) {
       if (isInvisibleListCandidate(error)) return null;

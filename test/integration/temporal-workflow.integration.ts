@@ -2967,6 +2967,307 @@ describe("Temporal workflow integration", () => {
   );
 
   test(
+    "scheduled fires wait for their paced start slot; manual fires and pacing failures start at once",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const reservations: unknown[] = [];
+      const dispatchedAt = new Map<string, number>();
+      let failReservation = false;
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        runAgentTurn: async () => ({ status: "idle" }),
+        reserveScheduledTaskStartSlot: async (input: unknown) => {
+          reservations.push(input);
+          if (failReservation) throw new Error("pacing store unavailable");
+          return { delayMs: 1_500 };
+        },
+        dispatchScheduledTaskRun: async (input: { taskId: string }) => {
+          dispatchedAt.set(input.taskId, Date.now());
+          return { action: "blocked", reason: "test" };
+        },
+      });
+      const run = worker.run();
+      try {
+        const client = new Client({ connection });
+        const fire = async (args: Record<string, unknown>) => {
+          const taskId = crypto.randomUUID();
+          const startedAt = Date.now();
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId: `scheduled-fire-${crypto.randomUUID()}`,
+            args: [{ ...scope, taskId, ...args }],
+          });
+          await handle.result();
+          return dispatchedAt.get(taskId)! - startedAt;
+        };
+
+        const scheduledWait = await fire({ triggerType: "scheduled" });
+        expect(reservations).toEqual([
+          {
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            taskId: expect.any(String),
+          },
+        ]);
+        expect(scheduledWait).toBeGreaterThanOrEqual(1_400);
+
+        await fire({
+          triggerType: "manual",
+          agentRunUsageIdempotencyKey: `test:paced-manual:${crypto.randomUUID()}`,
+          initiator: { kind: "subject", subjectId: crypto.randomUUID() },
+        });
+        await fire({ triggerType: "event" });
+        expect(reservations).toHaveLength(1);
+
+        failReservation = true;
+        await fire({ triggerType: "scheduled" });
+        expect(reservations.length).toBeGreaterThan(1);
+        expect(dispatchedAt.size).toBe(4);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "scheduled fires from before start pacing replay on the current workflow; paced fires pin the patch",
+    async () => {
+      const legacyPath = new URL(
+        "../../apps/worker/test/fixtures/legacy-scheduled-task-fire-workflow.ts",
+        import.meta.url,
+      ).pathname;
+      const scope = workflowScope();
+      const execute = async (workflowsPath: string, label: string) => {
+        const taskQueue = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const workflowId = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const worker = await Worker.create({
+          connection: nativeConnection,
+          namespace: "default",
+          taskQueue,
+          workflowsPath,
+          activities: {
+            reserveScheduledTaskStartSlot: async () => ({ delayMs: 50 }),
+            dispatchScheduledTaskRun: async () => ({ action: "blocked", reason: "test" }),
+            recordScheduledTaskDispatchFailure: async () => undefined,
+          },
+        });
+        const run = worker.run();
+        try {
+          const client = new Client({ connection });
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId,
+            args: [{ ...scope, taskId: crypto.randomUUID(), triggerType: "scheduled" }],
+          });
+          await handle.result();
+          return { history: await handle.fetchHistory(), workflowId };
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      };
+
+      // A fire started by the previous release replays on this one without
+      // pacing (the patch is false while replaying its history).
+      const legacy = await execute(legacyPath, "legacy");
+      expect(patchIds(legacy.history)).not.toContain("scheduled-task-start-pacing-v1");
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        legacy.history,
+        legacy.workflowId,
+      );
+
+      // A paced fire records the patch, its reservation and its wait, and
+      // replays on the current workflow.
+      const current = await execute(workflowDefinitionsPath, "current");
+      expect(patchIds(current.history)).toContain("scheduled-task-start-pacing-v1");
+      expect(current.history.events?.some((event) => !!event.timerStartedEventAttributes)).toBe(
+        true,
+      );
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        current.history,
+        current.workflowId,
+      );
+      // Rolling back is not replay-safe for a fire still waiting for its slot
+      // (at most the configured cap): the previous release does not know the
+      // reservation or the wait. That direction is documented, not replayed
+      // here (the SDK replayer does not settle on that mismatch).
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test("exhausted scheduled and event dispatches record failed runs and notify the owner once", async () => {
+    const { createControlActivities } = await import("../../apps/worker/src/activities-control");
+    const { createScheduledTaskActivities } =
+      await import("../../apps/worker/src/activities/scheduled-tasks");
+    const { reviewScheduledTaskBlockerInventory } =
+      await import("../../apps/api/src/scheduled-task-blockers");
+    const {
+      bootstrapWorkspace,
+      createDb,
+      createScheduledTask,
+      getScheduledTask,
+      getScheduledTaskBlockers,
+      getScheduledTaskRunByProducerKey,
+      listScheduledTaskRuns,
+    } = await import("@opengeni/db");
+    const { acquireSharedTestDatabase } = await import("@opengeni/testing/shared-pg");
+    const { MemoryEventBus } = await import("@opengeni/testing/fakes");
+    const { testSettings } = await import("@opengeni/testing/settings");
+    const shared = await acquireSharedTestDatabase("scheduled-dispatch-exhaustion");
+    if (!shared) throw new Error("Real PostgreSQL is required");
+    const db = createDb(shared.appUrl);
+    try {
+      const subjectId = crypto.randomUUID();
+      const access = await bootstrapWorkspace(db.db, {
+        accountExternalSource: "test",
+        accountExternalId: crypto.randomUUID(),
+        accountName: "Schedule dispatch",
+        workspaceExternalSource: "test",
+        workspaceExternalId: crypto.randomUUID(),
+        workspaceName: "Schedule dispatch",
+        subjectId,
+      });
+      const { accountId, workspaceId } = access.workspaceGrants[0]!;
+      const schedule = {
+        accountId,
+        workspaceId,
+        name: "Review activity",
+        status: "active" as const,
+        schedule: { type: "interval" as const, everySeconds: 3_600 },
+        runMode: "new_session_per_run" as const,
+        overlapPolicy: "allow_concurrent" as const,
+        agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+        metadata: {},
+      };
+      const task = await createScheduledTask(db.db, {
+        ...schedule,
+        temporalScheduleId: `schedule-${crypto.randomUUID()}`,
+        createdBy: { kind: "subject", subjectId },
+      });
+      expect(task.ownerSubjectId).toBe(subjectId);
+
+      const bus = new MemoryEventBus();
+      const activityAttempts: number[] = [];
+      const receiptAttempts: number[] = [];
+      const dispatch = createScheduledTaskActivities(async () => {
+        activityAttempts.push(currentActivityContext()!.info.attempt);
+        throw new Error("synthetic private database detail");
+      });
+      const recording = createControlActivities({
+        db: db.db,
+        bus,
+        settings: testSettings({ databaseUrl: shared.appUrl }),
+      });
+      // A real write failure in the existing best-effort inbox trigger must
+      // roll back the occurrence and review, so Temporal can retry all three.
+      await shared.admin`
+        create function fail_scheduled_dispatch_inbox_insert() returns trigger
+        language plpgsql as $$ begin raise exception 'synthetic inbox write failure'; end; $$`;
+      await shared.admin`
+        create trigger fail_scheduled_dispatch_inbox_insert before insert on opengeni_private.inbox_items
+        for each row execute function fail_scheduled_dispatch_inbox_insert()`;
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const worker = await Worker.create({
+        connection: nativeConnection,
+        taskQueue,
+        workflowsPath: workflowDefinitionsPath,
+        activities: {
+          ...recording,
+          dispatchScheduledTaskRun: dispatch.dispatchScheduledTaskRun,
+          recordScheduledTaskDispatchFailure: async (
+            input: Parameters<typeof recording.recordScheduledTaskDispatchFailure>[0],
+          ) => {
+            const attempt = currentActivityContext()!.info.attempt;
+            receiptAttempts.push(attempt);
+            if (input.triggerType === "scheduled" && attempt === 1) {
+              try {
+                await recording.recordScheduledTaskDispatchFailure(input);
+              } finally {
+                await shared.admin`
+                  drop trigger fail_scheduled_dispatch_inbox_insert on opengeni_private.inbox_items`;
+              }
+              return;
+            }
+            await recording.recordScheduledTaskDispatchFailure(input);
+            if (attempt === (input.triggerType === "scheduled" ? 2 : 1)) {
+              throw new Error("synthetic receipt acknowledgement loss");
+            }
+          },
+        },
+      });
+      await worker.runUntil(async () => {
+        const temporal = new Client({ connection });
+        for (const triggerType of ["scheduled", "event"] as const) {
+          const workflowId =
+            triggerType === "event"
+              ? `scheduled-task-event:${crypto.randomUUID()}`
+              : `scheduled-fire-${crypto.randomUUID()}`;
+          activityAttempts.length = 0;
+          receiptAttempts.length = 0;
+          const fire = await temporal.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId,
+            args: [{ accountId, workspaceId, taskId: task.id, triggerType }],
+          });
+          await expect(fire.result()).rejects.toThrow("Workflow execution failed");
+          expect(activityAttempts).toEqual([1, 2, 3, 4, 5]);
+
+          const runs = await listScheduledTaskRuns(db.db, workspaceId, task.id);
+          expect(runs).toHaveLength(triggerType === "scheduled" ? 1 : 2);
+          expect(receiptAttempts).toEqual(triggerType === "scheduled" ? [1, 2, 3] : [1, 2]);
+          const failed = await getScheduledTaskRunByProducerKey(db.db, {
+            workspaceId,
+            taskId: task.id,
+            triggerType,
+            producerKey: workflowId,
+          });
+          expect(failed).toMatchObject({
+            triggerType,
+            status: "failed",
+            error: "scheduled_dispatch_exhausted",
+            sessionId: null,
+            completedAt: expect.any(String),
+          });
+          const notices = await shared.admin`
+              select recipient_subject_id, status, body from opengeni_private.inbox_items
+              where source_key like ${`scheduled-task-blocker:${task.id}:%`}`;
+          expect([...notices]).toEqual([
+            {
+              recipient_subject_id: subjectId,
+              status: "open",
+              body: expect.stringContaining("after several attempts"),
+            },
+          ]);
+          await reviewScheduledTaskBlockerInventory({ db: db.db, bus });
+          expect((await getScheduledTask(db.db, workspaceId, task.id))?.status).toBe("active");
+        }
+      });
+      const ownerless = await createScheduledTask(db.db, {
+        ...schedule,
+        temporalScheduleId: `schedule-${crypto.randomUUID()}`,
+      });
+      expect(ownerless.ownerSubjectId).toBeNull();
+      await recording.recordScheduledTaskDispatchFailure({
+        workspaceId,
+        taskId: ownerless.id,
+        triggerType: "scheduled",
+        producerKey: `scheduled-fire-${crypto.randomUUID()}`,
+      });
+      expect(await listScheduledTaskRuns(db.db, workspaceId, ownerless.id)).toMatchObject([
+        { status: "failed", error: "scheduled_dispatch_exhausted" },
+      ]);
+      expect((await getScheduledTaskBlockers(db.db, workspaceId, [ownerless.id])).size).toBe(0);
+    } finally {
+      await db.close();
+      await shared.release();
+    }
+  }, 180_000);
+
+  test(
     "workflow-wake dispatcher delegates one bounded canonical outbox sweep",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
@@ -3347,8 +3648,16 @@ describe("Temporal workflow integration", () => {
         nextCheckAt: new Date(Date.now() + 60_000).toISOString(),
         wakeRevision: 1,
       };
+      const durableWake = durableCapacityWake(waiter);
       let resumed = false;
       const originalTurnId = queuedTurns[0]!.id;
+      // The reconciliation holds until the duplicate has been delivered, so
+      // every wake reaches an open workflow instead of racing the turn that
+      // the first wake resumes to completion.
+      let releaseReconciliation = () => {};
+      const duplicateDelivered = new Promise<void>((resolve) => {
+        releaseReconciliation = resolve;
+      });
       const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
         attempts.push({ attemptId: input.attemptId, turnId: turn.id });
         return attempts.length === 1
@@ -3357,6 +3666,7 @@ describe("Temporal workflow integration", () => {
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
+        peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
         settleSessionInterruptions: async () => ({
@@ -3365,6 +3675,8 @@ describe("Temporal workflow integration", () => {
         getCodexCapacityWait: async () => (resumed ? null : waiter),
         reconcileCodexCapacityWait: async (input: { cause: string }) => {
           reconciliations.push(input);
+          await duplicateDelivered;
+          durableWake.observe();
           if (!resumed) {
             resumed = true;
             admission.resumeCapacity();
@@ -3383,20 +3695,27 @@ describe("Temporal workflow integration", () => {
         });
         await waitFor(() => attempts.length === 1);
         // Signal until the workflow has entered its durable wait, then send a
-        // duplicate. The row-locked activity is the sole enqueue writer.
+        // duplicate while that wake's reconciliation is still running. The
+        // row-locked activity is the sole enqueue writer.
         for (let attempt = 0; attempt < 20 && reconciliations.length === 0; attempt += 1) {
-          await handle.signal("codexCapacityChanged", waiter.wakeRevision + attempt + 1);
+          await durableWake.signal(handle, waiter.wakeRevision + attempt + 1);
           await Bun.sleep(25);
         }
-        await handle.signal("codexCapacityChanged", waiter.wakeRevision + 100);
+        await waitFor(() => reconciliations.length === 1);
+        await durableWake.signal(handle, waiter.wakeRevision + 100);
+        releaseReconciliation();
         await handle.result();
         expect(attempts).toHaveLength(2);
         expect(attempts.map((attempt) => attempt.turnId)).toEqual([originalTurnId, originalTurnId]);
         expect(new Set(attempts.map((attempt) => attempt.attemptId)).size).toBe(2);
         expect(queuedTurns).toHaveLength(0);
         expect(reconciliations).toHaveLength(1);
-        expect(reconciliations[0]?.cause).toBe("signal");
+        // The parked turn sleeps in a fresh run: the wake reaches it as the
+        // typed signal, or as the durable revision its peek reads when the
+        // signal raced the continue-as-new boundary.
+        expect(["signal", "timer"]).toContain(reconciliations[0]?.cause);
       } finally {
+        releaseReconciliation();
         worker.shutdown();
         await run;
       }
@@ -3421,6 +3740,7 @@ describe("Temporal workflow integration", () => {
         nextCheckAt: new Date(Date.now() + 60_000).toISOString(),
         wakeRevision: 1,
       };
+      const durableWake = durableCapacityWake(waiter);
       let resumed = false;
       const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
         attempts.push({ attemptId: input.attemptId, turnId: turn.id });
@@ -3430,6 +3750,7 @@ describe("Temporal workflow integration", () => {
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
+        peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
         settleSessionInterruptions: async () => ({
@@ -3438,6 +3759,7 @@ describe("Temporal workflow integration", () => {
         getCodexCapacityWait: async () => (resumed ? null : waiter),
         reconcileCodexCapacityWait: async () => {
           reconciledAt.push(Date.now());
+          durableWake.observe();
           resumed = true;
           admission.resumeCapacity();
           return { action: "resumed" };
@@ -3463,7 +3785,7 @@ describe("Temporal workflow integration", () => {
         // Repeated wakes during the pause must neither cut it short nor
         // produce a second reconciliation.
         for (let attempt = 0; attempt < 10; attempt += 1) {
-          await handle.signal("codexCapacityChanged", waiter.wakeRevision + attempt + 1);
+          await durableWake.signal(handle, waiter.wakeRevision + attempt + 1);
           await Bun.sleep(25);
         }
         await handle.result();
@@ -3473,8 +3795,9 @@ describe("Temporal workflow integration", () => {
         expect(reconciledAt[0]! - firstSignalAt).toBeLessThan(jitterCeilingMs + 10_000);
         // The jitter path is patch-gated so pre-change histories replay with
         // their original commands; a live run records the marker.
-        const history = await handle.fetchHistory();
-        const markerPayloadText = (history.events ?? [])
+        const histories = await allRunHistories(client, workflowId);
+        const markerPayloadText = histories
+          .flatMap((history) => history.events ?? [])
           .map((event) => event.markerRecordedEventAttributes)
           .filter((marker) => marker != null)
           .flatMap((marker) =>
@@ -3487,11 +3810,13 @@ describe("Temporal workflow integration", () => {
         expect(
           markerPayloadText.some((text) => text.includes("session-capacity-wake-jitter-v1")),
         ).toBe(true);
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
+        for (const [index, history] of histories.entries()) {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            `${workflowId}-${index}`,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -3683,6 +4008,7 @@ describe("Temporal workflow integration", () => {
         nextCheckAt: new Date(Date.now() + 60_000).toISOString(),
         wakeRevision: 9,
       };
+      const durableWake = durableCapacityWake(waiter);
       let waiterReads = 0;
       let resumed = false;
       let failSessionCalls = 0;
@@ -3699,6 +4025,7 @@ describe("Temporal workflow integration", () => {
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
+        peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => {
           failSessionCalls += 1;
@@ -3711,6 +4038,7 @@ describe("Temporal workflow integration", () => {
           return resumed ? null : waiter;
         },
         reconcileCodexCapacityWait: async () => {
+          durableWake.observe();
           resumed = true;
           admission.resumeCapacity();
           return { action: "resumed" };
@@ -3725,7 +4053,7 @@ describe("Temporal workflow integration", () => {
           args: [{ ...scope, sessionId, initialEventId: "event-1", ...noCapacityWakeJitter }],
         });
         await waitFor(() => waiterReads === 1);
-        await handle.signal("codexCapacityChanged", waiter.wakeRevision + 1);
+        await durableWake.signal(handle, waiter.wakeRevision + 1);
         await handle.result();
         expect(failSessionCalls).toBe(0);
         expect(attempts).toHaveLength(2);
@@ -3912,6 +4240,112 @@ describe("Temporal workflow integration", () => {
           maxCapacityChecksPerRun: 1,
           ...noCapacityWakeJitter,
         });
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    continueAsNewTestTimeoutMs,
+  );
+
+  test(
+    "SUB-WAIT-03: a parked capacity waiter sleeps every check in a fresh, short run",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const sessionId = crypto.randomUUID();
+      const workflowId = `session-${sessionId}`;
+      const queuedTurns = [queuedTurn("event-1")];
+      const attempts: Array<{ attemptId: string; turnId: string }> = [];
+      const waitingChecks = 3;
+      let reconciliations = 0;
+      let resumed = false;
+      const nextWaiter = (inMs: number) => ({
+        waiterId: "waiter-1",
+        generation: 5,
+        nextCheckAt: new Date(Date.now() + inMs).toISOString(),
+        wakeRevision: 2,
+      });
+      // The durable waiter row: each waiting reconcile moves its next check.
+      // The first check is far enough out that the parking run always sleeps.
+      let durableWaiter = nextWaiter(5_000);
+      const originalTurnId = queuedTurns[0]!.id;
+      const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
+        attempts.push({ attemptId: input.attemptId, turnId: turn.id });
+        return attempts.length === 1
+          ? { status: "waiting_capacity", capacityWait: durableWaiter }
+          : { status: "idle" };
+      });
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        ...admission.activities,
+        peekSessionWork: async () => {
+          const peek = await admission.activities.peekSessionWork();
+          return peek.kind === "capacity-wait"
+            ? ({ kind: "capacity-wait", ref: durableWaiter } as const)
+            : peek;
+        },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({
+          action: "continue" as const,
+        }),
+        getCodexCapacityWait: async () => (resumed ? null : durableWaiter),
+        reconcileCodexCapacityWait: async () => {
+          reconciliations += 1;
+          if (reconciliations <= waitingChecks) {
+            durableWaiter = nextWaiter(300);
+            return { action: "waiting", ...durableWaiter };
+          }
+          resumed = true;
+          admission.resumeCapacity();
+          return { action: "resumed" };
+        },
+      });
+      const run = worker.run();
+      try {
+        const client = new Client({ connection });
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ ...scope, sessionId, initialEventId: "event-1", ...noCapacityWakeJitter }],
+        });
+        await handle.result();
+        expect(attempts.map((attempt) => attempt.turnId)).toEqual([originalTurnId, originalTurnId]);
+        expect(reconciliations).toBe(waitingChecks + 1);
+
+        // The run that dispatched the parking turn continues as new instead
+        // of sleeping. Every later run sleeps at most once and checks at most
+        // once; while the turn still waits it continues as new again, so no
+        // run's history grows with the number of checks.
+        const histories = await allRunHistories(client, workflowId);
+        const count = (history: (typeof histories)[number], type: string) =>
+          (history.events ?? []).filter(
+            (event) =>
+              (type === "timer" && event.timerStartedEventAttributes != null) ||
+              (type === "check" &&
+                event.activityTaskScheduledEventAttributes?.activityType?.name ===
+                  "reconcileCodexCapacityWait") ||
+              (type === "continued" &&
+                event.workflowExecutionContinuedAsNewEventAttributes != null),
+          ).length;
+        const [parking, ...later] = histories;
+        expect(patchIds(parking!)).toContain("session-capacity-wait-fresh-run-v1");
+        expect(count(parking!, "timer")).toBe(0);
+        expect(count(parking!, "check")).toBe(0);
+        expect(count(parking!, "continued")).toBe(1);
+        expect(later).toHaveLength(waitingChecks + 1);
+        for (const history of later) {
+          expect(count(history, "timer")).toBeLessThanOrEqual(1);
+          expect(count(history, "check")).toBe(1);
+        }
+        expect(later.slice(0, -1).every((history) => count(history, "continued") === 1)).toBe(true);
+        for (const [index, history] of histories.entries()) {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            `${workflowId}-${index}`,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -4299,6 +4733,55 @@ function patchIds(history: {
   return ids;
 }
 
+/**
+ * A capacity waiter's wake as production commits it: the waiter's wake
+ * revision moves in PostgreSQL first, then the typed signal is sent. A peek
+ * of a waiter with an unobserved revision returns an immediate check, so a
+ * signal that races a continue-as-new boundary is never needed.
+ */
+function durableCapacityWake(waiter: { nextCheckAt: string; wakeRevision: number }) {
+  let committed = waiter.wakeRevision;
+  let observed = waiter.wakeRevision;
+  return {
+    async signal(
+      handle: { signal: (name: string, revision: number) => Promise<void> },
+      revision: number,
+    ) {
+      committed = Math.max(committed, revision);
+      await handle.signal("codexCapacityChanged", revision);
+    },
+    observe() {
+      observed = committed;
+    },
+    peek(peekSessionWork: () => Promise<{ kind: string; ref?: unknown }>) {
+      return async () => {
+        const peek = await peekSessionWork();
+        if (peek.kind !== "capacity-wait") return peek;
+        return {
+          kind: "capacity-wait",
+          ref: {
+            ...(peek.ref as object),
+            wakeRevision: committed,
+            nextCheckAt: committed > observed ? new Date(0).toISOString() : waiter.nextCheckAt,
+          },
+        } as const;
+      };
+    },
+  };
+}
+
+/** Every run of one workflow id, oldest first. */
+async function allRunHistories(client: Client, workflowId: string) {
+  const runs: Array<{ runId: string; startTime: Date }> = [];
+  for await (const execution of client.workflow.list({ query: `WorkflowId = "${workflowId}"` })) {
+    runs.push({ runId: execution.runId, startTime: execution.startTime });
+  }
+  runs.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+  return await Promise.all(
+    runs.map(({ runId }) => client.workflow.getHandle(workflowId, runId).fetchHistory()),
+  );
+}
+
 function decodeContinuedInput(
   event:
     | {
@@ -4482,6 +4965,7 @@ async function testWorker(
     getCodexCapacityWait: async () => null,
     reconcileCodexCapacityWait: async () => ({ action: "stale" }),
     reconcileSessionAttemptQuiescence: async () => ({ action: "stale" }),
+    reserveScheduledTaskStartSlot: async () => ({ delayMs: 0 }),
     ...activities,
   };
   const { runAgentTurn, ...controlActivities } = defaults;

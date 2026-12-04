@@ -32,8 +32,28 @@ verification, or a click whose challenge fails, still starts the login without
 proof: an existing user signs in, and a new user is refused at the callback with
 `signup_challenge_required`. Consuming a token on an existing-user sign-in is
 harmless: it was minted for that click, and the proof only matters when the
-callback creates a user. Email sign-up keeps its visible widget; email sign-in
-needs none. This is distinct from organization invitations.
+callback creates a user. Email sign-up keeps its visible widget. This is
+distinct from organization invitations.
+
+With `OPENGENI_SIGN_IN_CHALLENGE_ENABLED=true` (default `false`; takes effect
+only while the signup challenge is on), email sign-in
+(`POST /v1/auth/sign-in/email`) requires the same challenge, against credential
+stuffing. The client config then reports `signInChallengeRequired: true` and the
+Sign in tab shows the same
+visible widget and sends its token as `signupChallengeToken`, verified by the
+same Siteverify path (same `signup` action, hostnames and freshness) before
+Better Auth checks the password. Refusals use sign-up's error shape and codes
+(`SIGNUP_CHALLENGE_REQUIRED`, `SIGNUP_CHALLENGE_FAILED`, retryable
+`SIGNUP_CHALLENGE_UNAVAILABLE`), so a nonexistent email and a wrong password
+look the same to a script. Passkey, Google and GitHub sign-in, and the
+session-set login window (`/v1/auth/session-set/transactions/email-password`),
+are separate routes and unaffected. There is no exemption: scripts that sign in
+with an email and password (`scripts/integration-eval` with
+`OPENGENI_EVAL_LOGIN_EMAIL`, the dev seed scripts, the launch-burst probe's
+legacy path, and opengeni-ops' release acceptance canary and email-mode
+synthetic probe) work only where this setting is off; move them to an API key
+or another session source before turning it on. Mobile, desktop and the CLI
+sign in through the web page and get the widget there.
 
 The browser must reach `https://challenges.cloudflare.com` for the widget and the
 API must reach its Siteverify endpoint. A deployment CSP must allow the provider's
@@ -103,14 +123,14 @@ appends a row with the operator, reason and database role to
 `opengeni_private.signup_network_velocity_revisions`. Runtime roles can neither
 read the settings, sources or evidence nor write them.
 
-| Setting | Default | Why |
-| --- | --- | --- |
-| `mode` | `off` | `observe` records evidence, `enforce` also holds. Migrations stay inert. |
-| `windowHours` | 24 | Farms create 21 accounts per day from one address. |
-| `exactHoldThreshold` | 3 | Hold from the 3rd new organization from one address (IPv6: one /64) within the window. Catches farms early; the largest real groups were 3-4, so release must be quick. |
-| `prefixHoldThreshold` | none | /24 and /48 groups are a weaker signal (shared ISPs, offices, mobile carriers): recorded and shown in evidence, but they hold only if an operator sets a threshold. |
-| `rateLimitEnabled` | off | Refuse extreme bursts at the organization step. |
-| `rateLimitMax` | 5 | Per exact address per rolling hour; the 6th is refused. Far above any real pattern, well below the 12/h farms. |
+| Setting               | Default | Why                                                                                                                                                                     |
+| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                | `off`   | `observe` records evidence, `enforce` also holds. Migrations stay inert.                                                                                                |
+| `windowHours`         | 24      | Farms create 21 accounts per day from one address.                                                                                                                      |
+| `exactHoldThreshold`  | 3       | Hold from the 3rd new organization from one address (IPv6: one /64) within the window. Catches farms early; the largest real groups were 3-4, so release must be quick. |
+| `prefixHoldThreshold` | none    | /24 and /48 groups are a weaker signal (shared ISPs, offices, mobile carriers): recorded and shown in evidence, but they hold only if an operator sets a threshold.     |
+| `rateLimitEnabled`    | off     | Refuse extreme bursts at the organization step.                                                                                                                         |
+| `rateLimitMax`        | 5       | Per exact address per rolling hour; the 6th is refused. Far above any real pattern, well below the 12/h farms.                                                          |
 
 **Detect and hold.** `free_plan_credit_eligible` (before Free issuance and in
 spendable-balance admission) evaluates the current account only, under its own
@@ -563,6 +583,200 @@ bun scripts/operator/promotion-decisions.ts --network-velocity-set --card-verifi
 Rollback: `--card-verification-mode off`. Recorded cards and claims stay; with
 the gate off nothing reads them.
 
+## Heedeo shadow scoring
+
+[Heedeo](https://docs.heedeo.com) scores each new account, mostly by matching
+the browser and device against earlier signups. Migration
+`1566_signup_heedeo_evaluations.sql` adds a deployment-wide mode, `off` by
+default:
+
+- `off`: nothing loads, nothing is sent, nothing is stored.
+- `shadow`: every signup is scored and the verdict stored. It never blocks
+  anyone; compare the verdicts with our own decisions before enforcing.
+- `enforce`: as shadow, and a signup in Heedeo's top band, `block` (its
+  `suggested`; a person pressed Trust on is `allow`), is refused with the
+  existing generic refusal and no account is created. A flagged signup in a
+  lower band (`review`) is stored and let through. Heedeo answers `block` only
+  once its workspace has a Block threshold (Settings, thresholds; none by
+  default), so without one enforce refuses no one.
+
+Heedeo runs only while the mode is not `off` and both keys are set on the API:
+`OPENGENI_HEEDEO_PUBLISHABLE_KEY` and `OPENGENI_HEEDEO_SECRET_KEY` (a private
+runtime secret, delivered like the signup challenge secret and never sent to
+the browser). Optional: `OPENGENI_HEEDEO_API_URL` (default
+`https://app.heedeo.com`), `OPENGENI_HEEDEO_SCRIPT_URL` (default
+`https://heedeo.dev/i.js`) and `OPENGENI_HEEDEO_TIMEOUT_MS` (default 1500,
+clamped to 100–5000). With the mode on and a key missing, signups go on and
+record `skipped` with `missing_keys`.
+
+How it works:
+
+- While the mode is on, `GET /v1/config/client` gives the browser
+  `auth.heedeo` (publishable key and script URL), and the sign-in and sign-up
+  pages and the add-account window load Heedeo's script. The console's
+  Content-Security-Policy lists the script's origin for `script-src` and
+  `connect-src` whenever both keys are set.
+- Each signup path asks the script for a single-use token (`identify()`), for
+  at most 1.8 seconds, and never waits longer or fails because of it: email
+  sign-up sends it in the request, every Google or GitHub click carries it in
+  the server-owned OAuth state (5 minutes, bound to the provider) to the
+  callback, and passkey sign-up sends it with the final request.
+- The API sends one `signup` event per new account from the user-create hook,
+  after our own refusals (allowed addresses, paused signups, signup
+  challenge), just before the account exists: the token (if any), the email
+  (never a passkey placeholder), the trusted client address, Heedeo's request
+  header subset (never cookies or authorization), a request id, and for
+  Google and GitHub the provider and whether it verified the email. The call
+  takes at most `OPENGENI_HEEDEO_TIMEOUT_MS`, retrying a 5xx once within it. A
+  timeout, network error, 4xx (including 401/403 and 429), 5xx or malformed
+  answer fails open in every mode and is stored as `error`.
+
+Stored: `opengeni_private.signup_heedeo_evaluations`, one row per evaluated,
+skipped or refused signup while the mode is on, kept 180 days (each API process deletes older rows at most every ten
+minutes, in the background). The row is written after the response path, so
+storing it never delays or fails a signup. Columns: `data_schema`, `id`, `created_at`,
+`user_id` (`auth_users.id`; null for an enforce refusal), `signup_method`
+(`email`, `google`, `github`, `passkey`, `other`), `mode` (`shadow`,
+`enforce`), `outcome` (`evaluated`, `error`, `skipped`, `refused`),
+`error_code`, `http_status`, `latency_ms`, `token_present`, `no_token`,
+`evaluation_id` (Heedeo's `event_id`), `score`, `band` (Heedeo's
+`suggested`), `flagged`, `reason_codes` (codes only) and `visitor_id`
+(Heedeo's `visitor.id`, Heedeo's own opaque id, kept as returned so it can be
+looked up in Heedeo). No email, address or reason text is stored. The runtime
+may only insert rows and delete expired ones; operators and analytics read
+them as owner. To join a verdict to the organization the signup created:
+`managed_accounts` with `external_source = 'better-auth:user'` and
+`external_id = user_id` (its `id` is the organization; for every organization
+the user owns, use `organization_memberships.subject_id = 'user:' || user_id`
+with role `owner`), then `promotion_decisions` and
+`opengeni_private.promotion_decision_history` on `(data_schema, account_id,
+revision)` for our own decision, rule and policy version.
+
+Switch it with the audited, revision-fenced network velocity setter (appends a
+`opengeni_private.signup_heedeo_mode_revisions` row; processes pick it up
+within 15 seconds), or the ops workflow's JSON changes
+`{"heedeoSignupMode":"shadow"}`:
+
+```sh
+bun scripts/operator/promotion-decisions.ts --network-velocity-set --heedeo-signup-mode shadow \
+  --revision <current-revision> --operator <operator-id> --reason 'Heedeo shadow scoring'
+
+# Recent verdicts with each owner's organizations and our decision (codes and ids only)
+bun scripts/operator/promotion-decisions.ts --heedeo-verdicts --limit 100
+# One organization's owners: --show adds heedeoVerdicts beside its decision history
+bun scripts/operator/promotion-decisions.ts --show --account <organization-uuid>
+```
+
+Rollback: `--heedeo-signup-mode off` (or `{"heedeoSignupMode":"off"}`); the
+browser stops loading the script and nothing more is sent or stored. Stored
+rows stay until they age out; the database owner may delete them sooner.
+
+Enforce caveats: every path above is scored before the account is created, so
+enforce can refuse each of them. Turn it on only after the release has rolled
+out everywhere (older processes don't score), and after reviewing shadow
+verdicts. Privacy: the script reads the browser on Heedeo's full collection
+profile (its default), and Heedeo receives the email and address of each new
+signup; mention Heedeo in the privacy policy before turning it on.
+
+## Farm signals
+
+Migration `1740_farm_signals.sql` adds rule `farm-signals-v1` for account-pool
+and proxy farms: Free organizations kept busy by a keepalive schedule and
+serving their model access through a tunnel to someone else. It looks at four
+signals:
+
+- `frequent_schedule`: an active agent-turn schedule repeating more often
+  than hourly (interval under 3600 seconds). Calendar schedules fire at most
+  daily, knowledge and app syncs are not agent turns, and goal continuations
+  are not schedules, so none of them count.
+- `tunnel_endpoint`: an OpenAI-compatible model connection whose endpoint is
+  a quick tunnel (`trycloudflare.com`, ngrok, `sslip.io`, `nip.io`, `loca.lt`,
+  serveo, pinggy).
+- `pool_proxy_bridge_name`: such a connection whose label or endpoint host
+  contains `pool`, `bridge` or `proxy`.
+- `foreign_opengeni_workspace`: such a connection whose endpoint is this
+  deployment's direct model API of another organization's workspace
+  (`/v1/workspaces/<id>`), which only that organization's Opengeni API key
+  opens. An Opengeni API key used from inside another organization's sandbox
+  (a proxy running there) cannot be attributed to the key's owner and is not
+  covered.
+
+A connection to an ordinary provider or gateway (OpenRouter, a self-hosted
+gateway) shows none of these by itself. Never flagged: organizations a host
+provisioned (embedded), paid organizations (a paid or Enterprise plan, a
+Stripe subscription or bought credit) and organizations whose owner's email
+matches an operator-set exemption pattern (`farmSignalsExemptEmailPatterns`,
+lowercase `LIKE` patterns such as `%@example.com`, for the deployment's own
+test accounts).
+
+When it runs: `free_plan_credit_eligible` (Free issuance and every model call
+admission) evaluates the organization at most every six hours, and at once
+after any change to one of its interval schedules or compatible model
+connections (a trigger clears its evaluation stamp,
+`opengeni_private.farm_signal_evaluations`). Changing any farm signals
+setting while the mode is not `off` also evaluates every candidate
+organization immediately and returns the counts in `farmSignalsSweep`
+(candidates, evaluated, matched, held, excluded, clear, failed, truncated; at
+most 2000 per change, no account ids). Setting the same mode again re-runs the
+sweep. Every evaluation fails open: an error is logged as a warning and never
+blocks the user's action or admission.
+
+Modes (`farmSignalsMode`, `off` until set):
+
+- `observe`: records each match, changes nothing for the user.
+- `enforce`: as observe, and holds the organization's Free credit through the
+  audited decision setter (`policy_version` and `rule_id` `farm-signals-v1`,
+  actor `service:promotion-detector`) once it shows at least
+  `farmSignalsHoldMinSignals` signal kinds (1-4, default 2, so a lone
+  frequent schedule or connection name never holds). It holds only
+  organizations without a decision or that the detector itself left eligible:
+  denials, manual decisions and operator releases are never overwritten, and
+  a released organization is not held again.
+
+Observations: `opengeni_private.promotion_detector_observations`, one row per
+organization with `policy_version = 'farm-signals-v1'`. `evidence` holds
+`signals`, `signalCount`, `frequentSchedules`, up to five `schedules`
+(8-character task id and `everySeconds`), up to five `connections`
+(8-character id, provider kind, masked host such as `*.trycloudflare.com` or
+the host's last two labels, never an address; label cut to 60 characters,
+matched signals, and for `foreign_opengeni_workspace` the 8-character id of
+the workspace's organization as `keyOwnerAccount`), the mode and the settings
+revision. `last_seen_at` is the latest evaluation that still matched. A match
+that no longer holds keeps its row with `active` false, `clearedBecause`
+(`no_signals`, `paid`, `not_self_serve` or `exempt`) and `clearedAt`.
+
+```sql
+select left(account_id::text, 8) as account, evidence->'signals' as signals,
+  evidence->'active' as active, evidence->'connections' as connections,
+  evidence->'schedules' as schedules, first_seen_at, last_seen_at
+from opengeni_private.promotion_detector_observations
+where policy_version = 'farm-signals-v1'
+order by last_seen_at desc;
+```
+
+Switch it with the audited, revision-fenced network velocity setter, or the
+ops workflow's JSON changes, for example
+`{"farmSignalsMode":"observe","farmSignalsExemptEmailPatterns":["%@example.com"]}`:
+
+```sh
+bun scripts/operator/promotion-decisions.ts --network-velocity-set --farm-signals-mode observe \
+  --farm-signals-exempt-email-patterns '%@example.com' \
+  --revision <current-revision> --operator <operator-id> --reason 'Farm signals observe'
+
+# This rule's observations
+bun scripts/operator/promotion-decisions.ts --observations --rule farm-signals-v1
+# Enforce once the observations show no false hits (optionally --farm-signals-min-signals 2)
+bun scripts/operator/promotion-decisions.ts --network-velocity-set --farm-signals-mode enforce \
+  --revision <current-revision> --operator <operator-id> --reason 'Farm signals enforce'
+```
+
+Holds appear in `--network-holds` with a `farmSignals` evidence block.
+Release one with the ordinary `--decision eligible`; rollback releases every
+current hold of this rule with `--network-release-holds --rule
+farm-signals-v1` (try `--dry-run` first), after `--farm-signals-mode observe`
+or `off`. Turning the mode `off` stops evaluation and keeps the recorded
+observations.
+
 ## Funding and review
 
 `0981_promotion_funding_decisions.sql` adds account decisions: `eligible`,
@@ -637,6 +851,33 @@ bun scripts/operator/promotion-decisions.ts --account <uuid> --decision eligible
 
 The bounded list includes free allowance totals and current held balance. Preserve
 incident exports privately; do not commit customer identities or machine evidence.
+
+### Denied organizations run no agent work
+
+While enforcement is on, an organization whose own decision is `denied` runs no
+agent work, whatever starts it and whoever pays for it (`isAccountDenied` in
+`packages/db/src/account-denial.ts`, refusal code `account_denied`):
+
+- API turn admission (`checkLimit`: chat, Opengeni API keys, Slack and Teams,
+  triggers, Site AI) answers 403 with `details.code: "account_denied"`, not
+  retryable.
+- The worker refuses every claimed turn (`turn.failed` shows the message) and
+  stops a running one before its next model request, so a turn accepted by an
+  older API pod cannot run either.
+- Scheduled and event-triggered runs are recorded as skipped (`account_denied`)
+  without a chat or turn; the schedule keeps its status. Goal continuations
+  pause (`usage_policy`) instead of retrying. Meeting summaries do not start.
+- Direct model calls (`chat/completions`, `embeddings`) answer 403
+  `account_denied`, and live voice is refused.
+
+Nothing is revoked or changed: API keys, schedules, model connections and
+secrets stay as they are, so setting the decision back (`--decision eligible` or
+`held`) restores everything within the 30-second per-process cache. People can
+still sign in, see the restriction notice and request review. Held,
+verification-required and undecided organizations are unaffected, and so is every
+organization while enforcement is off. Only an operator denies: the automatic
+rules only hold, so a paid, Enterprise or embedded organization is affected only
+when an operator denies it explicitly. An unreadable decision admits (fail open).
 
 ## Free credit signup cutoff
 

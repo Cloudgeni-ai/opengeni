@@ -21,7 +21,11 @@ import {
 } from "../components/capabilities/own-logins-shared-heads-up";
 import { sessionAuthRecommendation } from "../../session-auth-recommendation";
 import { completeSessionCapabilityOAuth } from "../components/capabilities/attach-session-capability";
-import { finishMcpCapabilityOAuthReturn } from "./session-capability-oauth-return";
+import {
+  finishDriveConnectReturnInChat,
+  finishMcpCapabilityOAuthReturn,
+} from "./session-capability-oauth-return";
+import { DRIVE_CONNECT_RETURN_PARAM } from "../lib/drive-connect-return";
 import { loadSessionFeedback } from "../../session-feedback-model";
 import {
   browserInteractiveAnswerStore,
@@ -30,6 +34,7 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
   useSessionComposerDelivery,
@@ -60,6 +65,7 @@ import {
   MACHINE_ACCESS_REQUIRED_CODE,
 } from "../lib/failed-session-copy";
 import { coveredModelChoice, creditRefusalGap, freeCreditGap } from "../lib/free-credit-gap";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import {
   pickerPolicyRunnable,
   ComposerSendBlockerNotice,
@@ -72,6 +78,11 @@ import { sessionDisplayTitle } from "../lib/session-rename";
 import { canArchiveChat, requestSessionArchive } from "../lib/archive-session";
 import { notifySessionListChanged } from "../lib/session-list-invalidation";
 import { waitingDescendants } from "../lib/descendant-requests";
+import {
+  SessionInterventionNotice,
+  interventionsFor,
+  useSessionInterventions,
+} from "../components/session/session-interventions";
 import {
   useDescendantRequestsRefresh,
   useLineagePollInterval,
@@ -241,7 +252,11 @@ import {
   useAppContext,
   type SessionCreationHandoff,
 } from "../app-context";
-import { useLiveSessionEvents } from "../../hooks/use-live-session-events";
+import {
+  latestSequenceAfter,
+  useLiveSessionEvents,
+  useSessionHistoryBaseline,
+} from "../../hooks/use-live-session-events";
 import {
   sessionRouteAppState,
   sessionRouteCreationHandoff,
@@ -420,6 +435,11 @@ const SessionSkillReviews = lazy(() =>
     default: module.SessionSkillReviews,
   })),
 );
+const SessionPersonalInstructions = lazy(() =>
+  import("../components/session/session-personal-instructions").then((module) => ({
+    default: module.SessionPersonalInstructions,
+  })),
+);
 const SessionCommands = lazy(() =>
   import("../../session-ui").then((module) => ({ default: module.SessionCommands })),
 );
@@ -537,6 +557,7 @@ export function SessionRoute({
   onRealtimeAutostartConsumed?: (() => void) | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
+  const showPurchasePrompts = useShowPurchasePrompts();
   const dockEnabled = useSessionUiFeature("dock");
   useReadSessionInbox(sessionId);
   const context = useAppContext();
@@ -595,6 +616,9 @@ export function SessionRoute({
   // completed turn. Only event types are inspected.
   useEffect(() => observeSessionTurnEvents(sessionId, events), [events, sessionId]);
   useLiveSessionEvents(sessionId, events, initialHistoryReady, onEvent);
+  // The dock's own reads (links, artifacts) wait for the history, or for its
+  // read to fail, so a chat whose history can't load still shows them.
+  const dockHistoryReady = initialHistoryReady || Boolean(streamError && !initialLoading);
   // The embedding host follows the open chat from this stream.
   // A chat in a panel beside another view isn't the page's open chat.
   useReportSessionState({ sessionId, status: sessionStatus, events, initialLoading }, routed);
@@ -781,6 +805,7 @@ export function SessionRoute({
       visibleEvents,
       pendingCreationHandoff?.clientEventId,
       viewClearedAfter === null ? eventTimeline : undefined,
+      showPurchasePrompts,
     );
     // projectSessionTimeline falls back to the session's initial message when
     // the projection is empty; after a clear-view that fallback would resurrect
@@ -788,6 +813,7 @@ export function SessionRoute({
     return viewClearedAfter !== null && visibleEvents.length === 0 ? [] : projected;
   }, [
     pendingCreationHandoff,
+    showPurchasePrompts,
     session,
     visibleEvents,
     viewClearedAfter,
@@ -1126,6 +1152,56 @@ export function SessionRoute({
   ]);
 
   const nativeReturnHandled = useRef(false);
+  // A Google Drive connect from this chat's card returns here with only its
+  // nonce. On failure the nonce stays, so a reload checks again.
+  const driveReturnHandled = useRef(false);
+  useEffect(() => {
+    if (driveReturnHandled.current || !capabilityCatalogReady) return;
+    const nonce = page.readQuery().get(DRIVE_CONNECT_RETURN_PARAM);
+    if (!nonce) return;
+    driveReturnHandled.current = true;
+    let active = true;
+    void finishDriveConnectReturnInChat({
+      client: capabilityClient,
+      workspaceId,
+      sessionId,
+      nonce,
+      storage: window.sessionStorage,
+      refreshCatalog: refreshCapabilityCatalog,
+    })
+      .then((finished) => {
+        if (!active) return;
+        const query = page.readQuery();
+        if (query.get(DRIVE_CONNECT_RETURN_PARAM) === nonce) {
+          query.delete(DRIVE_CONNECT_RETURN_PARAM);
+          query.delete("capability_auth");
+          page.replaceQuery(query);
+        }
+        toast.success(`${finished.name} connected`, {
+          description: finished.needsPersonalReview
+            ? "Review its connection card to allow your personal account in this conversation."
+            : "It is available to new tool calls in this session.",
+        });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        toast.error("Google Drive setup needs attention", {
+          description: userErrorText(error),
+        });
+      });
+    return () => {
+      active = false;
+      driveReturnHandled.current = false;
+    };
+  }, [
+    page,
+    capabilityCatalogReady,
+    capabilityClient,
+    refreshCapabilityCatalog,
+    workspaceId,
+    sessionId,
+  ]);
+
   useEffect(() => {
     if (nativeReturnHandled.current || !capabilityCatalogReady) return;
     const params = page.readQuery();
@@ -1533,6 +1609,7 @@ export function SessionRoute({
   const lineage = useSessionLineage(sessionId, {
     events,
     pollIntervalMs: lineagePoll.pollIntervalMs,
+    viewer: appViewerKey(context),
   });
   const agentNodes = useMemo(() => lineage.lineage?.children ?? [], [lineage.lineage]);
   const observeLineageTree = lineagePoll.observeTree;
@@ -1634,13 +1711,17 @@ export function SessionRoute({
         </Suspense>
       );
     }
-    return (
+    // The same dock element (by key, and under the same wrapper) as the loaded
+    // view below, so opening a chat mounts the dock and its reads once.
+    const loadingView = (
       <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden">
         <SessionDock
+          key={SESSION_DOCK_KEY}
           workspaceId={workspaceId}
           sessionId={sessionId}
           session={null}
           events={events}
+          historyReady={dockHistoryReady}
           connectionState={connectionState}
           primary={
             session && streamError && !initialLoading ? (
@@ -1667,6 +1748,11 @@ export function SessionRoute({
           }}
         />
       </div>
+    );
+    return routed ? (
+      loadingView
+    ) : (
+      <SessionStartupProvider session={null}>{loadingView}</SessionStartupProvider>
     );
   }
 
@@ -1833,10 +1919,12 @@ export function SessionRoute({
         </LazyPart>
       )}
       <SessionDock
+        key={SESSION_DOCK_KEY}
         workspaceId={workspaceId}
         sessionId={sessionId}
         session={session}
         events={events}
+        historyReady={dockHistoryReady}
         connectionState={connectionState}
         primary={
           <ChatPaymentPages
@@ -1905,6 +1993,16 @@ function withHostMessageContext(
   return value ? { modelContext: value } : {};
 }
 
+/** Events that can change which artifacts a chat has published. */
+function isArtifactRefreshEvent(event: SessionEvent): boolean {
+  return (
+    event.type === "agent.toolCall.output" ||
+    event.type === "turn.completed" ||
+    event.type === "turn.failed" ||
+    event.type === "turn.cancelled"
+  );
+}
+
 /** The latest agent-settings change, and whether a turn has started since. */
 function lastAgentChange(events: readonly SessionEvent[]): { at: string; pending: boolean } | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -1926,6 +2024,8 @@ type SessionDockProps = {
   sessionId: string;
   session: Session | null;
   events: SessionEvent[];
+  /** The chat's history has loaded (or failed to) once; the dock's own reads start then. */
+  historyReady: boolean;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
   primary: React.ReactNode;
   onReloadSession: () => Promise<void>;
@@ -1946,6 +2046,9 @@ type SessionDockProps = {
     | null
     | undefined;
 };
+
+/** Both route branches render the dock under this key so it never remounts. */
+const SESSION_DOCK_KEY = "session-dock";
 
 /** The chat with the session panel beside it, or the chat alone when the surface has no panel. */
 function SessionDock(props: SessionDockProps) {
@@ -2000,23 +2103,19 @@ function SessionDockPanel(props: SessionDockProps) {
   // The workbench (Changes | Files | Terminal | Desktop + machine chip) lives in
   // the package now; the app injects durable artifacts and Debug around it.
   // Heavy editor/runtime code stays lazy until the user opens the tab.
+  // The first artifact and link reads start once the history has loaded; after
+  // that only newer events re-read them, never older history arriving later.
+  const historyBaseline = useSessionHistoryBaseline(
+    props.sessionId,
+    props.events,
+    props.historyReady,
+  );
   // Tool output may have published a file or Site, here or in a sub-session;
   // the end of a turn settles everything. Either re-reads the chat's artifacts.
-  const artifactRefreshSequence = useMemo(() => {
-    for (let index = props.events.length - 1; index >= 0; index -= 1) {
-      const event = props.events[index];
-      if (
-        event &&
-        (event.type === "agent.toolCall.output" ||
-          event.type === "turn.completed" ||
-          event.type === "turn.failed" ||
-          event.type === "turn.cancelled")
-      ) {
-        return event.sequence;
-      }
-    }
-    return 0;
-  }, [props.events]);
+  const artifactRefreshSequence = useMemo(
+    () => latestSequenceAfter(props.events, historyBaseline, isArtifactRefreshEvent),
+    [props.events, historyBaseline],
+  );
   // Let the Artifacts page show its cached rows on the next visit but refetch them.
   useEffect(() => {
     if (artifactRefreshSequence) expireArtifactCatalog(context.client, props.workspaceId);
@@ -2077,6 +2176,7 @@ function SessionDockPanel(props: SessionDockProps) {
     workspaceId: props.workspaceId,
     sessionId: props.sessionId,
     events: props.events,
+    historyBaseline,
   });
   const canControlSession = hasWorkspacePermission(
     context.accessContext,
@@ -2363,7 +2463,8 @@ function SessionDockPanel(props: SessionDockProps) {
 function useSessionEditableArtifactSummaries(input: {
   workspaceId: string;
   sessionId: string;
-  refreshSequence: number;
+  /** Null while the chat's history is loading: nothing is read yet. */
+  refreshSequence: number | null;
 }): Readonly<{
   artifacts: readonly SessionEditableArtifactSummary[];
   status: SessionEditableArtifactsStatus;
@@ -2397,6 +2498,7 @@ function useSessionEditableArtifactSummaries(input: {
   );
 
   useEffect(() => {
+    if (input.refreshSequence === null) return;
     if (
       discovery.current?.key !== authorityKey ||
       discovery.current.client !== context.client ||
@@ -2581,6 +2683,7 @@ function SessionChatPane(props: {
   onOpenUsageLimit: (() => void) | undefined;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
 }) {
+  const chatPaneNavigate = useNavigate();
   const findEvents = useUiEventTarget("document");
   const portalContainer = usePortalContainer();
   // A chat in a panel beside another view takes the find shortcut only while
@@ -2599,7 +2702,20 @@ function SessionChatPane(props: {
       }),
     [navigate],
   );
-  const resolveLink = useWorkspaceAppLinkResolver(props.session.workspaceId, openSession);
+  // `meeting:` links open the meeting page in this workspace the same way.
+  const openMeeting = useCallback(
+    (workspaceId: string, recordingId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/meetings/$recordingId",
+        params: { workspaceId, recordingId },
+      }),
+    [navigate],
+  );
+  const resolveLink = useWorkspaceAppLinkResolver(
+    props.session.workspaceId,
+    openSession,
+    openMeeting,
+  );
   const hostMessageContext = useHostMessageContext();
   const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
   // Live voice starts only from the current build: a tab opened before a
@@ -2820,6 +2936,21 @@ function SessionChatPane(props: {
     () => waitingDescendants(props.agentNodes, resumingSubSessions),
     [props.agentNodes, resumingSubSessions],
   );
+  // Browser or computer hand-offs this session or a waiting sub-session is
+  // paused on; read only while one of them waits.
+  const interventionSessionIds = useMemo(
+    () =>
+      [props.session, ...waitingSubSessions]
+        .filter((session) => session.status === "requires_action")
+        .map((session) => session.id),
+    [props.session, waitingSubSessions],
+  );
+  const sessionInterventions = useSessionInterventions({
+    client: context.client,
+    workspaceId: props.session.workspaceId,
+    sessionIds: interventionSessionIds,
+  });
+  const ownInterventions = interventionsFor(sessionInterventions, props.session.id);
   // A sub-session whose turn ended (idle, failed) is no longer resuming.
   useEffect(() => {
     if (resumingSubSessions.size === 0) return;
@@ -3328,7 +3459,9 @@ function SessionChatPane(props: {
   const workspaceAccountId = context.workspaces.find(
     (candidate) => candidate.id === props.session.workspaceId,
   )?.accountId;
+  const showPurchasePrompts = useShowPurchasePrompts();
   const canBuyCredits =
+    showPurchasePrompts &&
     context.clientConfig.billingMode === "stripe" &&
     Boolean(workspaceAccountId) &&
     hasAccountPermission(context.accessContext, workspaceAccountId ?? "", "billing:manage");
@@ -3545,9 +3678,12 @@ function SessionChatPane(props: {
         canChooseRecoveryModel && !props.failure.structuralSandboxFailure,
         creditGap,
         stopRefusal,
+        showPurchasePrompts,
       )
     : null;
-  const fallbackReason = fallbackCopy ? failureFallbackReason(fallbackCopy, canBuyCredits) : "";
+  const fallbackReason = fallbackCopy
+    ? failureFallbackReason(fallbackCopy, canBuyCredits, showPurchasePrompts)
+    : "";
   const fallbackDetail = detailBeyondHeadline(fallbackReason, fallbackCopy?.detail);
   const failureFallback = fallbackCopy ? (
     <div role="alert" className={cn("mx-auto my-2 w-full max-w-3xl text-sm text-fg-muted", gutter)}>
@@ -4767,6 +4903,21 @@ function SessionChatPane(props: {
                                   events={props.events}
                                 />
                               </LazyPart>
+                              <LazyPart fallback={null}>
+                                <SessionPersonalInstructions
+                                  key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                  context={context}
+                                  workspaceId={props.session.workspaceId}
+                                  events={props.events}
+                                  onOpenInstructions={() =>
+                                    void chatPaneNavigate({
+                                      to: "/workspaces/$workspaceId/state",
+                                      params: { workspaceId: props.session.workspaceId },
+                                      search: { view: "instructions", instructions: "personal" },
+                                    })
+                                  }
+                                />
+                              </LazyPart>
                               {props.humanInput.requests.length > 0 &&
                               props.session.status === "requires_action" ? (
                                 <div className="pb-1" data-human-input-timeline-surface="">
@@ -4999,6 +5150,16 @@ function SessionChatPane(props: {
                   await runsOn.fleet.refresh();
                 }}
               />
+              <SessionInterventionNotice
+                className="mb-2"
+                interventions={ownInterventions}
+                mutating={sessionInterventions.mutating}
+                onResolve={(intervention, outcome) => {
+                  void sessionInterventions
+                    .resolve(intervention, outcome)
+                    .then(() => props.onReloadSession());
+                }}
+              />
               {waitingSubSessions.length > 0 ? (
                 <LazyPart fallback={null}>
                   {/* Links in sub-session questions resolve like links in the timeline. */}
@@ -5017,6 +5178,7 @@ function SessionChatPane(props: {
                       events={props.events}
                       waiting={waitingSubSessions}
                       onResolved={props.onDescendantResolved}
+                      interventions={sessionInterventions}
                       onResumingChange={onSubSessionResumingChange}
                       refreshSignal={props.descendantRefreshSignal}
                       onAllowAccess={props.onAllowAccess}
@@ -5298,12 +5460,14 @@ function SessionChatPane(props: {
                   stopRefusal,
                   creditGap,
                   canBuyCredits,
+                  showPurchasePrompts,
                 })}
                 controls={
                   <div className="@container/model-controls flex min-w-0 flex-1 items-center gap-1.5">
                     {/* The simplified interface has one model policy: a chat keeps the one it started with. */}
                     {simplifiedInterface ? null : (
                       <ModelPicker
+                        composer
                         hasImageAttachments={attachments.attachments.some(
                           (file) =>
                             file.status !== "failed" && file.contentType.startsWith("image/"),

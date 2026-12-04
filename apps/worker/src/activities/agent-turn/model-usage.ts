@@ -107,20 +107,6 @@ export function aggregateCreditPolicyRevision(input: {
     : input.lastAdmittedRevision;
 }
 
-export function providerContextTokens(
-  usage:
-    | {
-        inputTokens?: number;
-        outputTokens?: number;
-        totalTokens?: number;
-      }
-    | null
-    | undefined,
-): number | null {
-  const total = normalizeModelCallUsage(usage).totalTokens;
-  return total !== null && total > 0 ? total : null;
-}
-
 /**
  * A provider call has already consumed tokens by the time its usage frame is
  * available. Losing the Codex credential lease at the renewal checkpoint must

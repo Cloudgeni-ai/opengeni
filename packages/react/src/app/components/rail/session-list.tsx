@@ -5,6 +5,7 @@ import { archiveActionLabel, requestSessionArchive } from "../../lib/archive-ses
 // dot + single-line truncated title + relative time (visible at rest). The
 // active session (from the URL) is highlighted with an accent bar.
 import { t } from "../../lib/console-text";
+import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionListHintRefresh } from "../../lib/use-session-list-hint-refresh";
 import { useSiteOpenedListener } from "../../lib/site-opened";
 import { SessionShellSlotsContext } from "./session-shell-slots";
@@ -32,7 +33,7 @@ import {
   RAIL_ROW_QUICK_ACTIONS_CLASS,
   RailRowQuickAction,
 } from "./rail-row-quick-actions";
-import { SessionBrowseOrderControls } from "./session-browse-order-controls";
+import { SessionBrowseOrderControls, type AppsPlacement } from "./session-browse-order-controls";
 import {
   OpenGeniApiError,
   OpenGeniSessionListCursorError,
@@ -58,6 +59,7 @@ import {
   Trash2Icon,
   UsersIcon,
   LinkIcon,
+  ChevronsDownUpIcon,
 } from "lucide-react";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
@@ -82,6 +84,7 @@ import {
   type ComponentPropsWithoutRef,
   type MouseEvent,
   type DragEvent,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -143,10 +146,13 @@ import {
   type SessionPaginationGroup,
 } from "../../lib/session-group-pagination";
 import {
+  SESSION_GROUP_DISCLOSURE_SCAN_LIMIT,
+  SESSION_GROUP_FOLDED_PAGE_SIZE,
   SESSION_GROUP_VISIBLE_STEP,
   planSessionGroupFill,
   sameSessionGroupFill,
   sessionGroupDisclosurePlan,
+  sessionGroupRowCounter,
   sessionGroupWindowNodes,
   type SessionGroupFillCandidate,
 } from "../../lib/session-group-window";
@@ -217,6 +223,8 @@ import {
   sortSessionForest,
   compareSessionBrowse,
   projectRailSessions,
+  railSectionsFor,
+  withoutSidebarApps,
   groupSessionsForRail,
   mergeSessionForRail,
   parseSiteRowKey,
@@ -491,8 +499,20 @@ export function SessionList() {
   // sidebar options list apps' chats as ordinary chats. Until that's known
   // the list waits, so it never draws app rows only to redraw without them.
   const shellSlots = useContext(SessionShellSlotsContext);
-  const appRowsPending = shellSlots.sessionsShowApps === null;
-  const appRows = shellSlots.sessionsShowApps !== false;
+  // Where apps show: rows here, a section of their own below Sessions, or
+  // hidden (their chats listed as ordinary chats). A surface without the
+  // newer choice still says whether apps are rows.
+  const appsPlacement: AppsPlacement | null =
+    shellSlots.appsPlacement !== undefined
+      ? shellSlots.appsPlacement
+      : shellSlots.sessionsShowApps === null
+        ? null
+        : shellSlots.sessionsShowApps === false
+          ? "hidden"
+          : "sessions";
+  const appRowsPending = appsPlacement === null;
+  const appRows = appsPlacement !== "hidden";
+  const appsSection = appsPlacement === "section";
   const sidebarApps = shellSlots.sidebarApps;
   const channelMode = browseGroupBy === "project";
   const clearBrowseControls = useCallback(() => {
@@ -705,6 +725,12 @@ export function SessionList() {
     counts: ReadonlyMap<string, number>;
   }>({ generation: -1, counts: new Map() });
   const archiveFillFreeze = useRef<{ generation: number; height: number } | null>(null);
+  // Show less holds that group's automatic fill where it was, so fill does
+  // not take the freed rows straight back. Its next Show more releases it.
+  const fillHolds = useRef<{ generation: number; counts: Map<string, number> }>({
+    generation: -1,
+    counts: new Map(),
+  });
   const archiveReduction = useCallback(
     (key: string) =>
       archiveWindowReductions.generation === pageGeneration
@@ -978,6 +1004,9 @@ export function SessionList() {
   const focusRestoreOperation = useRef(0);
   const pinning = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
+  // The Apps section's list, when apps have a section of their own: its rows
+  // follow the list's in keyboard order.
+  const appsListRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const viewport = listRef.current?.closest("[data-rail-scroll-viewport]");
     if (!viewport) return;
@@ -1005,6 +1034,7 @@ export function SessionList() {
   const activeLineage = useSessionLineage(context.session?.id ?? null, {
     pollIntervalMs: listHintsAvailable ? undefined : 30_000,
     beginRead: context.sessionChannelProjectionAuthority.beginRead,
+    viewer: appViewerKey(context),
   });
   const lineageDirtyRevision = Math.max(
     dirtyScopes.all,
@@ -1717,7 +1747,8 @@ export function SessionList() {
         groupSites: appRows && hierarchyMode,
         siteGroups,
         archivedSiteIds,
-        siteRowsByProject: channelMode,
+        // An Apps section lists each app once, whichever projects its chats are in.
+        siteRowsByProject: channelMode && !appsSection,
         workspaceId: rail.workspaceId,
         creator: { kind: "subject", subjectId: context.accessContext.subjectId },
       }),
@@ -1728,19 +1759,25 @@ export function SessionList() {
       siteGroups,
       archivedSiteIds,
       channelMode,
+      appsSection,
       rail.workspaceId,
       context.accessContext.subjectId,
     ],
+  );
+  // With apps in a section of their own, Sessions lists everything else.
+  const sessionSections = useMemo(
+    () => railSectionsFor(railSections, appsSection ? "sessions" : null),
+    [railSections, appsSection],
   );
   const forest = useMemo(
     () =>
       sortSessionForest(
         browseGroupBy === "activity"
-          ? railSections.ordinary
-          : groupSessionForestForBrowse(railSections.ordinary, browseGroupBy, { creatorLabels }),
+          ? sessionSections.ordinary
+          : groupSessionForestForBrowse(sessionSections.ordinary, browseGroupBy, { creatorLabels }),
         browseSortBy,
       ),
-    [browseGroupBy, browseSortBy, creatorLabels, railSections.ordinary],
+    [browseGroupBy, browseSortBy, creatorLabels, sessionSections.ordinary],
   );
   const visibleForest = useMemo(
     () => ({
@@ -1762,12 +1799,66 @@ export function SessionList() {
   // Keep personal pin order while applying the selected sort to shortcut descendants.
   const pinnedNodes = useMemo(
     () =>
-      railSections.pinned.map((node) => ({
+      sessionSections.pinned.map((node) => ({
         ...node,
         children: sortSessionForest({ running: node.children, grouped: [] }, browseSortBy).running,
       })),
-    [railSections.pinned, browseSortBy],
+    [sessionSections.pinned, browseSortBy],
   );
+  // The Apps section's rows: pinned apps first, then the rest in the list's
+  // sort. Needs you lists the apps with a chat that needs the person;
+  // Archived lists no apps.
+  const appNodes = useMemo(() => {
+    if (!appsSection || browseStatus === "archived") return null;
+    const apps = railSectionsFor(railSections, "apps", needsYouOnly ? appNeedsYou : null);
+    const inSidebar = sidebarApps?.has;
+    return {
+      pinned: withoutSidebarApps(apps.pinned, inSidebar).map((node) => ({
+        ...node,
+        children: sortSessionForest({ running: node.children, grouped: [] }, browseSortBy).running,
+      })),
+      rest: sortSessionForest(
+        {
+          running: withoutSidebarApps(
+            [
+              ...apps.ordinary.running,
+              ...apps.ordinary.grouped.flatMap((bucket) => bucket.sessions),
+            ],
+            inSidebar,
+          ),
+          grouped: [],
+        },
+        browseSortBy,
+      ).running,
+    };
+  }, [appsSection, browseStatus, browseSortBy, needsYouOnly, railSections, sidebarApps]);
+  // The Apps section shows its first rows and a Show more for the rest; an
+  // open app or app chat beyond them shows too.
+  // The open app: its own page, or the app one of its chats belongs to.
+  const openSiteId =
+    activeSiteId ??
+    (activeSessionId &&
+    context.session?.id === activeSessionId &&
+    context.session.parentSessionId === null
+      ? (sessionSiteOrigin(context.session)?.siteId ?? null)
+      : null);
+  const [appsShowAll, setAppsShowAll] = useState(false);
+  const appsSectionNodes = useMemo(() => {
+    if (!appNodes) return null;
+    const all = [...appNodes.pinned, ...appNodes.rest];
+    if (all.length <= APPS_SECTION_ROWS) return { shown: all, hidden: 0, more: false };
+    if (appsShowAll) return { shown: all, hidden: 0, more: true };
+    const shown = all.slice(0, APPS_SECTION_ROWS);
+    const open = all
+      .slice(APPS_SECTION_ROWS)
+      .find(
+        (node) =>
+          (openSiteId !== null && node.siteGroup?.siteId === openSiteId) ||
+          findSessionTreeNode([node], activeSessionId) !== null,
+      );
+    const hidden = all.length - shown.length - (open ? 1 : 0);
+    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0 };
+  }, [appNodes, appsShowAll, activeSessionId, openSiteId]);
   // ⌘1 to ⌘9 and next/previous chat open chats; a pinned Site row is not one.
   const pinnedChatNodes = useMemo(
     () => pinnedNodes.filter((node) => !node.siteGroup),
@@ -2330,7 +2421,17 @@ export function SessionList() {
       // An embed's older client may predate Site sidebar state.
       typeof context.client.updateSiteSidebarState === "function"
         ? {
-            pin: (origin, nextPinned) => void onPinSite(origin, nextPinned),
+            // With apps in a section of their own, pinning puts the app in the
+            // person's sidebar above (Customize does the same), and unpinning
+            // it there brings it back here.
+            pin: (origin, nextPinned) => {
+              if (nextPinned && appsSection && sidebarApps) {
+                sidebarApps.add(origin.siteId);
+                announcePinResult(`Pinned ${origin.title} to the sidebar.`);
+                return;
+              }
+              void onPinSite(origin, nextPinned);
+            },
             archive: (origin) => void onArchiveSite(origin, true),
             ...(typeof context.client.updateSiteProject === "function"
               ? {
@@ -2338,10 +2439,19 @@ export function SessionList() {
                     void onMoveSite(origin, from, to),
                 }
               : {}),
-            ...(sidebarApps ? { sidebar: sidebarApps } : {}),
+            // Pin already does "Add to sidebar" there.
+            ...(sidebarApps && !appsSection ? { sidebar: sidebarApps } : {}),
           }
         : null,
-    [context.client, onArchiveSite, onMoveSite, onPinSite, sidebarApps],
+    [
+      announcePinResult,
+      appsSection,
+      context.client,
+      onArchiveSite,
+      onMoveSite,
+      onPinSite,
+      sidebarApps,
+    ],
   );
   // The open Site's page offers the same Pin and Archive as its row.
   const pinnedSiteIds = useMemo(
@@ -2745,13 +2855,6 @@ export function SessionList() {
   // to that Site, as a person's own expansion would: it stays open when
   // another session is selected, and closing it again is respected while
   // switching between the Site's conversations.
-  const openSiteId =
-    activeSiteId ??
-    (activeSessionId &&
-    context.session?.id === activeSessionId &&
-    context.session.parentSessionId === null
-      ? (sessionSiteOrigin(context.session)?.siteId ?? null)
-      : null);
   const siteRouteExpansion = useRef<string | null>(null);
   useEffect(() => {
     if (!hierarchyMode || !openSiteId) {
@@ -2799,10 +2902,15 @@ export function SessionList() {
               const selected = findSessionTreeNode(archivedNodes, activeSessionId);
               return selected ? [{ node: selected, depth: 0 }] : [];
             })();
+    // The Apps section comes after the list.
+    const appSectionRows = appsSectionNodes
+      ? visibleTreeRows(appsSectionNodes.shown, expanded, activeSessionId)
+      : [];
     return [
       ...visibleTreeRows(pinnedNodes, expanded, activeSessionId),
       ...ordinaryRows,
       ...archiveRows,
+      ...appSectionRows,
     ].filter(({ node }) => {
       if (seen.has(node.session.id)) return false;
       seen.add(node.session.id);
@@ -2810,6 +2918,7 @@ export function SessionList() {
     });
   }, [
     activeSessionId,
+    appsSectionNodes,
     archiveExpanded,
     archivedNodes,
     browseStatus,
@@ -2883,8 +2992,8 @@ export function SessionList() {
 
   useLayoutEffect(() => {
     const pending = pendingSessionFocus.current;
-    const root = listRef.current;
-    if (!pending || !root) return;
+    const roots = sessionRowRoots(listRef.current, appsListRef.current);
+    if (!pending || roots.length === 0) return;
     const operation = pending.operation;
     let cancelled = false;
     let frame: number | null = null;
@@ -2894,9 +3003,9 @@ export function SessionList() {
       const current = pendingSessionFocus.current;
       if (!current || current.operation !== operation) return;
       const attribute = sessionFocusAttribute(current.target);
-      const destinations = [...root.querySelectorAll<HTMLElement>(`[${attribute}]`)].filter(
-        (element) => element.getAttribute(attribute) === current.sessionId,
-      );
+      const destinations = roots
+        .flatMap((root) => [...root.querySelectorAll<HTMLElement>(`[${attribute}]`)])
+        .filter((element) => element.getAttribute(attribute) === current.sessionId);
       const actionMode =
         current.target === "actions" &&
         typeof window.matchMedia === "function" &&
@@ -3027,7 +3136,7 @@ export function SessionList() {
     [announcePinResult, context, refreshSessionPages],
   );
 
-  const loadedSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const loadedSessionsRef = useRef<readonly Session[]>([]);
   const loadedGroupWindows = useRef(
     new Map<string, { generation: number; group: SessionPaginationGroup; rows: number }>(),
   );
@@ -3041,7 +3150,7 @@ export function SessionList() {
       : `poll:${rootReadRevision}`;
   const currentGroupReadRevision = useRef(groupReadRevision);
   currentGroupReadRevision.current = groupReadRevision;
-  loadedSessionIdsRef.current = new Set(allSessions.map((session) => session.id));
+  loadedSessionsRef.current = allSessions;
   const loadMoreInGroup = useCallback(
     async (
       group: SessionPaginationGroup,
@@ -3049,6 +3158,9 @@ export function SessionList() {
       minimumAdditional = 0,
       // Automatic fill loads are layout, not a reader action: keep them quiet.
       announce = true,
+      // Read past folded automation runs until the promised rows appear. Fill
+      // counts sessions instead, so layout alone never starts a deep scan.
+      deepScan = announce,
     ) => {
       const requestGeneration = pageGeneration;
       const current = activeSessionContinuation(
@@ -3210,19 +3322,48 @@ export function SessionList() {
         }
         if (!requestIsCurrent()) return;
         const reads = [pageRead];
-        const receivedIds = new Set(
-          filterPage(pageRead.page).sessions.map((session) => session.id),
+        const received = new Map(
+          filterPage(pageRead.page).sessions.map((session) => [session.id, session]),
         );
+        // A disclosure counts rows, not sessions: runs of one automation fold
+        // into a single row, so a page of new runs can add nothing visible.
+        const loadedIds = new Set(loadedSessionsRef.current.map((session) => session.id));
+        const countNewRows = sessionGroupRowCounter(loadedSessionsRef.current);
         const newlyLoadedCount = () =>
-          [...receivedIds].filter((id) => !loadedSessionIdsRef.current.has(id)).length;
-        // Client-only groups (running/creator discovery) and overlapping
-        // discovery pages can contain no new matches. One disclosure action
-        // continues until its small display step is filled or the cursor ends.
-        while (reads.at(-1)!.page.nextCursor && newlyLoadedCount() < minimumAdditional) {
-          const read = await listPage(reads.at(-1)!.page.nextCursor!, continuationLimit);
+          deepScan
+            ? countNewRows(received.values())
+            : [...received.keys()].filter((id) => !loadedIds.has(id)).length;
+        let scanned = pageRead.page.sessions.length;
+        let continuationFailed = false;
+        // Client-only groups (running/creator discovery), overlapping
+        // discovery pages and folded runs can add no new row. One disclosure
+        // action continues, in larger pages, until its display step is filled,
+        // the cursor ends or the scan bound is reached. Quiet refreshes re-read
+        // everything clicks loaded, so the bound is per click; folding runs on
+        // the server would remove that cost.
+        while (
+          reads.at(-1)!.page.nextCursor &&
+          newlyLoadedCount() < minimumAdditional &&
+          scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT
+        ) {
+          let read;
+          try {
+            read = await listPage(
+              reads.at(-1)!.page.nextCursor!,
+              deepScan
+                ? Math.max(continuationLimit, SESSION_GROUP_FOLDED_PAGE_SIZE)
+                : continuationLimit,
+            );
+          } catch {
+            if (!requestIsCurrent()) return;
+            // Keep the pages already read; Retry continues after them.
+            continuationFailed = true;
+            break;
+          }
           if (!requestIsCurrent()) return;
           reads.push(read);
-          for (const session of filterPage(read.page).sessions) receivedIds.add(session.id);
+          scanned += read.page.sessions.length;
+          for (const session of filterPage(read.page).sessions) received.set(session.id, session);
         }
         const page = filterPage(reads.at(-1)!.page);
         const pageReadGeneration = pageRead.readGeneration;
@@ -3278,11 +3419,17 @@ export function SessionList() {
           }
           return new Map(states).set(group.key, {
             ...next,
+            ...(continuationFailed ? { failed: true } : {}),
             sessions: next.sessions.filter(
               (session) => !deletedRootIds.current.has(session.rootSessionId ?? session.id),
             ),
           });
         });
+        if (continuationFailed) {
+          if (announce)
+            setAnnouncement(`Older sessions in ${group.label} did not load. Retry is available.`);
+          return { exhausted: false, added: newlyLoaded, failed: true };
+        }
         if (announce)
           setAnnouncement(
             newlyLoaded > 0
@@ -3496,13 +3643,48 @@ export function SessionList() {
     const visibleCount = visibleCountForGroup(group.key);
     const fillCount = fillCountForGroup(group.key);
     const hiddenLocally = !search && nodes !== undefined && nodes.length > visibleCount;
-    if (!hasMore && !hiddenLocally && !continuation.failed && !groupLoading) return undefined;
+    // Only a window the person opened collapses, and only when collapsing
+    // hides a row: automatic fill is layout and stays.
+    const expandedByPerson =
+      !search &&
+      nodes !== undefined &&
+      baseCountForGroup(group.key) > SESSION_GROUP_VISIBLE_STEP &&
+      Math.min(nodes.length, visibleCount) > SESSION_GROUP_VISIBLE_STEP + fillCount;
+    if (!hasMore && !hiddenLocally && !continuation.failed && !groupLoading && !expandedByPerson)
+      return undefined;
     return {
       group,
       hasMore: hasMore || hiddenLocally || continuation.failed,
       loading: groupLoading,
       failed: continuation.failed,
       isCurrent: () => paginationIdentity.current.generation === pageGeneration,
+      ...(expandedByPerson
+        ? {
+            onShowLess: () => {
+              const holds =
+                fillHolds.current.generation === pageGeneration
+                  ? fillHolds.current.counts
+                  : new Map<string, number>();
+              holds.set(group.key, fillCount);
+              fillHolds.current = { generation: pageGeneration, counts: holds };
+              setArchiveWindowReductions((current) => {
+                const counts = new Map(current.counts);
+                counts.delete(group.key);
+                return { ...current, counts };
+              });
+              setGroupWindows((current) => {
+                const counts = new Map(
+                  current.generation === pageGeneration && current.memoryId === groupWindowMemoryId
+                    ? current.counts
+                    : restoredGroupWindows,
+                );
+                counts.delete(group.key);
+                return { generation: pageGeneration, memoryId: groupWindowMemoryId, counts };
+              });
+              setAnnouncement(`Showing fewer sessions in ${group.label}.`);
+            },
+          }
+        : {}),
       ...(nodes && !search
         ? {
             revealCount:
@@ -3529,6 +3711,8 @@ export function SessionList() {
         // A current failure keeps its Retry control, but never advances the
         // disclosure window. Stale/no-op loads still return no focus outcome.
         if (result.failed) return false;
+        if (fillHolds.current.generation === pageGeneration)
+          fillHolds.current.counts.delete(group.key);
         setArchiveWindowReductions((current) => {
           const counts = new Map(current.counts);
           counts.delete(group.key);
@@ -3615,6 +3799,23 @@ export function SessionList() {
           };
           return showEmptyGroups ? [bucket] : [];
         });
+  // Ungrouped, the list has no visible heading to right-click, so the Session
+  // view menu offers its Show less instead.
+  const ungroupedBucket = browseGroupBy === "none" ? renderedGroupedBuckets[0] : undefined;
+  const ungroupedPaginationGroup = ungroupedBucket
+    ? paginationGroupForBucket(ungroupedBucket)
+    : null;
+  const ungroupedPagination =
+    ungroupedBucket && ungroupedPaginationGroup
+      ? paginationForGroup(ungroupedPaginationGroup, nextCursor, false, ungroupedBucket.sessions)
+      : undefined;
+  const ungroupedShowLess =
+    ungroupedBucket && ungroupedPagination?.onShowLess && !ungroupedPagination.loading
+      ? () => {
+          ungroupedPagination.onShowLess?.();
+          revealSessionGroupControl(sessionGroupSectionId(ungroupedBucket.label));
+        }
+      : undefined;
 
   // Expanded, windowed groups in rendered (top-down) order. Spare rail height
   // fills these before any "Show more" control is needed.
@@ -3709,8 +3910,10 @@ export function SessionList() {
     archiveFillFreeze.current = null;
     const previousHeight = lastFillViewportHeight.current;
     lastFillViewportHeight.current = viewportHeight;
+    // The Apps section follows the list, so the list fills only what it leaves.
+    const apps = appsListRef.current?.closest<HTMLElement>("[data-sessions-apps-section]");
     const contentBottom =
-      list.getBoundingClientRect().bottom -
+      Math.max(list.getBoundingClientRect().bottom, apps?.getBoundingClientRect().bottom ?? 0) -
       viewport.getBoundingClientRect().top +
       viewport.scrollTop;
     const free = viewportHeight - contentBottom;
@@ -3721,7 +3924,14 @@ export function SessionList() {
     const generation = fillGenerationRef.current;
     setGroupFill((current) => {
       const counts = current.generation === generation ? current.counts : new Map<string, number>();
-      const next = planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink);
+      const holds = fillHolds.current.generation === generation ? fillHolds.current.counts : null;
+      // A held group keeps its fill; the spare rows go on to the next group.
+      const targets = holds?.size
+        ? fillTargetsRef.current.map((target) =>
+            holds.has(target.key) ? { ...target, maxFill: holds.get(target.key) } : target,
+          )
+        : fillTargetsRef.current;
+      const next = planSessionGroupFill(targets, counts, freeRows, shrink);
       return current.generation === generation && sameSessionGroupFill(counts, next)
         ? current
         : { generation, counts: next };
@@ -3749,6 +3959,26 @@ export function SessionList() {
       if (frame) cancelAnimationFrame(frame);
     };
   }, [measureFill]);
+  // The Apps section resizes on Show more and when an app opens.
+  const appsSectionShown =
+    appsSectionNodes !== null && appsSectionNodes.shown.length > 0 && !appRowsPending;
+  useEffect(() => {
+    const apps = appsListRef.current?.closest<HTMLElement>("[data-sessions-apps-section]");
+    if (!appsSectionShown || !apps || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measureFill();
+      });
+    });
+    observer.observe(apps);
+    return () => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [appsSectionShown, measureFill]);
   const fillSignature = fillTargets
     .map(
       (target) =>
@@ -3777,7 +4007,10 @@ export function SessionList() {
       const request = `${pageGeneration}:${target.loaded}:${visible}`;
       if (fillRequests.current.get(target.key) === request) continue;
       fillRequests.current.set(target.key, request);
-      void loadMoreInGroup(target.group, false, visible - target.loaded, false);
+      // A restored window is one the person opened: until its rows are back
+      // it reads past folded runs. Later layout-only growth stays shallow.
+      const deepScan = restored && target.loaded < target.base;
+      void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);
     }
   }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration]);
 
@@ -3900,8 +4133,8 @@ export function SessionList() {
   // Layout timing makes real DOM focus part of the discrete keyboard commit;
   // a passive effect can leave Home/End visibly on the prior row for a frame.
   useLayoutEffect(() => {
-    const root = listRef.current;
-    if (focusIndex < 0 || !root) {
+    const roots = sessionRowRoots(listRef.current, appsListRef.current);
+    if (focusIndex < 0 || roots.length === 0) {
       return;
     }
     const requestedFocusId = rowFocusIntent.current;
@@ -3910,10 +4143,11 @@ export function SessionList() {
     if (!requestedSessionId) {
       return;
     }
-    const row = [...root.querySelectorAll<HTMLElement>("[data-session-row]")].find(
-      (candidate) => candidate.dataset.sessionRow === requestedSessionId,
-    );
-    if (!row) {
+    const row = roots
+      .flatMap((root) => [...root.querySelectorAll<HTMLElement>("[data-session-row]")])
+      .find((candidate) => candidate.dataset.sessionRow === requestedSessionId);
+    const root = row ? roots.find((candidate) => candidate.contains(row)) : undefined;
+    if (!row || !root) {
       return;
     }
     // Arrow/Home/End navigation must move real DOM focus, not just paint a
@@ -3923,7 +4157,7 @@ export function SessionList() {
       const renderedSessionId = flat[focusIndex]?.id ?? null;
       if (
         pendingSessionFocus.current ||
-        !root.contains(document.activeElement) ||
+        !roots.some((candidate) => candidate.contains(document.activeElement)) ||
         !shouldMoveSessionRowFocus(requestedFocusId, renderedSessionId)
       ) {
         rowFocusIntent.current = null;
@@ -3942,6 +4176,81 @@ export function SessionList() {
     const count = sessionBrowseResultCount(browseSessions, hierarchyMode);
     setAnnouncement(`${count} matching session${count === 1 ? "" : "s"}.`);
   }, [browseControlsActive, browseSessions, hierarchyMode, loading, search]);
+
+  const siteGroupsTruncatedNote =
+    hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
+      <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
+        Some older apps aren&apos;t shown. Find them in{" "}
+        <Link
+          to="/workspaces/$workspaceId/artifacts"
+          params={{ workspaceId: rail.workspaceId }}
+          className="underline underline-offset-2 hover:text-fg"
+        >
+          Artifacts
+        </Link>
+        .
+      </p>
+    ) : null;
+  // Apps in a section of their own: a peer of Sessions, below it, with the
+  // same header. It shows only when it lists apps.
+  const appsSectionId = useId();
+  const appsGroupProps = {
+    localDeliveryAttention,
+    flat,
+    activeSessionId,
+    focusIndex,
+    onFocusSession: setFocusedSessionId,
+    expanded,
+    onToggleExpand: toggleExpand,
+    childPages,
+    onLoadMoreChildren: loadChildPage,
+    onRename: context.updateSessionTitle,
+    onPin,
+    channels,
+    onMoveToChannel,
+    onUpdateAttention,
+    onArchive,
+    onRequestDelete: setSessionPendingDelete,
+  };
+  const appsSectionView =
+    appsSectionShown && appsSectionNodes ? (
+      <section
+        aria-labelledby={`${appsSectionId}-title`}
+        data-sessions-apps-section
+        className="min-w-0 shrink-0"
+      >
+        <div className="mb-1 flex min-w-0 items-center gap-1 pl-[18px] pr-3 pt-1">
+          <span
+            id={`${appsSectionId}-title`}
+            className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
+          >
+            Apps
+          </span>
+        </div>
+        <div ref={appsListRef} onKeyDown={onKeyDown} className="min-w-0 pl-2 pr-3">
+          <SessionGroup
+            label="Apps"
+            hideHeading
+            sectionId="apps"
+            nodes={appsSectionNodes.shown}
+            {...appsGroupProps}
+          />
+          {appsSectionNodes.more ? (
+            <div className="px-2 text-center">
+              <button
+                type="button"
+                aria-expanded={appsShowAll}
+                onClick={() => setAppsShowAll((current) => !current)}
+                className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+              >
+                {appsShowAll ? "Show less" : `Show ${appsSectionNodes.hidden} more`}
+              </button>
+            </div>
+          ) : null}
+          {siteGroupsTruncatedNote}
+        </div>
+      </section>
+    ) : null;
 
   return (
     <SiteRowActionsContext.Provider value={siteRowActions}>
@@ -4030,8 +4339,16 @@ export function SessionList() {
                   onShowEmptyGroupsChange={(show) =>
                     updateBrowsePreferences({ showEmptyGroups: show })
                   }
+                  appsPlacement={appsPlacement ?? undefined}
+                  onAppsPlacementChange={shellSlots.onAppsPlacementChange}
                 />
                 <DropdownMenuSeparator />
+                {ungroupedShowLess ? (
+                  <DropdownMenuItem onSelect={ungroupedShowLess}>
+                    <ChevronsDownUpIcon aria-hidden="true" />
+                    Show less
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
                     void navigate({
@@ -4154,19 +4471,7 @@ export function SessionList() {
                     ) : null}
                   </>
                 ) : null}
-                {hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
-                  <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
-                    Some older apps aren&apos;t shown. Find them in{" "}
-                    <Link
-                      to="/workspaces/$workspaceId/artifacts"
-                      params={{ workspaceId: rail.workspaceId }}
-                      className="underline underline-offset-2 hover:text-fg"
-                    >
-                      Artifacts
-                    </Link>
-                    .
-                  </p>
-                ) : null}
+                {appsSection ? null : siteGroupsTruncatedNote}
                 {browseStatus === "archived" ? null : channelMode ? (
                   renderedChannelSections.map((section) => (
                     <SessionGroup
@@ -4283,14 +4588,16 @@ export function SessionList() {
                             bucket.sessions,
                           )}
                           pagination={
-                            paginationGroup
-                              ? paginationForGroup(
-                                  paginationGroup,
-                                  nextCursor,
-                                  browseGroupBy === "creator",
-                                  bucket.sessions,
-                                )
-                              : undefined
+                            bucket === ungroupedBucket
+                              ? ungroupedPagination
+                              : paginationGroup
+                                ? paginationForGroup(
+                                    paginationGroup,
+                                    nextCursor,
+                                    browseGroupBy === "creator",
+                                    bucket.sessions,
+                                  )
+                                : undefined
                           }
                           localDeliveryAttention={localDeliveryAttention}
                           flat={flat}
@@ -4384,6 +4691,7 @@ export function SessionList() {
               </>
             )}
           </div>
+          {appsSectionView}
           {projectPendingEdit ? (
             <ProjectProfileDialog
               key={projectPendingEdit.id}
@@ -4470,6 +4778,8 @@ type SessionGroupPaginationProps = {
   isCurrent: () => boolean;
   revealCount?: number | undefined;
   onLoadMore: (group: SessionPaginationGroup) => Promise<boolean | void>;
+  /** Collapses a window the person expanded back to its first rows. */
+  onShowLess?: (() => void) | undefined;
 };
 
 function SessionGroupPaginationControl(
@@ -4478,8 +4788,17 @@ function SessionGroupPaginationControl(
     fallbackFocusId?: string | undefined;
   },
 ) {
-  const { failed, fallbackFocusId, group, hasMore, isCurrent, loading, onLoadMore, revealCount } =
-    props;
+  const {
+    failed,
+    fallbackFocusId,
+    group,
+    hasMore,
+    isCurrent,
+    loading,
+    onLoadMore,
+    onShowLess,
+    revealCount,
+  } = props;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const groupRef = useRef(group);
   groupRef.current = group;
@@ -4581,44 +4900,49 @@ function SessionGroupPaginationControl(
   const isActiveGroup = group.kind === "activity" && group.group === "active";
 
   const action = loading ? "Loading" : failed ? "Retry" : "Load";
+  // A fully shown group has no control; its header still offers Show less.
+  if (!hasMore && !loading && !failed) return null;
   return (
     <div className={cn("px-2 py-1 text-center", props.className)}>
-      <button
-        ref={buttonRef}
-        type="button"
-        disabled={loading || !hasMore}
-        aria-label={
-          revealCount !== undefined
+      <ShowLessContextMenu onShowLess={onShowLess} disabled={loading}>
+        <button
+          ref={buttonRef}
+          type="button"
+          disabled={loading || !hasMore}
+          data-show-more-for={fallbackFocusId}
+          aria-label={
+            revealCount !== undefined
+              ? loading
+                ? `Loading sessions in ${group.label}`
+                : failed
+                  ? `Retry sessions in ${group.label}`
+                  : `Show ${revealCount} more sessions in ${group.label}`
+              : `${action} older sessions in ${group.label}`
+          }
+          onClick={() => void loadWithFocus()}
+          className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+        >
+          {revealCount !== undefined
             ? loading
-              ? `Loading sessions in ${group.label}`
+              ? "Loading…"
               : failed
-                ? `Retry sessions in ${group.label}`
-                : `Show ${revealCount} more sessions in ${group.label}`
-            : `${action} older sessions in ${group.label}`
-        }
-        onClick={() => void loadWithFocus()}
-        className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
-      >
-        {revealCount !== undefined
-          ? loading
-            ? "Loading…"
-            : failed
-              ? "Retry"
-              : `Show ${revealCount} more`
-          : isActiveGroup
-            ? loading
-              ? "Checking older active sessions…"
-              : `${action} older active sessions`
-            : loading
-              ? "Loading older…"
-              : failed
-                ? "Retry older"
-                : group.kind === "creatorDiscovery"
-                  ? "Show more creators"
-                  : group.kind === "results"
-                    ? "Load older sessions"
-                    : "Load older"}
-      </button>
+                ? "Retry"
+                : `Show ${revealCount} more`
+            : isActiveGroup
+              ? loading
+                ? "Checking older active sessions…"
+                : `${action} older active sessions`
+              : loading
+                ? "Loading older…"
+                : failed
+                  ? "Retry older"
+                  : group.kind === "creatorDiscovery"
+                    ? "Show more creators"
+                    : group.kind === "results"
+                      ? "Load older sessions"
+                      : "Load older"}
+        </button>
+      </ShowLessContextMenu>
       {failed ? (
         <p role="status" className="mt-1 text-2xs text-status-failed">
           Older sessions in this group didn&apos;t load.
@@ -4626,6 +4950,55 @@ function SessionGroupPaginationControl(
       ) : null}
     </div>
   );
+}
+
+/**
+ * Show less lives in a context menu (right-click, control-click or a touch
+ * long-press) on a group's Show more control and header, so the list keeps a
+ * single visible control. The menu is offered only when collapsing hides rows.
+ * Props and ref from an outer `asChild` trigger (a tooltip) reach the child.
+ */
+const ShowLessContextMenu = /* @__PURE__ */ forwardRef<
+  HTMLElement,
+  Omit<ComponentPropsWithoutRef<typeof ContextMenuTrigger>, "asChild" | "disabled" | "children"> & {
+    onShowLess?: (() => void) | undefined;
+    // A Show more still loading would reopen the window this collapses.
+    disabled?: boolean | undefined;
+    children: ReactElement;
+  }
+>(function ShowLessContextMenu({ onShowLess, disabled, children, ...triggerProps }, ref) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        {...triggerProps}
+        ref={ref}
+        asChild
+        disabled={!onShowLess || Boolean(disabled)}
+      >
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={() => onShowLess?.()}>
+          <ChevronsDownUpIcon aria-hidden="true" />
+          Show less
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+});
+
+function sessionGroupSectionId(label: string, sectionId?: string) {
+  return `session-group-${sectionId ?? label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+}
+
+/** After Show less, keep the reader at the group whose rows just shrank. */
+function revealSessionGroupControl(sectionId: string) {
+  requestAnimationFrame(() => {
+    const target =
+      document.querySelector<HTMLElement>(`[data-show-more-for="${CSS.escape(sectionId)}"]`) ??
+      document.getElementById(sectionId);
+    target?.scrollIntoView?.({ block: "nearest" });
+  });
 }
 
 function SessionGroup(props: {
@@ -4684,9 +5057,7 @@ function SessionGroup(props: {
 }) {
   const [sessionDragOver, setSessionDragOver] = useState(false);
   const moveSite = useContext(SiteRowActionsContext)?.move;
-  const sectionId = `session-group-${
-    props.sectionId ?? props.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")
-  }`;
+  const sectionId = sessionGroupSectionId(props.label, props.sectionId);
   const sectionExpanded = props.channelHeader ? Boolean(props.sectionExpanded) : true;
   const loadedSummary = summarizeRailNodes(props.nodes, props.localDeliveryAttention);
   const summary = props.completeCounts
@@ -4706,42 +5077,54 @@ function SessionGroup(props: {
   const treeExpanded = sectionExpanded ? props.expanded : EMPTY_SESSION_IDS;
   const projectDescription = props.project?.description?.trim() || null;
   const projectDescriptionId = useId();
+  const paginationShowLess = props.pagination?.onShowLess;
+  const showLessDisabled = Boolean(props.pagination?.loading);
+  // A collapsed section shows none of its rows, so there is nothing to hide.
+  const showLess =
+    paginationShowLess && sectionExpanded
+      ? () => {
+          paginationShowLess();
+          revealSessionGroupControl(sectionId);
+        }
+      : undefined;
   const sectionToggle = (
-    <button
-      id={sectionId}
-      type="button"
-      aria-expanded={sectionExpanded}
-      aria-controls={renderedNodes.length > 0 ? `${sectionId}-sessions` : undefined}
-      onClick={props.onToggleSection}
-      // A described project explains itself in a tooltip instead.
-      title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
-      aria-describedby={projectDescription ? projectDescriptionId : undefined}
-      className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-fg"
-    >
-      <span className="flex w-4 shrink-0 items-center">
-        <ProjectGlyph project={props.project} open={sectionExpanded} />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{props.label}</span>
-      {props.project?.visibility === "private" ? (
-        <>
-          <LockIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
-          <span className="sr-only">Only me</span>
-        </>
-      ) : null}
-      {props.showSummary !== false ? (
-        // The row's actions sit where the summary is, on the translucent
-        // hover wash, so the summary steps aside while they show.
-        <span
-          className={cn(
-            "inline-flex shrink-0",
-            (props.project || props.allowNewSession !== false) &&
-              "group-hover/section:invisible group-focus-within/section:invisible pointer-coarse:invisible",
-          )}
-        >
-          <RailTrailingMetadata summary={summary} />
+    <ShowLessContextMenu onShowLess={showLess} disabled={showLessDisabled}>
+      <button
+        id={sectionId}
+        type="button"
+        aria-expanded={sectionExpanded}
+        aria-controls={renderedNodes.length > 0 ? `${sectionId}-sessions` : undefined}
+        onClick={props.onToggleSection}
+        // A described project explains itself in a tooltip instead.
+        title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
+        aria-describedby={projectDescription ? projectDescriptionId : undefined}
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-fg"
+      >
+        <span className="flex w-4 shrink-0 items-center">
+          <ProjectGlyph project={props.project} open={sectionExpanded} />
         </span>
-      ) : null}
-    </button>
+        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+        {props.project?.visibility === "private" ? (
+          <>
+            <LockIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
+            <span className="sr-only">Only me</span>
+          </>
+        ) : null}
+        {props.showSummary !== false ? (
+          // The row's actions sit where the summary is, on the translucent
+          // hover wash, so the summary steps aside while they show.
+          <span
+            className={cn(
+              "inline-flex shrink-0",
+              (props.project || props.allowNewSession !== false) &&
+                "group-hover/section:invisible group-focus-within/section:invisible pointer-coarse:invisible",
+            )}
+          >
+            <RailTrailingMetadata summary={summary} />
+          </span>
+        ) : null}
+      </button>
+    </ShowLessContextMenu>
   );
   return (
     <div role="group" aria-label={props.label} className="mb-1.5 min-w-0">
@@ -4863,6 +5246,12 @@ function SessionGroup(props: {
                   />
                   {props.project.pinned ? "Unpin project" : "Pin project"}
                 </DropdownMenuItem>
+                {showLess && !showLessDisabled ? (
+                  <DropdownMenuItem onSelect={showLess}>
+                    <ChevronsDownUpIcon aria-hidden="true" />
+                    Show less
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -4890,17 +5279,20 @@ function SessionGroup(props: {
           ) : null}
         </div>
       ) : (
-        <p
-          id={sectionId}
-          tabIndex={-1}
-          className={
-            props.hideHeading
-              ? "sr-only"
-              : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
-          }
-        >
-          {props.label}
-        </p>
+        <ShowLessContextMenu onShowLess={showLess} disabled={showLessDisabled}>
+          <p
+            id={sectionId}
+            // Reachable by Tab only while its menu has something to offer.
+            tabIndex={showLess && !showLessDisabled && !props.hideHeading ? 0 : -1}
+            className={
+              props.hideHeading
+                ? "sr-only"
+                : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
+            }
+          >
+            {props.label}
+          </p>
+        </ShowLessContextMenu>
       )}
       {renderedNodes.length > 0 ? (
         <div
@@ -4938,7 +5330,11 @@ function SessionGroup(props: {
         <p className="px-6 py-2 text-xs text-fg-subtle">{props.emptyLabel}</p>
       ) : null}
       {sectionExpanded && props.pagination ? (
-        <SessionGroupPaginationControl {...props.pagination} fallbackFocusId={sectionId} />
+        <SessionGroupPaginationControl
+          {...props.pagination}
+          onShowLess={showLess}
+          fallbackFocusId={sectionId}
+        />
       ) : null}
     </div>
   );
@@ -5923,6 +6319,19 @@ function RowActionsMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** Where the list's rows are: the list, then the Apps section when it shows. */
+function sessionRowRoots(list: HTMLElement | null, apps: HTMLElement | null): HTMLElement[] {
+  return [list, apps].filter((root): root is HTMLElement => root !== null);
+}
+
+/** How many apps the Apps section shows before Show more. */
+const APPS_SECTION_ROWS = 5;
+
+/** An app row with a chat that needs the person, for the Apps section's Needs you. */
+function appNeedsYou(node: SessionTreeNode): boolean {
+  return filterNeedsYou([node.session]).length > 0 || node.children.some(appNeedsYou);
 }
 
 function EmptySessions({ archived = false }: { archived?: boolean | undefined }) {

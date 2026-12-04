@@ -104,7 +104,7 @@ function WorkspaceCommands({
           disabled={commands.loading}
           onClick={commands.loadMore}
         >
-          Show more commands
+          {commands.loading ? "Loading…" : "Show more commands"}
         </Button>
       ) : null}
     </section>

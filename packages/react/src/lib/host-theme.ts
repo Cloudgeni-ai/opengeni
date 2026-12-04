@@ -43,45 +43,8 @@ const HOST_THEME_ATTRIBUTES = [
   "data-mantine-color-scheme",
 ] as const;
 
-/**
- * Stock literal color tokens as `[dark, light]`, mirroring `styles/tokens.css`
- * (a test keeps them in sync). A different value inherited from the host means
- * the host customized that token.
- */
-export const STOCK_COLOR_TOKENS: Readonly<Record<string, readonly [string, string]>> = {
-  "--og-color-bg": ["#303030", "#f6f6f6"],
-  "--og-color-canvas": ["#202020", "#ffffff"],
-  "--og-color-surface-1": ["#333333", "#ffffff"],
-  "--og-color-surface-2": ["#383838", "#eeeeee"],
-  "--og-color-surface-3": ["#404040", "#e5e5e5"],
-  "--og-color-selection": ["#484848", "#e2e2e2"],
-  "--og-color-text-selection": ["#488ceb70", "#3884ff52"],
-  "--og-color-border": ["#454545", "#dedede"],
-  "--og-color-border-strong": ["#555555", "#bdbdbd"],
-  "--og-color-fg": ["#e6e6e6", "#242424"],
-  "--og-color-fg-label": ["#d4d4d4", "#3a3a3a"],
-  "--og-color-fg-muted": ["#b8b8b8", "#5f5f5f"],
-  "--og-color-fg-subtle": ["#a3a3a3", "#696969"],
-  "--og-color-accent": ["#c4c4c4", "#545454"],
-  "--og-color-accent-strong": ["#dcdcdc", "#383838"],
-  "--og-color-accent-deep": ["#d5d5d5", "#383838"],
-  "--og-color-accent-fg": ["#242424", "#ffffff"],
-  "--og-color-link": ["#8ab4f8", "#0b57d0"],
-  "--og-color-primary": ["#2b3432", "#ebf2f0"],
-  "--og-color-primary-fg": ["#eeeeee", "#292929"],
-  "--og-color-primary-border": ["#4e5e59", "#c4d5d0"],
-  "--og-color-switch-track": ["#454545", "#bdbdbd"],
-  "--og-color-switch-thumb": ["#a3a3a3", "#ffffff"],
-  "--og-color-status-queued": ["#a3a3a3", "#696969"],
-  "--og-color-status-running": ["#d5bd72", "#716122"],
-  "--og-color-status-idle": ["#83cbb0", "#237058"],
-  "--og-color-status-waiting": ["#e9ab77", "#8c5524"],
-  "--og-color-status-failed": ["oklch(0.77 0.12 22)", "oklch(0.5 0.19 22)"],
-  "--og-color-status-cancelled": ["#a3a3a3", "#696969"],
-  "--og-color-danger": ["oklch(0.76 0.13 22)", "oklch(0.52 0.2 22)"],
-  "--og-color-danger-fill": ["oklch(0.52 0.16 22)", "oklch(0.5 0.19 22)"],
-  "--og-color-danger-fg": ["#ffffff", "#ffffff"],
-};
+export { STOCK_COLOR_TOKENS } from "./stock-color-tokens";
+import { STOCK_COLOR_TOKENS } from "./stock-color-tokens";
 
 const SURFACE_TOKENS = [
   "--og-color-canvas",
@@ -160,6 +123,8 @@ const DARK_RESET_EXTRA: Record<string, string> = {
   "--og-glow-peach": "#ffb78724",
   "--og-glow-teal-quiet": "#79d9c115",
   "--og-glow-peach-quiet": "#ffb78714",
+  "--og-tile-lightness": "0.8",
+  "--og-tile-chroma": "0.13",
   "--og-session-chrome-highlight-ring": "color-mix(in oklch, var(--og-color-fg) 16%, transparent)",
   "--og-session-chrome-shadow": "0 6px 22px -14px oklch(0 0 0 / 0.42)",
   "--og-session-chrome-shadow-open": "0 10px 28px -16px oklch(0 0 0 / 0.5)",

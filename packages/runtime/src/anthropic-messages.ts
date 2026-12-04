@@ -67,6 +67,22 @@ export const ANTHROPIC_PAUSE_TURN_MAX_REQUESTS = 8;
 
 export class AnthropicProtocolError extends Error {
   readonly code = "anthropic_protocol_error";
+  /** What the response held (stop reason, block types), never its content. */
+  readonly detail: string | undefined;
+  readonly requestId: string | undefined;
+  constructor(message: string, diagnostic: { detail?: string; requestId?: string } = {}) {
+    super(message);
+    this.detail = diagnostic.detail;
+    this.requestId = diagnostic.requestId;
+  }
+}
+
+/** A completed response's shape for a failure detail: its stop reason and block types. */
+function anthropicResponseShape(message: Json): string {
+  const blocks = Array.isArray(message.content)
+    ? (message.content as Json[]).map((block) => String(block?.type))
+    : [];
+  return `stop_reason ${String(message.stop_reason)}; blocks ${blocks.join(", ") || "none"}`;
 }
 
 /**
@@ -1023,7 +1039,7 @@ export function buildAnthropicRequest(
   });
   if (!messages.length) throw new AnthropicProtocolError("Claude requires at least one message");
   // A recorded session-independent prefix becomes its own block so it can
-  // carry a cache breakpoint (OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT).
+  // carry a cache breakpoint.
   const split =
     request.systemInstructions && provider.anthropic?.cacheTtl !== "off"
       ? splitStableSystemPromptPrefix(request.systemInstructions)
@@ -1381,8 +1397,17 @@ export function anthropicResponse(
         if (callIds.has(block.id))
           throw new AnthropicProtocolError("Duplicate Claude response tool call ID");
         callIds.add(text(block.id, "tool ID"));
-        if (message.stop_reason !== "tool_use")
-          throw new AnthropicProtocolError("Claude tool call did not finish with tool_use");
+        // Claude's stop reason does not always agree with its content: a
+        // complete tool call can come with end_turn. The completed call
+        // decides, as it does for Claude's own clients; its result must follow
+        // in the next request either way. Only an output-limit stop (its input
+        // may be cut short) or a pause (which never leaves a client call
+        // waiting) refuses a call.
+        if (message.stop_reason === "max_tokens" || message.stop_reason === "pause_turn")
+          throw new AnthropicProtocolError("Claude tool call did not finish with tool_use", {
+            detail: anthropicResponseShape(message),
+            ...(requestId ? { requestId } : {}),
+          });
         output.push({
           type: "function_call",
           id,
@@ -1439,8 +1464,9 @@ export function anthropicResponse(
         throw new AnthropicProtocolError(`Unsupported Claude response block: ${block.type}`);
     }
   }
-  if (message.stop_reason === "tool_use" && callIds.size === 0)
-    throw new AnthropicProtocolError("Claude tool_use stop has no tool calls");
+  // The opposite disagreement (tool_use with no call) is an ordinary reply;
+  // with nothing in it, the contentless-response guard handles it.
+  const stopReasonMismatch = (message.stop_reason === "tool_use") !== callIds.size > 0;
   const droppedThinking = thinkingDropCounts(message.input_transformations);
   const webSearchRequests = message.usage?.server_tool_use?.web_search_requests;
   return {
@@ -1451,6 +1477,7 @@ export function anthropicResponse(
     providerData: {
       anthropic: {
         stopReason: message.stop_reason,
+        ...(stopReasonMismatch ? { stopReasonMismatch: true } : {}),
         usage: message.usage,
         ...(droppedThinking ? { thinkingBlocksDropped: droppedThinking } : {}),
         ...(typeof webSearchRequests === "number" && webSearchRequests > 0

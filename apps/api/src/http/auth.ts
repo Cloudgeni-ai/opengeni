@@ -25,6 +25,7 @@ const connectedMachineProtocolPaths = new Set([
   "/v1/enrollments/device/start",
   "/v1/enrollments/device/poll",
   "/v1/enrollments/renew",
+  "/v1/enrollments/remove",
 ]);
 const githubInstallationLinkPathPattern = /^\/v1\/workspaces\/[^/]+\/github\/installations$/;
 

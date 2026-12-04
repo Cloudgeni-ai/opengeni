@@ -864,6 +864,12 @@ export function scheduledTaskIdOf(session: Session): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+/** The rail row a root session folds into: runs of one scheduled task share a row. */
+export function scheduledRunRowKey(session: Session): string {
+  const taskId = scheduledTaskIdOf(session);
+  return taskId === null ? session.id : `scheduled-task:${taskId}`;
+}
+
 /**
  * Collapse repeat runs of one scheduled task into a single rail entry.
  *
@@ -886,11 +892,10 @@ export function scheduledTaskIdOf(session: Session): string | null {
 export function groupScheduledRuns(roots: SessionTreeNode[]): SessionTreeNode[] {
   const membersByTask = new Map<string, SessionTreeNode[]>();
   for (const node of roots) {
-    const taskId = scheduledTaskIdOf(node.session);
-    if (!taskId) continue;
-    const members = membersByTask.get(taskId) ?? [];
+    const row = scheduledRunRowKey(node.session);
+    const members = membersByTask.get(row) ?? [];
     members.push(node);
-    membersByTask.set(taskId, members);
+    membersByTask.set(row, members);
   }
   for (const members of membersByTask.values()) {
     members.sort((left, right) => compareSessionActivity(left.session, right.session));
@@ -898,14 +903,14 @@ export function groupScheduledRuns(roots: SessionTreeNode[]): SessionTreeNode[] 
   const grouped: SessionTreeNode[] = [];
   const emitted = new Set<string>();
   for (const node of roots) {
-    const taskId = scheduledTaskIdOf(node.session);
-    const members = taskId ? (membersByTask.get(taskId) ?? []) : [];
+    const row = scheduledRunRowKey(node.session);
+    const members = membersByTask.get(row) ?? [];
     if (members.length < 2) {
       grouped.push(node);
       continue;
     }
-    if (emitted.has(taskId!)) continue;
-    emitted.add(taskId!);
+    if (emitted.has(row)) continue;
+    emitted.add(row);
     const [latestRun, ...olderRuns] = members as [SessionTreeNode, ...SessionTreeNode[]];
     grouped.push({
       ...latestRun,
@@ -1485,6 +1490,45 @@ export function buildPinnedRailSections(
           }),
       now,
     ),
+  };
+}
+
+/**
+ * The Apps section's rows without the apps pinned to the person's sidebar
+ * above it (`inSidebar`): a pinned app sits there, never in both places.
+ */
+export function withoutSidebarApps<Node extends Pick<SessionTreeNode, "siteGroup">>(
+  nodes: readonly Node[],
+  inSidebar: ((appId: string) => boolean) | undefined,
+): Node[] {
+  if (!inSidebar) return [...nodes];
+  return nodes.filter((node) => !node.siteGroup || !inSidebar(node.siteGroup.siteId));
+}
+
+/**
+ * The rail sections one part of the list shows when apps have a section of
+ * their own: the Apps section keeps only app rows, Sessions everything else.
+ * Without a part (null) the sections are unchanged. `complete` stays whole
+ * for lookups.
+ */
+export function railSectionsFor(
+  sections: PinnedRailSections,
+  part: "sessions" | "apps" | null,
+  /** Rows the part also leaves out (the Apps section's Needs you). */
+  also: ((node: SessionTreeNode) => boolean) | null = null,
+): PinnedRailSections {
+  if (part === null) return sections;
+  const keep = (node: SessionTreeNode) =>
+    Boolean(node.siteGroup) === (part === "apps") && (also === null || also(node));
+  return {
+    complete: sections.complete,
+    pinned: sections.pinned.filter(keep),
+    ordinary: {
+      running: sections.ordinary.running.filter(keep),
+      grouped: sections.ordinary.grouped
+        .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter(keep) }))
+        .filter((bucket) => bucket.sessions.length > 0),
+    },
   };
 }
 

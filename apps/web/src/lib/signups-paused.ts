@@ -24,3 +24,7 @@ export const SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE =
  */
 export const SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE =
   "This email can't sign in here. Ask your admin for access.";
+
+/** Entra ID single sign-on refused another method (Require SSO, or Microsoft no longer confirms the person). */
+export const SSO_REQUIRED_CODE = "SSO_REQUIRED";
+export const SSO_REQUIRED_MESSAGE = "Your organization requires you to sign in with Microsoft.";

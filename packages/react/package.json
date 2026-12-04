@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/react",
-  "version": "6.39.0",
+  "version": "6.45.1",
   "description": "React hooks and styled components for Opengeni: live session streaming, chat composer, message timeline, session status, and fleet views — token-themed (CSS variables), dark-first, built on Tailwind v4 + Radix + Motion.",
   "license": "Apache-2.0",
   "repository": {
@@ -229,6 +229,10 @@
       "types": "./src/timeline-model.ts",
       "default": "./src/timeline-model.ts"
     },
+    "./time-format": {
+      "types": "./src/time-format.ts",
+      "default": "./src/time-format.ts"
+    },
     "./organization-model": {
       "types": "./src/organization-model.ts",
       "default": "./src/organization-model.ts"
@@ -285,6 +289,10 @@
       "types": "./src/in-chat-connect-model.ts",
       "default": "./src/in-chat-connect-model.ts"
     },
+    "./appearance-theme": {
+      "types": "./src/appearance-theme.ts",
+      "default": "./src/appearance-theme.ts"
+    },
     "./approval-review-model": {
       "types": "./src/approval-review-model.ts",
       "default": "./src/approval-review-model.ts"
@@ -305,7 +313,6 @@
     "check:css": "bun scripts/build-compiled-css.ts --check",
     "demo": "vite dev demo --port 3100",
     "demo:build": "vite build demo",
-    "demo:build:deployed": "OPENGENI_REACT_DEMO_BASE=/react-demo/ OPENGENI_REACT_DEMO_OUT_DIR=../../../apps/web/dist/react-demo vite build demo",
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
@@ -324,6 +331,8 @@
     "dequal": "2.0.3",
     "katex": "^0.18.11",
     "lucide-react": "^1.8.0",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-to-string": "4.0.0",
     "motion": "^12.0.0",
     "radix-ui": "^1.4.3",
     "react-markdown": "^10.1.0",
@@ -334,7 +343,8 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "thinking-orbs": "^0.3.1",
-    "virtua": "^0.49.2"
+    "virtua": "^0.49.2",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@codemirror/lang-css": "^6.3.1",

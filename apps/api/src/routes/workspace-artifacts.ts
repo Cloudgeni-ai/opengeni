@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -34,6 +35,7 @@ import {
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   currentSiteSessionOrigin,
+  outsideAgentReach,
   siteViewerForGrant,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -47,6 +49,7 @@ import {
   ChannelNotFoundError,
   ChannelAudienceMismatchError,
   listSiteProjectConversationIds,
+  listAppBadges,
   moveSiteToProject,
   recordSiteOpened,
   setSiteSidebarState,
@@ -251,6 +254,26 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
       "artifacts:publish",
     );
     return context.json(await prepareWorkspaceArtifactUpload(deps, grant));
+  });
+
+  // The signed-in person's app sidebar badges: what each app's badge rules
+  // count among records they can read, whether someone else changed it since
+  // they opened it, and their own mute. Personal, so it needs only read
+  // access; an app page cannot read it, and anyone but a person has none.
+  // Connected outside agents have no sidebar, so they get none either.
+  app.get("/v1/workspaces/:workspaceId/app-badges", async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
+    if (currentSiteSessionOrigin())
+      throw new HTTPException(403, { message: "An app page cannot read sidebar badges" });
+    if (outsideAgentReach(grant)) return context.json(AppBadgesResponse.parse({ badges: [] }));
+    const viewer = await siteViewerForGrant(deps.db, grant);
+    if (!viewer.subjectId) return context.json(AppBadgesResponse.parse({ badges: [] }));
+    return context.json(
+      AppBadgesResponse.parse({
+        badges: await listAppBadges(deps.db, { workspaceId, subjectId: viewer.subjectId }),
+      }),
+    );
   });
 
   app.get(`${base}/:artifactId/downloads`, async (context) => {

@@ -405,6 +405,9 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
    * reopened tab keeps its earlier ID, and calls naming an earlier tab that
    * did not reopen say why it is gone. */
   noteRelaunchedTabs?(relaunched: BrowserRelaunchedTabs): void;
+  /** These tabs are ones the browser reopened from its last session; one it
+   * has not loaded yet loads on first use instead of counting as crashed. */
+  noteRestoredTargets?(targetIds: readonly string[]): void;
   /** The plain notice that a relaunch reloaded this tab's page, for the
    * first result about it that reaches the caller; null when there is none
    * or it was already given. */
@@ -5302,8 +5305,9 @@ async function recordTabIds(
 
 /** Rebuild a checkpoint's tab set on a freshly launched restored profile. A
  * saved tab whose page can't load right now (its host is down or no longer
- * resolves) is still reopened on the browser's error page, so one unreachable
- * site never makes the whole browser unrecoverable. */
+ * resolves) is still reopened on the browser's error page, and one whose
+ * server doesn't answer stays loading, so one unreachable site never makes
+ * the whole browser unrecoverable. */
 export async function restoreTabs(
   driver: BrowserSupervisorDriver,
   capturedTabs: BrowserRuntimeSnapshot["tabs"],
@@ -5317,11 +5321,17 @@ export async function restoreTabs(
     tabs.findIndex((tab) => tab.selected),
   );
   const ordered = [tabs[primaryIndex]!, ...tabs.filter((_, index) => index !== primaryIndex)];
-  const reopen = { keepTabOnLoadError: true } satisfies BrowserTabNavigationOptions;
+  const reopen = {
+    keepTabOnLoadError: true,
+    keepTabOnTimeout: true,
+  } satisfies BrowserTabNavigationOptions;
   const first = await driver.start(ordered[0]!.url, reopen);
   const available = (await driver.listTargets()).filter(
     (target) => target.kind === "page" || target.kind === "popup",
   );
+  // The browser's own session restore reopened these; one it has not loaded
+  // yet loads when first used.
+  driver.noteRestoredTargets?.(available.map((target) => target.id));
   const used = new Set<string>();
   let selectedTargetId: string | null = null;
   for (const [index, tab] of ordered.entries()) {

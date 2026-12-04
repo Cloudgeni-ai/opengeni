@@ -37,6 +37,7 @@ const PAGES = new Set([
   "sites",
   "meetings",
   "get-started",
+  "enable",
 ]);
 // Top-level routes outside a workspace, by exact path shape. A concrete id in
 // the path is never reported for these; everything unlisted is "other".
@@ -52,7 +53,10 @@ const TOP_LEVEL_PAGES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/native-sign-in$/, "native-sign-in"],
   [/^\/console-sign-in$/, "console-sign-in"],
   [/^\/site-auth\/authorize$/, "site-auth"],
-  [/^\/native-view\/workspaces\/[^/]+\/(?:sites|artifacts\/editable)\/[^/]+$/, "native-view"],
+  [
+    /^\/native-view\/workspaces\/[^/]+\/(?:sites|artifacts\/(?:editable|files))\/[^/]+$/,
+    "native-view",
+  ],
   [/^\/reset-password$/, "reset-password"],
   [/^\/share\/[^/]+$/, "shared-chat"],
   [/^\/setup-account$/, "setup-account"],
@@ -106,8 +110,11 @@ export function journeyPageLabels(): ReadonlySet<string> {
 export function journeyPage(pathname: string, search = ""): JourneyProperties {
   const parts = pathname.split("/").filter(Boolean);
   const workspace = parts[0] === "workspaces" && UUID.test(parts[1] ?? "");
+  // This computer was Computer use: it keeps reporting under that page, so its
+  // history stays one series.
+  const segment = parts[2] === "this-computer" ? "computer-use" : parts[2];
   const page = workspace
-    ? (parts[2] ?? "sessions")
+    ? (segment ?? "sessions")
     : (TOP_LEVEL_PAGES.find(([pattern]) => pattern.test(pathname))?.[1] ?? "other");
   const query = new URLSearchParams(search);
   const section = query.get("section") ?? query.get("view");

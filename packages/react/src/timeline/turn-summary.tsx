@@ -411,6 +411,11 @@ export function TurnSummary({
   const settleChrome = settling || settlePhase || nestSuppressLatch;
 
   const statusLine = status ? turnSummaryStatusLine(t, status) : null;
+  // A separator only joins words; a failure or interruption that opens the
+  // row reads on its own, without a stray leading dot.
+  const outcomeFollowsText = Boolean(
+    statusLine || (liveHeader && !open && !status) || facets.length > 0,
+  );
   const liveMarkState = renderLiveMark ? turnSummaryLiveMarkState(status) : null;
 
   // Copy only on the collapsed chip — when open, per-message copy is enough
@@ -531,8 +536,8 @@ export function TurnSummary({
               ))}
         {failure ? (
           <span className="text-og-status-failed" title={failureDetail}>
-            {" "}
-            · {failure}
+            {outcomeFollowsText ? " · " : null}
+            {failure}
           </span>
         ) : null}
         {failedQuietly ? (
@@ -542,7 +547,11 @@ export function TurnSummary({
           </span>
         ) : null}
         {outcome === "cancelled" ? (
-          <span className="text-og-fg-subtle"> {t("timeline.turnSummary.interrupted")}</span>
+          <span className="text-og-fg-subtle">
+            {outcomeFollowsText
+              ? ` ${t("timeline.turnSummary.interrupted")}`
+              : t("timeline.turnSummary.interruptedAlone")}
+          </span>
         ) : null}
       </span>
       {/* A settled exchange reads as a separator above its answer. */}

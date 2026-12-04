@@ -1,6 +1,9 @@
 import { useSession, useSessionEvents, useTurnQueue } from "@opengeni/react/session";
 import type { ChatClient } from "@opengeni/sdk";
-import { useRealtimeModelSelection } from "@opengeni/react/session-realtime";
+import {
+  realtimeStartFailureText,
+  useRealtimeModelSelection,
+} from "@opengeni/react/session-realtime";
 import { OpenGeniApiError, type EffectiveSessionControl, type OpenGeniClient } from "@opengeni/sdk";
 import {
   createContext,
@@ -12,13 +15,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNativeTimelineTheme } from "../timeline/theme";
 import { nativeCallTitle } from "./call-title";
+import { CallSurfaceLayer } from "./call-surface-layer";
 import {
   DEFAULT_OPENGENI_NATIVE_CALL_LABELS,
   OpenGeniNativeCallView,
+  formatNativeCallDuration,
+  useNativeCallDuration,
   type OpenGeniNativeCallLabels,
 } from "./call-view";
 import {
@@ -40,6 +46,8 @@ export type NativeAgentCallMessages = {
   onCall: string;
   muted: string;
   connecting: string;
+  /** The pill's status for a call that failed while minimized. */
+  failed: string;
   returnToCall(status: string, title: string): string;
   call: Partial<OpenGeniNativeCallLabels>;
 };
@@ -51,6 +59,7 @@ export const DEFAULT_NATIVE_AGENT_CALL_MESSAGES = (t: OpenGeniText): NativeAgent
   onCall: t("native.realtime.agentCall.onCall"),
   muted: t("native.realtime.agentCall.muted"),
   connecting: t("native.realtime.agentCall.connecting"),
+  failed: t("native.realtime.agentCall.callFailed"),
   returnToCall: (status, title) =>
     t("native.realtime.agentCall.statusTitleReturnToCall", { status, title }),
   call: DEFAULT_OPENGENI_NATIVE_CALL_LABELS(t),
@@ -111,6 +120,13 @@ export type NativeAgentCallProviderProps = {
   webrtc: NativeWebRtcAdapter;
   /** Where a call from outside the app goes; defaults to the requested or a fresh session. */
   resolveOutsideCall?(context: NativeOutsideCallContext): Promise<string>;
+  /**
+   * Asked before a call starts: from a session, from outside the app, or by
+   * answering an agent's call. For example the person's permission to send
+   * their voice to AI providers. Resolving false starts nothing (an answered
+   * agent call ends); bringing back the call already running asks nothing.
+   */
+  beforeCall?(): Promise<boolean>;
   /** Runs as a call starts (for example a haptic). */
   onCallStarting?(): void;
   /** Shows a failure; defaults to an alert. */
@@ -186,28 +202,58 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   onErrorRef.current = onError;
   const [target, setTarget] = useState<CallTarget | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const beforeCallRef = useRef(props.beforeCall);
+  beforeCallRef.current = props.beforeCall;
+  /** The host's permission for a new call; true without one. */
+  const mayCall = useCallback(async (): Promise<boolean> => {
+    const ask = beforeCallRef.current;
+    if (!ask) return true;
+    try {
+      return await ask();
+    } catch {
+      return false;
+    }
+  }, []);
 
   const callSession = useCallback(
     (sessionId: string, sessionWorkspaceId?: string) => {
       const callWorkspaceId = sessionWorkspaceId || workspaceId;
       if (!callWorkspaceId) return;
-      setTarget((current) =>
-        current?.sessionId === sessionId && current.workspaceId === callWorkspaceId
-          ? current
-          : {
-              workspaceId: callWorkspaceId,
-              sessionId,
-              systemTarget: nativeCallHandle(callWorkspaceId, sessionId),
-            },
-      );
-      setExpanded(true);
+      const running = targetRef.current;
+      const start = () => {
+        setTarget((current) =>
+          current?.sessionId === sessionId && current.workspaceId === callWorkspaceId
+            ? current
+            : {
+                workspaceId: callWorkspaceId,
+                sessionId,
+                systemTarget: nativeCallHandle(callWorkspaceId, sessionId),
+              },
+        );
+        setExpanded(true);
+      };
+      // The call already running comes back to the front without asking again.
+      if (
+        (running?.sessionId === sessionId && running.workspaceId === callWorkspaceId) ||
+        !beforeCallRef.current
+      ) {
+        start();
+        return;
+      }
+      void mayCall().then((allowed) => {
+        if (allowed) start();
+      });
     },
-    [workspaceId],
+    [mayCall, workspaceId],
   );
 
   const callFromOutside = useCallback(
     async (requested: string | null, requestedWorkspace?: string | null) => {
       if (!workspaceId) return;
+      // Before anything is made for the call (a fresh session included).
+      if (!(await mayCall())) return;
       // A workspace means nothing without the session it holds.
       const requestedWorkspaceId = (requested && requestedWorkspace) || null;
       const callWorkspaceId = requestedWorkspaceId ?? workspaceId;
@@ -264,7 +310,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
         );
       }
     },
-    [client, messages.couldNotStart, resolveOutsideCall, workspaceId],
+    [client, mayCall, messages.couldNotStart, resolveOutsideCall, workspaceId],
   );
 
   // An agent calling this phone: answering on the ring screen opens its chat's call.
@@ -288,14 +334,29 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
       setTarget((current) => (current?.answeredCallId === callId ? null : current));
     },
     onAnswered: (call, device) => {
-      setTarget({
-        workspaceId: call.workspaceId,
-        sessionId: call.sessionId,
-        systemTarget: call.sessionId,
-        answeredCallId: call.callId,
-        incomingDevice: device,
+      const answer = () => {
+        setTarget({
+          workspaceId: call.workspaceId,
+          sessionId: call.sessionId,
+          systemTarget: call.sessionId,
+          answeredCallId: call.callId,
+          incomingDevice: device,
+        });
+        setExpanded(true);
+      };
+      if (!beforeCallRef.current) {
+        answer();
+        return;
+      }
+      void mayCall().then((allowed) => {
+        if (allowed) {
+          answer();
+          return;
+        }
+        // Nothing goes to the agent: the answered system call ends here.
+        setTarget((current) => (current?.answeredCallId === call.callId ? null : current));
+        void callAdapter?.endCall(call.callId, "ended").catch(() => undefined);
       });
-      setExpanded(true);
     },
     onError: (error) =>
       onErrorRef.current(
@@ -408,6 +469,7 @@ function ActiveAgentCall(
   },
 ) {
   const { client, codexConnected, messages, onError, onFinished } = props;
+  const t = useOpenGeniText();
   const { workspaceId, sessionId } = props.target;
   // Always live, also in the background: a call keeps running with the phone locked.
   const feed = useSessionEvents(sessionId, { client, workspaceId, enabled: true });
@@ -497,10 +559,12 @@ function ActiveAgentCall(
     startedRef.current = true;
     onCallStartingRef.current?.();
     void start().catch((error: unknown) => {
-      onError(messages.couldNotStart, error instanceof Error ? error.message : undefined);
+      // Every failure reads in the host's words (microphone, coded or generic);
+      // the server's own text stays on the error for logs.
+      onError(messages.couldNotStart, realtimeStartFailureText(t, error, "app"));
       onFinished();
     });
-  }, [messages.couldNotStart, onError, onFinished, ready, start]);
+  }, [messages.couldNotStart, onError, onFinished, ready, start, t]);
   // A call that ran and ended (here, on the lock screen or by the agent) closes.
   const observedStartedCall = useRef(false);
   useEffect(() => {
@@ -538,24 +602,21 @@ function ActiveAgentCall(
   if (props.target.ringing) return null;
   return (
     <>
-      <Modal
-        visible={props.expanded}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        onRequestClose={props.onMinimize}
-      >
+      <CallSurfaceLayer visible={props.expanded} onRequestClose={props.onMinimize}>
         {surface(
           <CallScreen
             call={call}
             title={title}
             labels={messages.call}
             onMinimize={call.error ? onFinished : props.onMinimize}
+            onClose={onFinished}
           />,
         )}
-      </Modal>
+      </CallSurfaceLayer>
       {!props.expanded && !props.pillHidden
         ? surface(
             <OnCallPill
+              call={call}
               title={title}
               topOffset={props.pillTopOffset ?? 56}
               status={
@@ -563,8 +624,11 @@ function ActiveAgentCall(
                   ? call.muted
                     ? messages.muted
                     : messages.onCall
-                  : messages.connecting
+                  : call.phase === "failed"
+                    ? messages.failed
+                    : messages.connecting
               }
+              failed={call.phase === "failed"}
               accessibilityLabel={messages.returnToCall}
               onPress={props.onExpand}
             />,
@@ -579,6 +643,7 @@ function CallScreen(props: {
   title: string;
   labels: Partial<OpenGeniNativeCallLabels>;
   onMinimize(): void;
+  onClose(): void;
 }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
@@ -596,6 +661,7 @@ function CallScreen(props: {
         title={props.title}
         labels={props.labels}
         onMinimize={props.onMinimize}
+        onClose={props.onClose}
       />
     </View>
   );
@@ -603,14 +669,20 @@ function CallScreen(props: {
 
 /** While minimized: a pill above the content that returns to the call. */
 function OnCallPill(props: {
+  call: ReturnType<typeof useNativeRealtimeCall>;
   title: string;
   status: string;
+  failed: boolean;
   topOffset: number;
   accessibilityLabel(status: string, title: string): string;
   onPress(): void;
 }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
+  // The same elapsed time as the call screen, from the call's own start.
+  const duration = useNativeCallDuration(props.call);
+  const time =
+    duration !== null && !props.call.muted ? ` · ${formatNativeCallDuration(duration)}` : "";
   return (
     <View
       pointerEvents="box-none"
@@ -625,9 +697,22 @@ function OnCallPill(props: {
           { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
         ]}
       >
-        <View style={[styles.pillDot, { backgroundColor: "#34C759" }]} />
+        {/* Green while the call runs; the system red once it failed. */}
+        <View
+          style={[
+            styles.pillDot,
+            {
+              backgroundColor: props.failed
+                ? theme.scheme === "dark"
+                  ? "#FF453A"
+                  : "#FF3B30"
+                : "#34C759",
+            },
+          ]}
+        />
         <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
-          {props.status} · {props.title}
+          {props.status}
+          {time} · {props.title}
         </Text>
       </Pressable>
     </View>

@@ -19,12 +19,6 @@ export const APP_TABS: readonly {
   { tab: "inbox", label: "Inbox", icon: "inbox", path: "/inbox" },
 ];
 
-/** The bar's place for a screen path, or null on screens without the bar. */
-export function tabForPath(pathname: string): AppTab | null {
-  const path = pathname.replace(/\/+$/u, "") || "/";
-  return APP_TABS.find((entry) => entry.path === path)?.tab ?? null;
-}
-
 export type TabNavigation =
   | { kind: "stay" }
   /** Back to Home, closing everything above it. */
@@ -51,25 +45,6 @@ export function tabNavigation(from: AppTab | null, to: AppTab): TabNavigation {
 
 /** Where a swipe from the left edge may start, in points from the edge. */
 export const EDGE_SWIPE_WIDTH = 24;
-/** How far right it must travel, or how fast, to open the chats menu. */
-export const EDGE_SWIPE_DISTANCE = 56;
-export const EDGE_SWIPE_VELOCITY = 600;
-
-/**
- * A swipe right that started at the left edge opens the chats menu: far or
- * fast enough, and more sideways than up or down so a scroll never opens it.
- */
-export function edgeSwipeOpensDrawer(swipe: {
-  startX: number;
-  dx: number;
-  dy: number;
-  vx: number;
-}): boolean {
-  if (swipe.startX > EDGE_SWIPE_WIDTH || swipe.dx <= 0) return false;
-  if (Math.abs(swipe.dy) > Math.abs(swipe.dx)) return false;
-  return swipe.dx >= EDGE_SWIPE_DISTANCE || swipe.vx >= EDGE_SWIPE_VELOCITY;
-}
-
 /** The pill's height: an icon over a small label, with room for the filled highlight. */
 export const TAB_BAR_HEIGHT = 56;
 /** Page background between the content's end and the pill. */

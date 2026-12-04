@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  AppBadgesResponse,
   SiteOpenedResponse,
   SiteProjectResponse,
   SiteSidebarStateResponse,
@@ -25,12 +26,14 @@ import {
   createChannel,
   createConnection,
   createDb,
+  createPostgresSiteDataStore,
   createSession,
   createWorkspaceArtifact,
   deleteWorkspace,
   persistAttemptToolCatalog,
   publishWorkspaceArtifactVersion,
   type DbClient,
+  type SiteDataLimits,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -43,6 +46,22 @@ import postgres from "postgres";
 import { registerWorkspaceArtifactRoutes } from "../src/routes/workspace-artifacts";
 import { registerArtifactCatalogRoutes } from "../src/routes/artifact-catalog";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+
+const SITE_DATA_TEST_LIMITS: SiteDataLimits = {
+  recordBytesPerSite: 1_000_000,
+  maxRecordBytes: 10_000,
+  maxCollectionsPerSite: 5,
+  fileBytesPerSite: 1_000_000,
+  maxFileBytes: 100_000,
+  workspaceBytes: 10_000_000,
+  maxRecordsPerCollection: 1_000,
+  viewerWritesPerMinute: 1_000,
+  siteWritesPerMinute: 1_000,
+  viewerReadsPerMinute: 1_000,
+  managerWritesPerMinute: 1_000,
+  siteValidationMsPerMinute: 5_000,
+  workspaceValidationMsPerMinute: 20_000,
+};
 
 const SIGNING_SECRET = "workspace-artifacts-test-signing-secret";
 const externalAdminUrl = process.env.OPENGENI_ARTIFACT_AUTHORITY_POSTGRES_ADMIN_URL?.trim();
@@ -57,6 +76,8 @@ let otherGrant: Grant;
 let objectStorage: ObjectStorageDependency;
 const objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
 let objectPutCount = 0;
+const PUBLISHED_HTML =
+  '<!doctype html><main>Published through MCP</main><script>const top = document.querySelector("main");</script>';
 
 async function acquireWorkspaceArtifactsTestDatabase(): Promise<SharedTestDatabase | null> {
   if (Boolean(externalAdminUrl) !== Boolean(externalAppUrl)) {
@@ -1010,6 +1031,104 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(404);
   }, 60_000);
 
+  test("lists the person's app badges from the app's badge rules and mutes them per person", async () => {
+    const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
+    const badgesPath = `/v1/workspaces/${grant.workspaceId}/app-badges`;
+    const site = WorkspaceArtifactMutationResponse.parse(
+      await (
+        await requestAsCanonicalLocalHuman(base, {
+          method: "POST",
+          body: JSON.stringify({
+            title: "Badge board",
+            html: "<!doctype html><h1>Badges</h1>",
+            idempotencyKey: "badge-board",
+          }),
+        })
+      ).json(),
+    );
+    const appBase = `${base}/${site.artifact.id}`;
+    const badgeOf = async () => {
+      const response = await requestAsCanonicalLocalHuman(badgesPath);
+      expect(response.status).toBe(200);
+      return AppBadgesResponse.parse(await response.json()).badges.find(
+        (badge) => badge.appId === site.artifact.id,
+      );
+    };
+    // No rule: no badge.
+    expect(await badgeOf()).toBeUndefined();
+    // The app's data, as an agent working for someone else writes it.
+    const store = createPostgresSiteDataStore(client.db);
+    const agent = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      siteId: site.artifact.id,
+      role: "manager" as const,
+      principal: "user:someone-else",
+      actor: "agent:session:badges",
+      framed: false,
+    };
+    const defined = await store.defineCollection(
+      agent,
+      {
+        name: "decisions",
+        accessMode: "shared",
+        badge: { count: { where: [{ field: "status", op: "eq", value: "open" }] }, dot: true },
+      },
+      SITE_DATA_TEST_LIMITS,
+    );
+    expect(defined.collection.badge).toEqual({
+      count: { where: [{ field: "status", op: "eq", value: "open" }] },
+      dot: true,
+    });
+    await store.write(
+      agent,
+      [
+        { op: "insert", collection: "decisions", data: { status: "open" } },
+        { op: "insert", collection: "decisions", data: { status: "done" } },
+      ],
+      { limits: SITE_DATA_TEST_LIMITS },
+    );
+    expect(await badgeOf()).toEqual({ appId: site.artifact.id, count: 1, dot: true, muted: false });
+    // Opening the app clears the dot; the count stays until the person acts.
+    expect(
+      (await requestAsCanonicalLocalHuman(`${appBase}/opened`, { method: "POST" })).status,
+    ).toBe(200);
+    expect(await badgeOf()).toEqual({
+      appId: site.artifact.id,
+      count: 1,
+      dot: false,
+      muted: false,
+    });
+
+    const muted = await requestAsCanonicalLocalHuman(`${appBase}/sidebar`, {
+      method: "PUT",
+      body: JSON.stringify({ badgeMuted: true }),
+    });
+    expect(SiteSidebarStateResponse.parse(await muted.json())).toMatchObject({
+      badgeMuted: true,
+      pinned: false,
+    });
+    expect(await badgeOf()).toMatchObject({ count: 1, muted: true });
+
+    // A Site page cannot read anyone's badges; reading needs artifacts:read.
+    const fromSite = await withSiteSessionOrigin(
+      { siteId: site.artifact.id, title: "Badge board" },
+      () => requestAsCanonicalLocalHuman(badgesPath),
+    );
+    expect(fromSite.status).toBe(403);
+    expect((await request(grant, ["sessions:read"], badgesPath)).status).toBe(403);
+    // Another workspace's grant cannot read this workspace's badges.
+    expect(
+      (
+        await request(
+          otherGrant,
+          ["artifacts:read"],
+          `/v1/workspaces/${grant.workspaceId}/app-badges`,
+        )
+      ).status,
+    ).toBe(403);
+  }, 60_000);
+
   test("moves an app row to another project like a chat, without changing the app", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
@@ -1301,7 +1420,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
         arguments: {
           artifactId: created.artifact.id,
           expectedCurrentVersionId: created.version.id,
-          html: "<!doctype html><main>Published through MCP</main>",
+          html: PUBLISHED_HTML,
           idempotencyKey: "agent-publish-map",
         },
       });
@@ -1312,7 +1431,13 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       expect(JSON.parse(publishedText.text).artifactReference).toBe(
         `[Open app](artifact:${published.artifact.id})`,
       );
-      expect(JSON.parse(publishedText.text)).not.toHaveProperty("warnings");
+      // The page's script stops on `const top` in a browser and draws
+      // nothing: published, with a warning that says why.
+      const publishedWarnings = JSON.parse(publishedText.text).warnings;
+      expect(publishedWarnings.map((warning: { code: string }) => warning.code)).toEqual([
+        "script_error",
+      ]);
+      expect(publishedWarnings[0].message).toContain("`top`");
       expect(published.version.sourceAttemptId).toBe(attempt.attemptId);
       expect(published.version.sourceExecutionGeneration).toBe(attempt.executionGeneration);
 
@@ -1325,9 +1450,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       if (!smallSourceText || smallSourceText.type !== "text")
         throw new Error("missing MCP small source result");
       const smallSource = JSON.parse(smallSourceText.text);
-      expect(smallSource.downloads.html.content).toBe(
-        "<!doctype html><main>Published through MCP</main>",
-      );
+      expect(smallSource.downloads.html.content).toBe(PUBLISHED_HTML);
       expect(smallSource.downloads.html.url).toStartWith("https://storage.example.test/");
 
       const rollbackResult = await mcp.callTool({

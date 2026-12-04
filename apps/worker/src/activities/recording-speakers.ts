@@ -18,8 +18,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
+import { speakerModelsDirFor } from "../speaker-models/provision";
 import {
   ALIGNER_BYTES,
+  alignerThreads,
   type MemoryBudget,
   speakerDetectionBytes,
   speakerMemory,
@@ -30,7 +32,10 @@ export type RecordingSpeakersConfig = {
   binaryPath: string;
   modelsDir: string;
   ffmpegPath: string;
-  /** CPU threads; when omitted, speaker detection uses up to 4 and alignment every core. */
+  /**
+   * CPU threads; when omitted, speaker detection uses up to 4 and alignment
+   * every CPU the worker may use but one.
+   */
   threads?: number | undefined;
   tempRoot?: string | undefined;
   /** Where the models' memory comes from: by default, this worker's share for them. */
@@ -53,19 +58,52 @@ export class RecordingSpeakersError extends Error {
 /** An hour of audio takes a few CPU-minutes; this only bounds a hang. */
 const SPEAKERS_TIMEOUT_MS = 60 * 60 * 1_000;
 
+/**
+ * The models run below the worker's own priority, so its workflow tasks and
+ * heartbeats get the CPU first while a long meeting is processed beside them.
+ */
+const LOWER_PRIORITY: readonly string[] = existsSync("/usr/bin/nice")
+  ? ["/usr/bin/nice", "-n", "10"]
+  : [];
+
+/** The `align-serve` command for `sessions` copies of the aligner's model. */
+export function alignerServeCommand(
+  config: Pick<RecordingSpeakersConfig, "binaryPath" | "modelsDir" | "threads">,
+  sessions: number,
+  lowerPriority: readonly string[] = LOWER_PRIORITY,
+): string[] {
+  return [
+    ...lowerPriority,
+    config.binaryPath,
+    "align-serve",
+    "--models",
+    config.modelsDir,
+    "--sessions",
+    String(sessions),
+    "--threads",
+    String(config.threads ?? alignerThreads()),
+  ];
+}
+
 type RawDiarization = {
   turns: Array<{ startMs: number; endMs: number; speaker: number }>;
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
 
-/** The configured speaker models, or null when this worker has none. */
+/**
+ * The configured speaker models, or null when this worker has none. The
+ * image's baked directory wins; a fetched copy fills in when it is absent.
+ */
 export function recordingSpeakersConfig(settings: {
   recordingSpeakersBinaryPath?: string | undefined;
   recordingSpeakerModelsDir?: string | undefined;
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "segmentation.onnx",
+    "embedding.onnx",
+  ]);
   if (!binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
@@ -88,7 +126,10 @@ export function recordingAlignerConfig(settings: {
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "alignment.onnx",
+    "alignment-tokens.txt",
+  ]);
   if (!settings.recordingWordAlignment || !binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
@@ -98,6 +139,22 @@ export function recordingAlignerConfig(settings: {
     return null;
   }
   return { binaryPath, modelsDir, ffmpegPath: settings.voiceInputFfmpegPath };
+}
+
+/**
+ * Build once per settings object. While there is nothing to build (no models
+ * yet), look again on the next call: a fetched copy may have arrived since.
+ */
+export function memoizeWhenAvailable<S, T>(
+  build: (settings: S) => T | null,
+): (settings: S) => T | null {
+  let memo: { settings: S; value: T } | null = null;
+  return (settings) => {
+    if (memo?.settings === settings) return memo.value;
+    const value = build(settings);
+    memo = value === null ? null : { settings, value };
+    return value;
+  };
 }
 
 /** ffmpeg decoding `input` to the models' 16 kHz mono float PCM on its stdout. */
@@ -240,6 +297,7 @@ function spawnSpeakers(
 ) {
   return Bun.spawn(
     [
+      ...LOWER_PRIORITY,
       config.binaryPath,
       ...args,
       "--models",
@@ -382,18 +440,11 @@ function createAlignerServer(config: RecordingSpeakersConfig) {
     };
     let child: AlignerProcess["child"];
     try {
-      child = Bun.spawn(
-        [
-          config.binaryPath,
-          "align-serve",
-          "--models",
-          config.modelsDir,
-          "--sessions",
-          String(holds.length),
-          ...(config.threads ? ["--threads", String(config.threads)] : []),
-        ],
-        { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-      );
+      child = Bun.spawn(alignerServeCommand(config, holds.length), {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
     } catch (error) {
       release();
       throw error;

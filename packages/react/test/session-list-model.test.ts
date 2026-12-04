@@ -73,7 +73,8 @@ describe("session-list-model", () => {
 
   test("relative time labels", () => {
     expect(relativeTimeLabel(englishText, "2026-10-03T11:59:30Z", now)).toBe("now");
-    expect(relativeTimeLabel(englishText, "2026-10-03T11:59:10Z", now)).toBe("1m");
+    expect(relativeTimeLabel(englishText, "2026-10-03T11:59:10Z", now)).toBe("now");
+    expect(relativeTimeLabel(englishText, "2026-10-03T11:59:00Z", now)).toBe("1m");
     expect(relativeTimeLabel(englishText, "2026-10-03T11:55:00Z", now)).toBe("5m");
     expect(relativeTimeLabel(englishText, "2026-10-03T09:00:00Z", now)).toBe("3h");
     expect(relativeTimeLabel(englishText, "2026-10-01T12:00:00Z", now)).toBe("2d");
@@ -82,6 +83,9 @@ describe("session-list-model", () => {
     const localNoon = new Date(2026, 9, 3, 12, 0);
     const threeEveningsAgo = new Date(2026, 8, 30, 20, 0).toISOString();
     expect(relativeTimeLabel(englishText, threeEveningsAgo, localNoon)).toBe("3d");
+    // Seven calendar days back is the date, never weeks.
+    const weekAgo = new Date(2026, 8, 26, 9, 0).toISOString();
+    expect(relativeTimeLabel(englishText, weekAgo, localNoon)).toBe("26\u00a0Sep");
     expect(relativeTimeLabel(englishText, "not a date", now)).toBe("");
   });
 

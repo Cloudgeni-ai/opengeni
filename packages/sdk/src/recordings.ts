@@ -29,6 +29,7 @@ import type {
   CreateRecordingUploadsResponse,
   FinalizeRecordingRequest,
   FinalizeRecordingResponse,
+  ImportRecordingTranscriptRequest,
   ListRecordingModelsResponse,
   ListRecordingLiveSegmentsResponse,
   ListRecordingNotesResponse,
@@ -208,6 +209,22 @@ export class OpenGeniRecordingsClient {
     return await this.client.requestJson<Recording>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings`,
+      request,
+    );
+  }
+
+  /**
+   * Make a meeting from a transcript that already exists, such as one from
+   * another meeting tool. It is ready at once, has no audio and can't be
+   * transcribed again. Importing the same `recordingId` again returns it.
+   */
+  async importRecordingTranscript(
+    workspaceId: string,
+    request: ImportRecordingTranscriptRequest,
+  ): Promise<Recording> {
+    return await this.client.requestJson<Recording>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/import-transcript`,
       request,
     );
   }
@@ -659,6 +676,16 @@ export type RecordingUploadStatus = {
   uploading: boolean;
   /** The last transfer failed and will be retried; null once a retry succeeds. */
   retryingAfterError: string | null;
+  /**
+   * With `retryingAfterError`: whether that failure came while the device
+   * was demonstrably online. True when the server or storage answered with an
+   * HTTP error, or when storage could not be reached right after the API
+   * answered (as when storage refuses this page's cross-origin upload); false
+   * when nothing answered, as when the connection is down. Either way the
+   * audio stays on this device and the upload keeps retrying. Absent when not
+   * retrying.
+   */
+  retryingWhileOnline?: boolean;
   /** A failure retrying cannot fix, such as the recording being deleted elsewhere. */
   failed: { code: string; message: string } | null;
   finalized: boolean;
@@ -705,6 +732,28 @@ class PermanentRecordingError extends Error {
     super(message);
     this.name = "PermanentRecordingError";
   }
+}
+
+/**
+ * A presigned storage upload that failed after the API had just answered:
+ * storage refused it (an HTTP error) or couldn't be reached from this page.
+ * Retried like any other failure; the device is online.
+ */
+class StorageUploadError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+  ) {
+    super(message);
+    this.name = "StorageUploadError";
+  }
+}
+
+/** Whether a retried failure shows the device is online: something answered. */
+function failedWhileOnline(error: unknown): boolean {
+  if (error instanceof StorageUploadError) return true;
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status > 0;
 }
 
 /**
@@ -1019,7 +1068,11 @@ export class RecordingUploader {
       try {
         const done = await this.step(recordingId, pump);
         pump.backoff = MIN_BACKOFF_MS;
-        if (pump.status.retryingAfterError) this.update(pump, { retryingAfterError: null });
+        if (pump.status.retryingAfterError) {
+          const { retryingWhileOnline: _settled, ...rest } = pump.status;
+          pump.status = rest;
+          this.update(pump, { retryingAfterError: null });
+        }
         if (done) return;
       } catch (error) {
         if (error instanceof PermanentRecordingError) {
@@ -1035,6 +1088,7 @@ export class RecordingUploader {
         this.update(pump, {
           uploading: false,
           retryingAfterError: errorMessage(error),
+          retryingWhileOnline: failedWhileOnline(error),
         });
         const delay = pump.backoff;
         pump.backoff = Math.min(pump.backoff * 2, MAX_BACKOFF_MS);
@@ -1276,14 +1330,22 @@ export class RecordingUploader {
       // Gone since the listing (another uploader confirmed it): the next pass lists again.
       if (!bytes) continue;
       const putStarted = performance.now();
+      // The API answered just now, so a PUT that can't reach storage at all
+      // (a cross-origin refusal reads the same as a dropped connection here)
+      // is storage refusing this page, not this device being offline.
       const response = await this.fetchImpl(upload.url, {
         method: "PUT",
         headers: upload.headers,
         body: bytes as unknown as BodyInit,
+      }).catch((error: unknown) => {
+        throw new StorageUploadError(errorMessage(error), null);
       });
       if (!response.ok) {
         // An expired or refused URL: the next pass reserves again and gets a fresh one.
-        throw new Error(`Storage refused a chunk upload (HTTP ${response.status}).`);
+        throw new StorageUploadError(
+          `Storage refused a chunk upload (HTTP ${response.status}).`,
+          response.status,
+        );
       }
       pump.lastPutAtMs = performance.now();
       measured.push([upload.chunkNumber, Math.round(pump.lastPutAtMs - putStarted)]);

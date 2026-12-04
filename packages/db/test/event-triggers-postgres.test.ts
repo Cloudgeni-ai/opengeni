@@ -16,6 +16,7 @@ import {
   claimEventTriggerDispatch,
   createDb,
   createEventSource,
+  createRecording,
   createScheduledTask,
   createScheduledTaskRun,
   createSession,
@@ -23,6 +24,8 @@ import {
   deleteEventSource,
   enqueueSessionTurn,
   eventOccurrenceProducerKey,
+  eventProducerOwnerOnly,
+  eventSummariesForReader,
   findAppEventSource,
   getEventOccurrenceForRun,
   getEventRunOccurrence,
@@ -39,6 +42,7 @@ import {
   listGitHubEventRoutes,
   listInboundEvents,
   listWorkspaceActivityEventsForSource,
+  listWorkspaceRecordingEventsForSource,
   markEventOccurrenceStarted,
   markScheduledTaskRunFailedIfQueued,
   recordScheduledTaskAdmissionRefusal,
@@ -53,6 +57,7 @@ import {
   getScheduledTaskRevisionAuthority,
   setScheduledTaskEvents,
   updateEventSource,
+  updateRecording,
   updateScheduledTask,
   withWorkspaceRls,
   type DbClient,
@@ -104,7 +109,10 @@ async function workspace() {
 type Space = Awaited<ReturnType<typeof workspace>>;
 
 /** An automation; `owner` makes it a person's (runs then need that person's authority). */
-async function task(space: Space, options: { owner?: string; schedule?: unknown } = {}) {
+async function task(
+  space: Space,
+  options: { owner?: string; schedule?: unknown; agentId?: string } = {},
+) {
   return createScheduledTask(client.db, {
     accountId: space.accountId,
     workspaceId: space.workspaceId,
@@ -115,7 +123,13 @@ async function task(space: Space, options: { owner?: string; schedule?: unknown 
     temporalScheduleId: `schedule-${crypto.randomUUID()}`,
     runMode: "new_session_per_run",
     overlapPolicy: "buffer_one",
-    agentConfig: { prompt: "Look at what happened", resources: [], tools: [], metadata: {} },
+    agentConfig: {
+      prompt: "Look at what happened",
+      resources: [],
+      tools: [],
+      metadata: {},
+      ...(options.agentId ? { agentId: options.agentId } : {}),
+    },
     metadata: {},
     createdBy: options.owner
       ? { kind: "subject", subjectId: options.owner }
@@ -703,6 +717,98 @@ describe("deliveries and matching", () => {
       [],
     );
   });
+
+  test("one delivery starts one run per agent; its other automations record a skipped duplicate", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const reviewer = crypto.randomUUID();
+    const helper = crypto.randomUUID();
+    const oldest = await task(space, { agentId: reviewer });
+    const newer = await task(space, { agentId: reviewer });
+    const otherAgent = await task(space, { agentId: helper });
+    const noAgent = await task(space);
+    for (const automation of [newer, oldest, otherAgent, noAgent]) {
+      await setScheduledTaskEvents(client.db, {
+        ...space,
+        taskId: automation.id,
+        triggers: [{ sourceId: source.id, ...everything }],
+      });
+    }
+    const first = await deliver(space, source.id, [event("comment.created")]);
+    expect([...first.matchedTaskIds].sort()).toEqual([oldest.id, otherAgent.id, noAgent.id].sort());
+    expect(await inboxStatuses(space, oldest.id)).toEqual(["pending"]);
+    expect(await inboxStatuses(space, newer.id)).toEqual([]);
+    const skipped = await shared!.admin<{ status: string; error: string; trigger_type: string }[]>`
+      select status, error, trigger_type from scheduled_task_runs where task_id = ${newer.id}`;
+    expect([...skipped]).toEqual([
+      { status: "skipped", error: "duplicate_agent_run", trigger_type: "event" },
+    ]);
+    // The same automation wins every time, and a skipped duplicate is not a blocker.
+    const second = await deliver(space, source.id, [event("comment.created")]);
+    expect(second.matchedTaskIds).toContain(oldest.id);
+    expect(second.matchedTaskIds).not.toContain(newer.id);
+    // One skipped run per streak, not one per delivery.
+    const [{ count } = { count: 0 }] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_runs where task_id = ${newer.id}`;
+    expect(count).toBe(1);
+    let reviewed: string[] | null = null;
+    await reviewScheduledTaskBlockers(client.db, space.workspaceId, newer.id, (review) => {
+      reviewed = review.runs.map((entry) => entry.id);
+      return { kind: "none", reviewedRunId: null };
+    });
+    expect(reviewed ?? []).toEqual([]);
+    // Pausing the winner lets the other automation of the agent run.
+    await updateScheduledTask(client.db, space.workspaceId, oldest.id, { status: "paused" });
+    const third = await deliver(space, source.id, [event("comment.created")]);
+    expect(third.matchedTaskIds).toContain(newer.id);
+  });
+
+  test("the run-per-agent rule is per event and per owner, and passes over a held-back automation", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const agentId = crypto.randomUUID();
+    const onIssues = await task(space, { agentId });
+    const onComments = await task(space, { agentId });
+    const someoneElse = await task(space, { agentId, owner: space.subjectId });
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: onIssues.id,
+      triggers: [{ sourceId: source.id, ...everything, eventTypes: ["issue.opened"] }],
+    });
+    for (const automation of [onComments, someoneElse]) {
+      await setScheduledTaskEvents(client.db, {
+        ...space,
+        taskId: automation.id,
+        triggers: [{ sourceId: source.id, ...everything, eventTypes: ["comment.created"] }],
+      });
+    }
+    // Each event reaches one automation of the agent; none is dropped.
+    const both = await deliver(space, source.id, [event("issue.opened"), event("comment.created")]);
+    expect([...both.matchedTaskIds].sort()).toEqual(
+      [onIssues.id, onComments.id, someoneElse.id].sort(),
+    );
+    expect(await inboxStatuses(space, onComments.id)).toEqual(["pending"]);
+    const receipts = await shared!.admin<{ task_id: string }[]>`
+      select task_id from scheduled_task_runs where error = 'duplicate_agent_run'
+        and task_id in ${shared!.admin([onIssues.id, onComments.id, someoneElse.id])}`;
+    expect([...receipts]).toEqual([]);
+
+    // Both of the agent's workspace automations now take comments: the older
+    // one wins, unless the storm guard is holding it back.
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: onIssues.id,
+      triggers: [{ sourceId: source.id, ...everything, eventTypes: ["comment.created"] }],
+    });
+    const comment = await deliver(space, source.id, [event("comment.created")]);
+    expect(comment.matchedTaskIds).toContain(onIssues.id);
+    expect(comment.matchedTaskIds).not.toContain(onComments.id);
+    await shared!.admin`update scheduled_task_event_settings set throttled_since = now()
+      where task_id = ${onIssues.id}`;
+    const held = await deliver(space, source.id, [event("comment.created")]);
+    expect(held.matchedTaskIds).toContain(onComments.id);
+    expect(held.matchedTaskIds).not.toContain(onIssues.id);
+  });
 });
 
 describe("dispatch", () => {
@@ -737,6 +843,7 @@ describe("dispatch", () => {
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     const occurrence = await getEventOccurrenceForRun(client.db, space.workspaceId, occurrenceId);
     expect(occurrence?.eventCount).toBe(2);
@@ -973,6 +1080,7 @@ describe("dispatch", () => {
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     expect(await inboxStatuses(space, automation.id)).toEqual(["skipped"]);
   });
@@ -1012,7 +1120,7 @@ describe("dispatch", () => {
   });
 });
 
-describe("a blocked automation with no chat tells its owner in the inbox (migration 1562)", () => {
+describe("a blocked automation with no chat tells its owner in the inbox (migrations 1562, 1571)", () => {
   const sync = "opengeni_private.sync_scheduled_task_blocker_inbox_notice_v1(uuid)";
 
   async function blockWith(
@@ -1062,66 +1170,57 @@ describe("a blocked automation with no chat tells its owner in the inbox (migrat
     return [...rows];
   }
 
-  test("until the runtime may sync, a review tells nobody new and still succeeds", async () => {
+  test("the runtime may sync the notice (1571)", async () => {
     const [grant] = await shared!.admin<{ allowed: boolean }[]>`
       select has_function_privilege('opengeni_app', ${sync}, 'EXECUTE') as allowed`;
-    expect(grant!.allowed).toBe(false);
-    const space = await workspace();
-    const automation = await task(space, { owner: space.subjectId });
-    await blockWith(space, automation, "paused");
-    expect(await inbox(automation.id)).toEqual([]);
+    expect(grant!.allowed).toBe(true);
   });
 
-  test("once it may, the owner is told once per blocked episode, and it resolves when cleared", async () => {
-    await shared!.admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
-    try {
-      const space = await workspace();
-      const automation = await task(space, { owner: space.subjectId });
-      // Refusals are recorded only while it is active, so the paused episode comes last.
-      const first = await blockWith(space, automation, "notified");
-      const [notice] = await inbox(automation.id);
-      expect(notice).toMatchObject({
-        status: "open",
-        title: "Automation needs attention",
-        subtitle: "When something happens",
-        body: "Its agent was deleted or is no longer shared.",
-        recipient_subject_id: space.subjectId,
-        source_key: `scheduled-task-blocker:${automation.id}:${first}`,
-        link: {
-          url: `/workspaces/${space.workspaceId}/automations?taskId=${automation.id}`,
-          label: "Open automation",
-        },
-      });
-      // A new blocked episode replaces it; the earlier one is settled.
-      const second = await blockWith(space, automation, "paused");
-      expect(
-        (await inbox(automation.id)).map((row) => [row.source_key.split(":").at(-1), row.status]),
-      ).toEqual([
-        [first, "resolved"],
-        [second, "open"],
-      ]);
-      expect((await inbox(automation.id)).at(-1)).toMatchObject({
-        title: "Automation paused itself",
-        body: "Its agent was deleted or is no longer shared. It stays paused until someone resumes it.",
-      });
-      await reviewScheduledTaskBlockers(client.db, space.workspaceId, automation.id, () => ({
-        kind: "clear",
-        reviewedRunId: null,
-      }));
-      expect((await inbox(automation.id)).every((row) => row.status === "resolved")).toBe(true);
-      // An automation no person owns tells nobody.
-      const unowned = await task(space);
-      await blockWith(space, unowned, "paused");
-      expect(await inbox(unowned.id)).toEqual([]);
-      // Deleting the automation settles its notice.
-      const moved = await task(space, { owner: space.subjectId });
-      await blockWith(space, moved, "notified");
-      expect((await inbox(moved.id)).map((row) => row.status)).toEqual(["open"]);
-      await deleteScheduledTask(client.db, space.workspaceId, moved.id);
-      expect((await inbox(moved.id)).every((row) => row.status === "resolved")).toBe(true);
-    } finally {
-      await shared!.admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
-    }
+  test("the owner is told once per blocked episode, and it resolves when cleared", async () => {
+    const space = await workspace();
+    const automation = await task(space, { owner: space.subjectId });
+    // Refusals are recorded only while it is active, so the paused episode comes last.
+    const first = await blockWith(space, automation, "notified");
+    const [notice] = await inbox(automation.id);
+    expect(notice).toMatchObject({
+      status: "open",
+      title: "Automation needs attention",
+      subtitle: "When something happens",
+      body: "Its agent was deleted or is no longer shared.",
+      recipient_subject_id: space.subjectId,
+      source_key: `scheduled-task-blocker:${automation.id}:${first}`,
+      link: {
+        url: `/workspaces/${space.workspaceId}/automations?taskId=${automation.id}`,
+        label: "Open automation",
+      },
+    });
+    // A new blocked episode replaces it; the earlier one is settled.
+    const second = await blockWith(space, automation, "paused");
+    expect(
+      (await inbox(automation.id)).map((row) => [row.source_key.split(":").at(-1), row.status]),
+    ).toEqual([
+      [first, "resolved"],
+      [second, "open"],
+    ]);
+    expect((await inbox(automation.id)).at(-1)).toMatchObject({
+      title: "Automation paused itself",
+      body: "Its agent was deleted or is no longer shared. It stays paused until someone resumes it.",
+    });
+    await reviewScheduledTaskBlockers(client.db, space.workspaceId, automation.id, () => ({
+      kind: "clear",
+      reviewedRunId: null,
+    }));
+    expect((await inbox(automation.id)).every((row) => row.status === "resolved")).toBe(true);
+    // An automation no person owns tells nobody.
+    const unowned = await task(space);
+    await blockWith(space, unowned, "paused");
+    expect(await inbox(unowned.id)).toEqual([]);
+    // Deleting the automation settles its notice.
+    const moved = await task(space, { owner: space.subjectId });
+    await blockWith(space, moved, "notified");
+    expect((await inbox(moved.id)).map((row) => row.status)).toEqual(["open"]);
+    await deleteScheduledTask(client.db, space.workspaceId, moved.id);
+    expect((await inbox(moved.id)).every((row) => row.status === "resolved")).toBe(true);
   });
 });
 
@@ -1476,7 +1575,12 @@ describe("Opengeni's own events (migration 1105)", () => {
     await markEventOccurrenceStarted(client.db, space.workspaceId, limited.start[0]!.id);
     await deliver(space, source.id, [event("loop again", { chainDepth: 5 })]);
     const again = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
-    expect(again).toEqual({ start: [], throttleNotice: null, chainLimitNotice: null });
+    expect(again).toEqual({
+      start: [],
+      throttleNotice: null,
+      chainLimitNotice: null,
+      ownerOnlyNotice: null,
+    });
     expect((await inboxStatuses(space, automation.id)).sort()).toEqual([
       "batched",
       "batched",
@@ -1501,5 +1605,192 @@ describe("Opengeni's own events (migration 1105)", () => {
       eventRetentionSeconds: 2_592_000,
     });
     expect((await facts(space)).map((fact) => fact.type)).toEqual(["turn.failed"]);
+  });
+
+  test("the feed says whether everyone in the workspace may see a chat or usage fact", async () => {
+    const space = await workspace();
+    const bob = await member(space);
+    const adaSource = await listen(space);
+    const bobSource = await listen(space, bob);
+    const privateChat = await chat(space, bob);
+    const sharedChat = await chat(space, bob, "workspace_shared");
+    // A shared chat row started in Bob's private Slack thread is his alone.
+    const slackChat = await chat(space, bob, "workspace_shared");
+    const connectionId = crypto.randomUUID();
+    await shared!.admin`insert into connections
+        (id, account_id, workspace_id, provider_domain, kind, status, credential_encrypted)
+      values (${connectionId}, ${space.accountId}, ${space.workspaceId}, 'slack.com',
+        'app_install', 'active', '\\x00'::bytea)`;
+    await shared!.admin`insert into slack_interactions
+        (account_id, workspace_id, connection_id, slack_team_id, slack_channel_id,
+         slack_thread_ts, route_key, triggering_provider_event_id, owning_subject_id,
+         visibility, session_reservation_id)
+      values (${space.accountId}, ${space.workspaceId}, ${connectionId}, 'T1', 'D1',
+        '1700000000.0001', ${`route-${crypto.randomUUID()}`}, 'Ev1', ${bob}, 'private',
+        (select root_session_id from sessions where id = ${slackChat.sessionId}))`;
+    await append(privateChat, space, "turn.completed", { output: "Private" });
+    await append(sharedChat, space, "turn.completed", { output: "Shared" });
+    await append(slackChat, space, "turn.completed", { output: "Slack DM" });
+    await shared!.admin`insert into opengeni_private.workspace_allowance_notifications
+        (account_id, workspace_id, period_key, subject_id, threshold, payload)
+      values (${space.accountId}, ${space.workspaceId}, ${`period-${crypto.randomUUID()}`},
+        ${bob}, 1, ${shared!.admin.json({ used: 10, limit: 10 })})`;
+    // Ada never hears Bob's private Slack thread, though its chat row is shared.
+    expect(
+      (await seen(space, adaSource.id, space.subjectId))
+        .filter((fact) => fact.sessionId !== null)
+        .map((fact) => fact.sessionId),
+    ).toEqual([sharedChat.sessionId]);
+    const bobSees = await seen(space, bobSource.id, bob);
+    expect(bobSees.map((fact) => [fact.sessionId, fact.sharedWithWorkspace])).toEqual([
+      [privateChat.sessionId, false],
+      [sharedChat.sessionId, true],
+      [slackChat.sessionId, false],
+      [null, false],
+      [null, false],
+    ]);
+  });
+
+  test("the feed says whether everyone in the workspace may see a meeting, as it is now", async () => {
+    const space = await workspace();
+    const source = await listen(space);
+    const actor = { workspaceId: space.workspaceId, subjectId: space.subjectId };
+    const meeting = async (title: string, visibility: "private" | "workspace") => {
+      const recordingId = crypto.randomUUID();
+      await createRecording(client.db, {
+        ...actor,
+        accountId: space.accountId,
+        recordingId,
+        title,
+        visibility,
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+      return recordingId;
+    };
+    const privateMeeting = await meeting("Salary talk", "private");
+    const sharedMeeting = await meeting("Standup", "workspace");
+    const madePrivate = await meeting("Hiring plan", "workspace");
+    await updateRecording(client.db, { ...actor, recordingId: madePrivate, visibility: "private" });
+    const read = await listWorkspaceRecordingEventsForSource(client.db, {
+      workspaceId: space.workspaceId,
+      sourceId: source.id,
+      subjectId: space.subjectId,
+      since: new Date(Date.now() - 10 * 60_000),
+      limit: 100,
+    });
+    const sharedOf = new Map(
+      read.events.map((fact) => [fact.recordingId, fact.sharedWithWorkspace] as const),
+    );
+    expect(sharedOf.get(privateMeeting)).toBe(false);
+    expect(sharedOf.get(sharedMeeting)).toBe(true);
+    // Its earlier events were about a shared meeting; it is private now.
+    expect(sharedOf.get(madePrivate)).toBe(false);
+  });
+
+  test("a private event makes its run owner-only; other readers of the history see only which event", async () => {
+    const space = await workspace();
+    const bob = await member(space);
+    const source = await listen(space);
+    // A shared automation of the owner's, listening to their own "This workspace".
+    const automation = await task(space, { owner: space.subjectId });
+    expect(automation.visibility).toBe("workspace");
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+    });
+    const transcriptReady = (title: string, visibility: string, secondsAgo: number) =>
+      event("recording.transcript.ready", {
+        occurredAt: new Date(Date.now() - secondsAgo * 1_000),
+        subject: title,
+        summary: `Transcript ready: ${title}`,
+        actor: { kind: "unknown", name: null },
+        data: { visibility, recordingId: crypto.randomUUID(), title },
+      });
+    const occurrenceOf = async (events: StoredEventInput[]) => {
+      await deliver(space, source.id, events);
+      const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(dispatch.start).toHaveLength(1);
+      const id = dispatch.start[0]!.id;
+      await markEventOccurrenceStarted(client.db, space.workspaceId, id);
+      return (await getEventOccurrenceForRun(client.db, space.workspaceId, id))!;
+    };
+
+    const mixed = await occurrenceOf([
+      transcriptReady("Salary talk", "private", 2),
+      transcriptReady("Standup", "workspace", 1),
+    ]);
+    expect(mixed.summaries.map((summary) => [summary.subject, summary.ownerOnly])).toEqual([
+      ["Salary talk", true],
+      ["Standup", false],
+    ]);
+    const mixedKey = eventOccurrenceProducerKey(mixed.id);
+    expect(await eventProducerOwnerOnly(client.db, space.workspaceId, mixedKey)).toBe(true);
+    const history = mixed.summaries;
+    const owner = space.subjectId;
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: bob }),
+    ).toEqual([
+      expect.objectContaining({
+        type: "recording.transcript.ready",
+        ownerOnly: true,
+        subject: null,
+        summary: "",
+        url: null,
+        actor: { kind: "unknown", name: null },
+      }),
+      expect.objectContaining({ subject: "Standup", summary: "Transcript ready: Standup" }),
+    ]);
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: owner }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual(["Salary talk", "Standup"]);
+    // A key or service reading the history is not the owner either.
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: null })[0]
+        ?.summary,
+    ).toBe("");
+    // History stored before ownerOnly was stated keeps This workspace events from others.
+    const legacy = history.map(({ ownerOnly: _, ...rest }) => rest);
+    expect(
+      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: bob }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual([null, null]);
+    expect(
+      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: owner }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual(["Salary talk", "Standup"]);
+
+    const sharedOnly = await occurrenceOf([transcriptReady("Retro", "workspace", 1)]);
+    expect(sharedOnly.summaries[0]?.ownerOnly).toBe(false);
+    const sharedKey = eventOccurrenceProducerKey(sharedOnly.id);
+    expect(await eventProducerOwnerOnly(client.db, space.workspaceId, sharedKey)).toBe(false);
+    // An event that doesn't say counts as private.
+    const unsaid = await occurrenceOf([
+      event("turn.completed", { actor: { kind: "unknown", name: null }, data: {} }),
+    ]);
+    expect(unsaid.summaries[0]?.ownerOnly).toBe(true);
+  });
+
+  test("only This workspace events can be owner-only", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space, "private");
+    const automation = await task(space, { owner: space.subjectId });
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+    });
+    await deliver(space, source.id, [event("deploy", { data: { visibility: "private" } })]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    const occurrence = await getEventOccurrenceForRun(
+      client.db,
+      space.workspaceId,
+      dispatch.start[0]!.id,
+    );
+    expect(occurrence?.summaries[0]?.ownerOnly).toBeUndefined();
   });
 });

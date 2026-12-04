@@ -1,3 +1,6 @@
+import { accountDeletionWork } from "@opengeni/db";
+import { z } from "zod";
+import { startAccountDeletionDispatch } from "./account-deletion";
 import { createHash } from "node:crypto";
 import {
   dbSearchPath,
@@ -57,6 +60,7 @@ import {
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   WorkflowExecutionAlreadyStartedError,
+  WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { ScheduleOptions, ScheduleSpec, ScheduleUpdateOptions } from "@temporalio/client";
 import {
@@ -382,6 +386,20 @@ export async function createTemporalWorkflowClient(
         throw error;
       }
     },
+    startImportedRecordingSummary: async (input) => {
+      try {
+        await temporal.workflow.start("recordingImportedSummaryWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          // One per version: a repeated import never starts a second summary.
+          workflowId: `recording-imported-summary:${input.versionId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [input],
+        });
+      } catch (error) {
+        if (isWorkflowAlreadyStarted(error)) return;
+        throw error;
+      }
+    },
     startBrowserRecordingVideo: async (input) => {
       try {
         await temporal.workflow.start("browserRecordingVideoWorkflow", {
@@ -437,6 +455,26 @@ export async function createTemporalWorkflowClient(
       } catch (error) {
         if (isWorkflowAlreadyStarted(error)) return;
         throw error;
+      }
+    },
+    startAccountDeletion: async (requestId) => {
+      const workflowId = `account-deletion-${requestId}`;
+      try {
+        const execution = await temporal.workflow.getHandle(workflowId).describe();
+        if (execution.status.name === "RUNNING") return;
+      } catch (error) {
+        if (!(error instanceof WorkflowNotFoundError)) throw error;
+      }
+      const ticket = await accountDeletionWork(db, "ticket", { requestId }, z.uuid());
+      try {
+        await temporal.workflow.start("accountDeletionWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [{ requestId, ticket }],
+        });
+      } catch (error) {
+        if (!isWorkflowAlreadyStarted(error)) throw error;
       }
     },
     scheduleTransientObjectDeletion: async ({ workspaceId, objectKeys, deleteAfter }) => {
@@ -652,7 +690,7 @@ export async function startApi(options: StartApiOptions = {}) {
     throw new Error("Opengeni API startup dependencies were not initialized");
   }
   // Compute sandboxes reach their agent over this process's bus and database.
-  installComputeAgentPlane({ db: dbClient.db, bus, settings });
+  installComputeAgentPlane({ db: dbClient.db, bus });
   // Calls made while serving a request become child spans of its request span.
   const createdObjectStorage = createObjectStorage(settings);
   const objectStorage = createdObjectStorage
@@ -805,6 +843,7 @@ export async function startApi(options: StartApiOptions = {}) {
           dbClient.db,
           routeDeps.managedEmailTransport,
           billingAppUrl,
+          { environment: settings.environment },
         )
       : undefined;
   const stopSlackInteractionPump = settings.slackSigningSecret
@@ -832,6 +871,7 @@ export async function startApi(options: StartApiOptions = {}) {
     },
     observability,
   });
+  const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
     sync: (task) => workflowClient.client.syncScheduledTask({ task }),
@@ -952,6 +992,7 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();
       await stopAppSyncPump();

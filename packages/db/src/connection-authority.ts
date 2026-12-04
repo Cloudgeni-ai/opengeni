@@ -34,11 +34,16 @@ function listOwnedConnectionAccountsInOwnerScope(
   tx: Database,
   input: { accountId: string; workspaceId: string },
 ): Promise<Array<{ connectionId: string; originWorkspaceId: string }>> {
+  // Deleting a workspace clears its authorities' origin (ON DELETE SET NULL)
+  // and cascades the connection itself, so an origin-less account has nothing
+  // left to read: a connection's workspace never changes after insert. Reading
+  // it would open an RLS scope with no workspace.
   return rawRows<{ connectionId: string; originWorkspaceId: string }>(
     tx,
     sql`
       select connection_id as "connectionId", origin_workspace_id as "originWorkspaceId"
       from list_owned_connection_accounts(${input.accountId}::uuid, ${input.workspaceId}::uuid)
+      where origin_workspace_id is not null
     `,
   );
 }

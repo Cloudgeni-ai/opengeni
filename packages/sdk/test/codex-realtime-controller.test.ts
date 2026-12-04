@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SessionRealtimeInboundEntry as SessionRealtimeInboundEntrySchema } from "@opengeni/contracts";
 import {
+  codexRealtimeFailureCode,
   createCodexRealtimeController,
   projectSessionRealtimeLifecycle,
 } from "../src/codex-realtime-controller";
@@ -2051,6 +2052,8 @@ describe("Codex realtime browser controller", () => {
     heartbeatStop?: boolean;
     negotiateRefusal?: boolean;
     negotiateTerminal?: boolean;
+    negotiateIncompatible?: boolean;
+    beginConflict?: boolean;
   }) {
     const browser = rotatingBrowserFixture();
     const timers = timerFixture();
@@ -2069,6 +2072,20 @@ describe("Codex realtime browser controller", () => {
       ...timers,
       client: {
         beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          if (options.beginConflict) {
+            throw new OpenGeniApiError(
+              409,
+              JSON.stringify({
+                error: {
+                  code: "conflict",
+                  message:
+                    "Voice is already on for this session in another tab or window. End it there, or try again in a minute.",
+                  retryable: false,
+                  details: { reason: "realtime_active" },
+                },
+              }),
+            );
+          }
           current = mode({
             ...current,
             operationId: request.operationId,
@@ -2077,6 +2094,20 @@ describe("Codex realtime browser controller", () => {
           return { mode: current, replay: false };
         },
         negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+          if (options.negotiateIncompatible) {
+            throw new OpenGeniApiError(
+              422,
+              JSON.stringify({
+                error: {
+                  status: 422,
+                  code: "validation_failed",
+                  message: "Connected Codex subscription is not compatible with realtime V3",
+                  retryable: false,
+                  details: { reason: "incompatible" },
+                },
+              }),
+            );
+          }
           if (options.negotiateTerminal) {
             throw new OpenGeniApiError(
               409,
@@ -2149,6 +2180,7 @@ describe("Codex realtime browser controller", () => {
       mode: null,
       error: "Live voice needs credits. Add credits to continue.",
       refusal: { code: "insufficient_credits" },
+      failureCode: "insufficient_credits",
       diagnostic: { kind: "terminal_stop", recoverable: false },
     });
     expect(browser.calls).toEqual(expect.arrayContaining(["peer.0.close", "track.0.stop"]));
@@ -2162,6 +2194,8 @@ describe("Codex realtime browser controller", () => {
       status: "error",
       mode: null,
       refusal: null,
+      // An error code outside the shared reasons, and no details: uncoded.
+      failureCode: null,
       error: "Opengeni voice is temporarily unavailable. Try another voice model.",
     });
     // The server's later end projection must not wipe the explanation.
@@ -2192,8 +2226,62 @@ describe("Codex realtime browser controller", () => {
       status: "error",
       mode: null,
       refusal: { code: "insufficient_credits" },
+      failureCode: "insufficient_credits",
       error: "Live voice needs credits. Add credits to continue.",
     });
+  });
+
+  test("a subscription that can't do voice ends the call with its coded reason", async () => {
+    const { controller, ends } = refusalController({ negotiateIncompatible: true });
+    const rejection = await controller.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(codexRealtimeFailureCode(rejection)).toBe("incompatible");
+    expect(ends).toEqual(["user_stop"]);
+    expect(controller.snapshot()).toMatchObject({
+      status: "error",
+      mode: null,
+      failureCode: "incompatible",
+      // The server's text stays for logs.
+      error: "Connected Codex subscription is not compatible with realtime V3.",
+    });
+  });
+
+  test("a refused start records the session's coded reason, and the next start clears it", async () => {
+    const options = { beginConflict: true };
+    const { controller } = refusalController(options);
+    await expect(controller.start()).rejects.toThrow();
+    expect(controller.snapshot()).toMatchObject({
+      status: "error",
+      failureCode: "realtime_active",
+    });
+    options.beginConflict = false;
+    await controller.start();
+    expect(controller.snapshot()).toMatchObject({ status: "active", failureCode: null });
+  });
+
+  test("codexRealtimeFailureCode reads refusal codes and known reasons only", () => {
+    const apiError = (body: unknown) => new OpenGeniApiError(409, JSON.stringify(body));
+    expect(
+      codexRealtimeFailureCode(
+        apiError({ error: { code: "realtime_voice_unavailable", message: "x" } }),
+      ),
+    ).toBe("realtime_voice_unavailable");
+    expect(
+      codexRealtimeFailureCode(
+        apiError({
+          error: { code: "conflict", message: "x", details: { reason: "rate_limited" } },
+        }),
+      ),
+    ).toBe("rate_limited");
+    expect(
+      codexRealtimeFailureCode(
+        apiError({ error: { code: "conflict", message: "x", details: { reason: "new_reason" } } }),
+      ),
+    ).toBeNull();
+    expect(codexRealtimeFailureCode(new Error("plain"))).toBeNull();
+    expect(codexRealtimeFailureCode("incompatible")).toBeNull();
   });
 
   test("stop during replacement negotiation fences a late answer and leaves no reconnect timers", async () => {
@@ -2528,50 +2616,57 @@ describe("Codex realtime browser controller", () => {
     await controller.stop();
   });
 
-  test("ends a call when microphone permission is denied before it connects", async () => {
-    let current = mode();
-    const ends: string[] = [];
-    const controller = createCodexRealtimeController({
-      workspaceId: WORKSPACE_ID,
-      sessionId: SESSION_ID,
-      storage: storageFixture(),
-      randomUUID: uuidSource(),
-      ...timerFixture(),
-      getUserMedia: async () => {
-        throw new DOMException("Permission denied", "NotAllowedError");
-      },
-      client: {
-        beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
-          current = mode({
-            operationId: request.operationId,
-            browserInstanceId: request.browserInstanceId,
-          });
-          return { mode: current, replay: false };
+  for (const [shape, denial] of [
+    ["a browser", () => new DOMException("Permission denied", "NotAllowedError")],
+    // React Native WebRTC rejects with a plain MediaStreamError object, not an Error.
+    ["a React Native", () => ({ name: "SecurityError", message: "Permission denied." })],
+  ] as const)
+    test(`ends a call when ${shape} microphone permission is denied before it connects`, async () => {
+      let current = mode();
+      const ends: string[] = [];
+      const controller = createCodexRealtimeController({
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        storage: storageFixture(),
+        randomUUID: uuidSource(),
+        ...timerFixture(),
+        getUserMedia: async () => {
+          throw denial();
         },
-        negotiateCodexRealtimeWebrtc: async () => {
-          throw new Error("provider negotiation must not start without a microphone");
+        client: {
+          beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+            current = mode({
+              operationId: request.operationId,
+              browserInstanceId: request.browserInstanceId,
+            });
+            return { mode: current, replay: false };
+          },
+          negotiateCodexRealtimeWebrtc: async () => {
+            throw new Error("provider negotiation must not start without a microphone");
+          },
+          activateCodexRealtimeConnection: async () => {
+            throw new Error("activation must not start without a microphone");
+          },
+          heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+          syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+          endSessionRealtime: async (_workspaceId, _sessionId, _realtimeId, request) => {
+            ends.push(request.reason);
+            current = mode({ ...current, state: "ended", version: current.version + 1 });
+            return { mode: current, replay: false };
+          },
         },
-        activateCodexRealtimeConnection: async () => {
-          throw new Error("activation must not start without a microphone");
-        },
-        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
-        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
-        endSessionRealtime: async (_workspaceId, _sessionId, _realtimeId, request) => {
-          ends.push(request.reason);
-          current = mode({ ...current, state: "ended", version: current.version + 1 });
-          return { mode: current, replay: false };
-        },
-      },
-    });
+      });
 
-    await expect(controller.start()).rejects.toThrow();
-    expect(ends).toEqual(["user_stop"]);
-    expect(controller.snapshot()).toMatchObject({
-      status: "error",
-      mode: null,
-      error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      await expect(controller.start()).rejects.toThrow();
+      expect(ends).toEqual(["user_stop"]);
+      expect(controller.snapshot()).toMatchObject({
+        status: "error",
+        mode: null,
+        // The code survives the stop that released the microphone.
+        microphone: "permission_denied",
+        error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      });
     });
-  });
 
   test("acquires the microphone while begin is in flight and releases it when begin is refused", async () => {
     const stopped: string[] = [];

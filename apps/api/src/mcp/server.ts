@@ -26,7 +26,7 @@ import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
 import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
 import { getAppServerManifest } from "@opengeni/db";
-import { appServerObjectKey } from "@opengeni/contracts";
+import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
 import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
 import {
   registerSessionCoordinationTools,
@@ -138,6 +138,7 @@ import {
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
+  getSessionTurnSurfaces,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -200,6 +201,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -521,6 +523,9 @@ import {
   scheduledTaskForGrant,
   pauseScheduledTaskAsAdmin,
   pausePrivateScheduledTaskAsAdmin,
+  resumeScheduledTaskAsAdmin,
+  scheduledTaskTogglesAsAdmin,
+  scheduledTaskFinishedOnce,
   requirePausableScheduledTask,
   requireVisibleScheduledTask,
   scheduledTaskAccess,
@@ -544,6 +549,7 @@ import {
   validatedScheduledTaskUpdate,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
+  scheduledTaskViewerSubjectForGrant,
 } from "@opengeni/core";
 import {
   acceptSessionUserMessageWithOutcome,
@@ -683,7 +689,6 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { registerCompanyProfileAgentAdminTools } from "./company-profile-agent-admin";
 import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -695,7 +700,8 @@ import {
   requireSiteVersionPublishOpen,
 } from "../site-publishing/service";
 import { sitePlatformBrakeToolRefusal } from "../site-publishing/platform-usage";
-import { withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { SITE_PAGE_HEAVY_BYTES, withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { withSitePageScriptWarnings } from "../site-publishing/page-scripts";
 
 import {
   createSessionAdminReach,
@@ -1814,26 +1820,7 @@ export function buildOpenGeniMcpServer(
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
-    if (deps.settings.workClaimMutationsEnabled) {
-      registerWorkClaimTools(server, deps, grant, sessionId, json);
-    }
-    const attempt = exactAgentAttemptClaims(grant)!;
-
-    registerCompanyProfileAgentAdminTools({
-      server,
-      db: deps.db,
-      attempt: {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        ...attempt,
-        agentSubjectId: grant.subjectId,
-      },
-      authorize: async () => {
-        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
-      },
-
-      json,
-    });
+    registerWorkClaimTools(server, deps, grant, sessionId, json);
   }
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerWorkspaceArtifactTools(server, deps, grant, sessionId, json);
@@ -3004,11 +2991,8 @@ export function buildOpenGeniMcpServer(
           return json(scheduledTaskReceipt("scheduled_tasks_pause", existing, "unchanged", false));
         }
         const previous: ScheduledTaskRestoreState = { task: existing };
-        const adminPause =
-          viewer.admin &&
-          (viewer.subjectId === null || existing.ownerSubjectId !== viewer.subjectId);
-        const task = adminPause
-          ? await pauseScheduledTaskAsAdmin(deps.db, grant.workspaceId, id)
+        const task = scheduledTaskTogglesAsAdmin(viewer, existing)
+          ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
           : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
         await syncUpdatedScheduledTask({
           db: deps.db,
@@ -3028,10 +3012,23 @@ export function buildOpenGeniMcpServer(
       },
       async ({ id }) => {
         const existing = await requireVisibleTask(id);
-        if (existing.status === "active") {
+        // An active one is already on, unless it ran once and needs re-arming.
+        if (existing.status === "active" && !(await scheduledTaskFinishedOnce(deps.db, existing))) {
           return json(scheduledTaskReceipt("scheduled_tasks_resume", existing, "unchanged", false));
         }
         const previous: ScheduledTaskRestoreState = { task: existing };
+        // Admins resume what they may pause; editing and running stay with the owner.
+        const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+        if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
+          const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
+          await syncUpdatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            previous,
+            task,
+          });
+          return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+        }
         const update = await validatedScheduledTaskUpdate({
           githubPersonalFetch: deps.githubPersonalFetch,
           settings: deps.settings,
@@ -3213,24 +3210,28 @@ export function buildOpenGeniMcpServer(
         },
       },
       async ({ taskId, limit }) => {
-        await requireVisibleTask(taskId);
+        const task = await requireVisibleTask(taskId);
         const runs = await listScheduledTaskRuns(deps.db, grant.workspaceId, taskId, limit ?? 100);
         return json({
-          runs: (eventsRun ? await withScheduledTaskRunEventOccurrences(deps.db, runs) : runs).map(
-            (run) => {
-              const visible = scheduledTaskRunForGrant(run, grant);
-              // Counts only: events_get with the run id reads its events.
-              return visible.eventOccurrence
-                ? {
-                    ...visible,
-                    eventOccurrence: {
-                      triggerIds: visible.eventOccurrence.triggerIds,
-                      eventCount: visible.eventOccurrence.eventCount,
-                    },
-                  }
-                : visible;
-            },
-          ),
+          runs: (eventsRun
+            ? await withScheduledTaskRunEventOccurrences(deps.db, runs, {
+                ownerSubjectId: task.ownerSubjectId,
+                readerSubjectId: await scheduledTaskViewerSubjectForGrant(deps.db, grant),
+              })
+            : runs
+          ).map((run) => {
+            const visible = scheduledTaskRunForGrant(run, grant);
+            // Counts only: events_get with the run id reads its events.
+            return visible.eventOccurrence
+              ? {
+                  ...visible,
+                  eventOccurrence: {
+                    triggerIds: visible.eventOccurrence.triggerIds,
+                    eventCount: visible.eventOccurrence.eventCount,
+                  },
+                }
+              : visible;
+          }),
         });
       },
     );
@@ -4568,6 +4569,32 @@ function registerWorkspaceArtifactTools(
       ...(requestedTools ? { requestedTools } : {}),
     });
   };
+  // The published page's HTML, for its script warnings: inline HTML as sent,
+  // an upload read back from storage. Null when it is too heavy to read,
+  // can't be read or takes over a second; the publish never fails for this.
+  const publishedHtml = async (
+    prepared: { contentKey: string; sizeBytes: number },
+    html: string | undefined,
+  ): Promise<string | null> => {
+    if (html !== undefined) return html;
+    if (prepared.sizeBytes > SITE_PAGE_HEAVY_BYTES || !deps.objectStorage) return null;
+    const storage = deps.objectStorage;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        storage
+          .getObjectBytes(prepared.contentKey)
+          .then((object) => (object ? new TextDecoder().decode(object.bytes) : null)),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 1000);
+        }),
+      ]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const provenance = (
     idempotencyKey: string,
     sourceToolName:
@@ -4694,7 +4721,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_create",
     {
       description:
-        'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page.',
+        'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page and for inline scripts that fail before they run.',
       inputSchema: {
         title: z4.string().min(1).max(120),
         description: z4.string().max(2000).nullable().optional(),
@@ -4755,20 +4782,24 @@ function registerWorkspaceArtifactTools(
       const artifactId = crypto.randomUUID();
       const slugBase = slug ?? (normalizeWorkspaceArtifactSlug(title) || "artifact");
       const resolvedSlug = slug ?? `${slugBase.slice(0, 87)}-${artifactId.slice(0, 8)}`;
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await mutation(
-            await createWorkspaceArtifact(deps.db, {
-              artifactId,
-              slug: resolvedSlug,
-              requestedSlug: slug ?? null,
-              title,
-              description: description ?? null,
-              ...audience,
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_create"),
-            }),
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await mutation(
+              await createWorkspaceArtifact(deps.db, {
+                artifactId,
+                slug: resolvedSlug,
+                requestedSlug: slug ?? null,
+                title,
+                description: description ?? null,
+                ...audience,
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_create"),
+              }),
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },
@@ -4778,7 +4809,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_publish",
     {
       description:
-        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video): compress or link them instead.",
+        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video: compress or link them instead) and for inline scripts that fail before they run.",
       inputSchema: {
         artifactId: z4.string().uuid(),
         expectedCurrentVersionId: z4.string().uuid(),
@@ -4833,20 +4864,25 @@ function registerWorkspaceArtifactTools(
         ),
       );
       if (braked) return braked;
+      const viewer = await siteViewerForGrant(deps.db, grant);
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await siteMutation(
-            await publishWorkspaceArtifactVersion(deps.db, {
-              artifactId,
-              viewer: await siteViewerForGrant(deps.db, grant),
-              expectedCurrentVersionId,
-              ...(title !== undefined ? { title } : {}),
-              ...(description !== undefined ? { description } : {}),
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_publish"),
-            }),
-            true,
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await siteMutation(
+              await publishWorkspaceArtifactVersion(deps.db, {
+                artifactId,
+                viewer,
+                expectedCurrentVersionId,
+                ...(title !== undefined ? { title } : {}),
+                ...(description !== undefined ? { description } : {}),
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_publish"),
+              }),
+              true,
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },
@@ -5472,13 +5508,26 @@ function registerFleetTools(
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
+      // Someone reading this chat where the card shows (for example inside a
+      // host app, also for a scheduled run there) needs no link, and may not
+      // be able to open one.
+      const surfaces = await getSessionTurnSurfaces(
+        deps.db,
+        grant.workspaceId,
+        claims.callerTurnId,
+      ).catch(() => null);
+      const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
-        chatUrl: sessionChatUrl(
-          deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
-          grant.workspaceId,
-          sessionId,
-        ),
+        reader,
+        chatUrl:
+          reader === "here"
+            ? null
+            : sessionChatUrl(
+                deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
+                grant.workspaceId,
+                sessionId,
+              ),
       };
     };
 
@@ -6603,20 +6652,6 @@ function registerWorkspaceOrchestrationTools(
           query,
           subject,
         });
-        if (relevanceRequested && !deps.settings.workDiscoveryEnabled) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "disabled",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw new Error("sessions_list work discovery is disabled by the operator");
-        }
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
@@ -6653,7 +6688,7 @@ function registerWorkspaceOrchestrationTools(
             ...(parentSessionId !== undefined ? { parentSessionId } : {}),
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: deps.settings.workDiscoveryEnabled && relatedWorkRequested,
+            includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
             ...(authorizationScope ? { authorizationScope } : {}),
           });
@@ -9513,6 +9548,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,

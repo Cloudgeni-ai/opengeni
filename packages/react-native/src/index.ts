@@ -32,6 +32,11 @@ export {
   type OpenGeniNativeSessionController,
 } from "./use-native-session";
 export {
+  useUnavailableModelReplacement,
+  type UnavailableModelComposer,
+  type UnavailableModelReplacement,
+} from "./unavailable-model";
+export {
   appendDictation,
   isRetryableTranscriptionError,
   NativeTranscriptionError,
@@ -115,6 +120,8 @@ export {
 export {
   DEFAULT_OPENGENI_NATIVE_CALL_LABELS,
   OpenGeniNativeCallView,
+  formatNativeCallDuration,
+  useNativeCallDuration,
   type OpenGeniNativeCallLabels,
 } from "./realtime/call-view";
 export {

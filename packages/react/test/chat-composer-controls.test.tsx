@@ -571,7 +571,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       expect(spy.sends).toEqual([]);
 
       const trigger = mounted.container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Review 1 annotation"]',
+        'button[aria-label="Review 1\u00a0annotation"]',
       )!;
       await act(async () => trigger.click());
       await act(async () =>

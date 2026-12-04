@@ -66,10 +66,10 @@ const RELATIVE_KEYS = {
   minute: ["time.minutesAgo", "time.inMinutes"],
   hour: ["time.hoursAgo", "time.inHours"],
   day: ["time.daysAgo", "time.inDays"],
-  week: ["time.weeksAgo", "time.inWeeks"],
-  month: ["time.monthsAgo", "time.inMonths"],
-  year: ["time.yearsAgo", "time.inYears"],
 } as const satisfies Record<string, readonly [OpenGeniMessageKey, OpenGeniMessageKey]>;
+
+/** The furthest calendar day a relative label still counts; later times show their date. */
+export const RELATIVE_DAYS_LIMIT = 6;
 
 export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -183,32 +183,59 @@ export function timeZoneLabel(timeZone: string | undefined, text: OpenGeniText =
 }
 
 /**
- * "Just now", "48 min ago", "2 hours ago", "Yesterday", "3 days ago",
- * "2 weeks ago", "1 month ago", "2 years ago"; future times read "In 5 min",
- * "In 3 hours", "Tomorrow", "In 5 days". Sentence case for standalone labels;
- * use `inSentence` to lowercase the leading word.
+ * How far a time is from now, in the one unit every relative label uses: under
+ * a minute is `now`; then whole minutes, then whole hours; from a day away,
+ * calendar days in the viewer's time zone (1 is yesterday or tomorrow) up to
+ * `RELATIVE_DAYS_LIMIT`; beyond that the label is the date. Never weeks,
+ * months or years.
  */
-export function formatRelativeTime(input: DateInput, options: TimeFormatOptions = {}): string {
-  const text = textOf(options);
+export type RelativeTimeSpan =
+  | { unit: "now" }
+  | { unit: "minute" | "hour" | "day"; count: number; future: boolean }
+  | { unit: "date" };
+
+/** The unit and count a relative label shows for `input`; see `RelativeTimeSpan`. */
+export function relativeTimeSpan(
+  input: DateInput,
+  options: Omit<TimeFormatOptions, "text"> = {},
+): RelativeTimeSpan {
   const date = toDate(input);
   const now = toDate(options.now ?? Date.now());
   const elapsed = now.getTime() - date.getTime();
   const future = elapsed < 0;
   const distance = Math.abs(elapsed);
-  const phrase = (unit: keyof typeof RELATIVE_KEYS, count: number) =>
-    text(RELATIVE_KEYS[unit][future ? 1 : 0], { count });
 
-  if (distance < MINUTE) return text("time.justNow");
-  if (distance < HOUR) return phrase("minute", Math.floor(distance / MINUTE));
-  if (distance < DAY) return phrase("hour", Math.floor(distance / HOUR));
+  if (distance < MINUTE) return { unit: "now" };
+  if (distance < HOUR) return { unit: "minute", count: Math.floor(distance / MINUTE), future };
+  if (distance < DAY) return { unit: "hour", count: Math.floor(distance / HOUR), future };
 
   const zone = zoneOf(options);
-  const days = Math.abs(calendarDays(wallClock(date, zone), wallClock(now, zone)));
-  if (days <= 1) return text(future ? "time.tomorrow" : "time.yesterday");
-  if (days < 14) return phrase("day", days);
-  if (days < 30) return phrase("week", Math.floor(days / 7));
-  if (days < 365) return phrase("month", Math.max(1, Math.floor(days / 30)));
-  return phrase("year", Math.floor(days / 365));
+  // A day or more apart is at least one calendar day, even across a 25-hour day.
+  const days = Math.max(1, Math.abs(calendarDays(wallClock(date, zone), wallClock(now, zone))));
+  if (days <= RELATIVE_DAYS_LIMIT) return { unit: "day", count: days, future };
+  return { unit: "date" };
+}
+
+/**
+ * "Just now", "48 min ago", "2 hours ago", "Yesterday", "3 days ago", then the
+ * date from a week away ("14 Aug", "3 Jan 2027" in another year); future
+ * times read "In 5 min", "In 3 hours", "Tomorrow", "In 5 days". Sentence case
+ * for standalone labels; use `inSentence` to lowercase the leading word.
+ */
+export function formatRelativeTime(input: DateInput, options: TimeFormatOptions = {}): string {
+  const text = textOf(options);
+  const span = relativeTimeSpan(input, options);
+  switch (span.unit) {
+    case "now":
+      return text("time.justNow");
+    case "date":
+      return formatDate(input, options);
+    case "day":
+      if (span.count === 1) return text(span.future ? "time.tomorrow" : "time.yesterday");
+      return text(RELATIVE_KEYS.day[span.future ? 1 : 0], { count: span.count });
+    default:
+      return text(RELATIVE_KEYS[span.unit][span.future ? 1 : 0], { count: span.count });
+  }
 }
 
 /**
@@ -239,8 +266,9 @@ export function formatAbsoluteTime(input: DateInput, options: TimeFormatOptions 
 /**
  * Lowercases the leading word of a label for use inside a sentence:
  * "Yesterday" becomes "yesterday", "Today, 14:00" becomes "today, 14:00".
- * Weekdays, months and numbers keep their case. Pass the same `text` the
- * label was formatted with, so its weekday and month names are recognized.
+ * Weekdays, months, numbers and acronyms ("PR opened", "API") keep their
+ * case. Pass the same `text` the label was formatted with, so its weekday
+ * and month names are recognized.
  */
 export function inSentence(label: string, text: OpenGeniText = ENGLISH): string {
   const codePoint = label.codePointAt(0);
@@ -248,6 +276,11 @@ export function inSentence(label: string, text: OpenGeniText = ENGLISH): string 
   const first = String.fromCodePoint(codePoint);
   const lower = lowerCase(first, text.locale);
   if (lower === first) return label;
+  const second = label.slice(first.length).codePointAt(0);
+  if (second !== undefined) {
+    const next = String.fromCodePoint(second);
+    if (lowerCase(next, text.locale) !== next) return label;
+  }
   for (const key of NAME_KEYS) {
     if (label.startsWith(text(key))) return label;
   }

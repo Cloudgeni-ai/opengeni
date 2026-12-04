@@ -29,6 +29,8 @@ import {
 } from "@/components/settings/organization-workspace-administration";
 import { VoiceInputPreferenceRow } from "@opengeni/react/app/components/transcription-settings";
 import { Button } from "@opengeni/react/ui/button";
+import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import {
@@ -75,8 +77,8 @@ export function WorkspaceSettingsRoute({
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  /** Settings > General: the Agent defaults page, when open. */
-  generalView?: "agent-defaults" | undefined;
+  /** Settings > General: the Agent defaults or Meetings page, when open. */
+  generalView?: "agent-defaults" | "meetings" | undefined;
   /** Settings > Developer: the webhook or provider page, or form, that is open. */
   developer?: DeveloperLocation | undefined;
   /** Settings > API keys: `new` or the key whose page is open. */
@@ -132,7 +134,7 @@ function OperationalWorkspaceSettingsRoute({
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  generalView?: "agent-defaults" | undefined;
+  generalView?: "agent-defaults" | "meetings" | undefined;
   apiKey?: string | undefined;
   developer?: DeveloperLocation | undefined;
   access?: AccessSearch | undefined;
@@ -200,6 +202,35 @@ function OperationalWorkspaceSettingsRoute({
             }
           />
         </Suspense>
+      ) : section === "general" && generalView === "meetings" ? (
+        <DetailPage
+          back={{
+            label: "General",
+            onClick: () =>
+              void navigate({
+                to: "/workspaces/$workspaceId/settings",
+                params: { workspaceId },
+                search: { section: "general" },
+              }),
+          }}
+          className={FLUSH_DETAIL_PAGE_CLASS}
+        >
+          <MeetingDefaultsSection
+            workspaceId={workspaceId}
+            personal={personal}
+            canManage={canManageSettings}
+            onConnectModels={
+              administersOrganization
+                ? () =>
+                    void navigate({
+                      to: "/workspaces/$workspaceId/organization",
+                      params: { workspaceId },
+                      search: { section: "models", workspace: workspaceId },
+                    })
+                : undefined
+            }
+          />
+        </DetailPage>
       ) : section === "general" ? (
         <WorkspaceGeneralSettings
           workspaceId={workspaceId}
@@ -259,6 +290,12 @@ function OperationalWorkspaceSettingsRoute({
             canOpenModels={personal || canAdministerWorkspace || administersOrganization}
             onOpen={(destination) => openSettingsDestination(navigate, workspaceId, destination)}
           />
+        </Suspense>
+      ) : null}
+
+      {section === "preferences" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading preferences" />}>
+          <LazyPreferencesPage key={workspaceId} workspaceId={workspaceId} />
         </Suspense>
       ) : null}
 
@@ -492,21 +529,19 @@ function WorkspaceGeneralSettings({
             <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
           </Section>
 
-          <MeetingDefaultsSection
-            workspaceId={workspaceId}
-            personal={personal}
-            canManage={canManageSettings}
-            onConnectModels={
-              canAddAccounts
-                ? () =>
-                    void navigate({
-                      to: "/workspaces/$workspaceId/organization",
-                      params: { workspaceId },
-                      search: { section: "models", workspace: workspaceId },
-                    })
-                : undefined
-            }
-          />
+          <Section title="Meetings">
+            <SettingNavRow
+              label="Meeting defaults"
+              description="Defaults for new meetings, and how long meetings are kept."
+              onOpen={() =>
+                void navigate({
+                  to: "/workspaces/$workspaceId/settings",
+                  params: { workspaceId },
+                  search: { section: "general", view: "meetings" },
+                })
+              }
+            />
+          </Section>
 
           <Section
             title="New session defaults"
@@ -1071,6 +1106,11 @@ const LazySessionDefaultsPage = lazy(async () => {
 });
 
 // Usage reads load only on their page, never with the rest of settings.
+const LazyPreferencesPage = lazy(async () => {
+  const module = await import("@/components/settings/preferences-page");
+  return { default: module.PreferencesPage };
+});
+
 const LazyAgentLearningSettingsPage = lazy(async () => {
   const module = await import("@/components/settings/agent-learning-page");
   return { default: module.AgentLearningSettingsPage };

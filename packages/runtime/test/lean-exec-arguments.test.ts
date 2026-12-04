@@ -179,14 +179,12 @@ describe("composed shell capability", () => {
   });
 
   async function shellTools(
-    lean: boolean,
     options: Parameters<typeof buildAgentCapabilities>[2] = {},
     sessionOverrides: Record<string, unknown> = {},
   ): Promise<Tool<unknown>[]> {
     const settings = testSettings({
       sandboxBackend: "local",
       webSearchEnabled: false,
-      experimentOutputCost: lean,
     });
     const client = createSandboxClientForBackend("local", settings) as {
       create(manifest?: unknown): Promise<{ close(): Promise<void> }>;
@@ -204,10 +202,9 @@ describe("composed shell capability", () => {
   }
 
   async function execTool(
-    lean: boolean,
     options: Parameters<typeof buildAgentCapabilities>[2] = {},
   ): Promise<FunctionTool> {
-    const tools = await shellTools(lean, options);
+    const tools = await shellTools(options);
     return tools.find(
       (tool): tool is FunctionTool => tool.type === "function" && tool.name === "exec_command",
     )!;
@@ -221,32 +218,21 @@ describe("composed shell capability", () => {
   }
 
   test("a session without write_stdin sends a tool block that never names it", async () => {
-    const interactive = await requestToolBlock(await shellTools(true));
-    const noStdin = await requestToolBlock(
-      await shellTools(true, {}, { supportsPty: () => false }),
-    );
+    const interactive = await requestToolBlock(await shellTools());
+    const noStdin = await requestToolBlock(await shellTools({}, { supportsPty: () => false }));
     expect(interactive).toContain('"name":"write_stdin"');
     expect(interactive).toContain("Ctrl-C through write_stdin");
     expect(noStdin).not.toContain("write_stdin");
     expect(noStdin).toContain('"description":"Allocate a TTY. Omit for the default of false."');
     // Every later request of the same placement repeats the block byte for byte.
-    expect(await requestToolBlock(await shellTools(true, {}, { supportsPty: () => false }))).toBe(
+    expect(await requestToolBlock(await shellTools({}, { supportsPty: () => false }))).toBe(
       noStdin,
     );
-    expect(await requestToolBlock(await shellTools(true))).toBe(interactive);
+    expect(await requestToolBlock(await shellTools())).toBe(interactive);
   });
 
-  test("disabled keeps the strict SDK schema that requires every argument", async () => {
-    const exec = await execTool(false);
-    const parameters = exec.parameters as unknown as { required: string[] };
-    expect(exec.strict).toBe(true);
-    expect([...parameters.required].sort()).toEqual(
-      ["cmd", "login", "max_output_tokens", "shell", "tty", "workdir", "yield_time_ms"].sort(),
-    );
-  });
-
-  test("enabled exposes the lean schema and runs a call with only cmd and max_output_tokens", async () => {
-    const exec = await execTool(true);
+  test("exposes the lean schema and runs a call with only cmd and max_output_tokens", async () => {
+    const exec = await execTool();
     expect(exec.strict).toBe(false);
     expect((exec.parameters as unknown as { required: string[] }).required).toEqual([
       "cmd",
@@ -263,7 +249,7 @@ describe("composed shell capability", () => {
 
   test("an omitted login runs a non-login shell, as models choose today", async () => {
     const probe = "shopt -q login_shell && echo LOGIN-SHELL || echo NON-LOGIN-SHELL";
-    const exec = await execTool(true);
+    const exec = await execTool();
     const omitted = String(
       await exec.invoke(
         {} as never,
@@ -281,11 +267,11 @@ describe("composed shell capability", () => {
     expect(explicit).not.toContain("NON-LOGIN-SHELL");
   });
 
-  test("the finish floor applies exactly where the schema offers background", async () => {
+  test("the finish floor returns a finished command despite a short yield", async () => {
     const command = "sleep 3; echo floor-done";
     // Lean schema and cut polling: a 1 s yield still returns the finished command.
     const abort = new AbortController();
-    const lean = await execTool(true, { turnCancellationSignal: abort.signal });
+    const lean = await execTool({ turnCancellationSignal: abort.signal });
     const floored = String(
       await lean.invoke(
         {} as never,
@@ -294,33 +280,12 @@ describe("composed shell capability", () => {
     );
     expect(floored).toContain("floor-done");
     expect(floored).toContain("Process exited with code 0");
-    // Strict SDK schema (no `background` to opt out): the requested wait is kept.
-    const strict = await execTool(false, { turnCancellationSignal: abort.signal });
-    expect(strict.parameters as unknown as { properties: object }).not.toHaveProperty(
-      "properties.background",
-    );
-    const kept = String(
-      await strict.invoke(
-        {} as never,
-        JSON.stringify({
-          cmd: command,
-          login: false,
-          max_output_tokens: 200,
-          shell: "bash",
-          tty: false,
-          workdir: null,
-          yield_time_ms: 1_000,
-        }),
-      ),
-    );
-    expect(kept).not.toContain("floor-done");
-    expect(kept).toContain("Process running with session ID");
     abort.abort(new Error("test done"));
   }, 30_000);
 
   test("with the turn cancellation fence an omitted tty still runs without a TTY", async () => {
     const abort = new AbortController();
-    const exec = await execTool(true, { turnCancellationSignal: abort.signal });
+    const exec = await execTool({ turnCancellationSignal: abort.signal });
     const probe = "[ -t 1 ] && echo HAS-TTY || echo NO-TTY";
     const omitted = String(
       await exec.invoke({} as never, JSON.stringify({ cmd: probe, max_output_tokens: 200 })),

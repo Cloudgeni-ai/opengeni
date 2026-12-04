@@ -46,6 +46,7 @@ import {
 } from "@opengeni/runtime";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -172,6 +173,7 @@ export type TurnInputOptions = {
   turnId: string;
   /** Frozen initiating-human authority for every model-visible file read. */
   fileAuthority: { accountId: string; subjectId: string | null };
+  /** An earlier execution of this turn was cut off; see turnExecutionInterrupted. */
   recovering?: boolean;
   unavailableSandboxFilesNote?: string;
   runCredentialsNote?: string;
@@ -207,7 +209,7 @@ export type TurnInputOptions = {
    */
   omitRemoteCompactionItems?: boolean;
   projectCanonicalHistory?: ModelHistoryAttachmentProjector;
-  materializeModelHistory?: ModelHistoryAttachmentProjector;
+  materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
   /** Bounded critical-path timings; telemetry failures never affect preparation. */
@@ -314,6 +316,15 @@ export type ModelHistoryAttachmentProjectionOptions = {
   /** Exact, already-authorized files attached to the triggering message. */
   inlineFiles?: readonly FileAsset[];
 };
+
+/** Materializes retained images; every request of a turn omits the same ones. */
+export type ModelHistoryMaterializer = (
+  items: Array<Record<string, unknown>>,
+  options: {
+    /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
+    historyImagesToOmit: number;
+  },
+) => Promise<Array<Record<string, unknown>>>;
 
 export type ModelAttachmentInputPolicy = {
   supportsImageInput: boolean;
@@ -881,6 +892,21 @@ export function withCurrentUserAttachmentRefs(
   return historyItems;
 }
 
+/**
+ * Whether an earlier execution of this turn may have stopped mid-step, so the
+ * model must check actual state before repeating side effects. Resuming from
+ * an answered approval or question also advances the generation, but that
+ * execution ended cleanly at the pause.
+ * A recovery claim that re-pauses before any model request leaves the note
+ * unsent; each cut-off call's own result still says to check before repeating.
+ */
+export function turnExecutionInterrupted(turn: {
+  executionGeneration: number;
+  resumedFromPause?: boolean | undefined;
+}): boolean {
+  return turn.executionGeneration > 1 && turn.resumedFromPause !== true;
+}
+
 export async function turnInput(
   db: Database,
   runtime: OpenGeniRuntime,
@@ -1133,7 +1159,7 @@ async function messageInput(
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
   projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryAttachmentProjector,
+  materializeModelHistory?: ModelHistoryMaterializer,
   projectModelHistory?: ModelHistoryAttachmentProjector,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<
@@ -1218,7 +1244,9 @@ async function messageInput(
       "screenshot_materialization",
       async () =>
         materializeModelHistory
-          ? await materializeModelHistory(referencedHistory)
+          ? await materializeModelHistory(referencedHistory, {
+              historyImagesToOmit: historyImagesToOmitForTurn(rows),
+            })
           : referencedHistory,
     );
     return await measureHistoryPreparationPhase(phases, "model_attachment_projection", async () =>

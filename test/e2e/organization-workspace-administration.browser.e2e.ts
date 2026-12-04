@@ -104,7 +104,7 @@ describe("organization workspace administration in Chromium", () => {
       .getByText("Sent a new invitation to retry-member@example.test", { exact: true })
       .waitFor();
     await people
-      .getByText(/^Invited · expires in \d+ days$/)
+      .getByText(/^Invited · expires in \d+\sdays$/)
       // The status sits in the status column on wide lists and in the meta line on narrow ones.
       .filter({ visible: true })
       .first()
@@ -271,7 +271,7 @@ describe("organization workspace administration in Chromium", () => {
     const people = page.getByRole("list", { name: "People in Acme Engineering" });
     await people.getByText("new-member@example.test", { exact: true }).waitFor();
     await people
-      .getByText(/^Invited · expires in \d+ days$/)
+      .getByText(/^Invited · expires in \d+\sdays$/)
       // The status sits in the status column on wide lists and in the meta line on narrow ones.
       .filter({ visible: true })
       .first()

@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/db",
-  "version": "6.39.0",
+  "version": "6.45.1",
   "description": "Opengeni persistence: Drizzle schema, RLS-scoped query layer, the SQL migration runner, and role provisioning.",
   "license": "Apache-2.0",
   "repository": {
@@ -70,6 +70,10 @@
     "./editable-artifacts": {
       "types": "./src/editable-artifacts.ts",
       "default": "./src/editable-artifacts.ts"
+    },
+    "./account-denial": {
+      "types": "./src/account-denial.ts",
+      "default": "./src/account-denial.ts"
     },
     "./editable-artifact-durable-export": {
       "types": "./src/editable-artifact-durable-export.ts",

@@ -73,7 +73,6 @@ const CONNECTION_INSTANCE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const settings = testSettings({
   productAccessMode: "managed",
   sandboxSelfhostedEnabled: true,
-  agentOpStreamEnabled: true,
   sandboxSelfhostedExecTimeoutMs: 30_000,
   selfhostedRelayUrl: "wss://relay.example",
   publicBaseUrl: "https://app.example",

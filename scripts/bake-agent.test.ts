@@ -17,7 +17,8 @@ const root = resolve(import.meta.dir, "..");
 const sourceId = "1111111111111111111111111111111111111111";
 const signingKey = "synthetic-signing-key";
 const targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
-const components = ["opengeni-agent", "opengeni-browserd", "opengeni-computer-native"];
+// Only the agent is baked: it embeds browserd and computer-native.
+const components = ["opengeni-agent"];
 const assets = targets.flatMap((target) => components.map((component) => component + "-" + target));
 const files = assets.flatMap((asset) =>
   ["", ".sha256", ".minisig"].map((suffix) => asset + suffix),
@@ -203,6 +204,9 @@ describe("exact-source canary interaction bundle", () => {
       expect(build.exit).toBe(0);
       expect(sign.exit).toBe(0);
       expect(await value.bakedAssets()).toEqual([...files].sort());
+      expect(
+        (await value.bakedAssets()).filter((name) => !name.startsWith("opengeni-agent-")),
+      ).toEqual([]);
       const fetch = build.calls.find(
         (call) => call.tool === "bun" && call.args[0] === "scripts/fetch-shell-tools.ts",
       );
@@ -492,6 +496,143 @@ describe("exact-source canary interaction bundle", () => {
         expect(await gate()).not.toBe(0);
         await writeFile(join(baked, file), "synthetic artifact");
       }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the approved API job stages only the exact unsigned bakes built before approval", async () => {
+    const workflow = parse(await readFile(join(root, ".github/workflows/ci.yml"), "utf8"));
+    const pack = workflow.jobs["api-agent-bake"].steps.find(
+      (entry: { id?: string }) => entry.id === "pack",
+    );
+    const stage = workflow.jobs["api-image"].steps.find(
+      (entry: { name?: string }) => entry.name === "Stage verified unsigned canary agent bakes",
+    );
+    const directory = await mkdtemp(join(tmpdir(), "agent-bake-handoff-"));
+    const run = async (script: string, cwd: string, env: Record<string, string>) => {
+      const child = Bun.spawn(["bash", "-c", script], {
+        cwd,
+        env: { ...process.env, ...env },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { exit: await child.exited, output: stdout + stderr };
+    };
+    try {
+      const archives = join(directory, "runner-temp/api-agent-bake");
+      const outputs = join(directory, "github-output");
+      await writeFile(outputs, "");
+      const digests: Record<string, string> = {};
+      for (const arch of ["x86_64", "aarch64"]) {
+        // Each leg packs its own unsigned bake from its own checkout.
+        const leg = join(directory, `leg-${arch}`);
+        const baked = join(leg, "agent/install/baked");
+        const asset = `opengeni-agent-${arch}-unknown-linux-musl`;
+        await mkdir(baked, { recursive: true });
+        await writeFile(join(baked, asset), `synthetic ${arch} agent`);
+        await chmod(join(baked, asset), 0o755);
+        expect((await run(`sha256sum ${asset} > ${asset}.sha256`, baked, {})).exit).toBe(0);
+        const packed = await run(pack.run, leg, {
+          ARCH: arch,
+          BAKE_ARCHIVE_DIR: join(archives, arch),
+          GITHUB_OUTPUT: outputs,
+        });
+        expect(packed.exit, packed.output).toBe(0);
+        digests[arch] = new RegExp(`^bake_sha256_${arch}=([0-9a-f]{64})$`, "m").exec(
+          await readFile(outputs, "utf8"),
+        )![1]!;
+        // A signature in the build job would mean it held the key.
+        await writeFile(join(baked, `${asset}.minisig`), "signature");
+        expect(
+          (
+            await run(pack.run, leg, {
+              ARCH: arch,
+              BAKE_ARCHIVE_DIR: join(directory, "refused"),
+              GITHUB_OUTPUT: outputs,
+            })
+          ).exit,
+        ).not.toBe(0);
+      }
+      const signer = join(directory, "signer");
+      const stageWith = async (env: Record<string, string>) => {
+        await rm(signer, { recursive: true, force: true });
+        await mkdir(join(signer, "agent/install/baked"), { recursive: true });
+        return run(stage.run, signer, {
+          BAKE_ARCHIVE_DIR: archives,
+          BAKE_SHA256_X86_64: digests.x86_64!,
+          BAKE_SHA256_AARCH64: digests.aarch64!,
+          ...env,
+        });
+      };
+      const staged = await stageWith({});
+      expect(staged.exit, staged.output).toBe(0);
+      expect((await readdir(join(signer, "agent/install/baked"))).sort()).toEqual(
+        [
+          "opengeni-agent-aarch64-unknown-linux-musl",
+          "opengeni-agent-aarch64-unknown-linux-musl.sha256",
+          "opengeni-agent-x86_64-unknown-linux-musl",
+          "opengeni-agent-x86_64-unknown-linux-musl.sha256",
+        ].sort(),
+      );
+      // A missing, malformed or different digest fails closed.
+      for (const [name, other] of [
+        ["BAKE_SHA256_X86_64", digests.aarch64!],
+        ["BAKE_SHA256_AARCH64", digests.x86_64!],
+      ] as const) {
+        for (const value of ["", "not-a-digest", "0".repeat(64), other]) {
+          expect((await stageWith({ [name]: value })).exit, `${name}=${value}`).not.toBe(0);
+        }
+      }
+      // A malformed archive is refused even when its digest is the one
+      // reported, and each refusal comes from the check meant for it.
+      const x86Archive = join(archives, "x86_64/agent-x86_64.tar");
+      const forged = async (name: string, build: string) => {
+        const source = join(directory, `forged-${name}`);
+        await mkdir(source, { recursive: true });
+        const archive = join(directory, `forged-${name}.tar`);
+        const asset = "opengeni-agent-x86_64-unknown-linux-musl";
+        const made = await run(build, source, { ASSET: asset, ARCHIVE: archive });
+        expect(made.exit, made.output).toBe(0);
+        await copyFile(archive, x86Archive);
+        const digest = (await run(`sha256sum "${archive}"`, directory, {})).output.slice(0, 64);
+        return stageWith({ BAKE_SHA256_X86_64: digest });
+      };
+      const wellFormed = `printf agent > "$ASSET" && sha256sum "$ASSET" > "$ASSET.sha256"`;
+      const control = await forged(
+        "control",
+        `${wellFormed} && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
+      );
+      expect(control.exit, control.output).toBe(0);
+      for (const [name, build, message] of [
+        [
+          "extra-member",
+          `${wellFormed} && printf sig > "$ASSET.minisig" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256" "$ASSET.minisig"`,
+          "must hold exactly",
+        ],
+        [
+          "symlink",
+          `ln -s /etc/hostname "$ASSET" && sha256sum "$ASSET" > "$ASSET.sha256" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
+          "as regular files",
+        ],
+        [
+          "wrong-inner-checksum",
+          `printf agent > "$ASSET" && printf '%064d  %s\\n' 0 "$ASSET" > "$ASSET.sha256" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
+          "does not match the checksum",
+        ],
+      ] as const) {
+        const refused = await forged(name, build);
+        expect(refused.exit, name).not.toBe(0);
+        expect(refused.output, name).toContain(message);
+      }
+      await rm(x86Archive);
+      const missing = await stageWith({});
+      expect(missing.exit).not.toBe(0);
+      expect(missing.output).toContain("missing or expired");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

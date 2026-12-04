@@ -275,15 +275,17 @@ command it started may have finished or, on a provider that keeps a
 disconnected command running, may still run untracked, like any process the
 agent started in the background; the replacement attempt is told its previous
 execution stopped before it finished and reads the workspace as it is. Setup
-runs again on the box before any model work. A worker-shutdown attempt then
-quiesces through the ordinary receipt transaction in the same call; a
-worker-death attempt needs no receipt, so that call reports `stale`. Either
+runs again on the box before any model work. The attempt then quiesces
+through the ordinary receipt transaction in the same call, a worker-death
+(`lease_lost_recoverable`) attempt as well as a worker-shutdown one (a
+paused session parks idle there). Either
 way the settlement enqueues a session workflow wake
 (`exited_worker_admissions_settled`), so the workflow run that is about to
 close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
 the quiescence-receipt wake repair wakes a recovering session whose attempt
-closed more than two minutes ago and that had no wake for ten minutes.
+closed more than two minutes ago and that had no wake for two minutes,
+including a worker death (migration 1724).
 
 Everything else keeps today's gate: Pause and Steer closures and cancellation,
 whose replacement attempt resumes the same box; a closure still inside the
@@ -935,6 +937,22 @@ The same database-owned transition covers a lost claim commit response: if the
 activity reports retryable pre-claim failure but the control lane finds its
 exact active attempt, that durable attempt wins and is recovered.
 
+During a rolling deploy a newer control worker or API can accept work whose
+durable data (for example a scheduled run's accepted execution snapshot) names
+a tool, union member, literal or strict-object key that an older turn worker's
+contracts do not know yet. Its parse failure is `contract_skew`, not a claim
+invariant: the activity reports it as retryable, the workflow re-peeks on the
+unclaimed-attempt backoff so a worker that can read the data claims it, and no
+terminal failure or owner notice is written. Consecutive skew longer than
+`PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS` (30 minutes of workflow time) is
+recorded as a permanent `contract_skew` failure. Only Zod issues a newer value
+produces (`invalid_value`, `unrecognized_keys`, a discriminated union's unknown
+discriminator) qualify; a wrong type or missing field stays `claim_invariant`.
+Permanent pre-claim failures carry `errorClass`, the underlying error's class
+name (never its message), in the wire detail and the `pre_claim_failure`
+status event's `admissionFailure`, and the turn worker logs every pre-claim
+classification.
+
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,
 `ECONNRESET`, `CONNECT_TIMEOUT`, or SQLSTATE `57P01`–`57P03`/`08xxx` through an
@@ -1119,8 +1137,8 @@ unchanged.
   The legacy composer places it after those directives, or right after the
   persona when governance is rendered in the prompt. The layer ends the
   stable system-prompt prefix when only the shared persona and directives
-  precede it, so with `experimentSystemPromptCacheSplit` on and the
-  deployment persona every chat of one agent shares a cached prefix.
+  precede it, so with the deployment persona every chat of one agent shares a
+  cached prefix.
 - **Edits.** Before building the agent, the worker compares the agent's
   current revision with what the model already reads: the newest
   `<opengeni_agent_instructions>` developer item, or without one the system
@@ -1707,6 +1725,11 @@ the session locks and registers one ordinary queue wake. It writes no receipt:
 the woken workflow still proves through Temporal that the exact activity is
 gone and rechecks both writer gates before `reconcileSessionAttemptQuiescence`
 commits. A paused session then parks idle for Resume as usual.
+This inventory and the child-result one
+(`list_pending_child_terminal_wake_repairs_v1`) read every tenant's sessions,
+so each call opens the wake dispatcher's `wakes` maintenance claim for its own
+transaction (migrations 1672-1677). Under an owner without `BYPASSRLS` (the
+posture in `docs/deployment.md`), they previously saw no rows and repaired nothing.
 Migration 0764 extends that same inventory to quiesced recovering logical turns,
 regardless of a stale idle/queued session projection. Its scoped repair uses
 `peekSessionWork` before waking a quiesced turn, preserving Pause, admission,
@@ -1722,6 +1745,46 @@ clears, and the state-derived predicate rediscovers the session as soon as it
 does. A paused turn whose projection still says `recovering` stays
 discoverable; its repair wake (`cancellation-wait` peek) runs the DB-only
 projection settlement that parks it idle, after which it leaves the inventory.
+Migration 1724 extends the inventory and its scoped recheck to worker deaths:
+attempts closed `lease_lost_recoverable` after the heartbeat timeout. Their
+dead worker writes no receipt, and when it left a sandbox request open the
+reconciliation right after the closure answers `pending` (the request can be
+settled only after the worker's process-exit deadline), so the workflow
+closed and nothing woke the session again: it showed `recovering` forever,
+also after Pause. Now the repair wakes it after the close grace; the
+reconciliation settles the request, writes the attempt's receipt like a
+worker-shutdown one, and then admits the same turn again, or under Pause
+parks the session idle (`paused_recovery_settled`) for Resume. The inventory
+applies a quiesced turn's pause and blocker filters to a worker death even
+before its receipt, and the scoped repair wakes it only when the peek routes
+it to that reconciliation or to admission; one waiting on its own blocker is
+woken by that blocker's clearing. A late worker whose fenced activity drains after
+the heartbeat timeout may also write its own attempt's receipt, the same
+drain-backed receipt an interrupted attempt writes. A worker death the
+repair finds is resumed only while recent: within
+`workerLossResumeWindowMs` of its close, which is the turn worker's
+process-exit deadline (the same one the reconciliation applies) plus
+`WORKER_LOSS_RESUME_WINDOW_MS`, 15 minutes (the longest backoff any recovery
+may request). After that deadline a normal worker death resumes within the
+close grace and the wake quiet window. `closed_at` is written when the
+heartbeat-timeout recovery runs, so an outage of the workers that detect the
+loss does not count. A turn-worker backlog longer than the window does: a
+resume still waiting for a turn worker then stops like any other expired
+loss, by design of the rule. Only the
+repair applies the window, to an unpaused loss that nothing else resumed:
+Pause, Resume and blocker waits resume through their own wakes and never
+count against it, and a paused one still parks idle for Resume. An expired
+loss is not run again. With nothing left to settle, the repair stops it
+directly (`stopExpiredWorkerLoss`, failed with code `worker_lost` and the
+person-facing reason "Stopped: this reply was cut off too long ago to
+resume…"), without a wake that a worker of the previous release could claim.
+One whose dead worker's requests are still open gets the
+`workerLossResumeExpired` turn marker and its wake; the reconciliation
+settles the requests and the claim then stops the turn the same way. The
+person continues by sending a message, and a parent gets the ordinary
+failed-child notice. This stops chats stranded before the repair shipped
+instead of rerunning them. The backlog gauges above still count only
+`interrupted_recoverable` closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private
@@ -2460,12 +2523,10 @@ invocation boundary also records
 `opengeni_mcp_tool_call_duration_seconds{outcome,tool}` with one closed structural
 outcome: `success`, `provider_declared_error`, `auth_needed`,
 `outcome_uncertain`, `timeout`, `cancelled`, `thrown_transport_error`, or
-`thrown_protocol_error`, plus `rejected` when a first-party tool refused the
-caller's own arguments before doing any work (a schema mismatch, a bad field
-combination, an unknown ID). The first-party server marks such an error result
-with the `opengeni/argumentRejected` result `_meta` key, which the worker honors
-only from that server and removes before anyone sees the result; the
-`OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
+`thrown_protocol_error`, plus `rejected` when the server reports that it
+refused the caller's own arguments. See the
+[server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
+The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
 and the total. `tool` is bounded (`mcpToolMetricLabel` in
 `packages/runtime/src/metrics.ts`): it is the tool name only for a verified
 first-party server calling a name in the fixed first-party catalog, and the
@@ -3131,7 +3192,7 @@ original tool call, while an explicitly short yield or a command still running
 after the requested window returns the retained session id. Empty internal
 polls use the exact process-control route and never create another model turn or
 workspace mutation admission. The requested window is honored up to 4 minutes
-(10 seconds when omitted; settings.experimentCutPolling, on by default)
+(10 seconds when omitted)
 so a build or test run the model asked to wait for returns its terminal result
 in one tool call instead of repeated empty `write_stdin` polls. The ceiling stays
 under the 5-minute Claude prompt-cache TTL. So a dev server, watcher, tail or
@@ -3139,8 +3200,7 @@ REPL does not hold the turn for minutes, the call still returns once output it
 produced has been quiet for 5 seconds after the ordinary 30-second window, or
 after 2 seconds when that output ends in an input prompt
 (`looksLikeInputPrompt`). A call that produced no output waits for exit or its
-requested window. While cut polling and the lean schema
-(settings.experimentOutputCost) are both on, an `exec_command` without a TTY
+requested window. An `exec_command` without a TTY
 that the model did not mark `background: true` waits at least 60 seconds
 (`COMMAND_FINISH_FLOOR_MS`) however short a wait it asked for, still returning
 the moment the command exits; when the requested wait is that short, its
@@ -3151,12 +3211,11 @@ a second or less and then poll the handle with `command_read`, although most
 such commands finish within a minute. Servers, watchers and deliberate parallel
 runs pass `background: true` (or use a TTY) to keep the requested short wait;
 the turn-cancellation layer removes the flag before the SDK and providers see
-the arguments. The floor applies only where the schema offers `background`
-(`finishFloor`), so `OPENGENI_EXPERIMENT_OUTPUT_COST=false` or
-`OPENGENI_EXPERIMENT_CUT_POLLING=false` keeps the requested wait, and the
-latter also restores the 30-second cap. Connected Machine (op-stream) commands
-are sent the effective wait as their requested yield (the floor, or the
-30-second cap when cut polling is off) and cap it at 60 seconds
+the arguments. The floor applies wherever the turn-cancellation layer is
+installed. Connected Machine (op-stream) commands
+are sent the effective wait as their requested yield (for a non-TTY foreground
+call, the larger of the requested wait and the 60-second floor; otherwise the
+requested wait) and cap it at 60 seconds
 (`SELFHOSTED_BACKGROUND_MAX_YIELD_MS`, equal to the floor), so a command that
 ends within a minute returns in the same call there too. The machine waits that
 window in one block; when a Steer is waiting, the turn ends the block early
@@ -3173,8 +3232,7 @@ operations have no early yield yet.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
-`max_output_tokens` (settings.experimentOutputCost, on by default;
-`OPENGENI_EXPERIMENT_OUTPUT_COST=false` restores the strict SDK schema). An
+`max_output_tokens`. An
 omitted `login`, `tty` or `yield_time_ms` is filled with `false`, `false` and
 `10000` before every inner layer, so execution matches the values models chose
 under the strict schema; `shell` and `workdir` keep their absent meaning.
@@ -4209,8 +4267,7 @@ may still arrive once; delivered history and earlier running tool receipts remai
 unchanged. Observation happens while serving the read, without a separate
 worker-history delivery handshake; a crash between observation and receipt
 preservation is an accepted tradeoff.
-A running turn also delivers results itself (`settings.experimentCutPolling`,
-on by default). After each function tool or hosted `apply_patch` edit the
+A running turn also delivers results itself. After each function tool or hosted `apply_patch` edit the
 worker takes the session's still-pending command results, oldest first, each
 that fits the room the tool's own output leaves in the model's tool-output
 budget (at most 16 KiB; nothing below 1 KiB, so a large tool output never has
@@ -5390,11 +5447,15 @@ recovery replays the stored bytes. The instructions never contain a clock.
    `Structured result: …` line, exactly what the model would have seen) is
    stored whole as a workspace File (`text/plain`, object key
    `…/tool-results/<resultId>.txt`), and the model receives a view that fits:
-   the start of the text, then one bracketed Opengeni note with the total size,
-   the byte range shown and the exact call that reads on, such as
-   `tool_result_read {"resultId":"…","offset":99012}`. Shell output
-   (`exec_command`, `write_stdin`) keeps its head and tail in the view, with the
-   note in the middle naming the bytes left out, since the end of a command's
+   a first line marking the result partial (its total size, the bytes shown
+   and the exact call that reads on, such as
+   `tool_result_read {"resultId":"…","offset":99012}`), the start of the
+   text, then a bracketed Opengeni note after the part shown with the same
+   call. The first line is there because a model reading a long result
+   otherwise meets the only sign that it is partial after the content it has
+   already acted on. Shell output (`exec_command`, `write_stdin`) keeps its
+   head and tail in the view, with the first line naming the bytes left out
+   and the note in the middle where they are, since the end of a command's
    output usually matters most. Cuts fall on UTF-8 characters and, when one is
    near, on line ends. The receipt (`tool_result_stored`: `resultId`,
    `byteSize`, `notShownFrom`, `notShownTo`, `sandboxPath`) rides in `_meta`
@@ -5426,16 +5487,25 @@ recovery replays the stored bytes. The instructions never contain a clock.
    could not be kept. Codemode callers receive exact results (the 16 MiB
    Codemode journal cap is unchanged). An attempt-gateway MCP result is
    bounded only by the 8 MiB MCP transport cap before this seam.
-   `tool_result_read` is never in a first-request tool list: it is needed only
-   after an oversized result, whose note names the exact call, so it joins as
-   a deferred tool behind the turn's search router and the model loads it by
-   exact name, which changes no prompt prefix. It is offered only on turns
-   that expect the router for other deferred tools, so it never brings the
-   router in by itself. A turn without a router (tool search turned off, or an
-   agent whose every tool is eager) has the shell copy when a sandbox runs and
-   is otherwise told to narrow the call. Only results
-   produced from now on pass through the store; history already sent is never
-   re-rendered. The request-time truncation behind the store applies 1.2x the
+   `tool_result_read` follows the session's frozen first-request tools
+   revision. From revision 2 it is in every request (when the agent allows
+   it), with or without a router, so the note names a call the model can make
+   at once: when the reader had to be found through tool search first, models
+   read on after only a small share of cut results and answered from the part
+   shown. Sessions of revision 0 and 1 never carried it, so for them it stays
+   a deferred tool behind the turn's search router, loaded by exact name,
+   which changes no prompt prefix; it is offered only on turns that expect
+   the router for other deferred tools, and a turn of theirs without a router
+   has the shell copy when a sandbox runs and is otherwise told to narrow the
+   call. A model `skill_read` of several paths returns each file whole or not
+   at all: when they do not all fit one result, it returns the first files in
+   request order that fit and, before them, names the rest with their sizes
+   and the exact `skill_read` that returns them, since a Skill file cut in the
+   middle reads as complete instructions. One file larger than a result is
+   still stored and shown as a view (Skill files may be up to 2 MiB). Only
+   results produced from now on pass through the store; history already sent
+   is never re-rendered, so views in the earlier format replay unchanged.
+   The request-time truncation behind the store applies 1.2x the
    policy (120,000 bytes by default), so it never cuts a view or an inline
    result, and since it only grew (Codex models never drop below their former
    10,000-token policy), every item bounded under the earlier policy replays

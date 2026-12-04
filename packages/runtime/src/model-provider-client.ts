@@ -16,6 +16,7 @@ import {
 } from "@opengeni/config";
 import OpenAI from "openai";
 import { createHash } from "node:crypto";
+import { OPENAI_AGENTS_REQUEST_HEADERS } from "@openai/agents";
 import {
   CODEX_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   CODEX_PROVIDER_BASE_URL,
@@ -27,15 +28,19 @@ import {
 import {
   responsesTransport,
   OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+  isResponsesWarmup,
+  responsesWarmupResponse,
   withResponsesContinuationAdmission,
   withModelTransportObservation,
+  withResponsesWarmup,
 } from "@opengeni/network/responses-websocket";
 import {
   AzureEntraTokenError,
   sharedAzureEntraAccessTokenSource,
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
+import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   xaiSubscriptionFetch,
@@ -61,10 +66,12 @@ import {
 import {
   azureModelRequestPolicy,
   chatModelRequestPolicy,
+  compatibleCacheControlFallbackFetch,
   modelRequestPolicyForProvider,
   withStorelessResponses,
 } from "./model-provider-request-policy";
 import { isModelCallFetch, vercelGatewayRoutingFetch } from "./model-provider-transport";
+import { bedrockChatFetch } from "./bedrock";
 import { ReplayableJsonOpenAI } from "./replayable-json-body";
 import { withCacheableSystemPrompt } from "./responses-system-prompt";
 import {
@@ -275,18 +282,13 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
 }
 
 /**
- * The transport for a workspace's own OpenAI-compatible endpoint. Its URL is
- * customer-chosen, so each request resolves the host once, refuses private
- * and special-use addresses (unless the operator allows private integration
- * targets), pins the connection to the vetted addresses and never follows a
- * redirect.
+ * The transport for a workspace's own OpenAI-compatible endpoint (see
+ * modelEndpointFetch): DNS-pinned, redirect-refusing, public HTTPS only
+ * unless the deployment allows private model endpoints, and a localhost
+ * endpoint reaches the computer a container runs on.
  */
 export function compatibleModelEndpointFetch(settings: Settings): typeof globalThis.fetch {
-  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    pinnedFetch(input as string | URL | Request, init, settings, {
-      label: "Model endpoint",
-      requireHttpsOutsideLocalTest: true,
-    })) as typeof globalThis.fetch;
+  return modelEndpointFetch(settings);
 }
 
 /**
@@ -299,6 +301,71 @@ export async function warmCodexResponsesWebSocket(baseUrl?: string): Promise<voi
     sharedCodexWebSocketTransport(),
     baseUrl ?? CODEX_PROVIDER_BASE_URL,
   );
+}
+
+/**
+ * The headers the model SDK adds to every Responses request (its
+ * `Agents/JavaScript <version>` User-Agent). They are part of the socket
+ * handshake identity, so a warmed connection must carry the same. Exported by
+ * our agents-openai patch and bundled statically: never a runtime lookup.
+ */
+export function openAIAgentsRequestHeaders(): Record<string, string> | null {
+  const headers = OPENAI_AGENTS_REQUEST_HEADERS as Record<string, unknown> | undefined;
+  if (!headers || typeof headers["User-Agent"] !== "string") return null;
+  return headers as Record<string, string>;
+}
+
+export type OpenAIResponsesWarmupSkip =
+  | "websocket_disabled"
+  | "not_responses_api"
+  | "subscription_provider"
+  | "sdk_headers_unavailable"
+  | "failed";
+
+/**
+ * Opens the current conversation's OpenAI or Azure OpenAI Responses WebSocket
+ * ahead of its first model request, so the handshake overlaps the rest of turn
+ * preparation. The provider's own client builds the request headers (including
+ * the credential) exactly as for a model request, and the request stops at the
+ * transport: nothing is sent to the provider. Call inside the turn's
+ * conversation. Never throws; a route without a WebSocket does nothing.
+ * `onSkipped` names why no warm-up was attempted, or that it failed.
+ */
+export async function warmOpenAIResponsesWebSocket(
+  route: { provider: ResolvedModelProvider; client: OpenAI; upstreamModelId: string },
+  settings: Settings,
+  onSkipped?: (reason: OpenAIResponsesWarmupSkip, error?: unknown) => void,
+): Promise<void> {
+  const { provider, client, upstreamModelId: model } = route;
+  const skip = (reason: OpenAIResponsesWarmupSkip, error?: unknown) => {
+    try {
+      onSkipped?.(reason, error);
+    } catch {
+      // Diagnostics never affect the turn.
+    }
+  };
+  if (!settings.openaiResponsesWebSocketEnabled) return skip("websocket_disabled");
+  if (provider.api !== "responses") return skip("not_responses_api");
+  if (provider.kind === "codex-subscription" || provider.kind === "xai-subscription") {
+    return skip("subscription_provider");
+  }
+  const headers = openAIAgentsRequestHeaders();
+  if (!headers) return skip("sdk_headers_unavailable");
+  try {
+    await withResponsesWarmup(() =>
+      client
+        .post("/responses", {
+          body: { model, input: [], stream: true },
+          stream: true,
+          maxRetries: 0,
+          headers,
+        })
+        .asResponse(),
+    );
+  } catch (error) {
+    // Only an optimization: the first request opens its own connection.
+    skip("failed", error);
+  }
 }
 
 function canonicalCacheJson(value: unknown): string {
@@ -554,6 +621,39 @@ function azureEntraRefusedResponse(): Response {
   );
 }
 
+/**
+ * An authenticated fetch for a request the OpenAI SDK does not send (the
+ * embeddings endpoint) to an organization OpenAI or Azure OpenAI route,
+ * signed exactly as its model client signs: the organization's OpenAI key as
+ * a bearer, Azure's key as the `api-key` header, or a current Microsoft Entra
+ * ID token. A missing or revoked credential fails closed with the same
+ * errors as {@link buildProviderClient}; nothing falls back to the
+ * deployment's own credentials.
+ */
+export function organizationDirectProviderFetch(
+  provider: ResolvedModelProvider,
+  settings: Settings,
+  inner: typeof fetch = globalThis.fetch,
+): typeof fetch {
+  const withHeaders = (headersToSet: Record<string, string>): typeof fetch =>
+    (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const headers = new Headers(init?.headers);
+      for (const [name, value] of Object.entries(headersToSet)) headers.set(name, value);
+      return await inner(input, { ...init, headers });
+    }) as typeof fetch;
+  if (provider.kind === "direct-openai-organization") {
+    if (!provider.apiKey?.trim()) throw new OrganizationOpenAIUnavailableError();
+    return withHeaders({ authorization: `Bearer ${provider.apiKey}` });
+  }
+  if (provider.kind === "direct-azure-organization") {
+    if (provider.apiKey?.trim()) return withHeaders({ "api-key": provider.apiKey });
+    const tokenSource = organizationAzureEntraTokenSource(provider, settings);
+    if (!tokenSource) throw new OrganizationAzureOpenAIUnavailableError();
+    return azureEntraBearerFetch(inner, tokenSource);
+  }
+  throw new Error(`Provider ${provider.id} is not an organization OpenAI or Azure OpenAI route`);
+}
+
 export function buildProviderClient(provider: ResolvedModelProvider, settings: Settings): OpenAI {
   const residency = inferenceResidencyRequirement(settings);
   if (
@@ -598,8 +698,8 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
     provider.kind === "opper-workspace" ||
     provider.kind === "opper-organization";
   // A workspace's or organization's own OpenAI-compatible server is an
-  // arbitrary URL: every request is DNS-pinned to public addresses and
-  // refuses redirects.
+  // arbitrary URL: every request is DNS-pinned to public addresses (unless
+  // the deployment allows private network targets) and refuses redirects.
   const compatibleEndpoint =
     provider.kind === "direct-compatible-workspace" ||
     provider.kind === "direct-compatible-organization";
@@ -748,7 +848,17 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         organization: null,
                         project: null,
                       }
-                    : {}),
+                    : provider.bedrock
+                      ? {
+                          // The SDK requires a constructor credential. Bedrock
+                          // requests go through bedrockFetch or bedrockChatFetch,
+                          // which drop it and sign each request with SigV4.
+                          apiKey: "opengeni-amazon-bedrock",
+                          adminAPIKey: null,
+                          organization: null,
+                          project: null,
+                        }
+                      : {}),
               ...(provider.baseUrl ? { baseURL: provider.baseUrl } : {}),
               maxRetries: registryMaxRetries,
               ...(provider.defaultQuery ? { defaultQuery: provider.defaultQuery } : {}),
@@ -761,41 +871,61 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                 streamIdleTimeoutModelFetch(
                   provider.id,
                   modelStreamIdlePolicy(settings, provider),
-                  anonymousProvider
-                    ? withoutAuthenticationHeaders(
-                        instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                  // Amazon Bedrock Chat Completions: SigV4 with the AWS identity.
+                  provider.bedrock && provider.api === "chat"
+                    ? instrumentedModelFetch(
+                        provider.id,
+                        bedrockChatFetch(provider, globalThis.fetch),
+                        false,
+                        residency,
                       )
-                    : gatewayProvider
-                      ? vercelGatewayRoutingFetch(
-                          provider.kind as "vercel-gateway-managed" | "vercel-gateway-workspace",
+                    : // A Bedrock Messages client's placeholder credential must
+                      // never be sent: its requests go through bedrockFetch, and
+                      // anything that reaches this client unsigned carries none.
+                      anonymousProvider || provider.bedrock
+                      ? withoutAuthenticationHeaders(
                           instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
-                          gatewayPolicies,
                         )
-                      : provider.kind === "direct-azure-organization"
-                        ? instrumentedModelFetch(
-                            provider.id,
-                            azureEntraTokenSource
-                              ? azureEntraBearerFetch(
-                                  openAIResponsesFetch(settings),
-                                  azureEntraTokenSource,
-                                )
-                              : azureApiKeyHeaderFetch(openAIResponsesFetch(settings)),
-                            settings.openaiResponsesWebSocketEnabled,
-                            residency,
+                      : gatewayProvider
+                        ? vercelGatewayRoutingFetch(
+                            provider.kind as "vercel-gateway-managed" | "vercel-gateway-workspace",
+                            instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                            gatewayPolicies,
                           )
-                        : compatibleEndpoint
+                        : provider.kind === "direct-azure-organization"
                           ? instrumentedModelFetch(
                               provider.id,
-                              compatibleModelEndpointFetch(settings),
-                              false,
-                              residency,
-                            )
-                          : instrumentedModelFetch(
-                              provider.id,
-                              openAIResponsesFetch(settings),
+                              azureEntraTokenSource
+                                ? azureEntraBearerFetch(
+                                    openAIResponsesFetch(settings),
+                                    azureEntraTokenSource,
+                                  )
+                                : azureApiKeyHeaderFetch(openAIResponsesFetch(settings)),
                               settings.openaiResponsesWebSocketEnabled,
                               residency,
-                            ),
+                            )
+                          : compatibleEndpoint
+                            ? instrumentedModelFetch(
+                                provider.id,
+                                compatibleCacheControlFallbackFetch(
+                                  provider.id,
+                                  // Connected without a key: the SDK's bearer (the
+                                  // no-key marker) never reaches the wire.
+                                  provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+                                    ? withoutAuthenticationHeaders(
+                                        compatibleModelEndpointFetch(settings),
+                                      )
+                                    : compatibleModelEndpointFetch(settings),
+                                ),
+                                false,
+                                residency,
+                              )
+                            : instrumentedModelFetch(
+                                provider.id,
+                                openAIResponsesFetch(settings),
+                                settings.openaiResponsesWebSocketEnabled,
+                                residency,
+                              ),
                 ),
               ),
             },
@@ -821,6 +951,18 @@ export function instrumentedModelFetch(
   residency: InferenceResidencyRequirement | null = null,
 ): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (isResponsesWarmup()) {
+      // Connection warm-up (warmOpenAIResponsesWebSocket): only a persistent
+      // transport below may open its socket; no request leaves this process,
+      // so there is no dispatch to checkpoint, audit or admit.
+      if (!transportReportsDispatch || !isModelCallFetch(input)) return responsesWarmupResponse();
+      try {
+        init = await assertInferenceResidencyForRequest(provider, input, init, residency);
+      } catch {
+        return responsesWarmupResponse();
+      }
+      return await inner(input, init);
+    }
     if (!isModelCallFetch(input)) {
       // Under EU-only inference, other provider endpoints that carry content
       // (images, audio, files) are refused here; reads such as model lists pass.
@@ -846,6 +988,21 @@ export function instrumentedModelFetch(
     const capture = captureProviderRequestBody(provider, input, init);
     observePromptCacheRequestBody(init?.body);
     const started = performance.now();
+    // Errors thrown by the physical fetch itself. Only these can be the
+    // endpoint being unreachable; a failed dispatch checkpoint (our own
+    // database), custody admission or cancellation never is. A socket
+    // transport runs the continuation checkpoint from inside the fetch, so
+    // the checkpoint's own failures are excluded separately.
+    const endpointFailures = new Set<unknown>();
+    const checkpointFailures = new Set<unknown>();
+    const physicalFetch = async (requestInit: RequestInit | undefined): Promise<Response> => {
+      try {
+        return await inner(input, requestInit);
+      } catch (error) {
+        endpointFailures.add(error);
+        throw error;
+      }
+    };
     // A request whose bearer a subscription core leased is admitted by its
     // custody as the last awaited step before the fetch, then settled from
     // its outcome; any other request passes straight through.
@@ -856,14 +1013,19 @@ export function instrumentedModelFetch(
       try {
         response = await withResponsesContinuationAdmission(
           async (replacementSignal) => {
-            replacementSignal.throwIfAborted();
-            requestInit?.signal?.throwIfAborted();
-            // OpenAI/Azure have no subscription custody lane, but every physical
-            // continuation retry still crosses the ordinary dispatch checkpoint.
-            await recordModelTransportStarted();
-            replacementSignal.throwIfAborted();
-            requestInit?.signal?.throwIfAborted();
-            if (!transportReportsDispatch) recordModelTransportDispatched(performance.now());
+            try {
+              replacementSignal.throwIfAborted();
+              requestInit?.signal?.throwIfAborted();
+              // OpenAI/Azure have no subscription custody lane, but every physical
+              // continuation retry still crosses the ordinary dispatch checkpoint.
+              await recordModelTransportStarted();
+              replacementSignal.throwIfAborted();
+              requestInit?.signal?.throwIfAborted();
+              if (!transportReportsDispatch) recordModelTransportDispatched(performance.now());
+            } catch (error) {
+              checkpointFailures.add(error);
+              throw error;
+            }
           },
           () => {
             // No awaited admission remains between this notification and fetch
@@ -872,11 +1034,11 @@ export function instrumentedModelFetch(
             if (transportReportsDispatch) {
               return withModelTransportObservation(
                 () => recordModelTransportDispatched(performance.now()),
-                () => inner(input, requestInit),
+                () => physicalFetch(requestInit),
               );
             }
             recordModelTransportDispatched(performance.now());
-            return inner(input, requestInit);
+            return physicalFetch(requestInit);
           },
         );
       } catch (error) {
@@ -929,10 +1091,127 @@ export function instrumentedModelFetch(
       return response;
     } catch (error) {
       capture.cancel();
-      recordModelCallMetric(provider, "failed", started);
+      recordModelCallMetric(
+        provider,
+        "failed",
+        started,
+        undefined,
+        undefined,
+        modelEndpointTransportFailureOf(error, endpointFailures, checkpointFailures),
+      );
       throw error;
     }
   }) as typeof fetch;
+}
+
+/**
+ * The endpoint-transport mark of a failed model call: only for an error the
+ * physical fetch threw (or wraps one) that is not our own dispatch
+ * checkpoint's failure, and that names an unreachable endpoint.
+ */
+export function modelEndpointTransportFailureOf(
+  error: unknown,
+  physicalFetchFailures: ReadonlySet<unknown>,
+  checkpointFailures: ReadonlySet<unknown>,
+): true | undefined {
+  return errorChainIncludes(error, physicalFetchFailures) &&
+    !errorChainIncludes(error, checkpointFailures)
+    ? isModelEndpointTransportFailure(error)
+    : undefined;
+}
+
+/** Whether `error`, or an error it wraps, is one of `errors`. */
+function errorChainIncludes(error: unknown, errors: ReadonlySet<unknown>): boolean {
+  if (errors.size === 0) return false;
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && current !== undefined; depth += 1) {
+    if (errors.has(current)) return true;
+    current = typeof current === "object" ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
+/**
+ * Connection, name-not-found, TLS and socket failures (Node, undici and Bun
+ * spellings). A temporary resolver failure (`EAI_AGAIN`) is our own DNS.
+ */
+const ENDPOINT_TRANSPORT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EPIPE",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "ConnectionReset",
+  "FailedToOpenSocket",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+]);
+const ENDPOINT_TRANSPORT_ERROR_CODE_PREFIXES = ["ERR_TLS_", "ERR_SSL_", "CERT_"];
+const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([
+  "TimeoutError",
+  "RequestDeadlineError",
+  "ConnectTimeoutError",
+  "HeadersTimeoutError",
+  "BodyTimeoutError",
+  "SocketError",
+  // A localhost model URL that nothing answered, in the container or on its computer.
+  "LocalhostRerouteUnreachableError",
+]);
+/** The endpoint's own hostname does not resolve to a usable public address.
+ * A failed lookup (`dns_failed`) can be our resolver, so it stays platform. */
+const ENDPOINT_DESTINATION_REASONS = new Set([
+  "dns_not_found",
+  "dns_empty",
+  "invalid_dns_answer",
+  "private_or_special_use",
+]);
+
+/**
+ * Whether a failed model request never got an HTTP answer because its
+ * endpoint could not be reached: connection refused/reset, DNS, TLS or a
+ * timeout. Our own refusals before the request leaves (residency, admission,
+ * cancellation) carry none of these marks. Walks a short `cause` chain because
+ * fetch wraps socket errors in `TypeError("fetch failed")`.
+ */
+export function isModelEndpointTransportFailure(error: unknown): true | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    const { name, code, reason, cause } = current as {
+      name?: unknown;
+      code?: unknown;
+      reason?: unknown;
+      cause?: unknown;
+    };
+    if (typeof name === "string" && ENDPOINT_TRANSPORT_ERROR_NAMES.has(name)) return true;
+    if (
+      name === "DestinationPolicyError" &&
+      typeof reason === "string" &&
+      ENDPOINT_DESTINATION_REASONS.has(reason)
+    )
+      return true;
+    if (
+      typeof code === "string" &&
+      (ENDPOINT_TRANSPORT_ERROR_CODES.has(code) ||
+        ENDPOINT_TRANSPORT_ERROR_CODE_PREFIXES.some((prefix) => code.startsWith(prefix)))
+    )
+      return true;
+    current = cause;
+  }
+  return undefined;
 }
 
 /** Whether a request can be sent a second time unchanged (its body is not a consumed stream). */
@@ -955,6 +1234,7 @@ function recordModelCallMetric(
   started: number,
   httpStatus?: number,
   providerAccountRefusal?: ProviderAccountRefusal,
+  transportFailure?: true,
 ): void {
   recordModelCallMetricWithDuration(
     provider,
@@ -962,6 +1242,7 @@ function recordModelCallMetric(
     Math.max(0, (performance.now() - started) / 1000),
     httpStatus,
     providerAccountRefusal,
+    transportFailure,
   );
 }
 
@@ -971,6 +1252,7 @@ function recordModelCallMetricWithDuration(
   durationSeconds: number,
   httpStatus?: number,
   providerAccountRefusal?: ProviderAccountRefusal,
+  transportFailure?: true,
 ): void {
   try {
     runtimeMetricsHooks?.onModelCall?.({
@@ -979,6 +1261,7 @@ function recordModelCallMetricWithDuration(
       durationSeconds,
       ...(httpStatus !== undefined ? { httpStatus } : {}),
       ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+      ...(transportFailure ? { transportFailure } : {}),
     });
   } catch {
     // Metrics emission must never affect a model call.

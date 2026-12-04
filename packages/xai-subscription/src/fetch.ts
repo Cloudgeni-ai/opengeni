@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 
+import { SseProgressScanner } from "@opengeni/network/stream-progress";
 import {
   XAI_CLIENT_MODE,
   XAI_RESPONSE_STREAM_IDLE_TIMEOUT_MS,
+  XAI_RESPONSE_STREAM_PROGRESS_TIMEOUT_MS,
   XAI_SUBSCRIPTION_MODEL_SLUGS,
   XAI_TOKEN_AUTH_HEADER_VALUE,
 } from "./constants";
@@ -18,6 +20,7 @@ import {
   type XaiFinalContextUsage,
   type XaiModelRequestEvent,
   type XaiProviderRequestSettlement,
+  type XaiStreamTimeoutClass,
   type XaiSubscriptionRequestContext,
   xaiSubscriptionRequestStorage,
 } from "./request-context";
@@ -56,6 +59,7 @@ type RequestAudit = {
   model: string;
   startedAt: number;
   streamIdleTimeoutMs: number;
+  streamProgressTimeoutMs: number;
   eventCount: number;
   lastEventType: string | null;
   lastProgressAt: number | null;
@@ -130,6 +134,10 @@ export function xaiSubscriptionFetch(base: XaiFetchLike): XaiFetchLike {
     const streamIdleTimeoutMs = boundedStreamIdleTimeout(
       context.streamIdleTimeoutMs ?? context.hostedToolContinuationTimeoutMs,
     );
+    const streamProgressTimeoutMs = boundedStreamProgressTimeout(
+      context.streamProgressTimeoutMs,
+      streamIdleTimeoutMs,
+    );
     let presentedClientVersion = currentXaiClientVersion(context.clientVersion);
     const send = async (
       refresh: boolean,
@@ -165,6 +173,7 @@ export function xaiSubscriptionFetch(base: XaiFetchLike): XaiFetchLike {
         model,
         startedAt: performance.now(),
         streamIdleTimeoutMs,
+        streamProgressTimeoutMs,
         eventCount: 0,
         lastEventType: null,
         lastProgressAt: null,
@@ -349,10 +358,17 @@ async function normalizeResponse(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  // Every valid event proves the stream is alive; only model progress proves
+  // the generation is. Status events (`response.in_progress`) behind a wedged
+  // generation would otherwise reset the silence bound forever, so model
+  // progress is bounded separately, classified as every transport does.
+  const progressScanner = new SseProgressScanner();
   let pending = "";
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let progressTimer: ReturnType<typeof setTimeout> | null = null;
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   let silenceStartedAt = performance.now();
+  let lastModelProgressAt = silenceStartedAt;
   let streamSettled = false;
   const errorStream = (error: unknown) => {
     if (streamSettled || !controllerRef) return;
@@ -368,40 +384,59 @@ async function normalizeResponse(
     if (idleTimer !== null) clearTimeout(idleTimer);
     idleTimer = null;
   };
+  const clearTimers = () => {
+    clearIdleTimer();
+    if (progressTimer !== null) clearTimeout(progressTimer);
+    progressTimer = null;
+  };
+  const timeOut = (timeoutClass: XaiStreamTimeoutClass) => {
+    if (audit.terminal || !controllerRef) return;
+    audit.terminal = true;
+    clearTimers();
+    const now = performance.now();
+    const silenceDurationMs = Math.max(
+      0,
+      now - (timeoutClass === "progress_stream" ? lastModelProgressAt : silenceStartedAt),
+    );
+    const error = new XaiSubscriptionStreamIdleTimeoutError(
+      audit.requestId,
+      audit.eventCount > 0,
+      audit.eventCount,
+      audit.lastEventType,
+      silenceDurationMs,
+      timeoutClass,
+    );
+    void reader.cancel(error).catch(() => undefined);
+    void emitRequestEvent(audit, {
+      phase: "timed_out",
+      responseObserved: audit.eventCount > 0,
+      status: response.status,
+      silenceDurationMs,
+      timeoutClass,
+      ...providerRequestIdFields(response.headers),
+    }).then(
+      () => errorStream(error),
+      () => errorStream(error),
+    );
+  };
   const armIdleTimer = () => {
     clearIdleTimer();
-    idleTimer = setTimeout(() => {
-      if (audit.terminal || !controllerRef) return;
-      audit.terminal = true;
-      clearIdleTimer();
-      const now = performance.now();
-      const silenceDurationMs = Math.max(0, now - silenceStartedAt);
-      const error = new XaiSubscriptionStreamIdleTimeoutError(
-        audit.requestId,
-        audit.eventCount > 0,
-        audit.eventCount,
-        audit.lastEventType,
-        silenceDurationMs,
-      );
-      void reader.cancel(error).catch(() => undefined);
-      void emitRequestEvent(audit, {
-        phase: "timed_out",
-        responseObserved: audit.eventCount > 0,
-        status: response.status,
-        silenceDurationMs,
-        ...providerRequestIdFields(response.headers),
-      }).then(
-        () => errorStream(error),
-        () => errorStream(error),
-      );
-    }, audit.streamIdleTimeoutMs);
+    idleTimer = setTimeout(() => timeOut("idle_stream"), audit.streamIdleTimeoutMs);
     idleTimer.unref?.();
+  };
+  const armProgressTimer = () => {
+    if (progressTimer !== null) clearTimeout(progressTimer);
+    lastModelProgressAt = performance.now();
+    progressTimer = setTimeout(() => timeOut("progress_stream"), audit.streamProgressTimeoutMs);
+    progressTimer.unref?.();
   };
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controllerRef = controller;
       silenceStartedAt = performance.now();
       armIdleTimer();
+      // The progress window opens with the response itself.
+      armProgressTimer();
     },
     async pull(controller) {
       if (audit.terminal) return;
@@ -413,6 +448,7 @@ async function normalizeResponse(
         while (!audit.terminal) {
           const chunk = await reader.read();
           if (audit.terminal) return;
+          if (chunk.value && progressScanner.push(chunk.value)) armProgressTimer();
           pending += decoder.decode(chunk.value, { stream: !chunk.done });
           const parts = pending.split(/\r?\n\r?\n/);
           pending = parts.pop() ?? "";
@@ -459,7 +495,7 @@ async function normalizeResponse(
             }
             if (progress.terminal === "failed") {
               audit.terminal = true;
-              clearIdleTimer();
+              clearTimers();
               await reader.cancel().catch(() => undefined);
               const terminalError = xaiSseTerminalError(response, audit, progress);
               audit.refused =
@@ -480,7 +516,7 @@ async function normalizeResponse(
             enqueued = true;
             if (progress.terminal === "completed") {
               audit.terminal = true;
-              clearIdleTimer();
+              clearTimers();
               await reader.cancel().catch(() => undefined);
               await emitRequestEvent(audit, {
                 phase: "completed",
@@ -496,7 +532,7 @@ async function normalizeResponse(
           }
           if (chunk.done) {
             audit.terminal = true;
-            clearIdleTimer();
+            clearTimers();
             await emitRequestEvent(audit, {
               phase: "failed",
               responseObserved: true,
@@ -514,7 +550,7 @@ async function normalizeResponse(
           return;
         }
         audit.terminal = true;
-        clearIdleTimer();
+        clearTimers();
         await reader.cancel(error).catch(() => undefined);
         await emitRequestEvent(audit, {
           phase: "failed",
@@ -529,7 +565,7 @@ async function normalizeResponse(
       streamSettled = true;
       if (!audit.terminal) {
         audit.terminal = true;
-        clearIdleTimer();
+        clearTimers();
         await emitRequestEvent(audit, {
           phase: "failed",
           responseObserved: true,
@@ -760,6 +796,15 @@ function boundedStreamIdleTimeout(value: number | undefined): number {
   return resolved;
 }
 
+/** Valid events are a superset of progress: the progress bound is never shorter. */
+function boundedStreamProgressTimeout(value: number | undefined, idleTimeoutMs: number): number {
+  const resolved = value ?? XAI_RESPONSE_STREAM_PROGRESS_TIMEOUT_MS;
+  if (!Number.isSafeInteger(resolved) || resolved < 1 || resolved > MAX_STREAM_IDLE_TIMEOUT_MS) {
+    throw new RangeError("SuperGrok response stream progress timeout is invalid");
+  }
+  return Math.max(idleTimeoutMs, resolved);
+}
+
 function providerRequestId(headers: Headers): string | undefined {
   return headers.get("x-request-id") ?? headers.get("request-id") ?? undefined;
 }
@@ -778,6 +823,7 @@ function requestEventFor(
     | "model"
     | "durationMs"
     | "streamIdleTimeoutMs"
+    | "streamProgressTimeoutMs"
     | "eventCount"
     | "lastEventType"
     | "lastProgressDurationMs"
@@ -790,6 +836,7 @@ function requestEventFor(
     model: audit.model,
     durationMs: Math.max(0, now - audit.startedAt),
     streamIdleTimeoutMs: audit.streamIdleTimeoutMs,
+    streamProgressTimeoutMs: audit.streamProgressTimeoutMs,
     eventCount: audit.eventCount,
     ...(audit.lastEventType ? { lastEventType: audit.lastEventType } : {}),
     ...(audit.lastProgressAt !== null

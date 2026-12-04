@@ -49,6 +49,7 @@ describe("deployment contract", () => {
     ];
     const disabled = generateRuntimeArtifacts(contract, {}, {});
     expect(disabled.runtimeEnv).toContain("OPENGENI_SIGNUP_CHALLENGE_ENABLED=false");
+    expect(disabled.runtimeEnv).toContain("OPENGENI_SIGN_IN_CHALLENGE_ENABLED=false");
     expect(disabled.requiredEnvVars).not.toContain(keys[1]);
     const enabled = { OPENGENI_SIGNUP_CHALLENGE_ENABLED: "true" };
     const missing = generateRuntimeArtifacts(contract, {}, enabled);
@@ -75,6 +76,25 @@ describe("deployment contract", () => {
     expect(configured.helmValuesYaml).not.toContain("synthetic-private-key");
     expect(configured.summary).not.toHaveProperty("signupChallengeSecretKey");
     for (const key of keys) expect(configured.missingEnvVars).not.toContain(key);
+  });
+
+  test("Heedeo keys are optional and the secret key stays out of Helm values", () => {
+    const contract = contractForProfile("azure-existing-services", "managed-saas-staging");
+    expect(requiredRuntimeEnvVars(contract, {})).not.toContain("OPENGENI_HEEDEO_SECRET_KEY");
+    const configured = generateRuntimeArtifacts(
+      contract,
+      {},
+      {
+        OPENGENI_HEEDEO_PUBLISHABLE_KEY: "pk_synthetic-public",
+        OPENGENI_HEEDEO_SECRET_KEY: "sk_synthetic-private",
+        OPENGENI_HEEDEO_TIMEOUT_MS: "1500",
+      },
+    );
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_SECRET_KEY=sk_synthetic-private");
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_PUBLISHABLE_KEY=pk_synthetic-public");
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_TIMEOUT_MS=1500");
+    expect(configured.helmValuesYaml).not.toContain("sk_synthetic-private");
+    expect(configured.missingEnvVars).not.toContain("OPENGENI_HEEDEO_SECRET_KEY");
   });
 
   test("ships valid built-in profiles", () => {
@@ -184,6 +204,40 @@ describe("deployment contract", () => {
     expect(plan.requiredSecretKeys).toContain(
       "opengeni-migrations/OPENGENI_MIGRATIONS_DATABASE_URL",
     );
+  });
+
+  test("single-node bootstrap commands are ones kubectl accepts", () => {
+    // kubectl rejects --from-env-file combined with --from-file or
+    // --from-literal, which left Garage (and OpenSandbox's runtime keys)
+    // without their Secret.
+    for (const backend of ["selfhosted", "opensandbox"] as const) {
+      const contract = parseDeploymentContract({
+        ...deploymentProfiles["single-node-kubernetes"],
+        sandbox: { ...deploymentProfiles["single-node-kubernetes"].sandbox, backend },
+      });
+      const commands = stackPlanFor(contract).deployCommands;
+      for (const command of commands.filter((entry) => entry.includes("--from-env-file"))) {
+        expect(command).not.toMatch(/--from-file|--from-literal/);
+      }
+      expect(commands).toContain(
+        "kubectl -n opengeni apply -k .agent/generated/single-node/secrets",
+      );
+      const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
+      if (backend === "opensandbox") {
+        // kubectl encodes the values (no hand-built JSON), and an unset
+        // variable stops the command instead of saving an empty key.
+        expect(patch).toContain(
+          '--from-literal=OPENGENI_OPENSANDBOX_API_KEY="${OPENGENI_OPENSANDBOX_API_KEY:?}"',
+        );
+        expect(patch).toContain("--patch-file /dev/stdin");
+        expect(patch).not.toMatch(/ -p /);
+        expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
+          commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
+        );
+      } else {
+        expect(patch).toBeUndefined();
+      }
+    }
   });
 
   test("models Azure managed profile with external Temporal/NATS and Azure Blob storage", () => {
@@ -986,6 +1040,16 @@ describe("deployment contract", () => {
         OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET: "google-login-secret",
         OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID: "github-login-staging",
         OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET: "github-login-secret",
+        OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID: "ai.example.signin",
+        OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID: "APPLE-TEAM",
+        OPENGENI_MANAGED_AUTH_APPLE_KEY_ID: "APPLE-KEY",
+        OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER: "ai.example.app",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-login-staging",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nmicrosoft\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
         OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: testEnvironmentsEncryptionKey,
         OPENGENI_INTEGRATIONS_ENABLED: "true",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "integration-state",
@@ -1045,6 +1109,27 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID=github-login-staging",
     );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID=ai.example.signin",
+    );
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID=APPLE-TEAM");
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_MANAGED_AUTH_APPLE_KEY_ID=APPLE-KEY");
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER=ai.example.app",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID=microsoft-login-staging",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT=${"ab".repeat(32)}`,
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nmicrosoft\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.helmValuesYaml).not.toContain("PRIVATE KEY");
     expect(artifacts.runtimeEnv).not.toContain("OPENGENI_ACCESS_KEY=");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_PRODUCT_ACCESS_MODE=managed");
     expect(artifacts.runtimeEnv).toContain(
@@ -1702,29 +1787,13 @@ describe("deployment contract", () => {
     const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
       OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED: "true",
       OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED: "true",
-      OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-      OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
     });
     expect(configured.runtimeEnv).toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=true");
     expect(configured.runtimeEnv).toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=true");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_DISCOVERY_ENABLED=false");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=false");
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=false",
-    );
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=true",
-    );
     expect(configured.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=");
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
   });
 

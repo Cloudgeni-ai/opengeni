@@ -28,6 +28,8 @@ import {
   SITE_DRAG_TYPE,
 } from "@opengeni/react/app/components/rail/site-session-group-heading";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
+import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
+import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -43,7 +45,7 @@ import {
 } from "@opengeni/react/ui/dropdown-menu";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { pathHasAppPage } from "@/lib/onboarding-return";
-import { appPageLocation, appPagePathname } from "./app-page-location";
+import { appPageLocation, appPagePathname, appRowActive } from "./app-page-location";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "./group-menu";
 import { inAppLinkPath } from "./in-app-link";
 import { IconMenu, SidebarIcon, useLinkIcon } from "./sidebar-icons";
@@ -86,6 +88,11 @@ type RowActions = {
   groups?: readonly SidebarGroupChoice[];
   /** An item's group, or null at the top level. */
   parentOf?: (id: string) => string | null;
+  /**
+   * Archive an app from this person's sidebar, as its row in the Sessions
+   * list does. Its link stays saved and shows again once it's restored.
+   */
+  archive?: ((appId: string, label: string) => void) | undefined;
 };
 
 /** Whether this person edits the item itself (their own), rather than hiding it. */
@@ -169,12 +176,24 @@ function RowMenu({ item, actions }: { item: ResolvedSidebarItem; actions: RowAct
           </DropdownMenuItem>
         ) : null}
         {actions.canChange ? (
-          <>
-            <DropdownMenuItem onSelect={() => actions.change([{ op: "remove", itemId: item.id }])}>
-              {item.origin === "workspace" ? "Hide" : "Remove"}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
+          <DropdownMenuItem onSelect={() => actions.change([{ op: "remove", itemId: item.id }])}>
+            {item.type === "app" ? "Unpin" : item.origin === "workspace" ? "Hide" : "Remove"}
+          </DropdownMenuItem>
+        ) : null}
+        {item.type === "app" && actions.archive ? (
+          <DropdownMenuItem onSelect={() => actions.archive?.(item.appId, item.label)}>
+            Archive
+          </DropdownMenuItem>
+        ) : null}
+        {item.type === "app" ? (
+          <AppBadgeMuteItem
+            workspaceId={rail.workspaceId}
+            appId={item.appId}
+            separated={!(actions.canChange || actions.archive)}
+          />
+        ) : null}
+        {actions.canChange || (item.type === "app" && actions.archive) ? (
+          <DropdownMenuSeparator />
         ) : null}
         <DropdownMenuItem
           onSelect={() => {
@@ -473,7 +492,13 @@ function AppRow({
 }) {
   const rail = useRail();
   const location = appPageLocation(path);
-  const active = pathname === appPagePathname(workspaceId, appId, location.splat);
+  const active = appRowActive(pathname, workspaceId, appId, location.splat);
+  // The app is open on any of its pages, or in its Site view.
+  const badge = useAppBadge(workspaceId, appId, {
+    active:
+      pathname.startsWith(appPagePathname(workspaceId, appId)) ||
+      pathname.startsWith(`/workspaces/${workspaceId}/sites/${appId}`),
+  });
   return (
     <div className="relative">
       <Link
@@ -481,15 +506,52 @@ function AppRow({
         params={{ workspaceId, appId, _splat: location.splat }}
         search={location.at ? { at: location.at } : {}}
         data-active={active ? "true" : undefined}
+        aria-label={badge ? countBadgeAriaLabel(label, badge.count, badge.dot) : undefined}
         className={cn(ROW, menu && "pr-8", indent && "pl-4")}
         onClick={() => rail.setDrawerOpen(false)}
         draggable={false}
       >
         <SidebarIcon name={icon} fallback={AppWindowIcon} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
+        {badge ? <CountBadge count={badge.count} dot={badge.dot} /> : null}
       </Link>
       {menu}
     </div>
+  );
+}
+
+/**
+ * Mute or unmute an app's sidebar badge, for this person only. Shown only
+ * for an app with badge rules; `separated` adds the separator the menu would
+ * otherwise lack before Customize sidebar.
+ */
+function AppBadgeMuteItem({
+  workspaceId,
+  appId,
+  separated,
+}: {
+  workspaceId: string;
+  appId: string;
+  separated: boolean;
+}) {
+  const badge = useAppBadge(workspaceId, appId);
+  if (!badge) return null;
+  return (
+    <>
+      <DropdownMenuItem
+        data-app-badge-mute={appId}
+        onSelect={() =>
+          void badge.setMuted(!badge.muted).catch((error: unknown) =>
+            toast.error(badge.muted ? "Couldn't unmute the badge." : "Couldn't mute the badge.", {
+              description: userErrorText(error),
+            }),
+          )
+        }
+      >
+        {badge.muted ? "Unmute badge" : "Mute badge"}
+      </DropdownMenuItem>
+      {separated ? <DropdownMenuSeparator /> : null}
+    </>
   );
 }
 
@@ -750,11 +812,63 @@ export function CustomizeRow() {
   );
 }
 
+/**
+ * Apps just archived from the sidebar on this page. Their links leave the
+ * layout the server returns, so the Sessions list's Apps section counts them as
+ * still in the sidebar until its own read shows them archived (never both
+ * places). Each entry lasts only that long, or until the app's link is back.
+ */
+export const appsArchivedFromSidebar = new Set<string>();
+const ARCHIVED_BRIDGE_MS = 30_000;
+
+/**
+ * Archive for app rows: the same personal sidebar archive as the app's row in
+ * the Sessions list, so it leaves both places. Absent where the client
+ * predates it.
+ */
+export function useSidebarAppArchive(
+  workspaceId: string,
+  reload: () => void,
+): RowActions["archive"] {
+  const { client } = useAppContext();
+  if (typeof client.updateSiteSidebarState !== "function") return undefined;
+  const run = (appId: string, label: string, archived: boolean): void => {
+    if (archived) {
+      const key = appId.toLowerCase();
+      appsArchivedFromSidebar.add(key);
+      setTimeout(() => appsArchivedFromSidebar.delete(key), ARCHIVED_BRIDGE_MS);
+    }
+    void client
+      .updateSiteSidebarState(workspaceId, appId, { archived })
+      .then(() => {
+        if (!archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
+        reload();
+        toast.success(archived ? "App archived" : "App restored", {
+          ...(archived
+            ? {
+                description: "Hidden from your sidebar only.",
+                duration: 8000,
+                action: { label: "Undo", onClick: () => run(appId, label, false) },
+              }
+            : {}),
+        });
+      })
+      .catch((error: unknown) => {
+        if (archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
+        toast.error(archived ? `Couldn't archive ${label}.` : `Couldn't restore ${label}.`, {
+          description: userErrorText(error),
+        });
+      });
+  };
+  return (appId, label) => run(appId, label, true);
+}
+
 export function SidebarLayoutSection() {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, update } = useSidebarLayout(rail.workspaceId);
+  const { layout, update, reload } = useSidebarLayout(rail.workspaceId);
+  const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
   // a group opens by itself, as before, and the person can still close it.
@@ -786,9 +900,15 @@ export function SidebarLayoutSection() {
   };
   if (rail.isMobile) {
     const items = flattenSidebarItemsForMobile(shownItems);
-    const actions: RowActions = { change, canChange: false, renaming: null, setRenaming };
+    const actions: RowActions = {
+      change,
+      canChange: false,
+      renaming: null,
+      setRenaming,
+      archive,
+    };
     return (
-      <nav aria-label="Workspace links" className="mt-2 grid gap-0.5 px-2" data-sidebar-layout>
+      <nav aria-label="Workspace links" className="mt-0.5 grid gap-0.5 px-2" data-sidebar-layout>
         {items.map((item) => (
           <ChildRows
             key={item.id}
@@ -827,11 +947,12 @@ export function SidebarLayoutSection() {
     neighbors,
     groups,
     parentOf,
+    archive,
   };
   return (
     <nav
       aria-label="Workspace links"
-      className="group/layout mt-2 grid gap-0.5 px-2"
+      className="group/layout mt-0.5 grid gap-0.5 px-2"
       data-sidebar-layout
     >
       {shownItems.map((item) => {

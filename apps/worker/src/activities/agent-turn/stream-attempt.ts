@@ -98,7 +98,12 @@ import {
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { type MintedRunGitCredentials, type MintedSandboxCodemodeToken } from "../environment";
 import { withFirstPartyTools } from "../goals";
-import { reducedWorkspaceSaveNote, turnInput, unseenSandboxStopNote } from "../run-input";
+import {
+  reducedWorkspaceSaveNote,
+  turnExecutionInterrupted,
+  turnInput,
+  unseenSandboxStopNote,
+} from "../run-input";
 import { createRuntimeBatcher, currentActivityContext, nextStreamEvent } from "../streaming";
 import type {
   TurnActivityServices as ActivityServices,
@@ -361,6 +366,7 @@ export type TurnStreamAttemptDeps = {
     initiatingHumanSubjectId: string | null;
     id: string;
     executionGeneration: number;
+    resumedFromPause?: true | undefined;
     model: string;
     source?: string;
   };
@@ -704,7 +710,10 @@ export async function runTurnStreamAttempt(
         }
         return false;
       });
-      const workspaceRecoveryNote = await getSandboxRecoveryDiscontinuity(
+      // The three optional recovery reads are independent: they start
+      // together, and the discontinuity read (the only one that can fail the
+      // turn) is still awaited first.
+      const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(
         db,
         input.workspaceId,
         input.sessionId,
@@ -712,20 +721,20 @@ export async function runTurnStreamAttempt(
       );
       // Repeated each turn while the latest save is a reduced one; a turn
       // never fails because this optional notice could not be read.
-      const reducedSave = await (async () =>
+      const reducedSaveRead = (async () =>
         await readSandboxReducedSave(db, input.workspaceId, input.sessionId))().catch(() => null);
-      const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
       // A managed sandbox stopped (or lost) since the model's last output is
       // replaced from its saved /workspace: say so once, before the model
       // relies on anything outside it. Not for compaction maintenance, which
       // writes no model output. Optional: never fails a turn.
       const stopBackend = activeSandboxBackend ?? groupBoxBackend;
-      const unseenStop =
+      const unseenStopRead =
         stopBackend !== "none" &&
         stopBackend !== "selfhosted" &&
         stopBackend !== "local" &&
         turn.source !== "compaction"
-          ? await readUnseenSandboxStop(db, input.workspaceId, input.sessionId).catch(
+          ? (async () =>
+              await readUnseenSandboxStop(db, input.workspaceId, input.sessionId))().catch(
               (error: unknown) => {
                 try {
                   observability.warn?.("sandbox stop notice read failed", {
@@ -739,6 +748,10 @@ export async function runTurnStreamAttempt(
               },
             )
           : null;
+      const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
+      const reducedSave = await reducedSaveRead;
+      const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
+      const unseenStop = unseenStopRead ? await unseenStopRead : null;
       const sandboxStopNote = unseenStop ? unseenSandboxStopNote(unseenStop) : undefined;
       const prepared = await turnInput(db, runtime, agent, trigger, {
         turnId: activeTurnId,
@@ -746,7 +759,7 @@ export async function runTurnStreamAttempt(
           accountId: input.accountId,
           subjectId: fileAuthoritySubjectId,
         },
-        recovering: turn.executionGeneration > 1,
+        recovering: turnExecutionInterrupted(turn),
         ...(workspaceRecoveryNote ? { workspaceRecoveryNote } : {}),
         ...(workspaceSaveNote ? { workspaceSaveNote } : {}),
         ...(sandboxStopNote ? { sandboxStopNote } : {}),
@@ -3194,7 +3207,6 @@ export async function runTurnStreamAttempt(
   ];
   const openSuffixResume = await settleOpenSuffixResumeIfNeeded({
     additionalApprovals: pendingProgrammaticApprovals,
-    programmaticApprovalAcknowledged,
     db,
     agent,
     accountId: input.accountId,

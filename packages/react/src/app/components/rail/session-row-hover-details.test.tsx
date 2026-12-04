@@ -126,7 +126,7 @@ describe("SessionRowHoverDetails", () => {
     expect(text).not.toContain("2 failed");
     expect(text).not.toContain("0 queued");
     expect(text).toContain("Maja Berg");
-    expect(text).toContain("Updated 4 min ago");
+    expect(text).toContain("Updated 4\u00a0min ago");
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
     );
@@ -302,7 +302,7 @@ describe("SessionRowHoverDetails", () => {
           },
         }),
       ).textContent,
-    ).toContain("Waiting for pull_request.opened from GitHub");
+    ).toContain("Waiting for “Pull request opened” from GitHub");
     // A paused schedule, or a one-time schedule whose time passed, is not upcoming.
     expect(
       render(entry({ hasSchedules: true, hasUpcomingSchedules: false })).textContent,

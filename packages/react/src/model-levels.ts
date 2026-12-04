@@ -34,17 +34,25 @@ export type ModelLevel = {
   /** Reasoning effort this level runs at. */
   effort: ReasoningEffort;
   /**
-   * Offer Ultrafast on this level. It still appears only when the catalog says
-   * this model can run Ultrafast, and it always takes a deliberate gesture.
+   * `true` offers Ultrafast on this level. It still appears only when the
+   * catalog says this model can run Ultrafast, and it always takes a deliberate
+   * gesture.
+   *
+   * `"always"` runs this level at Ultrafast whenever the catalog says its model
+   * can, and at standard speed otherwise. The level looks like any plain level:
+   * there is no hold gesture, hint, cost or Ultrafast mark, and a chat on its
+   * model and effort shows as this level at either speed.
    */
-  ultrafast?: boolean | undefined;
+  ultrafast?: boolean | "always" | undefined;
 };
 
 export type ModelLevelState = {
   level: ModelLevel;
   row: ClientPickerModelRow;
-  /** Ultrafast is allowed by the host and runnable for this model. */
+  /** Ultrafast is offered behind the hold gesture: allowed by the host and runnable for this model. */
   ultrafastAvailable: boolean;
+  /** The speed picking this level runs without the gesture: "ultrafast" on an `"always"` level whose model can run it. */
+  latencyMode: LatencyMode;
   /** What Ultrafast costs on this level ("8× usage"), or null when unknown or unavailable. */
   ultrafastCost: string | null;
 };
@@ -58,6 +66,12 @@ export type ModelLevelsView = {
   ultrafast: boolean;
   /** The chat's own model and effort, for the state outside the levels. */
   customLabel: string;
+  /**
+   * The same as its whole parts, model first, then effort when it has one
+   * ("Small", "Medium"), for layouts that wrap between them and for a
+   * screen reader's value.
+   */
+  customParts: string[];
   /** What Ultrafast costs on the chat's level, or null. */
   ultrafastCost: string | null;
 };
@@ -84,12 +98,13 @@ export function modelLevelsView(t: OpenGeniText, input: ModelLevelsInput): Model
   for (const level of input.levels) {
     const row = findPickerRow(rows, level.model);
     if (!row?.selectable) continue;
-    const ultrafastAvailable =
-      level.ultrafast === true && runnableLatencyModesForModel(row.catalog).includes("ultrafast");
+    const runsUltrafast = runnableLatencyModesForModel(row.catalog).includes("ultrafast");
+    const ultrafastAvailable = level.ultrafast === true && runsUltrafast;
     levels.push({
       level,
       row,
       ultrafastAvailable,
+      latencyMode: level.ultrafast === "always" && runsUltrafast ? "ultrafast" : "standard",
       ultrafastCost: ultrafastAvailable ? ultrafastCost(row, input.ultrafastUsageHint) : null,
     });
   }
@@ -104,24 +119,26 @@ export function modelLevelsView(t: OpenGeniText, input: ModelLevelsInput): Model
       coerceReasoningEffortForModel(row.catalog, level.effort) === effort,
   );
   const onLevel = index >= 0 ? levels[index]! : null;
+  const parts = customParts(t, input, current);
   return {
     levels,
     index,
     ultrafast: onLevel?.ultrafastAvailable === true && input.latencyMode === "ultrafast",
-    customLabel: customLabel(t, input, current),
+    customLabel: parts.join(" · "),
+    customParts: parts,
     ultrafastCost: onLevel?.ultrafastCost ?? null,
   };
 }
 
-/** "Small · Medium": the chat's own model, short, with its effort when it has one. */
-function customLabel(
+/** ["Small", "Medium"]: the chat's own model, short, with its effort when it has one. */
+function customParts(
   t: OpenGeniText,
   input: ModelLevelsInput,
   row: ClientPickerModelRow | null,
-): string {
+): string[] {
   const name = row ? (row.shortLabel ?? row.label) : modelDisplayName(input.model);
-  if (row && !modelOffersEffortChoice(row.catalog)) return name;
-  return `${name} · ${labelReasoningEffort(t, input.effort)}`;
+  if (row && !modelOffersEffortChoice(row.catalog)) return [name];
+  return [name, labelReasoningEffort(t, input.effort)];
 }
 
 function ultrafastCost(row: ClientPickerModelRow, usageHint: string | undefined): string | null {
@@ -139,8 +156,9 @@ export type ModelLevelChoice = {
 };
 
 /**
- * The policy a level runs. Ultrafast holds only on a level that offers it;
- * every other choice runs at standard speed.
+ * The policy a level runs. `ultrafast` (the hold gesture) holds only on a level
+ * that offers it; otherwise the level runs its own speed, which is Ultrafast
+ * only on an `"always"` level whose model can run it.
  */
 export function modelLevelChoice(
   view: ModelLevelsView,
@@ -152,6 +170,6 @@ export function modelLevelChoice(
   return {
     model: state.level.model,
     effort: coerceReasoningEffortForModel(state.row.catalog, state.level.effort),
-    latencyMode: ultrafast && state.ultrafastAvailable ? "ultrafast" : "standard",
+    latencyMode: ultrafast && state.ultrafastAvailable ? "ultrafast" : state.latencyMode,
   };
 }

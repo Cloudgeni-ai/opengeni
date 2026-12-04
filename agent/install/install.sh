@@ -18,6 +18,8 @@
 # online across logouts and reboots. `opengeni-agent run` is the explicit
 # foreground mode. Re-running a same-version installer adds the new connection
 # without interrupting existing links or commands; a real upgrade restarts once.
+# Re-running it without a connection restarts an agent already running from the
+# replaced binary (service or hand-started) and starts none that was not.
 #
 # Environment overrides (all optional):
 #   OPENGENI_INSTALL_BASE_URL  Release asset base URL. Default:
@@ -1026,10 +1028,11 @@ main() {
   if interaction_runtime="$(stage_interaction_companions "$asset")"; then
     log "verified the complete version-coherent browser/computer runtime"
   else
-    # Compatibility with releases predating the interaction runtime. A future
-    # release that publishes one helper publishes both or fails above.
+    # No separate helpers: a deployment's baked agent embeds them (and writes
+    # them out on first use), and releases before the interaction runtime have
+    # none. A source that publishes one helper publishes both or fails above.
     interaction_runtime=""
-    log "this release predates the packaged browser/computer runtime"
+    log "no separate browser/computer runtime to install for this agent"
   fi
 
   install_dir="$(resolve_install_dir)"
@@ -1110,6 +1113,25 @@ connection_failed() {
   die 9 "machine connection failed (opengeni-agent connect exited with status $1); the background agent was not changed"
 }
 
+# A re-install that replaced the binary restarts an agent already running from
+# the old one, whether its service manager or a person started it. It never
+# starts an agent that was not running. Success means one was restarted.
+# Returns 0 when the running agent was restarted, 1 when none runs (or the
+# binary did not change), and 2 when an agent runs but could not be restarted.
+restart_running_agent() {
+  _restart_bin="$1"
+  [ "$OPENGENI_AGENT_WAS_UPGRADED" = "1" ] || return 1
+  _restart_status=0
+  log "restarting opengeni-agent if it is running…"
+  _restart_out=$("$_restart_bin" restart 2>&1) || _restart_status=$?
+  # 3: no agent is running, which needs no message.
+  [ "$_restart_status" -eq 3 ] && return 1
+  [ -n "$_restart_out" ] && printf '%s\n' "$_restart_out"
+  [ "$_restart_status" -eq 0 ] && return 0
+  log "the running agent keeps the earlier version until it is restarted"
+  return 2
+}
+
 # Connect and leave the machine online in the background.
 finish() {
   _bin="$1"
@@ -1168,8 +1190,19 @@ finish() {
     return 0
   fi
 
+  _restarted=0
+  restart_running_agent "$_bin" || _restarted=$?
+  if [ "$_restarted" -eq 0 ]; then
+    printf '%s\n' "Status, foreground mode, uninstall, and more: $_bin --help"
+    return 0
+  fi
+
   printf '%s\n' "Opengeni Runner installed."
-  if [ -n "$_enroll_env" ]; then
+  if [ "$_restarted" -eq 2 ]; then
+    # The running agent is already connected; it only needs a restart, and
+    # `restart` printed how for this agent (app, service or by hand).
+    printf '%s\n' "Next: restart the running opengeni-agent as described above."
+  elif [ -n "$_enroll_env" ]; then
     printf '%s\n' "Next: $_enroll_env $_bin connect && $_bin start"
   else
     printf '%s\n' "Next: $_bin connect && $_bin start"

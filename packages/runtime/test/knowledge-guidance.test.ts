@@ -9,11 +9,7 @@ import {
   coreInstructions,
   inspectPersistentAgentInstructions,
 } from "../src";
-import {
-  KNOWLEDGE_GUIDANCE,
-  KNOWLEDGE_GUIDANCE_RETRIEVAL_EXPERIMENT,
-  knowledgeGuidance,
-} from "../src/agent-instructions/modules/knowledge";
+import { KNOWLEDGE_GUIDANCE, knowledgeGuidance } from "../src/agent-instructions/modules/knowledge";
 
 test.each([undefined, "CUSTOM PERSONA", "CUSTOM {{core}} PERSONA"])(
   "behavior storage routing is present without existing governance (template=%s)",
@@ -132,7 +128,7 @@ test.each([false, true])(
       "settled incident lessons",
       "live status and interim rounds",
       "before work that depends on prior decisions",
-      "skip unrelated searches",
+      "skip general-knowledge questions",
       "settings permission",
       "Off prevents authoring but allows retrieval",
     ])
@@ -142,20 +138,21 @@ test.each([false, true])(
 );
 
 test("standing Knowledge guidance stays within its reviewed prompt budget", () => {
-  expect(KNOWLEDGE_GUIDANCE.join(" ").length).toBeLessThan(2600);
+  // The earlier 2,600-character budget plus the 600 characters reviewed for
+  // the retrieval guidance.
+  expect(KNOWLEDGE_GUIDANCE.join(" ").length).toBeLessThan(3200);
 });
 
-describe("knowledge retrieval guidance experiment", () => {
-  const added = [
+describe("knowledge retrieval guidance", () => {
+  const retrieval = [
     "before answering about this workspace's own projects, systems, people, hosts, ports or policies",
     "before acting on a correction or forget request",
     "skip general-knowledge questions",
     "a forget request archives it with knowledge_archive, never blanks it",
-    'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with skill_save, or instruction_policy_save for a workspace rule, without asking first; Review first saves it as pending.',
+    'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending.',
   ];
 
   function modular(
-    experiment: boolean,
     unavailable: FirstPartyMcpToolName[] = [],
     skills: "read" | "manage" = "manage",
   ) {
@@ -172,26 +169,11 @@ describe("knowledge retrieval guidance experiment", () => {
       ...(unavailable.length
         ? { toolAvailability: { unavailable: unavailable as FirstPartyMcpToolName[] } }
         : {}),
-      ...(experiment ? { experiments: { knowledgeRetrievalGuidance: true } } : {}),
     }).composed;
   }
 
-  test("is absent from both compositions when the flag is off", () => {
-    const legacy = inspectPersistentAgentInstructions(
-      testSettings({ sandboxBackend: "none" }),
-      {},
-    ).composed;
-    for (const prompt of [legacy, modular(false)]) {
-      expect(prompt).toContain(KNOWLEDGE_GUIDANCE[1]!);
-      for (const text of added) expect(prompt).not.toContain(text);
-    }
-  });
-
-  test("the deployment flag switches both compositions", () => {
-    const settings = testSettings({
-      sandboxBackend: "none",
-      experimentKnowledgeRetrievalGuidance: true,
-    });
+  test("is in both compositions", () => {
+    const settings = testSettings({ sandboxBackend: "none" });
     const legacy = inspectPersistentAgentInstructions(settings, {}).composed;
     const configured = inspectPersistentAgentInstructions(settings, {
       agentConfig: {
@@ -204,34 +186,24 @@ describe("knowledge retrieval guidance experiment", () => {
         source: "request",
       },
     }).composed;
-    for (const prompt of [legacy, configured, modular(true)]) {
-      for (const text of added) expect(prompt).toContain(text);
+    for (const prompt of [legacy, configured, modular()]) {
+      for (const text of retrieval) expect(prompt).toContain(text);
       expect(prompt).not.toContain("skip unrelated searches");
       expect(prompt.split("Choose durable storage by purpose")).toHaveLength(2);
     }
   });
 
-  test("every-tool rendering equals the shared experiment constant", () => {
-    expect(knowledgeGuidance(() => true, { retrievalExperiment: true, skillSave: true })).toEqual([
-      ...KNOWLEDGE_GUIDANCE_RETRIEVAL_EXPERIMENT,
-    ]);
-    expect(coreInstructions(undefined, undefined, { knowledgeRetrievalGuidance: true })).toEqual(
-      expect.arrayContaining([...KNOWLEDGE_GUIDANCE_RETRIEVAL_EXPERIMENT]),
-    );
+  test("every-tool rendering equals the shared constant", () => {
+    expect(knowledgeGuidance(() => true, { skillSave: true })).toEqual(KNOWLEDGE_GUIDANCE);
+    expect(coreInstructions()).toEqual(expect.arrayContaining(KNOWLEDGE_GUIDANCE));
   });
 
   test("never names an unavailable tool", () => {
-    const prompt = modular(true, ["knowledge_archive", "instruction_policy_save"], "read");
+    const prompt = modular(["knowledge_archive", "instruction_policy_save"], "read");
     expect(prompt).not.toContain("knowledge_archive");
     expect(prompt).not.toContain("instruction_policy_save");
     expect(prompt).not.toContain("skill_save");
     expect(prompt).not.toContain("standing preference");
     expect(prompt).toContain("A correction updates the matching entry.");
-  });
-
-  test("stays a small addition to the reviewed budget", () => {
-    const base = KNOWLEDGE_GUIDANCE.join(" ").length;
-    const variant = KNOWLEDGE_GUIDANCE_RETRIEVAL_EXPERIMENT.join(" ").length;
-    expect(variant - base).toBeLessThan(600);
   });
 });

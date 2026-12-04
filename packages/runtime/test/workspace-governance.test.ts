@@ -216,7 +216,6 @@ describe("exact-attempt workspace governance prompt", () => {
       expect(after).not.toContain(snapshot.id);
     }
     // Revision identity and frozen retrieval authority remain model-visible.
-    expect(after).toContain(original.companyProfile.profile!.id);
     expect(after).toContain(original.instructionPolicy.entries[0]!.revisionId);
     expect(after).toContain(original.preferences.descriptors[0]!.retrievalHandle);
     const settings = testSettings({ sandboxBackend: "none" });
@@ -238,12 +237,6 @@ describe("exact-attempt workspace governance prompt", () => {
     };
     const before = renderWorkspaceGovernanceContext(original);
     const changes: Array<(next: typeof original) => void> = [
-      (next) => {
-        next.companyProfile.profile!.profile.mission = "New mission";
-      },
-      (next) => {
-        next.companyProfile.profile!.activationVersion += 1;
-      },
       (next) => {
         next.instructionPolicy.entries[0]!.content = "New charter";
       },
@@ -293,9 +286,6 @@ describe("exact-attempt workspace governance prompt", () => {
     });
     const instructions = agent.instructions;
     const ordered = [
-      "COMPANY_IDENTITY_SENTINEL",
-      "COMPANY_PRODUCT_SENTINEL",
-      "COMPANY_GOAL_SENTINEL",
       "ORG_PREF_SENTINEL descriptor sentinel",
       "CHARTER_SENTINEL",
       "GLOBAL_POLICY_SENTINEL",
@@ -345,22 +335,41 @@ describe("exact-attempt workspace governance prompt", () => {
     expect(withEmptyCompanySnapshot).not.toContain("Active organization and workspace governance");
   });
 
-  test("retains a legacy list-only profile until an owner explicitly replaces it", () => {
-    const companyProfile = companyProfileSnapshot();
-    if (!companyProfile.profile) throw new Error("expected a company profile fixture");
-    companyProfile.profile.profile.identity = null;
-    companyProfile.profile.profile.mission = null;
+  test("never renders the retired organization profile, whatever it holds", () => {
     const instructionPolicy = policySnapshot([
       policyEntry({ kind: "charter", scope: "global", content: "CHARTER_SENTINEL" }),
     ]);
-
-    const governance = renderWorkspaceGovernanceContext({ companyProfile, instructionPolicy });
-
-    expect(governance).toContain("CHARTER_SENTINEL");
-    expect(governance).toContain("COMPANY_PRODUCT_SENTINEL");
-    expect(governance).toContain("COMPANY_GOAL_SENTINEL");
-    expect(governance).toContain("retained compatibility context");
-    expect(governance).toContain("Company-profile snapshot evidence");
+    const preferences = preferenceSnapshot([descriptor("workspace", "WORKSPACE")]);
+    const without = renderWorkspaceGovernanceContext({ instructionPolicy, preferences });
+    const listOnly = companyProfileSnapshot();
+    listOnly.profile!.profile.identity = null;
+    listOnly.profile!.profile.mission = null;
+    for (const companyProfile of [companyProfileSnapshot(), listOnly]) {
+      const governance = renderWorkspaceGovernanceContext({
+        instructionPolicy,
+        preferences,
+        companyProfile,
+      });
+      expect(governance).toBe(without);
+      for (const retired of [
+        "COMPANY_IDENTITY_SENTINEL",
+        "COMPANY_PRODUCT_SENTINEL",
+        "COMPANY_GOAL_SENTINEL",
+        "Organization identity",
+        "Company-profile snapshot evidence",
+        "Active organization and workspace governance",
+        companyProfile.profile!.id,
+      ]) {
+        expect(governance).not.toContain(retired);
+      }
+    }
+    // A profile alone is no governance at all.
+    expect(
+      renderWorkspaceGovernanceContext({
+        instructionPolicy: policySnapshot([]),
+        companyProfile: companyProfileSnapshot(),
+      }),
+    ).toBeNull();
   });
 
   test("can omit the company profile for a contained child without weakening rules or descriptors", () => {

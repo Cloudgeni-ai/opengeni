@@ -323,7 +323,7 @@ install_from_deb_cache() {
   local status=0
   sudo apt-get install -y --no-install-recommends --no-download \
     -o Dir::Cache::archives="${DEB_DIR}" "$@" || status=$?
-  if [ "${status}" -ne 0 ]; then
+  if [ "${status}" -ne 0 ] && [ "${deb_cache_refresh:-true}" = "true" ]; then
     timeout --kill-after="${KILL_AFTER_SECONDS}s" 120s sudo apt-get update || true
     status=0
     sudo apt-get install -y --no-install-recommends --no-download \
@@ -368,15 +368,31 @@ install_from_network() {
 
 # Installs the given packages from the deb cache, then succeeds when nothing
 # the browsers need is missing any more.
+#
+# "Missing" is apt's own simulation, so it also lists installed packages that a
+# package list refresh (in install_from_deb_cache or fill_deb_cache) has just
+# made upgradable, and their upgraded dependencies. Those were not in the list
+# installed first, so install what is still listed from the cache once more,
+# offline, before anything falls back to the network: a single slow archive
+# mirror otherwise spends the whole budget on a few upgrades.
 install_from_cache_and_check() {
-  local remaining
+  local remaining pass deb_cache_refresh=true
   install_from_deb_cache "$@" || return 1
-  remaining="$(missing_packages ${deps_browsers})" || return 1
-  still_missing="${remaining}"
-  if [ -n "${remaining}" ]; then
-    return 1
-  fi
-  echo "Installed the browser system packages from the deb cache."
+  for pass in 1 2; do
+    remaining="$(missing_packages ${deps_browsers})" || return 1
+    still_missing="${remaining}"
+    if [ -z "${remaining}" ]; then
+      echo "Installed the browser system packages from the deb cache."
+      return 0
+    fi
+    [ "${pass}" -eq 1 ] || return 1
+    echo "Still listed after the deb cache install: $(xargs <<<"${remaining}"); installing them from the deb cache too."
+    # The lists are already fresh (that is what made these upgradable), so
+    # this pass never refreshes them: if the cache holds other versions, it
+    # fails at once and the cache fill takes over, inside the budget.
+    deb_cache_refresh=false
+    install_from_deb_cache ${remaining} || return 1
+  done
 }
 
 install_system_packages() {
@@ -411,10 +427,28 @@ install_system_packages() {
 }
 
 # Every shared library the installed browsers link resolves on this host.
+# Each browser loads the libraries it bundles from its own directories (an
+# $ORIGIN rpath or its launcher's LD_LIBRARY_PATH), so ldd looks there as well:
+# otherwise a bundled library (Firefox's libmozgtk.so and its own newer NSS,
+# the WebKit libraries) reads as missing. A library that neither the browser
+# nor the host provides still fails.
 browser_libraries_resolve() {
-  local unresolved
-  unresolved="$(find "${BROWSERS_DIR}" -type f \( -perm -u+x -o -name '*.so*' \) -print0 2>/dev/null \
-    | xargs -0 -r ldd 2>/dev/null | grep 'not found' | sort -u)"
+  local unresolved="" browser_dir own_dirs library_path
+  for browser_dir in "${BROWSERS_DIR}"/*/; do
+    browser_dir="${browser_dir%/}"
+    [ -d "${browser_dir}" ] || continue
+    own_dirs="$(find "${browser_dir}" -type f -name '*.so*' -printf '%h\n' 2>/dev/null | sort -u | paste -sd: -)"
+    # Never an empty entry: the dynamic linker reads one as the current
+    # directory, which could hide a missing library.
+    library_path="${own_dirs}"
+    if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+      library_path="${library_path:+${library_path}:}${LD_LIBRARY_PATH}"
+    fi
+    unresolved+="$(find "${browser_dir}" -type f \( -perm -u+x -o -name '*.so*' \) -print0 2>/dev/null \
+      | LD_LIBRARY_PATH="${library_path}" xargs -0 -r ldd 2>/dev/null \
+      | grep 'not found')"$'\n'
+  done
+  unresolved="$(sed '/^$/d' <<<"${unresolved}" | sort -u)"
   if [ -n "${unresolved}" ]; then
     printf '%s\n' "${unresolved}"
     return 1

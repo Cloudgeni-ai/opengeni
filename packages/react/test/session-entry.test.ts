@@ -237,7 +237,18 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/machine-swap-copy.ts"))).toBe(true);
     // The new-chat controller resolves its model-level fallback without a renderer.
     expect(reactSources.some((id) => id.endsWith("/src/model-levels.ts"))).toBe(true);
-    expect(reactSources.length).toBe(68);
+    // The event projection reads the host's flag from a leaf React context, not the workbench.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/purchase-presentation.tsx"))).toBe(true);
+    expect(reactSources.some((id) => id.includes("/src/app/"))).toBe(false);
+    // One reuse window for reads mounting moments apart (a constant, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/mount-read-reuse.ts"))).toBe(true);
+    // The one relative-time rule the compact timeline stamps share (pure, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/ui/time-format.ts"))).toBe(true);
+    // Pure host wording for subscription and capacity failures, from their codes.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
+      true,
+    );
+    expect(reactSources.length).toBe(72);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

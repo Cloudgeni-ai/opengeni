@@ -13,6 +13,7 @@ import {
 import {
   appendSessionEvents,
   bindAuthorizedGitHubInstallationRepositories,
+  claimEventSourceFeed,
   claimRecordingTranscriptVersion,
   completeRecordingTranscriptVersion,
   createConnection,
@@ -27,17 +28,22 @@ import {
   deleteGitHubInstallationBinding,
   encryptEnvironmentValue,
   ensureExternalIdentity,
+  EVENT_DISPATCH_SETTLE_MS,
   eventOccurrenceProducerKey,
+  finishEventSourceFeedStep,
   getScheduledTask,
   GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   githubInstallationRouteKey,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
+  sessionListChangesFor,
+  wakeWorkspaceEventSourceFeeds,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { waitFor } from "@opengeni/testing/process";
 import {
   type FakeMcpEventsProfile,
   type FakeMcpEventsServer,
@@ -46,7 +52,11 @@ import {
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { dispatchDueEventTriggers } from "../src/event-trigger-dispatch";
+import {
+  dispatchDueEventTriggers,
+  startEventTriggerDispatchPump,
+  startWorkspaceFactWakes,
+} from "../src/event-trigger-dispatch";
 import {
   runPendingGitHubInstallationRepositoryResyncs,
   settleGitHubInstallationRepositorySyncs,
@@ -974,6 +984,224 @@ describe("event sources", () => {
       ].sort(),
     );
   });
+
+  test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {
+    const f = await fixture({ enabled: true });
+    // An organization API key acts for the workspace, not for a person.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Service orders" }),
+    });
+    expect(created.status).toBe(201);
+    const { source, signingSecret } = await f.json(created);
+    expect(signingSecret).toStartWith("whsec_");
+    expect(source).toMatchObject({
+      kind: "webhook",
+      adapter: "standard",
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "active",
+    });
+
+    // A custom webhook may wait for its app's secret, also without an owner.
+    const waiting = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Service alerts",
+        format: { signature: { scheme: "url_token" }, type: { path: "event" } },
+      }),
+    });
+    expect(waiting.status).toBe(201);
+    expect((await f.json(waiting)).source).toMatchObject({
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "blocked",
+      awaitingSigningSecret: true,
+    });
+
+    // Every member sees it and points automations at it.
+    const listed = await f.json(await f.app.request(f.sources, { headers: f.other.headers }));
+    expect(listed.sources.map((entry: any) => entry.id)).toContain(source.id);
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+    });
+    expect(automation.status).toBe(201);
+    const accepted = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      JSON.stringify({ type: "order.created", data: { id: "ord_1" } }),
+    );
+    expect(accepted.status).toBe(200);
+
+    // A member who is not an admin uses it but can't change it, and it has no
+    // owner to keep it private.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Mine now" }),
+    });
+    expect(renamed.status).toBe(403);
+    const hidden = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ visibility: "private" }),
+    });
+    expect(hidden.status).toBe(422);
+    const rename = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ name: "Orders" }),
+    });
+    expect(rename.status).toBe(200);
+    expect((await f.json(rename)).name).toBe("Orders");
+
+    // The database keeps an ownerless webhook shared with the workspace.
+    let refused: unknown;
+    try {
+      await shared.admin`update event_sources set visibility = 'private' where id = ${source.id}`;
+    } catch (error) {
+      refused = error;
+    }
+    expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
+  });
+
+  test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Latency" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    // Its own client, which LISTENs for the database's hints.
+    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const hints = sessionListChangesFor(listened.db)!;
+    let connected = false;
+    const release = hints.subscribeQueueWakes!((event) => {
+      if (event.type !== "wake") connected = event.type === "connected";
+    });
+    await waitFor(() => connected, { timeoutMs: 10_000 });
+    const starts: number[] = [];
+    let failNext = false;
+    const stop = startEventTriggerDispatchPump({
+      db: listened.db,
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence) => {
+        if (occurrence.taskId !== automation.id) return;
+        starts.push(Date.now());
+        if (failNext) {
+          failNext = false;
+          throw new Error("worker unavailable");
+        }
+      },
+    });
+    const late: Record<string, number> = {};
+    const send = async (id: string) => {
+      const body = JSON.stringify({ type: "order.created", data: { id } });
+      const sentAt = Date.now();
+      expect((await f.deliver(source.webhookUrl, signingSecret, body, id)).status).toBe(200);
+      return sentAt;
+    };
+    try {
+      // Idle for a while first: the pump has backed off.
+      await Bun.sleep(6_000);
+      let sentAt = await send("msg_latency_1");
+      await waitFor(() => starts.length >= 1, { timeoutMs: 15_000, intervalMs: 5 });
+      late["matched event"] = starts[0]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+
+      // A start that fails is retried at its retry time.
+      await Bun.sleep(5_000);
+      failNext = true;
+      sentAt = await send("msg_latency_2");
+      await waitFor(() => starts.length >= 2, { timeoutMs: 15_000, intervalMs: 5 });
+      late["second event"] = starts[1]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+      let retryDue = 0;
+      await waitFor(
+        async () => {
+          const [row] = await shared.admin<{ due: Date | null }[]>`
+            select dispatch_due_at as due from scheduled_task_event_settings
+            where task_id = ${automation.id}`;
+          retryDue = row?.due?.getTime() ?? 0;
+          return retryDue > starts[1]!;
+        },
+        { timeoutMs: 5_000, intervalMs: 20 },
+      );
+      await waitFor(() => starts.length >= 3, { timeoutMs: 30_000, intervalMs: 5 });
+      late["start retry"] = starts[2]! - retryDue;
+    } finally {
+      await stop();
+      release();
+      await listened.close();
+    }
+    console.info("Automation event lateness after its due time (ms):", late);
+    for (const [kind, ms] of Object.entries(late)) {
+      // The old poll started it up to 2 s after it was due.
+      expect({ kind, ok: ms < 1_000 }).toEqual({ kind, ok: true });
+    }
+  }, 90_000);
+
+  test("a dispatch that throws is reported as failed, so the idle pump retries at its interval", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Failing dispatch" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    const body = JSON.stringify({ type: "order.created", data: { id: "ord_fail" } });
+    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    await makeDue(f.workspace.id);
+    // The claim's transaction fails (a lock timeout, a brief database fault)
+    // and rolls back: the task stays due, and no hint announces it.
+    const failing = new Proxy(db.db, {
+      get(target, property, receiver) {
+        if (property === "transaction") {
+          return async () => {
+            throw new Error("canceling statement due to lock timeout");
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const started: EventOccurrenceToStart[] = [];
+    const deps = {
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence: EventOccurrenceToStart) => {
+        if (occurrence.taskId === automation.id) started.push(occurrence);
+      },
+    };
+    const outcome = await dispatchDueEventTriggers({ ...deps, db: failing });
+    expect(outcome.due).toBeGreaterThanOrEqual(1);
+    expect(outcome.failed).toBe(outcome.due);
+    expect(started).toHaveLength(0);
+    const [row] = await shared.admin<{ due: Date | null }[]>`
+      select dispatch_due_at as due from scheduled_task_event_settings where task_id = ${automation.id}`;
+    expect(row!.due!.getTime()).toBeLessThanOrEqual(Date.now());
+    // Once the database answers again the same task starts.
+    const recovered = await dispatchDueEventTriggers({ ...deps, db: db.db });
+    expect(recovered.failed).toBe(0);
+    expect(started).toHaveLength(1);
+  }, 60_000);
 });
 
 describe("agent tools", () => {
@@ -1807,13 +2035,13 @@ describe("MCP event sources", () => {
       {
         type: "ticket.created",
         description: "A ticket was created in a queue.",
-        fields: [{ field: "data.queue" }, { field: "data.title" }],
+        fields: ["data.queue", "data.title"],
         argumentsSchema: TICKET_CREATED.inputSchema,
       },
       {
         type: "ticket.closed",
         description: "A ticket was closed.",
-        fields: [{ field: "data.title" }],
+        fields: ["data.title"],
         argumentsSchema: TICKET_CLOSED.inputSchema,
       },
     ]);
@@ -1918,6 +2146,10 @@ describe("MCP event sources", () => {
       statusReasonCode: "forbidden",
       statusReasonDetail: "Queue is private",
     });
+    // A refusal of one trigger's settings is not about the source: it stays active.
+    expect(
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers })),
+    ).toMatchObject({ status: "active" });
 
     await f.pump();
     expect((await f.task(automation.id)).events.triggers[0]).toMatchObject({
@@ -3487,6 +3719,52 @@ describe("Gmail event sources", () => {
       statusReason: "Reconnect Gmail to keep its mail coming",
       statusReasonCode: "reconnect",
     });
+    // The source reads as blocked too: nothing listening on it receives mail.
+    const sourceNow = async () =>
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
+    // Marked as rolled up, so pickers still offer it: the fix is reconnecting, not a new source.
+    expect(await sourceNow()).toMatchObject({
+      status: "blocked",
+      statusReasonCode: "reconnect",
+      triggersBlocked: true,
+    });
+    const listed = (
+      await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
+    ).sources.find((entry: { id: string }) => entry.id === source.id);
+    expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // Changing the source while it is blocked answers with the rolled-up status too.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Support inbox" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(await f.json(renamed)).toMatchObject({
+      name: "Support inbox",
+      status: "blocked",
+      triggersBlocked: true,
+    });
+    // A run-once automation that has run no longer listens, so it blocks nothing.
+    await shared.admin`update scheduled_task_event_settings set once = true, completed_at = now()
+      where task_id = ${automation.id}`;
+    expect(await sourceNow()).toMatchObject({ status: "active" });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
+    await shared.admin`update scheduled_task_event_settings set once = false, completed_at = null
+      where task_id = ${automation.id}`;
+    // A block a person fixes is checked again every 15 minutes, however long it lasts.
+    const waitMinutes = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) / 60 as minutes
+            from event_source_feeds where workspace_id = ${f.workspace.id}`
+        )[0]!.minutes,
+      );
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    await shared.admin`update event_source_feeds set failing_since = now() - interval '2 hours'
+      where workspace_id = ${f.workspace.id}`;
+    await f.pump();
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    expect(await waitMinutes()).toBeLessThan(16);
 
     f.gmail.revoke(false);
     await f.pump();
@@ -3495,6 +3773,8 @@ describe("Gmail event sources", () => {
       statusReason: null,
       statusReasonCode: null,
     });
+    expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",
@@ -3704,7 +3984,7 @@ describe("This workspace event sources", () => {
     expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(false);
     expect(stored.some((event) => event.data.recordingId === earlier)).toBe(false);
     expect(ready.find((event) => event.data.recordingId === mine)).toMatchObject({
-      summary: "Transcript ready: Weekly sync",
+      summary: "Meeting transcript ready: Weekly sync",
       actor: { kind: "unknown" },
       data: {
         recordingId: mine,
@@ -3795,7 +4075,7 @@ describe("This workspace event sources", () => {
     );
     expect(saved).toHaveLength(2);
     expect(saved.find((event) => event.data.sessionId === agentChat)).toMatchObject({
-      summary: "Notes saved: Planning",
+      summary: "Meeting notes saved: Planning",
       actor: { kind: "opengeni" },
       data: { recordingId, noteRevision: 1 },
     });
@@ -3943,7 +4223,95 @@ describe("This workspace event sources", () => {
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
   });
+
+  test("a written fact wakes the feed at once; the timer only catches missed wakes", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["recording.transcript.ready"] }],
+    });
+    await f.pump();
+    const waitSeconds = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) as seconds
+            from event_source_feeds where source_id = ${source.id}`
+        )[0]!.seconds,
+      );
+    // Nobody hears the hints: the 15-second timer.
+    expect(await waitSeconds()).toBeLessThan(16);
+
+    const listening = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const wakes = startWorkspaceFactWakes({ db: listening.db, settings: f.settings, bus: f.bus });
+    try {
+      await until(wakes.heard);
+      // The meeting's transcript commits, the hint wakes the feed, and it is read now.
+      await f.meeting(f.owner.subjectId, "Weekly sync", "private");
+      await until(async () =>
+        (await f.events(source.id, f.owner.headers)).some(
+          (event) => event.type === "recording.transcript.ready",
+        ),
+      );
+      // Hints are heard, so the next read is a 5-minute safety check.
+      await until(async () => (await waitSeconds()) > 60);
+      expect(await waitSeconds()).toBeLessThan(301);
+    } finally {
+      await wakes.stop();
+      await listening.close();
+    }
+  });
+
+  test("a wake during a read keeps the feed due; a failing feed keeps its retry wait", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    // Nothing listens yet: nothing to wake.
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+    });
+    await f.pump();
+    const later = new Date(Date.now() + 60_000);
+    const due = async () =>
+      (
+        await shared.admin<{ due: boolean }[]>`select next_action_at <= now() as due
+          from event_source_feeds where source_id = ${source.id}`
+      )[0]!.due;
+    const read = async (wakeMidway: boolean) => {
+      await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
+        where source_id = ${source.id}`;
+      expect(await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000)).not.toBeNull();
+      // Claimed: the next read is the lease's end, to the microsecond.
+      const [leased] = await shared.admin<{ same: boolean }[]>`
+        select next_action_at = lease_until as same from event_source_feeds
+        where source_id = ${source.id}`;
+      expect(leased?.same).toBe(true);
+      if (wakeMidway) {
+        expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([source.id]);
+      }
+      await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
+        nextActionAt: later,
+        outcome: { kind: "success" },
+      });
+    };
+    await read(false);
+    expect(await due()).toBe(false);
+    await read(true);
+    expect(await due()).toBe(true);
+
+    await shared.admin`update event_source_feeds set failures = 2, next_action_at = ${later}
+      where source_id = ${source.id}`;
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    expect(await due()).toBe(false);
+  });
 });
+
+async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 describe("automation templates", () => {
   const sendJson = (headers: Record<string, string>, method: string, body?: unknown) => ({

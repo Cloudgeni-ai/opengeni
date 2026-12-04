@@ -145,6 +145,7 @@ export interface OpenGeniNativeLabels {
   /** An archived chat: read-only, continuable in a new chat. */
   statusArchived: string;
   relativeNow: string;
+  /** @deprecated No longer shown: under a minute reads `relativeNow`. */
   relativeSeconds: string;
   relativeMinutes: string;
   relativeHours: string;

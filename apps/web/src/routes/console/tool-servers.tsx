@@ -19,6 +19,7 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 import { Disclosure } from "@opengeni/react/ui/disclosure";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Field, FieldStack, TextArea, TextInput } from "@opengeni/react/ui/field";
@@ -34,9 +35,12 @@ import {
   ConsoleLoadError,
   ConsolePage,
   ConsoleForbidden,
+  ConsoleQueryState,
   useConsole,
   useConsoleCan,
   useConsoleQuery,
+  useConsoleRead,
+  useInvalidateConsoleReads,
   useOrgAgentsApi,
   useOrgAgentsEnabled,
 } from "./console-shared";
@@ -60,7 +64,9 @@ export function ConsoleToolServersRoute() {
     return (
       <ConsolePage>
         <PageHeader title="Tool servers" icon={<PlugIcon />} />
-        <ListRowSkeleton count={3} />
+        <DelayedSkeleton>
+          <ListRowSkeleton count={3} />
+        </DelayedSkeleton>
       </ConsolePage>
     );
   }
@@ -71,7 +77,7 @@ function ToolServersList() {
   const { search } = useConsole();
   const api = useOrgAgentsApi();
   const navigate = useNavigate();
-  const servers = useConsoleQuery((signal) => api.listToolServers(signal), [api]);
+  const servers = useConsoleRead("tool-servers", [], (signal) => api.listToolServers(signal));
   const full = useConsoleCan("full");
   const rows = servers.data?.toolServers ?? [];
   const create = () => void navigate({ to: "/console/tool-servers/new", search });
@@ -90,26 +96,28 @@ function ToolServersList() {
           ) : undefined
         }
       />
-      {servers.error ? (
-        <ConsoleLoadError error={servers.error} onRetry={servers.reload} />
-      ) : servers.loading && rows.length === 0 ? (
-        <ListRowSkeleton count={3} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          variant="page"
-          icon={<PlugIcon />}
-          title="No tool servers yet"
-          description="Add your product's MCP server so agents can act in it for each user."
-          action={
-            full ? (
-              <Button onClick={create}>
-                <PlusIcon aria-hidden="true" />
-                Add tool server
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
+      <ConsoleQueryState
+        query={servers}
+        skeleton={<ListRowSkeleton count={3} />}
+        empty={
+          rows.length === 0 ? (
+            <EmptyState
+              variant="page"
+              icon={<PlugIcon />}
+              title="No tool servers yet"
+              description="Add your product's MCP server so agents can act in it for each user."
+              action={
+                full ? (
+                  <Button onClick={create}>
+                    <PlusIcon aria-hidden="true" />
+                    Add tool server
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : null
+        }
+      >
         <RowList
           variant="table"
           label="Tool servers"
@@ -145,7 +153,7 @@ function ToolServersList() {
             />
           ))}
         </RowList>
-      )}
+      </ConsoleQueryState>
     </ConsolePage>
   );
 }
@@ -392,6 +400,7 @@ export function ConsoleNewToolServerRoute() {
 
 function NewToolServerForm() {
   const { search } = useConsole();
+  const invalidate = useInvalidateConsoleReads();
   const api = useOrgAgentsApi();
   const navigate = useNavigate();
   const [form, setForm] = useState<ServerForm>(() => formFor(null));
@@ -417,6 +426,7 @@ function NewToolServerForm() {
             ...(sharedHeaders ? { sharedHeaders } : {}),
             ...(oauth ? { oauthRefresh: oauth } : {}),
           });
+          invalidate("tool-servers");
           void navigate({
             to: "/console/tool-servers/$serverKey",
             params: { serverKey: created.key },
@@ -459,7 +469,9 @@ function ToolServerReadOnly() {
       {loaded.error ? (
         <ConsoleLoadError error={loaded.error} onRetry={loaded.reload} />
       ) : !server ? (
-        <Skeleton className="h-7 w-72" />
+        <DelayedSkeleton>
+          <Skeleton className="h-7 w-72" />
+        </DelayedSkeleton>
       ) : (
         <div className="flex flex-col gap-8">
           <DetailPageHeader
@@ -483,6 +495,7 @@ function ToolServerReadOnly() {
 
 function ToolServerEditor() {
   const { search } = useConsole();
+  const invalidate = useInvalidateConsoleReads();
   const api = useOrgAgentsApi();
   const navigate = useNavigate();
   const { serverKey = "" } = useParams({ strict: false }) as { serverKey?: string };
@@ -541,6 +554,7 @@ function ToolServerEditor() {
                 : {}),
             });
             toast.success(`Saved ${form.name.trim()}`);
+            invalidate("tool-servers");
             loaded.reload();
             return false;
           } catch (error) {
@@ -595,6 +609,7 @@ function ToolServerEditor() {
             });
           }
           toast.success(`Deleted ${server.name}`);
+          invalidate("tool-servers");
           close();
         }}
       />

@@ -43,7 +43,7 @@ function recoveryPayload(attempt: number): Record<string, unknown> {
 
 const exhaustedPayload = {
   error:
-    "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock). Opengeni retried 5 times without success. Try again in a few minutes, or switch to another model.",
+    "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock). Opengeni retried 5\u00a0times without success. Try again in a few minutes, or switch to another model.",
   code: "provider_unavailable",
   retryable: false,
   providerCondition: "overloaded",
@@ -84,7 +84,7 @@ test("live retry status names the model, provider condition and attempt", () => 
     modelRoute: true,
   });
   expect(providerRecoveryRetryingText(englishText, facts!)).toBe(
-    "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 2 of 5)…",
+    "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 2\u00a0of 5)…",
   );
 });
 
@@ -197,7 +197,7 @@ test("legacy exhausted payloads lose the internal wrapper wording", () => {
     lastRetryableError: "503 Service Unavailable: model overloaded",
   };
   expect(presentFailure(englishText, legacy).reason).toBe(
-    "The model is overloaded at the provider. Opengeni retried 5 times without success. Try again in a few minutes, or switch to another model.",
+    "The model is overloaded at the provider. Opengeni retried 5\u00a0times without success. Try again in a few minutes, or switch to another model.",
   );
   expect(
     providerRecoveryExhaustedText(
@@ -205,7 +205,7 @@ test("legacy exhausted payloads lose the internal wrapper wording", () => {
       parseProviderRecovery({ ...legacy, code: "mcp_transport_timeout", lastRetryableError: "x" })!,
     ),
   ).toBe(
-    "A required MCP server isn't responding. Opengeni retried 5 times without success. Try again in a few minutes.",
+    "A required MCP server isn't responding. Opengeni retried 5\u00a0times without success. Try again in a few minutes.",
   );
 });
 
@@ -216,7 +216,7 @@ test("the notice renders one live status and nothing without a recovery", async 
     const status = view.container.querySelector('[role="status"]');
     expect(status?.getAttribute("aria-live")).toBe("polite");
     expect(status?.textContent).toContain(
-      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 3 of 5)…",
+      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 3\u00a0of 5)…",
     );
     expect(view.container.querySelector("button")).toBeNull();
   } finally {
@@ -262,7 +262,7 @@ test("an embedded conversation shows the live retry status above the composer", 
     await flush(100);
     const notice = view.container.querySelector("[data-og-provider-recovery]");
     expect(notice?.textContent).toContain(
-      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 2 of 5)…",
+      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock) — retrying (attempt 2\u00a0of 5)…",
     );
     expect(notice?.closest("[data-og-conversation-inputs]")).not.toBeNull();
   } finally {
@@ -321,7 +321,7 @@ test("a sandbox capacity wait and its spent budget name the sandbox, never the m
     });
     expect(live).toMatchObject({ code, attempt: 2, maxAttempts: 5, modelRoute: false });
     expect(providerRecoveryRetryingText(englishText, live!)).toBe(
-      `${subject} — retrying (attempt 2 of 5)…`,
+      `${subject} — retrying (attempt 2\u00a0of 5)…`,
     );
 
     const exhausted = {
@@ -334,7 +334,7 @@ test("a sandbox capacity wait and its spent budget name the sandbox, never the m
       maxProviderRecoveryCount: 5,
       lastRetryableError: error,
     };
-    const terminal = `${subject}. Opengeni retried 5 times without success. Try again in a few minutes.`;
+    const terminal = `${subject}. Opengeni retried 5\u00a0times without success. Try again in a few minutes.`;
     expect(presentFailure(englishText, exhausted).reason).toBe(terminal);
     const timeline = buildTimeline(englishText, [event("turn.failed", exhausted)]);
     expect(timeline.find((item) => item.kind === "notice")).toMatchObject({ text: terminal });

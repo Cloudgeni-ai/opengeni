@@ -164,7 +164,7 @@ describe("Linked panel", () => {
         },
         now,
       )?.text,
-    ).toBe("3 replies · last reply 2 hours ago");
+    ).toBe("3 replies · last reply 2\u00a0hours ago");
     expect(
       sessionLinkStatusLine(
         { state: "unknown", label: null, title: null, checks: null, review: null, replies: 0 },

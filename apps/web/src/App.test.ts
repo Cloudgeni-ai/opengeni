@@ -86,7 +86,6 @@ import {
   agentConfigFromFormState,
   formStateFromScheduledTask,
   scheduleFromFormState,
-  summarizeLastRun,
 } from "./lib/scheduled-tasks";
 import { entitlementEntries, formatEntitlementValue } from "@opengeni/react/app/lib/format";
 import { listViewState } from "./lib/load-state";
@@ -98,7 +97,6 @@ import type {
   GitHubRepository,
   ResourceRef,
   ScheduledTask,
-  ScheduledTaskRun,
   ScheduledTaskScheduleSpec,
   Session,
   SessionEvent,
@@ -2295,32 +2293,6 @@ describe("scheduled task form helpers", () => {
   });
 });
 
-describe("scheduled task run summaries", () => {
-  test("summarizes the most recent run with honest tones", () => {
-    const summary = summarizeLastRun([
-      taskRun({
-        id: "run-1",
-        firedAt: "2026-06-10T08:00:00.000Z",
-        status: "dispatched",
-      }),
-      taskRun({
-        id: "run-2",
-        firedAt: "2026-06-11T08:00:00.000Z",
-        status: "failed",
-        error: "no capacity",
-      }),
-    ]);
-    expect(summary?.run.id).toBe("run-2");
-    expect(summary?.tone).toBe("failed");
-    expect(summary?.label).toContain("no capacity");
-  });
-
-  test("returns null with no runs and pending tone for queued runs", () => {
-    expect(summarizeLastRun([])).toBeNull();
-    expect(summarizeLastRun([taskRun({ status: "queued" })])?.tone).toBe("pending");
-  });
-});
-
 describe("GitHub repository resources", () => {
   test("uses host-aware defaults for same-name repositories across providers", () => {
     const resources = buildResources(
@@ -3134,31 +3106,6 @@ function scheduledTask(
     ...patch,
     authorityRevision: patch.authorityRevision ?? 1,
     executionDigest: patch.executionDigest ?? "a".repeat(64),
-  };
-}
-
-function taskRun(patch: Partial<ScheduledTaskRun> = {}): ScheduledTaskRun {
-  return {
-    id: "run-1",
-    accountId: "account-1",
-    workspaceId: "workspace-1",
-    taskId: "task-1",
-    status: "dispatched",
-    triggerType: "scheduled",
-    scheduledAt: null,
-    firedAt: "2026-06-11T08:00:00.000Z",
-    sessionId: null,
-    triggerEventId: null,
-    actionKind: "agent_turn",
-    knowledgeSyncRunId: null,
-    knowledgeSummary: null,
-    completedAt: null,
-    error: null,
-    createdAt: "2026-06-11T08:00:00.000Z",
-    updatedAt: "2026-06-11T08:00:00.000Z",
-    ...patch,
-    taskAuthorityRevision: patch.taskAuthorityRevision ?? null,
-    taskExecutionDigest: patch.taskExecutionDigest ?? null,
   };
 }
 

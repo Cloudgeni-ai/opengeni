@@ -4,6 +4,8 @@ import {
   captureFlaggedSignupNetworkOwners,
   createDb,
   getBillingBalance,
+  HEEDEO_SIGNUP_MODES,
+  listSignupHeedeoVerdicts,
   listSignupNetworkHolds,
   readSignupNetworkVelocitySettings,
   releaseSignupNetworkHolds,
@@ -59,8 +61,15 @@ const { values } = parseArgs({
     "disposable-mail-mode": { type: "string" },
     "slow-domain-mode": { type: "string" },
     "card-verification-mode": { type: "string" },
+    // Heedeo signup scoring (migration 1566).
+    "heedeo-signup-mode": { type: "string" },
+    "heedeo-verdicts": { type: "boolean" },
     "slow-domain-threshold": { type: "string" },
     "slow-domain-window-hours": { type: "string" },
+    // Farm signals (migration 1740).
+    "farm-signals-mode": { type: "string" },
+    "farm-signals-min-signals": { type: "string" },
+    "farm-signals-exempt-email-patterns": { type: "string" },
     rule: { type: "string" },
     "network-holds": { type: "boolean" },
     "network-capture-flagged": { type: "boolean" },
@@ -83,16 +92,19 @@ const modes = [
   values["network-holds"],
   values["network-capture-flagged"],
   values["network-release-holds"],
+  values["heedeo-verdicts"],
 ].filter(Boolean);
 if (modes.length !== 1)
   throw new Error(
-    "Choose --show, --list, --observations, --detector-mode off|observe|enforce, --enforcement on|off, --free-credit-cutoff <timestamp|none>, --free-credit-cutoff-history, --network-velocity, --network-velocity-set, --network-holds, --network-capture-flagged, --network-release-holds, or --decision eligible|verification_required|held|denied",
+    "Choose --show, --list, --observations, --detector-mode off|observe|enforce, --enforcement on|off, --free-credit-cutoff <timestamp|none>, --free-credit-cutoff-history, --network-velocity, --network-velocity-set, --network-holds, --network-capture-flagged, --network-release-holds, --heedeo-verdicts, or --decision eligible|verification_required|held|denied",
   );
 if (
   (values.show || values.decision) &&
   (!values.account || !/^[0-9a-f-]{36}$/i.test(values.account))
 )
   throw new Error("Provide --account <uuid>");
+if (values["heedeo-verdicts"] && values.account && !/^[0-9a-f-]{36}$/i.test(values.account))
+  throw new Error("--account must be a uuid");
 if (values.enforcement && !["on", "off"].includes(values.enforcement))
   throw new Error("--enforcement must be on or off");
 const url = process.env.OPENGENI_MIGRATIONS_DATABASE_URL ?? process.env.OPENGENI_DATABASE_ADMIN_URL;
@@ -158,6 +170,29 @@ function networkVelocityChanges(): SignupNetworkVelocityChanges {
       throw new Error("--card-verification-mode must be off or enforce");
     changes.cardVerificationMode = mode;
   }
+  if (values["heedeo-signup-mode"] !== undefined) {
+    const mode = values["heedeo-signup-mode"];
+    if (!(HEEDEO_SIGNUP_MODES as readonly string[]).includes(mode))
+      throw new Error("--heedeo-signup-mode must be off, shadow or enforce");
+    changes.heedeoSignupMode = mode as (typeof HEEDEO_SIGNUP_MODES)[number];
+  }
+  if (values["farm-signals-mode"] !== undefined) {
+    const mode = values["farm-signals-mode"];
+    if (mode !== "off" && mode !== "observe" && mode !== "enforce")
+      throw new Error("--farm-signals-mode must be off, observe or enforce");
+    changes.farmSignalsMode = mode;
+  }
+  const farmMinSignals = integer("farm-signals-min-signals", values["farm-signals-min-signals"]);
+  if (farmMinSignals !== undefined) changes.farmSignalsHoldMinSignals = farmMinSignals;
+  if (values["farm-signals-exempt-email-patterns"] !== undefined)
+    // Comma-separated lowercase LIKE patterns, or "none"; the database validates them.
+    changes.farmSignalsExemptEmailPatterns =
+      values["farm-signals-exempt-email-patterns"] === "none"
+        ? []
+        : values["farm-signals-exempt-email-patterns"]
+            .split(",")
+            .map((pattern) => pattern.trim())
+            .filter(Boolean);
   const emailDomainThreshold = integer("email-domain-threshold", values["email-domain-threshold"]);
   if (emailDomainThreshold !== undefined) changes.emailDomainHoldThreshold = emailDomainThreshold;
   const emailDomainWindow = integer(
@@ -186,7 +221,7 @@ function networkVelocityChanges(): SignupNetworkVelocityChanges {
   if (slowDomainWindow !== undefined) changes.slowDomainWindowHours = slowDomainWindow;
   if (Object.keys(changes).length === 0)
     throw new Error(
-      "Give at least one of --mode, --window-hours, --exact-threshold, --prefix-threshold, --rate-limit, --rate-limit-max, --denied-network-mode, --sign-in-network-mode, --email-domain-mode, --email-domain-threshold, --email-domain-window-minutes, --burst-mode, --burst-threshold, --burst-window-seconds, --denied-domain-mode, --denied-domain-threshold, --denied-domain-lookback-days, --disposable-mail-mode, --slow-domain-mode, --slow-domain-threshold, --slow-domain-window-hours, --card-verification-mode",
+      "Give at least one of --mode, --window-hours, --exact-threshold, --prefix-threshold, --rate-limit, --rate-limit-max, --denied-network-mode, --sign-in-network-mode, --email-domain-mode, --email-domain-threshold, --email-domain-window-minutes, --burst-mode, --burst-threshold, --burst-window-seconds, --denied-domain-mode, --denied-domain-threshold, --denied-domain-lookback-days, --disposable-mail-mode, --slow-domain-mode, --slow-domain-threshold, --slow-domain-window-hours, --card-verification-mode, --heedeo-signup-mode, --farm-signals-mode, --farm-signals-min-signals, --farm-signals-exempt-email-patterns",
     );
   return changes;
 }
@@ -222,13 +257,23 @@ try {
       ...(limit ? { limit } : {}),
     });
     console.log(JSON.stringify(result, null, 2));
+  } else if (values["heedeo-verdicts"]) {
+    // Read-only, rolled back. Recent Heedeo signup verdicts with the
+    // organization the signup created and our own promotion decision on it.
+    // UUIDs, codes and numbers only; never emails or addresses.
+    const limit = values.limit && /^\d+$/.test(values.limit) ? Number(values.limit) : undefined;
+    const result = await listSignupHeedeoVerdicts(client.db, {
+      ...(limit ? { limit } : {}),
+      ...(values.account ? { accountId: values.account } : {}),
+    });
+    console.log(JSON.stringify(result, null, 2));
   } else if (values["network-capture-flagged"]) {
     // Re-runs the 1368 backfill: captures the owners' sign-in networks of
     // every denied or held account (keyed hashes only). Safe to repeat.
     console.log(JSON.stringify(await captureFlaggedSignupNetworkOwners(client.db), null, 2));
   } else if (values["network-release-holds"]) {
     // Rollback: releases current detector holds of the network rules (both,
-    // or one with --rule ip-velocity-v1|denied-network-v1|email-cluster-v1|additional-organization-v1).
+    // or one with --rule ip-velocity-v1|denied-network-v1|email-cluster-v1|additional-organization-v1|farm-signals-v1).
     if (!values.operator?.trim() || !values.reason || values.reason.trim().length < 6)
       throw new Error("Provide --operator and --reason (six characters)");
     const limit = values.limit && /^\d+$/.test(values.limit) ? Number(values.limit) : undefined;
@@ -282,9 +327,11 @@ try {
       order by revision desc limit 100`);
     console.log(JSON.stringify(result, null, 2));
   } else if (values.observations) {
+    // --rule <policy version> (for example farm-signals-v1) lists one rule's observations.
     const result = await client.db
       .execute(sql`select * from opengeni_private.promotion_detector_observations
       where data_schema=session_tenancy_fence_target_schema()::regnamespace::text
+        and (${values.rule ?? null}::text is null or policy_version = ${values.rule ?? null}::text)
       order by last_seen_at desc,account_id limit 100`);
     console.log(JSON.stringify(result, null, 2));
   } else if (values.list) {
@@ -323,7 +370,14 @@ try {
       .execute(sql`select * from opengeni_private.promotion_decision_history
       where data_schema=session_tenancy_fence_target_schema()::regnamespace::text and account_id=${values.account}::uuid
       order by revision desc limit 100`);
-    console.log(JSON.stringify(result, null, 2));
+    // The owners' Heedeo signup verdicts beside our own decision history.
+    const heedeoVerdicts = await listSignupHeedeoVerdicts(client.db, {
+      accountId: values.account!,
+      limit: 20,
+    }).catch((error: unknown) => ({
+      unavailable: error instanceof Error ? error.message : String(error),
+    }));
+    console.log(JSON.stringify({ history: result, heedeoVerdicts }, null, 2));
   } else {
     if (
       !values.operator?.trim() ||

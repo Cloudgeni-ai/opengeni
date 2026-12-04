@@ -8,6 +8,7 @@ type ScrollContract =
 const workspaceRouteContracts = {
   workspaceIndexRoute: { kind: "redirect" },
   workspaceAgentRoute: { kind: "redirect" },
+  workspaceReadyMadeAgentRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceRetiredPriorityRoute: { kind: "redirect" },
   workspaceSessionsRoute: {
     kind: "self-managed",
@@ -27,11 +28,14 @@ const workspaceRouteContracts = {
   workspaceRigsRoute: { kind: "page", source: "routes/rigs.tsx" },
   workspaceRigDetailRoute: { kind: "page", source: "routes/rig-detail.tsx" },
   workspaceMachinesRoute: { kind: "page", source: "routes/machines.tsx" },
-  workspaceComputerUseRoute: { kind: "page", source: "routes/computer-use.tsx" },
+  // Computer use moved to This computer; the old URL redirects.
+  workspaceComputerUseRoute: { kind: "redirect" },
+  workspaceThisComputerRoute: { kind: "page", source: "routes/this-computer.tsx" },
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },
   workspaceGetStartedRoute: { kind: "page", source: "routes/get-started.tsx" },
+  workspaceEnableRoute: { kind: "page", source: "routes/enable.tsx" },
   workspaceInsightsRoute: { kind: "page", source: "routes/insights.tsx" },
   workspaceCapabilitiesRoute: {
     kind: "self-managed",
@@ -48,6 +52,7 @@ const workspaceRouteContracts = {
   workspaceAgentDetailRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentEditRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentIntroRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentSettingsRoute: { kind: "page", source: "routes/agents.tsx" },
   // Bot templates became agents.
   workspaceBotTemplatesRoute: { kind: "redirect" },
   workspaceEventSourcesRoute: { kind: "page", source: "routes/automations.tsx" },
@@ -70,6 +75,10 @@ const workspaceRouteContracts = {
   workspaceArtifactsRoute: {
     kind: "page",
     source: "../../../packages/react/src/app/routes/artifacts.tsx",
+  },
+  workspaceAppsRoute: {
+    kind: "page",
+    source: "../../../packages/react/src/app/routes/apps.tsx",
   },
   workspaceArtifactDetailRoute: {
     kind: "page",

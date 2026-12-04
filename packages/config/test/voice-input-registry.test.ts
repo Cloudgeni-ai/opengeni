@@ -72,19 +72,17 @@ describe("voice input provider registry", () => {
       resolveVoiceInputProviderRegistry(
         testSettings({
           codexSubscriptionEnabled: true,
-          voiceInputCodexExperimentalEnabled: false,
           voiceInputProviderOrder: "codex-subscription,openai,azure-openai",
         }),
       ).map((provider) => provider.id),
     ).toEqual(["codex-subscription", "openai"]);
   });
 
-  test("includes Codex when subscription is enabled without the experimental flag", () => {
+  test("includes Codex when subscription routing is enabled", () => {
     expect(
       resolveVoiceInputProviderRegistry(
         testSettings({
           openaiApiKey: undefined,
-          voiceInputCodexExperimentalEnabled: false,
           codexSubscriptionEnabled: true,
           voiceInputProviderOrder: "codex-subscription,openai,azure-openai",
         }),
@@ -94,7 +92,6 @@ describe("voice input provider registry", () => {
       voiceInputDeploymentConfigured(
         testSettings({
           openaiApiKey: undefined,
-          voiceInputCodexExperimentalEnabled: false,
           codexSubscriptionEnabled: true,
         }),
       ),
@@ -108,7 +105,6 @@ describe("voice input provider registry", () => {
           openaiApiKey: "your-key",
           productAccessMode: "local",
           codexSubscriptionEnabled: false,
-          voiceInputCodexExperimentalEnabled: true,
           voiceInputProviderOrder: "codex-subscription,openai,azure-openai",
         }),
       ).map((provider) => provider.id),

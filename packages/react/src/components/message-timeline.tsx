@@ -1,5 +1,6 @@
 import { QUESTION_NAV_MARGIN_PX, questionNavTarget } from "../timeline/question-nav-model";
 import { timelineGroupIndexAtSequence } from "../timeline/focus-sequence";
+import { displayedUserMessageText } from "../timeline/file-only-message";
 import { RollingActivity } from "../timeline/rolling-activity";
 import {
   clusterIsSettled,
@@ -45,6 +46,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AudioLinesIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -207,11 +209,14 @@ import {
 import { SESSION_STATUS_META, StatusDot } from "./session-status";
 import { sessionStatusItemDisplayStatus } from "../session-status-model";
 import {
+  noticeApprovalAnswered,
   noticeDisplayText,
   noticeIsResolvedApproval,
   noticeTone,
 } from "../timeline/notice-presentation";
 import { TimelineComputeLabelProvider } from "../timeline/compute-label";
+import { TimelineSkillTitlesProvider } from "../timeline/skill-titles";
+import { knownSkillTitles } from "../timeline/tool-presentation";
 import { ProviderLogoProvider } from "../timeline/provider-logo";
 import { EntranceAnimationProvider, useEntranceAnimation } from "../timeline/entrance";
 import {
@@ -227,6 +232,7 @@ import { TimelineAnnotationCards } from "./timeline-annotations";
 import { TooltipProvider } from "./tooltip";
 import { ShimmerText } from "../timeline/shimmer-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { isChunkLoadError } from "../lib/chunk-load-error";
 import { LazyPart } from "./lazy-part";
 import { MessageAttachments } from "./message-attachments";
@@ -746,10 +752,11 @@ export function MessageTimeline({
   className,
 }: MessageTimelineProps) {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const formatError = useErrorMessage();
   const agentSignals = resolveAgentSignals(agentSignalsProp).turnDetail;
   const resolvedItems = useMemo(() => {
-    const builtItems = items ?? buildTimeline(t, events ?? []);
+    const builtItems = items ?? buildTimeline(t, events ?? [], { showPurchasePrompts });
     // A person who never sees the agent's work reads an automation run as
     // its line and its answer only.
     const projectedItems = agentSignals ? builtItems : automationRunOutcomesOnly(builtItems);
@@ -759,7 +766,7 @@ export function MessageTimeline({
     return projectedItems.filter(
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
-  }, [items, events, shouldRenderAuthNeeded, agentSignals, t]);
+  }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
     : undefined;
@@ -1252,6 +1259,7 @@ export function MessageTimeline({
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
+  const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.
   const unloadedStepTurnsKey = useMemo(
     () => [...timelineTurnsWithUnloadedSteps(resolvedItems)].join("\n"),
@@ -3216,7 +3224,9 @@ export function MessageTimeline({
           <ProviderLogoProvider value={resolveProviderLogo}>
             <AgentSignalsContext.Provider value={agentSignals}>
               <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                {timeline}
+                <TimelineSkillTitlesProvider value={skillTitles}>
+                  {timeline}
+                </TimelineSkillTitlesProvider>
               </UnloadedStepTurnsContext.Provider>
             </AgentSignalsContext.Provider>
           </ProviderLogoProvider>
@@ -4520,6 +4530,48 @@ function MessageFooterTime({ occurredAt }: { occurredAt: string }) {
   );
 }
 
+/**
+ * Marks a message the person spoke in a realtime voice call (or the call's
+ * closing handoff), so a reader can tell it apart from a typed one. It sits
+ * outside the message text, so a host's own text renderer keeps it.
+ */
+function UserMessageVoiceMarker({
+  kind,
+}: {
+  kind: NonNullable<UserMessageItem["presentation"]>["kind"];
+}) {
+  const t = useOpenGeniText();
+  return (
+    <div
+      data-og-user-message-voice={kind}
+      className="mb-1.5 inline-flex items-center gap-1 text-og-xs font-medium text-og-fg-muted"
+    >
+      <AudioLinesIcon aria-hidden="true" className="size-3.5" />
+      {kind === "realtime_voice_handoff"
+        ? t("messageTimeline.voiceHandoff")
+        : t("messageTimeline.voiceRequest")}
+    </div>
+  );
+}
+
+/** The full context a voice call sent with the message, closed until asked for. */
+function UserMessageVoiceContext({ context }: { context: string }) {
+  const t = useOpenGeniText();
+  return (
+    <details
+      data-og-user-message-voice-context=""
+      className="group mt-2 border-t border-og-border/60 pt-1.5 text-og-xs text-og-fg-muted"
+    >
+      <summary className="cursor-pointer select-none list-none hover:text-og-fg [&::-webkit-details-marker]:hidden">
+        {t("messageTimeline.voiceContextSent")}
+      </summary>
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-xs leading-relaxed text-og-fg-muted">
+        {context}
+      </pre>
+    </details>
+  );
+}
+
 function UserMessageRow({
   item,
   renderMessageActions,
@@ -4535,6 +4587,9 @@ function UserMessageRow({
   const enter = useEntranceAnimation();
   const deliveryFailed = item.delivery?.state === "failed";
   const resources = item.resources ?? [];
+  // A send with only attachments carries a stand-in for the agent; show none.
+  const text = displayedUserMessageText(t, item);
+  const hasBubble = Boolean(text || (item.annotations?.length ?? 0) > 0 || item.presentation);
   return (
     <div className={cn(enter && "animate-og-enter", "flex justify-end")}>
       <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
@@ -4544,7 +4599,7 @@ function UserMessageRow({
         ) : null}
         <CopyHoverFrame
           copyText={
-            item.text ||
+            text ||
             (item.annotations ?? [])
               .map((annotation) => `${annotationQuoteText(annotation)}\n${annotation.note}`)
               .join("\n\n")
@@ -4560,28 +4615,34 @@ function UserMessageRow({
             </>
           }
         >
-          <div className={MESSAGE_BUBBLE_CLASS}>
-            {item.text ? (
-              <div
-                data-og-search-item={item.id}
-                data-og-annotation-source-key={item.annotationSource?.eventId}
-              >
-                {renderMessageText ? (
-                  renderMessageText(item.text, item)
-                ) : (
-                  <UserMessageBody messageId={item.id} text={item.text}>
-                    <Markdown softLineBreaks>{item.text}</Markdown>
-                  </UserMessageBody>
-                )}
-              </div>
-            ) : null}
-            {(item.annotations?.length ?? 0) > 0 ? (
-              <TimelineAnnotationCards
-                annotations={item.annotations ?? []}
-                className={item.text ? "mt-2" : undefined}
-              />
-            ) : null}
-          </div>
+          {hasBubble ? (
+            <div className={MESSAGE_BUBBLE_CLASS}>
+              {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
+              {text ? (
+                <div
+                  data-og-search-item={item.id}
+                  data-og-annotation-source-key={item.annotationSource?.eventId}
+                >
+                  {renderMessageText ? (
+                    renderMessageText(text, item)
+                  ) : (
+                    <UserMessageBody messageId={item.id} text={text}>
+                      <Markdown softLineBreaks>{text}</Markdown>
+                    </UserMessageBody>
+                  )}
+                </div>
+              ) : null}
+              {(item.annotations?.length ?? 0) > 0 ? (
+                <TimelineAnnotationCards
+                  annotations={item.annotations ?? []}
+                  className={text ? "mt-2" : undefined}
+                />
+              ) : null}
+              {item.presentation ? (
+                <UserMessageVoiceContext context={item.presentation.context} />
+              ) : null}
+            </div>
+          ) : null}
         </CopyHoverFrame>
         {deliveryFailed ? (
           <div
@@ -5442,6 +5503,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   }
   const presentedTone = noticeTone(item);
   const resolvedApproval = noticeIsResolvedApproval(item);
+  const answeredApproval = noticeApprovalAnswered(item);
   const tone =
     presentedTone === "failed"
       ? "border-og-status-failed/35 bg-og-status-failed/10 text-og-status-failed"
@@ -5457,11 +5519,15 @@ function NoticeRow({ item }: { item: NoticeItem }) {
       )}
       role="status"
     >
-      {resolvedApproval ? (
+      {answeredApproval ? (
         <CheckIcon className="mt-0.5 size-4 shrink-0 opacity-70" aria-hidden="true" />
       ) : (
         <TriangleAlertIcon
-          className={cn("mt-0.5 size-4 shrink-0", item.tone === "cancelled" && "opacity-60")}
+          className={cn(
+            "mt-0.5 size-4 shrink-0",
+            (item.tone === "cancelled" || resolvedApproval) && "opacity-60",
+          )}
+          aria-hidden="true"
         />
       )}
       <div className="min-w-0 flex-1">

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Infrastructure</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+  </head>
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 28px">
+      <header>
+        <h1 class="og-title">Production infrastructure</h1>
+        <p class="og-muted">API, queues, workers and database · live, refreshed every minute</p>
+      </header>
+      <div class="og-row" role="tablist">
+        <button class="og-button" role="tab" aria-selected="true" type="button">Overview</button>
+        <button class="og-button" role="tab" aria-selected="false" type="button">Queues</button>
+        <button class="og-button" role="tab" aria-selected="false" type="button">Database</button>
+        <button class="og-button" role="tab" aria-selected="false" type="button">Delivery</button>
+      </div>
+      <div id="kpis"></div>
+      <div class="og-grid">
+        <section class="og-card">
+          <h2 class="og-heading">API p95 latency</h2>
+          <div id="latency"></div>
+        </section>
+        <section class="og-card">
+          <h2 class="og-heading">Requests per minute</h2>
+          <div id="rpm"></div>
+        </section>
+        <section class="og-card">
+          <h2 class="og-heading">Queue depth by queue</h2>
+          <div id="queues"></div>
+        </section>
+        <section class="og-card">
+          <h2 class="og-heading">Database CPU</h2>
+          <div id="cpu"></div>
+        </section>
+      </div>
+      <section>
+        <h2 class="og-heading">Workers</h2>
+        <div id="workers"></div>
+      </section>
+    </main>
+    <script>
+      og.kpis("#kpis", [
+        {
+          label: "API p95",
+          value: 412,
+          format: "ms",
+          delta: -8.1,
+          better: "lower",
+          deltaLabel: "vs last week",
+        },
+        {
+          label: "Error rate",
+          value: 0.18,
+          format: "pct",
+          delta: 0.05,
+          deltaUnit: "pp",
+          better: "lower",
+          deltaLabel: "vs last week",
+        },
+        {
+          label: "Requests",
+          value: 18400000,
+          format: "compact",
+          delta: 6.2,
+          deltaLabel: "vs last week",
+        },
+        { label: "Active workers", value: 42, format: "int", delta: 0, deltaLabel: "vs last week" },
+        {
+          label: "Queue wait",
+          value: 1.6,
+          format: "minutes",
+          delta: 22,
+          better: "lower",
+          deltaLabel: "vs last week",
+        },
+        {
+          label: "Monthly cost",
+          value: 12873.5,
+          format: "money",
+          delta: -4.4,
+          better: "lower",
+          deltaLabel: "vs October",
+        },
+        {
+          label: "Database CPU",
+          value: 8.8,
+          format: "pct",
+          delta: -5.3,
+          deltaUnit: "pp",
+          better: "lower",
+          deltaLabel: "vs last week",
+        },
+        {
+          label: "Uptime (30 days)",
+          value: 99.982,
+          format: { type: "pct", digits: 3 },
+          note: "SLO 99.9%",
+        },
+      ]);
+      const hours = Array.from({ length: 48 }, (_, i) =>
+        new Date(Date.UTC(2026, 10, 27, i)).toISOString(),
+      );
+      og.line("#latency", {
+        data: hours.map((t, i) => ({ t, p95: 380 + ((i * 37) % 90), p50: 120 + ((i * 13) % 30) })),
+        x: "t",
+        series: [
+          { key: "p95", label: "p95" },
+          { key: "p50", label: "p50" },
+        ],
+        format: "ms",
+        refs: [{ value: 500, label: "SLO 500 ms" }],
+      });
+      og.line("#rpm", {
+        data: hours.map((t, i) => ({ t, rpm: 9000 + ((i * 811) % 4000) })),
+        x: "t",
+        y: "rpm",
+        format: "compact",
+        zero: true,
+      });
+      og.bars("#queues", {
+        data: [
+          { q: "turns", v: 140 },
+          { q: "maintenance", v: 12 },
+          { q: "artifact-export", v: 3 },
+          { q: "webhooks", v: 0 },
+        ],
+        label: "q",
+        value: "v",
+        format: "int",
+      });
+      og.line("#cpu", {
+        data: hours.map((t, i) => ({ t, cpu: 6 + ((i * 7) % 9) })),
+        x: "t",
+        y: "cpu",
+        format: "pct",
+        zero: true,
+      });
+      og.table("#workers", {
+        rows: Array.from({ length: 14 }, (_, i) => ({
+          name: "worker-" + (7000 + i * 13).toString(16) + "-pool-eu-" + i,
+          role: i % 3 ? "turn" : "control",
+          cpu: 20 + ((i * 17) % 70),
+          mem: 1.2 + ((i * 3) % 9) / 3,
+          turns: (i * 29) % 140,
+          uptime: 2 + i * 5,
+        })),
+        columns: [
+          { key: "name", label: "Worker" },
+          { key: "role", label: "Role" },
+          { key: "cpu", label: "CPU", format: "pct", bar: true },
+          { key: "mem", label: "Memory (GB)", format: "num" },
+          { key: "turns", label: "Turns today", format: "int" },
+          { key: "uptime", label: "Uptime (h)", format: "int", optional: true },
+        ],
+        sort: { key: "cpu", dir: "desc" },
+        limit: 10,
+      });
+    </script>
+  </body>
+</html>

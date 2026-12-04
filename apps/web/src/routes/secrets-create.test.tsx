@@ -39,6 +39,7 @@ mock.module("@tanstack/react-router", () => ({ ...router, useNavigate: () => nav
 mock.module("sonner", () => ({ ...sonner, toast: { ...sonner.toast, warning, success } }));
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => context }));
 const { SecretsRoute } = await import("./secrets");
+const { RouterFrame } = await import("@/lib/list-search-test-router");
 
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -73,12 +74,14 @@ async function renderEditor() {
   root = createRoot(host);
   await act(async () =>
     root.render(
-      <SecretsRoute
-        workspaceId={state.workspaceId}
-        vaultId={vault.id}
-        view="new-item"
-        type="note"
-      />,
+      <RouterFrame>
+        <SecretsRoute
+          workspaceId={state.workspaceId}
+          vaultId={vault.id}
+          view="new-item"
+          type="note"
+        />
+      </RouterFrame>,
     ),
   );
   const name = host.querySelector<HTMLInputElement>('input:not([type="hidden"])')!;
@@ -137,7 +140,11 @@ for (const sync of ["failed", "ok"]) {
     );
     expect(success).not.toHaveBeenCalled();
     await act(async () =>
-      root.render(<SecretsRoute workspaceId={state.workspaceId} vaultId={vault.id} />),
+      root.render(
+        <RouterFrame>
+          <SecretsRoute workspaceId={state.workspaceId} vaultId={vault.id} />
+        </RouterFrame>,
+      ),
     );
     expect(host.querySelector("form")).toBeNull();
     expect(host.querySelector("h1")?.textContent).toBe(vault.name);
@@ -242,12 +249,14 @@ test("a new SSH key can ask Opengeni to generate its key pair", async () => {
   root = createRoot(host);
   await act(async () =>
     root.render(
-      <SecretsRoute
-        workspaceId={state.workspaceId}
-        vaultId={vault.id}
-        view="new-item"
-        type="ssh_key"
-      />,
+      <RouterFrame>
+        <SecretsRoute
+          workspaceId={state.workspaceId}
+          vaultId={vault.id}
+          view="new-item"
+          type="ssh_key"
+        />
+      </RouterFrame>,
     ),
   );
   const name = host.querySelector<HTMLInputElement>('input:not([type="hidden"])')!;

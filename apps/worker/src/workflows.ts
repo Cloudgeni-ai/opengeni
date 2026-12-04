@@ -1,4 +1,5 @@
 export { knowledgeIndexingWorkflow } from "./workflows/knowledge-indexing";
+export { accountDeletionWorkflow } from "./workflows/account-deletion";
 export { documentIndexWorkflow, type DocumentIndexWorkflowInput } from "./workflows/document-index";
 export {
   transientObjectDeletionWorkflow,
@@ -49,12 +50,15 @@ export {
   browserRecordingVideoWorkflowId,
   recordingDeletionWorkflow,
   recordingDeletionWorkflowId,
+  recordingImportedSummaryWorkflow,
+  recordingImportedSummaryWorkflowId,
   recordingSpeakerScanWorkflow,
   recordingSpeakerScanWorkflowId,
   recordingTranscriptWorkflow,
   recordingTranscriptWorkflowId,
   type BrowserRecordingVideoWorkflowInput,
   type RecordingDeletionWorkflowInput,
+  type RecordingImportedSummaryWorkflowInput,
   type RecordingTranscriptWorkflowInput,
 } from "./workflows/recordings";
 export {

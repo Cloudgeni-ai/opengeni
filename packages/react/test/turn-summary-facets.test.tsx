@@ -131,7 +131,7 @@ describe("TurnSummary facets", () => {
       </TurnSummary>,
     );
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved · 5s");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved · 5s");
     await rendered.unmount();
   });
 
@@ -146,7 +146,7 @@ describe("TurnSummary facets", () => {
       </TurnSummary>,
     );
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved · 2 records");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved · 2 records");
     await rendered.unmount();
   });
 
@@ -281,7 +281,7 @@ describe("TurnSummary facets", () => {
     );
     await flush();
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved");
     await rendered.unmount();
   });
 
@@ -402,7 +402,7 @@ describe("TurnSummary status line", () => {
         details
       </TurnSummary>,
     );
-    expect(summaryText(r.container)).toBe("1 memory saved");
+    expect(summaryText(r.container)).toBe("1\u00a0memory saved");
     await r.unmount();
   });
 

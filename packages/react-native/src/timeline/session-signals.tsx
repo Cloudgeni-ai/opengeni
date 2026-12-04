@@ -15,10 +15,11 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View, type TextStyle } 
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { SessionRow } from "./session-list";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
@@ -102,7 +103,7 @@ export function SessionSignals(props: {
       </BottomSheet>
       <BottomSheet open={open === "agents"} onClose={close} accessibilityLabel={m.agents}>
         <SheetTitle>{m.agents}</SheetTitle>
-        <ScrollView style={{ paddingHorizontal: 12 }}>
+        <BottomSheetScrollView style={{ paddingHorizontal: 12 }}>
           {/* Newest first, as the server lists them and the sidebar orders chats. */}
           {props.agents.map((node) => (
             <AgentNode
@@ -115,7 +116,7 @@ export function SessionSignals(props: {
               }}
             />
           ))}
-        </ScrollView>
+        </BottomSheetScrollView>
       </BottomSheet>
       <BottomSheet open={open === "commands"} onClose={close} accessibilityLabel={m.commands}>
         <SheetTitle>{m.commands}</SheetTitle>
@@ -155,7 +156,7 @@ function Chip(props: {
         props.compact ? { paddingHorizontal: 9, gap: 4 } : null,
       ]}
     >
-      <Icon name={props.icon} size={13} color={c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={13} color={c["fg-muted"]} />
       {props.compact ? (
         props.count !== undefined ? (
           <Text style={signalChipText(theme)}>{props.count}</Text>
@@ -206,7 +207,7 @@ function AgentNode(props: {
             accessibilityState={{ expanded }}
             accessibilityLabel={t("counts.agents", { count })}
             onPress={() => setExpanded((value) => !value)}
-            hitSlop={{ top: 6, bottom: 6 }}
+            hitSlop={TEXT_CONTROL_SLOP}
             style={({ pressed }) => ({
               flexDirection: "row",
               alignItems: "center",
@@ -221,6 +222,7 @@ function AgentNode(props: {
             })}
           >
             <Icon
+              scaleWithText
               name={expanded ? "chevron-down" : "chevron-right"}
               size={12}
               color={c["fg-subtle"]}
@@ -273,7 +275,9 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
   const body = { ...fontStyle(theme, 400), fontSize: 15, lineHeight: 22, color: c.fg };
   const label = { ...fontStyle(theme, 600), fontSize: 12, color: c["fg-subtle"] };
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}
+    >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ ...fontStyle(theme, 600), fontSize: 17, color: c.fg }}>{m.goal}</Text>
         <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c["fg-muted"] }}>
@@ -329,7 +333,7 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
       {goal.mutationError ? (
         <Text style={{ ...body, color: c["status-failed"] }}>{goal.mutationError.message}</Text>
       ) : null}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 
@@ -356,7 +360,9 @@ export function SessionCommandsList({
     );
   }
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}
+    >
       {commands.commands.map((command) => {
         const running = command.state === "running";
         return (
@@ -394,7 +400,7 @@ export function SessionCommandsList({
           </View>
         );
       })}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 
@@ -404,7 +410,7 @@ export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
     flexDirection: "row" as const,
     alignItems: "center" as const,
     gap: 5,
-    height: 30,
+    minHeight: 30,
     paddingHorizontal: 10,
     borderRadius: 15,
     backgroundColor: pressed ? theme.colors.hover : theme.colors["surface-2"],
