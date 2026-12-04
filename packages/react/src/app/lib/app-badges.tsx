@@ -47,6 +47,8 @@ export class AppBadgesStore {
   private revision: number | undefined;
   private seenAt = new Map<string, number>();
   private seenTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Rows showing each app as the open page; a pending mark needs one. */
+  private seenHolders = new Map<string, number>();
   private readsStarted = 0;
   /**
    * Mutes this client set: kept over reads that started before the server
@@ -196,12 +198,25 @@ export class AppBadgesStore {
       .catch(() => undefined);
   }
 
-  /** The app is no longer open: a pending mark must not record an open it didn't see. */
-  cancelSeen(appId: string) {
-    const timer = this.seenTimers.get(appId);
-    if (timer === undefined) return;
-    clearTimeout(timer);
-    this.seenTimers.delete(appId);
+  /**
+   * A row shows the app as the open page with a dot: mark it seen. When the
+   * last such row stops, a pending mark is cancelled, so it never records an
+   * open the person didn't see.
+   */
+  seenWhileOpen(appId: string): () => void {
+    this.seenHolders.set(appId, (this.seenHolders.get(appId) ?? 0) + 1);
+    this.markSeen(appId);
+    return () => {
+      const left = (this.seenHolders.get(appId) ?? 1) - 1;
+      if (left > 0) {
+        this.seenHolders.set(appId, left);
+        return;
+      }
+      this.seenHolders.delete(appId);
+      const timer = this.seenTimers.get(appId);
+      if (timer !== undefined) clearTimeout(timer);
+      this.seenTimers.delete(appId);
+    };
   }
 
   retire() {
@@ -281,11 +296,10 @@ export function useAppBadge(
   const badge = person ? badges.get(appId) : undefined;
   const active = options.active === true;
   const seenNeeded = active && badge?.dot === true;
-  useEffect(() => {
-    if (!seenNeeded) return;
-    store.markSeen(appId);
-    return () => store.cancelSeen(appId);
-  }, [appId, seenNeeded, store]);
+  useEffect(
+    () => (seenNeeded ? store.seenWhileOpen(appId) : undefined),
+    [appId, seenNeeded, store],
+  );
   const setMuted = useCallback((muted: boolean) => store.setMuted(appId, muted), [appId, store]);
   if (!badge) return null;
   return {

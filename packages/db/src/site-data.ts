@@ -1100,7 +1100,8 @@ async function stampBadgeChanges(
         from jsonb_array_elements_text(${JSON.stringify(owners)}::jsonb)
       ), t as (
         select clock_timestamp() as at, left(${caller.actor}, 300) as actor
-      ), before as (
+      ), before as materialized (
+        -- Materialized: inlined, its join reruns per owner (quadratic on resets).
         select c.owner_principal, c.changed_by, c.hinted_at
         from site_data_badge_changes c join stamp s using (owner_principal)
         where c.workspace_id = ${caller.workspaceId} and c.collection_id = ${collection.id}

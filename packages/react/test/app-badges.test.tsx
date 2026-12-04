@@ -74,13 +74,15 @@ test("an open app marks itself seen again after the interval, unless the person 
       },
       "w",
     );
-    store.markSeen("a");
-    store.markSeen("a");
-    store.markSeen("b");
+    // a is open in two rows; one of them goes, the app stays open.
+    const aRail = store.seenWhileOpen("a");
+    store.seenWhileOpen("a");
+    const b = store.seenWhileOpen("b");
     store.markSeen("b");
     expect(opens).toEqual(["a", "b"]);
+    aRail();
     // The person leaves b before its follow-up: only a records again.
-    store.cancelSeen("b");
+    b();
     jest.advanceTimersByTime(10_000);
     expect(opens).toEqual(["a", "b", "a"]);
     store.retire();
