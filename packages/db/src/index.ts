@@ -371,6 +371,8 @@ import {
   turnFailureRecoveryHint,
   turnFailureResetsAt,
   projectGoalStoppedBySessionFailure,
+  goalStoppedWithFailedChat,
+  GOAL_SESSION_FAILED_RATIONALE,
   type GoalAdmissionPausedReason,
 } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
@@ -80101,6 +80103,19 @@ export type SessionGoalResumeValidation = (
 ) => Promise<void>;
 
 /**
+ * A Resume refused because a failure stopped the goal's chat: only a message
+ * (or Retry) revives the chat. Checked under the session lock.
+ */
+export class GoalStoppedWithFailedChatError extends Error {
+  readonly code = "GOAL_SESSION_FAILED";
+
+  constructor() {
+    super(GOAL_SESSION_FAILED_RATIONALE);
+    this.name = "GoalStoppedWithFailedChatError";
+  }
+}
+
+/**
  * Status transition helper. Idempotent: requesting the current status returns
  * `changed: false` so callers can skip emitting a duplicate event. `completed`
  * is terminal for transitions; only `upsertSessionGoal` can replace a
@@ -80171,6 +80186,9 @@ export async function setSessionGoalStatus(
       throw new Error("session goal is completed; set a new goal to continue");
     }
     if (input.status === "active" && input.beforeResume) {
+      if (goalStoppedWithFailedChat(existing, session.status)) {
+        throw new GoalStoppedWithFailedChatError();
+      }
       const [effectiveSession] = await withEffectiveSessionPolicy(scopedDb, workspaceId, [session]);
       // An accepted running turn owns the work the goal will continue after it
       // settles. An idle Resume uses the exact latest-finished causal row.

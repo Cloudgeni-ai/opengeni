@@ -18,6 +18,7 @@ import { UnsupportedLatencyModeError } from "@opengeni/config";
 import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
+import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -4112,7 +4113,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ),
         event: { type: "goal.resumed", actor: "api" },
       },
-    );
+    ).catch((error: unknown) => {
+      // A failure stopped the chat after the check above: same answer.
+      if (error instanceof GoalStoppedWithFailedChatError) {
+        throw new HTTPException(409, { message: error.message, cause: error });
+      }
+      throw error;
+    });
     // `changed` guards the racing-PATCH case: both requests can pass the
     // status pre-check, but only the transition winner emits and wakes.
     if (changed) {

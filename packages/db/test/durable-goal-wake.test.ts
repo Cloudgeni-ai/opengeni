@@ -51,6 +51,7 @@ import {
   sendAgentMessageInTransaction,
   settleScheduledTaskRunInTransaction,
   setSessionGoalStatusWithEvent,
+  GoalStoppedWithFailedChatError,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
   updateSessionGoalWithEvent,
@@ -5313,6 +5314,29 @@ describe("a failed automatic goal continuation", () => {
     expect(human.turn.source).toBe("user");
     expect((await settleCompleted(ctx, human)).action).toBe("settled");
     expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("Resume is refused under the lock for a goal whose chat a failure stopped", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    await failContinuation(ctx, { error: "boom" }, "failed");
+    const before = await goalRow(ctx);
+    expect(before).toMatchObject({ status: "paused", paused_reason: "continuation_failed" });
+    // The route's own check ran before the failure settled; the locked
+    // transition still refuses.
+    await expect(
+      setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status: "active",
+        beforeResume: async () => {},
+        event: { type: "goal.resumed", actor: "api" },
+      }),
+    ).rejects.toBeInstanceOf(GoalStoppedWithFailedChatError);
+    expect(await goalRow(ctx)).toEqual(before);
+    const [resumed] = await shared.admin<Array<{ count: number | string }>>`
+      select count(*) as count from session_events
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
+        and type = 'goal.resumed'`;
+    expect(Number(resumed!.count)).toBe(0);
   });
 
   test("an active goal in a chat a failure stopped reads as paused until the next message", async () => {
