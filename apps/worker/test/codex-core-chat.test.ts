@@ -33,6 +33,7 @@ import {
   subscriptionCoreUnsupportedFailure,
   SUBSCRIPTION_CORE_LEASE_BUSY_JITTER_MS,
   SUBSCRIPTION_CORE_LEASE_BUSY_MAX_MS,
+  SubscriptionCoreCodexTurnError,
 } from "../src/activities/agent-turn/codex-core-errors";
 import {
   codexRefusalQuotaObservation,
@@ -1279,7 +1280,57 @@ describe("core Codex failure settlement", () => {
       turnStatus: "failed",
       sessionStatus: "idle",
       activeTurnId: null,
+      // A goal continuation refused like this pauses its goal, naming Resume.
+      goalContinuationFailurePause: {
+        reason: "model_plan",
+        rationale:
+          "None of the Codex subscriptions available to this goal can run GPT-5.5. Choose another model or connect a subscription whose plan includes it, then resume the goal.",
+      },
     });
+    expect((placement as SubscriptionCoreCodexTurnError).payload.error).toContain("this turn");
+  });
+
+  test.each(["sign_in", "forbidden", "entitlement", "access_lost"] as const)(
+    "a mid-turn %s refusal fails the turn without pausing the goal; the next placement decides",
+    async (refusal) => {
+      spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+      const error = subscriptionCoreAccountRefusedFailure(refusal, "SuperGrok");
+      const { deps, settle } = failureDeps(error, null);
+      expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(settle.mock.calls[0]![0]).toMatchObject({
+        events: [{ type: "turn.failed", payload: { code: "subscription_account_refused" } }, {}],
+        turnStatus: "failed",
+      });
+      expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
+    },
+  );
+
+  test.each([
+    ["no eligible capacity", () => subscriptionCoreCapacityFailure("no_eligible_capacity", null)],
+    [
+      "an account refusal that only names its model",
+      () =>
+        new SubscriptionCoreCodexTurnError({
+          error: "refused",
+          code: "subscription_account_refused",
+          retryable: false,
+          refusal: "entitlement",
+          model: "codex/gpt-5.5",
+        }),
+    ],
+    [
+      "an unavailable pinned account",
+      () => subscriptionCoreCapacityFailure("pinned_account_unavailable", null),
+    ],
+    ["the failover bound", () => subscriptionCoreFailoverExhaustedFailure(4, 4)],
+    ["an unsupported consumer", () => subscriptionCoreUnsupportedFailure("Image generation")],
+  ] as const)("%s fails the turn without pausing the goal", async (_label, makeError) => {
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(makeError(), null);
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
   });
 
   test.each([
@@ -2200,6 +2251,7 @@ describe("core Codex failure settlement", () => {
       ],
       sessionStatus: "idle",
     });
+    expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
     expect(parent).toHaveBeenCalledWith(expect.anything(), "workspace-1", "session-1", "turn-1");
   });
 
@@ -2219,6 +2271,8 @@ describe("core Codex failure settlement", () => {
     expect(recovery).not.toHaveBeenCalled();
     const settled = settle.mock.calls[0]![0] as { events: Array<{ payload: { code?: string } }> };
     expect(settled.events[0]!.payload.code).toBe("codex_usage_limit_reached");
+    // A usage limit resets over time: the goal keeps continuing.
+    expect(settled).not.toHaveProperty("goalContinuationFailurePause");
   });
 
   test.each([
@@ -2343,6 +2397,8 @@ describe("core Codex failure settlement", () => {
         ],
         sessionStatus: "idle",
       });
+      // Recorded against the leased account; the next placement decides.
+      expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
       expect(parent).toHaveBeenCalledWith(expect.anything(), "workspace-1", "session-1", "turn-1");
     },
   );
@@ -2426,6 +2482,7 @@ describe("core Codex failure settlement", () => {
       recovery: "user_message",
     });
     expect(String(settled.events[0]!.payload.error)).toContain("holding its Codex account");
+    expect(settled).not.toHaveProperty("goalContinuationFailurePause");
     expect(parent).toHaveBeenCalledTimes(1);
   });
 

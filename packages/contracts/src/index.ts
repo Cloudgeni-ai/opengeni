@@ -9567,6 +9567,8 @@ export const SessionGoalPausedReason = /* @__PURE__ */ defineSchema(() =>
     "allowance",
     /** The task's root usage limit is reached; raising it never resumes automatically. */
     "session_usage_limit",
+    /** An automatic continuation's model was refused by every usable account's plan. */
+    "model_plan",
   ]),
 );
 export type SessionGoalPausedReason = z.infer<typeof SessionGoalPausedReason>;
@@ -9661,6 +9663,14 @@ export type GoalAdmissionPausedReason =
   | "usage_policy"
   | "allowance"
   | "session_usage_limit";
+
+/**
+ * An automatic goal continuation failed because no usable model account's plan
+ * includes its model. Every later continuation would be refused the same way,
+ * so the goal pauses until a person changes the model or accounts and resumes
+ * it. New input never resumes it.
+ */
+export const MODEL_PLAN_GOAL_PAUSED_REASON = "model_plan" as const;
 
 export const SessionGoal = /* @__PURE__ */ defineSchema(() =>
   z.object({
