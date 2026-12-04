@@ -58,21 +58,26 @@ onForgetArtifactPreviews(() => {
   }
 });
 
-/** A file in a folder of its own, so a cancelled download still finishing never touches the next one's file. */
-function cacheFile(name: string): File {
+/**
+ * Write the file into a cache folder of its own (so a cancelled download still
+ * finishing never touches the next one's file) and hand it to the system,
+ * unless the download was cancelled meanwhile. The folder is removed after,
+ * whether the hand-over happened or the write failed.
+ */
+async function hand(
+  name: string,
+  mimeType: string,
+  signal: AbortSignal | undefined,
+  write: (file: File) => File | Promise<File>,
+): Promise<void> {
   const folder = new Directory(downloadFolder(), Crypto.randomUUID());
-  folder.create({ intermediates: true, idempotent: true });
-  return new File(folder, name);
-}
-
-/** Hand the file to the system, unless the download was cancelled meanwhile; then remove its folder. */
-async function hand(file: File, mimeType: string, signal: AbortSignal | undefined): Promise<void> {
   try {
+    folder.create({ intermediates: true, idempotent: true });
+    const file = await write(new File(folder, name));
     if (signal?.aborted) return;
     await handOver(file, mimeType);
   } finally {
     try {
-      const folder = file.parentDirectory;
       if (folder.exists) folder.delete();
     } catch {
       // Best effort: the cache folder is emptied on sign-out.
@@ -113,9 +118,10 @@ export async function downloadArtifact(
     const html = await client.getWorkspaceArtifactHtml(workspaceId, item.id, {
       versionId: item.versionId!,
     });
-    const file = cacheFile(downloadFilename(item.title, "html"));
-    file.write(html);
-    await hand(file, "text/html", signal);
+    await hand(downloadFilename(item.title, "html"), "text/html", signal, (file) => {
+      file.write(html);
+      return file;
+    });
     return;
   }
   if (format && isEditableKind(item.kind)) {
@@ -126,9 +132,15 @@ export async function downloadArtifact(
       { replicaId: newReplicaId(), newKey: () => Crypto.randomUUID() },
       signal,
     );
-    const file = cacheFile(downloadFilename(item.title, exported.extension));
-    file.write(exported.bytes);
-    await hand(file, exported.mimeType, signal);
+    await hand(
+      downloadFilename(item.title, exported.extension),
+      exported.mimeType,
+      signal,
+      (file) => {
+        file.write(exported.bytes);
+        return file;
+      },
+    );
     return;
   }
   if (format === "original" && item.file) {
@@ -137,8 +149,9 @@ export async function downloadArtifact(
       item.filename ?? item.title,
       extensionOf(item.filename ?? undefined, item.file),
     );
-    const file = await File.downloadFileAsync(link.url, cacheFile(name), { idempotent: true });
-    await hand(file, item.file.contentType || "application/octet-stream", signal);
+    await hand(name, item.file.contentType || "application/octet-stream", signal, (file) =>
+      File.downloadFileAsync(link.url, file, { idempotent: true }),
+    );
     return;
   }
   throw new Error("This artifact can't be downloaded.");
