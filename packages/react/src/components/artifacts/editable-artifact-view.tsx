@@ -68,6 +68,11 @@ export type EditableArtifactViewProps = Readonly<{
   downloadSpreadsheet?:
     | ((opened: OpenedEditableArtifact, signal: AbortSignal) => Promise<Blob>)
     | undefined;
+  /**
+   * How a presentation shows: `editor` (default), or `slides` to look through
+   * one slide at a time with a swipe, read-only (the phone app's viewer).
+   */
+  presentationDisplay?: "editor" | "slides" | undefined;
 }>;
 
 type LoadState =
@@ -93,6 +98,7 @@ export function EditableArtifactView({
   loadingLabel,
   downloadArtifact,
   downloadSpreadsheet,
+  presentationDisplay,
 }: EditableArtifactViewProps) {
   const t = useOpenGeniText();
   const [loadEpoch, setLoadEpoch] = useState(0);
@@ -185,7 +191,11 @@ export function EditableArtifactView({
         createSession={createSession}
         document={{ ...surface, download: exportFor(downloadArtifact) }}
         spreadsheet={{ ...surface, download: exportFor(downloadArtifact ?? downloadSpreadsheet) }}
-        presentation={{ ...surface, download: exportFor(downloadArtifact) }}
+        presentation={{
+          ...surface,
+          download: exportFor(downloadArtifact),
+          ...(presentationDisplay ? { display: presentationDisplay } : {}),
+        }}
       />
     </div>
   );

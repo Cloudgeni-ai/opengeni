@@ -95,10 +95,13 @@ page that draws nothing. Search and type chips filter it; pull down to refresh.
 Tapping a card opens the viewer. Sites and editors show in the web app's
 chromeless pages (`/native-view/…`), signed in from the device session through
 `POST /v1/native-app/web-session`, so a Site's data and the editors work as on
-the web. Images open zoomable on iOS. On iOS, PDFs, text and media draw in
+the web. A presentation shows one slide at a time, fitted to the screen in
+either orientation, with a swipe between slides and a slide counter under them
+(read-only; it is edited on the web). Images open zoomable on iOS. On iOS, PDFs, text and media draw in
 place (without scripts); other files open outside the app. The header has Share and the
-web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download in
-the original format (HTML, the file itself, XLSX), and Delete… for documents,
+web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download (a
+Site as HTML, a file as itself, a spreadsheet as XLSX when the server can
+export; documents and presentations once it exports DOCX and PPTX), and Delete… for documents,
 spreadsheets and presentations. An artifact linked on its own line in a chat
 is a card that opens the same viewer.
 
