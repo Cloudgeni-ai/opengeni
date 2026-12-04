@@ -219,24 +219,25 @@ export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
   const fail: BoundedZipFailure = (_kind, _message) => {
     throw new PresentationMaterializationError("unsupported_semantics");
   };
-  const parts = await wellFormedXmlParts(bytes, fail, true);
-  const read = async (name: string): Promise<string> => parts.get(name) ?? "";
-  const entries = [...parts.keys()].map((name) => ({ name }));
-  const slideNumbers = entries
-    .map((entry) => /^ppt\/slides\/slide(\d+)\.xml$/u.exec(entry.name)?.[1])
+  const parts = new Map<string, string>();
+  const slideParts = new Map<string, readonly SemanticElement[]>();
+  await wellFormedXmlParts(bytes, fail, { parts, slideParts });
+  const read = (name: string): string => parts.get(name) ?? "";
+  const slideNumbers = [...slideParts.keys()]
+    .map((name) => /^ppt\/slides\/slide(\d+)\.xml$/u.exec(name)?.[1])
     .filter((value): value is string => value !== undefined)
     .map(Number)
     .sort((left, right) => left - right);
   const slides: SemanticSlide[] = [];
   for (const [index, number] of slideNumbers.entries()) {
     if (number !== index + 1) throw unsupported();
-    const slideXml = await read(`ppt/slides/slide${number}.xml`);
-    const relationships = await read(`ppt/slides/_rels/slide${number}.xml.rels`);
+    const elements = slideParts.get(`ppt/slides/slide${number}.xml`)!;
+    const relationships = read(`ppt/slides/_rels/slide${number}.xml.rels`);
     const notesTarget = /Target="\.\.\/notesSlides\/(notesSlide\d+\.xml)"/u.exec(
       relationships,
     )?.[1];
-    const notesXml = notesTarget ? await read(`ppt/notesSlides/${notesTarget}`) : "";
-    slides.push([slideElements(slideXml), normalizeSemanticText(notesText(notesXml))]);
+    const notesXml = notesTarget ? read(`ppt/notesSlides/${notesTarget}`) : "";
+    slides.push([elements, normalizeSemanticText(notesText(notesXml))]);
   }
   return semanticHash(slides);
 }
@@ -615,8 +616,13 @@ function semanticHash(slides: readonly SemanticSlide[]): string {
 
 const SLIDE_ELEMENT_TAGS = new Set(["p:sp", "p:cxnSp", "p:graphicFrame", "p:pic", "p:grpSp"]);
 
-/** The top-level elements of a slide's shape tree, read the way `semanticElement` writes them. */
-function slideElements(xml: string): readonly SemanticElement[] {
+type StrictXmlParser = SaxesParser<{ xmlns: true }>;
+
+/**
+ * Collects the top-level elements of a slide's shape tree, read the way
+ * `semanticElement` writes them, during the part's strict parse.
+ */
+function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement[] {
   type Pending = {
     depth: number;
     tag: string;
@@ -635,7 +641,6 @@ function slideElements(xml: string): readonly SemanticElement[] {
     if (value === undefined || !/^-?\d+$/u.test(value)) throw unsupported();
     return Number(value);
   };
-  const parser = new SaxesParser();
   parser.on("opentag", (tag) => {
     const parent = stack.at(-1);
     stack.push(tag.name);
@@ -654,14 +659,14 @@ function slideElements(xml: string): readonly SemanticElement[] {
       }
       return;
     }
-    const attributes = tag.attributes as Record<string, string>;
+    const attribute = (name: string): string | undefined => tag.attributes[name]?.value;
     switch (tag.name) {
       case "a:off":
-        current.offset ??= [integer(attributes.x), integer(attributes.y)];
+        current.offset ??= [integer(attribute("x")), integer(attribute("y"))];
         return;
       case "a:ext":
-        if (attributes.cx !== undefined) {
-          current.extent ??= [integer(attributes.cx), integer(attributes.cy)];
+        if (attribute("cx") !== undefined) {
+          current.extent ??= [integer(attribute("cx")), integer(attribute("cy"))];
         }
         return;
       case "a:tbl":
@@ -672,7 +677,7 @@ function slideElements(xml: string): readonly SemanticElement[] {
         if (current.tag === "p:graphicFrame") current.kind = "chart";
         return;
       case "a:tc":
-        current.mergedCell = attributes.hMerge === "1" || attributes.vMerge === "1";
+        current.mergedCell = attribute("hMerge") === "1" || attribute("vMerge") === "1";
         if (!current.mergedCell) current.cells?.push("");
         return;
       case "a:t":
@@ -709,14 +714,6 @@ function slideElements(xml: string): readonly SemanticElement[] {
       current = null;
     }
   });
-  parser.on("error", () => {
-    throw unsupported();
-  });
-  try {
-    parser.write(xml).close();
-  } catch {
-    throw unsupported();
-  }
   return elements;
 }
 
@@ -754,25 +751,29 @@ function decodeXmlText(value: string): string {
   );
 }
 
-const SEMANTIC_PART =
-  /^ppt\/(?:slides\/(?:_rels\/)?slide\d+\.xml(?:\.rels)?|notesSlides\/notesSlide\d+\.xml)$/u;
+const SLIDE_PART = /^ppt\/slides\/slide\d+\.xml$/u;
+const SEMANTIC_TEXT_PART =
+  /^ppt\/(?:slides\/_rels\/slide\d+\.xml\.rels|notesSlides\/notesSlide\d+\.xml)$/u;
 
 /**
- * Parses every `.xml` and `.rels` part with a strict XML parser and returns
- * the slide, slide-relationship and notes parts the semantic hash reads.
+ * Parses every `.xml` and `.rels` part once with a strict XML parser. With
+ * `semantic`, it also collects each slide's elements during that parse and
+ * keeps the slide-relationship and notes parts the semantic hash reads.
  * Embedded chart workbooks (`ppt/embeddings/*.xlsx`) are checked one level
  * deep the same way.
  */
 async function wellFormedXmlParts(
   bytes: Uint8Array,
   fail: BoundedZipFailure,
-  descend: boolean,
-): Promise<Map<string, string>> {
+  semantic?: Readonly<{
+    parts: Map<string, string>;
+    slideParts: Map<string, readonly SemanticElement[]>;
+  }>,
+): Promise<void> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  const kept = new Map<string, string>();
   for (const entry of parseBoundedZip(bytes, PPTX_READ_LIMITS, fail)) {
     const xml = /\.(?:xml|rels)$/u.test(entry.name);
-    const workbook = descend && /^ppt\/embeddings\/[^/]+\.xlsx$/u.test(entry.name);
+    const workbook = semantic !== undefined && /^ppt\/embeddings\/[^/]+\.xlsx$/u.test(entry.name);
     if (!xml && !workbook) continue;
     const data = await inflateBoundedZipEntry(
       bytes,
@@ -781,7 +782,7 @@ async function wellFormedXmlParts(
       fail,
     );
     if (workbook) {
-      await wellFormedXmlParts(data, fail, false);
+      await wellFormedXmlParts(data, fail);
       continue;
     }
     let text: string;
@@ -790,13 +791,21 @@ async function wellFormedXmlParts(
     } catch {
       throw unsupported();
     }
-    assertWellFormedXml(text);
-    if (descend && SEMANTIC_PART.test(entry.name)) kept.set(entry.name, text);
+    if (semantic && SLIDE_PART.test(entry.name)) {
+      let elements: readonly SemanticElement[] = [];
+      parseStrictXml(text, (parser) => {
+        elements = collectSlideElements(parser);
+      });
+      semantic.slideParts.set(entry.name, elements);
+      continue;
+    }
+    parseStrictXml(text);
+    if (semantic && SEMANTIC_TEXT_PART.test(entry.name)) semantic.parts.set(entry.name, text);
   }
-  return kept;
 }
 
-function assertWellFormedXml(xml: string): void {
+/** Parses `xml` strictly: a DOCTYPE or any well-formedness error fails closed. */
+function parseStrictXml(xml: string, collect?: (parser: StrictXmlParser) => void): void {
   const parser = new SaxesParser({ xmlns: true });
   parser.on("doctype", () => {
     throw unsupported();
@@ -804,6 +813,7 @@ function assertWellFormedXml(xml: string): void {
   parser.on("error", () => {
     throw unsupported();
   });
+  collect?.(parser);
   try {
     parser.write(xml).close();
   } catch {
