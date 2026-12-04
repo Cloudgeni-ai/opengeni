@@ -72,6 +72,7 @@ const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   monthly_model_cost_limit: "the monthly model cost limit was reached",
   monthly_agent_run_limit: "the monthly run limit was reached",
   session_usage_limit: "the schedule reached its usage limit",
+  account_denied: "the organization can't run agents after a review",
 };
 
 /**
