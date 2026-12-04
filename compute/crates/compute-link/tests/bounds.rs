@@ -1232,6 +1232,137 @@ fn an_agent_cannot_mark_its_own_reply_unanswered() {
     );
 }
 
+/// What a gateway would not take never reaches the link, where an older
+/// gateway ends the whole link for it: the guest's operation is refused,
+/// its connection stays, and what it sends next goes through.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one rule, case by case")]
+fn what_the_gateway_would_not_take_is_refused_for_that_connection_alone() {
+    let mut core = core(Settings::default());
+    connect(&mut core, 0, 1);
+    open(&mut core, 0);
+    core.take();
+    let publish = |subject: String, reply: Option<String>, headers: Vec<(String, String)>| {
+        ClientOp::Pub(Publish {
+            subject,
+            reply,
+            headers: Some(headers),
+            payload: Bytes::from_static(b"x"),
+        })
+    };
+    let header = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
+    let long = |n: usize| "a".repeat(n);
+    let refused = [
+        publish("_INBOX.x".into(), None, header("Name", "one\ntwo")),
+        publish("_INBOX.x".into(), None, header("Name", "one\rtwo")),
+        publish("_INBOX.x".into(), None, header("Na\u{b}me", "v")),
+        publish("_INBOX.x".into(), None, header("Na\u{a0}me", "v")),
+        publish("_INBOX.x".into(), None, header("Na\u{feff}me", "v")),
+        publish("_INBOX.x".into(), None, header(&long(257), "v")),
+        publish("_INBOX.x".into(), None, header("Name", &long(4097))),
+        publish(
+            "_INBOX.x".into(),
+            None,
+            (0..65).map(|i| (format!("N{i}"), "v".to_owned())).collect(),
+        ),
+        // Each header within bounds, all of them past the frame's.
+        publish(
+            "_INBOX.x".into(),
+            None,
+            (0..20).map(|i| (format!("N{i}"), long(4096))).collect(),
+        ),
+        publish(format!("_INBOX.{}", long(1024)), None, Vec::new()),
+        publish(
+            "_INBOX.x".into(),
+            Some(format!("_INBOX.{}", long(1024))),
+            Vec::new(),
+        ),
+    ];
+    for (at, op) in (1..).zip(refused) {
+        guest(&mut core, at, 1, op.clone());
+        let effects = core.take();
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Frame { .. })),
+            "forwarded {op:?}"
+        );
+        assert!(!closed(&effects, 1), "closed for {op:?}");
+        assert_eq!(errors(&effects, 1).len(), 1, "{op:?}");
+        assert!(errors(&effects, 1)[0].starts_with("Invalid Publish"));
+    }
+    guest(
+        &mut core,
+        100,
+        1,
+        ClientOp::Sub {
+            subject: format!("{}.{}", scope(), long(1024)),
+            queue: None,
+            sid: "1".into(),
+        },
+    );
+    guest(
+        &mut core,
+        100,
+        1,
+        ClientOp::Sub {
+            subject: format!("{}.rpc", scope()),
+            queue: Some(long(257)),
+            sid: "2".into(),
+        },
+    );
+    let effects = core.take();
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Frame { .. }))
+    );
+    assert!(!closed(&effects, 1));
+    assert_eq!(errors(&effects, 1).len(), 2);
+
+    // At the bounds, and with them the connection, all goes through.
+    guest(
+        &mut core,
+        101,
+        1,
+        publish(
+            "_INBOX.x".into(),
+            Some("_INBOX.y".into()),
+            vec![(long(256), long(4096)), ("Name".into(), "a\u{b}b".into())],
+        ),
+    );
+    sub(&mut core, 101, 1, "rpc", "3");
+    let effects = core.take();
+    assert_eq!(errors(&effects, 1), Vec::<String>::new());
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Frame {
+            frame: HostFrame::Pub { .. },
+            ..
+        }
+    )));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Frame {
+            frame: HostFrame::Sub { .. },
+            ..
+        }
+    )));
+}
+
+/// A connection instance longer than a gateway takes is refused at
+/// `CONNECT`, as one that is not a token is, and no session is opened.
+#[test]
+fn an_instance_a_gateway_would_not_take_never_opens_a_session() {
+    let mut core = core(Settings::default());
+    connect_as(&mut core, 0, 1, &"i".repeat(129));
+    let effects = core.take();
+    assert!(opening(&effects).is_none());
+    assert!(closed(&effects, 1));
+    connect_as(&mut core, 1, 2, &"i".repeat(128));
+    assert!(opening(&core.take()).is_some());
+}
+
 /// The host answers only on a reply subject its agent could publish on
 /// itself, and only on an open session.
 #[test]

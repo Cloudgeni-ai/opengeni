@@ -29,6 +29,7 @@ import {
   type ClosedCode,
   type GatewayFrame,
   type HostFrame,
+  type InvalidOperation,
   type RefusedCode,
 } from "./compute-link-frames";
 import {
@@ -192,6 +193,9 @@ type Session = {
   reportedHandingOff: boolean;
   committedHandingOff: boolean;
   powerSyncing: boolean;
+  /** Whether an invalid operation was logged for this session already:
+   * the next ones are refused without a log line each. */
+  loggedInvalid: boolean;
 };
 
 function agentKey(claim: ComputeAgentLinkClaim): string {
@@ -606,7 +610,7 @@ class AgentLink implements ApiWebSocketConnection {
   private terminal = false;
   private lastHeardMs: number;
   private lastPingMs: number;
-  private readonly pending: HostFrame[] = [];
+  private readonly pending: Array<HostFrame | InvalidOperation> = [];
   private pendingBytes = 0;
   private draining = false;
 
@@ -640,7 +644,7 @@ class AgentLink implements ApiWebSocketConnection {
       this.shutdown(CLOSE_PROTOCOL, "text frames are not allowed");
       return;
     }
-    let frame: HostFrame;
+    let frame: HostFrame | InvalidOperation;
     try {
       frame = decodeHostFrame(message instanceof Uint8Array ? message : new Uint8Array(message));
     } catch (error) {
@@ -721,6 +725,14 @@ class AgentLink implements ApiWebSocketConnection {
           await this.open(frame);
         } else if (frame.t === "close") {
           await this.close(frame.s);
+        } else if (frame.t === "invalid" && frame.op === "open") {
+          // An open whose connection instance or ticket is out of bounds is
+          // refused as one that does not verify.
+          if (this.sessions.has(frame.s)) {
+            this.shutdown(CLOSE_PROTOCOL, "session number reused");
+          } else {
+            this.refuse(frame.s, "invalid_ticket", frame.message);
+          }
         } else {
           const session = this.sessions.get(frame.s);
           // A frame for a session the gateway ended crossed its `closed`.
@@ -808,6 +820,7 @@ class AgentLink implements ApiWebSocketConnection {
       reportedHandingOff: false,
       committedHandingOff: false,
       powerSyncing: false,
+      loggedInvalid: false,
     };
     if (!this.gateway.adopt(session)) {
       // A later epoch opened the agent here while this open was in flight.
@@ -856,9 +869,34 @@ class AgentLink implements ApiWebSocketConnection {
     }
   }
 
-  private apply(session: Session, frame: Exclude<HostFrame, { t: "open" | "close" }>): void {
+  private apply(
+    session: Session,
+    frame: Exclude<HostFrame, { t: "open" | "close" }> | InvalidOperation,
+  ): void {
     const scope = session.scope;
     switch (frame.t) {
+      case "invalid": {
+        // What the guest's agent sent does not fit the link: that one
+        // operation is refused, and the link and its other sessions go on.
+        if (!session.loggedInvalid) {
+          session.loggedInvalid = true;
+          this.gateway.options.logger?.warn("compute gateway: a host sent an invalid operation", {
+            errorCode: "compute_link_invalid_operation",
+            host: this.host,
+            sandboxId: session.sandboxId,
+            op: frame.op,
+            reason: frame.message,
+          });
+        }
+        this.send({
+          t: "error",
+          s: session.s,
+          code: "invalid",
+          message: `Invalid ${frame.op === "pub" ? "Publish" : "Subscription"}: ${frame.message}`,
+          ...(frame.sid === undefined ? {} : { sid: frame.sid }),
+        });
+        return;
+      }
       case "sub": {
         if (
           !maySubscribe(scope, frame.subject) ||

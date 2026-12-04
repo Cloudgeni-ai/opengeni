@@ -227,6 +227,15 @@ the agent's client uses:
 - A subject outside the session's permissions gets
   `-ERR 'Permissions Violation for Publish to "<subject>"'` (or `Subscription`),
   as from a real server, and the connection stays open.
+- What a gateway would not take is refused the same way, for that one
+  operation, with `-ERR 'Invalid Publish: <why>'` (or `Subscription`): a
+  subject or reply over 1024 characters, a queue group over 256, more than
+  64 headers, a header name that is empty, over 256 characters or holds
+  whitespace or `:`, a value over 4096 characters or with `\r` or `\n`, or
+  headers whose frame header would pass 64 KiB. A connection instance over
+  128 characters is refused at `CONNECT`. Forwarded, any of these could
+  make an older gateway end the whole link, and every sandbox's session on
+  the host with it.
 - `_compute.relay` is the host's own subject: a subscription to it never
   reaches the gateway. The host sends the session's relay credential on it,
   as a `MSG` whose payload is `{"url": "...", "token": "...", "expires_at_ms": ...}`,
@@ -300,9 +309,17 @@ own URL, allowing 60 seconds of clock skew.
 | `msg` | `s`, `sid`, `subject`, `reply`?, `headers`? | A message for a subscription, with the payload. |
 | `relay` | `s`, `url`, `token`, `expires_at_ms` | A fresh relay credential, sent before the last one expires. |
 | `closed` | `s`, `code`, `message` | The gateway ended the session: `revoked`, `superseded` (a later epoch opened) or `lost` (its claim lapsed). |
-| `error` | `s`, `code`, `message`, `sid`? | An operation was refused (`permission`, `too_large`); the session stays open. |
+| `error` | `s`, `code`, `message`, `sid`? | An operation was refused (`permission`, `too_large`, or `invalid`: its fields are out of bounds); the session stays open. |
 
 Until `opened`, the host keeps what the guest sends for the session.
+
+A frame the gateway cannot read ends the link. An `open`, `sub`, `unsub` or
+`pub` with a valid `s` but another field out of bounds, or a header over
+64 KiB, is refused for that session alone instead: `refused` with
+`invalid_ticket` for an `open`, `error` with `invalid` for the rest. Its
+guest's agent reaches those fields, and the link carries every sandbox's
+session on the host. A host refuses such operations before they reach the
+link (section 3), so this matters for older hosts.
 
 ## 5. Sessions
 

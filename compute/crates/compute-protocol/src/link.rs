@@ -390,6 +390,111 @@ pub fn may_publish(scope: &str, subject: &str) -> bool {
     within(scope, subject) || within("_INBOX", subject)
 }
 
+/// The longest subject or reply subject a gateway takes, in UTF-16 units
+/// as it counts.
+pub const MAX_SUBJECT: usize = 1024;
+/// The longest queue group a gateway takes.
+pub const MAX_QUEUE: usize = 256;
+/// The most headers one message may carry through a gateway.
+pub const MAX_HEADERS: usize = 64;
+/// The longest header name a gateway takes.
+pub const MAX_HEADER_NAME: usize = 256;
+/// The longest header value a gateway takes.
+pub const MAX_HEADER_VALUE: usize = 4096;
+/// The longest JSON header of a frame a gateway takes, in bytes.
+pub const MAX_FRAME_HEADER: usize = 64 * 1024;
+/// The longest connection instance a gateway takes.
+pub const MAX_CONNECTION: usize = 128;
+
+/// Whether a gateway takes a subscription to `subject` in `queue`. A host
+/// refuses one it would not, as a gateway that refuses a frame may end the
+/// whole link (an older one does), and with it every sandbox's session.
+///
+/// # Errors
+///
+/// Why it would not.
+pub fn subscription_fits(subject: &str, queue: Option<&str>) -> Result<(), &'static str> {
+    if utf16_len(subject) > MAX_SUBJECT {
+        return Err("the subject is too long");
+    }
+    if queue.is_some_and(|queue| utf16_len(queue) > MAX_QUEUE) {
+        return Err("the queue group is too long");
+    }
+    Ok(())
+}
+
+/// Whether a gateway takes a publication's subject, reply and headers; see
+/// [`subscription_fits`]. Its frame's JSON header is bounded as well.
+///
+/// # Errors
+///
+/// Why it would not.
+pub fn publish_fits(
+    subject: &str,
+    reply: Option<&str>,
+    headers: Option<&Headers>,
+) -> Result<(), &'static str> {
+    if utf16_len(subject) > MAX_SUBJECT {
+        return Err("the subject is too long");
+    }
+    if reply.is_some_and(|reply| utf16_len(reply) > MAX_SUBJECT) {
+        return Err("the reply subject is too long");
+    }
+    let headers = headers.map_or(&[][..], Vec::as_slice);
+    if headers.len() > MAX_HEADERS {
+        return Err("too many headers");
+    }
+    for (name, value) in headers {
+        // The gateway refuses a name with any whitespace its pattern knows
+        // (`\s`), which is Unicode's and U+FEFF.
+        if name.is_empty()
+            || utf16_len(name) > MAX_HEADER_NAME
+            || name
+                .chars()
+                .any(|c| c == ':' || c == '\u{feff}' || c.is_whitespace())
+        {
+            return Err("a header name is not valid");
+        }
+        if utf16_len(value) > MAX_HEADER_VALUE || value.contains(['\r', '\n']) {
+            return Err("a header value is not valid");
+        }
+    }
+    // The fields that vary, as JSON, and room to spare for the rest.
+    let header = 128
+        + json_len(subject)
+        + reply.map_or(0, json_len)
+        + headers
+            .iter()
+            .map(|(name, value)| 4 + json_len(name) + json_len(value))
+            .sum::<usize>();
+    if header > MAX_FRAME_HEADER {
+        return Err("the headers are too large");
+    }
+    Ok(())
+}
+
+/// Whether a gateway takes `instance` as a connection instance.
+#[must_use]
+pub fn connection_fits(instance: &str) -> bool {
+    utf16_len(instance) <= MAX_CONNECTION
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// The length of `text` as a JSON string, quotes included.
+fn json_len(text: &str) -> usize {
+    2 + text
+        .bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..0x20 => 6,
+            _ => 1,
+        })
+        .sum::<usize>()
+}
+
 /// Whether `subject` is a valid subject strictly below `prefix`, with no
 /// wildcards in `prefix`'s part.
 fn within(prefix: &str, subject: &str) -> bool {
@@ -407,6 +512,74 @@ fn within(prefix: &str, subject: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bound on a `pub` frame's JSON header counts each field as the
+    /// encoder writes it, so a frame the host lets through fits a gateway.
+    #[test]
+    fn a_publication_that_fits_has_a_frame_header_a_gateway_takes() {
+        for text in [
+            "",
+            "plain",
+            "q\"b\\s",
+            "\u{1}\u{1f}\t\n\r\u{8}\u{c}",
+            "ø€😀\u{7f}",
+        ] {
+            assert_eq!(json_len(text), serde_json::to_string(text).unwrap().len());
+        }
+        // The largest headers that fit, each escaped six times over.
+        let value = "\u{1}".repeat(MAX_HEADER_VALUE);
+        let mut headers: Headers = Vec::new();
+        while publish_fits("_INBOX.x", None, Some(&headers)).is_ok() {
+            headers.push((format!("N{}", headers.len()), value.clone()));
+        }
+        headers.pop();
+        let frame = HostFrame::Pub {
+            s: u32::MAX,
+            subject: "_INBOX.x".into(),
+            reply: None,
+            headers: Some(headers),
+        };
+        let encoded = encode(&frame, b"payload").unwrap();
+        let end = encoded.iter().position(|byte| *byte == b'\n').unwrap();
+        assert!(end <= MAX_FRAME_HEADER, "{end}");
+        assert!(end > MAX_FRAME_HEADER - MAX_HEADER_VALUE * 6, "{end}");
+    }
+
+    #[test]
+    fn names_values_and_subjects_are_bounded_as_a_gateway_bounds_them() {
+        let one = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
+        assert!(publish_fits("a", Some("b"), Some(&one("Name", "a\u{b}b"))).is_ok());
+        for name in [
+            "",
+            "a b",
+            "a\tb",
+            "a\u{b}b",
+            "a\u{85}b",
+            "a\u{a0}b",
+            "a\u{feff}b",
+            "a:b",
+        ] {
+            assert!(
+                publish_fits("a", None, Some(&one(name, "v"))).is_err(),
+                "{name:?}"
+            );
+        }
+        for value in ["a\nb", "a\rb"] {
+            assert!(
+                publish_fits("a", None, Some(&one("N", value))).is_err(),
+                "{value:?}"
+            );
+        }
+        // Counted in UTF-16 units, as a gateway counts.
+        assert!(publish_fits("a", None, Some(&one(&"😀".repeat(128), "v"))).is_ok());
+        assert!(publish_fits("a", None, Some(&one(&"😀".repeat(129), "v"))).is_err());
+        assert!(publish_fits(&"a".repeat(MAX_SUBJECT), None, None).is_ok());
+        assert!(publish_fits(&"a".repeat(MAX_SUBJECT + 1), None, None).is_err());
+        assert!(subscription_fits("a", Some(&"q".repeat(MAX_QUEUE))).is_ok());
+        assert!(subscription_fits("a", Some(&"q".repeat(MAX_QUEUE + 1))).is_err());
+        assert!(connection_fits(&"i".repeat(MAX_CONNECTION)));
+        assert!(!connection_fits(&"i".repeat(MAX_CONNECTION + 1)));
+    }
 
     #[test]
     fn a_state_frame_names_busy_only_while_the_host_is() {

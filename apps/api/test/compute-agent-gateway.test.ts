@@ -73,16 +73,46 @@ describe("agent link frames", () => {
       "no newline",
       "not json\n",
       "[1]\n",
-      '{"t":"open","s":1}\n',
+      '{"t":"open"}\n',
       '{"t":"sub","s":-1,"sid":1,"subject":"a"}\n',
       '{"t":"close","s":1}\npayload',
       '{"t":"state","s":1,"state":"dozing"}\n',
       '{"t":"wat","s":1}\n',
-      '{"t":"pub","s":1,"subject":"a","headers":[["bad name","v"]]}\n',
+      '{"t":"pub","s":"1","subject":"a","headers":[["bad name","v"]]}\n',
     ];
     for (const text of bad) {
       expect(() => decodeHostFrame(new TextEncoder().encode(text))).toThrow(AgentLinkProtocolError);
     }
+  });
+
+  test("an operation whose session is known but whose fields are not valid decodes as invalid for that session", () => {
+    const decode = (text: string) => decodeHostFrame(new TextEncoder().encode(text));
+    expect(decode('{"t":"pub","s":1,"subject":"a","headers":[["bad name","v"]]}\n')).toEqual({
+      t: "invalid",
+      s: 1,
+      op: "pub",
+      message: "frame field headers is invalid",
+    });
+    expect(decode(`{"t":"sub","s":2,"sid":7,"subject":"${"a".repeat(1025)}"}\n`)).toEqual({
+      t: "invalid",
+      s: 2,
+      op: "sub",
+      sid: 7,
+      message: "frame field subject is missing or invalid",
+    });
+    expect(
+      decode(`{"t":"open","s":3,"sandbox":"x","ticket":"t","connection":"${"c".repeat(129)}"}\n`),
+    ).toMatchObject({ t: "invalid", s: 3, op: "open" });
+    const long = JSON.stringify({ t: "pub", s: 4, subject: "a", reply: "r".repeat(70_000) });
+    expect(decode(`${long}\n`)).toEqual({
+      t: "invalid",
+      s: 4,
+      op: "pub",
+      message: "frame header is too large",
+    });
+    // Only operations: a host's own frames out of bounds still end the link.
+    const longState = JSON.stringify({ t: "state", s: 5, state: "awake", pad: "p".repeat(70_000) });
+    expect(() => decode(`${longState}\n`)).toThrow(AgentLinkProtocolError);
   });
 
   test("permissions stay within the NATS callout's grant", () => {
@@ -437,6 +467,73 @@ async function gatewayWithLink(
 }
 
 describe("agent gateway sessions", () => {
+  test("one guest's invalid operations are refused for its session alone; the link and the other sessions' requests go on", async () => {
+    const warned: unknown[] = [];
+    const { socket, send, settle, nats } = await gatewayWithLink({
+      logger: { debug: () => {}, info: () => {}, warn: (...args: unknown[]) => warned.push(args) },
+    });
+    const instance = (n: number) => `cccccccc-cccc-4ccc-8ccc-cccccccccc0${n}`;
+    send({ t: "open", s: 1, sandbox: "sbx-1", ticket: "w1a1", connection: instance(1) });
+    send({ t: "open", s: 2, sandbox: "sbx-2", ticket: "w2a2", connection: instance(2) });
+    await settle();
+    const scopeOf = (s: number) =>
+      (socket.frames.find((frame) => frame.t === "opened" && frame.s === s) as { scope: string })
+        .scope;
+    send({ t: "sub", s: 2, sid: "r", subject: `${scopeOf(2)}.rpc` });
+    send({ t: "state", s: 2, state: "awake" });
+    await settle();
+    const [subscription] = [...nats.subscriptions.values()];
+    // Session 2's agent has a request in flight.
+    subscription!.deliver({
+      subject: `${scopeOf(2)}.rpc`,
+      reply: "_INBOX.req2",
+      data: new Uint8Array([1]),
+    });
+
+    // Session 1's guest sends what its host forwards as is (an older host).
+    const pub = (headers: Array<[string, string]>) =>
+      send({ t: "pub", s: 1, subject: "_INBOX.x", headers, payload: new Uint8Array([2]) });
+    pub([["Name", "one\ntwo"]]);
+    pub([["Na\u000bme", "v"]]);
+    pub([["Na\u00a0me", "v"]]);
+    pub([["n".repeat(257), "v"]]);
+    pub([["Name", "v".repeat(4097)]]);
+    pub(Array.from({ length: 65 }, (_, i): [string, string] => [`N${i}`, "v"]));
+    // Each header within bounds, the frame's header past them.
+    pub(Array.from({ length: 20 }, (_, i): [string, string] => [`N${i}`, "v".repeat(4096)]));
+    send({
+      t: "pub",
+      s: 1,
+      subject: "_INBOX.x",
+      reply: "r".repeat(1025),
+      payload: new Uint8Array(),
+    });
+    send({ t: "sub", s: 1, sid: 9, subject: `${scopeOf(1)}.${"a".repeat(1024)}` });
+    send({ t: "open", s: 3, sandbox: "sbx-3", ticket: "w3a3", connection: "c".repeat(129) });
+    await settle();
+
+    expect(socket.closedWith).toBeNull();
+    const refusals = socket.frames.filter((frame) => frame.t === "error" || frame.t === "refused");
+    expect(refusals).toHaveLength(10);
+    expect(refusals.slice(0, 8).every((frame) => frame.t === "error" && frame.s === 1)).toBe(true);
+    expect(refusals[0]).toMatchObject({ t: "error", s: 1, code: "invalid" });
+    expect(refusals[8]).toMatchObject({ t: "error", s: 1, code: "invalid", sid: 9 });
+    expect(refusals[9]).toMatchObject({ t: "refused", s: 3, code: "invalid_ticket" });
+    expect(nats.published).toEqual([]);
+    // Logged once for the session, not once for each operation.
+    expect(warned).toHaveLength(1);
+
+    // Session 2's agent answers its request, and session 1 goes on too.
+    send({ t: "pub", s: 2, subject: "_INBOX.req2", payload: new Uint8Array([3]) });
+    send({ t: "pub", s: 1, subject: `${scopeOf(1)}.events`, payload: new Uint8Array([4]) });
+    await settle();
+    expect(nats.published).toEqual([
+      { subject: "_INBOX.req2", data: new Uint8Array([3]) },
+      { subject: `${scopeOf(1)}.events`, data: new Uint8Array([4]) },
+    ]);
+    expect(socket.closedWith).toBeNull();
+  });
+
   test("the upgrade needs the agent-link protocol and a bearer", async () => {
     const { gateway } = await gatewayWithLink();
     const server = { upgrade: () => true };
