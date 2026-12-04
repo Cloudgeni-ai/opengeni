@@ -367,10 +367,12 @@ Until `opened`, the host keeps what the guest sends for the session.
   stays up. The host opens it again; a sandbox that keeps being ended this
   way is refused `unavailable` for longer each time (from 1 s, up to 30 s).
 - **Fan-out is bounded.** A session's subscriptions to the same subject
-  (and queue group) share one NATS subscription, which the gateway fans
-  out to each; a session holds at most 16 wildcard or queue-group
-  subscriptions, and one more is answered `error` `too_large`. So NATS
-  sends the gateway at most 17 copies of any message for one session.
+  share one NATS subscription, which the gateway fans out to each, up to
+  16 of them; a session holds at most 16 wildcard or queue-group
+  subscriptions (a queue group's members keep one each, so a message still
+  reaches one of them). One more is answered `error` `too_large`. So NATS
+  sends the gateway at most 17 copies of any message for one session, and
+  the gateway sends its host at most 32.
 
 What the host does, exactly (`compute-link`, its `core` module):
 
