@@ -4414,7 +4414,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "slack_interaction_delivery_open_v1()",
-      "queue_earliest_due_v1(text)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

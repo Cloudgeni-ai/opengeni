@@ -191,9 +191,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1711 withholds the check whether any Slack thread waits for its chat's
  * answer; until it is granted, the Slack answer pump claims every second (as
  * before) instead of waiting for a hint while no thread is open.
- * 1714 withholds the idle pumps' read of when their work next comes due;
- * until it is granted, a pump that (re)starts meets work hinted while it
- * wasn't listening at its idle cap.
+ * 1714 withheld the idle pumps' read of when their work next comes due and
+ * 1715 granted it.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -207,7 +206,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "slack_interaction_delivery_open_v1()",
-  "queue_earliest_due_v1(text)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
