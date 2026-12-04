@@ -234,7 +234,8 @@ does not report keeps the earlier behaviour.
 
 Requests Opengeni sends on its own behalf rather than for a call (the release
 of stored output, the collection of output an inventory answer kept, and the
-reconciler's recovery query for a running command, to any runner) carry the
+reconciler's recovery query for a running command, to any runner, and its
+delivery of a stop requested more than 15 minutes earlier) carry the
 `Opengeni-No-Wake` header. A compute host delivers such a request only while
 the sandbox runs and its agent holds the link, and otherwise answers it itself
 with `Opengeni-Agent-Unanswered` (`asleep`, `away` or `busy`) without waking
@@ -1246,7 +1247,11 @@ move adopted commands to `stopping`, after which the global reconciler issues
 `DELETE .../background-commands/:commandId` also sends that `OpCancel` from
 the API at once, best effort, so the process ends without waiting for the next
 maintenance pass; the reconciler still delivers it when that attempt fails,
-and the pushed exit settles the command. Switching the session's selected machine
+and the pushed exit settles the command. On a compute sandbox the reconciler
+wakes the sandbox for a stop only during the first 15 minutes after it was
+requested, and then sends it without waking (see
+[compute-backend.md](compute-backend.md)); a Connected Machine's agent gets
+it either way. Switching the session's selected machine
 affects future operations only. A connection blip detaches the stream without
 killing the command; replay or exact-instance reconciliation collects its
 terminal result after reconnect.

@@ -1115,6 +1115,31 @@ export async function recordConnectedMachineBackgroundCommandProof(
   );
 }
 
+/** When the stop of the command this exact claim holds was requested: null
+ * when the command is not stopping, or the claim no longer holds it. Read-only. */
+export async function connectedCommandStopRequestedAt(
+  db: Database,
+  claim: ConnectedMachineBackgroundCommandClaim,
+): Promise<Date | null> {
+  return await withRlsContext(
+    db,
+    { accountId: claim.accountId, workspaceId: claim.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({ requestedAt: schema.sessionBackgroundCommands.cancelRequestedAt })
+        .from(schema.sessionBackgroundCommands)
+        .where(
+          and(
+            connectedClaimIdentityWhere(claim),
+            eq(schema.sessionBackgroundCommands.state, "stopping"),
+          ),
+        )
+        .limit(1);
+      return row?.requestedAt ?? null;
+    },
+  );
+}
+
 export async function deferConnectedMachineBackgroundCommandReconciliation(
   db: Database,
   input: {
