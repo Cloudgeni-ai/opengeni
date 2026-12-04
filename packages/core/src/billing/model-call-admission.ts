@@ -7,15 +7,14 @@ import {
   type EntitlementsPort,
 } from "@opengeni/contracts";
 import {
-  ACCOUNT_DENIED_MESSAGE,
   chargeBillingOrigin,
   checkWorkspaceAllowance,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
-  isAccountDenied,
   sumUsageQuantity,
   type Database,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE, isAccountDenied } from "@opengeni/db/account-denial";
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,

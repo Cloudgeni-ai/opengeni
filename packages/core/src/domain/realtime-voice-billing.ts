@@ -19,15 +19,12 @@ import {
 } from "@opengeni/config";
 import type { SessionRealtimeModel } from "@opengeni/contracts";
 import {
-  ACCOUNT_DENIED_CODE,
-  ACCOUNT_DENIED_MESSAGE,
   chargeBillingOrigin,
   applyCreditDebitAfterUse,
   checkWorkspaceAllowance,
   creditDebitAttributionMetadata,
   existingUsageEventIdempotencyKeys,
   getSpendableCreditBalance,
-  isAccountDenied,
   isWorkspaceEuOnly,
   loadSessionRealtimeBillingFacts,
   recordUsageEvent,
@@ -37,6 +34,11 @@ import {
   type CreditDebitAttribution,
   type Database,
 } from "@opengeni/db";
+import {
+  ACCOUNT_DENIED_CODE,
+  ACCOUNT_DENIED_MESSAGE,
+  isAccountDenied,
+} from "@opengeni/db/account-denial";
 import { sideFeatureRegionRestrictedError } from "@opengeni/runtime";
 import { TranscriptionBillingRefusedError } from "../transcription";
 import { workspaceCreditsDisabled } from "./workspace-credits";

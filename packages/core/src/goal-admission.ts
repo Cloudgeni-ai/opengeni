@@ -16,12 +16,12 @@ import {
   type Session,
 } from "@opengeni/contracts";
 import {
-  ACCOUNT_DENIED_MESSAGE,
   checkSessionUsageLimitAdmission,
   getWorkspaceModelPolicy,
   readSessionBillingOrigin,
   type Database,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE } from "@opengeni/db/account-denial";
 import { resolveWorkspaceCatalogSettings } from "./model-catalog";
 import { agentRunAdmissionDenial } from "./billing/agent-run-admission";
 

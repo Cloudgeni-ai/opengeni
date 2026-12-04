@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { ActivityFailure, ApplicationFailure } from "@temporalio/workflow";
 import * as opengeniDb from "@opengeni/db";
+import * as accountDenial from "@opengeni/db/account-denial";
 import {
   admitModelCall,
   agentRunAdmissionDenial,
@@ -29,10 +30,10 @@ const WORKSPACE = "00000000-0000-4000-8000-0000000000d2";
 const db = {} as opengeniDb.Database;
 const billed = () => testSettings({ billingMode: "stripe", usageLimitsMode: "managed" });
 
-let denied: ReturnType<typeof spyOn<typeof opengeniDb, "isAccountDenied">>;
+let denied: ReturnType<typeof spyOn<typeof accountDenial, "isAccountDenied">>;
 let spies: Array<{ mockRestore: () => void }> = [];
 beforeEach(() => {
-  denied = spyOn(opengeniDb, "isAccountDenied").mockResolvedValue(true);
+  denied = spyOn(accountDenial, "isAccountDenied").mockResolvedValue(true);
   spies = [
     denied,
     // Funded and within every limit: only the decision can refuse.
@@ -66,8 +67,8 @@ describe("denied organizations run no agent work", () => {
     for (const action of ["agent_run:create", "tokens:consume"] as const) {
       expect(await checkLimit({ db, settings: billed() }, { accountId: ACCOUNT, action })).toEqual({
         allowed: false,
-        code: opengeniDb.ACCOUNT_DENIED_CODE,
-        message: opengeniDb.ACCOUNT_DENIED_MESSAGE,
+        code: accountDenial.ACCOUNT_DENIED_CODE,
+        message: accountDenial.ACCOUNT_DENIED_MESSAGE,
       });
     }
     const error = (await rejection(
@@ -77,7 +78,7 @@ describe("denied organizations run no agent work", () => {
       ),
     )) as { status: number; message: string };
     expect(error.status).toBe(403);
-    expect(error.message).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+    expect(error.message).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
     // Non-model actions (signing in, reading, buying credit) are untouched.
     expect(
       await checkLimit({ db, settings: billed() }, { accountId: ACCOUNT, action: "file:upload" }),
@@ -113,7 +114,7 @@ describe("denied organizations run no agent work", () => {
     // A goal pauses with the reason instead of retrying.
     expect(await goalRunBudgetBlocked({ db, settings: billed() }, input)).toEqual({
       pausedReason: "usage_policy",
-      message: opengeniDb.ACCOUNT_DENIED_MESSAGE,
+      message: accountDenial.ACCOUNT_DENIED_MESSAGE,
     });
   });
 
@@ -124,7 +125,7 @@ describe("denied organizations run no agent work", () => {
       );
       expect(error).toBeInstanceOf(TurnAdmissionRefusedError);
       expect((error as TurnAdmissionRefusedError).stopsAsBudgetLimit).toBe(false);
-      expect((error as Error).message).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+      expect((error as Error).message).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
       // The turn's failure shows the fixed message, not a generic one.
       const failure = new ActivityFailure(
         "Activity task failed",
@@ -138,7 +139,7 @@ describe("denied organizations run no agent work", () => {
           nonRetryable: false,
         }),
       );
-      expect(workflowFailureMessage(failure)).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+      expect(workflowFailureMessage(failure)).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
     }
     // A running turn stops before its next model request.
     const between = await rejection(
@@ -154,7 +155,7 @@ describe("denied organizations run no agent work", () => {
       }),
     );
     expect(between).toBeInstanceOf(BudgetExhaustedError);
-    expect((between as Error).message).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+    expect((between as Error).message).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
   });
 
   test("direct model calls (chat/completions, embeddings) and live voice are refused", async () => {
@@ -174,7 +175,7 @@ describe("denied organizations run no agent work", () => {
     ).toEqual({
       allowed: false,
       denial: "account_denied",
-      message: opengeniDb.ACCOUNT_DENIED_MESSAGE,
+      message: accountDenial.ACCOUNT_DENIED_MESSAGE,
     });
     const voice = createRealtimeVoiceBilling({
       db,
@@ -190,7 +191,7 @@ describe("denied organizations run no agent work", () => {
       } as unknown as Parameters<typeof voice.admit>[0]),
     )) as { status: number; message: string };
     expect(error.status).toBe(403);
-    expect(error.message).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+    expect(error.message).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
   });
 
   test("held, eligible and undecided organizations are admitted as before", async () => {

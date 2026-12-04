@@ -29,8 +29,6 @@ import type {
   TurnInitiatorContext,
 } from "@opengeni/contracts";
 import {
-  ACCOUNT_DENIED_CODE,
-  ACCOUNT_DENIED_MESSAGE,
   checkWorkspaceAllowance,
   countActiveApiKeysForWorkspace,
   countActiveOrganizationApiKeysForAccount,
@@ -39,12 +37,16 @@ import {
   chargeBillingOrigin,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
-  isAccountDenied,
   isCodexBilledTurn,
   readSubscriptionCoreFunding,
   recordUsageEvent,
   sumUsageQuantity,
 } from "@opengeni/db";
+import {
+  ACCOUNT_DENIED_CODE,
+  ACCOUNT_DENIED_MESSAGE,
+  isAccountDenied,
+} from "@opengeni/db/account-denial";
 import { HTTPException } from "hono/http-exception";
 import type { ApiRouteDeps } from "../dependencies";
 

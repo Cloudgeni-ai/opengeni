@@ -1,14 +1,13 @@
 import {
-  ACCOUNT_DENIED_MESSAGE,
   checkSessionUsageLimitAdmission,
   checkWorkspaceAllowance,
   chargeBillingOrigin,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
-  isAccountDenied,
   SessionUsageLimitUnavailableError,
   sumUsageQuantity,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE, isAccountDenied } from "@opengeni/db/account-denial";
 import {
   configuredStaticUsageLimits,
   resolveTurnExecutionPolicyV1,

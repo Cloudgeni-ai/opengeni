@@ -15,7 +15,6 @@ import {
   type ErrorCode,
 } from "@opengeni/contracts";
 import {
-  ACCOUNT_DENIED_CODE,
   isDatabaseConnectionLoss,
   SessionUsageLimitUnavailableError,
   nestedPostgresSqlState,
@@ -24,6 +23,7 @@ import {
   WorkspaceControlBusyError,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_CODE } from "@opengeni/db/account-denial";
 import {
   AuthenticationRequiredRefusal,
   ConnectionAccountSelectionError,

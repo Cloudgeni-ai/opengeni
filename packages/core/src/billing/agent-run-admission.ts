@@ -22,11 +22,11 @@ import {
   checkWorkspaceAllowance,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
-  isAccountDenied,
   isCodexBilledTurn,
   sumUsageQuantity,
   type Database,
 } from "@opengeni/db";
+import { isAccountDenied } from "@opengeni/db/account-denial";
 
 export type AgentRunAdmissionDenial =
   /** The organization is denied after a review: no agent work until reversed. */
