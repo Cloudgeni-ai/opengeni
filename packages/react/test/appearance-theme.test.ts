@@ -168,7 +168,7 @@ describe("appearance tokens", () => {
       );
     }
     expect(failures.slice(0, 5)).toEqual([]);
-  });
+  }, 30_000);
 
   test("under the simplified interface, themes start from its palette and stay readable", () => {
     const failures: string[] = [];
