@@ -404,8 +404,9 @@ function normalizeDegrees(value: number): number {
 /**
  * What a placed node is written as, where and how it is turned; null when it
  * writes nothing. Content the writer cannot carry fails here, before writing:
- * PptxGenJS writes no rotation or flips on tables and charts, and one shared
- * X vector for a scatter or bubble chart.
+ * PptxGenJS writes no rotation or flips on tables and charts, needs at least
+ * one series, writes only the first series of a pie or doughnut, and writes
+ * one shared X vector for a scatter or bubble chart, with Y only where X is.
  */
 function written(
   placed: PlacedNode,
@@ -448,14 +449,22 @@ function written(
     case "table":
       return { kind: "table", box: placement.box, transform: untransformed() };
     case "chart": {
+      if (content.series.length === 0) throw unsupported();
+      if (
+        (content.chartType === "pie" || content.chartType === "doughnut") &&
+        content.series.length > 1
+      ) {
+        throw unsupported();
+      }
       if (content.chartType === "scatter" || content.chartType === "bubble") {
-        const shared = content.series[0]?.xValues ?? [];
-        const sharesX = content.series.every(
+        const shared = content.series[0]!.xValues;
+        const fitsX = content.series.every(
           (series) =>
             series.xValues.length === shared.length &&
-            series.xValues.every((value, index) => Object.is(value, shared[index])),
+            series.xValues.every((value, index) => Object.is(value, shared[index])) &&
+            series.values.length <= shared.length,
         );
-        if (!sharesX) throw unsupported();
+        if (!fitsX) throw unsupported();
       }
       return { kind: "chart", box: placement.box, transform: untransformed() };
     }
@@ -625,7 +634,7 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
             ...content.series.map((series) => ({
               name: seriesName(series.name),
               values: [...series.values],
-              ...(series.bubbleSizes.length > 0 ? { sizes: [...series.bubbleSizes] } : {}),
+              ...(content.chartType === "bubble" ? { sizes: [...series.bubbleSizes] } : {}),
             })),
           ]
         : content.series.map((series) => ({

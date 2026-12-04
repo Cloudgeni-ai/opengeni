@@ -332,13 +332,13 @@ async function exportForManifest(
     const projected = projectModality(() =>
       projectNativeDocument(runtime, source, manifest.stateHash),
     );
-    output = await exportProjectedDocumentDocx(projected);
+    output = await writeModality(() => exportProjectedDocumentDocx(projected));
     semanticHash = projected.semanticHash;
   } else if (manifest.modality === "presentation") {
     const projected = projectModality(() =>
       projectNativePresentation(runtime, source, manifest.stateHash),
     );
-    output = await exportProjectedPresentationPptx(projected);
+    output = await writeModality(() => exportProjectedPresentationPptx(projected));
     semanticHash = projected.semanticHash;
   } else {
     throw unsupported();
@@ -361,15 +361,33 @@ function projectModality<T>(project: () => T): T {
   try {
     return project();
   } catch (error) {
-    if (
-      error instanceof DocumentMaterializationError ||
-      error instanceof PresentationMaterializationError
-    ) {
-      if (error.code === "unsupported_semantics") throw unsupported();
-      throw invalidSource(error.code);
-    }
-    throw error;
+    throw classifyModalityError(error);
   }
+}
+
+/**
+ * A writer library that throws a type error on content it was handed cannot
+ * carry that content: the export fails as unsupported, not as a crash that
+ * would be retried. Other errors (such as running out of memory) keep their
+ * meaning.
+ */
+async function writeModality(write: () => Promise<Uint8Array>): Promise<Uint8Array> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof TypeError) throw unsupported();
+    throw classifyModalityError(error);
+  }
+}
+
+function classifyModalityError(error: unknown): unknown {
+  if (
+    error instanceof DocumentMaterializationError ||
+    error instanceof PresentationMaterializationError
+  ) {
+    return error.code === "unsupported_semantics" ? unsupported() : invalidSource(error.code);
+  }
+  return error;
 }
 
 async function semanticHashForOutput(

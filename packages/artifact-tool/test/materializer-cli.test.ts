@@ -1109,8 +1109,9 @@ function layeredPresentationFixture(): Fixture {
 
 /**
  * Decks the PPTX writer cannot carry: per-series scatter X values (it writes
- * one shared X vector), and a table or chart turned or mirrored by its group
- * (it writes no transform on tables and charts).
+ * one shared X vector, and Y only where X is), a pie with several series (it
+ * writes the first), a chart with no series, and a table or chart turned or
+ * mirrored by its group (it writes no transform on tables and charts).
  */
 function unsupportedPresentationFixtures(): readonly Fixture[] {
   configureNativeFacade();
@@ -1124,13 +1125,37 @@ function unsupportedPresentationFixtures(): readonly Fixture[] {
     }
   };
   return [
+    ...[
+      [
+        { name: "Near", xValues: [1, 2], values: [3, 4] },
+        { name: "Far", xValues: [100, 200], values: [5, 6] },
+      ],
+      [{ name: "Long", xValues: [1, 2], values: [3, 4, 5] }],
+      [{ name: "No X", xValues: [], values: [3, 4] }],
+    ].map((series) =>
+      build((slide) => {
+        slide.charts.add("scatter", {
+          title: "Spread",
+          series,
+          position: { left: 40, top: 40, width: 400, height: 300 },
+        });
+      }),
+    ),
     build((slide) => {
-      slide.charts.add("scatter", {
-        title: "Spread",
+      slide.charts.add("pie", {
+        title: "Split",
+        categories: ["A", "B"],
         series: [
-          { name: "Near", xValues: [1, 2], values: [3, 4] },
-          { name: "Far", xValues: [100, 200], values: [5, 6] },
+          { name: "This year", values: [1, 2] },
+          { name: "Last year", values: [3, 4] },
         ],
+        position: { left: 40, top: 40, width: 400, height: 300 },
+      });
+    }),
+    build((slide) => {
+      slide.charts.add("bar", {
+        title: "Empty",
+        series: [],
         position: { left: 40, top: 40, width: 400, height: 300 },
       });
     }),
@@ -1184,7 +1209,11 @@ function hostilePresentationFixture(fontFamily: string): Fixture {
     });
     slide.charts.add("bubble", {
       title: "Bubbles",
-      series: [{ name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] }],
+      // The second series has no sizes, which the writer must still carry.
+      series: [
+        { name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] },
+        { name: "Sizeless", xValues: [1, 2], values: [7, 8] },
+      ],
       position: { left: 40, top: 140, width: 400, height: 300 },
     });
     const diagnostics = getArtifactCompositeDiagnostics(deck);
