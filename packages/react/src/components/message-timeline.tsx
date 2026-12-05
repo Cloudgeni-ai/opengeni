@@ -3330,15 +3330,12 @@ function useStableTimelineGroupKeys(
         entranceEnabled: retainedGroup?.entranceEnabled ?? entranceEnabled,
       };
     });
-    return remountRelocatedSummaries(keyed, previousRef.current, (entry) => {
-      // A row the reader opened or is operating keeps its node; the reader's
-      // place there outweighs the answer's.
-      if (entry.group.kind !== "item" && foldMemory.get(entry.group.id) === "open") return true;
-      const focused = typeof document === "undefined" ? null : document.activeElement;
-      return (
-        focused?.closest("[data-og-group-key]")?.getAttribute("data-og-group-key") === entry.key
-      );
-    });
+    return remountRelocatedSummaries(keyed, previousRef.current, (entry) =>
+      summaryInUse(entry, foldMemory),
+    );
+    // foldMemory is one mutable map for the timeline's life; it and the
+    // reader's focus and selection are read when the groups change, which is
+    // the commit that can relocate a row.
   }, [allGroups, entranceEnabled, foldMemory]);
 
   useLayoutEffect(() => {
@@ -3346,6 +3343,25 @@ function useStableTimelineGroupKeys(
   }, [keyedGroups]);
 
   return keyedGroups;
+}
+
+/** The reader opened this row by hand, or their focus or selection is in it. */
+function summaryInUse(
+  entry: KeyedTimelineGroup,
+  foldMemory: ReadonlyMap<string, FoldRestingState>,
+): boolean {
+  if (entry.group.kind !== "item" && foldMemory.get(entry.group.id) === "open") return true;
+  if (typeof document === "undefined") return false;
+  const selection = document.getSelection();
+  const nodes = [
+    document.activeElement,
+    selection && !selection.isCollapsed ? selection.anchorNode : null,
+    selection && !selection.isCollapsed ? selection.focusNode : null,
+  ];
+  return nodes.some((node) => {
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest("[data-og-group-key]")?.getAttribute("data-og-group-key") === entry.key;
+  });
 }
 
 /**
@@ -3363,6 +3379,8 @@ function remountRelocatedSummaries(
   previous: KeyedTimelineGroup[],
   inUse: (entry: KeyedTimelineGroup) => boolean,
 ): KeyedTimelineGroup[] {
+  // Streaming appends or updates rows in place: nothing changed place.
+  if (previous.every((entry, index) => keyed[index]?.key === entry.key)) return keyed;
   const previousIndex = new Map(previous.map((entry, index) => [entry.key, index]));
   // Previous positions of the messages that stay on screen, as running bounds:
   // the latest one above each row and the earliest one below it.
