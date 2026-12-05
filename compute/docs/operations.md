@@ -675,7 +675,9 @@ to hosts that offer them; other pools' teams reach none.
   fence keeps failing is not given up on and stays `live` with a growing
   `compute_fleet_host_renewal_age_seconds`: alert on that, or on
   `compute_control_give_up_failures_total`, and fence it by hand (stop
-  the machine).
+  the machine). A drained host that owns no sandbox and whose instance
+  its group is deleting, such as one the leader removes, reports no
+  renewal age: its renewals stop as its machine shuts down, as planned.
 
 ## Keys and certificates
 

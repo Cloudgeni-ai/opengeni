@@ -202,6 +202,58 @@ fn only_the_leader_reports_the_fleet() {
     );
 }
 
+/// A drained host owning no sandbox whose instance its group is deleting
+/// stops renewing as its machine shuts down, as planned: its renewal age is
+/// not reported, so it does not read as a host cut off. A silent host that
+/// still owns a sandbox, is live, or that its group keeps, is reported as
+/// before, and so is every host before the leader has looked at the group.
+#[test]
+fn a_host_its_group_removes_as_planned_reports_no_renewal_age() {
+    let metrics = Metrics::default();
+    metrics.leads(true);
+    let empty = |id, name, state| {
+        let mut host = host(id, name, state);
+        host.capacity.sandboxes = 0;
+        host
+    };
+    let hosts = [
+        empty(1, "hosts-removed", HostState::Draining),
+        host(2, "hosts-holding", HostState::Draining),
+        empty(3, "hosts-live", HostState::Live),
+        empty(4, "hosts-kept", HostState::Draining),
+    ];
+    metrics.still((1..=4).map(|id| (HostId(id), Duration::from_secs(90))));
+    let age = |text: &str, name: &str| {
+        value(
+            text,
+            &format!("compute_fleet_host_renewal_age_seconds{{host_name=\"{name}\"}}"),
+        )
+    };
+    let text = metrics.render(&hosts);
+    for name in ["hosts-removed", "hosts-holding", "hosts-live", "hosts-kept"] {
+        assert_eq!(age(&text, name), Some(90.0), "{name}: {text}");
+    }
+
+    metrics.group(GroupSeen {
+        view: GroupView::default(),
+        size: 1,
+        max: 4,
+        shrink: None,
+        leaving: ["hosts-removed", "hosts-holding", "hosts-live"]
+            .map(str::to_owned)
+            .into(),
+    });
+    let text = metrics.render(&hosts);
+    assert_eq!(age(&text, "hosts-removed"), None, "{text}");
+    for name in ["hosts-holding", "hosts-live", "hosts-kept"] {
+        assert_eq!(age(&text, name), Some(90.0), "{name}: {text}");
+    }
+    assert!(
+        text.contains("compute_fleet_host_info{host_name=\"hosts-removed\",state=\"draining\""),
+        "{text}"
+    );
+}
+
 #[test]
 fn every_replica_reports_each_host_s_registrations_and_refusals() {
     let metrics = Metrics::default();
@@ -331,6 +383,7 @@ fn every_family_says_what_it_is_once() {
         size: 2,
         max: 4,
         shrink: Some(ShrinkSeen::default()),
+        leaving: BTreeSet::new(),
     });
     let text = metrics.render(&[host(1, "hosts-a", HostState::Live)]);
     let mut families = Vec::new();
@@ -378,6 +431,7 @@ fn the_leaders_shrinking_is_reported() {
             removal_failures: 3,
             taken_back: [2, 1],
         }),
+        leaving: BTreeSet::new(),
     });
     let text = metrics.render(&[]);
     for (series, expected) in [
