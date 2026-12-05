@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  EDITABLE_ARTIFACT_MATERIALIZER_CODECS,
   editableArtifactMaterializerCapabilitiesForRuntime,
   type EditableArtifactNativeMaterializerCapabilities,
 } from "@opengeni/artifact-tool/runtime/materializer";
@@ -28,7 +29,9 @@ import {
   type EditableArtifactDurableExportIdFactoryPort,
   type EditableArtifactExactSnapshotPort,
   type EditableArtifactAgentAssociationPort,
+  type EditableArtifactMaterializationFormat,
   type EditableArtifactMaterializationProfilePort,
+  type EditableArtifactModality,
 } from "@opengeni/core/editable-artifacts";
 import {
   EditableArtifactApplication,
@@ -42,6 +45,7 @@ import {
   type EditableArtifactLiveCompatibilityPort,
 } from "@opengeni/core/editable-artifact-live";
 import { currentEditableArtifactCompatibility } from "@opengeni/contracts/editable-artifacts";
+import { EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS } from "@opengeni/contracts/editable-artifact-versions";
 import {
   PostgresEditableArtifactLiveReadStore,
   PostgresEditableArtifactLiveTicketStore,
@@ -348,7 +352,7 @@ class RandomEditableArtifactDurableExportIds implements EditableArtifactDurableE
   }
 }
 
-function materializationProfiles(
+export function materializationProfiles(
   capabilities: EditableArtifactNativeMaterializerCapabilities,
 ): EditableArtifactMaterializationProfilePort {
   const spreadsheetCompatibility = currentEditableArtifactCompatibility("spreadsheet");
@@ -364,24 +368,56 @@ function materializationProfiles(
   ) {
     throw new Error("Verified artifact materializer profile is incompatible");
   }
-  const codecVersion = capabilities.codecVersions["opengeni.xlsx"];
+  // One codec per artifact type, offered only when the verified materializer
+  // reports both the codec and the type's current source versions.
+  const served = new Map<
+    EditableArtifactModality,
+    Readonly<{
+      format: EditableArtifactMaterializationFormat;
+      codecId: string;
+      codecVersion: string;
+    }>
+  >();
+  for (const modality of ["spreadsheet", "document", "presentation"] as const) {
+    const codec = EDITABLE_ARTIFACT_MATERIALIZER_CODECS[modality];
+    const codecVersion = capabilities.codecVersions[codec.codecId];
+    const versions = capabilities.modalityVersions[modality];
+    const current = EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS[modality];
+    if (
+      codecVersion === undefined ||
+      versions?.modelSchemaVersion !== current.modelSchemaVersion ||
+      versions.operationProtocolVersion !== current.operationProtocolVersion ||
+      versions.snapshotProtocolVersion !== current.snapshotProtocolVersion ||
+      !EDITABLE_ARTIFACT_EXPORT_FORMATS[modality].includes(codec.format)
+    ) {
+      continue;
+    }
+    served.set(modality, Object.freeze({ ...codec, codecVersion }));
+  }
+  if (!served.has("spreadsheet")) {
+    throw new Error("Verified artifact materializer profile is incompatible");
+  }
+  const supportedFormats = Object.freeze({
+    spreadsheet: Object.freeze(
+      served.has("spreadsheet") ? [served.get("spreadsheet")!.format] : [],
+    ),
+    document: Object.freeze(served.has("document") ? [served.get("document")!.format] : []),
+    presentation: Object.freeze(
+      served.has("presentation") ? [served.get("presentation")!.format] : [],
+    ),
+  });
   return Object.freeze({
-    supportedFormats: EDITABLE_ARTIFACT_EXPORT_FORMATS,
+    supportedFormats,
     async resolve(input: Parameters<EditableArtifactMaterializationProfilePort["resolve"]>[0]) {
-      // EDITABLE_ARTIFACT_EXPORT_FORMATS is what agents are told exists.
-      if (
-        input.modality !== "spreadsheet" ||
-        input.format !== "xlsx" ||
-        !EDITABLE_ARTIFACT_EXPORT_FORMATS[input.modality].includes(input.format) ||
-        Object.keys(input.options).length !== 0
-      ) {
+      const codec = served.get(input.modality);
+      if (!codec || input.format !== codec.format || Object.keys(input.options).length !== 0) {
         return null;
       }
       return Object.freeze({
-        modality: "spreadsheet" as const,
-        format: "xlsx" as const,
-        codecId: "opengeni.xlsx",
-        codecVersion,
+        modality: input.modality,
+        format: codec.format,
+        codecId: codec.codecId,
+        codecVersion: codec.codecVersion,
         kernelVersion: capabilities.kernelVersion,
         fontRegistryHash: capabilities.fontRegistryHash,
         policyHash: capabilities.policyHash,

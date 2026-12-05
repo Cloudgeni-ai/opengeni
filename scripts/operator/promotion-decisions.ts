@@ -66,6 +66,10 @@ const { values } = parseArgs({
     "heedeo-verdicts": { type: "boolean" },
     "slow-domain-threshold": { type: "string" },
     "slow-domain-window-hours": { type: "string" },
+    // Farm signals (migration 1740).
+    "farm-signals-mode": { type: "string" },
+    "farm-signals-min-signals": { type: "string" },
+    "farm-signals-exempt-email-patterns": { type: "string" },
     rule: { type: "string" },
     "network-holds": { type: "boolean" },
     "network-capture-flagged": { type: "boolean" },
@@ -172,6 +176,23 @@ function networkVelocityChanges(): SignupNetworkVelocityChanges {
       throw new Error("--heedeo-signup-mode must be off, shadow or enforce");
     changes.heedeoSignupMode = mode as (typeof HEEDEO_SIGNUP_MODES)[number];
   }
+  if (values["farm-signals-mode"] !== undefined) {
+    const mode = values["farm-signals-mode"];
+    if (mode !== "off" && mode !== "observe" && mode !== "enforce")
+      throw new Error("--farm-signals-mode must be off, observe or enforce");
+    changes.farmSignalsMode = mode;
+  }
+  const farmMinSignals = integer("farm-signals-min-signals", values["farm-signals-min-signals"]);
+  if (farmMinSignals !== undefined) changes.farmSignalsHoldMinSignals = farmMinSignals;
+  if (values["farm-signals-exempt-email-patterns"] !== undefined)
+    // Comma-separated lowercase LIKE patterns, or "none"; the database validates them.
+    changes.farmSignalsExemptEmailPatterns =
+      values["farm-signals-exempt-email-patterns"] === "none"
+        ? []
+        : values["farm-signals-exempt-email-patterns"]
+            .split(",")
+            .map((pattern) => pattern.trim())
+            .filter(Boolean);
   const emailDomainThreshold = integer("email-domain-threshold", values["email-domain-threshold"]);
   if (emailDomainThreshold !== undefined) changes.emailDomainHoldThreshold = emailDomainThreshold;
   const emailDomainWindow = integer(
@@ -200,7 +221,7 @@ function networkVelocityChanges(): SignupNetworkVelocityChanges {
   if (slowDomainWindow !== undefined) changes.slowDomainWindowHours = slowDomainWindow;
   if (Object.keys(changes).length === 0)
     throw new Error(
-      "Give at least one of --mode, --window-hours, --exact-threshold, --prefix-threshold, --rate-limit, --rate-limit-max, --denied-network-mode, --sign-in-network-mode, --email-domain-mode, --email-domain-threshold, --email-domain-window-minutes, --burst-mode, --burst-threshold, --burst-window-seconds, --denied-domain-mode, --denied-domain-threshold, --denied-domain-lookback-days, --disposable-mail-mode, --slow-domain-mode, --slow-domain-threshold, --slow-domain-window-hours, --card-verification-mode, --heedeo-signup-mode",
+      "Give at least one of --mode, --window-hours, --exact-threshold, --prefix-threshold, --rate-limit, --rate-limit-max, --denied-network-mode, --sign-in-network-mode, --email-domain-mode, --email-domain-threshold, --email-domain-window-minutes, --burst-mode, --burst-threshold, --burst-window-seconds, --denied-domain-mode, --denied-domain-threshold, --denied-domain-lookback-days, --disposable-mail-mode, --slow-domain-mode, --slow-domain-threshold, --slow-domain-window-hours, --card-verification-mode, --heedeo-signup-mode, --farm-signals-mode, --farm-signals-min-signals, --farm-signals-exempt-email-patterns",
     );
   return changes;
 }
@@ -252,7 +273,7 @@ try {
     console.log(JSON.stringify(await captureFlaggedSignupNetworkOwners(client.db), null, 2));
   } else if (values["network-release-holds"]) {
     // Rollback: releases current detector holds of the network rules (both,
-    // or one with --rule ip-velocity-v1|denied-network-v1|email-cluster-v1|additional-organization-v1).
+    // or one with --rule ip-velocity-v1|denied-network-v1|email-cluster-v1|additional-organization-v1|farm-signals-v1).
     if (!values.operator?.trim() || !values.reason || values.reason.trim().length < 6)
       throw new Error("Provide --operator and --reason (six characters)");
     const limit = values.limit && /^\d+$/.test(values.limit) ? Number(values.limit) : undefined;
@@ -306,9 +327,11 @@ try {
       order by revision desc limit 100`);
     console.log(JSON.stringify(result, null, 2));
   } else if (values.observations) {
+    // --rule <policy version> (for example farm-signals-v1) lists one rule's observations.
     const result = await client.db
       .execute(sql`select * from opengeni_private.promotion_detector_observations
       where data_schema=session_tenancy_fence_target_schema()::regnamespace::text
+        and (${values.rule ?? null}::text is null or policy_version = ${values.rule ?? null}::text)
       order by last_seen_at desc,account_id limit 100`);
     console.log(JSON.stringify(result, null, 2));
   } else if (values.list) {

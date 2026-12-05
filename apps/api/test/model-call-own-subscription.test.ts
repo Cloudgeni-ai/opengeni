@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as core from "@opengeni/core";
 import { ModelCallError } from "@opengeni/core";
 import * as opengeniDb from "@opengeni/db";
+import * as accountDenial from "@opengeni/db/account-denial";
 import type { Database } from "@opengeni/db";
 import * as runtimeModelCall from "@opengeni/runtime/model-call";
 import { testSettings } from "@opengeni/testing/settings";
@@ -196,5 +197,17 @@ describe("single model calls on the person's own model", () => {
       byok: false,
       ownSubscription: false,
     });
+  });
+
+  test("a denied organization is refused before any provider is used, even on its own key", async () => {
+    const h = harness("apiKey", undefined, "api");
+    spy(accountDenial, "isAccountDenied", async () => true);
+    expect(await h.call()).toMatchObject({
+      status: 403,
+      type: "invalid_request_error",
+      code: "account_denied",
+      message: accountDenial.ACCOUNT_DENIED_MESSAGE,
+    });
+    expect(h.provider).not.toHaveBeenCalled();
   });
 });

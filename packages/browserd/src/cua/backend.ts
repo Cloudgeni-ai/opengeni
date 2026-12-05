@@ -84,6 +84,8 @@ type Frame = {
   windowWidth: number;
   windowHeight: number;
 };
+/** Where a pointer click landed, in the pixels of the frame it was aimed in. */
+type ClickedAt = { x: number; y: number; width: number; height: number };
 type Operation = {
   name:
     | "click"
@@ -225,10 +227,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * where typing goes next when the window's content is not in its
    * accessibility tree (see typeAtClick). Any other action forgets it, and
    * it lapses after CLICKED_POINT_MS. */
-  private readonly clickedPoints = new Map<
-    string,
-    { x: number; y: number; width: number; height: number; at: number }
-  >();
+  private readonly clickedPoints = new Map<string, ClickedAt & { at: number }>();
   private tail: Promise<unknown> = Promise.resolve();
   private closing = false;
   private closePromise: Promise<void> | null = null;
@@ -496,7 +495,7 @@ export class CuaComputerBackend implements ComputerBackend {
       const clickedAt =
         clicked && Date.now() - clicked.at <= CLICKED_POINT_MS ? clicked : undefined;
       if (command.action.type === "batch")
-        return await this.dispatchBatch(command, false, standIn, unconfirmed);
+        return await this.dispatchBatch(command, false, standIn, unconfirmed, clickedAt);
       if (command.action.type === "focus") return await this.dispatchFocus(command);
       // Passive previews never change the native action frame. Human pointer
       // input obtains its own fresh frame under the same serialized queue.
@@ -682,19 +681,28 @@ export class CuaComputerBackend implements ComputerBackend {
     command: ComputerBackendActionCommand,
     operation: Operation,
     error: unknown,
-    clickedAt: { x: number; y: number; width: number; height: number } | undefined,
+    clickedAt: ClickedAt | undefined,
   ): Operation | null {
     if (
-      !clickedAt ||
       command.action.type !== "keyboard" ||
       command.action.action !== "type" ||
-      operation.name !== "type_text" ||
       !(error instanceof CuaFailure) ||
       error.dispatched ||
       error.cuaCode !== NO_FOCUSED_TEXT_INPUT
     )
       return null;
-    const latest = this.latestFrame(command.targetId);
+    return this.typedAtClick(command.targetId, operation, clickedAt);
+  }
+
+  /** `operation`, typing, sent to the point of the window's latest click
+   * instead of its focused element (see typeAtClick). */
+  private typedAtClick(
+    targetId: string,
+    operation: Operation,
+    clickedAt: ClickedAt | undefined,
+  ): Operation | null {
+    if (!clickedAt || operation.name !== "type_text") return null;
+    const latest = this.latestFrame(targetId);
     if (!latest) return null;
     const { element_token: _focused, ...args } = operation.args;
     return {
@@ -946,6 +954,8 @@ export class CuaComputerBackend implements ComputerBackend {
     single = false,
     standIn?: (standIn: ComputerBackendRoleStandIn) => void,
     unconfirmed?: () => void,
+    /** The window's latest action, when it was a recent click. */
+    clickedAt?: ClickedAt,
   ): Promise<ComputerBackendObservation | null> {
     const { steps, actionOf } = await this.batchSteps(command);
     const standIns: ComputerBackendRoleStandIn[] = [];
@@ -987,6 +997,25 @@ export class CuaComputerBackend implements ComputerBackend {
             message: error.message,
             standIns: [],
           };
+        }
+        // A batch that types first, right after a click in this window, as
+        // one typing action does (see typeAtClick): CUA refused its first
+        // step before sending anything, so it runs again with that typing
+        // at the click's point. Once only.
+        const retyped =
+          start === 0 &&
+          outcome.kind === "stopped" &&
+          outcome.completed === 0 &&
+          outcome.definite &&
+          outcome.cuaCode === NO_FOCUSED_TEXT_INPUT &&
+          actions[actionOf[0]!]?.type === "keyboard"
+            ? this.typedAtClick(command.targetId, steps[0]!, clickedAt)
+            : null;
+        if (retyped) {
+          steps[0] = retyped;
+          clickedAt = undefined;
+          start -= MAX_RUN_STEPS;
+          continue;
         }
         // CUA used the one element of a role pressed alike for a step that
         // named its element by role and name (see namedOperation).

@@ -410,6 +410,18 @@ describe("turn-capacity Prometheus alerts", () => {
         /^ {12}(summary|headline|user_impact|next_step|description|action|value):.*\bOpenGeni\b/m,
       );
     }
+    // Email sign-in refusals are abuse protection: every rejection selector
+    // (both arms, numerators and baselines) leaves that one route out.
+    const routeRejections = [
+      ...alertExpression(template, "OpenGeniApiRouteRejectionsAbnormal").matchAll(
+        /opengeni_http_request_rejections_total\{(.*?)\}\[/g,
+      ),
+    ].map((match) => match[1] ?? "");
+    expect(routeRejections).toHaveLength(7);
+    for (const selector of routeRejections)
+      expect(selector).toEndWith(
+        'reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"',
+      );
   });
 
   test("alerts on release-owned turn-worker restarts and crash loops", async () => {

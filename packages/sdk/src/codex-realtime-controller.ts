@@ -56,7 +56,16 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
 const OUTBOUND_SYNC_INTERVAL_MS = 1_000;
 export const CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS = 20_000;
 // Opengeni policy: rotate conservatively without asserting an upstream lifetime.
+// The shortest documented provider session lifetime is Azure OpenAI Realtime's
+// 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
+// without publishing a figure), so rotation is due at 15 minutes and is forced
+// at the latest 5 minutes later, still 10 minutes inside that limit.
 const DEFAULT_CONNECTION_ROTATION_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS = 5 * 60_000;
+// A due rotation waits for this much silence in both directions, so it never
+// cuts the voice off mid-sentence or lands between a question and its answer.
+const ROTATION_QUIET_SETTLE_MS = 3_000;
+const ROTATION_QUIET_POLL_MS = 500;
 const DEFAULT_RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 5_000] as const;
 const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
 const OWNER_RECORD_VERSION = 1;
@@ -382,6 +391,12 @@ export type CreateCodexRealtimeControllerOptions = {
   clearTimeout?: ((handle: unknown) => void) | undefined;
   negotiationTimeoutMs?: number | undefined;
   connectionRotationIntervalMs?: number | undefined;
+  /**
+   * How long a due rotation may wait for a quiet moment (the voice not
+   * speaking, nothing just said or sent) before it rotates anyway. Defaults to
+   * five minutes.
+   */
+  connectionRotationMaxDeferralMs?: number | undefined;
   reconnectBackoffMs?: readonly number[] | undefined;
   /** Defaults to connected Codex; alternate transports opt in explicitly. */
   model?: SessionRealtimeModel | undefined;
@@ -517,6 +532,11 @@ export function createCodexRealtimeController(
     options.connectionRotationIntervalMs ?? DEFAULT_CONNECTION_ROTATION_INTERVAL_MS,
     "connection rotation interval",
   );
+  const rotationMaxDeferral =
+    options.connectionRotationMaxDeferralMs ?? DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS;
+  if (!Number.isSafeInteger(rotationMaxDeferral) || rotationMaxDeferral < 0) {
+    throw new Error("Codex realtime connection rotation max deferral is invalid");
+  }
   const negotiationTimeout = positiveDuration(
     options.negotiationTimeoutMs ?? CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
     "negotiation timeout",
@@ -1148,8 +1168,46 @@ export function createCodexRealtimeController(
     startActiveIntervals();
     rotationTimer = scheduleTimeout(() => {
       rotationTimer = null;
-      scheduleRecovery("rotation", false, true);
+      rotateWhenQuiet(now().getTime() + rotationMaxDeferral);
     }, rotationInterval);
+  };
+
+  // Whether the live connection is at a quiet moment: the voice is not speaking
+  // or playing, every outbound update sent to it is confirmed delivered, and
+  // neither side has said anything, nor has reply audio sounded, for the
+  // settle window.
+  const connectionQuiet = (runtime: ConnectionRuntime): boolean => {
+    try {
+      if (runtime.transport.outputPlaying?.() === true) return false;
+    } catch {
+      // A failing playback probe must not hold the rotation; the bridge still
+      // knows whether the voice is speaking.
+    }
+    const lastOutputAudioAt = runtime.audioFlow?.lastOutputAudioAt() ?? null;
+    if (
+      lastOutputAudioAt !== null &&
+      now().getTime() - lastOutputAudioAt < ROTATION_QUIET_SETTLE_MS
+    ) {
+      return false;
+    }
+    const quietFor = runtime.bridge.quietForMs();
+    return quietFor !== null && quietFor >= ROTATION_QUIET_SETTLE_MS;
+  };
+
+  // A due rotation waits for a quiet moment rather than cutting the voice off,
+  // and rotates anyway at the deadline so the provider's own session limit is
+  // never reached.
+  const rotateWhenQuiet = (deadline: number): void => {
+    if (closed || stopping) return;
+    const current = active;
+    if (!current || now().getTime() >= deadline || connectionQuiet(current)) {
+      scheduleRecovery("rotation", false, true);
+      return;
+    }
+    rotationTimer = scheduleTimeout(() => {
+      rotationTimer = null;
+      rotateWhenQuiet(deadline);
+    }, ROTATION_QUIET_POLL_MS);
   };
 
   const establish = async (
@@ -1215,12 +1273,20 @@ export function createCodexRealtimeController(
       error: null,
     });
     let connected: CodexRealtimeWebrtcSession;
+    // Updates sent to this connection only count as delivered while its
+    // transport reports a healthy path.
+    let transportHealth: CodexRealtimeConnectionHealth = "connected";
     try {
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
       if (active?.transport.drain) {
         await active.transport.drain();
         await active.bridge.flush();
+      } else if (active && cause === "rotation") {
+        // Record what the old connection delivered before the replacement
+        // reads its startup state, so the new provider conversation is not
+        // sent it again. Best effort: anything unrecorded is sent once more.
+        await active.bridge.flush().catch(() => undefined);
       }
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
         throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -1260,8 +1326,10 @@ export function createCodexRealtimeController(
         onAudibleOutputState: (next: CodexRealtimeAudibleOutputState) =>
           onAudibleOutput(targetGeneration, next),
         onMicrophoneEnded: () => onMicrophoneEnded(targetGeneration),
-        onConnectionHealth: (health: CodexRealtimeConnectionHealth) =>
-          onConnectionHealth(targetGeneration, health),
+        onConnectionHealth: (health: CodexRealtimeConnectionHealth) => {
+          transportHealth = health;
+          onConnectionHealth(targetGeneration, health);
+        },
       };
       connected = options.startTransport
         ? await options.startTransport(commonTransportInput)
@@ -1407,6 +1475,9 @@ export function createCodexRealtimeController(
         sync: async (request) =>
           await syncForGeneration(targetGeneration, activated.mode.id, request),
         randomUUID,
+        now: () => now().getTime(),
+        deliveryHealthy: () =>
+          transportHealth === "connected" && active?.generation === targetGeneration,
         ...(options.getModelContext ? { getModelContext: options.getModelContext } : {}),
         acceptedDelegationItemIds,
         pendingDelegations,

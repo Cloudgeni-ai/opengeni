@@ -5408,6 +5408,97 @@ describe("CUA desktop boundary", () => {
       }
     });
 
+    test("a batch that types first right after a click types at the click's point when no field shows focused", async () => {
+      // A virtual machine's screen (or a Simulator device) is drawn outside
+      // the window's accessibility tree: the field a click focused is not
+      // seen as focused, and CUA refuses typing at the window without a
+      // point. A batch types there as one typing action does.
+      class OpaqueBatchFixture extends BatchFixture {
+        override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+          if (name === "run_steps") {
+            const args = JSON.parse(argumentsJson) as {
+              steps: { tool: string; args: Record<string, unknown> }[];
+            };
+            const first = args.steps[0];
+            this.reply =
+              first?.tool === "type_text" && first.args.x === undefined
+                ? {
+                    ok: false,
+                    total: args.steps.length,
+                    executed: 0,
+                    failed_step: 0,
+                    steps: [
+                      {
+                        index: 0,
+                        ok: false,
+                        phase: "action",
+                        code: "no_focused_text_input",
+                        message: "CUA's own reason",
+                      },
+                    ],
+                  }
+                : null;
+          }
+          return await super.callTool(name, argumentsJson);
+        }
+      }
+      const fixture = new OpaqueBatchFixture();
+      fixture.mutation = result({ effect: "unverifiable", route: "synthetic_events" });
+      const backend = await CuaComputerBackend.open(fixture, "macos");
+      try {
+        const target = (await backend.targets())[0]!;
+        const click = async () => {
+          const frame = await backend.capture(target.id);
+          await backend.dispatch({
+            ...command(await backend.observe(target.id)),
+            expectedFrameId: frame.frameId,
+            action: { type: "pointer", action: "click", frameId: frame.frameId, x: 30, y: 40 },
+          });
+        };
+        const typeAndEnter = async () =>
+          await backend.dispatch({
+            ...command(await backend.observe(target.id)),
+            action: {
+              type: "batch",
+              actions: [
+                { type: "keyboard", action: "type", value: "ls -l" },
+                { type: "keyboard", action: "press", value: "Return" },
+              ],
+            },
+          });
+        const runs = () =>
+          fixture.calls
+            .filter((call) => call.name === "run_steps")
+            .map(
+              (call) =>
+                (call.args as { steps: { tool: string; args: Record<string, unknown> }[] }).steps,
+            );
+
+        await click();
+        await typeAndEnter();
+        expect(runs().map(([typed]) => [typed!.args.text, typed!.args.x, typed!.args.y])).toEqual([
+          ["ls -l", undefined, undefined],
+          ["ls -l", 30, 40],
+        ]);
+        const [typed, enter] = runs().at(-1)!;
+        expect(typed!.args).not.toHaveProperty("element_token");
+        expect(typed!.args).toMatchObject({ window_id: 1, delivery_mode: "background" });
+        expect(enter).toMatchObject({ tool: "press_key", args: { key: "return" } });
+
+        // The click is used once: the next batch has no point to type at.
+        const before = runs().length;
+        await expect(typeAndEnter()).rejects.toMatchObject({
+          code: "invalid_action",
+          message: expect.stringContaining(
+            "click it with a pointer action and then type as the next action in this window",
+          ),
+        });
+        expect(runs().length).toBe(before + 1);
+      } finally {
+        await backend.close();
+      }
+    });
+
     test("a dropdown refusal offers the window's focus only while focus would bring it forward", async () => {
       const fixture = new BatchFixture();
       fixture.reply = {

@@ -8091,6 +8091,33 @@ function legacyModelCapabilities(
   });
 }
 
+/**
+ * A model on a customer's own OpenAI or Azure OpenAI route. Its model or
+ * deployment name is arbitrary, so nothing is inferred from it: the model
+ * takes the reviewed capabilities of the catalogue model it is priced as
+ * (an Azure deployment's base model). A reviewed GPT model brings image
+ * input and JSON-schema output, which the Responses wire sends natively as
+ * `input_image` and `text.format`. Without a basis, with an explicit rate
+ * instead, or with a basis outside the reviewed families, the conservative
+ * text-only declaration stays.
+ */
+function directOpenAIModelCapabilities(
+  settings: Settings,
+  input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
+): ModelCapabilitiesV1 {
+  const capabilities = legacyModelCapabilities(settings, {
+    reasoningEffort: input.reasoningEffort,
+    hostedWebSearch: false,
+  });
+  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
+  if (!basis || !isReviewedGptVisionModel(basis)) return capabilities;
+  return normalizeCapabilities({
+    ...capabilities,
+    inputModalities: ["text", "image"],
+    structuredOutput: { upstream: "supported", runnable: true },
+  });
+}
+
 export function gatewayRequestPolicyForUpstreamModel(
   upstreamModelId: string,
   models: readonly GatewayCatalogModel[] = defaultGatewayCatalogModels(),
@@ -8893,9 +8920,9 @@ export function withDirectModelProviders(
           id: spec.modelId,
           upstreamModelId: spec.model,
           label: spec.model,
-          capabilities: legacyModelCapabilities(settings, {
+          capabilities: directOpenAIModelCapabilities(settings, {
             reasoningEffort: false,
-            hostedWebSearch: false,
+            price: workspaceModelKeyListPriceFields(connection.listPrice),
           }),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
           ...connectedModelListPriceFields(workspaceModelKeyListPriceFields(connection.listPrice)),
@@ -9107,9 +9134,10 @@ export function organizationDirectModelIdPrefix(provider: OrganizationDirectMode
 /**
  * One organization-owned OpenAI or Azure OpenAI route with its curated models.
  * A custom model's `upstreamModelId` is the exact OpenAI model or Azure
- * deployment name. Capabilities match the workspace direct routes: Responses
- * with ordinary function tools only, no reasoning control or hosted web search
- * inferred for an arbitrary model or deployment name.
+ * deployment name. Capabilities match the workspace direct routes (see
+ * `directOpenAIModelCapabilities`): Responses with ordinary function tools,
+ * image input and structured output only from a reviewed price basis, and no
+ * hosted web search inferred for an arbitrary model or deployment name.
  */
 function organizationDirectRegistryProvider(
   settings: Settings,
@@ -9151,9 +9179,9 @@ function organizationDirectRegistryProvider(
       upstreamModelId: model.upstreamModelId,
       aliases: [],
       label: model.label?.trim() || model.upstreamModelId,
-      capabilities: legacyModelCapabilities(settings, {
+      capabilities: directOpenAIModelCapabilities(settings, {
         reasoningEffort: provider === "azure_openai",
-        hostedWebSearch: false,
+        price: model,
       }),
       toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       ...connectedModelListPriceFields(model),

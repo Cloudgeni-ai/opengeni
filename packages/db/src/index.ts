@@ -1,4 +1,5 @@
 export * from "./billing-credit-notifications";
+export * from "./account-denial";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -12,6 +13,7 @@ export { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { measureJsonObjectText } from "./json-object-text-measurement";
 import { listWorkspaceBackgroundCommandsInScope } from "./session-background-commands";
+import { makeConnectedStopsOfConnectionDue } from "./session-background-commands";
 import { automationRunPresentation } from "./automation-run-presentation";
 import { resolveSessionAppActionAuthority } from "./session-admin-access";
 export * from "./site-session-access";
@@ -768,6 +770,7 @@ import {
 export { SessionMessageSearchCursorError } from "./session-message-search";
 export * from "./artifact-catalog";
 export * from "./site-data";
+export * from "./site-data-badges";
 export * from "./app-activity-events";
 export * from "./sidebar-layouts";
 export * from "./site-publishing";
@@ -1453,9 +1456,15 @@ export {
   classifyQuiescenceReceiptWakeRepairFailure,
   QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
+  WORKER_LOSS_RESUME_WINDOW_MS,
+  WORKER_LOST_STOPPED_ERROR,
+  workerLossResumeWindowMs,
 } from "./quiescence-receipt-wake-repair";
 import {
   repairMissingQuiescenceReceiptWakesWith,
+  workerLossResumeExpiredFromTurnMetadata,
+  WORKER_LOST_STOPPED_ERROR,
+  type ExpiredWorkerLoss,
   type QuiescenceReceiptWakeRepairCursor,
 } from "./quiescence-receipt-wake-repair";
 export * from "./maintenance-work-probes";
@@ -1739,6 +1748,7 @@ export type {
 } from "./session-list-notifications";
 export {
   notifyActorDraftChanged,
+  notifyAppBadgesChanged,
   QUEUE_DUE_WAKE_TRIGGERS,
   QUEUE_EARLIEST_DUE_QUEUES,
   QUEUE_WAKE_QUEUES,
@@ -22920,6 +22930,7 @@ export async function recordScheduledTaskAdmissionFailure(
 
 /** Reasons a scheduled occurrence is refused before accepting execution. */
 export type ScheduledTaskAdmissionRefusalReason =
+  | "account_denied"
   | "scheduled_authority_unavailable"
   | "machine_target_unavailable"
   | "machine_enrollment_inactive"
@@ -40926,6 +40937,8 @@ async function selectSessionDiscoveryPageRows(
     snapshotRevision: string;
     updatedAfter: string | null;
     subjectId?: string;
+    /** Whose chats mineOnly keeps; defaults to subjectId. */
+    mineSubjectId?: string;
     authorizationScope?: SessionAuthorizationListScope;
     filters: NormalizedSessionDiscoveryFilters;
   },
@@ -40975,8 +40988,9 @@ async function selectSessionDiscoveryPageRows(
     authorizationFilters.push(notInArray(schema.sessions.status, ["failed", "cancelled"]));
   }
   if (options.filters.mineOnly) {
-    if (!options.subjectId) throw new Error("sessions_list mineOnly requires a caller identity");
-    authorizationFilters.push(sessionMineSql(options.subjectId));
+    const mineSubjectId = options.mineSubjectId ?? options.subjectId;
+    if (!mineSubjectId) throw new Error("sessions_list mineOnly requires a caller identity");
+    authorizationFilters.push(sessionMineSql(mineSubjectId));
   }
   if (options.filters.visibility) {
     authorizationFilters.push(
@@ -41555,6 +41569,9 @@ export async function listSessionDiscoverySummaries(
     subject?: WorkClaimSubjectFilter;
     /** The app's Mine filter (chats the caller started or prompted); needs subjectId. */
     mineOnly?: boolean;
+    /** The person mineOnly means when it is not subjectId: an agent attempt's
+     * calls carry the worker's subject, and Mine is the person its turn acts for. */
+    mineSubjectId?: string;
     visibility?: SessionDiscoveryVisibility;
     claimLimit?: number;
     /** Skip advisory claim reads on plain MCP browse or an operator-disabled rollout.
@@ -41670,6 +41687,7 @@ export async function listSessionDiscoverySummaries(
       snapshotRevision,
       updatedAfter,
       ...(options.subjectId ? { subjectId: options.subjectId } : {}),
+      ...(options.mineSubjectId ? { mineSubjectId: options.mineSubjectId } : {}),
       ...(options.authorizationScope ? { authorizationScope: options.authorizationScope } : {}),
       filters,
     });
@@ -75504,7 +75522,9 @@ export function computeHostHandingOff(
  * (`accepted: false`). Only the lease whose current box is this sandbox
  * changes; anything else is a no-op. `handingOff` stamps or clears
  * `compute_handing_off_since`: its host is handing it off and may refuse
- * wakes for a short while, which is not its agent failing.
+ * wakes for a short while, which is not its agent failing. Waking also makes
+ * the background-command stops pending on this agent connection due at once,
+ * so the reconciler delivers them while the sandbox runs.
  */
 export async function recordComputeSandboxPower(
   db: Database,
@@ -75592,6 +75612,18 @@ export async function recordComputeSandboxPower(
           where id = ${row.id}
         `);
       }
+      // It runs again: stops pending on its agent connection are delivered by
+      // the next reconciliation pass, while it runs. Best effort, in its own
+      // savepoint, so the power record above never depends on it.
+      await tx
+        .transaction(async (savepoint) =>
+          makeConnectedStopsOfConnectionDue(savepoint as unknown as Database, {
+            workspaceId: input.workspaceId,
+            enrollmentId: input.agentId,
+            connectionInstanceId: input.connectionInstanceId,
+          }),
+        )
+        .catch(() => undefined);
       return { accepted: true, changed: true };
     }),
   );
@@ -82063,9 +82095,10 @@ export async function initializeSessionStartAtomically(
           queueTailPosition += 1;
           const acceptedAt = new Date();
           // v2 accepted authority for every provider on the shared core (M3
-          // PR 2a; M4 X2b): only the owner's own initial message freezes
-          // personal authority, so an Only me meeting summary, which runs for
-          // its owner, still uses only shared accounts. A scheduled firing
+          // PR 2a; M4 X2b): the owner's own initial message freezes their
+          // personal authority, and so does an Only me meeting summary, which
+          // runs for its owner (the database proves the summary's shape and
+          // owner again before it grants anything). A scheduled firing
           // copies its task's frozen value (M3 PR 3b). A child session's first
           // turn takes its exact causal parent turn's immutable value (M3 PR 3,
           // design 3.7 EP-T13), never a fresh computation: it gains nothing the
@@ -82093,7 +82126,8 @@ export async function initializeSessionStartAtomically(
                       accountId: session.accountId,
                       workspaceId: input.workspaceId,
                       sessionId: session.id,
-                      acceptingSubjectId: creatorHumanSubjectId,
+                      acceptingSubjectId:
+                        creatorHumanSubjectId ?? onlyMeMeetingSummaryOwner(session),
                     },
                   );
           [turn] = await tx
@@ -85801,6 +85835,35 @@ export async function claimSessionWorkForAttempt(
               );
               if (denial) return await rejectScheduledTurnBeforeNewAttempt(activeTurn, denial);
             }
+            if (
+              activeTurn.status === "recovering" &&
+              workerLossResumeExpiredFromTurnMetadata(activeTurn.metadata) ===
+                activeTurn.executionGeneration
+            ) {
+              // The stranded-chat repair found this worker loss unresumed past
+              // its window and woke it only so the reconciliation could
+              // settle the dead worker's requests. It is not run again: it
+              // settles as stopped, and the person continues by sending a
+              // message. Pause and blocker waits never set this marker.
+              const settled = await failSessionWorkBeforeAttemptClaim(
+                tx as unknown as Database,
+                workspaceId,
+                {
+                  accountId: session.accountId,
+                  sessionId,
+                  workflowId,
+                  trigger: input.trigger,
+                  error: WORKER_LOST_STOPPED_ERROR,
+                  failureCode: "worker_lost",
+                },
+              );
+              if (settled.action === "stale") {
+                throw new SessionControlInvariantError(
+                  `Stale worker loss for turn ${activeTurn.id} lost its pre-attempt settlement`,
+                );
+              }
+              return { action: "unclaimed", reason: "no-work" };
+            }
             if (parsedDispatch.generation >= Number.MAX_SAFE_INTEGER) {
               throw new Error("Turn dispatch generation exhausted; refusing to wrap or reuse it");
             }
@@ -87669,7 +87732,7 @@ export async function commitSessionAttemptQuiescence(
       !interruption &&
       recoveryRequest !== undefined &&
       attempt.state === "closed" &&
-      attempt.outcome === "interrupted_recoverable";
+      isRecoverableRecoveryOutcome(attempt.outcome);
     if (!interruption && !recoveryQuiescence) {
       if (input.allowUninterrupted) return { events: [], workflowWake: null };
       throw new SessionControlInvariantError(
@@ -87710,7 +87773,7 @@ export async function commitSessionAttemptQuiescence(
         effectiveControl.state !== "paused" ||
         effectiveControl.settlement !== null ||
         !settledQuiescence ||
-        attempt.outcome !== "interrupted_recoverable" ||
+        !isRecoverableRecoveryOutcome(attempt.outcome) ||
         session.status !== "recovering" ||
         session.activeTurnId !== turn.id ||
         turn.status !== "recovering" ||
@@ -87985,8 +88048,8 @@ export async function reconcileSessionAttemptQuiescence(
   },
 ): Promise<ReconcileSessionAttemptQuiescenceResult> {
   if (input.activitySettled && (await settleExitedWorkerAdmissions(db, input)) > 0) {
-    // A worker-death closure needs no receipt, so this reconciliation reports
-    // `stale` below and its workflow run may close; the wake brings it back.
+    // The receipt below is written in its own transaction, and the workflow
+    // run may already be closing; the wake brings it back either way.
     await withRlsContext(db, { accountId: input.accountId, workspaceId: input.workspaceId }, (tx) =>
       enqueueSessionWorkflowWakeInTransaction(tx, {
         accountId: input.accountId,
@@ -88068,7 +88131,7 @@ export async function reconcileSessionAttemptQuiescence(
     eligibility.state !== "closed" ||
     (!eligibility.writer_pending &&
       !eligibility.interruption_settled &&
-      (!eligibility.recovery_requested || eligibility.outcome !== "interrupted_recoverable")) ||
+      (!eligibility.recovery_requested || !isRecoverableRecoveryOutcome(eligibility.outcome))) ||
     eligibility.interruption_pending
   ) {
     return { action: "stale", events: [] };
@@ -88719,10 +88782,24 @@ async function nextSessionAttemptAwaitingQuiescence(
 }
 
 /**
- * Return the exact current recovering turn's newest interrupted attempt when
- * its physical receipt is already durable but a pre-fix/partial workflow left
- * the paused session projected as recovering. This is DB-only settlement work:
- * the turn remains recovering for a later Resume and no claim is admitted.
+ * The closures that keep a logical turn `recovering` for another attempt and
+ * record a `turn.recovery.requested` event: an interruption (Pause, provider
+ * recovery, worker shutdown) or a worker death found by heartbeat timeout
+ * (`lease_lost_recoverable`). Either can carry a quiescence receipt once the
+ * exact activity is proven gone with every writer settled, and either parks a
+ * paused session idle with its receipt.
+ */
+function isRecoverableRecoveryOutcome(outcome: string | null): boolean {
+  return outcome === "interrupted_recoverable" || outcome === "lease_lost_recoverable";
+}
+
+/**
+ * Return the exact current recovering turn's newest recoverable attempt when
+ * a paused session is still projected as recovering: an interrupted attempt
+ * whose physical receipt is already durable (a pre-fix/partial workflow), or
+ * a worker-death closure still waiting for its receipt. This is DB-only
+ * settlement work: the turn remains recovering for a later Resume and no
+ * claim is admitted.
  */
 async function pausedSessionAttemptAwaitingRecoveryProjection(
   db: Database,
@@ -88746,8 +88823,24 @@ async function pausedSessionAttemptAwaitingRecoveryProjection(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.turnId, activeTurnId),
         eq(schema.sessionTurnAttempts.state, "closed"),
-        eq(schema.sessionTurnAttempts.outcome, "interrupted_recoverable"),
-        isNotNull(schema.sessionTurnAttempts.quiescedAt),
+        // An interrupted attempt parks once its receipt is durable. A worker
+        // death closure (`lease_lost_recoverable`) gets no receipt from its
+        // dead worker: the reconciliation this routes to proves the activity
+        // gone and its writers settled, then writes the receipt and parks in
+        // one transaction. Only the turn's newest attempt can be that one.
+        sql`(
+          (${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            and ${schema.sessionTurnAttempts.quiescedAt} is not null)
+          or (${schema.sessionTurnAttempts.outcome} = 'lease_lost_recoverable'
+            and not exists (
+              select 1 from session_turn_attempts successor
+              where successor.workspace_id = ${schema.sessionTurnAttempts.workspaceId}
+                and successor.session_id = ${schema.sessionTurnAttempts.sessionId}
+                and successor.turn_id = ${schema.sessionTurnAttempts.turnId}
+                and (successor.started_at > ${schema.sessionTurnAttempts.startedAt}
+                  or (successor.started_at = ${schema.sessionTurnAttempts.startedAt}
+                    and successor.id > ${schema.sessionTurnAttempts.id}))))
+        )`,
         eq(schema.sessionTurns.status, "recovering"),
         isNull(schema.sessionTurns.activeAttemptId),
         // Provider recovery closes an attempt through its recovery-request
@@ -89026,8 +89119,51 @@ export function repairMissingQuiescenceReceiptWakes(
   db: Database,
   limit = 100,
   after: QuiescenceReceiptWakeRepairCursor | null = null,
+  options: {
+    /** The turn worker's process-exit deadline, as reconciliation uses it.
+     * Without it the repair only wakes and never stops an expired worker loss. */
+    workerProcessExitDeadlineMs?: number;
+  } = {},
 ) {
-  return repairMissingQuiescenceReceiptWakesWith(peekSessionWork, db, limit, after);
+  return repairMissingQuiescenceReceiptWakesWith(
+    peekSessionWork,
+    db,
+    limit,
+    after,
+    options.workerProcessExitDeadlineMs === undefined
+      ? undefined
+      : {
+          processExitDeadlineMs: options.workerProcessExitDeadlineMs,
+          stop: stopExpiredWorkerLoss,
+        },
+  );
+}
+
+/**
+ * Stop a worker loss the stranded-chat repair found unresumed past its window,
+ * without running it again. Rechecks under the canonical locks that the turn
+ * is still that recovering worker loss, closed before the window, with no
+ * live attempt and no open writer, and that the session is not paused.
+ */
+export async function stopExpiredWorkerLoss(
+  db: Database,
+  input: ExpiredWorkerLoss,
+): Promise<boolean> {
+  const settled = await settleSessionWorkBeforeAttemptClaim(
+    db,
+    input.workspaceId,
+    {
+      accountId: input.accountId,
+      sessionId: input.sessionId,
+      workflowId: input.workflowId,
+      trigger: { kind: "next" },
+      error: WORKER_LOST_STOPPED_ERROR,
+      failureCode: "worker_lost",
+    },
+    undefined,
+    input,
+  );
+  return settled.action === "failed";
 }
 
 async function sessionRowExists(
@@ -90123,6 +90259,9 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
   workflowId: string;
   trigger: SessionWorkTrigger;
   error: string;
+  /** Recorded instead of `pre_claim_failure` when the failure has its own
+   * person-facing text, such as a turn stopped after its worker was lost. */
+  failureCode?: "worker_lost";
   /** Already-classified admission facts from the failed worker activity. */
   admissionFailure?: {
     disposition: "retryable" | "permanent";
@@ -90396,6 +90535,7 @@ async function settleSessionWorkBeforeAttemptClaim(
   workspaceId: string,
   input: FailSessionWorkBeforeAttemptClaimInput,
   retirement?: InterruptedTurnRetirementProof,
+  expiredWorkerLoss?: ExpiredWorkerLoss,
 ): Promise<FailSessionWorkBeforeAttemptClaimResult> {
   return await retrySessionActivityRls(
     db,
@@ -90650,6 +90790,40 @@ async function settleSessionWorkBeforeAttemptClaim(
           );
           if (!proof?.safe) return { action: "stale", turnId: null, events: [] } as const;
         }
+        if (expiredWorkerLoss) {
+          if (
+            !turn ||
+            turn.id !== expiredWorkerLoss.turnId ||
+            turn.status !== "recovering" ||
+            turn.activeAttemptId !== null ||
+            turn.executionGeneration !== expiredWorkerLoss.executionGeneration
+          )
+            return { action: "stale", turnId: null, events: [] } as const;
+          const [proof] = await rawRows<{ safe: boolean }>(
+            tx as unknown as Database,
+            sql`
+            select exists (
+              select 1 from session_turn_attempts attempt
+              where attempt.workspace_id = ${workspaceId}
+                and attempt.session_id = ${session.id} and attempt.turn_id = ${turn.id}
+                and attempt.execution_generation = ${turn.executionGeneration}
+                and attempt.state = 'closed' and attempt.outcome = 'lease_lost_recoverable'
+                and attempt.closed_at < now() - make_interval(
+                  secs => ${expiredWorkerLoss.windowMs / 1000}::double precision)
+                and not exists (
+                  select 1 from session_turn_attempts newer
+                  where newer.workspace_id = attempt.workspace_id
+                    and newer.session_id = attempt.session_id and newer.turn_id = attempt.turn_id
+                    and newer.execution_generation > attempt.execution_generation)
+            ) and not exists (
+              select 1 from session_turn_attempts attempt
+              where attempt.workspace_id = ${workspaceId} and attempt.session_id = ${session.id}
+                and attempt.id in ${sessionPendingWriterAttemptIdsSql({ workspaceId, sessionId: session.id })}
+                and ${sessionAttemptPendingWritersSql(sql`attempt`)}
+            ) as safe`,
+          );
+          if (!proof?.safe) return { action: "stale", turnId: null, events: [] } as const;
+        }
         const now = new Date();
         let sequence = session.lastSequence;
         let closedToolEvents: SessionEvent[] = [];
@@ -90804,7 +90978,9 @@ async function settleSessionWorkBeforeAttemptClaim(
                   type: "turn.failed" as const,
                   payload: {
                     triggerEventId: turn.triggerEventId,
-                    code: retirement ? "interrupted_turn_retired" : "pre_claim_failure",
+                    code: retirement
+                      ? "interrupted_turn_retired"
+                      : (input.failureCode ?? "pre_claim_failure"),
                     error: input.error,
                     ...(retirement
                       ? {
@@ -90832,7 +91008,9 @@ async function settleSessionWorkBeforeAttemptClaim(
             type: "session.status.changed" as const,
             payload: {
               status: "failed",
-              code: retirement ? "interrupted_turn_retired" : "pre_claim_failure",
+              code: retirement
+                ? "interrupted_turn_retired"
+                : (input.failureCode ?? "pre_claim_failure"),
               error: input.error,
               ...(retirement
                 ? {

@@ -264,13 +264,15 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       if (!admission.allowed) {
         throw new ModelCallError({
           status:
-            admission.denial === "subscription_api_unavailable"
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
               ? 403
               : admission.denial === "insufficient_credits"
                 ? 402
                 : 429,
           type:
-            admission.denial === "subscription_api_unavailable"
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
               ? "invalid_request_error"
               : "insufficient_quota",
           code: admission.apiCreditsRequired

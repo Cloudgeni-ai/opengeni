@@ -32,13 +32,10 @@ export {
   type BackgroundCommandCompletion,
   type CommandCompletionSource,
 } from "./command-completion-delivery";
-import {
-  installRepeatedToolCallGuard,
-  repeatGuardedToolResolver,
-} from "./repeated-tool-call-guard";
+import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import { agentToolViewResolver } from "./agent-tool-view";
 import {
   commandCompletionModelCallFilter,
-  commandCompletionToolResolver,
   installCommandCompletionDelivery,
   type CommandCompletionDelivery,
 } from "./command-completion-delivery";
@@ -875,6 +872,21 @@ import type {
   SerializedInteractionInterventionInterruption,
 } from "./run-events";
 import { errorMessage } from "@opengeni/contracts/values";
+import { APP_ACTION_CALL_TOOL_NAME } from "@opengeni/contracts/app-actions";
+import { appActionCurrentValueReadPlan } from "@opengeni/contracts/app-action-current-values";
+import {
+  parseToolReviewCurrentValueRead,
+  TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY,
+  TOOL_REVIEW_READ_RESULT_MAX_BYTES,
+  toolReviewReadPlan,
+  type ToolReviewCurrentValueRead,
+  type ToolReviewReadPlan,
+} from "@opengeni/contracts/tool-review-current-values";
+import { knownToolReviewCurrentValueRead } from "./tool-review-known-reads";
+import {
+  readToolReviewCurrentValues,
+  type ToolReviewReadOptions,
+} from "./tool-review-current-values";
 
 // The Agents SDK's debug namespaces can otherwise serialize complete model
 // inputs/outputs and tool arguments/results. These getters read process.env on
@@ -2964,6 +2976,15 @@ export type BuildAgentOptions = {
   // caller change.
   activeSandboxBackend?: Settings["sandboxBackend"];
   /**
+   * The session's own sandbox backend, which moving the session to another
+   * machine never changes. The worker rewrites `settings.sandboxBackend` to the
+   * route a turn runs on (a chat created on a Connected Machine runs on the
+   * deployment's managed sandbox after a move there), so the system prompt
+   * keys off this instead and stays byte-identical across the move
+   * (`promptSandboxBackend`). Defaults to `settings.sandboxBackend`.
+   */
+  homeSandboxBackend?: Settings["sandboxBackend"];
+  /**
    * Repositories removed from the session that may still be in a managed
    * sandbox. Their folders and unused credential bindings are removed before
    * the agent starts (never on a Connected Machine). `retained` lists the
@@ -3434,19 +3455,22 @@ function skillCatalogLayerApplies(
 
 /**
  * The kind of compute the system prompt describes. While the turn has compute,
- * this is the deployment's own sandbox backend rather than the active machine,
- * so moving a session between a managed sandbox and a Connected Machine leaves
- * the system prompt byte-identical (earlier requests already sent it). The
- * workspace filesystem layout item describes the machine the session is on
+ * this is the session's home backend (`homeSandboxBackend`, else the
+ * settings' backend) rather than the active machine, so moving a session
+ * between a managed sandbox and a Connected Machine leaves the system prompt
+ * byte-identical (earlier requests already sent it). The workspace filesystem
+ * layout item describes the machine the session is on
  * (`workspaceFilesystemLayout`). Whether the turn has compute at all still
  * follows the turn.
  */
 export function promptSandboxBackend(
   settings: Pick<Settings, "sandboxBackend">,
   activeSandboxBackend?: Settings["sandboxBackend"],
+  homeSandboxBackend?: Settings["sandboxBackend"],
 ): Settings["sandboxBackend"] {
+  const home = homeSandboxBackend ?? settings.sandboxBackend;
   const turn = activeSandboxBackend ?? settings.sandboxBackend;
-  return turn === "none" || settings.sandboxBackend === "none" ? turn : settings.sandboxBackend;
+  return turn === "none" || home === "none" ? turn : home;
 }
 
 export function agentPromptResourcesFor(
@@ -3455,6 +3479,7 @@ export function agentPromptResourcesFor(
   options: Pick<
     BuildAgentOptions,
     | "activeSandboxBackend"
+    | "homeSandboxBackend"
     | "gitCredentialBindings"
     | "gitTokenSeed"
     | "gitTokenSeeds"
@@ -3466,7 +3491,11 @@ export function agentPromptResourcesFor(
     | "skillCatalog"
   >,
 ): AgentPromptResources {
-  const backend = promptSandboxBackend(settings, options.activeSandboxBackend);
+  const backend = promptSandboxBackend(
+    settings,
+    options.activeSandboxBackend,
+    options.homeSandboxBackend,
+  );
   const connectedMachine = backend === "selfhosted";
   const managedSandbox = backend !== "none" && !connectedMachine;
   const gitTokenSeeds = Object.values(options.gitTokenSeeds ?? {}).filter(Boolean);
@@ -3591,7 +3620,7 @@ function inspectModularAgentInstructions(
     ...(options.agentInstructions ? { agentInstructions: options.agentInstructions } : {}),
     ...(gitBindingDiscoveryApplies(
       options.gitCredentialBindings,
-      promptSandboxBackend(settings, options.activeSandboxBackend),
+      promptSandboxBackend(settings, options.activeSandboxBackend, options.homeSandboxBackend),
     )
       ? { gitBindings: GIT_BINDING_DISCOVERY_DIRECTIVE }
       : {}),
@@ -3678,7 +3707,7 @@ export function inspectPersistentAgentInstructions(
     if (
       gitBindingDiscoveryApplies(
         options.gitCredentialBindings,
-        promptSandboxBackend(settings, options.activeSandboxBackend),
+        promptSandboxBackend(settings, options.activeSandboxBackend, options.homeSandboxBackend),
       )
     ) {
       add({
@@ -3712,7 +3741,7 @@ export function inspectPersistentAgentInstructions(
     if (
       gitBindingDiscoveryApplies(
         options.gitCredentialBindings,
-        promptSandboxBackend(settings, options.activeSandboxBackend),
+        promptSandboxBackend(settings, options.activeSandboxBackend, options.homeSandboxBackend),
       )
     ) {
       add({
@@ -5354,6 +5383,9 @@ function installMcpApprovalPolicy(
   const listMcpTools = agent.getMcpTools.bind(agent);
   agent.getMcpTools = async (resolutionContext: unknown) => {
     const tools = await listMcpTools(resolutionContext);
+    // How a direct call of each tool is checked, by server and tool name, so
+    // an update's paired read is checked exactly as a call of it would be.
+    const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
     const identities = new Map<
       string,
       {
@@ -5394,7 +5426,7 @@ function installMcpApprovalPolicy(
           toolName: await server.unprefixedToolName(descriptor.name),
           inputSchema: descriptor.inputSchema,
           recommendsApproval: mcpToolRecommendsApproval(descriptor),
-          readReview: (name, args) => server.reviewContext(name, args),
+          readReview: (name, args, options) => server.reviewContext(name, args, options),
           accountChoice: (name, args) => server.accountParameterChoice(name, args),
           ...(descriptor.title ? { title: descriptor.title } : {}),
           ...(display?.connector ? { connector: display.connector } : {}),
@@ -5422,12 +5454,16 @@ function installMcpApprovalPolicy(
         mcpToolRequiresApproval(policy.requireApproval, unprefixed) ||
         identity?.recommendsApproval === true;
       const legacyApproval = !policy.connectorBacked && recommendsApproval;
+      const serverCalls = directCalls.get(policy.serverId) ?? new Map<string, ConnectorReadCall>();
+      directCalls.set(policy.serverId, serverCalls);
       if (!policy.connectorBacked && !legacyApproval && !connectorActionPolicy) {
+        serverCalls.set(unprefixed, () => "runs");
         return tool;
       }
       // Opengeni's own servers have no workspace connector policy: only a tool
       // they ask approval for goes through the ledger, as on the gateway path.
       if (!policy.connectorBacked && !legacyApproval && !connectorPolicyGoverns(policy.serverId)) {
+        serverCalls.set(unprefixed, () => "runs");
         return tool;
       }
       const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
@@ -5451,6 +5487,7 @@ function installMcpApprovalPolicy(
           defaultDecision: recommendsApproval ? "ask" : "allow",
         };
       };
+      serverCalls.set(unprefixed, connectorCall);
       // A third-party server may ask the person mid-call (MCP elicitation)
       // only where a durable approval can carry the question across a pause.
       const invokeAnswering = async (
@@ -5503,6 +5540,8 @@ function installMcpApprovalPolicy(
               connectorCall(callId, parsedInput),
               connectorActionPolicy,
               identity?.readReview,
+              (approvalId, name, args) =>
+                directCalls.get(policy.serverId)?.get(name)?.(approvalId, args),
             );
             preparations.set(callId, preparation);
             if (preparation.managed && preparation.decision === "block") {
@@ -6968,8 +7007,12 @@ class DeferredPreparedMcpServer implements MCPServer {
     return this.preparedTarget?.connectedAccountRoute();
   }
 
-  async reviewContext(toolName: string, args: Record<string, unknown>) {
-    return (await this.preparedTarget?.reviewContext(toolName, args)) ?? {};
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: ToolReviewReadOptions,
+  ) {
+    return (await this.preparedTarget?.reviewContext(toolName, args, options)) ?? {};
   }
 
   async accountParameterChoice(
@@ -7581,12 +7624,18 @@ export async function prepareAgentTools(
       if (failed instanceof PrefixedMcpServer) {
         failed.releaseAggregateBudget();
         const error = connected.errors.get(failed);
+        const unreachable =
+          !setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error);
         unavailableMcpServers.set(
           failed.registryId,
-          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId)),
+          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId), {
+            ...(failed.destinationPolicyFailure?.reason
+              ? { destinationPolicyReason: failed.destinationPolicyFailure.reason }
+              : {}),
+            unreachable,
+          }),
         );
-        if (!setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error))
-          unreachableMcpServers.add(failed.registryId);
+        if (unreachable) unreachableMcpServers.add(failed.registryId);
       }
       if (
         !(failed instanceof PrefixedMcpServer) ||
@@ -8101,7 +8150,8 @@ async function prepareAttemptToolEnvironment(
     new Map(
       prepared.servers.map(({ server }) => [
         server.registryId,
-        (name: string, args: Record<string, unknown>) => server.reviewContext(name, args),
+        (name: string, args: Record<string, unknown>, readOptions?: ToolReviewReadOptions) =>
+          server.reviewContext(name, args, readOptions),
       ]),
     ),
   );
@@ -8196,6 +8246,14 @@ function installAttemptConnectorActionGatewayLifecycle(
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
+  // How a direct call of each tool is checked, so an update's paired read is
+  // checked exactly as a call of the read tool would be.
+  const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
+  const direct = (identity: AttemptToolDefinition["identity"], check: ConnectorReadCall) => {
+    const calls = directCalls.get(identity.serverId) ?? new Map<string, ConnectorReadCall>();
+    directCalls.set(identity.serverId, calls);
+    calls.set(identity.toolName, check);
+  };
   return definitions.map((definition) => {
     const binding = byIdentity.get(toolIdentityKey(definition.identity));
     const config = registry.get(definition.identity.serverId);
@@ -8204,8 +8262,11 @@ function installAttemptConnectorActionGatewayLifecycle(
     const workspaceConnectorPolicy = Boolean(
       connectorActionPolicy && config && connectorPolicyGoverns(config.id),
     );
-    if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy)
+    if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy) {
+      // No ledger checks it: it runs unless it asks a person itself.
+      if (definition.approval === "none") direct(definition.identity, () => "runs");
       return definition;
+    }
     if (definition.lifecycle) {
       throw new Error(`Connector action tool already owns a lifecycle: ${definition.modelName}`);
     }
@@ -8248,6 +8309,7 @@ function installAttemptConnectorActionGatewayLifecycle(
             ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
             defaultDecision: legacyMcpApproval ? "ask" : "allow",
           });
+    direct(definition.identity, call);
     return {
       ...definition,
       // Argument-sensitive preparation decides approval for every attempt transport.
@@ -8255,7 +8317,11 @@ function installAttemptConnectorActionGatewayLifecycle(
       lifecycle: connectorActionGatewayLifecycle({
         modelName: definition.modelName,
         ...(reviewReaders?.get(definition.identity.serverId)
-          ? { readReview: reviewReaders.get(definition.identity.serverId)! }
+          ? {
+              readReview: reviewReaders.get(definition.identity.serverId)!,
+              readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
+                directCalls.get(definition.identity.serverId)?.get(name)?.(approvalId, args),
+            }
           : {}),
         call: (approvalId, arguments_) => ({
           ...call(approvalId, arguments_),
@@ -8290,14 +8356,27 @@ function installAttemptConnectorActionGatewayLifecycle(
 type ToolReviewReader = (
   toolName: string,
   args: Record<string, unknown>,
+  options?: ToolReviewReadOptions,
 ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
+
+/**
+ * A direct call of a server's tool, as its policy would check it: "runs"
+ * when nothing checks it (it runs without asking).
+ */
+type ConnectorReadCall = (approvalId: string, args: unknown) => ConnectorActionToolCall | "runs";
 
 async function prepareConnectorReview(
   call: ConnectorActionToolCall,
   policy: ConnectorActionPolicyHooks,
   readReview?: ToolReviewReader,
+  /** How a direct call of another tool of this server is checked; none, it's never read. */
+  readCall?: (
+    approvalId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => ConnectorActionToolCall | "runs" | undefined,
 ) {
-  if (readReview && policy.preview) {
+  if (readReview && readCall && policy.preview) {
     const preview = await policy.preview(call);
     if (
       preview.managed &&
@@ -8307,7 +8386,25 @@ async function prepareConnectorReview(
       typeof call.arguments === "object" &&
       !Array.isArray(call.arguments)
     ) {
-      const extra = await readReview(call.toolName, call.arguments as Record<string, unknown>);
+      const asked = call;
+      const extra = await readReview(call.toolName, call.arguments as Record<string, unknown>, {
+        // A paired read runs only where a direct call of that tool would run
+        // now without asking: checked exactly as that call, with its own
+        // default and action name, Can use rules included.
+        readAllowed: async (toolName, args) => {
+          try {
+            const direct = readCall(`${asked.approvalId}:current-values`, toolName, args);
+            if (direct === "runs") return true;
+            if (!direct || direct.serverId !== asked.serverId) return false;
+            const read = await policy.preview!(direct);
+            return read.managed
+              ? read.decision === "allow"
+              : direct.defaultDecision === "allow" && direct.approvalMode !== "session_mcp";
+          } catch {
+            return false;
+          }
+        },
+      });
       call = { ...call, reviewContext: { kind: "generic", ...call.reviewContext, ...extra } };
     }
   }
@@ -8317,6 +8414,11 @@ async function prepareConnectorReview(
 function connectorActionGatewayLifecycle(input: {
   modelName: string;
   readReview?: ToolReviewReader;
+  readCall?: (
+    approvalId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => ConnectorActionToolCall | "runs" | undefined;
   call: AttemptConnectorActionBinding["call"];
   resultOutcome?: AttemptConnectorActionBinding["resultOutcome"];
   connectorActionPolicy?: ConnectorActionPolicyHooks;
@@ -8359,6 +8461,7 @@ function connectorActionGatewayLifecycle(input: {
               connectorCall,
               input.connectorActionPolicy,
               input.readReview,
+              input.readCall,
             ));
       if (preparation.managed && preparation.decision === "block") {
         throw new ConnectorActionExecutionError(
@@ -9811,6 +9914,8 @@ export function mcpUnavailableReason(
   phase: "connect" | "list",
   /** The credential refusal behind the failure, when its setup had one. */
   authNeededReason?: ToolAuthNeededPayload["reason"],
+  /** What the transport knew about the address, when the request never got an answer. */
+  address: { destinationPolicyReason?: DestinationPolicyReason; unreachable?: boolean } = {},
 ): string {
   const what = phase === "connect" ? "could not connect" : "connected but could not list its tools";
   if (authNeededReason) return `${what}: ${mcpSetupAuthNeededReason(authNeededReason)}.`;
@@ -9831,6 +9936,14 @@ export function mcpUnavailableReason(
     fields.causeNumber <= 599
       ? fields.causeNumber
       : undefined);
+  // An HTTP or JSON-RPC answer means the address was reached, whatever the
+  // transport's retry classification says.
+  const answered = status !== undefined || fields.causeName === "McpError";
+  const addressReason = mcpAddressUnavailableReason({
+    ...address,
+    unreachable: address.unreachable === true && !answered,
+  });
+  if (addressReason) return `${what}: ${addressReason}.`;
   const code =
     fields.causeCode ??
     (fields.causeNumber === undefined || fields.causeNumber === status
@@ -9849,6 +9962,26 @@ export function mcpUnavailableReason(
         ? "; this may be temporary"
         : "";
   return `${what}${detail ? ` (${detail})` : ""}${next}`;
+}
+
+/**
+ * Why the connector's address gave no answer, in plain words. None of these
+ * is a credential problem: the connection stays as it is and every turn tries
+ * the address again, so the model must not send the person to reconnect.
+ */
+function mcpAddressUnavailableReason(address: {
+  destinationPolicyReason?: DestinationPolicyReason;
+  unreachable?: boolean;
+}): string | undefined {
+  const reason = address.destinationPolicyReason;
+  const refusal = mcpDestinationRefusal(reason);
+  if (reason === "dns_failed" || refusal === "unresolvable")
+    return "this deployment could not find the connector's address (its DNS lookup failed). This is not a sign-in problem and nothing needs reconnecting: the address is tried again automatically on every turn, so it works again by itself once it can be found";
+  if (refusal === "blocked")
+    return "this deployment's network rules do not allow the connector's address. This is not a sign-in problem: whoever manages this deployment can allow the address, and it is tried again automatically on every turn";
+  if (address.unreachable)
+    return "the connector's address could not be reached (the connection was refused or timed out). This is not a sign-in problem and nothing needs reconnecting: it is tried again automatically on every turn";
+  return undefined;
 }
 
 type McpTransportError = Error & {
@@ -10600,6 +10733,23 @@ function displayTitleFromMeta(tool: object): string | undefined {
   return typeof title === "string" && title.trim() ? title.trim().slice(0, 256) : undefined;
 }
 
+/** An update tool's paired read, declared in its `_meta` as plain data. */
+function currentValueReadFromMeta(tool: object): ToolReviewCurrentValueRead | undefined {
+  const meta = (tool as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  return parseToolReviewCurrentValueRead(
+    (meta as Record<string, unknown>)[TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY],
+  );
+}
+
+/** Whether a listed tool says it only reads: read-only and not destructive. */
+function onlyReadsFromAnnotations(tool: object): boolean {
+  const annotations = (tool as { annotations?: unknown }).annotations;
+  if (!annotations || typeof annotations !== "object" || Array.isArray(annotations)) return false;
+  const hints = annotations as Record<string, unknown>;
+  return hints.readOnlyHint === true && hints.destructiveHint !== true;
+}
+
 /** True for an API integration operation, whose arguments are one HTTP request. */
 function apiOperationFromMeta(tool: object): boolean {
   const meta = (tool as { _meta?: unknown })._meta;
@@ -11049,6 +11199,17 @@ export class PrefixedMcpServer implements MCPServer {
   private readonly displayTitles = new Map<string, string>();
   /** Unprefixed names of API integration operations; their cards read the request's fields. */
   private readonly apiOperations = new Set<string>();
+  /**
+   * Paired reads update tools declare in their `_meta`, keyed by unprefixed
+   * name: approvals read the current values with them; the model never sees them.
+   */
+  private readonly currentValueReads = new Map<string, ToolReviewCurrentValueRead>();
+  /**
+   * Unprefixed names of the tools this server lists as only reading: a
+   * paired read its `_meta` or the well-known connectors declare runs only
+   * with one of them, never a tool that may change something.
+   */
+  private readonly readOnlyTools = new Set<string>();
   /** Unprefixed tool name -> the account parameters its calls may have filled in. */
   private readonly accountParameterTools = new Map<string, readonly McpAccountParameter[]>();
   /** One shared lookup of the account's values per parameter for this attempt. */
@@ -11389,16 +11550,83 @@ export class PrefixedMcpServer implements MCPServer {
     return this.approvalAuthority;
   }
 
-  async reviewContext(toolName: string, args: Record<string, unknown>) {
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: ToolReviewReadOptions,
+  ) {
     const bridge = this.inner as MCPServer & { reviewContext?: ToolReviewReader };
-    const extra =
-      typeof bridge.reviewContext === "function" ? await bridge.reviewContext(toolName, args) : {};
-    const title = this.displayTitles.get(toolName);
+    // The paired read runs beside the bridge's own review facts, bounded.
+    const [extra, current] = await Promise.all([
+      typeof bridge.reviewContext === "function"
+        ? bridge.reviewContext(toolName, args)
+        : ({} as Partial<import("@opengeni/contracts").ToolReviewContext>),
+      readToolReviewCurrentValues({
+        updateTool: toolName,
+        readsWithUpdateTool: this.firstPartyCatalog,
+        plan: this.currentValueReadPlan(toolName, args),
+        options,
+        execute: async (readTool, readArgs, signal) =>
+          await this.executeCatalogTool(readTool, readArgs, null, {
+            signal,
+            maxResultBytes: TOOL_REVIEW_READ_RESULT_MAX_BYTES,
+          }),
+      }),
+    ]);
+    const { subject, ...values } = current;
+    // What it updates, by name, once the read found it.
+    const connector = this.accountLabel?.connector;
+    const named = subject ? (/\s/.test(subject) ? `“${subject}”` : subject) : undefined;
+    const title = named
+      ? connector
+        ? `Update ${named} in ${connector}`
+        : `Update ${named}`
+      : this.displayTitles.get(toolName);
     return {
       ...(title ? { title } : {}),
       ...(this.apiOperations.has(toolName) ? { kind: "api" as const } : {}),
+      // Values the bridge read itself win over a paired read.
+      ...(extra.before ? {} : values),
       ...extra,
     };
+  }
+
+  /**
+   * The read that shows an update's current values: for Opengeni's own app
+   * actions their paired GET; for another server the read its bridge, its
+   * tool's `_meta` or the well-known connectors declare. Undefined when
+   * there is none, or the read isn't one of this server's tools.
+   */
+  private currentValueReadPlan(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): ToolReviewReadPlan | undefined {
+    try {
+      if (this.firstPartyCatalog) {
+        return toolName === APP_ACTION_CALL_TOOL_NAME
+          ? appActionCurrentValueReadPlan(args)
+          : undefined;
+      }
+      const bridge = this.inner as MCPServer & {
+        currentValueRead?: (toolName: string) => ToolReviewCurrentValueRead | undefined;
+      };
+      // An in-process bridge's own declaration is trusted code; one from a
+      // tool's `_meta` or the well-known list runs only with a tool the
+      // server lists as only reading.
+      const bridged =
+        typeof bridge.currentValueRead === "function"
+          ? bridge.currentValueRead(toolName)
+          : undefined;
+      const read =
+        bridged ??
+        this.currentValueReads.get(toolName) ??
+        knownToolReviewCurrentValueRead(this.accountLabel?.providerDomain, toolName);
+      if (!read || read.tool === toolName || !this.isAllowed(read.tool)) return undefined;
+      if (!bridged && !this.readOnlyTools.has(read.tool)) return undefined;
+      return toolReviewReadPlan(read, args);
+    } catch {
+      return undefined;
+    }
   }
 
   /** True when the wrapped local bridge supplies its own model-visible result copy. */
@@ -11493,6 +11721,10 @@ export class PrefixedMcpServer implements MCPServer {
           const metaTitle = tool.title ? undefined : displayTitleFromMeta(tool);
           if (metaTitle) this.displayTitles.set(tool.name, metaTitle);
           if (apiOperationFromMeta(tool)) this.apiOperations.add(tool.name);
+          const currentValueRead = currentValueReadFromMeta(tool);
+          if (currentValueRead) this.currentValueReads.set(tool.name, currentValueRead);
+          if (onlyReadsFromAnnotations(tool)) this.readOnlyTools.add(tool.name);
+          else this.readOnlyTools.delete(tool.name);
           const display: ToolDisplayMetadata = {
             toolName: tool.name,
             ...(tool.title ? { title: tool.title } : metaTitle ? { title: metaTitle } : {}),
@@ -11605,7 +11837,14 @@ export class PrefixedMcpServer implements MCPServer {
         this.registryId,
         tooLarge
           ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
-          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId)),
+          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId), {
+              ...(this.destinationPolicyFailure?.reason
+                ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
+                : {}),
+              unreachable:
+                !this.setupAuthNeededReasons?.has(this.registryId) &&
+                isMcpServerUnreachableError(error),
+            }),
       );
       if (
         !tooLarge &&
@@ -12238,11 +12477,8 @@ export async function restoreInterruptedRunState(
   }
   return await RunState.fromString(agent, serializedRunState, {
     clientToolSearchRehydration: "preserve_history",
-    resolveMissingFunctionTool: commandCompletionToolResolver(
-      agent,
-      // A call that awaited approval under a tool's former name runs that tool.
-      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent, "bind")),
-    ),
+    // A call that awaited approval under a tool's former name runs that tool.
+    resolveMissingFunctionTool: missingToolResolverForAgent(agent, "bind"),
   });
 }
 
@@ -13252,10 +13488,7 @@ function lazyToolRunBindings(agent: Agent<any, any>): {
   const runtime = lazyToolRuntimeForAgent(agent);
   return {
     ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
-    resolveMissingFunctionTool: commandCompletionToolResolver(
-      agent,
-      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent)),
-    ),
+    resolveMissingFunctionTool: missingToolResolverForAgent(agent),
   };
 }
 
@@ -13479,6 +13712,25 @@ function renamedToolNotice(formerName: string, currentName: string) {
     execute: async () =>
       `Nothing ran: ${formerName} is this tool's former name. Call it as ${currentName}.`,
   });
+}
+
+/**
+ * The runner's missing-tool resolver. A bound tool runs like the agent's
+ * listed tools (agentToolView: repeat guard, result store, finished-command
+ * and setup-notice delivery). When this response's tool search already
+ * returned the tool, the call binds that same object, since the runner stops
+ * the turn when one tool name maps to two objects.
+ */
+function missingToolResolverForAgent(
+  agent: Agent<any, any>,
+  formerNames: "bind" | "explain" = "explain",
+) {
+  const lazyRuntime = lazyToolRuntimeForAgent(agent);
+  const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent, formerNames));
+  return async (input: { name: string; toolCall?: unknown }) => {
+    const tool = await resolve(input);
+    return tool && lazyRuntime ? lazyRuntime.issuedToolFor(tool) : tool;
+  };
 }
 
 /**
@@ -14506,6 +14758,10 @@ export function workspaceFilesystemLayout(
   options: WorkspacePlacement & {
     /** The configured agent's renderer; omitted for a plain chat. */
     renderer?: AgentRenderer;
+    /** The session's own backend, as the system prompt describes it (`promptSandboxBackend`). */
+    homeSandboxBackend?: Settings["sandboxBackend"];
+    /** The Git credential bindings installed in the turn's managed sandbox. */
+    gitCredentialBindings?: GitCredentialBindingSeed[];
   } = {},
 ): string | null {
   if (settings.sandboxBackend === "none") return null;
@@ -14517,10 +14773,30 @@ export function workspaceFilesystemLayout(
     options,
   );
   const layout = renderManifestDescription(manifest, { depth: 3 }).text;
+  // A chat created on a Connected Machine keeps that system prompt after it
+  // moves to a managed sandbox; it learns what the managed sandbox means here,
+  // including how to pick among several Git credential bindings, which the
+  // system prompt of a managed-sandbox chat would have said.
+  const activeBackend = options.activeSandboxBackend ?? settings.sandboxBackend;
+  if (
+    options.homeSandboxBackend === "selfhosted" &&
+    activeBackend !== "selfhosted" &&
+    activeBackend !== "none"
+  )
+    return [
+      layout,
+      gitBindingDiscoveryApplies(options.gitCredentialBindings, activeBackend)
+        ? `${MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE} ${GIT_BINDING_DISCOVERY_DIRECTIVE}`
+        : MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE,
+    ].join("\n\n");
   // The system prompt describes the deployment's own kind of compute
   // (promptSandboxBackend). A session that moved onto a Connected Machine
   // learns what that means here, with the layout that changes with the move.
-  if (options.activeSandboxBackend !== "selfhosted" || settings.sandboxBackend === "selfhosted")
+  if (
+    options.activeSandboxBackend !== "selfhosted" ||
+    settings.sandboxBackend === "selfhosted" ||
+    options.homeSandboxBackend === "selfhosted"
+  )
     return layout;
   return [
     layout,
@@ -14532,6 +14808,10 @@ export function workspaceFilesystemLayout(
 /** What the managed-sandbox guidance in the system prompt does not cover on a Connected Machine. */
 const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
   "Guidance about managed sandboxes does not apply on this machine: repository resources are not mounted under repos/, no brokered Git credentials or credential bindings are installed, and git, gh and other provider CLIs use whatever this machine is already signed in to.";
+
+/** What a chat whose system prompt describes a Connected Machine needs to know in a managed sandbox. */
+const MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE =
+  "This chat runs in a managed sandbox, not on a Connected Machine, so guidance about Connected Machines does not apply here. In a `sandbox:` link use a path inside the workspace root above; never link to `/tmp` or another file outside it, and copy such a file into the workspace first. Repository resources are mounted under repos/<host>/<owner>/<repo>, and provider CLIs such as gh may be pre-authenticated through brokered Git credentials, so try them before asking for credentials.";
 
 export function repositoryWorkspaceSkillPathsOption(resources: readonly ResourceRef[]): {
   workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];

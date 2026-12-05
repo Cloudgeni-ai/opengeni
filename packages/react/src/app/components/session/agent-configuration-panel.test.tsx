@@ -116,12 +116,11 @@ test("the Agent tab is one page: Identity, then Capabilities with Agent learning
       (heading) => heading.textContent,
     );
     expect(headings).toEqual(["Identity", "Capabilities"]);
-    // Where each part comes from, with a way to the page that sets it.
+    // Where each part comes from. The workspace identity is retired, so an
+    // empty identity is Opengeni's own and links to no workspace setting.
     const identity = container.querySelector<HTMLElement>('[data-agent-section="Identity"]')!;
-    expect(identity.textContent).toContain("Workspace default");
-    expect(
-      identity.querySelector<HTMLAnchorElement>("a[href*='view=agent-defaults']"),
-    ).not.toBeNull();
+    expect(identity.textContent).toContain("Opengeni's default");
+    expect(identity.querySelector<HTMLAnchorElement>("a[href*='view=agent-defaults']")).toBeNull();
     const capabilities = container.querySelector<HTMLElement>(
       '[data-agent-section="Capabilities"]',
     )!;

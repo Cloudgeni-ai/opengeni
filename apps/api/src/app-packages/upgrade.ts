@@ -21,6 +21,7 @@ import {
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
   getAppPackageSnapshot,
+  normalizedSiteDataBadge,
   publishWorkspaceArtifactVersion,
   putAppPackageInstall,
   saveAppPackageSnapshot,
@@ -310,7 +311,13 @@ async function prepare(
     const after = collectionShape(collection);
     const guestChanged =
       collection.guestAccess !== undefined && collection.guestAccess !== existing.guestAccess;
-    if (stableJson(before) === stableJson(after) && !guestChanged) {
+    // A package without a badge rule keeps the app's own, like guest access;
+    // a rule is compared as it would be stored.
+    const badgeChanged =
+      collection.badge !== undefined &&
+      stableJson(normalizedSiteDataBadge(collection.badge) ?? collection.badge) !==
+        stableJson(existing.badge ?? null);
+    if (stableJson(before) === stableJson(after) && !guestChanged && !badgeChanged) {
       plan.collections.unchanged.push(collection.name);
       continue;
     }

@@ -36,6 +36,8 @@ export const siteDataCollections = pgTable(
     uniqueFields: jsonb("unique_fields").$type<string[][]>().notNull().default([]),
     recordCount: bigint("record_count", { mode: "number" }).notNull().default(0),
     recordBytes: bigint("record_bytes", { mode: "number" }).notNull().default(0),
+    /** The collection's sidebar badge rule (migration 1727). */
+    badge: jsonb("badge"),
     createdBy: text("created_by").notNull(),
     updatedBy: text("updated_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -56,6 +58,32 @@ export const siteDataCollections = pgTable(
       table.siteId,
       table.name,
     ),
+    badgeApps: index("site_data_collections_badge_idx")
+      .on(table.workspaceId, table.siteId)
+      .where(sql`${table.badge} is not null`),
+  }),
+);
+
+/**
+ * When records of a collection with a badge dot rule last changed, per record
+ * owner ('*' when everyone reads them), and the last change by anyone but
+ * that writer (migration 1726). hinted_at: when the stamp last sent a live hint.
+ */
+export const siteDataBadgeChanges = pgTable(
+  "site_data_badge_changes",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    siteId: uuid("site_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    ownerPrincipal: text("owner_principal").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    changedBy: text("changed_by").notNull(),
+    othersChangedAt: timestamp("others_changed_at", { withTimezone: true }),
+    hintedAt: timestamp("hinted_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.collectionId, table.ownerPrincipal] }),
   }),
 );
 
@@ -122,6 +150,29 @@ export const siteDataRecordValues = pgTable(
     workspaceRecord: index("site_data_record_values_workspace_record_idx").on(
       table.workspaceId,
       table.recordId,
+    ),
+  }),
+);
+
+/**
+ * Records that match their collection's badge count rule (migration 1725),
+ * kept in each write transaction so a sidebar read counts index entries.
+ */
+export const siteDataBadgeMatches = pgTable(
+  "site_data_badge_matches",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    recordId: uuid("record_id").notNull(),
+    ownerPrincipal: text("owner_principal").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.recordId] }),
+    collectionOwner: index("site_data_badge_matches_collection_owner_idx").on(
+      table.workspaceId,
+      table.collectionId,
+      table.ownerPrincipal,
     ),
   }),
 );

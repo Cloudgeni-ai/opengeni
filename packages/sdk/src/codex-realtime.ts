@@ -95,6 +95,12 @@ export type CodexRealtimeWebrtcSession = {
   retryAudibleOutput(): Promise<boolean>;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
+  /**
+   * Whether reply audio the transport buffered itself is still playing. Only
+   * transports that play buffered audio after the provider finished a turn
+   * implement it; a planned rotation waits until it is false.
+   */
+  outputPlaying?(): boolean;
   /** Idempotently close media, data channel, and peer transport. */
   stop(): void;
 };

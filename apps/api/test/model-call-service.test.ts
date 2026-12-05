@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { CodexReloginRequired, type CodexUsagePayload } from "@opengeni/codex";
+import {
+  configuredModels,
+  getSettings,
+  ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX,
+  withOrganizationAzureOpenAICatalogProvider,
+} from "@opengeni/config";
 import { ModelCallError } from "@opengeni/core";
 import { InferenceRegionRestrictedError, SingleModelCallUnsupportedError } from "@opengeni/runtime";
 import {
+  assertModelSupportsRequest,
   codexIncludedUsageAvailable,
   publicModelCallError,
   servedBySingleModelCalls,
@@ -127,5 +134,66 @@ describe("servedBySingleModelCalls", () => {
         servedBySingleModelCalls(selection({ kind: "connected_subscription", provider })),
       ).toBe(true);
     expect(servedBySingleModelCalls(selection({ kind: "deployment" }))).toBe(true);
+  });
+});
+
+describe("assertModelSupportsRequest on an organization Azure OpenAI deployment", () => {
+  const models = configuredModels(
+    withOrganizationAzureOpenAICatalogProvider(
+      getSettings({ OPENGENI_ENV: "test", OPENGENI_OPENAI_API_KEY: "sk-deployment" }),
+      {
+        endpoint: "https://contoso.openai.azure.com/openai/v1",
+        models: [
+          { upstreamModelId: "vision", listPricingModelId: "gpt-6.1-terra" },
+          { upstreamModelId: "unpriced" },
+        ] as never,
+      },
+    ),
+  );
+  const model = (deployment: string) =>
+    models.find(
+      (candidate) => candidate.id === `${ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX}${deployment}`,
+    )!;
+  const image = {
+    messages: [
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "Caption this." },
+          { type: "image" as const, url: "data:image/png;base64,AAAA" },
+        ],
+      },
+    ],
+  };
+  const structured = {
+    messages: [{ role: "user" as const, content: "Extract." }],
+    outputFormat: {
+      type: "json_schema" as const,
+      name: "rows",
+      schema: { type: "object" },
+      strict: true,
+    },
+  };
+  const code = (run: () => void) => {
+    try {
+      run();
+      return null;
+    } catch (error) {
+      return error instanceof ModelCallError ? error.code : String(error);
+    }
+  };
+
+  test("a deployment priced as a reviewed GPT model accepts images and JSON-schema output", () => {
+    expect(code(() => assertModelSupportsRequest(model("vision"), image))).toBeNull();
+    expect(code(() => assertModelSupportsRequest(model("vision"), structured))).toBeNull();
+  });
+
+  test("a deployment without a reviewed basis is still refused both", () => {
+    expect(code(() => assertModelSupportsRequest(model("unpriced"), image))).toBe(
+      "unsupported_content",
+    );
+    expect(code(() => assertModelSupportsRequest(model("unpriced"), structured))).toBe(
+      "unsupported_parameter",
+    );
   });
 });

@@ -105,6 +105,19 @@ test("reads, full access, and whatever the API refuses run without a card", asyn
   }
 });
 
+test("a call that runs without a card keeps no values the runtime read", async () => {
+  const { seen, hooks } = wrapped("full_access");
+  const call = { ...appCall("call-2", invite), approvalMode: "session_mcp" as const };
+  call.reviewContext = {
+    kind: "generic",
+    title: "Run an app action",
+    before: { values: { email: "old@example.com" } },
+    after: { values: {}, replaces: ["id"] },
+  };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext).toEqual({ kind: "generic", title: "Run an app action" });
+});
+
 test("one call keeps its first decision through preview, prepare and begin", async () => {
   const { seen, hooks, checks } = wrapped("confirm");
   const call = appCall("call-1", invite);
@@ -421,4 +434,115 @@ test("a cut title never splits an emoji, and a card without facts keeps no old o
   expect(title).not.toMatch(/[\ud800-\udbff]…$/u);
   expect(Buffer.from(title, "utf8").toString("utf8")).toBe(title);
   expect(seen[0]!.call.reviewContext).not.toHaveProperty("targetFacts");
+});
+
+test("an agent update's card says what changes and saves the values it changes from", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  const instructions = "Build Opengeni.\n\n## Principles\n- Never break production.";
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: {
+        kind: "agent",
+        name: "Engineer",
+        facts: [{ label: "Created", value: "3 Dec 2026" }],
+        current: {
+          values: { name: "Engineer", instructions, memoryEnabled: false },
+          revision: "3",
+        },
+      },
+    }),
+    cards,
+  });
+  await hooks.prepare(
+    appCall("call-1", {
+      id: "updateAgent",
+      pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+      body: {
+        expectedVersion: 3,
+        instructions: `${instructions}\n- Fix what is broken, not the symptom.`,
+      },
+    }),
+  );
+  const context = seen[0]!.call.reviewContext!;
+  expect(context.title).toBe("Update agent “Engineer”?");
+  // No lone "Created": the card says how the instructions change.
+  expect(context.targetFacts).toEqual([{ label: "Instructions", value: "+1 line" }]);
+  // Only what the call sets, never the rest of the agent.
+  // Read as the person the chat acts for, who sees it again as it was.
+  expect(context.before).toEqual({
+    values: { instructions },
+    revision: "3",
+    subjectId: "user:bendik",
+  });
+  // A resumed attempt asks with the same saved card, values included.
+  expect(cards.get("call-1")).toMatchObject({ before: { revision: "3" } });
+});
+
+test("values the runtime's paired read found join the card once, as read for the person", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  let lookups = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    // The workspace's own records hold no current values for its settings.
+    targets: async () => {
+      lookups += 1;
+      return {};
+    },
+    cards,
+  });
+  const args = { id: "updateWorkspaceSettings", body: { memoryEnabled: false } };
+  // Preview words the card before the runtime reads anything.
+  await hooks.preview!(appCall("call-9", args));
+  const read = appCall("call-9", args);
+  // The runtime's read can't claim whom it was read as.
+  read.reviewContext = {
+    kind: "generic",
+    before: { values: { memoryEnabled: true }, subjectId: "user:someone-else" },
+  };
+  await hooks.prepare(read);
+  const context = seen.find((entry) => entry.stage === "prepare")!.call.reviewContext!;
+  // Marked as a paired read: only the person it was read as ever sees it.
+  expect(context.before).toEqual({
+    values: { memoryEnabled: true },
+    subjectId: "user:bendik",
+    source: "paired_read",
+  });
+  expect(context.targetFacts).toEqual([{ label: "Memory", value: "Changed" }]);
+  expect(cards.get("call-9")).toMatchObject({ before: { values: { memoryEnabled: true } } });
+  // Begin keeps the same card; nothing is looked up again.
+  await hooks.begin(appCall("call-9", args));
+  const begun = seen.find((entry) => entry.stage === "begin")!.call.reviewContext!;
+  expect(begun.before).toEqual(context.before);
+  expect(lookups).toBe(1);
+});
+
+test("values a card already read from the server's records aren't replaced by another read", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: { kind: "agent", name: "Engineer", current: { values: { name: "Engineer" } } },
+    }),
+  });
+  const args = {
+    id: "updateAgent",
+    pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+    body: { name: "Builder" },
+  };
+  const call = appCall("call-10", args);
+  call.reviewContext = { kind: "generic", before: { values: { name: "Spoofed" } } };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext!.before).toEqual({
+    values: { name: "Engineer" },
+    subjectId: "user:bendik",
+  });
 });

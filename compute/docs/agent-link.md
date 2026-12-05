@@ -368,6 +368,30 @@ link (section 3), so this matters for older hosts.
   session until its next agent connects (section 6 says how a sender
   reaches it). Revoking the enrollment, when the sandbox is deleted, makes
   the gateway end it with `revoked`.
+- **One session cannot end its link.** The gateway answers each session
+  apart from the others. A session's `sub`, `unsub` and `pub` are applied
+  as they arrive; opens and closes take turns across sandboxes, one at a
+  time per link, and at most 4 opens wait for each sandbox (one more is
+  refused `unavailable`). What arrives for a session still opening waits
+  for it, up to 1024 frames and 4 MiB (and 64 MiB and 4096 waiting opens
+  for the link); past that the session is ended `lost` as soon as it opens
+  (a `closed` may then come without its `opened`). When the host reads more slowly than the
+  gateway sends, each session's messages and errors wait in its own queue
+  and the queues take turns by bytes, each up to 16 MiB (or twice the
+  largest frame, if more), 64 MiB for the link and 256 MiB for all of a
+  gateway's links; a session past its share, or the one with the most
+  queued when a link or the gateway is full, is ended `lost` and the link
+  stays up. The host opens it again; a sandbox whose sessions keep
+  exceeding their share (or more than half of it, when ended for a full
+  link or gateway) is refused `unavailable` for longer each time (from 1 s,
+  up to 30 s).
+- **Fan-out is bounded.** A session's subscriptions to the same subject
+  share one NATS subscription, which the gateway fans out to each, up to
+  16 of them; a session holds at most 16 wildcard or queue-group
+  subscriptions (a queue group's members keep one each, so a message still
+  reaches one of them). One more is answered `error` `too_large`. So NATS
+  sends the gateway at most 17 copies of any message for one session, and
+  the gateway sends its host at most 32.
 
 What the host does, exactly (`compute-link`, its `core` module):
 
