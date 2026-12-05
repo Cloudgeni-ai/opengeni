@@ -114,6 +114,38 @@ $r$ || anchor);
   definition := replace(definition, anchor, $r$    IF head.scope NOT IN ('workspace','user')
       AND NOT (head.scope='organization' AND p_actor->>'kind'='organization_api_key' AND operation='remove') THEN$r$);
 
+  -- An organization Skill can have proposal receipts and a direct
+  -- installation in any workspace of the organization, and row security shows
+  -- one workspace at a time. Clear each other workspace under its own context
+  -- (the history guard accepts a receipt of the current workspace), with the
+  -- same distribution-owner refusal, before the path workspace's own rows.
+  anchor := $a$      DELETE FROM capability_facet_installations fi USING skill_source_bindings b
+        WHERE b.preference_id=skill_id AND b.account_id=p_account_id AND b.workspace_id=p_workspace_id$a$;
+  IF cardinality(string_to_array(definition, anchor)) <> 2 THEN RAISE EXCEPTION 'organization Skill removal cleanup anchor drifted'; END IF;
+  definition := replace(definition, anchor, $r$      IF head.scope='organization' THEN
+        DECLARE other_workspace uuid;
+        BEGIN
+          FOR other_workspace IN SELECT w.id FROM workspaces w
+            WHERE w.account_id=p_account_id AND w.id<>p_workspace_id ORDER BY w.id LOOP
+            PERFORM set_config('opengeni.workspace_id',other_workspace::text,true);
+            IF EXISTS(SELECT 1 FROM skill_source_bindings b JOIN capability_facet_installations fi
+              ON fi.facet_id=b.skill_facet_id AND fi.workspace_id=b.workspace_id
+              JOIN capability_component_owners o ON o.facet_installation_id=fi.id
+              WHERE b.preference_id=skill_id AND (o.owner_kind<>'direct' OR NOT o.removable)) THEN
+              RAISE EXCEPTION 'Skill has another distribution owner; release it before permanent removal' USING ERRCODE='42501'; END IF;
+            DELETE FROM capability_facet_installations fi USING skill_source_bindings b
+              WHERE b.preference_id=skill_id AND b.account_id=p_account_id AND b.workspace_id=other_workspace
+                AND fi.facet_id=b.skill_facet_id AND fi.account_id=p_account_id AND fi.workspace_id=other_workspace;
+            PERFORM set_config('opengeni.skill_remove_head',skill_id::text,true);
+            DELETE FROM company_brain_preference_proposal_receipts r
+              WHERE r.account_id=p_account_id AND r.workspace_id=other_workspace AND r.preference_id=skill_id;
+            PERFORM set_config('opengeni.skill_remove_head','',true);
+          END LOOP;
+          PERFORM set_config('opengeni.workspace_id',p_workspace_id::text,true);
+        END;
+      END IF;
+$r$ || anchor);
+
   anchor := $a$        'override',CASE WHEN operation='install' THEN 'portable_skill' WHEN p_actor->>'kind'='agent' THEN 'agent' ELSE 'human' END,
         CASE WHEN operation='install' THEN source_id WHEN p_actor->>'kind'='agent' THEN p_actor->>'attemptId' END,$a$;
   IF cardinality(string_to_array(definition, anchor)) <> 2 THEN RAISE EXCEPTION 'organization Skill provenance anchor drifted'; END IF;

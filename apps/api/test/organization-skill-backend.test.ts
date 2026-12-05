@@ -248,6 +248,61 @@ test("organization key bypasses Learning Off and records its own identity on sav
   ).toHaveLength(0);
 });
 
+test("removing an organization Skill clears its rows in every workspace of the organization", async () => {
+  const org = await setup();
+  const key = await org.mint(["account:admin", "workspace:read"]);
+  const original = folder();
+  const saved = await (
+    await org.request("/organization-skills/save", key.authorization, original)
+  ).json();
+  expect(saved).toMatchObject({ outcome: "applied" });
+  // An organization-scope proposal made in the second workspace left its
+  // receipt there; its foreign key to the Skill is checked at commit.
+  const session = await createSession(client.db, {
+    accountId: org.accountId,
+    workspaceId: org.allowed,
+    initialMessage: "Propose a procedure",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    createdBy: { kind: "subject", subjectId: org.subjectId },
+    createdByContext: {},
+  });
+  await shared.admin.begin(async (tx) => {
+    // Only the Skill and the session are real; the proposal's other parents are not needed here.
+    await tx`SET LOCAL session_replication_role = replica`;
+    await tx`INSERT INTO company_brain_preference_proposal_receipts (account_id,workspace_id,operation_id,
+      input_hash,knowledge_proposal_id,preference_id,revision_id,creation_event_id,session_id,turn_id,
+      attempt_id,execution_generation,actor_subject_id,initiating_human_subject_id)
+      VALUES (${org.accountId},${org.allowed},${crypto.randomUUID()},${"0".repeat(64)},
+        ${crypto.randomUUID()},${original.skillId},${saved.revisionId},${crypto.randomUUID()},${session.id},
+        ${crypto.randomUUID()},${crypto.randomUUID()},1,'worker:first-party-mcp',${org.subjectId})`;
+  });
+  const removed = await org.request(
+    `/organization-skills/${original.skillId}/remove`,
+    key.authorization,
+    {
+      operationId: crypto.randomUUID(),
+      expectedRevisionId: saved.revisionId,
+      expectedScopeVersion: 1,
+      reason: "Retire tenant procedure",
+    },
+  );
+  expect(removed.status).toBe(200);
+  expect(await removed.json()).toMatchObject({ outcome: "applied", removed: true });
+  expect(
+    await shared.admin`SELECT 1 FROM company_brain_preference_proposal_receipts
+      WHERE preference_id=${original.skillId}`,
+  ).toHaveLength(0);
+  expect(
+    await shared.admin`SELECT 1 FROM preference_registry_preferences WHERE id=${original.skillId}`,
+  ).toHaveLength(0);
+});
+
 test("initial reach is atomic even while its write is blocked, and the legacy reader respects it", async () => {
   const org = await setup();
   const key = await org.mint(["account:admin", "workspace:read"]);
