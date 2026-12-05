@@ -209,13 +209,34 @@ describe("self-hosted app runtime chart", () => {
     });
   });
 
-  test("refuses to render without an image tag, a Sites domain or the console origin", async () => {
-    const noTag = await render({
+  test("defaults the image to the chart's release, like every other released image", async () => {
+    const appVersion = (await Bun.file(resolve(chart, "Chart.yaml")).text()).match(
+      /^appVersion: "?([^"\n]+)"?$/m,
+    )![1];
+    const released = await render({
       ...ENABLED,
       appRuntime: { ...ENABLED.appRuntime, image: { tag: "" } },
     });
-    expect(noTag.code).not.toBe(0);
-    expect(noTag.stderr).toContain("appRuntime.image.tag");
+    expect(released.code).toBe(0);
+    for (const name of ["rt-opengeni-app-runtime", "rt-opengeni-app-runtime-runner"]) {
+      expect(
+        find(released.manifests, "Deployment", name)!.spec.template.spec.containers[0].image,
+      ).toBe(`ghcr.io/cloudgeni-ai/opengeni-app-runtime:${appVersion}`);
+    }
+    const pinned = await render({
+      ...ENABLED,
+      appRuntime: {
+        ...ENABLED.appRuntime,
+        image: { tag: "", digest: `sha256:${"b".repeat(64)}` },
+      },
+    });
+    expect(
+      find(pinned.manifests, "Deployment", "rt-opengeni-app-runtime")!.spec.template.spec
+        .containers[0].image,
+    ).toBe(`ghcr.io/cloudgeni-ai/opengeni-app-runtime:${appVersion}@sha256:${"b".repeat(64)}`);
+  });
+
+  test("refuses to render without a Sites domain or the console origin", async () => {
     const noDomain = await render({
       ...ENABLED,
       appRuntime: { ...ENABLED.appRuntime, sitesDomain: "" },

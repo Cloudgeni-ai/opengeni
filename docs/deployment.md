@@ -2537,7 +2537,7 @@ requires, fail-closed:
   `canary-images-<source_sha>` artifact created after that attempt started.
   Admission downloads each exact artifact ID, verifies its archive digest and
   parses the canonical receipts. Source, workflow, run, attempt, full mode and
-  all eight workload image repositories/digests must match; a previous attempt's
+  all nine workload image repositories/digests must match; a previous attempt's
   receipt is not accepted even when its run ID or artifact name matches.
   Batch-ready or queue-ready signals are
   not full green, and nothing is borrowed from the Version merge's own CI.
@@ -2924,7 +2924,7 @@ Federated credentials must bind the exact `public-release`,
 workload identity must have the narrow push role on the selected registry.
 
 Whichever registry is selected must permit anonymous pulls. Candidate creation
-logs out before it writes a receipt and proves all seven image digests through
+logs out before it writes a receipt and proves all eight image digests through
 the unauthenticated path. Embedded and final promotion repeat that proof for
 the published image aliases and chart bytes. A private or inconsistently
 configured registry therefore fails closed before becoming distribution

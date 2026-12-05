@@ -23,6 +23,7 @@ export const RELEASE_IMAGE_ROLES = [
   "sandbox",
   "artifact-materializer",
   "artifact-outbox-dispatcher",
+  "app-runtime",
 ] as const;
 export type ReleaseImageRole = (typeof RELEASE_IMAGE_ROLES)[number];
 
@@ -37,7 +38,19 @@ export const RELEASE_IMAGE_NAMES: Record<ReleaseImageRole, string> = {
     DEFAULT_RELEASE_OCI_PREFIX,
     "artifact-outbox-dispatcher",
   ),
+  "app-runtime": releaseImageName(DEFAULT_RELEASE_OCI_PREFIX, "app-runtime"),
 };
+
+/**
+ * Released for self-hosted installs only: hosted Opengeni runs the Sites
+ * gateway on Cloudflare, so its staging and production deployments (and their
+ * acceptance evidence) never carry this image.
+ */
+export const SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES = ["app-runtime"] as const;
+export type DeployedReleaseImageRole = Exclude<
+  ReleaseImageRole,
+  (typeof SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES)[number]
+>;
 
 export function releaseImageNames(
   ociPrefix: string = DEFAULT_RELEASE_OCI_PREFIX,
@@ -243,7 +256,7 @@ export function validateReleaseCandidateReceipt(
 
 export function deploymentImageDigests(
   receipt: ReleaseCandidateReceipt,
-): Record<ReleaseImageRole | "migration", string> {
+): Record<DeployedReleaseImageRole | "migration", string> {
   return {
     api: receipt.images.api.digest,
     migration: receipt.images.api.digest,

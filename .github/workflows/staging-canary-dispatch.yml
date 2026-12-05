@@ -108,7 +108,7 @@ jobs:
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
           prefix="ghcr.io/cloudgeni-ai"
           missing=0
-          for image in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher; do
+          for image in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
             tag="$prefix/opengeni-$image:canary-sha-$SOURCE_SHA"
             if ! docker buildx imagetools inspect "$tag" >/dev/null 2>&1; then
               echo "::error::missing $tag"

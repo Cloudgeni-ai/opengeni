@@ -1443,7 +1443,7 @@ appRuntime:
   appOrigin: ""
   image:
     repository: opengeni-app-runtime
-    # Required: published per commit as sha-<commit> (not yet part of releases).
+    # Empty tag resolves to the chart appVersion via the opengeni.image helper.
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent

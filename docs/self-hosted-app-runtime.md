@@ -47,16 +47,15 @@ encrypted.
    the runtime Secret.
 3. Set the values and upgrade:
 
-Use the app runtime image from the same commit as your API image (the "App
-runtime image" workflow publishes `sha-<commit>` for every main commit; it
-needs an API from that commit or later).
+The image ships with every release, like the API, worker and web images, and
+the chart uses the release it ships with: leave `appRuntime.image.tag` empty,
+and pin `appRuntime.image.digest` the same way you pin the other images. Keep
+it on the same release as your API image.
 
 ```yaml
 appRuntime:
   enabled: true
   sitesDomain: apps-example.com
-  image:
-    tag: sha-<commit> # the commit of your API image
 ingress:
   hosts:
     - host: og.apps-example.com
@@ -75,7 +74,7 @@ live hints without server code.
 | `appRuntime.enabled` | `false` | Turns the runtime on |
 | `appRuntime.sitesDomain` | required | The Sites domain; apps open from `og.<sitesDomain>` |
 | `appRuntime.appOrigin` | `config.OPENGENI_PUBLIC_BASE_URL` | The console's https origin |
-| `appRuntime.image.tag` / `digest` | required | Image built per main commit; use your API image's commit |
+| `appRuntime.image.tag` / `digest` | chart `appVersion` | The release's image; keep it the same release as your API image |
 | `appRuntime.gateway.stallSeconds` | `30` | Restart the gateway when it stops answering this long (5–120) |
 | `appRuntime.gateway.clientIpHeader` | `x-real-ip` | The ingress controller's client address header (ingress-nginx and Traefik) |
 | `appRuntime.gateway.persistence.size` | `5Gi` | The Site SQL volume |
@@ -279,5 +278,6 @@ stay in Postgres and object storage.
 `apps/site-gateway/runtime/` (workerd configs and the supervisor),
 `apps/site-gateway/src/runner.ts`, the runner relay in
 `apps/site-gateway/src/app-server.ts`, `docker/app-runtime.Dockerfile`,
-`.github/workflows/app-runtime-image.yml`,
+the `app-runtime-image` job in `.github/workflows/ci.yml` and the release
+candidate build in `.github/workflows/release-candidate.yml`,
 `deploy/helm/opengeni/templates/app-runtime.yaml`.
