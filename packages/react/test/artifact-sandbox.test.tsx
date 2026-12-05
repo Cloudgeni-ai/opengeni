@@ -492,6 +492,13 @@ describe("published HTML artifacts", () => {
       expect(preview.failure() === null).toBe(true);
       // Still the same frame: nothing remounted it.
       expect(preview.container.querySelectorAll("iframe")).toHaveLength(1);
+
+      // Moved again, and this time the frame host does not answer: Retry,
+      // not a blank frame.
+      host = hostWindow();
+      await act(async () => preview.fireLoad(frame()));
+      await act(async () => jest.advanceTimersByTime(HTML_FRAME_HOST_READY_GRACE_MS * 2));
+      expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
     } finally {
       jest.useRealTimers();
       await preview.cleanup();

@@ -441,8 +441,9 @@ function LoadingFrameSlot({
       setState((current) =>
         current === "loading" || current === "revealed" ? "painted" : current,
       ),
-    onFailed: () =>
-      setState((current) => (current === "loading" || current === "revealed" ? "failed" : current)),
+    // Also after it painted: the browser re-created the frame (moved in the
+    // DOM) and the frame host no longer answers.
+    onFailed: () => setState("failed"),
     onContentFailed: setContentFailed,
   }).current;
   return (
