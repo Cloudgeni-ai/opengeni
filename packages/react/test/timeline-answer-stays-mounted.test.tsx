@@ -182,8 +182,8 @@ test("a mouse focus left on the work header does not hold the answer back", asyn
       trigger!.focus();
       // A browser doesn't match :focus-visible after a mouse click on a button.
       const matches = trigger!.matches.bind(trigger!);
-      trigger!.matches = (selector: string) =>
-        selector === ":focus-visible" ? false : matches(selector);
+      trigger!.matches = ((selector: string) =>
+        selector === ":focus-visible" ? false : matches(selector)) as typeof matches;
     },
   );
 });
