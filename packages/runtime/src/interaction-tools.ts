@@ -3976,6 +3976,7 @@ function compactDiscoveryForModel(
       id: identity.id,
       name: identity.name,
       status: identity.status,
+      ...present("opensOn", identity.opensOn),
       updatedAt: identity.updatedAt,
     })),
     attachedBrowserBridges: output.attachedBrowserBridges,
