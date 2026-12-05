@@ -28,6 +28,10 @@ use crate::view::Refused;
 
 /// How long a host may take to hand a sandbox off: it archives it first.
 const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
+/// How long a failed move waits on undoing its adopt before it answers.
+/// The undo is best effort: an answer lost to this bound is an ordinary
+/// lost answer, which the sandbox's next wake or a drain settles.
+const UNDO_WAIT: Duration = Duration::from_secs(10);
 /// How long a host may take to restart a sandbox where it is: it ends its
 /// VM, cancelling any step under way, and forgets its memory image, with
 /// nothing to store first.
@@ -272,16 +276,22 @@ impl<S: Store> Service<S> {
     /// again: one it never took answers that it holds nothing, which
     /// clears the owner, and one it took after all is handed off with what
     /// it ran, so the move leaves no owner that may not hold it. Best
-    /// effort: otherwise its next wake, or a drain, settles it.
+    /// effort, and bounded by [`UNDO_WAIT`] so the move's error answers
+    /// promptly: otherwise its next wake, or a drain, settles it.
     async fn undo_failed_adopt(&self, team: &str, id: Id, to: HostId) {
-        let Ok(row) = self.get(team, id).await else {
-            return;
+        let undo = async {
+            let Ok(row) = self.get(team, id).await else {
+                return;
+            };
+            if row.ownership.owner != Some(to) {
+                return;
+            }
+            if let Err(error) = self.hand_off(&row, to, false).await {
+                tracing::info!(%error, sandbox = %id, "a failed move's target still owns it");
+            }
         };
-        if row.ownership.owner != Some(to) {
-            return;
-        }
-        if let Err(error) = self.hand_off(&row, to, false).await {
-            tracing::info!(%error, sandbox = %id, "a failed move's target still owns it");
+        if tokio::time::timeout(UNDO_WAIT, undo).await.is_err() {
+            tracing::info!(sandbox = %id, "a failed move's undo is left to its next wake");
         }
     }
 
