@@ -45,7 +45,8 @@ function runFailureReporter() {
   let mutated = () => {};
   const page = { text: "", drawn: false };
   const window = {};
-  class HTMLScriptElement {}
+  // A stand-in for the page's script elements (`instanceof` checks it).
+  const HTMLScriptElement = function HTMLScriptElement() {} as unknown as new () => object;
   const body = {
     get innerText() {
       return page.text;
