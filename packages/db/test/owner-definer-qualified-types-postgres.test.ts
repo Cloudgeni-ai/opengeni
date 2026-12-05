@@ -297,6 +297,23 @@ for (const schema of ["og_data", "public"]) {
         };
         try {
           expect(await visible()).toBe(0);
+          // The owner, for whom the lookup is meant, still passes these
+          // policies, and only in the lifecycle.
+          const ownerSees = (lifecycle: string) =>
+            owner!.begin(async (tx) => {
+              await tx`select set_config('opengeni.organization_tenancy_lifecycle',
+                ${lifecycle}, true)`;
+              const [row] = await tx<{ count: number; bypass: boolean }[]>`
+                select count(*)::int as count,
+                  (select rolbypassrls from pg_roles where rolname = current_user) as bypass
+                from subscription_connections where id = ${id}`;
+              return row!;
+            });
+          expect(await ownerSees("organization_membership_lifecycle")).toEqual({
+            count: 1,
+            bypass: false,
+          });
+          expect(await ownerSees("")).toEqual({ count: 0, bypass: false });
 
           // With the old unqualified lookup, the runtime role's own function
           // admits it to another tenant's row.

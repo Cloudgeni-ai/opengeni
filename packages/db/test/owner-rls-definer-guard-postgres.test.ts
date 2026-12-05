@@ -405,20 +405,64 @@ function namesThroughPath(source: string, names: ReadonlySet<string>): string[] 
   return [...hits].sort();
 }
 
+// Functions that look up the object a text argument names when they run.
+const RUNTIME_LOOKUPS = new Set([
+  "currval",
+  "nextval",
+  "pg_indexes_size",
+  "pg_relation_size",
+  "pg_table_size",
+  "pg_total_relation_size",
+  "row_security_active",
+  "setval",
+]);
+const REG_TYPES = new Set([
+  "regclass",
+  "regcollation",
+  "regconfig",
+  "regdictionary",
+  "regoper",
+  "regoperator",
+  "regproc",
+  "regprocedure",
+  "regtype",
+]);
+
 /**
  * String literals a stored expression (policy, constraint, default or view)
- * hands to a to_reg* lookup without naming every schema: PostgreSQL resolves
- * them each time the expression runs, with the running session's search
- * path, so a schema that session can create in could supply the object.
- * Literals cast straight to a reg* type are stored by OID and never looked up.
+ * looks an object up by without naming every schema: passed to a to_reg*
+ * function or another function that resolves its text argument when it runs,
+ * or cast to text and then to a reg* type. PostgreSQL resolves these each time
+ * the expression runs, with the running session's search path, so a schema
+ * that session can create in could supply the object. Literals cast straight
+ * to a reg* type are stored by OID and never looked up.
  */
 function pathLookups(expression: string): string[] {
   const list = tokens(expression);
+  const typeAt = (index: number): string | undefined =>
+    list[index]?.text === "pg_catalog" && list[index + 1]?.text === "."
+      ? list[index + 2]?.text
+      : list[index]?.text;
   const hits: string[] = [];
   list.forEach((token, index) => {
     if (token.kind !== "string") return;
     const callee = list[index - 1]?.text === "(" ? list[index - 2] : undefined;
-    if (callee?.kind !== "word" || !callee.text.startsWith("to_reg")) return;
+    const castTo = list[index + 1]?.text === "::" ? typeAt(index + 2) : undefined;
+    let label: string | undefined;
+    if (
+      callee?.kind === "word" &&
+      (callee.text.startsWith("to_reg") || RUNTIME_LOOKUPS.has(callee.text))
+    ) {
+      if (castTo !== undefined && REG_TYPES.has(castTo)) return;
+      label = `${callee.text}('${token.text}')`;
+    } else if (castTo === "text") {
+      let next = index + 3;
+      if (list[index + 2]?.text === "pg_catalog") next += 2;
+      while (list[next]?.text === ")") next += 1;
+      const target = list[next]?.text === "::" ? typeAt(next + 1) : undefined;
+      if (target !== undefined && REG_TYPES.has(target)) label = `'${token.text}'::${target}`;
+    }
+    if (label === undefined) return;
     const inner = tokens(token.text);
     const unqualified = inner.some(
       (part, at) =>
@@ -427,7 +471,7 @@ function pathLookups(expression: string): string[] {
         inner[at + 1]?.text !== "." &&
         !(part.kind === "word" && KEYWORD_TYPES.has(part.text)),
     );
-    if (unqualified) hits.push(`${callee.text}('${token.text}')`);
+    if (unqualified) hits.push(label);
   });
   return hits;
 }
@@ -467,7 +511,10 @@ test("stored expressions never look an object up through the running session's p
     from objects o
     join pg_class c on c.oid = o.relid
     join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname in (${schema}, 'opengeni_private') and o.expression ~* 'to_reg'`;
+    where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+      and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass
+        and d.objid = c.oid and d.deptype = 'e')
+      and o.expression is not null`;
   expect(expressions.length).toBeGreaterThan(0);
   const found = expressions.flatMap((row) =>
     pathLookups(row.expression).map((lookup) => `${row.object}: ${lookup}`),
@@ -489,6 +536,15 @@ test("the stored-expression rule finds lookups that leave a schema to the path",
     pathLookups("(to_regclass('workspaces'::text))::oid = ('workspaces'::regclass)::oid"),
   ).toEqual(["to_regclass('workspaces')"]);
   expect(pathLookups("'s.t'::regclass, to_regclass('\"S\".\"t\"'::text)")).toEqual([]);
+  expect(pathLookups("nextval('jobs_id_seq'::regclass), nextval('jobs_id_seq'::text)")).toEqual([
+    "nextval('jobs_id_seq')",
+  ]);
+  expect(pathLookups("row_security_active('sessions'::text)")).toEqual([
+    "row_security_active('sessions')",
+  ]);
+  expect(pathLookups("(('jobs'::text))::regclass, ('s.jobs'::text)::pg_catalog.regclass")).toEqual([
+    "'jobs'::regclass",
+  ]);
 });
 
 test("owner routines never resolve a name through the caller's temporary schema", async () => {
