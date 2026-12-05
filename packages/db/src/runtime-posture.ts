@@ -18,7 +18,7 @@ const ARTIFACT_OUTBOX_CAPABILITY_ROUTINES = [
 
 const ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES = [
   "claim_editable_artifact_materializations(text, integer, integer, name)",
-  // Migration 1743: the control worker's PDF conversion claim.
+  // Migration 1858: the control worker's PDF conversion claim.
   "claim_editable_artifact_conversions(text, integer, integer, name)",
   "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
   "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
@@ -760,7 +760,7 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0782: the owner-run trigger that leaves a release hold when a
   // published Site's hostname row is deleted (the app cannot write holds).
   "hold_deleted_site_hostname()",
-  // Migration 1743: keeps a materialization job's PDF source fixed; triggers
+  // Migration 1858: keeps a materialization job's PDF source fixed; triggers
   // fire without the writing role holding EXECUTE.
   "guard_editable_artifact_materialization_source()",
   ...ARTIFACT_OUTBOX_CAPABILITY_ROUTINES,

@@ -34,7 +34,7 @@ ALTER TABLE editable_artifact_materialization_jobs
       AND source_job_id <> id
     )
   ) NOT VALID;
--- Validated in 1744, outside this file's ACCESS EXCLUSIVE lock. NOT VALID
+-- Validated in 1859, outside this file's ACCESS EXCLUSIVE lock. NOT VALID
 -- still checks every insert and update from here on.
 
 -- A job's source is fixed at insert. Only the owner-run routines update jobs

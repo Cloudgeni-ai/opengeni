@@ -2237,8 +2237,8 @@ once. Only infrastructure failures (storage, database, a process killed from
 outside) retry, at most ten attempts. The worker image runs `tini` as PID 1 so
 LibreOffice's exited helper processes are reaped.
 
-Migration `1743_editable_artifact_pdf_conversion` is `-- deployment-mode:
-rolling` (a nullable column, a NOT VALID check validated by `1744`, a guard
+Migration `1858_editable_artifact_pdf_conversion` is `-- deployment-mode:
+rolling` (a nullable column, a NOT VALID check validated by `1859`, a guard
 trigger, the materializer's claim replaced with one that skips PDF jobs, and a
 new conversion claim). Run `db:provision-roles` after it so the materializer
 role may call the conversion claim; until then control workers log a failed
