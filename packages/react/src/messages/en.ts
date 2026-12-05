@@ -5103,6 +5103,10 @@ export const englishMessages = {
     "Paused at the task's usage limit. Raise or remove the limit, then resume.",
   "sessionChrome.pausedByAnAdmissionLimit":
     "Paused by an admission limit. Resume when the blocker is resolved.",
+  "sessionChrome.pausedAfterAFailedTurn":
+    "The goal's last automatic turn failed. Send a message or resume the goal to continue.",
+  "sessionChrome.pausedAfterRepeatedFailures":
+    "The goal's last automatic turns kept failing. Send a message or resume the goal to continue.",
   "sessionChrome.pausedByTheAgentIt":
     "Paused by the agent: it is waiting on a human decision before continuing.",
   "sessionChrome.pausedManuallyByAPerson":
@@ -5119,6 +5123,10 @@ export const englishMessages = {
   "sessionChrome.pausedReasonCap": "cap",
   /** The workspace ran out of credits. */
   "sessionChrome.pausedReasonCredits": "credits",
+  /** The goal's automatic turn failed in a way a person must fix; a message resumes it. */
+  "sessionChrome.pausedReasonFailed": "failed",
+  /** Several automatic turns in a row failed; a message resumes the goal. */
+  "sessionChrome.pausedReasonFailures": "repeated failures",
   /** An admission limit or the application's usage policy paused the goal. */
   "sessionChrome.pausedReasonLimits": "limits",
   /** A person (or an API call) paused the goal. */
@@ -5147,7 +5155,7 @@ export const englishMessages = {
   "sessionChrome.queueUnavailable2": "Queue unavailable",
   "sessionChrome.removeQueuedPromptIndex": "Remove queued prompt {index}",
   "sessionChrome.resolveTheSessionFailureThen":
-    "Resolve the session failure, then use Continue or send a message to continue this active goal.",
+    "Send a message or use Retry to continue this goal.",
   "sessionChrome.resume": "Resume",
   "sessionChrome.resumeGoal": "Resume goal",
   "sessionChrome.retry": "Retry",

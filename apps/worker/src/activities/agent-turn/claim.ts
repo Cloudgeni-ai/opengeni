@@ -1,5 +1,5 @@
 import type { FailureOrigin } from "@opengeni/observability";
-import { recordSettledTurnFailureOrigin } from "./failure-attribution";
+import { recordSettledTurnFailureOrigin, settledTurnFailureOrigin } from "./failure-attribution";
 import { assertTurnServingPolicyMatchesConfigV1 } from "@opengeni/config";
 import { claimServingAttempt, type ServingAttempt } from "./subscription-serving-claim";
 import { servingTurnProviders } from "./subscription-serving-providers";
@@ -928,9 +928,25 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     const dropProactiveCompactionRequest = inputSettlement.dropProactiveCompactionRequest
       ? { producerId, producerSeq: ++producerSeq }
       : undefined;
+    // A failed turn records who its failure belongs to on its `turn.failed`
+    // payload (per-turn failure analytics); settlement adds its `recoveryHint`.
+    const settledFailureOrigin =
+      inputSettlement.turnStatus === "failed"
+        ? settledTurnFailureOrigin(
+            turnExecutionPolicy.billing,
+            inputSettlement.turnStatus,
+            inputSettlement.events,
+          )
+        : null;
     const inputs = inputSettlement.events.map((event) => ({
       ...event,
-      payload: event.payload,
+      payload:
+        settledFailureOrigin &&
+        event.type === "turn.failed" &&
+        event.payload !== null &&
+        typeof event.payload === "object"
+          ? { ...(event.payload as object), failureOrigin: settledFailureOrigin }
+          : event.payload,
       turnId: attempt.turnId!,
       producerId,
       producerSeq: ++producerSeq,
@@ -959,9 +975,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           : {}),
         ...(inputSettlement.allowanceGoalPause
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
-          : {}),
-        ...(inputSettlement.goalContinuationFailurePause
-          ? { goalContinuationFailurePause: inputSettlement.goalContinuationFailurePause }
           : {}),
         events: inputs,
         ...(runState ? { runState } : {}),

@@ -365,7 +365,19 @@ export {
   withSubscriptionCorePlacementWorld,
   type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
-import type { MODEL_PLAN_GOAL_PAUSED_REASON, GoalAdmissionPausedReason } from "@opengeni/contracts";
+import {
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+  GOAL_CONTINUATION_FAILURE_LIMIT,
+  GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE,
+  goalContinuationFailedRationale,
+  turnFailureRecoveryHint,
+  turnFailureResetsAt,
+  projectGoalStoppedBySessionFailure,
+  goalStoppedWithFailedChat,
+  GOAL_SESSION_FAILED_RATIONALE,
+  type GoalAdmissionPausedReason,
+} from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
@@ -41910,7 +41922,8 @@ export async function listSessionDiscoverySummaries(
         ),
         goal: goal
           ? {
-              status: goal.status as SessionGoalStatus,
+              status: projectGoalStoppedBySessionFailure(goal, row.status as SessionStatus)
+                .status as SessionGoalStatus,
               text: goal.text,
               textOriginalChars: Number(goal.textOriginalChars),
             }
@@ -77655,12 +77668,27 @@ export async function getSessionMcpMonitoringSummary(
       .select({
         reason: schema.sessions.inputWaitReason,
         until: schema.sessions.inputWaitUntil,
+        sessionStatus: schema.sessions.status,
       })
       .from(schema.sessions)
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
+    const projectedGoal = goal
+      ? projectGoalStoppedBySessionFailure(goal, wait?.sessionStatus ?? "")
+      : null;
     return {
-      goal: goal ? { ...goal, status: goal.status as SessionGoalStatus } : null,
+      goal: projectedGoal
+        ? {
+            ...projectedGoal,
+            status: projectedGoal.status as SessionGoalStatus,
+            ...(projectedGoal !== goal
+              ? {
+                  rationaleOriginalChars: projectedGoal.rationale?.length ?? null,
+                  pausedReasonOriginalChars: projectedGoal.pausedReason?.length ?? null,
+                }
+              : {}),
+          }
+        : null,
       progress: progress
         ? {
             sequence: progress.sequence,
@@ -77856,8 +77884,11 @@ export async function getSessionGoalWithContinuation(
         lastError: pendingWorkflowWake?.lastError ?? null,
         holdReason: null,
       };
+      // A chat a failure stopped shows its active goal as paused: it cannot
+      // continue until someone sends a message.
+      const projected = projectGoalStoppedBySessionFailure(mapSessionGoal(goal), session.status);
       let continuation: SessionGoalContinuationProjection;
-      if (goal.status !== "active") {
+      if (projected.status !== "active") {
         continuation = { state: "inactive", reason: "goal_inactive", ...base };
       } else if (effectiveControl.state !== "active") {
         continuation = {
@@ -77955,7 +77986,7 @@ export async function getSessionGoalWithContinuation(
           ...base,
         };
       }
-      return { ...mapSessionGoal(goal), continuation };
+      return { ...projected, continuation };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -80180,6 +80211,19 @@ export type SessionGoalResumeValidation = (
 ) => Promise<void>;
 
 /**
+ * A Resume refused because a failure stopped the goal's chat: only a message
+ * (or Retry) revives the chat. Checked under the session lock.
+ */
+export class GoalStoppedWithFailedChatError extends Error {
+  readonly code = "GOAL_SESSION_FAILED";
+
+  constructor() {
+    super(GOAL_SESSION_FAILED_RATIONALE);
+    this.name = "GoalStoppedWithFailedChatError";
+  }
+}
+
+/**
  * Status transition helper. Idempotent: requesting the current status returns
  * `changed: false` so callers can skip emitting a duplicate event. `completed`
  * is terminal for transitions; only `upsertSessionGoal` can replace a
@@ -80250,6 +80294,9 @@ export async function setSessionGoalStatus(
       throw new Error("session goal is completed; set a new goal to continue");
     }
     if (input.status === "active" && input.beforeResume) {
+      if (goalStoppedWithFailedChat(existing, session.status)) {
+        throw new GoalStoppedWithFailedChatError();
+      }
       const [effectiveSession] = await withEffectiveSessionPolicy(scopedDb, workspaceId, [session]);
       // An accepted running turn owns the work the goal will continue after it
       // settles. An idle Resume uses the exact latest-finished causal row.
@@ -80578,6 +80625,47 @@ async function turnHasFailureCodeTx(
     )
     .limit(1);
   return Boolean(failure);
+}
+
+/** Longest a failed continuation's `resetsAt` may defer the goal's next wake. */
+const GOAL_FAILURE_RESET_MAX_DEFER_MS = 8 * 24 * 60 * 60 * 1_000;
+
+/**
+ * Finished turns the failure backstop reads back to find the run, so a few
+ * interleaved `wait` turns (capacity, a lease) do not hide it.
+ */
+const GOAL_CONTINUATION_FAILURE_LOOKBACK = 4 * GOAL_CONTINUATION_FAILURE_LIMIT;
+
+/**
+ * The reset time a failed goal continuation reported (`turn.failed`
+ * `resetsAt`), bounded to `GOAL_FAILURE_RESET_MAX_DEFER_MS` after it
+ * finished. Null when it reported none or an unreadable one.
+ */
+async function goalContinuationFailureResetsAtTx(
+  tx: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+  finishedAt: Date,
+): Promise<Date | null> {
+  const [failure] = await tx
+    .select({ resetsAt: sql<string | null>`${schema.sessionEvents.payload} ->> 'resetsAt'` })
+    .from(schema.sessionEvents)
+    .where(
+      and(
+        eq(schema.sessionEvents.workspaceId, workspaceId),
+        eq(schema.sessionEvents.sessionId, sessionId),
+        eq(schema.sessionEvents.turnId, turnId),
+        eq(schema.sessionEvents.type, "turn.failed"),
+      ),
+    )
+    .orderBy(desc(schema.sessionEvents.sequence))
+    .limit(1);
+  const resetsAt = turnFailureResetsAt({ resetsAt: failure?.resetsAt });
+  if (!resetsAt) return null;
+  return new Date(
+    Math.min(resetsAt.getTime(), finishedAt.getTime() + GOAL_FAILURE_RESET_MAX_DEFER_MS),
+  );
 }
 
 /**
@@ -81162,15 +81250,15 @@ export async function materializeGoalContinuation(
         // deadline lives only in the workflow-wake outbox. Pending machine
         // input, a human prompt, or Steer never reaches this branch (they win
         // above), and they pull the delayed outbox wake to now.
-        if (
-          input.idleBackoff &&
-          goalRead.autoContinuations >= 1 &&
-          goalRead.lastContinuationTurnId
-        ) {
+        // A continuation that failed with a known reset time (`resetsAt`, for
+        // example a usage limit) waits until then instead: the failure would
+        // repeat at every earlier wake.
+        if (goalRead.autoContinuations >= 1 && goalRead.lastContinuationTurnId) {
           const [latestFinishedTurn] = await tx
             .select({
               id: schema.sessionTurns.id,
               source: schema.sessionTurns.source,
+              status: schema.sessionTurns.status,
               finishedAt: schema.sessionTurns.finishedAt,
             })
             .from(schema.sessionTurns)
@@ -81195,16 +81283,35 @@ export async function materializeGoalContinuation(
             latestFinishedTurn.source === "goal" &&
             latestFinishedTurn.id === goalRead.lastContinuationTurnId
           ) {
-            const schedule = input.idleBackoff.scheduleMs;
-            const delayMs = Math.min(
-              schedule[Math.min(goalRead.autoContinuations - 1, schedule.length - 1)] ?? 0,
-              input.idleBackoff.maxMs,
+            const schedule = input.idleBackoff?.scheduleMs ?? [];
+            const delayMs = input.idleBackoff
+              ? Math.min(
+                  schedule[Math.min(goalRead.autoContinuations - 1, schedule.length - 1)] ?? 0,
+                  input.idleBackoff.maxMs,
+                )
+              : 0;
+            const resetsAt =
+              latestFinishedTurn.status === "failed"
+                ? await goalContinuationFailureResetsAtTx(
+                    tx,
+                    input.workspaceId,
+                    input.sessionId,
+                    latestFinishedTurn.id,
+                    latestFinishedTurn.finishedAt,
+                  )
+                : null;
+            const dueAt = new Date(
+              Math.max(latestFinishedTurn.finishedAt.getTime() + delayMs, resetsAt?.getTime() ?? 0),
             );
-            const dueAt = new Date(latestFinishedTurn.finishedAt.getTime() + delayMs);
             // Database clock, like the hold deadline: the wake-outbox
             // dispatcher fires on DB `now()`.
             const dbNow = await transactionNow(tx);
-            if (delayMs > 0 && dbNow.getTime() < dueAt.getTime()) {
+            // Defer only for a real delay (a backoff step or a later reset),
+            // so app/database clock skew never defers an undelayed wake.
+            if (
+              dueAt.getTime() > latestFinishedTurn.finishedAt.getTime() &&
+              dbNow.getTime() < dueAt.getTime()
+            ) {
               // Re-arm on every idle evaluation for the same reason the hold
               // does: an earlier immediate wake delivered in between advances
               // the outbox's delivered revision and would otherwise drop the
@@ -92863,18 +92970,6 @@ export type ApplySessionTurnSettlementInput = {
    * limit (`session_usage_limit`).
    */
   allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
-  /**
-   * Pause the active goal atomically with a failed automatic goal continuation
-   * (a turn whose source is `goal`) whose failure would repeat on every later
-   * continuation until a person acts, such as a definitive model account
-   * refusal. No further continuation is armed for it. It applies only while
-   * the goal's latest continuation is still this turn. Any other turn,
-   * including a person's own message, ignores this and settles as before.
-   */
-  goalContinuationFailurePause?: {
-    rationale: string;
-    reason: typeof MODEL_PLAN_GOAL_PAUSED_REASON;
-  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -94087,22 +94182,152 @@ export async function applySessionTurnSettlement(
               },
             }
           : null;
-      // A recoverable stop (allowance, task usage limit) on a completed turn,
-      // or a repeating failure of an automatic goal continuation, pauses the
-      // active goal in this same commit. The pause also observes the pending
-      // wake revision, and the arming below only touches an active goal, so
-      // this settlement never schedules another continuation.
+      // Every failed turn records what its recovery needs (`recoveryHint`, see
+      // `turnFailureRecoveryHint`). A failed automatic goal continuation
+      // (source `goal`) whose recovery needs a person, or that ends a run of
+      // `GOAL_CONTINUATION_FAILURE_LIMIT` failed continuations, pauses the goal
+      // in this same commit instead of arming another continuation into the
+      // same failure. A failure that recovers by itself keeps the paced
+      // continuation (the materializer waits for its `resetsAt`). A turn that
+      // only waited for capacity or a lease (`wait`) is not a failure of the
+      // goal's work: it neither counts toward nor breaks the run. A person's
+      // own turn never pauses the goal.
+      const failedPayload =
+        input.turnStatus === "failed"
+          ? input.events.find((event) => event.type === "turn.failed")?.payload
+          : undefined;
+      const sessionFailed = effectiveSessionStatus === "failed";
+      const recoveryHint =
+        failedPayload !== undefined
+          ? turnFailureRecoveryHint(failedPayload, { sessionFailed })
+          : null;
+      const stampedInputEvents = recoveryHint
+        ? inputEvents.map((event) =>
+            event.type === "turn.failed" && event.payload && typeof event.payload === "object"
+              ? { ...event, payload: { ...(event.payload as object), recoveryHint } }
+              : event,
+          )
+        : inputEvents;
       // A failure pause applies only while the goal still points at this turn
       // as its latest continuation. Resuming, setting the goal again or
-      // clearing it mid-turn resets that pointer, so a stale refusal never
-      // pauses a goal the person has acted on since. Editing only the objective
-      // keeps the pointer: the model refusal repeats regardless of objective.
-      const failurePause =
-        input.goalContinuationFailurePause &&
-        input.turnStatus === "failed" &&
-        turn.source === "goal"
-          ? input.goalContinuationFailurePause
-          : null;
+      // clearing it mid-turn resets that pointer, so a stale failure never
+      // pauses a goal the person has acted on since. The backstop also needs
+      // this epoch's continuation count to reach the limit, so a goal resumed
+      // after earlier failures gets the full run again.
+      let failurePause: { reason: string; rationale: string; minAutoContinuations: number } | null =
+        null;
+      if (recoveryHint && turn.source === "goal") {
+        if (recoveryHint === "user") {
+          failurePause = {
+            reason: CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+            rationale: goalContinuationFailedRationale(failedPayload, { sessionFailed }),
+            minAutoContinuations: 0,
+          };
+        } else if (recoveryHint !== "wait") {
+          // Read past interleaved `wait` turns, a bounded window back.
+          const previous = await tx
+            .select({
+              id: schema.sessionTurns.id,
+              status: schema.sessionTurns.status,
+              source: schema.sessionTurns.source,
+            })
+            .from(schema.sessionTurns)
+            .where(
+              and(
+                eq(schema.sessionTurns.workspaceId, workspaceId),
+                eq(schema.sessionTurns.sessionId, input.sessionId),
+                ne(schema.sessionTurns.id, input.turnId),
+                sql`${schema.sessionTurns.finishedAt} is not null`,
+              ),
+            )
+            .orderBy(
+              desc(schema.sessionTurns.finishedAt),
+              desc(schema.sessionTurns.position),
+              desc(schema.sessionTurns.createdAt),
+            )
+            .limit(GOAL_CONTINUATION_FAILURE_LOOKBACK);
+          const failedGoalTurnIds = previous
+            .filter((row) => row.status === "failed" && row.source === "goal")
+            .map((row) => row.id);
+          const failures =
+            failedGoalTurnIds.length > 0
+              ? await tx
+                  .select({
+                    turnId: schema.sessionEvents.turnId,
+                    failure: sql<Record<string, unknown> | null>`jsonb_build_object(
+                      'recoveryHint', ${schema.sessionEvents.payload} -> 'recoveryHint',
+                      'recovery', ${schema.sessionEvents.payload} -> 'recovery',
+                      'resetsAt', ${schema.sessionEvents.payload} -> 'resetsAt'
+                    )`,
+                  })
+                  .from(schema.sessionEvents)
+                  .where(
+                    and(
+                      eq(schema.sessionEvents.workspaceId, workspaceId),
+                      inArray(schema.sessionEvents.turnId, failedGoalTurnIds),
+                      eq(schema.sessionEvents.type, "turn.failed"),
+                    ),
+                  )
+              : [];
+          const waitedTurnIds = new Set(
+            failures
+              .filter(
+                (row) => turnFailureRecoveryHint(row.failure, { sessionFailed: false }) === "wait",
+              )
+              .map((row) => row.turnId),
+          );
+          // The run is this turn plus the newest previous turns up to the 4th
+          // counted one, with any `wait` turns between them.
+          const counted: typeof previous = [];
+          let span = 1;
+          for (const row of previous) {
+            if (counted.length === GOAL_CONTINUATION_FAILURE_LIMIT - 1) break;
+            span += 1;
+            if (!waitedTurnIds.has(row.id)) counted.push(row);
+          }
+          if (
+            counted.length === GOAL_CONTINUATION_FAILURE_LIMIT - 1 &&
+            counted.every((row) => row.status === "failed" && row.source === "goal")
+          ) {
+            failurePause = {
+              reason: CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+              rationale: GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE,
+              // Every turn of the run, waits included, must be a continuation
+              // of this epoch: a Resume restarts the count.
+              minAutoContinuations: span,
+            };
+          }
+        }
+      }
+      // Directed input already waiting (a person's prompt, an Agent message
+      // or Steer) continues the goal: it would have resumed this pause had it
+      // arrived after it, so the failure does not pause the goal under it.
+      if (failurePause) {
+        const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
+          accountId: session.accountId,
+          workspaceId,
+          sessionId: input.sessionId,
+          sources: ["user", "api"],
+        });
+        const [agentInputWaiting] = promptWaiting
+          ? [{ id: "prompt" }]
+          : await tx
+              .select({ id: schema.sessionSystemUpdates.id })
+              .from(schema.sessionSystemUpdates)
+              .where(
+                and(
+                  eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
+                  eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
+                  eq(schema.sessionSystemUpdates.state, "pending"),
+                  inArray(schema.sessionSystemUpdates.kind, [
+                    "agent_message",
+                    "agent_steer_instruction",
+                  ]),
+                ),
+              )
+              .limit(1);
+        if (agentInputWaiting) failurePause = null;
+      }
       const goalPause =
         input.allowanceGoalPause && input.turnStatus === "completed"
           ? {
@@ -94128,7 +94353,10 @@ export async function applySessionTurnSettlement(
               eq(schema.sessionGoals.sessionId, input.sessionId),
               eq(schema.sessionGoals.status, "active"),
               ...(failurePause
-                ? [eq(schema.sessionGoals.lastContinuationTurnId, input.turnId)]
+                ? [
+                    eq(schema.sessionGoals.lastContinuationTurnId, input.turnId),
+                    gte(schema.sessionGoals.autoContinuations, failurePause.minAutoContinuations),
+                  ]
                 : []),
             ),
           )
@@ -94158,7 +94386,7 @@ export async function applySessionTurnSettlement(
         ...terminalHumanInputEvents,
         ...(machineInputSettlementEvent ? [machineInputSettlementEvent] : []),
         ...(consumedChildResultEvent ? [consumedChildResultEvent] : []),
-        ...inputEvents,
+        ...stampedInputEvents,
         ...(interactionRefusalEvent ? [interactionRefusalEvent] : []),
         ...(goalPauseEvent ? [goalPauseEvent] : []),
         ...(["completed", "failed", "cancelled", "superseded"].includes(input.turnStatus)

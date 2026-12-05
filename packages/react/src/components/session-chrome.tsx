@@ -201,6 +201,8 @@ const GOAL_PAUSED_REASON_SUFFIX = (t: OpenGeniText): Record<string, string> => (
   model_unavailable: t("sessionChrome.pausedReasonModel"),
   model_policy: t("sessionChrome.pausedReasonPolicy"),
   model_plan: t("sessionChrome.pausedReasonPlan"),
+  continuation_failed: t("sessionChrome.pausedReasonFailed"),
+  continuation_failure_limit: t("sessionChrome.pausedReasonFailures"),
   credits: t("sessionChrome.pausedReasonCredits"),
   budget: t("sessionChrome.pausedReasonBudget"),
   usage_limit: t("sessionChrome.usageLimit"),
@@ -218,6 +220,8 @@ const GOAL_PAUSED_REASON_EXPLANATION = (t: OpenGeniText): Record<string, string>
   model_unavailable: t("sessionChrome.theSelectedModelIsUnavailable"),
   model_policy: t("sessionChrome.theSelectedModelIsBlocked"),
   model_plan: t("sessionChrome.noConnectedPlanIncludesThisGoalModel"),
+  continuation_failed: t("sessionChrome.pausedAfterAFailedTurn"),
+  continuation_failure_limit: t("sessionChrome.pausedAfterRepeatedFailures"),
   credits: t("sessionChrome.insufficientOpengeniCreditsAddCredits"),
   budget: t("sessionChrome.monthlyModelSpendingLimitReached"),
   usage_limit: t("sessionChrome.monthlyAgentRunLimitReached"),
@@ -548,10 +552,18 @@ export function sessionChromeGoalPillState(
   goalStatus: "active" | "paused" | "completed",
   continuation: SessionGoal["continuation"] | null | undefined,
   sessionStatus?: SessionStatus,
+  pausedReason?: string | null,
 ): GoalPillState {
   if (goalStatus === "completed") return "completed";
+  // A goal a failed continuation paused, in a chat that failure stopped,
+  // continues through the chat (a message or Continue), not goal Resume.
+  if (
+    sessionStatus === "failed" &&
+    (goalStatus === "active" || pausedReason === "continuation_failed")
+  ) {
+    return "session_failed";
+  }
   if (goalStatus === "paused") return "paused";
-  if (sessionStatus === "failed") return "session_failed";
   if (!continuation) return "invariant_broken";
   if (continuation.state === "running") {
     return continuation.reason === "goal_turn_running"
@@ -748,7 +760,12 @@ function SessionChromeView({
 
   const elapsed = useLiveElapsed(record?.createdAt, Boolean(record));
   const goalState = record
-    ? sessionChromeGoalPillState(record.status, record.continuation, sessionStatus)
+    ? sessionChromeGoalPillState(
+        record.status,
+        record.continuation,
+        sessionStatus,
+        record.pausedReason,
+      )
     : null;
   const waitNow = useWaitClock(wait?.deadlineAt);
   const waitReason = wait?.reason;
@@ -2141,7 +2158,10 @@ function GoalPanel({
   const formatError = useErrorMessage();
   const record = goal.goal;
   if (!record) return null;
-  const canToggle = !readOnly && (record.status === "active" || record.status === "paused");
+  const canToggle =
+    !readOnly &&
+    state !== "session_failed" &&
+    (record.status === "active" || record.status === "paused");
   const explanation = sessionChromeGoalPillExplanation(t, state, record);
 
   return (
