@@ -429,6 +429,26 @@ describe("interaction attempt tools", () => {
     expect(schema).not.toContain('"fit"');
   });
 
+  test("computer_observe and browser_screenshot both say how to save the screenshot to a file", () => {
+    const definitions = createInteractionAttemptToolDefinitions({
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe", "browser_screenshot"],
+      permissions: ["sessions:read", "sessions:control"],
+      transport: partialTransport({}),
+    });
+    const description = (name: string) =>
+      definitions.find((definition) => definition.modelName === `interaction__${name}`)!
+        .description;
+    expect(description("browser_screenshot")).toContain("tab.screenshot({saveTo})");
+    expect(description("computer_observe")).toContain(
+      "computer.targets.use(targetId).screenshot({saveTo})",
+    );
+    for (const name of ["computer_observe", "browser_screenshot"]) {
+      expect(description(name)).toContain("--save-image <path>");
+    }
+  });
+
   test("browser and computer entry tools tell the model to solve CAPTCHAs itself", () => {
     const definitions = createInteractionAttemptToolDefinitions({
       workspaceId,
