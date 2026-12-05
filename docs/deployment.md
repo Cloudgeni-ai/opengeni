@@ -54,6 +54,32 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Owner routines and the caller's temporary schema (1866, 1867)
+
+Both migrations are rolling. Routines the migration owner owns run as the
+owner, and PostgreSQL searches the calling session's temporary schema first
+for tables, views and types unless the routine's `search_path` lists `pg_temp`
+last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
+routine that older readiness lets change. Older readiness requires exactly
+`search_path=pg_catalog` on 27 due checks and capability predicates, so
+`1867_owner_definer_bodies_name_types_by_schema.sql` writes the types in their
+bodies with their schema (`pg_catalog.uuid`) instead. It does the same for the
+SQL policy and constraint helpers that pin no path (so they can be inlined),
+which resolve names with their caller's path. Signatures, grants, owners,
+settings and results do not change. A routine whose installed body differs
+from what the migration expects is left alone with a warning; check the
+migration log for `left alone`.
+
+Opengeni does not revoke PUBLIC's TEMPORARY privilege or, on clusters created
+before PostgreSQL 15, PUBLIC's CREATE on schema `public`. In an embedded
+install both belong to the host database and its other roles. A standalone
+install already fails readiness if the runtime role can create in its data
+schema `public`, and its migration owner may create there only through that
+grant. Readiness does not check `public` on an embedded install, whose owner
+routines list it after their data schema; a role that can create there could
+add a function overload they would pick. If the host does not need it, run
+`REVOKE CREATE ON SCHEMA public FROM PUBLIC` as the schema's owner.
+
 ## Dropping unread session indexes (1862)
 
 `1862_drop_unread_session_write_indexes.sql` is rolling: it drops two indexes
