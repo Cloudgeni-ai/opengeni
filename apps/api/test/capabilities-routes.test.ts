@@ -97,6 +97,51 @@ async function request(): Promise<Response> {
   });
 }
 
+describe("public MCP registry search setting", () => {
+  test("turned off, the search answers an empty list and makes no outbound request", async () => {
+    if (!available || !client) return;
+    const offApp = new Hono();
+    registerCapabilityRoutes(offApp, {
+      db: client.db,
+      settings: { ...settings, mcpRegistryDiscoveryEnabled: false },
+    } as ApiRouteDeps);
+    const bearer = await signDelegatedAccessToken(DELEGATION_SECRET, {
+      accountId,
+      workspaceId,
+      subjectId,
+      principalKind: "human_session",
+      permissions: ["workspace:read"],
+      exp: Math.floor(Date.now() / 1_000) + 3_600,
+    });
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response("unexpected", { status: 500 });
+    }) as unknown as typeof fetch;
+    try {
+      const response = await offApp.request(
+        `http://x/v1/workspaces/${workspaceId}/capabilities/discovery/mcp-registry?query=github&limit=5`,
+        { headers: { authorization: `Bearer ${bearer}` } },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        items: [],
+        source: "official_mcp_registry",
+        sourceUrl: "https://registry.modelcontextprotocol.io",
+      });
+      // The stored catalog still answers.
+      const catalog = await offApp.request(`http://x/v1/workspaces/${workspaceId}/capabilities`, {
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+      expect(catalog.status).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requests).toEqual([]);
+  });
+});
+
 describe("Codex Apps capability catalog API", () => {
   test("projects designated Apps as an enabled selectable MCP server", async () => {
     if (!available || !client) return;
