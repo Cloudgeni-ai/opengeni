@@ -282,4 +282,12 @@ test("owner definers never resolve a name through the caller's temporary schema"
   expect(added).toEqual([]);
   // A pending routine was fixed or dropped: remove it from the list.
   expect(fixed).toEqual([]);
+  // Pending routines wait only because older readiness requires exactly this
+  // path; any other path would also have to end in pg_temp.
+  expect(
+    routines
+      .filter((routine) => OWNER_DEFINERS_TEMP_PATH_PENDING.has(routine.signature))
+      .filter((routine) => routine.searchPath !== "search_path=pg_catalog")
+      .map((routine) => `${routine.signature}: ${routine.searchPath}`),
+  ).toEqual([]);
 }, 60_000);

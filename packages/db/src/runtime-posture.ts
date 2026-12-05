@@ -6914,7 +6914,7 @@ export function evaluateRuntimeDatabasePosture(
       !inventory.securityDefiner ||
       inventory.publicExecute ||
       inventory.owner !== capability.owner ||
-      !inventory.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(inventory.configuration)
     ) {
       violations.push("Modal inventory capability has unsafe owner, ACL or runtime privileges");
     }
@@ -6927,7 +6927,7 @@ export function evaluateRuntimeDatabasePosture(
         createInventory.publicExecute ||
         !createInventory.securityDefiner ||
         createInventory.owner !== capability.owner ||
-        !createInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(createInventory.configuration))
     ) {
       violations.push("Modal create inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -6940,7 +6940,7 @@ export function evaluateRuntimeDatabasePosture(
         enrollmentInventory.publicExecute ||
         !enrollmentInventory.securityDefiner ||
         enrollmentInventory.owner !== capability.owner ||
-        !enrollmentInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(enrollmentInventory.configuration))
     ) {
       violations.push("Compute enrollment inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -7011,7 +7011,7 @@ export function evaluateRuntimeDatabasePosture(
       !predicate.execute ||
       !predicate.publicExecute ||
       predicate.owner !== siteCancellation?.owner ||
-      !predicate.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(predicate.configuration)
     )
       violations.push("Site cancellation policy predicate is missing or unsafe");
     for (const name of SITE_CANCELLATION_PRIVATE_ROUTINES) {
@@ -7024,7 +7024,7 @@ export function evaluateRuntimeDatabasePosture(
         routine.publicExecute ||
         routine.owner !== siteCancellation?.owner ||
         !(name.startsWith("end_")
-          ? routine.configuration?.includes("search_path=pg_catalog")
+          ? pinsCatalogSearchPath(routine.configuration)
           : safeSearchPath(routine))
       )
         violations.push(`Site cancellation routine ${name} is missing or unsafe`);
@@ -7108,7 +7108,7 @@ export function evaluateRuntimeDatabasePosture(
       !routine.securityDefiner ||
       routine.publicExecute ||
       !routine.execute ||
-      !routine.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(routine.configuration)
     ) {
       violations.push(`maintenance work check ${name} is missing or has unsafe posture`);
     }
@@ -7145,7 +7145,7 @@ export function evaluateRuntimeDatabasePosture(
         routine.execute ||
         routine.publicExecute ||
         !routine.configuration?.some(
-          (value) => value === "search_path=pg_catalog" || integrationSearchPaths.includes(value),
+          (value) => CATALOG_SEARCH_PATHS.has(value) || integrationSearchPaths.includes(value),
         )
       ) {
         violations.push(`maintenance probe helper ${name} is missing or unsafe`);
@@ -7162,7 +7162,7 @@ export function evaluateRuntimeDatabasePosture(
         !capability.securityDefiner ||
         !capability.execute ||
         capability.publicExecute ||
-        !capability.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(capability.configuration)
       ) {
         violations.push(`maintenance claim predicate ${name} is missing or unsafe`);
       }
@@ -7192,7 +7192,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.execute ||
         routine.publicExecute ||
         !routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         [
           "managed_accounts",
           "organization_plans",
@@ -7208,7 +7208,7 @@ export function evaluateRuntimeDatabasePosture(
       (!routine.execute ||
         routine.publicExecute ||
         routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         routine.owner !== tableByName.get("managed_accounts")?.owner)
     ) {
       violations.push("subscription plan Free anniversary helper has unsafe capability posture");
@@ -7228,7 +7228,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.securityDefiner ||
         routine.publicExecute ||
         !routine.execute ||
-        !routine.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(routine.configuration)
       ) {
         violations.push(
           `wake repair inventory ${routine.name} has unsafe dispatcher capability posture`,
@@ -7349,6 +7349,22 @@ export function evaluateRuntimeDatabasePosture(
   }
 
   return violations;
+}
+
+/**
+ * The catalog-only path that maintenance probes, due checks and capability
+ * predicates pin. Owner definers must also list pg_temp last, so a caller's
+ * temporary table or type can never stand in for a name they resolve; both
+ * forms are accepted until every install has run the migration that appends
+ * it, because readiness in older releases still requires the first exactly.
+ */
+const CATALOG_SEARCH_PATHS: ReadonlySet<string> = new Set([
+  "search_path=pg_catalog",
+  "search_path=pg_catalog, pg_temp",
+]);
+
+function pinsCatalogSearchPath(configuration: readonly string[] | null | undefined): boolean {
+  return configuration?.some((value) => CATALOG_SEARCH_PATHS.has(value)) ?? false;
 }
 
 /**
