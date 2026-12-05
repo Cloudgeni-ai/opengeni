@@ -3,7 +3,6 @@ import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
-  commentaryInclusiveMeaningfulSessionEventSql,
   meaningfulAttentionIndexPredicateSql,
 } from "./session-meaningful-events";
 import type {
@@ -10308,11 +10307,6 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} in ('agent.toolCall.created', 'agent.toolCall.output') and (${table.toolCallId} is null or octet_length(${table.toolCallId}) > 2048)`,
       ),
-    // Pre-0527 attention probes (which still counted commentary) during a rolling
-    // deploy. Drop it in a later rolling migration once no pre-0527 API can run.
-    meaningfulAttention: index("session_events_meaningful_attention_idx")
-      .on(table.workspaceId, table.sessionId, table.sequence)
-      .where(commentaryInclusiveMeaningfulSessionEventSql("session_events")),
     // Pre-0774 attention probes (task usage-limit stops not yet meaningful)
     // during a rolling deploy. Drop it in a later rolling migration once no
     // pre-0774 API can run.
