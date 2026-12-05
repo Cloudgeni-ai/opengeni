@@ -437,10 +437,9 @@ function LoadingFrameSlot({
   const [announce, setAnnounce] = useState(false);
   useEffect(() => setAnnounce(true), []);
   const gate = useRef<FrameGate>({
-    onPainted: () =>
-      setState((current) =>
-        current === "loading" || current === "revealed" ? "painted" : current,
-      ),
+    // A page that loads also clears a failure to deliver it (a re-created
+    // frame whose frame host answered late).
+    onPainted: () => setState("painted"),
     // Also after it painted: the browser re-created the frame (moved in the
     // DOM) and the frame host no longer answers.
     onFailed: () => setState("failed"),

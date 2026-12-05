@@ -279,6 +279,9 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
       { type: "opengeni.preview.theme", theme: themeRef.current },
       "*",
     );
+    // Every load of the page counts, also in a frame the browser re-created
+    // after its frame host answered late.
+    paintedRef.current = false;
     painted();
     frameLoadPendingRef.current = true;
     onFrameLoadRef.current();

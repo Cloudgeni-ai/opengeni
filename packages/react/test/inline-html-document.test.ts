@@ -53,7 +53,7 @@ function runFailureReporter() {
     querySelector: () => (page.drawn ? {} : null),
     querySelectorAll: () => [],
   };
-  const document = { readyState: "loading", body };
+  const document = { readyState: "loading", body, images: [] };
   const reports: boolean[] = [];
   new Function(
     "addEventListener",

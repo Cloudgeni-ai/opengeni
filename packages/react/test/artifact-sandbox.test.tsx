@@ -499,6 +499,11 @@ describe("published HTML artifacts", () => {
       await act(async () => preview.fireLoad(frame()));
       await act(async () => jest.advanceTimersByTime(HTML_FRAME_HOST_READY_GRACE_MS * 2));
       expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
+      // It answers after all: the page shows, and Retry goes away.
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.ready);
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.loaded);
+      expect(renders()).toHaveLength(3);
+      expect(preview.failure() === null).toBe(true);
     } finally {
       jest.useRealTimers();
       await preview.cleanup();
