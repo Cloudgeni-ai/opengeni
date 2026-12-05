@@ -410,20 +410,45 @@ async function readRunResult(response: Response): Promise<AppServerGatewayRunRes
 const RUNNER_GRACE_MS = 2_000;
 
 /**
+ * How long the gateway waits for the runner to say anything: to answer a run
+ * at all, and then between its heartbeats. The runner answers at once and
+ * sends a space every `RUNNER_HEARTBEAT_MS` until the result, except while
+ * code holds its one thread (its supervisor restarts it after
+ * `appRuntime.serverCode.stallSeconds`, at most 8). A runner that died
+ * without closing the connection (a sandboxed pod killed for memory) or a
+ * connection opened while its pod was out of the Service (dropped, not
+ * refused) would otherwise keep a run waiting until its deadline.
+ */
+export const RUNNER_ANSWER_MS = 10_000;
+
+/** How often the runner tells the gateway a run is still going. */
+export const RUNNER_HEARTBEAT_MS = 1_000;
+
+const RUNNER_UNAVAILABLE = "The server code runtime is unavailable. Try again shortly";
+const RUNNER_STOPPED =
+  "The server code stopped: it used more CPU time or memory than it may, or its runtime restarted";
+
+/**
  * Self-hosted: hand a validated run to the separate app server runner
  * (`src/runner.ts`), which loads the code exactly as above. The runner may
- * restart mid-run when code overruns its CPU time (docs/self-hosted-app-runtime.md);
- * the run then fails like code whose isolate failed.
+ * restart mid-run when code overruns its CPU time or memory
+ * (docs/self-hosted-app-runtime.md); the run then fails like code whose
+ * isolate failed.
  */
-async function runOnRunner(
+export async function runOnRunner(
   runner: FetcherLike,
   siteId: string,
   runRequest: AppServerGatewayRunRequest,
+  answerMs: number = RUNNER_ANSWER_MS,
 ): Promise<AppServerGatewayRunResult> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), runRequest.limits.timeoutMs + RUNNER_GRACE_MS);
-  });
+  const deadlineMs = runRequest.limits.timeoutMs + RUNNER_GRACE_MS;
+  const silentMs = Math.min(answerMs, deadlineMs);
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const after = <T>(ms: number, value: T) =>
+    new Promise<T>((resolve) => {
+      timers.push(setTimeout(() => resolve(value), ms));
+    });
+  const deadline = after(deadlineMs, "deadline" as const);
   try {
     const response = await Promise.race([
       runner.fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
@@ -431,20 +456,52 @@ async function runOnRunner(
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ siteId, run: runRequest } satisfies AppServerRunnerRequest),
       }),
-      timedOut,
+      deadline,
+      after(silentMs, "silent" as const),
     ]);
-    if (response === null) return timeoutResult(runRequest.limits.timeoutMs);
-    if (!response.ok) {
+    if (response === "deadline") return timeoutResult(runRequest.limits.timeoutMs);
+    if (response === "silent") return failedResult(RUNNER_UNAVAILABLE);
+    if (!response.ok || !response.body) {
       await response.body?.cancel();
-      return failedResult("The server code runtime is unavailable. Try again shortly");
+      return failedResult(RUNNER_UNAVAILABLE);
     }
-    return await readRunResult(response);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      const silent = new Promise<"silent">((resolve) => {
+        idle = setTimeout(() => resolve("silent"), silentMs);
+      });
+      const next = await Promise.race([reader.read(), silent, deadline]).finally(() =>
+        clearTimeout(idle),
+      );
+      if (next === "silent" || next === "deadline") {
+        void reader.cancel().catch(() => undefined);
+        return next === "silent"
+          ? failedResult(RUNNER_STOPPED)
+          : timeoutResult(runRequest.limits.timeoutMs);
+      }
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > APP_SERVER_GATEWAY_RESULT_MAX_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return failedResult("The server code answered more than it may");
+      }
+      chunks.push(next.value);
+    }
+    const answer = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      answer.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    // The heartbeats are leading whitespace, which JSON allows.
+    return JSON.parse(new TextDecoder().decode(answer)) as AppServerGatewayRunResult;
   } catch {
-    return failedResult(
-      "The server code stopped: it used more CPU time than it may, or its runtime restarted",
-    );
+    return failedResult(RUNNER_STOPPED);
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    for (const timer of timers) clearTimeout(timer);
   }
 }
 
@@ -555,12 +612,7 @@ async function forwardHostCall(
       status,
       headers: { "content-type": "application/json" },
     });
-  if (
-    !props.siteId ||
-    !props.versionId ||
-    !UUID.test(props.siteId) ||
-    !UUID.test(props.versionId)
-  )
+  if (!props.siteId || !props.versionId || !UUID.test(props.siteId) || !UUID.test(props.versionId))
     return refuse(500, "misconfigured", "This server code has no app");
   if (request.method !== "POST") return refuse(405, "method_not_allowed", "Use POST");
   const token = request.headers.get(APP_SERVER_RUN_TOKEN_HEADER) ?? "";

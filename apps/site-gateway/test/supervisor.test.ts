@@ -2,11 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  startSupervisor,
-  supervisorOptionsFromEnv,
-  type Supervisor,
-} from "../runtime/supervisor";
+import { startSupervisor, supervisorOptionsFromEnv, type Supervisor } from "../runtime/supervisor";
 
 /** A stand-in for workerd: one thread, `/hang` never yields, `/exit` exits. */
 const CHILD = `
@@ -107,7 +103,9 @@ describe("app runtime supervisor", () => {
     expect(runner.command).toContain("--external-addr=gateway=og-gw.ns.svc:8080");
     expect(runner.env).toEqual({ GATEWAY_HOST: "og-gw.ns.svc:8080" });
     expect(runner.stallMs).toBe(7_000);
-    expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow("GATEWAY_ADDRESS");
+    expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow(
+      "GATEWAY_ADDRESS",
+    );
     expect(() => supervisorOptionsFromEnv({})).toThrow("APP_RUNTIME_MODE");
     expect(() =>
       supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "gateway", APP_RUNTIME_STALL_MS: "5" }),

@@ -43,9 +43,9 @@ const find = (manifests: Manifest[], kind: string, name: string) =>
 const config = (manifests: Manifest[]) => find(manifests, "ConfigMap", "rt-opengeni-config")!.data!;
 const env = (deployment: Manifest) =>
   Object.fromEntries(
-    (deployment.spec.template.spec.containers[0].env as Array<{ name: string; value?: string }>).map(
-      (item) => [item.name, item.value ?? "(from secret)"],
-    ),
+    (
+      deployment.spec.template.spec.containers[0].env as Array<{ name: string; value?: string }>
+    ).map((item) => [item.name, item.value ?? "(from secret)"]),
   );
 
 describe("self-hosted app runtime chart", () => {
@@ -53,11 +53,13 @@ describe("self-hosted app runtime chart", () => {
     const { manifests, code } = await render({});
     expect(code).toBe(0);
     expect(
-      manifests.filter((item) => item.metadata.labels?.["app.kubernetes.io/component"]?.startsWith("app-runtime")),
+      manifests.filter((item) =>
+        item.metadata.labels?.["app.kubernetes.io/component"]?.startsWith("app-runtime"),
+      ),
     ).toEqual([]);
-    expect(Object.keys(config(manifests)).filter((key) => key.startsWith("OPENGENI_SITES_"))).toEqual(
-      [],
-    );
+    expect(
+      Object.keys(config(manifests)).filter((key) => key.startsWith("OPENGENI_SITES_")),
+    ).toEqual([]);
   });
 
   test("enabled: one gateway on a kept volume, a locked-down runner, and the API wired to them", async () => {
@@ -97,7 +99,10 @@ describe("self-hosted app runtime chart", () => {
     expect(pod.automountServiceAccountToken).toBe(false);
     expect(pod.enableServiceLinks).toBe(false);
     expect(pod.volumes).toEqual([{ name: "tmp", emptyDir: { sizeLimit: "64Mi" } }]);
-    expect(pod.securityContext).toMatchObject({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
+    expect(pod.securityContext).toMatchObject({
+      runAsNonRoot: true,
+      seccompProfile: { type: "RuntimeDefault" },
+    });
     expect(pod.containers[0].securityContext).toMatchObject({
       allowPrivilegeEscalation: false,
       readOnlyRootFilesystem: true,
@@ -114,7 +119,9 @@ describe("self-hosted app runtime chart", () => {
     expect(policy.spec.policyTypes).toEqual(["Ingress", "Egress"]);
     expect(policy.spec.egress).toHaveLength(2);
     expect(policy.spec.egress[0].ports).toEqual([{ port: 8080, protocol: "TCP" }]);
-    expect(policy.spec.egress[1].ports.map((port: { port: number }) => port.port)).toEqual([53, 53]);
+    expect(policy.spec.egress[1].ports.map((port: { port: number }) => port.port)).toEqual([
+      53, 53,
+    ]);
   });
 
   test("sandboxed runtime, user namespace, autoscaling and SQL-only setups", async () => {
@@ -122,7 +129,11 @@ describe("self-hosted app runtime chart", () => {
       ...ENABLED,
       appRuntime: {
         ...ENABLED.appRuntime,
-        serverCode: { runtimeClassName: "gvisor", hostUsers: false, autoscaling: { enabled: true } },
+        serverCode: {
+          runtimeClassName: "gvisor",
+          hostUsers: false,
+          autoscaling: { enabled: true },
+        },
       },
     });
     expect(sandboxed.code).toBe(0);
@@ -130,7 +141,9 @@ describe("self-hosted app runtime chart", () => {
       .template.spec;
     expect(pod.runtimeClassName).toBe("gvisor");
     expect(pod.hostUsers).toBe(false);
-    expect(find(sandboxed.manifests, "HorizontalPodAutoscaler", "rt-opengeni-app-runtime-runner")).toBeTruthy();
+    expect(
+      find(sandboxed.manifests, "HorizontalPodAutoscaler", "rt-opengeni-app-runtime-runner"),
+    ).toBeTruthy();
 
     const sqlOnly = await render({
       ...ENABLED,
@@ -139,9 +152,9 @@ describe("self-hosted app runtime chart", () => {
     });
     expect(sqlOnly.code).toBe(0);
     expect(find(sqlOnly.manifests, "Deployment", "rt-opengeni-app-runtime-runner")).toBeUndefined();
-    expect(env(find(sqlOnly.manifests, "Deployment", "rt-opengeni-app-runtime")!)).not.toHaveProperty(
-      "APP_SERVER_RUNNER_ADDRESS",
-    );
+    expect(
+      env(find(sqlOnly.manifests, "Deployment", "rt-opengeni-app-runtime")!),
+    ).not.toHaveProperty("APP_SERVER_RUNNER_ADDRESS");
     // An explicit config value wins over the chart's.
     expect(config(sqlOnly.manifests)).toMatchObject({
       OPENGENI_SITES_SERVER_CODE_ENABLED: "false",
@@ -150,12 +163,23 @@ describe("self-hosted app runtime chart", () => {
   });
 
   test("refuses to render without an image tag, a Sites domain or the console origin", async () => {
-    const noTag = await render({ ...ENABLED, appRuntime: { ...ENABLED.appRuntime, image: { tag: "" } } });
+    const noTag = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, image: { tag: "" } },
+    });
     expect(noTag.code).not.toBe(0);
     expect(noTag.stderr).toContain("appRuntime.image.tag");
-    const noDomain = await render({ ...ENABLED, appRuntime: { ...ENABLED.appRuntime, sitesDomain: "" } });
+    const noDomain = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, sitesDomain: "" },
+    });
     expect(noDomain.stderr).toContain("appRuntime.sitesDomain");
     const noOrigin = await render({ appRuntime: ENABLED.appRuntime });
     expect(noOrigin.stderr).toContain("appRuntime.appOrigin");
+    const longStall = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { stallSeconds: 30 } },
+    });
+    expect(longStall.stderr).toContain("appRuntime.serverCode.stallSeconds must be from 6 to 8");
   });
 });

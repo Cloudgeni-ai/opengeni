@@ -72,6 +72,8 @@ describe("Sites gateway internal origin", () => {
       "http://opengeni-app-runtime.opengeni.svc.example.com",
       "https://og.sites.example.com/path",
     ])
-      expect(() => origin(value)).toThrow(/OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN|must be an https origin/u);
+      expect(() => origin(value)).toThrow(
+        /OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN|must be an https origin/u,
+      );
   });
 });

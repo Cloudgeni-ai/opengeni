@@ -22,6 +22,7 @@ import {
   type AppServerGatewayRunResult,
 } from "@opengeni/contracts";
 import { Miniflare } from "miniflare";
+import { runOnRunner } from "../src/app-server";
 import { TEST_SECRET, verifyGatewayHeaders } from "./helpers";
 
 const CLUSTER_ORIGIN = "http://opengeni-app-runtime.opengeni.svc:8080";
@@ -42,7 +43,10 @@ function runRequest(modules: Record<string, string>): AppServerGatewayRunRequest
     digest: createHash("sha256").update(JSON.stringify(modules)).digest("hex"),
     main: "index.js",
     modules: Object.fromEntries(
-      Object.entries(modules).map(([path, source]) => [path, Buffer.from(source).toString("base64")]),
+      Object.entries(modules).map(([path, source]) => [
+        path,
+        Buffer.from(source).toString("base64"),
+      ]),
     ),
     context: {
       runId: crypto.randomUUID(),
@@ -245,7 +249,10 @@ describe("self-hosted app runtime", () => {
     const relayPath = `/_og/internal/app-server/${SITE}/host/${VERSION}`;
     const relay = await hosted!.dispatchFetch(`${CLUSTER_ORIGIN}${relayPath}`, {
       method: "POST",
-      headers: { [APP_SERVER_RUN_TOKEN_HEADER]: "token", "MF-Original-URL": `${CLUSTER_ORIGIN}${relayPath}` },
+      headers: {
+        [APP_SERVER_RUN_TOKEN_HEADER]: "token",
+        "MF-Original-URL": `${CLUSTER_ORIGIN}${relayPath}`,
+      },
       body: "{}",
     });
     expect(relay.status).toBe(400);
@@ -253,5 +260,89 @@ describe("self-hosted app runtime", () => {
     const health = await hosted!.dispatchFetch(`${CLUSTER_ORIGIN}/_og/health`);
     expect(health.status).toBe(404);
     await health.arrayBuffer();
+  });
+});
+
+describe("waiting for the runner", () => {
+  const run = () => {
+    const request = runRequest({
+      "index.js": "export default { fetch: () => new Response('x') };",
+    });
+    return { ...request, limits: { ...request.limits, timeoutMs: 400 } };
+  };
+
+  test("stops waiting for a runner that hasn't answered, well before the run's deadline", async () => {
+    // A connection opened while the runner's pod is out of the Service is dropped: it never answers.
+    const unreachable = { fetch: () => new Promise<Response>(() => {}) };
+    const started = performance.now();
+    const result = await runOnRunner(unreachable, SITE, run(), 50);
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+  });
+
+  test("stops waiting for a runner that went silent mid-run", async () => {
+    // A sandboxed runner killed for memory never closes the connection.
+    const died = {
+      fetch: async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) })),
+    };
+    const started = performance.now();
+    const result = await runOnRunner(died, SITE, run(), 50);
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("stopped") });
+  });
+
+  const beating = (finish: (controller: ReadableStreamDefaultController) => void) => ({
+    fetch: async () => {
+      let timer: ReturnType<typeof setInterval> | undefined;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            timer = setInterval(() => controller.enqueue(new TextEncoder().encode(" ")), 20);
+            setTimeout(() => {
+              clearInterval(timer);
+              finish(controller);
+            }, 300);
+          },
+          cancel: () => clearInterval(timer),
+        }),
+      );
+    },
+  });
+
+  test("heartbeats keep a long run going until its result", async () => {
+    const done = beating((controller) => {
+      const result: AppServerGatewayRunResult = {
+        status: 201,
+        headers: [],
+        bodyBase64: Buffer.from("done").toString("base64"),
+        logs: "",
+        error: null,
+      };
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(result)));
+      controller.close();
+    });
+    const result = await runOnRunner(done, SITE, run(), 50);
+    expect(result).toMatchObject({ status: 201, error: null });
+    expect(text(result)).toBe("done");
+  });
+
+  test("a runner that keeps beating but never finishes still ends at the run's deadline", async () => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const forever = {
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => controller.enqueue(new TextEncoder().encode(" ")), 20);
+            },
+            cancel: () => clearInterval(timer),
+          }),
+        ),
+    };
+    const started = performance.now();
+    const result = await runOnRunner(forever, SITE, run(), 50);
+    clearInterval(timer);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(2_300);
+    expect(result).toMatchObject({ status: 504 });
   });
 });

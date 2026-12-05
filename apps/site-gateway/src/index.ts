@@ -142,6 +142,10 @@ export async function handleRequest(
     return plain(500, "App gateway is not configured.\n");
   }
   const url = new URL(request.url);
+  // workerd takes the scheme from the ingress's X-Forwarded-Proto, which
+  // some ingresses (Traefik) set to `wss` for a WebSocket over TLS.
+  if (url.protocol === "wss:") url.protocol = "https:";
+  else if (url.protocol === "ws:") url.protocol = "http:";
   // The API's signed Site database route is not a Site page: it answers on
   // any host the Worker serves and never looks up a Site host.
   if (isSiteDbInternalPath(url.pathname))
@@ -343,7 +347,10 @@ export default {
   async fetch(request: Request, env: GatewayEnv, ctx: WaitUntil): Promise<Response> {
     // The self-hosted supervisor's probe (runtime/supervisor.ts): answers
     // while the process's one thread is free, without counting as traffic.
-    if (env.ENVIRONMENT === "self-hosted" && new URL(request.url).pathname === SELF_HOSTED_HEALTH_PATH)
+    if (
+      env.ENVIRONMENT === "self-hosted" &&
+      new URL(request.url).pathname === SELF_HOSTED_HEALTH_PATH
+    )
       return plain(200, "ok\n");
     const started = Date.now();
     let status = 500;

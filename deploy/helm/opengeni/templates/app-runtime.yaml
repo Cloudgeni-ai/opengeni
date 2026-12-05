@@ -25,6 +25,10 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- if and (ne $hostUsers nil) (not (kindIs "bool" $hostUsers)) }}
 {{- fail "appRuntime.serverCode.hostUsers must be a boolean or null" }}
 {{- end }}
+{{- $runnerStall := $rt.serverCode.stallSeconds | int }}
+{{- if or (lt $runnerStall 6) (gt $runnerStall 8) }}
+{{- fail "appRuntime.serverCode.stallSeconds must be from 6 to 8: app code may use 5 s of CPU, and the gateway stops waiting for a runner that hasn't answered within 10 s" }}
+{{- end }}
 {{- $secretName := include "opengeni.secretName" . }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -246,9 +250,12 @@ spec:
             httpGet:
               path: /readyz
               port: health
-            # A cheap local check; a short period keeps a restart's gap short.
+            # Stays ready through one runaway run and its restart (the
+            # supervisor's stall time plus a few seconds): new connections then
+            # wait in workerd's queue or are refused at once, while a runner out
+            # of the Service drops them and they fail only after 10 s.
             periodSeconds: 1
-            failureThreshold: 3
+            failureThreshold: {{ add $runnerStall 4 }}
           livenessProbe:
             httpGet:
               path: /livez

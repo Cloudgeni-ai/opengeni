@@ -10,9 +10,10 @@ describe("self-hosted app runtime image", () => {
     const lock = readFileSync(resolve(root, "bun.lock"), "utf8");
     const arg = (name: string) => new RegExp(`^ARG ${name}=(\\S+)$`, "mu").exec(dockerfile)?.[1];
     const locked = (pkg: string) =>
-      new RegExp(`"@cloudflare/${pkg}": \\["@cloudflare/${pkg}@([^"]+)", "", \\{[^}]*\\}, "sha512-([^"]+)"\\]`, "u").exec(
-        lock,
-      );
+      new RegExp(
+        `"@cloudflare/${pkg}": \\["@cloudflare/${pkg}@([^"]+)", "", \\{[^}]*\\}, "sha512-([^"]+)"\\]`,
+        "u",
+      ).exec(lock);
     const amd64 = locked("workerd-linux-64");
     const arm64 = locked("workerd-linux-arm64");
     expect(amd64).toBeTruthy();

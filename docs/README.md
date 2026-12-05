@@ -102,6 +102,7 @@ This map defines who each doc tier serves and where volatile facts belong.
 | Provider-aware image generation | `docs/image-generation.md` | Runtime, worker, artifact, SDK, and React summaries should link instead of restating provider and recovery semantics. |
 | App webhooks (other services writing app data) and notifications from apps (`site.notify`) | `docs/app-webhooks.md` | `docs/site-data.md`, `docs/site-runtime-api.md` and the bundled app-building Skill link instead of restating limits or checks. |
 | App server code (code that runs as the app: shared connections, vault secrets, server-side writes) | `docs/app-server-code.md` | The bundled app-building Skill, `docs/site-runtime-api.md` and the gateway README link instead of restating limits or authority. |
+| Self-hosted app runtime (Site SQL, live hints and app server code on workerd from the Helm chart) | `docs/self-hosted-app-runtime.md` | `docs/deployment.md`, `docs/app-server-code.md`, `docs/site-data.md`, `docs/published-sites.md` and the gateway README link instead of restating its isolation model or sizing. |
 | Workspace and session artifact library | `docs/artifact-library.md` | Unified discovery and retained-file presentation; existing Site and editable-artifact authorities remain separate content models. |
 | Public documentation site (docs.opengeni.ai) | `docs-site/` (`docs.json` + MDX; Mintlify deploys it from `main` with subdirectory `/docs-site`) | Site pages link to the canonical homes in this table instead of restating commands, env vars, or SDK signatures. |
 

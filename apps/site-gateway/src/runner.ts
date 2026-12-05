@@ -21,6 +21,7 @@
 import { APP_SERVER_RUN_TOKEN_HEADER } from "@opengeni/contracts";
 import {
   APP_SERVER_RUNNER_RUN_PATH,
+  RUNNER_HEARTBEAT_MS,
   appServerRelayPath,
   isAppServerRunRequest,
   runAppServerCode,
@@ -73,7 +74,38 @@ export async function handleRunnerRequest(
   const { siteId, run } = (body ?? {}) as { siteId?: unknown; run?: unknown };
   if (typeof siteId !== "string" || !UUID.test(siteId) || !isAppServerRunRequest(run, siteId))
     return json(400, { error: { code: "invalid_request" } });
-  return json(200, await runAppServerCode(loader, (props) => makeHost({ props }), siteId, run));
+  // Answer at once, then send a space each second until the result, so the
+  // gateway can tell a runner that is running code from one that died.
+  const result = runAppServerCode(loader, (props) => makeHost({ props }), siteId, run);
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const answer = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (text: string) => {
+        try {
+          controller.enqueue(new TextEncoder().encode(text));
+        } catch {
+          clearInterval(heartbeat);
+        }
+      };
+      heartbeat = setInterval(() => send(" "), RUNNER_HEARTBEAT_MS);
+      void result.then((value) => {
+        clearInterval(heartbeat);
+        send(JSON.stringify(value));
+        try {
+          controller.close();
+        } catch {
+          // The gateway stopped reading.
+        }
+      });
+    },
+    cancel() {
+      clearInterval(heartbeat);
+    },
+  });
+  return new Response(answer, {
+    status: 200,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 
 /** `HOST` of one loaded isolate: its app and version were fixed when the runner loaded it. */
@@ -85,7 +117,9 @@ export const RunnerHost = {
   ): Promise<Response> {
     const props = ctx.props ?? {};
     if (!props.siteId || !props.versionId || !env.GATEWAY || !env.GATEWAY_HOST)
-      return json(500, { error: { code: "misconfigured", message: "This server code has no app" } });
+      return json(500, {
+        error: { code: "misconfigured", message: "This server code has no app" },
+      });
     if (request.method !== "POST")
       return json(405, { error: { code: "method_not_allowed", message: "Use POST" } });
     const relay = appServerRelayPath({ siteId: props.siteId, versionId: props.versionId });
