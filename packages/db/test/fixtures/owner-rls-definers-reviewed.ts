@@ -137,6 +137,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.bind_connection_authority()": TENANT_WRITE,
   "opengeni_private.capture_scheduled_turn_connection_authorities()": TENANT_WRITE,
   "opengeni_private.claim_connected_machine_background_commands(uuid,integer,bigint)": UNUSED,
+  "opengeni_private.claim_editable_artifact_conversions(text,integer,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.claim_editable_artifact_live_outbox(text,integer,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.claim_editable_artifact_materializations(text,integer,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.claim_session_system_update_outbox(integer)": UNUSED,
