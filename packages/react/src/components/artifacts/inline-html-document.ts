@@ -58,7 +58,7 @@ const FAILURE_REPORTER = `<script>
   const fail=event=>{if(event.type==='error'&&event.target!==window&&!(event.target instanceof HTMLScriptElement))return;failed=true;check()};
   addEventListener('error',fail,true);
   addEventListener('unhandledrejection',fail);
-  addEventListener('load',()=>{new MutationObserver(check).observe(document.body,{childList:true,subtree:true,characterData:true});report()});
+  addEventListener('load',()=>{new MutationObserver(check).observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true});report()});
   setTimeout(()=>{if(document.readyState!=='complete'){failed=true;report()}},12000);
 })();
 </script>`;

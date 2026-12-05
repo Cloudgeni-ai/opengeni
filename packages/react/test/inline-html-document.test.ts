@@ -43,6 +43,7 @@ function runFailureReporter() {
   const listeners = new Map<string, (event: { type: string; target?: unknown }) => void>();
   const timers: Array<() => void> = [];
   let mutated = () => {};
+  let observed: Record<string, boolean> = {};
   const page = { text: "", drawn: false };
   const window = {};
   // A stand-in for the page's script elements (`instanceof` checks it).
@@ -76,7 +77,9 @@ function runFailureReporter() {
       constructor(callback: () => void) {
         mutated = callback;
       }
-      observe() {}
+      observe(_target: unknown, options: Record<string, boolean>) {
+        observed = options;
+      }
     },
     (callback: () => void, delay: number) => (delay >= 12_000 ? 0 : timers.push(callback)),
     () => {},
@@ -86,6 +89,7 @@ function runFailureReporter() {
   return {
     reports,
     page,
+    observed: () => observed,
     error: (target: unknown = window) => listeners.get("error")!({ type: "error", target }),
     scriptFailed: () => listeners.get("error")!({ type: "error", target: new HTMLScriptElement() }),
     load() {
@@ -120,6 +124,8 @@ test("the failure reporter flags a blank failed visual, clears it once it draws,
   broken.page.text = "Revenue";
   broken.mutate();
   expect(broken.reports).toEqual([true, false]);
+  // A chart can also appear by restyling an element that was already there.
+  expect(broken.observed()).toMatchObject({ subtree: true, childList: true, attributes: true });
 
   // A visual that errors but still shows something stays as it is.
   const partial = runFailureReporter();
