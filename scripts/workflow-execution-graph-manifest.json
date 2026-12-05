@@ -17,10 +17,6 @@
       "sha256": "9cf56550fe86632a51aa2d1b5a73ee9802cc08bd277a85e0b0359b8d17d8ff79"
     },
     {
-      "path": ".github/workflows/app-runtime-image.yml",
-      "sha256": "528088e8194d1c9e93314c7719c16e47bbde0bdb769916f6a3dd4ab7021a664a"
-    },
-    {
       "path": ".github/workflows/artifact-runtime.yml",
       "sha256": "c54b04d0e2d2a4a7a749475abe14965cde00da3761b69f1ad6cbe88fa1735a7d"
     },
@@ -46,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "7d37f38e31ffca1464f4b30ff3cc29ec21c486799dd9ef0c3d3eeedee45bc094"
+      "sha256": "34fca19b132e866e466bc0e6d0f6fd24ea649d9da0c144aee58e492aee0841c6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -154,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "4988fe981be6bc16470637b8071aff874faa45e3c1795b6291b4e9ee19f3a732"
+      "sha256": "8492459aeeee1e9a960df47c172efc1c7d3cb827418e4d0403f39dfb6a7b4b52"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "b13acd74eeefe06c3e0cad9aee6920ef5442848dc6c23418efd7d42932822ca7"
+      "sha256": "de8339d76d57a3357a2c6b15cbeb5bbb3ad520b22165785fac7585c3f8b6c1a6"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -170,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "15e8a1201115c7b4cc3b716ac96539593b9ba3df100978b80dd23f91068bb6b1"
+      "sha256": "1a921f25fe9f15511ef3caa7ed9ed8031bfc135450020cb044ec864863d53ad7"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -190,11 +186,11 @@
     },
     {
       "path": ".github/workflows/staging-canary-dispatch.yml",
-      "sha256": "66b22ada263079c40c3d28c354ab4ffd6c3122f9dd6f3bc5e9feba5bb8639871"
+      "sha256": "c862201d4ae4b7a4a9b5616854f4e8ac1cf43c0a770eb4ebfc222337e1c7a7c9"
     },
     {
       "path": ".github/workflows/verify-public-container-packages.yml",
-      "sha256": "53050b9b6bddb41e9f02b8ce32b53b0f06c39eb23df8614952a57bf6aa0f3dd8"
+      "sha256": "d1cc20c9f693da025cb686f1be776c85b6927a096a81098075b53103d6eb2922"
     },
     {
       "path": ".github/workflows/xai-client-version-pin.yml",
@@ -556,24 +552,6 @@
       "sha256": "bc3229570196029190079b6cdc8288d90d5414f95e6af126ecf82fb2b9c13558"
     },
     {
-      "workflow": ".github/workflows/app-runtime-image.yml",
-      "job": "image",
-      "step": "Retain digest receipt",
-      "sha256": "363a094aff5e8bb80969a2c9dc5631fbca8e9a30d25ab140f71cefb0f3237436"
-    },
-    {
-      "workflow": ".github/workflows/app-runtime-image.yml",
-      "job": "image",
-      "step": "Smoke test (gateway and runner start and answer)",
-      "sha256": "89082f791cd5bdce177f91ff395dbc0d850226e15f3f0e2061f66472b30ceb5c"
-    },
-    {
-      "workflow": ".github/workflows/app-runtime-image.yml",
-      "job": "image",
-      "step": "Smoke test logs",
-      "sha256": "1fcd23a18ccd95e5a6f65ce24c0eddb32012cd350bc7e61bc5b3ecdbc9d899f9"
-    },
-    {
       "workflow": ".github/workflows/artifact-runtime.yml",
       "job": "aggregate",
       "step": "Assemble exact OCI architecture inputs",
@@ -851,6 +829,18 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "app-runtime-image",
+      "step": "Smoke test (gateway and runner start and answer)",
+      "sha256": "67102c7818518f17a47d626154932f12d6e34d09c91d5486c939b332ea96d255"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "app-runtime-image",
+      "step": "Smoke test logs",
+      "sha256": "3470e3d5c80c6314dd34ae7700512a4b9184d7e2b9fb1585a99b93e471f729f5"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "automation-admission",
       "step": "Admit trusted dispatch and exact source tree",
       "sha256": "37bff3be6545202ad9da84c5ce6eab5f37364fa6979460e0cd3543cf0b9ca08b"
@@ -961,13 +951,13 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "images",
       "step": "Require every workload image build",
-      "sha256": "7dd936b50bc98589bbf72a264dae3f087a293dd60d5fb433e1b3eb42e5fdf45e"
+      "sha256": "a773a958e282eb19e7cfe16ebc7213f25c35174835dc062862cef9488e2c3701"
     },
     {
       "workflow": ".github/workflows/ci.yml",
       "job": "images",
       "step": "Write exact-main-SHA canary receipt",
-      "sha256": "2409d2f9e94791492054700adab22bf4fa270d42093d2ae2e9476ec47be44b5d"
+      "sha256": "633524a56a53f8265aeda08f2f97ff967523cb489ede3640cf822016c23ba3f6"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -2095,7 +2085,7 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Plan hotfix image reuse",
-      "sha256": "024501c2fcefdc1845c3e724f5159d8706d23910c313ab79cf15abb0bdb24213"
+      "sha256": "9b665f6e3ecb4c40164ceb795857154012bb9ce3cf0a6504820c0d70ff55c5d6"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2107,13 +2097,13 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Refuse an occupied product release version",
-      "sha256": "78f2331526635b6a5b120dfbfc760ed668428b7a2610e3ce0124fac329f46f50"
+      "sha256": "ac8f74016bb75542c9d426cf71136d96365bc0fee4a827d1d2075c44f5851880"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Refuse occupied run-scoped candidate tags",
-      "sha256": "4590a29a274d508048731dbda6c07a356b6a4000420f96cefddfbfcf26a5cb35"
+      "sha256": "d0d8da033207e2a9ff495ff9e209ef4e72a48e8852e48ad5fcb61ddb09d1901b"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2126,6 +2116,12 @@
       "job": "candidate",
       "step": "Resolve API candidate digest",
       "sha256": "f8312e0905a1ee7ad8d5670c3231b9261c8c1165d3fd105b1df29fb26e498b3e"
+    },
+    {
+      "workflow": ".github/workflows/release-candidate.yml",
+      "job": "candidate",
+      "step": "Resolve app runtime candidate digest",
+      "sha256": "daed5d1fe90f1415342a69c98635e80c37f73bccdf3759151245bd306516e4aa"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2185,19 +2181,19 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Validate exact retained versioned main source",
-      "sha256": "e7dcde2554459862977802aa94fbed55d33fdd167447a5bf80cf3ce87b54389f"
+      "sha256": "cf5bb48db3ae9cecd4b6577d12e99a2bc83312a98f561b56ec61c3ebe4078d76"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Verify candidate images support anonymous pull",
-      "sha256": "bcccb4135a492a2522337a782a3d503b62ddead5f02912a4a3cabf4175dadc2d"
+      "sha256": "25d539e73d776ec9585f7c8eda0895bab7f650ec455c485d53fbcd9f43b07ec1"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Write immutable candidate receipt",
-      "sha256": "c80c8ecf4981402f8fb66945a4e8938e73947679de014a53ba2706c338b71d6c"
+      "sha256": "a04b90a5c101392ecf71a9b6cec03ab9aa1bd75423f9a6eb8eacdf6ab9482f65"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2239,7 +2235,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Promote exact candidate manifests",
-      "sha256": "7ee1b5484d3d59d5d255adf9b47e5babdefb2a7e563b58893a6977160599565b"
+      "sha256": "29d64ca0d0b4964b4ceb004d58313e63ff0ad813681902c0bbc24d01e3318e68"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2263,7 +2259,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Reconcile existing distribution aliases before publication",
-      "sha256": "3e85cda62d0ed8706b82fcdbfb26d265aa53a3a5602eeefff524fbeb48ac8b42"
+      "sha256": "ae4bcc2f42de71eaad910c69bd0cd47b235c210ce9d63e3f27ab987b1448c930"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2299,7 +2295,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Verify anonymous distribution pulls",
-      "sha256": "7c3ba0866c2a45fd0f8cf0db20e6ae8bd963ed4443d0f256fa5b9654237215a1"
+      "sha256": "ceb2d0a350c3cdb343d02f926a4e8fbd66ae89ac624a953391edbf42504606ed"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2383,7 +2379,7 @@
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Promote exact accepted manifests",
-      "sha256": "8a8bb937af19f22c9d41e9e2cd850d61e8fa6febafbe2cdab342ddef337af159"
+      "sha256": "350a8635f4edbffc13a10e808cfc1194e2f5a4ed4e4968162c48365ba049c431"
     },
     {
       "workflow": ".github/workflows/release.yml",
@@ -2401,13 +2397,13 @@
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Reconcile existing product image aliases before mutation",
-      "sha256": "a4802ba30f13c2327964dbd740ca4dfacf6fbcefc8db07d2006f12406aff39ab"
+      "sha256": "9af0a7274135a2ec4ebc2bc045ad03fea466fb0c13ac1ba91e5cfac98f063468"
     },
     {
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Verify official images support anonymous pull",
-      "sha256": "05431bd41e7afb482f95897646ab15a23f1521713e313314cc4fe70a7ddb4037"
+      "sha256": "635b93495abd4058ef244bc90423743803cb9824e38e9ae57909da0e37a599c5"
     },
     {
       "workflow": ".github/workflows/release.yml",
@@ -2587,13 +2583,13 @@
       "workflow": ".github/workflows/staging-canary-dispatch.yml",
       "job": "receipt",
       "step": "Require lowercase SHA and canary-sha tags",
-      "sha256": "5835652950f8689f55770b19a94add134bfdd4214ad5ed17e65d1746607994e0"
+      "sha256": "575fd37177ece73e8c36441943a8e152cd5c29eb1c217d995cec5cfa9c9ad891"
     },
     {
       "workflow": ".github/workflows/verify-public-container-packages.yml",
       "job": "verify",
       "step": "Verify anonymous image discovery",
-      "sha256": "91371275f8173d2dcd42929125baa49f2cb97286071cec04bb509a26f6e3c5d1"
+      "sha256": "ef241c8373641d4e4ebe62c2ac9a0bf20628c68b0e72ee394170da2790b19154"
     },
     {
       "workflow": ".github/workflows/xai-client-version-pin.yml",

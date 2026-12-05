@@ -47,16 +47,15 @@ encrypted.
    the runtime Secret.
 3. Set the values and upgrade:
 
-Use the app runtime image from the same commit as your API image (the "App
-runtime image" workflow publishes `sha-<commit>` for every main commit; it
-needs an API from that commit or later).
+The image ships with every release, like the API, worker and web images, and
+the chart uses the release it ships with: leave `appRuntime.image.tag` empty,
+and pin `appRuntime.image.digest` the same way you pin the other images. Keep
+it on the same release as your API image.
 
 ```yaml
 appRuntime:
   enabled: true
   sitesDomain: apps-example.com
-  image:
-    tag: sha-<commit> # the commit of your API image
 ingress:
   hosts:
     - host: og.apps-example.com
@@ -75,7 +74,7 @@ live hints without server code.
 | `appRuntime.enabled` | `false` | Turns the runtime on |
 | `appRuntime.sitesDomain` | required | The Sites domain; apps open from `og.<sitesDomain>` |
 | `appRuntime.appOrigin` | `config.OPENGENI_PUBLIC_BASE_URL` | The console's https origin |
-| `appRuntime.image.tag` / `digest` | required | Image built per main commit; use your API image's commit |
+| `appRuntime.image.tag` / `digest` | chart `appVersion` | The release's image; keep it the same release as your API image |
 | `appRuntime.gateway.stallSeconds` | `30` | Restart the gateway when it stops answering this long (5–120) |
 | `appRuntime.gateway.clientIpHeader` | `x-real-ip` | The ingress controller's client address header (ingress-nginx and Traefik) |
 | `appRuntime.gateway.persistence.size` | `5Gi` | The Site SQL volume |
@@ -124,8 +123,9 @@ says so), so the code runs behind several layers:
      puts the runner behind a user-space kernel (or a micro-VM) instead.
      gVisor adds about 185 MiB of memory per runner pod and about 2 ms per
      run; raise the runner's memory limit to 768Mi with it. gVisor doesn't
-     apply the supervisor's memory cap (below), so code that allocates too
-     much restarts the runner pod; run two runners with it.
+     enforce the kernel memory cap the supervisor sets (below), so there
+     the supervisor checks workerd's memory every 20 ms itself and stops it
+     at the same cap.
    - `none` runs the runner with no isolation beyond workerd. Choose it only
      when everyone who can write apps is trusted.
 4. **A NetworkPolicy**, as a second layer, lets the runner reach only the
@@ -187,9 +187,14 @@ policy engine.
   second each time. Without that cap a large `ArrayBuffer` took the whole
   container past its limit, and Kubernetes restarted it after a back-off
   that grows when it keeps happening (12, then 24 seconds without server
-  code). gVisor doesn't apply the cap: there such code restarts the pod (11
-  to 21 seconds in our test, and once, before the cap existed, the sandbox
-  stalled for over ten minutes). workerd keeps
+  code). gVisor accepts the cap but doesn't enforce it, so the supervisor
+  tests at start whether the kernel enforces it and, where it doesn't,
+  stops workerd within 20 ms of going past it. In our gVisor test (768Mi)
+  that held: a 1.5 GB buffer, a tight allocation loop and a slow one each
+  stopped only the run that caused them, ten such runs in a row never
+  restarted the pod, and another app's runs kept succeeding throughout
+  (before, each one restarted the pod, and ten in a row left server code
+  down for up to 5 minutes at a time in Kubernetes' back-off). workerd keeps
   every app version it loaded, so the runner grows with the versions it has
   run; past 45% of its memory limit, or within 15% of that limit of the cap
   above, the supervisor stops it taking new runs
@@ -279,5 +284,6 @@ stay in Postgres and object storage.
 `apps/site-gateway/runtime/` (workerd configs and the supervisor),
 `apps/site-gateway/src/runner.ts`, the runner relay in
 `apps/site-gateway/src/app-server.ts`, `docker/app-runtime.Dockerfile`,
-`.github/workflows/app-runtime-image.yml`,
+the `app-runtime-image` job in `.github/workflows/ci.yml` and the release
+candidate build in `.github/workflows/release-candidate.yml`,
 `deploy/helm/opengeni/templates/app-runtime.yaml`.

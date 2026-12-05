@@ -35,7 +35,7 @@ on:
         default: ""
         type: string
       reuse_images:
-        description: Hotfix only. Comma list of images to reuse from the reuse_source_sha candidate instead of rebuilding (api, worker, sandbox, relay, artifact-materializer, artifact-outbox-dispatcher, desktop). Web is always rebuilt because it bakes the deployment revision. The ops hotfix lane proposes it from the diff.
+        description: Hotfix only. Comma list of images to reuse from the reuse_source_sha candidate instead of rebuilding (api, worker, sandbox, relay, artifact-materializer, artifact-outbox-dispatcher, app-runtime, desktop). Web is always rebuilt because it bakes the deployment revision. The ops hotfix lane proposes it from the diff.
         required: false
         default: ""
         type: string
@@ -273,7 +273,7 @@ jobs:
                 }
                 for role in ${REUSE_IMAGES//,/ }; do
                   case "$role" in
-                    api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|desktop) ;;
+                    api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|app-runtime|desktop) ;;
                     *)
                       echo "unknown reuse_images entry: $role" >&2
                       exit 1
@@ -382,7 +382,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
             ref="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}:${RELEASE_VERSION}"
             digest="$(cd .release/controller && bun scripts/resolve-optional-oci-manifest.ts "$ref")"
             if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -402,7 +402,7 @@ jobs:
           CANDIDATE_TAG: ${{ steps.meta.outputs.candidate_tag }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             ref="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}:${CANDIDATE_TAG}"
             digest="$(cd .release/controller && bun scripts/resolve-optional-oci-manifest.ts "$ref")"
             if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -556,7 +556,7 @@ jobs:
             for role in api sandbox desktop; do roles="${roles// ${role} / }"; done
           fi
           reused='{}'
-          for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             [[ "$roles" == *" ${role} "* ]] || continue
             if [ "$role" = desktop ]; then
               # The desktop box is pinned by the chart, not the receipt.
@@ -842,6 +842,42 @@ jobs:
           [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # The self-hosted app runtime (docs/self-hosted-app-runtime.md). Hosted
+      # Opengeni never deploys it; the release ships it for self-hosted
+      # installs. Every stage that runs code runs on the build machine; the
+      # target stage only copies, so arm64 needs no emulation.
+      - name: Build and push app runtime candidate
+        id: build-app-runtime
+        if: ${{ steps.reuse.outputs.app_runtime != 'true' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/app-runtime.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime:${{ steps.meta.outputs.candidate_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ inputs.source_sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Resolve app runtime candidate digest
+        id: app-runtime
+        env:
+          IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime:${{ steps.meta.outputs.candidate_tag }}
+          BUILT_DIGEST: ${{ steps.build-app-runtime.outputs.digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.app_runtime_digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REUSED_DIGEST" ]; then
+            # Anonymous pull of this exact digest is proven below with the others.
+            echo "digest=$REUSED_DIGEST" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          digest="$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       # The Modal Computer/Browser box is not a BOM role, but the packaged chart
       # pins it by digest as desktop.imageRef, so every release carries the box
       # built from its own source. It is large: free the runner first.
@@ -900,6 +936,7 @@ jobs:
           SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ steps.artifact-materializer.outputs.digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          APP_RUNTIME_DIGEST: ${{ steps.app-runtime.outputs.digest }}
           DESKTOP_DIGEST: ${{ steps.desktop.outputs.digest }}
         run: |
           set -euo pipefail
@@ -910,7 +947,7 @@ jobs:
           # consume.
           docker logout "$REGISTRY"
           helm registry logout "$REGISTRY"
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             digest_var="$(printf '%s_DIGEST' "$role" | tr '[:lower:]-' '[:upper:]_')"
             expected="${!digest_var}"
             image="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}@${expected}"
@@ -1028,6 +1065,7 @@ jobs:
           SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ steps.artifact-materializer.outputs.digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          APP_RUNTIME_DIGEST: ${{ steps.app-runtime.outputs.digest }}
         run: |
           set -euo pipefail
           packages="$(jq -c '[.packages[] | {name, version}]' evidence/release-packages-plan.json)"
@@ -1039,6 +1077,7 @@ jobs:
             --arg sandbox "$SANDBOX_DIGEST" \
             --arg artifactMaterializer "$ARTIFACT_MATERIALIZER_DIGEST" \
             --arg artifactOutboxDispatcher "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            --arg appRuntime "$APP_RUNTIME_DIGEST" \
             '{
               api:$api,
               worker:$worker,
@@ -1046,7 +1085,8 @@ jobs:
               relay:$relay,
               sandbox:$sandbox,
               "artifact-materializer":$artifactMaterializer,
-              "artifact-outbox-dispatcher":$artifactOutboxDispatcher
+              "artifact-outbox-dispatcher":$artifactOutboxDispatcher,
+              "app-runtime":$appRuntime
             }')" \
           OPENGENI_RELEASE_CANDIDATE_PACKAGES="$packages" \
             bash -c 'cd .release/controller && bun scripts/release-candidate.ts'

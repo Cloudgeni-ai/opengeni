@@ -1057,6 +1057,15 @@ receipt is evidence only and Only me is on by default without it. The applicatio
 can execute only the public creation capability and has no direct DML on either
 receipt table or access to the owner-only activation helper.
 
+A local-access install (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the Helm chart's
+default) has one built-in person, subject `dev`, with an active organization
+membership and owner access to the Local workspace. That person owns Only me
+chats there like a signed-in person on a managed install: the session-tenancy
+gates accept the in-process local bootstrap (never a delegated bearer or an
+agent), and migration 1867 lets `open_private_session_create_capability` admit
+`dev` only in the `opengeni:local`/`default` organization, which only the local
+bootstrap creates. Every other check is unchanged.
+
 Beyond that switch, owners and admins choose the default audience for new chats
 and schedules and whether admins see Only me schedule summaries
 (`organization_privacy_preferences`, migration 0725,

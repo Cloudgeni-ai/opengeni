@@ -3024,6 +3024,7 @@ function verifyReceiptBody(receipt, file, sha, runId, runAttempt) {
     "relay",
     "artifact-materializer",
     "artifact-outbox-dispatcher",
+    "app-runtime",
     "desktop",
   ]) {
     const image = record(receipt.images?.[role], `canary ${role} image`);
