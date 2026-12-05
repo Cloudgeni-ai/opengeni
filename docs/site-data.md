@@ -258,7 +258,8 @@ Opengeni's own (a sync runs no model), so a trigger hears them without
 "include Opengeni's own events".
 
 Self-hosted: record events work wherever Site Data does. `app.sql.changed`
-needs Site SQL, which runs only on the hosted Cloudflare gateway.
+needs Site SQL: the Cloudflare gateway, or self-hosted the Helm chart's
+`appRuntime` ([self-hosted-app-runtime.md](self-hosted-app-runtime.md)).
 
 ## Access rules
 
@@ -555,7 +556,9 @@ database can always be rebuilt; the Durable Object holds only the rows.
 
 The deployment enables it with `OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED=true`
 plus `OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN` (the gateway origin the API
-calls: `https://...`, or `http://` on loopback for local development) and
+calls: `https://...`, `http://` on loopback for local development, or
+`http://<service>.<namespace>.svc[:port]` for the self-hosted gateway in the
+same cluster, [self-hosted-app-runtime.md](self-hosted-app-runtime.md)) and
 `OPENGENI_SITES_GATEWAY_SECRET`. Without the origin and secret, every Site
 SQL call returns `unavailable` (503), the agent tools are not offered, and
 nothing else changes. The flag only controls offering and running Site SQL

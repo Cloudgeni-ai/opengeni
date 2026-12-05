@@ -48,6 +48,7 @@ export default defineConfig({
     "src/connector-destinations.ts",
     "src/nango.ts",
     "src/google-drive.ts",
+    "src/cluster-local.ts",
     "src/knowledge-source-sync-retirement.ts",
     "src/github-repository.ts",
     "src/github-repository-contracts.ts",

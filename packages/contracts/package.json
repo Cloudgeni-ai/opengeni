@@ -246,6 +246,10 @@
       "types": "./src/google-drive.ts",
       "default": "./src/google-drive.ts"
     },
+    "./cluster-local": {
+      "types": "./src/cluster-local.ts",
+      "default": "./src/cluster-local.ts"
+    },
     "./personal-github": {
       "types": "./src/personal-github.ts",
       "default": "./src/personal-github.ts"

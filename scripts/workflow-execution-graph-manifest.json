@@ -17,6 +17,10 @@
       "sha256": "9cf56550fe86632a51aa2d1b5a73ee9802cc08bd277a85e0b0359b8d17d8ff79"
     },
     {
+      "path": ".github/workflows/app-runtime-image.yml",
+      "sha256": "528088e8194d1c9e93314c7719c16e47bbde0bdb769916f6a3dd4ab7021a664a"
+    },
+    {
       "path": ".github/workflows/artifact-runtime.yml",
       "sha256": "c54b04d0e2d2a4a7a749475abe14965cde00da3761b69f1ad6cbe88fa1735a7d"
     },
@@ -550,6 +554,24 @@
       "job": "build",
       "step": "Start the runtime from the standalone agent",
       "sha256": "bc3229570196029190079b6cdc8288d90d5414f95e6af126ecf82fb2b9c13558"
+    },
+    {
+      "workflow": ".github/workflows/app-runtime-image.yml",
+      "job": "image",
+      "step": "Retain digest receipt",
+      "sha256": "363a094aff5e8bb80969a2c9dc5631fbca8e9a30d25ab140f71cefb0f3237436"
+    },
+    {
+      "workflow": ".github/workflows/app-runtime-image.yml",
+      "job": "image",
+      "step": "Smoke test (gateway and runner start and answer)",
+      "sha256": "89082f791cd5bdce177f91ff395dbc0d850226e15f3f0e2061f66472b30ceb5c"
+    },
+    {
+      "workflow": ".github/workflows/app-runtime-image.yml",
+      "job": "image",
+      "step": "Smoke test logs",
+      "sha256": "1fcd23a18ccd95e5a6f65ce24c0eddb32012cd350bc7e61bc5b3ecdbc9d899f9"
     },
     {
       "workflow": ".github/workflows/artifact-runtime.yml",

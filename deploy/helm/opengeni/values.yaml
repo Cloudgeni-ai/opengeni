@@ -1431,6 +1431,121 @@ sessionArchive:
   enabled: true
   idleDays: 30
 
+# Self-hosted app runtime: Site SQL, live hints and app server code without
+# Cloudflare (docs/self-hosted-app-runtime.md). The Sites gateway runs on
+# open-source workerd, one replica with the Site databases on a volume; app
+# server code runs in a separate runner pod with no secrets and no network but
+# the gateway. Off by default. When enabled the chart also sets the API's
+# OPENGENI_SITES_* settings (unless set in config); the runtime Secret must
+# hold OPENGENI_SITES_GATEWAY_SECRET (32+ characters), and ingress.hosts must
+# route og.<sitesDomain> (with TLS) to service `app-runtime`.
+appRuntime:
+  enabled: false
+  # The Sites domain, for example sites.example.com. Apps open from
+  # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
+  # needs a wildcard host and certificate routed to the gateway.
+  sitesDomain: ""
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL.
+  appOrigin: ""
+  image:
+    repository: opengeni-app-runtime
+    # Required: published per commit as sha-<commit> (not yet part of releases).
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    # Don't walk every Site database file on each start.
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  gateway:
+    # Restart workerd when it stops answering this long (a query that never
+    # ends), 5 to 120. Every app's Site SQL and live hints wait meanwhile.
+    stallSeconds: 30
+    # The ingress controller's client address header (ingress-nginx and Traefik set x-real-ip).
+    clientIpHeader: x-real-ip
+    persistence:
+      size: 5Gi
+      storageClassName: ""
+      existingClaim: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  serverCode:
+    enabled: true
+    replicaCount: 1
+    autoscaling:
+      enabled: false
+      minReplicas: 1
+      maxReplicas: 3
+      # Average CPU per runner to scale at: workerd runs code on one thread.
+      targetCPUAverageValue: 600m
+    # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
+    stallSeconds: 7
+    # How app server code is isolated from the node, beyond workerd's V8
+    # isolates (docs/self-hosted-app-runtime.md):
+    # - userNamespace: the runner runs in a pod user namespace (hostUsers:
+    #   false). Needs Kubernetes 1.33+, containerd 2 or CRI-O and a kernel
+    #   with idmapped mounts (for example Ubuntu 24.04 nodes); the runner
+    #   refuses to start when the pod is not in a user namespace.
+    # - runtimeClass: the runner runs under runtimeClassName (gVisor or Kata).
+    # - none: no isolation beyond workerd. Only for clusters where everyone
+    #   who can write apps is trusted.
+    isolation: userNamespace
+    # A sandboxed runtime for the runner, for example gvisor or kata. When
+    # set, it is used in place of the user namespace.
+    runtimeClassName: ""
+    # The token the gateway sends the runner with each run. By default the
+    # chart creates a Secret (<release>-app-runtime-runner-token) and keeps
+    # it across upgrades. That needs the cluster at render time: with helm
+    # template, Argo CD or other offline renders the token would change on
+    # every render (and restart both pods), so there name your own Secret
+    # with key `token` (existingSecret, preferred: it keeps the token out of
+    # values files), or give the token as `value` (32 characters or more).
+    runnerToken:
+      existingSecret: ""
+      value: ""
+    # A second layer under workerd's own no-network: the runner may reach
+    # only the gateway and DNS. Needs a CNI that enforces NetworkPolicy.
+    networkPolicy:
+      enabled: true
+      # Where the runner may resolve names (the gateway's Service name).
+      dnsEgress:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      # No CPU limit: throttling would make the stall restart fire on
+      # ordinary runs. App code may allocate up to 55% of the memory limit;
+      # the supervisor restarts workerd at 45%, after its runs finish.
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
 # Bring-your-own-compute (selfhosted SandboxBackend) NON-SECRET wiring threaded
 # into the api/worker configmap. The SECRET values live in the runtime secret
 # (see the DEPLOY NOTES / secret keys below). Disabled by default so existing
