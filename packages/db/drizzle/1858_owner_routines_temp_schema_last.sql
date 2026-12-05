@@ -619,9 +619,14 @@ BEGIN
       SELECT 1 FROM pg_catalog.pg_proc p
       WHERE p.oid = routine AND p.proowner = owner_oid
         AND (kind = 'catalog_schema' OR p.prosecdef = (kind = 'definer'))
+        AND (kind <> 'unpinned' OR p.prolang = (
+          SELECT language.oid FROM pg_catalog.pg_language language
+          WHERE language.lanname = 'plpgsql'))
     ) THEN
       RAISE WARNING '% is no longer % owned by the migration owner; left alone', resolved,
-        CASE WHEN kind = 'definer' THEN 'a SECURITY DEFINER' ELSE 'a SECURITY INVOKER routine' END;
+        CASE kind WHEN 'definer' THEN 'a SECURITY DEFINER'
+          WHEN 'unpinned' THEN 'a PL/pgSQL SECURITY INVOKER routine'
+          WHEN 'helper' THEN 'a SECURITY INVOKER routine' ELSE 'a routine' END;
       skipped := skipped + 1;
       CONTINUE;
     END IF;
