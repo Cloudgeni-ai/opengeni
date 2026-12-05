@@ -160,6 +160,28 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
             ],
           },
           {
+            // The run series and the source-labelled cost series first appear
+            // at 24h (a first install, or a release that adds the source
+            // label to a cost metric that existed all day without it). Their
+            // "trailing day" is only minutes long, so an ordinary busy hour
+            // would look like a tenfold ramp; both alerts wait for a day of
+            // history instead.
+            name: "a series without a day of history is not a ramp",
+            interval: "1m",
+            input_series: [
+              { series: runSeries("api-a"), values: "_x1440 1440+10x120" },
+              {
+                series: `opengeni_model_provider_cost_micros_total{${labels},payer="deployment",instance="worker-a"}`,
+                values: "0+600000x1440 _x120",
+              },
+              { series: costSeries("worker-a", "schedule"), values: "_x1440 0+600000x120" },
+            ],
+            alert_rule_test: [
+              { eval_time: "25h50m", alertname: "OpenGeniAutomationRunsRamp", exp_alerts: [] },
+              { eval_time: "25h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
+            ],
+          },
+          {
             // A steady 1 run a minute while the API replicas roll twice. The
             // replica that left had read the database a few runs ahead of the
             // others, so the deduplicated total dips a little; that is not a
