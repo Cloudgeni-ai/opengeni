@@ -41,6 +41,7 @@ import {
   postureBeforeMigration,
   privateRoutinesCreatedAfter,
   targetRoutinesCreatedAfter,
+  privateTablesCreatedAfter,
   publicTablesCreatedAfter,
 } from "./predecessor-runtime-posture";
 import {
@@ -1019,10 +1020,24 @@ describe("runtime database posture evaluator", () => {
     const automation = "1273_drop_retired_automation_and_pr_review.sql";
     expect(postureBeforeMigration(automation)).toEqual({
       rlsStrategy: "force",
-      tablesCreatedByLaterMigrations: publicTablesCreatedAfter(automation, true),
+      tablesCreatedByLaterMigrations: [
+        ...publicTablesCreatedAfter(automation, true),
+        ...privateTablesCreatedAfter(automation, true),
+      ],
       routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(automation, true),
       targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(automation, true),
     });
+    // Private tables a later file creates are named with their schema.
+    const grants = "1800_maintenance_claim_grants.sql";
+    expect(privateTablesCreatedAfter(grants, true)).toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(grants, false)).not.toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(automation, true)).not.toContain(
+      "opengeni_private.maintenance_claim_capabilities",
+    );
     // Owner-internal target-schema helpers a later file creates are excused too.
     const nango = "1406_nango_integrations.sql";
     expect(targetRoutinesCreatedAfter(nango, true)).toContain("set_integration_backend");

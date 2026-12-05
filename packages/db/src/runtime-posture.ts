@@ -517,10 +517,15 @@ export const MAINTENANCE_PROBE_TABLES = MAINTENANCE_PROBE_SOURCES.map(
 export const MAINTENANCE_PRIVATE_TABLES = [
   ...MAINTENANCE_PROBE_TABLES,
   "maintenance_claim_capabilities",
+  // Migration 1800: what each maintenance operation's claim grants.
+  "maintenance_claim_grants",
 ];
 export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   ...MAINTENANCE_PROBE_TABLES.map((name) => `${name}_sync()`),
   "maintenance_probe_output_runner_eligible_v1(uuid, uuid, text)",
+  // Migration 1800: opens an operation's claim only where row security
+  // applies to the owner (an invoker routine the owner's definers call).
+  "maintenance_claim_open(text)",
   "maintenance_claim_wakes_inner(integer)",
   "maintenance_claim_snapshots_inner(integer)",
   "maintenance_claim_titles_inner(integer)",
@@ -3641,6 +3646,7 @@ export type RuntimeDatabasePostureOptions = {
    * Only for checking a database migrated to an earlier point of the migration ledger, such as a
    * migration test's predecessor state. Contract tables named here may be absent because a later
    * migration creates them; when one is present it is checked like every other contract table.
+   * Target-schema tables are named alone, `opengeni_private` ones as `opengeni_private.<name>`.
    */
   tablesCreatedByLaterMigrations?: readonly string[];
   /**
@@ -4887,6 +4893,7 @@ export function evaluateRuntimeDatabasePosture(
   }
   const catalogTables = new Set(tableByName.keys());
   const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const missingRuntimeTables = difference(directRuntimeTables, catalogTables).filter(
     (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
@@ -7113,6 +7120,7 @@ export function evaluateRuntimeDatabasePosture(
     const owner = tableByName.get("workspaces")?.owner;
     for (const name of MAINTENANCE_PRIVATE_TABLES) {
       const table = posture.privateTables.find((candidate) => candidate.name === name);
+      if (!table && notYetCreatedTables.has(`opengeni_private.${name}`)) continue;
       if (
         !table ||
         table.owner !== owner ||
@@ -7130,6 +7138,7 @@ export function evaluateRuntimeDatabasePosture(
     }
     for (const name of MAINTENANCE_PROBE_OWNER_ROUTINES) {
       const routine = posture.privateRoutines.find((candidate) => candidate.name === name);
+      if (!routine && notYetCreatedRoutines.has(name.slice(0, name.indexOf("(")))) continue;
       if (
         !routine ||
         routine.owner !== owner ||
@@ -7326,7 +7335,6 @@ export function evaluateRuntimeDatabasePosture(
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
-  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   for (const name of RUNTIME_DEFINER_ROUTINES) {
     if (
       RUNTIME_DEFINER_ROUTINE_TABLES[name].every((table) => definerTableByName.has(table)) &&
