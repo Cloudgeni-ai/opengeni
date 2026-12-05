@@ -550,13 +550,17 @@ describe("published HTML artifacts", () => {
       expect(preview.container.querySelector<HTMLElement>("[data-artifact-toolbar]")!.hidden).toBe(
         false,
       );
-      // A failure before the first paint replaces the loading surface.
+      // A failure before the first paint keeps the loading surface (a slow
+      // library may still arrive) until the page has drawn or is revealed.
       await report({ type: "opengeni.preview.failed", failed: true });
       await act(async () => preview.failure()!.querySelector<HTMLButtonElement>("button")!.click());
       expect(preview.failure() === null).toBe(true);
       expect(preview.loading() !== null).toBe(true);
       const retried = preview.container.querySelector("iframe")!;
       await report({ type: "opengeni.preview.failed", failed: true }, retried.contentWindow);
+      expect(preview.loading() !== null).toBe(true);
+      expect(preview.failure() === null).toBe(true);
+      await report({ type: "opengeni.preview.height", height: 32 }, retried.contentWindow);
       expect(preview.loading() === null).toBe(true);
       expect(preview.failure() !== null).toBe(true);
     } finally {

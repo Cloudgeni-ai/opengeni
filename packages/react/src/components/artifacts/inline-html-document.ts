@@ -50,7 +50,8 @@ export function inlineHtmlDocument(fragment: string): string {
 const FAILURE_REPORTER = `<script>
 (()=>{
   let failed=false,shown,timer=0;
-  const drawn=el=>{if(el.shadowRoot)return true;const box=el.getBoundingClientRect();if(!box.width||!box.height)return false;const style=getComputedStyle(el);return style.backgroundImage!=='none'||!/^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(style.backgroundColor)};
+  const clear=color=>/^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(color);
+  const drawn=el=>{if(el.shadowRoot)return true;const box=el.getBoundingClientRect();if(!box.width||!box.height)return false;const style=getComputedStyle(el);return style.backgroundImage!=='none'||!clear(style.backgroundColor)||['Top','Right','Bottom','Left'].some(side=>parseFloat(style['border'+side+'Width'])&&!clear(style['border'+side+'Color']))};
   const blank=()=>{const body=document.body;return !body||(!body.querySelector('svg *,canvas,video,iframe,object,embed,input,select,textarea,button')&&![...document.images].some(img=>img.complete&&img.naturalWidth)&&!body.innerText.trim()&&![...body.querySelectorAll('*')].some(drawn))};
   const report=()=>{const value=failed&&blank();if(value!==shown){shown=value;parent.postMessage({type:'opengeni.preview.failed',failed:value},'*')}};
   const check=()=>{if(!failed||document.readyState!=='complete'||timer)return;timer=setTimeout(()=>{timer=0;report()},250)};

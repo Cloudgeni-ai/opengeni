@@ -187,6 +187,10 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
     pageFailed &&
     !focused &&
     !props.toolbarStart &&
+    !props.headerControls &&
+    !props.versionLabel &&
+    !props.connectedToolCount &&
+    !props.sourceFileCount &&
     props.showTitle === false &&
     props.showLiveStatus === false;
   const toolbarHidden = (props.showToolbar === false && !focused) || toolbarEmpty;
@@ -420,9 +424,11 @@ function LoadingFrameSlot({
   const labels = useArtifactLabels();
   const [state, setState] = useState<"loading" | "revealed" | "painted" | "failed">("loading");
   // The document's own report that it failed and is blank; it may recover.
+  // While the page is still loading the loading surface stays (a slow CDN may
+  // still arrive); a page that errors has reported its height, so painted.
   const [contentFailed, setContentFailed] = useState(false);
-  const failed = state === "failed" || contentFailed;
-  const loading = state === "loading" && !contentFailed;
+  const failed = state === "failed" || (contentFailed && state !== "loading");
+  const loading = state === "loading";
   useEffect(() => {
     onFailedChange(failed);
     return () => onFailedChange(false);
