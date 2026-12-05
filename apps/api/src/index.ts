@@ -837,7 +837,7 @@ export async function startApi(options: StartApiOptions = {}) {
       drain: (socket) => socket.data.drain?.(),
     }),
   });
-  const metricsServer = startApiMetricsListener(settings, observability, httpDrain);
+  const metricsServer = startApiMetricsListener(settings, observability, httpDrain, dbClient.db);
   const billingAppUrl = settings.webBaseUrl ?? settings.publicBaseUrl;
   const stopBillingCreditNotificationDelivery =
     routeDeps.managedAuth && billingAppUrl

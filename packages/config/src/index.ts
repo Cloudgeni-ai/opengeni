@@ -8270,6 +8270,14 @@ function gatewayRegistryProvider(
     };
   });
   if (scoped) {
+    // An organization custom id that names a configured deployment route
+    // inherits that reviewed definition (capabilities and limits), as an
+    // organization Opper id does; the workspace rail already lists those
+    // routes as curated products. Any other id keeps the conservative
+    // declaration.
+    const configuredByUpstream = new Map(
+      configuredGatewayCatalogModels(settings).map((model) => [model.upstreamModelId, model]),
+    );
     for (const custom of input.customModels ?? []) {
       const productId = `${workspace ? WORKSPACE_GATEWAY_MODEL_ID_PREFIX : ORGANIZATION_GATEWAY_MODEL_ID_PREFIX}${custom.upstreamModelId}`;
       // Deployment membership wins over an older or concurrently-created
@@ -8279,18 +8287,23 @@ function gatewayRegistryProvider(
       if (upstreamIds.has(custom.upstreamModelId) || productIds.has(productId)) continue;
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
+      const reviewed = configuredByUpstream.get(custom.upstreamModelId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
-        label: custom.label?.trim() || custom.upstreamModelId,
+        label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
+        ...(reviewed?.shortLabel && !custom.label?.trim()
+          ? { shortLabel: reviewed.shortLabel }
+          : {}),
+        ...(reviewed?.logoUrl ? { logoUrl: reviewed.logoUrl } : {}),
         capabilities: gatewayModelCapabilities(settings, {
-          implicitCaching: false,
-          vision: false,
-          inputFileMediaTypes: [],
+          implicitCaching: reviewed?.implicitCaching ?? false,
+          vision: reviewed?.vision ?? false,
+          inputFileMediaTypes: reviewed?.inputFileMediaTypes ?? [],
         }),
-        contextWindowTokens: 1_000_000,
-        effectiveContextWindowTokens: 900_000,
-        autoCompactTokenLimit: 850_000,
+        contextWindowTokens: reviewed?.contextWindowTokens ?? 1_000_000,
+        effectiveContextWindowTokens: reviewed?.effectiveContextWindowTokens ?? 900_000,
+        autoCompactTokenLimit: reviewed?.autoCompactTokenLimit ?? 850_000,
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       });
     }
@@ -8378,18 +8391,38 @@ function openRouterRegistryProvider(
     };
   });
   if (scoped) {
+    // As for AI Gateway above: an organization custom id that names a
+    // configured route inherits that reviewed definition.
+    const configuredByUpstream = new Map(
+      configuredOpenRouterCatalogModels(settings).map((model) => [model.upstreamModelId, model]),
+    );
     for (const custom of input.customModels ?? []) {
       const productId = `${workspace ? WORKSPACE_OPENROUTER_MODEL_ID_PREFIX : ORGANIZATION_OPENROUTER_MODEL_ID_PREFIX}${custom.upstreamModelId}`;
       if (upstreamIds.has(custom.upstreamModelId) || productIds.has(productId)) continue;
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
+      const reviewed = configuredByUpstream.get(custom.upstreamModelId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
         aliases: [],
-        label: custom.label?.trim() || custom.upstreamModelId,
-        capabilities: openRouterCustomModelCapabilities(settings),
-        toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+        label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
+        ...(reviewed?.shortLabel && !custom.label?.trim()
+          ? { shortLabel: reviewed.shortLabel }
+          : {}),
+        ...(reviewed?.logoUrl ? { logoUrl: reviewed.logoUrl } : {}),
+        capabilities: reviewed?.capabilities ?? openRouterCustomModelCapabilities(settings),
+        ...(reviewed?.contextWindowTokens === undefined
+          ? {}
+          : { contextWindowTokens: reviewed.contextWindowTokens }),
+        ...(reviewed?.effectiveContextWindowTokens === undefined
+          ? {}
+          : { effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens }),
+        ...(reviewed?.autoCompactTokenLimit === undefined
+          ? {}
+          : { autoCompactTokenLimit: reviewed.autoCompactTokenLimit }),
+        toolOutputTruncationTokens:
+          reviewed?.toolOutputTruncationTokens ?? settings.modelToolOutputTruncationTokens,
       });
     }
   }

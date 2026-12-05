@@ -1862,6 +1862,12 @@ observability:
     # the slowest single observation, so one slow write on a quiet deployment
     # would page.
     sessionEventMinSamples: 100
+    # Automation ramp alerts (warning, never page): the last hour's automation
+    # runs or automation model spend must exceed ratio x the deployment's own
+    # trailing 24h hourly average AND the absolute floor.
+    automationRampRatio: 3
+    automationRunsRampMinPerHour: 20
+    automationCostRampMinUsdPerHour: 5
     # An API pod whose event loop is blocked longer than this cannot answer
     # anything, including its own health checks. Requests that hang that long
     # are usually cut off by a probe restart before they complete, so they

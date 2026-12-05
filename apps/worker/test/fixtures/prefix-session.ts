@@ -40,6 +40,8 @@ import {
   buildOpenGeniAgent,
   buildCompactionPromptInput,
   preparedCompactionRequest,
+  buildCompactionReplacementHistory,
+  isSessionContextSnapshot,
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
@@ -385,9 +387,16 @@ export type SessionState = {
   machineAttached: boolean;
   /** Connectors connected to the chat, besides Opengeni's own. */
   connectors: string[];
+  /**
+   * An optional server with an eager tool, prepared best effort, as a new
+   * chat's document-search fallback is.
+   */
+  optionalEagerServer: boolean;
   /** Installed workspace Skills. */
   skills: string[];
   governance: string;
+  /** The turn's person's own instructions; null when they set none. */
+  personalInstructions: string | null;
   agentInstructions: string;
   /** The "Work without me" switch, now. */
   unattendedNow: boolean;
@@ -401,14 +410,19 @@ export type SessionState = {
   knowledgeLearning: "automatic" | "off";
 };
 
+/** The optional server of `optionalEagerServer`. */
+const OPTIONAL_EAGER_SERVER = "docs";
+
 export const INITIAL_STATE: SessionState = {
   goal: "none",
   model: 0,
   credential: "first",
   machineAttached: false,
   connectors: [],
+  optionalEagerServer: false,
   skills: ["release-notes"],
   governance: "Write in plain English.",
+  personalInstructions: "Keep answers short.",
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
   toolRouterInHistory: false,
@@ -420,10 +434,13 @@ export const INITIAL_STATE: SessionState = {
 /** What starts a turn. */
 export type TurnTrigger =
   | { kind: "message"; text: string; attachment?: boolean }
+  /** The person answers the agent's question; the turn resumes with the answer. */
+  | { kind: "answer"; text: string }
   | { kind: "scheduled"; text: string }
   | { kind: "goal_continuation" }
   | { kind: "child_result"; text: string }
-  | { kind: "child_capacity_wait"; summary: string; noticeId: string };
+  | { kind: "child_capacity_wait"; summary: string; noticeId: string }
+  | { kind: "agent_message"; text: string; updateId: string };
 
 function goalSnapshot(state: SessionState["goal"]): SessionGoalSnapshot {
   if (state === "none") return { state: "none", capturedAt: "2026-01-01T00:00:00.000Z" };
@@ -523,17 +540,28 @@ export function prefixChat(wire: Wire) {
     const attemptId = `55555555-5555-4555-8555-${suffix}`;
     const mcp = startTestMcpServer({
       toolsForAuthorization: () => [...FIRST_PARTY_MCP_TOOL_NAMES],
+      servesWorkspaceRoute: true,
     });
     const modelId = wire.modelIds[state.model];
-    const serverIds = ["opengeni", ...state.connectors];
+    const serverIds = [
+      "opengeni",
+      ...state.connectors,
+      ...(state.optionalEagerServer ? [OPTIONAL_EAGER_SERVER] : []),
+    ];
+    // Opengeni's own server is first-party, as in production: the worker
+    // reaches it at its workspace-scoped URL, and its harness control tools
+    // join the first request on every kind of turn.
+    const firstPartyUrl = `${new URL(mcp.url).origin}/v1/workspaces/{workspaceId}/mcp`;
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
       lazyToolSearchEnabled: true,
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
+      opengeniMcpUrl: firstPartyUrl,
+      opengeniMcpInternalUrl: firstPartyUrl,
       mcpServers: serverIds.map((id) => ({
         id,
-        url: mcp.url,
+        url: id === "opengeni" ? firstPartyUrl : mcp.url,
         cacheToolsList: false,
         allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
       })),
@@ -595,21 +623,32 @@ export function prefixChat(wire: Wire) {
       spyOn(db, "ensureSessionReasoningConfiguration").mockImplementation(
         async (_db, input) => (input as { reasoningEffort: string }).reasoningEffort as never,
       ),
-      // The three channels frozen in one transaction, where the database
-      // freezes them together.
+      // The channels frozen in one transaction, where the database freezes
+      // them together, written in the database's order.
       ...(typeof (db as Record<string, unknown>).ensureSessionTurnContextSnapshots === "function"
         ? [
             spyOn(db as never, "ensureSessionTurnContextSnapshots" as never).mockImplementation(
               (async (
                 _db: unknown,
-                input: { catalog: string; governance: string | null; layout: string | null },
+                input: {
+                  catalog: string;
+                  governance: string | null;
+                  personalInstructions?: string | null;
+                  layout: string | null;
+                },
               ) => {
                 if (input.catalog || channels.has("skills")) channelWrites.set("skills", input.catalog);
                 if (input.governance) channelWrites.set("governance", input.governance);
+                const personal = contracts.personalInstructionsContextBody(
+                  input.personalInstructions ?? null,
+                );
+                if (personal !== contracts.PERSONAL_INSTRUCTIONS_NONE || channels.has("personal"))
+                  channelWrites.set("personal", personal);
                 if (input.layout) channelWrites.set("filesystem", input.layout);
                 return {
                   skillCatalog: input.catalog,
                   governance: input.governance,
+                  personalInstructions: input.personalInstructions ?? null,
                   layout: input.layout,
                 };
               }) as never,
@@ -677,7 +716,11 @@ export function prefixChat(wire: Wire) {
       resources: [],
       // Connectors stay behind tool search unless a product lists them
       // eagerly (an embedding's opening tools), as a chat's connectors do.
-      tools: serverIds.map((id) => ({ kind: "mcp" as const, id })),
+      tools: serverIds.map((id) =>
+        id === OPTIONAL_EAGER_SERVER
+          ? { kind: "mcp" as const, id, optional: true, eager: ["search_documents"] }
+          : { kind: "mcp" as const, id },
+      ),
       toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
       bundledSkillIds: [],
       skills: [],
@@ -689,7 +732,7 @@ export function prefixChat(wire: Wire) {
       nestedAgentDepth: 0,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
-    const human = trigger.kind === "message";
+    const human = trigger.kind === "message" || trigger.kind === "answer";
     const turnRow = {
       id: turnId,
       executionGeneration: 1,
@@ -712,7 +755,12 @@ export function prefixChat(wire: Wire) {
       workflowRunId: "workflow-run",
       trigger: { kind: "next" as const },
     };
-    const triggerEvent = { type: "user.message", payload: {} } as BuildTurnAgentDeps["trigger"];
+    // An answer resumes the turn: the worker prepares every tool server before
+    // its first request, where a message defers the optional ones.
+    const triggerEvent = {
+      type: trigger.kind === "answer" ? "user.humanInputResponse" : "user.message",
+      payload: {},
+    } as BuildTurnAgentDeps["trigger"];
     const turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
       modelId,
       requestedModelId: null,
@@ -786,6 +834,7 @@ export function prefixChat(wire: Wire) {
         ...context,
         ...toolRuntime,
         workspaceGovernance: state.governance,
+        personalInstructions: state.personalInstructions,
         agentPrompt: {
           agentId: "88888888-8888-4888-8888-888888888888",
           revisionId: "99999999-9999-4999-8999-999999999999",
@@ -837,8 +886,10 @@ export function prefixChat(wire: Wire) {
         ...(state.machineAttached ? { activeSandboxBackend: "selfhosted" as const } : {}),
       } as unknown as BuildTurnAgentDeps);
 
-      // Context channels this turn changed are stored before its message.
-      for (const [channel, value] of channelWrites) {
+      // Context channels this turn changed are stored before its message. The
+      // database inserts each one before the turn's first item, so the
+      // channel written last comes first.
+      for (const [channel, value] of [...channelWrites].reverse()) {
         if (channels.get(channel) === value) continue;
         channels.set(channel, value);
         store(turnId, channelItem(channel, value));
@@ -1040,21 +1091,60 @@ export function prefixChat(wire: Wire) {
         return issued;
       });
     },
-    /** Compaction replaces the history with its summary and the latest context channels. */
-    compact() {
-      history = [
-        ...[...channels.entries()]
-          .filter(([channel]) => !channel.includes(":"))
-          .map(([channel, value]) => channelItem(channel, value)),
-        {
-          type: "message",
-          role: "user",
-          content: "Summary of the conversation so far: the team is migrating the database.",
-        } as AgentInputItem,
-      ];
+    /**
+     * Compaction replaces the history with the runtime's own rebuild: the
+     * latest context channels, the newest messages that fit the retention
+     * budget, then the summary. `keepNewest` sizes the budget to keep exactly
+     * that many of the newest messages, whole.
+     */
+    compact(options: { keepNewest?: number } = {}) {
+      const rebuild = (budget?: number) =>
+        buildCompactionReplacementHistory(
+          history as unknown as Record<string, unknown>[],
+          COMPACTION_SUMMARY,
+          undefined,
+          budget,
+        ) as unknown as AgentInputItem[];
+      const { keepNewest } = options;
+      if (keepNewest === undefined) {
+        history = rebuild();
+        return;
+      }
+      // The messages it kept: everything between the channels and the summary.
+      const kept = (rebuilt: AgentInputItem[]) => {
+        const records = rebuilt as unknown as Record<string, unknown>[];
+        const summary = records.findIndex((item) =>
+          JSON.stringify(item).includes(COMPACTION_SUMMARY),
+        );
+        return records
+          .slice(0, summary)
+          .filter(
+            (item) =>
+              item.type === "message" &&
+              (item.role === "user" || item.role === "system") &&
+              !isSessionContextSnapshot(item),
+          );
+      };
+      // The budget that keeps exactly that many, each as it was stored (a
+      // smaller one cuts the oldest, a larger one adds a cut copy of the next).
+      const stored = new Set(history.map((item) => JSON.stringify(item)));
+      for (let budget = 1; budget <= 20_000; budget++) {
+        const rebuilt = rebuild(budget);
+        const messages = kept(rebuilt);
+        if (
+          messages.length === keepNewest &&
+          messages.every((item) => stored.has(JSON.stringify(item)))
+        ) {
+          history = rebuilt;
+          return;
+        }
+      }
+      throw new Error(`no retention budget keeps exactly ${keepNewest} whole messages`);
     },
   };
 }
+
+const COMPACTION_SUMMARY = "Summary of the conversation so far: the team is migrating the database.";
 
 /** A session context channel's stored history item, as the database writes it. */
 function channelItem(channel: string, value: string): AgentInputItem {
@@ -1066,13 +1156,26 @@ function channelItem(channel: string, value: string): AgentInputItem {
       ? skillCatalogContextItem(value)
       : channel === "governance"
         ? workspaceGovernanceContextItem(value)
-        : channel === "filesystem" && filesystemItem
-          ? filesystemItem(value)
-          : agentInstructionsContextItem(value);
+        : channel === "personal"
+          ? contracts.personalInstructionsContextItem(value)
+          : channel === "filesystem" && filesystemItem
+            ? filesystemItem(value)
+            : agentInstructionsContextItem(value);
   return item as unknown as AgentInputItem;
 }
 
 function triggerItem(trigger: TurnTrigger, state: SessionState): AgentInputItem {
+  if (trigger.kind === "agent_message") {
+    return sessionSystemUpdateBatchHistoryItem([{
+      id: trigger.updateId,
+      kind: "agent_message",
+      classification: "info",
+      sourceId: trigger.updateId,
+      summary: trigger.text,
+      payload: { type: "agent_message", text: trigger.text, operationId: trigger.updateId },
+      lineage: {},
+    }]) as AgentInputItem;
+  }
   if (trigger.kind === "child_capacity_wait") {
     return sessionSystemUpdateBatchHistoryItem([{
       id: trigger.noticeId,
@@ -1091,7 +1194,9 @@ function triggerItem(trigger: TurnTrigger, state: SessionState): AgentInputItem 
         ? `A child session finished: ${trigger.text}`
         : trigger.kind === "scheduled"
           ? `Scheduled run: ${trigger.text}`
-          : trigger.text;
+          : trigger.kind === "answer"
+            ? `Answer to your question: ${trigger.text}`
+            : trigger.text;
   const content = renderUserMessageContentForModel(
     text,
     [],

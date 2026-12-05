@@ -108,6 +108,11 @@ export const TRANSITIONS: readonly Transition[] = [
     after: { connectors: [] },
   },
   { name: "tool search was used", after: { toolRouterInHistory: true } },
+  {
+    name: "the person answers the agent's question with an optional server's eager tool",
+    before: { optionalEagerServer: true },
+    trigger: { kind: "answer", text: "Yes, go ahead." },
+  },
   { name: "a Skill is installed", after: { skills: ["release-notes", "incident-review"] } },
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
@@ -271,6 +276,35 @@ for (const wire of WIRES) {
       expect(prefixBreaks(previous, next)).toEqual([]);
       expect(next.prefix.items.join("\n")).toContain(before);
       expect(next.prefix.items.join("\n")).toContain(after);
+    }, 60_000);
+    test("a later compaction keeps the system prompt while its kept update batches change", async () => {
+      // Each compaction keeps only the newest messages. Here the oldest one it
+      // keeps is an update batch, and it is a different batch each time; the
+      // context channels stay the same. The system prompt must not follow
+      // the batches.
+      const chat = prefixChat(wire);
+      const update = (n: number): TurnTrigger => ({
+        kind: "agent_message",
+        text: `Owner update ${n}: keep the migration plan current.`,
+        updateId: `88888888-8888-4888-8888-${String(n).padStart(12, "0")}`,
+      });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      await chat.turn(INITIAL_STATE, update(1));
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.compact({ keepNewest: 2 });
+      await chat.turn(INITIAL_STATE, update(2));
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-1)!;
+      chat.compact({ keepNewest: 2 });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const next = chat.requests.at(-1)!;
+      // The second compaction kept the newer batch and dropped the older one.
+      const sent = (request: CapturedRequest) =>
+        [request.prefix.system, ...request.prefix.items].join("\n");
+      expect(sent(previous)).toContain("Owner update 1");
+      expect(sent(next)).not.toContain("Owner update 1");
+      expect(sent(next)).toContain("Owner update 2");
+      expect(prefixBreaks(previous, next, { conversationResets: true })).toEqual([]);
     }, 60_000);
     test("older screenshots stay in place while turns follow closely", async () => {
       const chat = prefixChat(wire);
