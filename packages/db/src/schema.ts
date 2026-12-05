@@ -5925,7 +5925,7 @@ export const sessionSkillSets = pgTable(
 
 /**
  * Keyed fingerprints of saved secrets a session resolved (migration 1863):
- * length, 16-bit anchor and 128-bit HMAC of each value and of its encoded
+ * length, 16-bit anchor, 32-bit tail hash and 128-bit HMAC of each value and of its encoded
  * forms, never a value. Command output and tool results replace matches with
  * `[redacted secret: label]` (docs/secrets.md, "Secret values in tool
  * output"). Rows are immutable and leave with their session.
@@ -5939,13 +5939,14 @@ export const sessionSecretRedactions = pgTable(
     mac: text("mac").notNull(),
     length: integer("length").notNull(),
     anchor: integer("anchor").notNull(),
+    tail: integer("tail").notNull(),
     label: text("label").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     pk: primaryKey({
       name: "session_secret_redactions_pkey",
-      columns: [table.sessionId, table.mac],
+      columns: [table.workspaceId, table.sessionId, table.mac],
     }),
     session: foreignKey({
       name: "session_secret_redactions_session_fk",

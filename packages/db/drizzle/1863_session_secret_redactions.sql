@@ -1,8 +1,9 @@
 -- deployment-mode: rolling
 -- Secret values in tool output (docs/secrets.md, "Secret values in tool
 -- output"). Every saved secret a session's tools resolve leaves redaction
--- entries here: the length, a 16-bit keyed anchor and a keyed 128-bit HMAC
--- of the value and of its encoded forms, and the `Item/field` label the
+-- entries here: the length, a 16-bit keyed anchor of the first characters,
+-- a 32-bit keyed hash of the last ones and a keyed 128-bit HMAC of the value
+-- and of its encoded forms, and the `Item/field` label the
 -- marker shows. Never a value: the key is a server secret. Command output
 -- stored for the session, and the output a background command result
 -- carries, replace matches with `[redacted secret: Item/field]`.
@@ -21,17 +22,20 @@ CREATE TABLE session_secret_redactions (
   mac text NOT NULL,
   length integer NOT NULL,
   anchor integer NOT NULL,
+  tail integer NOT NULL,
   label text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT session_secret_redactions_pkey PRIMARY KEY (session_id, mac),
+  -- Leading workspace_id also serves the workspace cascade below.
+  CONSTRAINT session_secret_redactions_pkey PRIMARY KEY (workspace_id, session_id, mac),
   CONSTRAINT session_secret_redactions_mac_check CHECK (mac ~ '^[0-9a-f]{32}$'),
   CONSTRAINT session_secret_redactions_length_check CHECK (length >= 8),
   CONSTRAINT session_secret_redactions_anchor_check CHECK (anchor >= 0 AND anchor <= 65535),
   CONSTRAINT session_secret_redactions_label_check CHECK (char_length(label) BETWEEN 1 AND 512),
-  CONSTRAINT session_secret_redactions_session_fk FOREIGN KEY (workspace_id, session_id)
-    REFERENCES sessions(workspace_id, id) ON DELETE CASCADE,
+  -- Workspaces before sessions, the usual lock order.
   CONSTRAINT session_secret_redactions_workspace_account_fk FOREIGN KEY (workspace_id, account_id)
-    REFERENCES workspaces(id, account_id) ON DELETE CASCADE
+    REFERENCES workspaces(id, account_id) ON DELETE CASCADE,
+  CONSTRAINT session_secret_redactions_session_fk FOREIGN KEY (workspace_id, session_id)
+    REFERENCES sessions(workspace_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE session_secret_redactions IS 'Keyed fingerprints (never values) of saved secrets a session resolved, for hiding them in its tool output.';
 

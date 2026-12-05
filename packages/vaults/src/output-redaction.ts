@@ -3,11 +3,13 @@
  * values in tool output").
  *
  * Every value a session's resolver delivers becomes redaction entries: the
- * value's length, a 16-bit keyed anchor of its first characters and a keyed
- * HMAC, never the value. A tool result is scanned once, when it is produced,
- * before it is stored or sent to the model: an 8-character keyed rolling hash
- * finds candidate positions, and the HMAC of the candidate text confirms an
- * exact match. A match becomes `[redacted secret: Item/field]`. Nothing else
+ * value's length, a 16-bit keyed anchor of its first characters, a 32-bit
+ * keyed hash of its last characters and a keyed HMAC, never the value. A
+ * tool result is scanned once, when it is produced, before it is stored or
+ * sent to the model: an 8-character keyed rolling hash finds candidate
+ * positions, the tail hash discards almost every false candidate in a few
+ * multiplications, and the HMAC of the candidate text confirms an exact
+ * match. A match becomes `[redacted secret: Item/field]`. Nothing else
  * is matched: no patterns, no guessing, and text already sent is never
  * rewritten, so the result is the same bytes every time it is replayed.
  */
@@ -16,7 +18,7 @@ import type { ResolvedSecretValue } from "@opengeni/contracts";
 
 /**
  * Shorter values are never redacted: matching them would hide ordinary text.
- * Each line of a multi-line value (a PEM body) is matched from
+ * Each base64 line of a multi-line value (a PEM body) is matched from
  * SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS, and encoded forms from
  * SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS.
  */
@@ -28,9 +30,24 @@ export const SECRET_OUTPUT_REDACTION_MAX_CHARS = 64 * 1024;
 const ANCHOR_CHARS = 8;
 const ANCHOR_BITS = 16;
 const ANCHOR_SPACE = 1 << ANCHOR_BITS;
-const MAX_LABEL_CHARS = 200;
-const PEM_BOUNDARY = /^-----(?:BEGIN|END) [A-Z0-9 ]+-----$/u;
-const BASE64_LINE_CHARS = 76;
+const MAX_LABEL_CHARS = 80;
+/**
+ * Texts shorter than this match only as a whole word (no letter or digit on
+ * either side), so `postgres` is hidden in `user=postgres` but not in
+ * `postgresql://`.
+ */
+const WORD_BOUNDED_BELOW_CHARS = 16;
+/** A line of a PEM body or other base64 block: only these lines match alone. */
+const BASE64_LINE = /^[A-Za-z0-9+/_-]+={0,2}$/u;
+/** Line breaks, and the escaped ones of a key kept inside JSON. */
+const VALUE_LINE_BREAK = /\r?\n|\r|\\r\\n|\\n|\\r/u;
+/** Media data URLs carry image, audio or video bytes, never printed text. */
+const MEDIA_DATA_URL = /^data:(?:image|audio|video)\/[\w.+-]+(?:;[\w.+-]+=[^;,]*)*;base64,/u;
+const MAX_REDACT_DEPTH = 256;
+/** `base64` wraps at 76 characters, PEM and `openssl base64` at 64. */
+const BASE64_LINE_WIDTHS = [64, 76];
+/** Anchor hits in one text after which tail hashes come from one rolling pass. */
+const ROLLING_TAIL_AFTER_HITS = 256;
 const KEY_LABEL = "opengeni secret output redaction v1";
 
 export type SecretRedactionEntry = {
@@ -38,6 +55,8 @@ export type SecretRedactionEntry = {
   length: number;
   /** Keyed rolling hash of the first 8 characters, 16 bits. */
   anchor: number;
+  /** Keyed rolling hash of the last 8 characters, 32 bits (signed). */
+  tail: number;
   /** Keyed HMAC-SHA256 of the text, 128 bits, hex. */
   mac: string;
   /** What the marker names: `Item/field`. Never a value. */
@@ -92,12 +111,36 @@ export class SecretRedactionKey {
 
   /** The anchor of a text's first 8 characters. */
   anchor(text: string): number {
+    return anchorBits(this.windowHash(text, 0));
+  }
+
+  /** The tail of a text: the hash of its last 8 characters. */
+  tail(text: string): number {
+    return this.windowHash(text, text.length - ANCHOR_CHARS);
+  }
+
+  /** The rolling hash of the 8 characters from `start` (signed 32 bits). */
+  windowHash(text: string, start: number): number {
     let hash = 0;
-    for (let index = 0; index < ANCHOR_CHARS; index += 1) {
+    for (let index = start; index < start + ANCHOR_CHARS; index += 1) {
       hash = (Math.imul(hash, this.base) + text.charCodeAt(index)) | 0;
     }
-    return anchorBits(hash);
+    return hash;
   }
+}
+
+function isLowSurrogate(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isWordChar(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a)
+  );
 }
 
 function anchorBits(hash: number): number {
@@ -163,10 +206,10 @@ function base64Texts(bytes: Buffer, url: boolean): string[] {
     const core = encode(padded.subarray(0, full));
     texts.push(offset > 0 ? core.slice(4) : core);
   }
-  if (!url && whole.length > BASE64_LINE_CHARS) {
-    // `base64` and PEM-style output wraps at 76 characters.
-    for (let start = 0; start < whole.length; start += BASE64_LINE_CHARS) {
-      const line = whole.slice(start, start + BASE64_LINE_CHARS).replace(/=+$/u, "");
+  for (const width of url ? [] : BASE64_LINE_WIDTHS) {
+    if (whole.length <= width) continue;
+    for (let start = 0; start < whole.length; start += width) {
+      const line = whole.slice(start, start + width).replace(/=+$/u, "");
       if (line.length >= SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS) texts.push(line);
     }
   }
@@ -186,7 +229,7 @@ function percentEncode(value: string): string | null {
  * The texts matched for one value: the value and its trimmed form, each long
  * line of a multi-line value, and the value JSON-escaped, percent-encoded
  * and base64-encoded (standard and URL alphabets, alone or inside longer
- * encoded data, and wrapped at 76 characters).
+ * encoded data, and wrapped at 64 or 76 characters).
  */
 export function secretRedactionTexts(value: string): string[] {
   const texts = new Set<string>();
@@ -197,13 +240,16 @@ export function secretRedactionTexts(value: string): string[] {
       plain.push(text);
     }
   };
-  add(value, SECRET_OUTPUT_REDACTION_MIN_CHARS);
+  // Trimmed only: the edge whitespace of a value adds nothing to hide, and
+  // matching it would make runs of spaces in output look like candidates.
   add(value.trim(), SECRET_OUTPUT_REDACTION_MIN_CHARS);
-  const lines = value.split(/\r?\n|\r/u);
+  const lines = value.split(VALUE_LINE_BREAK);
   if (lines.length > 1) {
     for (const line of lines) {
-      // `-----BEGIN … KEY-----` lines are the same in every key.
-      if (!PEM_BOUNDARY.test(line.trim())) add(line.trim(), SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS);
+      // Only base64 lines (a PEM body, also inside JSON): other lines of a
+      // saved file, such as `"type": "service_account",`, are ordinary text.
+      const trimmed = line.trim();
+      if (BASE64_LINE.test(trimmed)) add(trimmed, SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS);
     }
   }
   if (value.trim().length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [...texts];
@@ -216,7 +262,7 @@ export function secretRedactionTexts(value: string): string[] {
       texts.add(text);
     }
   };
-  for (const text of new Set([value, value.trim()])) {
+  for (const text of [value.trim()]) {
     encoded(JSON.stringify(text).slice(1, -1));
     const percent = percentEncode(text);
     encoded(percent);
@@ -261,7 +307,13 @@ export function secretRedactionEntriesFor(
       const mac = key.mac(text);
       if (seen.has(mac)) continue;
       seen.add(mac);
-      entries.push({ length: text.length, anchor: key.anchor(text), mac, label });
+      entries.push({
+        length: text.length,
+        anchor: key.anchor(text),
+        tail: key.tail(text),
+        mac,
+        label,
+      });
     }
   }
   return entries;
@@ -278,12 +330,14 @@ export function isValidSecretRedactionEntry(entry: SecretRedactionEntry): boolea
     Number.isSafeInteger(entry.anchor) &&
     entry.anchor >= 0 &&
     entry.anchor < ANCHOR_SPACE &&
+    Number.isSafeInteger(entry.tail) &&
+    entry.tail === (entry.tail | 0) &&
     /^[0-9a-f]{32}$/u.test(entry.mac) &&
     entry.label.length > 0
   );
 }
 
-type AnchorGroup = { length: number; labels: Map<string, string> };
+type AnchorGroup = { length: number; tails: Set<number>; labels: Map<string, string> };
 
 const BINARY_PART_TYPES = new Set([
   "image",
@@ -331,11 +385,12 @@ export class SecretOutputRedactor {
       }
       let group = groups.find((candidate) => candidate.length === entry.length);
       if (!group) {
-        group = { length: entry.length, labels: new Map() };
+        group = { length: entry.length, tails: new Set(), labels: new Map() };
         groups.push(group);
         groups.sort((left, right) => right.length - left.length);
       }
       if (group.labels.has(entry.mac)) continue;
+      group.tails.add(entry.tail);
       group.labels.set(entry.mac, entry.label.slice(0, MAX_LABEL_CHARS));
       this.anchors[entry.anchor] = 1;
       this.count += 1;
@@ -350,6 +405,10 @@ export class SecretOutputRedactor {
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
     const found: SecretRedactionSpan[] = [];
+    // Tail hashes are computed per candidate until a text has many anchor
+    // hits (a common run sharing an anchor), then read from one rolling pass.
+    let hits = 0;
+    let rolling: Int32Array | null = null;
     let hash = 0;
     for (let index = 0; index < text.length; index += 1) {
       hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
@@ -361,10 +420,25 @@ export class SecretOutputRedactor {
       if (anchors[anchor] === 0) continue;
       const start = index + 1 - ANCHOR_CHARS;
       for (const group of this.groups.get(anchor) ?? []) {
-        if (start + group.length > text.length) continue;
+        const end = start + group.length;
+        if (end > text.length) continue;
+        // A common run (spaces, zeros) can share an anchor: the tail hash
+        // rules it out before any HMAC.
+        hits += 1;
+        if (rolling === null && hits > ROLLING_TAIL_AFTER_HITS) rolling = this.rollingHashes(text);
+        const tail = rolling ? rolling[end - 1]! : this.key.windowHash(text, end - ANCHOR_CHARS);
+        if (!group.tails.has(tail)) continue;
+        // Never split a surrogate pair; short texts match whole words only.
+        if (isLowSurrogate(text, start) || isLowSurrogate(text, end)) continue;
+        if (
+          group.length < WORD_BOUNDED_BELOW_CHARS &&
+          (isWordChar(text, start - 1) || isWordChar(text, end))
+        ) {
+          continue;
+        }
         const label = group.labels.get(this.key.mac(text.slice(start, start + group.length)));
         if (label === undefined) continue;
-        found.push({ start, end: start + group.length, label });
+        found.push({ start, end, label });
         break;
       }
     }
@@ -379,6 +453,21 @@ export class SecretOutputRedactor {
       }
     }
     return merged;
+  }
+
+  /** The rolling hash of the 8 characters ending at each index of `text`. */
+  private rollingHashes(text: string): Int32Array {
+    const { base, dropFactor } = this.key;
+    const out = new Int32Array(text.length);
+    let hash = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
+      if (index >= ANCHOR_CHARS) {
+        hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
+      }
+      out[index] = hash;
+    }
+    return out;
   }
 
   /** `text` with every match replaced by its marker (the same string when none). */
@@ -397,9 +486,9 @@ export class SecretOutputRedactor {
 
   private redactValue(value: unknown, depth: number): unknown {
     if (typeof value === "string") {
-      return value.startsWith("data:") ? value : this.redactText(value);
+      return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
     }
-    if (value === null || typeof value !== "object" || depth > 64) return value;
+    if (value === null || typeof value !== "object" || depth > MAX_REDACT_DEPTH) return value;
     if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
     if (Array.isArray(value)) {
       let copy: unknown[] | null = null;
@@ -414,15 +503,15 @@ export class SecretOutputRedactor {
     }
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
-      if (value instanceof Error) this.redactError(value);
+      if (value instanceof Error) this.redactErrorFields(value, new Set(), depth);
       return value;
     }
     const record = value as Record<string, unknown>;
     const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
     let copy: Record<string, unknown> | null = null;
     for (const [field, child] of Object.entries(record)) {
-      // Binary data (image and file parts, MCP resource blobs) is left as is.
-      if ((binary && BINARY_FIELDS.has(field)) || field === "blob") continue;
+      // Binary data of image, audio and file parts is left as is.
+      if (binary && BINARY_FIELDS.has(field)) continue;
       const next = this.redactValue(child, depth + 1);
       if (next !== child) {
         copy ??= { ...record };
@@ -432,16 +521,41 @@ export class SecretOutputRedactor {
     return copy ?? value;
   }
 
-  /** Redacts an error's message and stack in place (errors are rethrown as they are). */
+  /**
+   * Redacts an error in place (errors are rethrown as they are): its message
+   * and stack, its own string fields (such as `stderr`), its `cause` chain and
+   * an `AggregateError`'s errors. A read-only field is left as it is.
+   */
   redactError(error: Error): Error {
     if (this.count === 0) return error;
-    const message = this.redactText(error.message);
-    if (message !== error.message) error.message = message;
-    if (typeof error.stack === "string") {
-      const stack = this.redactText(error.stack);
-      if (stack !== error.stack) error.stack = stack;
-    }
+    this.redactErrorFields(error, new Set(), 0);
     return error;
+  }
+
+  private redactErrorFields(error: Error, seen: Set<object>, depth: number): void {
+    if (seen.has(error) || depth > 16) return;
+    seen.add(error);
+    const fields = new Set<PropertyKey>(["message", "stack", "errors", ...Object.keys(error)]);
+    for (const field of fields) {
+      const value = (error as unknown as Record<PropertyKey, unknown>)[field];
+      if (value instanceof Error) {
+        this.redactErrorFields(value, seen, depth + 1);
+        continue;
+      }
+      if (field === "errors" && Array.isArray(value)) {
+        for (const each of value) {
+          if (each instanceof Error) this.redactErrorFields(each, seen, depth + 1);
+        }
+      }
+      const next = this.redactValue(value, depth + 1);
+      if (next === value) continue;
+      try {
+        (error as unknown as Record<PropertyKey, unknown>)[field] = next;
+      } catch {
+        // A getter-only or frozen field keeps its text.
+      }
+    }
+    if (error.cause instanceof Error) this.redactErrorFields(error.cause, seen, depth + 1);
   }
 }
 
@@ -477,19 +591,29 @@ export function replaceSecretRedactionSpansInRange(
 }
 
 const MARKER_PATTERN = /\[redacted secret: [^\]\r\n]{1,200}\]/gu;
+/** A stored part that ends with a marker (a match that may continue in the next part). */
+export const SECRET_REDACTION_MARKER_AT_END = /\[redacted secret: [^\]\r\n]{1,200}\]$/u;
 
 /**
- * Whether `candidate` is `raw` with some of it replaced by markers (or a
- * start dropped, as a later part of a stored match): how a stored copy
- * written with fewer entries is recognised on retry.
+ * Whether `candidate` is `raw` with some of it replaced by markers: how a
+ * stored copy written with other entries is recognised on retry. With
+ * `afterMarker` (the previous part ended with a marker), the start of `raw`
+ * may also be missing, as the rest of a match that began there.
  */
-export function isSecretRedactionOf(candidate: string, raw: string): boolean {
+export function isSecretRedactionOf(
+  candidate: string,
+  raw: string,
+  options: { afterMarker?: boolean } = {},
+): boolean {
   if (candidate === raw) return true;
   const pieces = candidate.split(MARKER_PATTERN);
-  if (pieces.length === 1) return raw.endsWith(candidate) && candidate.length > 0;
-  let cursor = raw.indexOf(pieces[0]!);
+  if (pieces.length === 1) {
+    return options.afterMarker === true && candidate.length < raw.length && raw.endsWith(candidate);
+  }
+  let cursor = options.afterMarker ? raw.indexOf(pieces[0]!) : raw.startsWith(pieces[0]!) ? 0 : -1;
   if (cursor < 0) return false;
   cursor += pieces[0]!.length;
+  // Each marker stands for at least one character of `raw`.
   for (let index = 1; index < pieces.length - 1; index += 1) {
     const found = raw.indexOf(pieces[index]!, cursor + 1);
     if (found < 0) return false;

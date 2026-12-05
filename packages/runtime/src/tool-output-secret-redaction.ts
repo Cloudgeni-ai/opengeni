@@ -15,6 +15,12 @@ import { registerAgentToolDecorator } from "./agent-tool-view";
 export type ToolOutputSecretRedactionCall = { toolName: string; input: unknown };
 
 export interface ToolOutputSecretRedaction {
+  /**
+   * Notes a call as it starts, with the same call object later passed to
+   * `redact` or `redactError`: a reference it carries may be resolved in
+   * another process while other calls run.
+   */
+  noteCallStart?(call: ToolOutputSecretRedactionCall): void;
   /** The value with saved secret values replaced (the same value when none). */
   redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T>;
   /** Redacts a thrown error's message in place. */
@@ -24,11 +30,16 @@ export interface ToolOutputSecretRedaction {
 }
 
 /**
- * `secret_get` is the one explicit plaintext read: it needs a literal
- * `secrets:read` grant, and its value is the result the agent asked for.
+ * Opengeni's own `secret_get` is the one explicit plaintext read: it needs a
+ * literal `secrets:read` grant, and its value is the result the agent asked
+ * for. A connector's tool of the same name is redacted like any other.
  */
 export function isPlaintextSecretReadTool(name: string): boolean {
-  return name === "secret_get" || name.endsWith("__secret_get");
+  return name === "secret_get" || name === "opengeni__secret_get";
+}
+
+function isPlaintextSecretReadIdentity(identity: { serverId: string; toolName: string }): boolean {
+  return identity.serverId === "opengeni" && identity.toolName === "secret_get";
 }
 
 const redactingTools = new WeakMap<ToolOutputSecretRedaction, WeakMap<object, Tool<any>>>();
@@ -40,6 +51,7 @@ function redactingEditor(editor: EditorLike, redaction: ToolOutputSecretRedactio
     (method: keyof EditorLike) =>
     async (...args: unknown[]) => {
       const call = { toolName: "apply_patch", input: args[0] };
+      redaction.noteCallStart?.(call);
       try {
         return await redaction.redact(await editor[method](...args), call);
       } catch (error) {
@@ -85,6 +97,7 @@ export function secretRedactingTool<T extends Tool<any>>(
       ...tool,
       invoke: async (...args: Parameters<typeof invoke>) => {
         const call = { toolName: tool.name, input: args[1] };
+        redaction.noteCallStart?.(call);
         try {
           return await redaction.redact(await invoke(...args), call);
         } catch (error) {
@@ -154,13 +167,15 @@ export function agentSecretRedactingTool<T extends Tool<any>>(agent: object, too
 export function secretRedactingExecute<A, C, R>(
   execute: (args: A, context: C) => R | Promise<R>,
   redaction: ToolOutputSecretRedaction | null | undefined,
-  toolName: string,
+  identity: { serverId: string; toolName: string },
 ): (args: A, context: C) => Promise<R> {
-  if (!redaction || isPlaintextSecretReadTool(toolName)) {
+  if (!redaction || isPlaintextSecretReadIdentity(identity)) {
     return async (args, context) => await execute(args, context);
   }
+  const toolName = identity.toolName;
   return async (args, context) => {
     const call = { toolName, input: args };
+    redaction.noteCallStart?.(call);
     try {
       return await redaction.redact(await execute(args, context), call);
     } catch (error) {
@@ -178,6 +193,6 @@ export function redactingAttemptToolDefinitions(
   if (!redaction) return [...definitions];
   return definitions.map((definition) => ({
     ...definition,
-    execute: secretRedactingExecute(definition.execute, redaction, definition.identity.toolName),
+    execute: secretRedactingExecute(definition.execute, redaction, definition.identity),
   }));
 }

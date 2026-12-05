@@ -148,6 +148,7 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
   setConnectAttemptTransitionObserver,
@@ -678,6 +679,9 @@ export function createAppComposition(
   // Saved secret values in tool output are fingerprinted with this key, the
   // same in every API and worker process (docs/secrets.md).
   configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+  configureStoredCommandOutputRedaction({
+    enabled: deps.settings.storedCommandOutputRedactionEnabled,
+  });
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));

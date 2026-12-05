@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   isValidSecretRedactionEntry,
   SecretOutputRedactor,
@@ -25,6 +25,22 @@ export type SessionSecretOutputScope = {
 };
 
 const INSERT_ROWS_PER_STATEMENT = 500;
+
+let storedCommandOutputRedaction = false;
+
+/**
+ * Whether command output is stored redacted (`sandbox.command.output.delta`),
+ * installed once at boot from `settings.storedCommandOutputRedactionEnabled`.
+ * Off until no image from before redaction can run: such an image rejects a
+ * replayed frame that differs from the stored one.
+ */
+export function configureStoredCommandOutputRedaction(input: { enabled: boolean }): void {
+  storedCommandOutputRedaction = input.enabled === true;
+}
+
+export function storedCommandOutputRedactionEnabled(): boolean {
+  return storedCommandOutputRedaction;
+}
 /** Entries a session keeps: a bound, far above what any session resolves. */
 export const SESSION_SECRET_REDACTION_ENTRY_LIMIT = 20_000;
 
@@ -48,6 +64,7 @@ export async function recordSessionSecretRedactions(
             mac: entry.mac,
             length: entry.length,
             anchor: entry.anchor,
+            tail: entry.tail,
             label: entry.label.slice(0, 512),
           })),
         )
@@ -78,17 +95,39 @@ async function listInTransaction(
       mac: table.mac,
       length: table.length,
       anchor: table.anchor,
+      tail: table.tail,
       label: table.label,
     })
     .from(table)
     .where(
       and(
-        eq(table.sessionId, scope.sessionId),
         eq(table.workspaceId, scope.workspaceId),
+        eq(table.sessionId, scope.sessionId),
         eq(table.accountId, scope.accountId),
       ),
     )
+    // The same subset every time, should a session ever pass the limit.
+    .orderBy(asc(table.createdAt), asc(table.mac))
     .limit(SESSION_SECRET_REDACTION_ENTRY_LIMIT);
+}
+
+/** Copies a session's entries to another session of the workspace (a fork). */
+export async function copySessionSecretRedactions(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; fromSessionId: string; toSessionId: string },
+): Promise<void> {
+  if (input.fromSessionId === input.toSessionId) return;
+  await tx.execute(sql`
+    insert into session_secret_redactions
+      (account_id, workspace_id, session_id, mac, length, anchor, tail, label)
+    select account_id, workspace_id, ${input.toSessionId}::uuid, mac, length, anchor, tail, label
+    from session_secret_redactions
+    where workspace_id = ${input.workspaceId}::uuid
+      and session_id = ${input.fromSessionId}::uuid
+      and account_id = ${input.accountId}::uuid
+    order by created_at, mac
+    limit ${SESSION_SECRET_REDACTION_ENTRY_LIMIT}
+    on conflict do nothing`);
 }
 
 /**

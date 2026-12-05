@@ -40,7 +40,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
-import { redactedToolOutputEvents } from "./secret-output-redaction";
+import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
 import { withApprovalDisplayTitle } from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
@@ -2140,9 +2140,10 @@ export async function runTurnStreamAttempt(
             }
           }
           const retainedToolImages = toolImageReceipts;
-          normalizedSdkEvents = redactedToolOutputEvents(
-            normalizeSdkEvent(
-              durableSdkEvent as typeof next.value,
+          normalizedSdkEvents = normalizeSdkEvent(
+            durableSdkEvent as typeof next.value,
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
               retainedScreenshotMetadata
                 ? {
                     messagePhases,
@@ -2173,7 +2174,6 @@ export async function runTurnStreamAttempt(
                       }
                     : { messagePhases },
             ),
-            eventing.secretOutputRedaction,
           );
           const normalizedToolOutput = normalizedSdkEvents.find(
             (event) =>
@@ -2257,9 +2257,10 @@ export async function runTurnStreamAttempt(
         }
         const normalized =
           normalizedSdkEvents ??
-          redactedToolOutputEvents(
-            normalizeSdkEvent(
-              durableSdkEvent as typeof next.value,
+          normalizeSdkEvent(
+            durableSdkEvent as typeof next.value,
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
               retainedScreenshotMetadata
                 ? {
                     messagePhases,
@@ -2273,7 +2274,6 @@ export async function runTurnStreamAttempt(
                   }
                 : { messagePhases },
             ),
-            eventing.secretOutputRedaction,
           );
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;

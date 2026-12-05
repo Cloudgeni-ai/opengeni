@@ -8177,7 +8177,7 @@ async function prepareAttemptToolEnvironment(
                 async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
                   await definition.execute(argumentsValue, context),
                 options.toolOutputSecretRedaction,
-                toolName,
+                definition.identity,
               ),
               options.modelToolResultStore,
               definition.identity,

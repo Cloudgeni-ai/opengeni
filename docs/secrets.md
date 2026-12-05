@@ -498,58 +498,104 @@ and field, never the value, and has no braces, so it can never resolve again.
 
 **What is matched.** Only exact text of concealed fields (or fields of unknown
 kind) the session's references resolved: usernames, emails, URLs, file fields
-and TOTP codes are not. A value matches when it appears as written, trimmed,
+and TOTP codes are not. A value matches when it appears trimmed, as written,
 JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
 standard or URL alphabet: alone, inside longer encoded data at any byte
 offset (up to two bytes either side of the marker can stay encoded), or
-wrapped at 76 characters. Each line of a multi-line value of 16 characters or
-more (a PEM body) matches on its own. Nothing else: no patterns, no guessing,
-and no hex or other encodings.
+wrapped at 64 or 76 characters. In a multi-line value, each line of 16
+characters or more made only of base64 characters (a PEM or key body, also
+inside JSON) matches on its own; other lines, such as
+`"type": "service_account",`, never do. Nothing else: no patterns, no
+guessing, and no hex or other encodings. Base64 data URLs of images, audio
+and video, and the binary data of image, audio and file parts, are not
+scanned; every other string is, at any depth, including an error's message,
+stack, own fields, `cause` and nested errors.
 
 **Minimum length.** Values shorter than 8 characters (after trimming) are
-never redacted, because matching them would hide ordinary text. Encoded forms
-match from 12 characters.
+never redacted, because matching them would hide ordinary text. A value
+shorter than 16 characters matches only as a whole word (no letter, digit or
+`_` directly before or after it), so a password like `postgres` never hides
+part of `postgresql://`. Encoded forms match from 12 characters.
+
+**What non-secret text can be hidden.** Only text identical to a saved
+concealed value. Save identifiers you want to read back (tenant, client or
+subscription IDs, usernames) as plain fields: a value saved in a concealed
+field, or in a connected vault field of unknown kind, is hidden wherever it
+appears in the chat's output, including paths and URLs. The marker is plain
+text, so an agent that reads a file holding a value and writes the file back
+writes the marker; it should write the `{{secret:Item/field}}` reference
+instead, which the marker names.
 
 **Where it runs.** In the agent's tool boundary, innermost: every function
 tool (`exec_command`, background command reads, file reads, `apply_patch`
 and the hosted patch editor, browser and computer reads, connectors and
-first-party tools, `tool_result_read`), every Codemode call's result and
-error, a thrown tool error's message, and finished background command results
-delivered with a tool result. The oversized-result store, the stored
-tool-output event, the history item and the model input all receive the same
-redacted bytes. Command output stored for the chat
-(`sandbox.command.output.delta`) and the output a background command result
-carries are redacted when they are stored; the stored copy of a value split
-across two output chunks keeps its first part, while the result,
-`command_read` and the model always see joined text and the whole value
-replaced. `secret_get`, the explicit plaintext read, is left as it is.
+first-party tools, `tool_result_read`, child session results), every Codemode
+call's result and error, a thrown tool error, and finished background command
+results delivered with a tool result. The oversized-result store, the stored
+tool-output event (including its retained connector copy), the history item
+and the model input all receive the same redacted bytes, produced once per
+call. The output a background command result carries is redacted from the
+joined text, so a value split across output chunks is replaced whole.
+`secret_get`, the explicit plaintext read, is left as it is; only the
+first-party tool is exempt, never a connector tool of the same name.
+
+**Stored command output.** Command output stored for the chat
+(`sandbox.command.output.delta`, shown in the timeline) is redacted when it
+is stored once `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true`. It
+is off by default for one release: a release without it rejects a replayed
+output frame that differs from its stored copy, so a stored redacted frame
+would stall its command's completion during a rolling deploy or after a
+rollback. Turn it on once every running release and the rollback floor
+include it. With it on, each frame is matched joined to the end of the
+stream's previous stored output: a value split across two frames keeps its
+first part in the earlier frame and its second part becomes the marker.
+
+**Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
+commands the API runs with streamed output, text inside screenshots and
+recordings, and values only a child session resolved (its answer is matched
+against the parent's values). A value a running command prints in two pieces
+on either side of the point where `exec_command` yields: the partial result
+returned at the yield shows the first piece (the redactor only holds
+fingerprints, so it cannot tell an unfinished value from other text), while
+later reads and the final result show the marker. These are mostly started
+by a person or need a deliberate split; rotate a value that leaked there, or
+remove it with the
+[scrub](#removing-secrets-from-stored-history).
 
 **Which values.** The attempt's resolvers add each value as it is delivered,
 in memory. Every resolution by a live attempt (the worker, the API's browser
-and computer typing, the tool gateway, `run_on`) also stores entries in
-`session_secret_redactions`: the length, a 16-bit anchor and a 128-bit HMAC
-of each matched text, keyed with a key derived from
-`OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` and scoped to the workspace, plus the
-marker's label. No value is stored, and an entry cannot confirm a guessed
-value without the server key. An attempt reads them before its first tool
-result and after any call whose arguments carry a reference. Entries belong
-to one chat and leave with it; values used only in another chat are not
-matched. Without an encryption key nothing is stored and each process matches
-only the values it resolved itself.
+and computer typing, `run_on`) also stores entries in
+`session_secret_redactions`: the length, a 16-bit anchor of the first 8
+characters, a 32-bit hash of the last 8 and a 128-bit HMAC of each matched
+text, keyed with a key derived from `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`
+and scoped to the workspace, plus the marker's label. No value is stored. An
+entry can confirm a guessed value only with the server key, which already
+decrypts the workspace's vault connections. An attempt starts reading them
+when it starts, and reads them again before a result while a call is running
+whose references its own resolver did not resolve (another process resolved
+them). Entries belong to one chat and leave with it; a fork copies them.
+Values used only in another chat are not matched. Without an encryption key
+nothing is stored, each process matches only the values it resolved itself,
+and the worker reports that at start.
 
 **Prompt cache.** The redaction is deterministic for a value set and only
 ever applies to a result as it is produced, so nothing already sent to a
 model changes and every replay sends the same bytes. Learning a new value
 changes only later results.
 
-**Speed.** One pass per text with an 8-character rolling hash; candidates are
-confirmed by HMAC. About 7 ms per MiB of output with 50 saved values (258
-matched texts) on one core, and nothing at all when the chat has resolved no
-secret.
+**Speed.** One pass per text with an 8-character rolling hash. A candidate
+must match an anchor, a length and the tail hash before its HMAC is
+computed, so a common run (spaces, zeros) that shares an anchor costs no
+HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
+(258 matched texts), about 80 ms per MiB for output made entirely of runs
+that share anchors, and nothing at all when the chat has resolved no secret.
+Stored command output reads its entries and finds matches before it takes
+the chat's event-write lock.
 
-**Rollout.** The table is new, and a release that predates it stores output
-as before. A retry that stores a chunk again accepts a copy redacted with
-fewer values, so changing binaries never fails a capture.
+**Rollout.** The table is new, and a release that predates it never reads or
+writes it. A retry that stores a chunk again accepts the stored copy when it
+is the same chunk with other saved values replaced (or with none), and still
+rejects any other change.
 
 ## Agent-visible content
 

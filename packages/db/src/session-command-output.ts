@@ -1,8 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import {
   isSecretRedactionOf,
   replaceSecretRedactionSpansInRange,
+  SECRET_REDACTION_MARKER_AT_END,
   type SecretRedactionSpan,
 } from "@opengeni/vaults";
 import type { Database } from "./database";
@@ -10,7 +11,10 @@ import { withSessionActivityRlsContext } from "./database";
 import { lockSessionEventWriteRows } from "./session-control";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import { sessionSecretRedactorInTransaction } from "./session-secret-output-redactions";
+import {
+  sessionSecretRedactorInTransaction,
+  storedCommandOutputRedactionEnabled,
+} from "./session-secret-output-redactions";
 
 export type SessionCommandOutputInput = {
   accountId: string;
@@ -105,6 +109,56 @@ export async function appendSessionCommandOutputs(
   if (!chunks.length) return [];
   return await withSessionActivityRlsContext(db, input, async (tx) => {
     const events: SessionEvent[] = [];
+    // Saved secrets this session resolved are hidden before output is stored
+    // (docs/secrets.md, "Secret values in tool output"). A match that spans
+    // two parts of one chunk is still found: spans come from the whole chunk.
+    // A value split across two frames is found with the end of the stream's
+    // previous output: its second half becomes the marker (the first half
+    // was stored with the earlier frame). Read and scanned before the
+    // session lock, so other writers never wait on it; entries are stored
+    // before a value is delivered, so none is missed by reading early.
+    const redactor = storedCommandOutputRedactionEnabled()
+      ? await sessionSecretRedactorInTransaction(tx, input)
+      : null;
+    const tails = redactor
+      ? await storedCommandOutputTails(tx, input, new Set(chunks.map((each) => each.chunkId)))
+      : new Map<string, string>();
+    // A provider page can hold megabytes. Read and write its parts a
+    // statement at a time so the session event lock is held briefly.
+    const parts: Array<{
+      clientEventId: string;
+      chunk: string;
+      raw: string;
+      previousClientEventId: string | null;
+      stream: "stdout" | "stderr";
+      streamFidelity: "separate" | "merged";
+    }> = [];
+    for (const each of chunks) {
+      let spans: SecretRedactionSpan[] = [];
+      if (redactor) {
+        const tail = tails.get(each.stream) ?? "";
+        const joined = tail + each.chunk;
+        spans = chunkSpans(redactor.spans(joined), tail.length);
+        tails.set(each.stream, joined.slice(-COMMAND_OUTPUT_TAIL_CHARS));
+      }
+      for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
+        let end = Math.min(offset + 16_384, each.chunk.length);
+        if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
+        const raw = each.chunk.slice(offset, end);
+        const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
+        parts.push({
+          clientEventId: `${partId}${part}`,
+          previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
+          chunk: spans.length
+            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
+            : raw,
+          raw,
+          stream: each.stream,
+          streamFidelity: each.streamFidelity ?? "separate",
+        });
+        offset = end;
+      }
+    }
     const locks = await lockSessionEventWriteRows(tx, {
       workspaceId: input.workspaceId,
       controlLock: "share",
@@ -140,37 +194,6 @@ export async function appendSessionCommandOutputs(
         .limit(1);
       if (!process) throw new Error("Command output has no retained command identity");
     }
-    // Saved secrets this session resolved are hidden before output is stored
-    // (docs/secrets.md, "Secret values in tool output"). A match that spans
-    // two parts of one chunk is still found: spans come from the whole chunk.
-    const redactor = await sessionSecretRedactorInTransaction(tx, input);
-    // A provider page can hold megabytes. Read and write its parts a
-    // statement at a time so the session event lock is held briefly.
-    const parts: Array<{
-      clientEventId: string;
-      chunk: string;
-      raw: string;
-      stream: "stdout" | "stderr";
-      streamFidelity: "separate" | "merged";
-    }> = [];
-    for (const each of chunks) {
-      const spans: SecretRedactionSpan[] = redactor ? redactor.spans(each.chunk) : [];
-      for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
-        let end = Math.min(offset + 16_384, each.chunk.length);
-        if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
-        const raw = each.chunk.slice(offset, end);
-        parts.push({
-          clientEventId: `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:${part}`,
-          chunk: spans.length
-            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
-            : raw,
-          raw,
-          stream: each.stream,
-          streamFidelity: each.streamFidelity ?? "separate",
-        });
-        offset = end;
-      }
-    }
     const existing = new Map<
       string,
       {
@@ -205,11 +228,16 @@ export async function appendSessionCommandOutputs(
       if (!row) return true;
       const payload = fromPostgresLosslessJson(row.payload, row.version) as Record<string, unknown>;
       if (
-        // A retry may know more of the session's secrets than the first
-        // write did (or the first write predates redaction): the stored
-        // copy then hides less of the same chunk.
+        // A retry may know other secrets of the session than the first write
+        // did (or one of them stored output unredacted): the stored copy is
+        // then the same chunk with other matches replaced.
         (payload.chunk !== part.chunk &&
-          (typeof payload.chunk !== "string" || !isSecretRedactionOf(payload.chunk, part.raw))) ||
+          (typeof payload.chunk !== "string" ||
+            !isSecretRedactionOf(payload.chunk, part.raw, {
+              afterMarker: part.previousClientEventId
+                ? storedChunkEndsWithMarker(existing.get(part.previousClientEventId))
+                : false,
+            }))) ||
         payload.commandId !== input.commandId ||
         payload.stream !== part.stream
       ) {
@@ -278,4 +306,80 @@ export async function appendSessionCommandOutputs(
     }
     return events;
   });
+}
+
+/** Characters of a stream's previous output joined to the next frame. */
+const COMMAND_OUTPUT_TAIL_CHARS = 16_384;
+/** Recent output events searched for a stream's previous frame. */
+const COMMAND_OUTPUT_TAIL_EVENTS = 32;
+
+/** Spans of `tail + chunk` in the chunk's own coordinates. */
+function chunkSpans(spans: SecretRedactionSpan[], offset: number): SecretRedactionSpan[] {
+  if (offset === 0) return spans;
+  const out: SecretRedactionSpan[] = [];
+  for (const span of spans) {
+    if (span.end <= offset) continue;
+    out.push({
+      start: Math.max(0, span.start - offset),
+      end: span.end - offset,
+      label: span.label,
+    });
+  }
+  return out;
+}
+
+function storedChunkEndsWithMarker(
+  row:
+    | {
+        payload: unknown;
+        version: (typeof schema.sessionEvents.$inferSelect)["payloadCodecVersion"];
+      }
+    | undefined,
+): boolean {
+  if (!row) return false;
+  const chunk = (fromPostgresLosslessJson(row.payload, row.version) as { chunk?: unknown }).chunk;
+  return typeof chunk === "string" && SECRET_REDACTION_MARKER_AT_END.test(chunk);
+}
+
+/**
+ * The end of each stream's most recent stored output of this command, from
+ * frames other than the ones being stored now.
+ */
+async function storedCommandOutputTails(
+  tx: Database,
+  input: SessionCommandOutputInput,
+  chunkIds: ReadonlySet<string>,
+): Promise<Map<string, string>> {
+  const prefix = commandOutputClientEventIdPrefix(input.commandId);
+  const rows = await tx
+    .select({
+      clientEventId: schema.sessionEvents.clientEventId,
+      payload: schema.sessionEvents.payload,
+      version: schema.sessionEvents.payloadCodecVersion,
+    })
+    .from(schema.sessionEvents)
+    .where(
+      and(
+        eq(schema.sessionEvents.workspaceId, input.workspaceId),
+        eq(schema.sessionEvents.sessionId, input.sessionId),
+        eq(schema.sessionEvents.type, "sandbox.command.output.delta"),
+      ),
+    )
+    .orderBy(desc(schema.sessionEvents.sequence))
+    .limit(COMMAND_OUTPUT_TAIL_EVENTS);
+  const tails = new Map<string, string>();
+  for (const row of rows) {
+    if (!row.clientEventId?.startsWith(prefix)) continue;
+    const rest = row.clientEventId.slice(prefix.length);
+    if ([...chunkIds].some((chunkId) => rest.startsWith(`${chunkId}:`))) continue;
+    const payload = fromPostgresLosslessJson(row.payload, row.version) as {
+      stream?: unknown;
+      chunk?: unknown;
+    };
+    if (typeof payload.stream !== "string" || typeof payload.chunk !== "string") continue;
+    if (!tails.has(payload.stream)) {
+      tails.set(payload.stream, payload.chunk.slice(-COMMAND_OUTPUT_TAIL_CHARS));
+    }
+  }
+  return tails;
 }

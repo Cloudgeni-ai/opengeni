@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   parseSecretReference,
+  referenceKey,
   type ResolvedSecretValue,
   type SecretResolver,
 } from "@opengeni/contracts";
@@ -13,7 +14,7 @@ import {
 } from "@opengeni/vaults";
 import {
   AttemptSecretOutputRedaction,
-  redactedToolOutputEvents,
+  withRetainedResultRedaction,
 } from "../src/activities/agent-turn/secret-output-redaction";
 
 const OPEN = "{{";
@@ -22,9 +23,10 @@ const ATTEMPT_VALUE = "attempt-fixture-value-7c2e91";
 const STORED_VALUE = "stored-fixture-value-04d8aa";
 
 function resolved(itemName: string, value: string): ResolvedSecretValue {
+  const reference = parseSecretReference(`${OPEN}secret:${itemName}}}`)!;
   return {
-    key: itemName,
-    reference: parseSecretReference(`${OPEN}secret:${itemName}}}`)!,
+    key: referenceKey(reference),
+    reference,
     source: "opengeni",
     vaultId: "v",
     vaultName: "Vault",
@@ -72,10 +74,13 @@ describe("attempt secret output redaction", () => {
     );
     expect(reads).toBe(1);
 
-    // Stored entries are read once, and again only after a call that names a reference.
+    // Stored entries are read once (from the start of the attempt), and
+    // again only after a call naming a reference resolved elsewhere.
     await redaction.redact("x", call({ cmd: "ls" }));
     expect(reads).toBe(1);
-    await redaction.redact("x", call({ cmd: `echo ${OPEN}secret:Stored}}` }));
+    await redaction.redact("x", call({ cmd: `echo ${OPEN}secret:Attempt}}` }));
+    expect(reads).toBe(1);
+    await redaction.redact("x", call(`{"cmd":"echo ${OPEN}secret:Stored}}"}`));
     expect(reads).toBe(2);
   });
 
@@ -92,23 +97,52 @@ describe("attempt secret output redaction", () => {
     expect(error.stack ?? "").not.toContain(ATTEMPT_VALUE);
   });
 
-  test("tool output events are redacted except explicit plaintext reads", () => {
+  test("a result produced while a reference is resolved elsewhere reads the entries again", async () => {
+    let stored: SecretRedactionEntry[] = [];
+    let reads = 0;
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => {
+      reads += 1;
+      return stored;
+    });
+    await redaction.redact("warm", call({}));
+    // A types a reference in the browser (resolved by the API); B reads the page.
+    const typing = call({ text: `${OPEN}secret:Stored}}` });
+    redaction.noteCallStart(typing);
+    stored = storedEntries();
+    const page = await redaction.redact(`textbox: ${STORED_VALUE}`, call({}));
+    expect(page).toBe("textbox: [redacted secret: Stored/password]");
+    await redaction.redact("typed", typing);
+    expect(reads).toBe(3);
+    // Nothing running: no further reads.
+    await redaction.redact("x", call({}));
+    expect(reads).toBe(3);
+  });
+
+  test("a failed read is retried by the next result", async () => {
+    let fail = true;
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => {
+      if (fail) throw new Error("db down");
+      return storedEntries();
+    });
+    expect(await redaction.redact(STORED_VALUE, call({}))).toBe(STORED_VALUE);
+    fail = false;
+    expect(await redaction.redact(STORED_VALUE, call({}))).toBe(
+      "[redacted secret: Stored/password]",
+    );
+  });
+
+  test("retained MCP results are redacted except explicit plaintext reads", () => {
     const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
     redaction.redactor.add(storedEntries());
     redaction.notePlaintextCall("plain");
-    const events = [
-      { type: "agent.toolCall.output", payload: { id: "c1", output: `v=${STORED_VALUE}` } },
-      { type: "agent.toolCall.output", payload: { id: "plain", output: STORED_VALUE } },
-      { type: "agent.message.delta", payload: { text: STORED_VALUE } },
-    ];
-    const next = redactedToolOutputEvents(events, redaction);
-    expect(next[0]!.payload).toEqual({ id: "c1", output: "v=[redacted secret: Stored/password]" });
-    expect(next[1]).toBe(events[1]!);
-    expect(next[2]).toBe(events[2]!);
-    // Nothing known: the same array comes back.
-    const empty = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
-    expect(redactedToolOutputEvents(events, empty)).toBe(events);
-    expect(redactedToolOutputEvents(events, null)).toBe(events);
+    const options = withRetainedResultRedaction(redaction, {});
+    const transform = options.retainedResultTransform!;
+    expect(transform({ content: [{ type: "text", text: STORED_VALUE }] }, "c1")).toEqual({
+      content: [{ type: "text", text: "[redacted secret: Stored/password]" }],
+    });
+    const plain = { content: [{ type: "text", text: STORED_VALUE }] };
+    expect(transform(plain, "plain")).toBe(plain);
+    expect(withRetainedResultRedaction(null, {})).toEqual({});
     expect(new SecretOutputRedactor(redaction.redactor.key).size).toBe(0);
   });
 });

@@ -8,6 +8,7 @@ import {
   secretRedactionEntriesFor,
   secretRedactionKeyForWorkspace,
   secretRedactionLabel,
+  isSecretRedactionOf,
 } from "../src/index";
 
 const SECRET = "sk-test-0f9e8d7c6b5a4321-fixture";
@@ -98,6 +99,58 @@ describe("secret output redaction", () => {
     expect(wrappedRedactor.redactText(wrapped)).not.toContain(wrapped.split("\n")[0]);
   });
 
+  test("lines of a saved file match alone only when they are base64", () => {
+    const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7fixture";
+    const account = JSON.stringify(
+      {
+        type: "service_account",
+        project_id: "fixture-project",
+        private_key: `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`,
+        token_uri: "https://oauth2.example.test/token",
+      },
+      null,
+      2,
+    );
+    const redactor = redactorFor(resolved(account));
+    const unrelated =
+      '  "type": "service_account",\n  "token_uri": "https://oauth2.example.test/token",';
+    expect(redactor.redactText(unrelated)).toBe(unrelated);
+    // The key body, inside the JSON or printed on its own, is hidden.
+    expect(redactor.redactText(`key:\n${body}\n`)).toBe(`key:\n${MARKER}\n`);
+    expect(redactor.redactText(account)).toBe(MARKER);
+  });
+
+  test("a common run sharing an anchor costs no HMACs", () => {
+    const key = new SecretRedactionKey("collision").scoped("workspace");
+    // Entries whose first characters hash like runs of spaces and zeros, as
+    // in a workspace whose saved values happen to collide with them.
+    const entries = ["        ", "00000000", "--------"].flatMap((run) =>
+      [64, 1_000, 60_000].map((length, index) => ({
+        length,
+        anchor: key.anchor(run),
+        tail: (index * 7919 + run.charCodeAt(0)) | 0,
+        mac: `${index}${run.charCodeAt(0)}`.padEnd(32, "a"),
+        label: "Collision",
+      })),
+    );
+    const redactor = new SecretOutputRedactor(key, entries);
+    const text = `${" ".repeat(512 * 1024)}${"0".repeat(256 * 1024)}${"-".repeat(256 * 1024)}`;
+    let macs = 0;
+    const mac = key.mac.bind(key);
+    key.mac = (input: string) => {
+      macs += 1;
+      return mac(input);
+    };
+    const start = performance.now();
+    expect(redactor.redactText(text)).toBe(text);
+    const elapsed = performance.now() - start;
+    console.log(
+      `secret redaction: 1 MiB of colliding runs: ${elapsed.toFixed(2)} ms, ${macs} HMACs`,
+    );
+    expect(macs).toBe(0);
+    expect(elapsed).toBeLessThan(500);
+  });
+
   test("redacts a value split across chunks once the chunks are joined", () => {
     const redactor = redactorFor(resolved(SECRET));
     const chunks = [`out ${SECRET.slice(0, 11)}`, `${SECRET.slice(11)} end`];
@@ -160,13 +213,18 @@ describe("secret output redaction", () => {
       output: [`see ${SECRET}`, image],
       meta: { stderr: SECRET },
       url: `data:${SECRET}`,
+      picture: `data:image/png;base64,${Buffer.from(SECRET).toString("base64")}`,
+      blob: Buffer.from(`file ${SECRET}`).toString("base64"),
     };
     const out = redactor.redact(input);
     expect(out).not.toBe(input);
     expect(out.output[0]).toBe(`see ${MARKER}`);
     expect(out.output[1]).toBe(image);
     expect(out.meta.stderr).toBe(MARKER);
-    expect(out.url).toBe(`data:${SECRET}`);
+    // Streamed `data:` lines are text; only media data URLs are skipped.
+    expect(out.url).toBe(`data:${MARKER}`);
+    expect(out.picture).toBe(input.picture);
+    expect(out.blob).toContain(MARKER);
     expect(input.meta.stderr).toBe(SECRET);
     const error = new Error(`failed with ${SECRET}`);
     redactor.redactError(error);
@@ -185,6 +243,59 @@ describe("secret output redaction", () => {
     expect(redactor.redactText(`(${inner})`)).toBe("([redacted secret: Inner])");
   });
 
+  test("short values match whole words only", () => {
+    const redactor = redactorFor(resolved("postgres", { itemName: "DB", fieldName: "password" }));
+    expect(redactor.redactText("psql postgresql://postgres@localhost")).toBe(
+      "psql postgresql://[redacted secret: DB/password]@localhost",
+    );
+    expect(redactor.redactText("PGPASSWORD=postgres")).toBe(
+      "PGPASSWORD=[redacted secret: DB/password]",
+    );
+  });
+
+  test("matches base64 wrapped at 64 characters", () => {
+    const long = "k".repeat(30) + SECRET + "q".repeat(30);
+    const wrapped = (
+      Buffer.from(long)
+        .toString("base64")
+        .match(/.{1,64}/gu) ?? []
+    ).join("\n");
+    const out = redactorFor(resolved(long)).redactText(wrapped);
+    expect(out).not.toContain(wrapped.split("\n")[1]);
+  });
+
+  test("redacts an error's cause, aggregated errors and string fields", () => {
+    const redactor = redactorFor(resolved(SECRET));
+    const cause = new Error(`inner ${SECRET}`);
+    const error = new Error("outer", { cause }) as Error & { stderr?: string };
+    error.stderr = `stderr ${SECRET}`;
+    const aggregate = new AggregateError([new Error(`one ${SECRET}`)], "many");
+    redactor.redactError(error);
+    redactor.redactError(aggregate);
+    expect(cause.message).toBe(`inner ${MARKER}`);
+    expect(error.stderr).toBe(`stderr ${MARKER}`);
+    expect(aggregate.errors[0].message).toBe(`one ${MARKER}`);
+    const frozen = Object.freeze(new Error(`frozen ${SECRET}`));
+    // A frozen error keeps its text instead of throwing.
+    expect(redactor.redactError(frozen)).toBe(frozen);
+    const cyclic = new Error(`cycle ${SECRET}`) as Error & { self?: unknown };
+    cyclic.self = { again: cyclic };
+    redactor.redactError(cyclic);
+    expect(cyclic.message).toBe(`cycle ${MARKER}`);
+  });
+
+  test("a stored copy is recognised only as the same chunk with matches replaced", () => {
+    const raw = `before ${SECRET} after`;
+    expect(isSecretRedactionOf(`before ${MARKER} after`, raw)).toBe(true);
+    expect(isSecretRedactionOf(raw, raw)).toBe(true);
+    expect(isSecretRedactionOf("after", raw)).toBe(false);
+    expect(isSecretRedactionOf("after", raw, { afterMarker: true })).toBe(true);
+    expect(isSecretRedactionOf("", raw, { afterMarker: true })).toBe(true);
+    expect(isSecretRedactionOf(MARKER, "anything else")).toBe(true);
+    expect(isSecretRedactionOf(`x${MARKER}`, raw)).toBe(false);
+    expect(isSecretRedactionOf(`before ${MARKER} other`, raw)).toBe(false);
+  });
+
   test("labels never contain braces", () => {
     expect(secretRedactionLabel({ itemName: `${OPEN}secret:x}}`, fieldName: "f" })).toBe(
       "secret:x/f",
@@ -196,8 +307,23 @@ describe("secret output redaction", () => {
       resolved(`fixture-secret-${index}-${"z".repeat(index % 7)}-value`),
     );
     const redactor = redactorFor(...values);
-    const line = "2026-12-05T10:00:00Z INFO request handled path=/v1/things status=200 ms=12\n";
-    const text = line.repeat(Math.ceil((1024 * 1024) / line.length));
+    // Varied text: log lines with changing fields and random base64.
+    let seed = 7;
+    const random = () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return seed;
+    };
+    const lines: string[] = [];
+    let size = 0;
+    while (size < 1024 * 1024) {
+      const line =
+        random() % 2
+          ? `2026-12-05T10:${random() % 60}:00Z INFO path=/v1/things/${random()} status=200 ms=${random() % 900}\n`
+          : `${Buffer.from(Array.from({ length: 57 }, () => random() & 255)).toString("base64")}\n`;
+      lines.push(line);
+      size += line.length;
+    }
+    const text = lines.join("");
     redactor.redactText(text);
     const runs: number[] = [];
     for (let run = 0; run < 5; run += 1) {

@@ -14,6 +14,7 @@ import {
 } from "@opengeni/vaults";
 import {
   bootstrapWorkspace,
+  configureStoredCommandOutputRedaction,
   createDb,
   createSession,
   listSessionSecretRedactions,
@@ -33,6 +34,7 @@ let accountId: string, workspaceId: string;
 
 beforeAll(async () => {
   configureSecretRedactionKey("test-environments-key");
+  configureStoredCommandOutputRedaction({ enabled: true });
   const acquired = await acquireSharedTestDatabase("session-secret-output-redactions");
   if (!acquired) throw new Error("Secret output redaction tests require PostgreSQL");
   shared = acquired;
@@ -52,6 +54,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   configureSecretRedactionKey(null);
+  configureStoredCommandOutputRedaction({ enabled: false });
   await client?.close();
   await shared?.release();
 }, 60_000);
@@ -182,7 +185,7 @@ test("a retry after the session learned a value accepts the copy stored before",
   expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([`a ${VALUE} b`, MARKER]);
 });
 
-test("a background command result's output hides a value split across two chunks", async () => {
+test("a value split across two frames: the stored second half and the result hide it", async () => {
   const scope = await newSession();
   await recordSessionSecretRedactions(client.db, scope, entries());
   const identity = await command(scope);
@@ -198,10 +201,73 @@ test("a background command result's output hides a value split across two chunks
     stream: "stdout",
     chunk: `${VALUE.slice(12)}\ndone\n`,
   });
+  // The first frame was stored before the rest arrived; the second frame is
+  // matched with the end of the first, so its half of the value is hidden.
+  expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([
+    `token=${VALUE.slice(0, 12)}`,
+    `${MARKER}\ndone\n`,
+  ]);
+  // A replay of both frames (completion collection) is accepted unchanged.
+  await appendSessionCommandOutput(client.db, {
+    ...identity,
+    chunkId: "op-frame:1",
+    stream: "stdout",
+    chunk: `token=${VALUE.slice(0, 12)}`,
+  });
+  await appendSessionCommandOutput(client.db, {
+    ...identity,
+    chunkId: "op-frame:2",
+    stream: "stdout",
+    chunk: `${VALUE.slice(12)}\ndone\n`,
+  });
   const output = await withSessionActivityRlsContext(client.db, identity, (tx) =>
     backgroundCommandResultOutputInTransaction(tx, identity),
   );
-  expect(output).toBe(`token=${MARKER}\ndone\n`);
+  expect(output).toBe(`token=${VALUE.slice(0, 12)}${MARKER}\ndone\n`);
+  expect(output).not.toContain(VALUE);
+});
+
+test("with stored-output redaction off, output is stored as captured", async () => {
+  configureStoredCommandOutputRedaction({ enabled: false });
+  try {
+    const scope = await newSession();
+    await recordSessionSecretRedactions(client.db, scope, entries());
+    const identity = await command(scope);
+    await appendSessionCommandOutput(client.db, {
+      ...identity,
+      chunkId: "op-frame:1",
+      stream: "stdout",
+      chunk: `a ${VALUE} b`,
+    });
+    expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([`a ${VALUE} b`]);
+    // The result handed to the agent still hides it.
+    const output = await withSessionActivityRlsContext(client.db, identity, (tx) =>
+      backgroundCommandResultOutputInTransaction(tx, identity),
+    );
+    expect(output).toBe(`a ${MARKER} b`);
+  } finally {
+    configureStoredCommandOutputRedaction({ enabled: true });
+  }
+});
+
+test("a replay from an older binary's unredacted copy, and a changed chunk", async () => {
+  const scope = await newSession();
+  await recordSessionSecretRedactions(client.db, scope, entries());
+  const identity = await command(scope);
+  const input = { ...identity, chunkId: "op-frame:1", stream: "stdout" as const };
+  configureStoredCommandOutputRedaction({ enabled: false });
+  try {
+    await appendSessionCommandOutput(client.db, { ...input, chunk: `a ${VALUE} b` });
+  } finally {
+    configureStoredCommandOutputRedaction({ enabled: true });
+  }
+  expect(await appendSessionCommandOutput(client.db, { ...input, chunk: `a ${VALUE} b` })).toEqual(
+    [],
+  );
+  // Text that merely ends the same way is not mistaken for a redaction.
+  await expect(
+    appendSessionCommandOutput(client.db, { ...input, chunk: `zz ${VALUE} b` }),
+  ).rejects.toThrow("retry changed the captured chunk");
 });
 
 test("without a server key nothing is recorded or redacted", async () => {
