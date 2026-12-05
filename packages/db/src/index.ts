@@ -1,5 +1,6 @@
 export * from "./billing-credit-notifications";
 export * from "./account-denial";
+export * from "./session-secret-output-redactions";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
