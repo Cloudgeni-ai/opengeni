@@ -29,6 +29,7 @@ import {
   type ClosedCode,
   type GatewayFrame,
   type HostFrame,
+  type InvalidOperation,
   type RefusedCode,
 } from "./compute-link-frames";
 import {
@@ -253,6 +254,9 @@ type Session = {
   reportedHandingOff: boolean;
   committedHandingOff: boolean;
   powerSyncing: boolean;
+  /** Whether an invalid operation was logged for this session already:
+   * the next ones are refused without a log line each. */
+  loggedInvalid: boolean;
   /** Frames for the host that wait for the link to take them (see
    * AgentLink.send), created on first use, and what they cost. */
   outbox: FrameQueue<Uint8Array> | null;
@@ -822,7 +826,7 @@ class AgentLink implements ApiWebSocketConnection {
       this.shutdown(CLOSE_PROTOCOL, "text frames are not allowed");
       return;
     }
-    let frame: HostFrame;
+    let frame: HostFrame | InvalidOperation;
     try {
       frame = decodeHostFrame(message instanceof Uint8Array ? message : new Uint8Array(message));
     } catch (error) {
@@ -836,6 +840,17 @@ class AgentLink implements ApiWebSocketConnection {
       // The payload is a view of the socket's buffer, and the NATS client
       // keeps it past this call: copy it.
       frame = { ...frame, payload: new Uint8Array(frame.payload) };
+    }
+    if (frame.t === "invalid" && frame.op === "open") {
+      // An open whose connection instance or ticket is out of bounds is
+      // refused at once as one that does not verify; a reused session
+      // number still ends the link, as for a valid open.
+      if (this.sessions.has(frame.s) || this.opening.has(frame.s)) {
+        this.shutdown(CLOSE_PROTOCOL, "session number reused");
+      } else {
+        this.refuse(frame.s, "invalid_ticket", frame.message);
+      }
+      return;
     }
     switch (frame.t) {
       case "open":
@@ -1148,7 +1163,7 @@ class AgentLink implements ApiWebSocketConnection {
   /** Keep a frame that arrived for a session whose open is under way. */
   private hold(
     opening: Opening,
-    frame: Exclude<HostFrame, { t: "open" | "close" }>,
+    frame: Exclude<HostFrame, { t: "open" | "close" }> | InvalidOperation,
     size: number,
   ): void {
     // The host sends nothing for a session after its close.
@@ -1376,6 +1391,7 @@ class AgentLink implements ApiWebSocketConnection {
       reportedHandingOff: false,
       committedHandingOff: false,
       powerSyncing: false,
+      loggedInvalid: false,
       outbox: null,
       outboxBytes: 0,
       sending: false,
@@ -1437,9 +1453,34 @@ class AgentLink implements ApiWebSocketConnection {
     }
   }
 
-  private apply(session: Session, frame: Exclude<HostFrame, { t: "open" | "close" }>): void {
+  private apply(
+    session: Session,
+    frame: Exclude<HostFrame, { t: "open" | "close" }> | InvalidOperation,
+  ): void {
     const scope = session.scope;
     switch (frame.t) {
+      case "invalid": {
+        // What the guest's agent sent does not fit the link: that one
+        // operation is refused, and the link and its other sessions go on.
+        if (!session.loggedInvalid) {
+          session.loggedInvalid = true;
+          this.gateway.options.logger?.warn("compute gateway: a host sent an invalid operation", {
+            errorCode: "compute_link_invalid_operation",
+            host: this.host,
+            sandboxId: session.sandboxId,
+            op: frame.op,
+            reason: frame.message,
+          });
+        }
+        this.send({
+          t: "error",
+          s: session.s,
+          code: "invalid",
+          message: `Invalid ${frame.op === "pub" ? "Publish" : "Subscription"}: ${frame.message}`,
+          ...(frame.sid === undefined ? {} : { sid: frame.sid }),
+        });
+        return;
+      }
       case "sub": {
         if (
           !maySubscribe(scope, frame.subject) ||
@@ -1725,7 +1766,7 @@ class AgentLink implements ApiWebSocketConnection {
  * arrived for it meanwhile, applied once it opens. */
 type Opening = {
   sandbox: string;
-  frames: Array<Exclude<HostFrame, { t: "open" | "close" }>>;
+  frames: Array<Exclude<HostFrame, { t: "open" | "close" }> | InvalidOperation>;
   bytes: number;
   /** More arrived than a session may hold: it ends once it opens. */
   overflowed: boolean;

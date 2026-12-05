@@ -4,7 +4,12 @@ import { recoveringRequest } from "../src/recovering-request";
 
 function transport() {
   const subscriptions = new Map<string, SubscriptionOptions>();
-  const publications: Array<{ subject: string; data: Uint8Array; reply: string }> = [];
+  const publications: Array<{
+    subject: string;
+    data: Uint8Array;
+    reply: string;
+    headers?: { get(name: string): string };
+  }> = [];
   const reconnects = new Set<(status: Status) => void>();
   let publishError: unknown;
   const connection = {
@@ -22,9 +27,13 @@ function transport() {
         },
       } as Subscription;
     },
-    publish(subject: string, data: Uint8Array, { reply }: { reply: string }) {
+    publish(
+      subject: string,
+      data: Uint8Array,
+      { reply, headers }: { reply: string; headers?: { get(name: string): string } },
+    ) {
       if (publishError) throw publishError;
-      publications.push({ subject, data, reply });
+      publications.push({ subject, data, reply, ...(headers ? { headers } : {}) });
     },
   } as unknown as NatsConnection;
   return {
@@ -137,6 +146,28 @@ describe("replay-safe request reconnect notifications", () => {
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
   });
+
+  for (const recovered of [false, true]) {
+    test(`sends its headers with every copy and says whether it ${recovered ? "resent" : "sent once"}`, async () => {
+      const fixture = transport();
+      const pending = recoveringRequest(
+        fixture.connection,
+        "exact.delivery",
+        new Uint8Array(),
+        { timeout: 60_000, resendOn: "exact.hello", headers: { "Opengeni-Answer-If-Full": "1" } },
+        fixture.onReconnect,
+      );
+      if (recovered) fixture.emit("exact.hello");
+      expect(fixture.publications).toHaveLength(recovered ? 2 : 1);
+      expect(
+        fixture.publications.every(
+          (message) => message.headers?.get("Opengeni-Answer-If-Full") === "1",
+        ),
+      ).toBe(true);
+      fixture.emit(fixture.publications[0]!.reply);
+      expect((await pending).resent).toBe(recovered);
+    });
+  }
 
   for (const recovered of [false, true]) {
     test(`no responder preserves ${recovered ? "uncertain" : "never-sent"} outcome`, async () => {

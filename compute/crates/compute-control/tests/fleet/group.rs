@@ -1472,3 +1472,71 @@ async fn a_host_whose_sandbox_stays_in_use_is_not_removed() {
         "{asked:?}"
     );
 }
+
+/// A sandbox given to a host by an adopt that never landed (the host
+/// failed it, or an older controller left it owned after a refusal) does
+/// not hold up that host's drain: the host holds nothing of it, so the
+/// drain clears its owner and the host is removed. Before, the drain
+/// counted it as left for as long as it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        // Long enough before a drain for the move below to go first.
+        Shrinking {
+            after: Duration::from_secs(3),
+            ..SHRINKING
+        },
+    )
+    .await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let first = FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await;
+    fleet.sees(&first).await;
+    let sandbox = fleet.create(json!({})).await;
+    let id = super::support::id(&sandbox);
+    assert!(first.holds(id).is_some());
+    let outgoing = fleet.host("hosts-a1b2").await;
+    // It fails the adopt, and the move's hand-off to undo it too, as an
+    // older controller's move left such a row.
+    outgoing.behave(|envelope| match envelope.request {
+        compute_protocol::host::Request::Adopt { .. }
+        | compute_protocol::host::Request::HandOff { .. } => {
+            Act::Reply(compute_protocol::host::Reply::Error {
+                code: compute_protocol::host::ErrorCode::Broken,
+                message: "failed".into(),
+            })
+        }
+        _ => Act::Ordinary,
+    });
+    let (status, failed) = fleet
+        .post(
+            &format!("/v1/sandboxes/{sandbox}/move"),
+            json!({ "to": "hosts-a1b2" }),
+        )
+        .await;
+    assert_ne!(status, 200, "{failed}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert_eq!(row["host"], "hosts-a1b2", "owned, never landed: {row}");
+    assert_eq!(outgoing.holds(id), None);
+    outgoing.behave(|_| Act::Ordinary);
+    let _other = FakeHost::start(&fleet, "hosts-e5f6", fuller).await;
+
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert!(row["host"].is_null(), "{row}");
+    let (status, woken) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{woken}");
+    assert_ne!(woken["host"], "hosts-a1b2", "{woken}");
+}
