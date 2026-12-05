@@ -40937,6 +40937,8 @@ async function selectSessionDiscoveryPageRows(
     snapshotRevision: string;
     updatedAfter: string | null;
     subjectId?: string;
+    /** Whose chats mineOnly keeps; defaults to subjectId. */
+    mineSubjectId?: string;
     authorizationScope?: SessionAuthorizationListScope;
     filters: NormalizedSessionDiscoveryFilters;
   },
@@ -40986,8 +40988,9 @@ async function selectSessionDiscoveryPageRows(
     authorizationFilters.push(notInArray(schema.sessions.status, ["failed", "cancelled"]));
   }
   if (options.filters.mineOnly) {
-    if (!options.subjectId) throw new Error("sessions_list mineOnly requires a caller identity");
-    authorizationFilters.push(sessionMineSql(options.subjectId));
+    const mineSubjectId = options.mineSubjectId ?? options.subjectId;
+    if (!mineSubjectId) throw new Error("sessions_list mineOnly requires a caller identity");
+    authorizationFilters.push(sessionMineSql(mineSubjectId));
   }
   if (options.filters.visibility) {
     authorizationFilters.push(
@@ -41566,6 +41569,9 @@ export async function listSessionDiscoverySummaries(
     subject?: WorkClaimSubjectFilter;
     /** The app's Mine filter (chats the caller started or prompted); needs subjectId. */
     mineOnly?: boolean;
+    /** The person mineOnly means when it is not subjectId: an agent attempt's
+     * calls carry the worker's subject, and Mine is the person its turn acts for. */
+    mineSubjectId?: string;
     visibility?: SessionDiscoveryVisibility;
     claimLimit?: number;
     /** Skip advisory claim reads on plain MCP browse or an operator-disabled rollout.
@@ -41681,6 +41687,7 @@ export async function listSessionDiscoverySummaries(
       snapshotRevision,
       updatedAfter,
       ...(options.subjectId ? { subjectId: options.subjectId } : {}),
+      ...(options.mineSubjectId ? { mineSubjectId: options.mineSubjectId } : {}),
       ...(options.authorizationScope ? { authorizationScope: options.authorizationScope } : {}),
       filters,
     });
