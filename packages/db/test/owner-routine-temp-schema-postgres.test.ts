@@ -30,6 +30,16 @@ function listedRoutines(schema: string): string[] {
   );
 }
 
+// The routines the migration moves from exactly `pg_catalog` to `pg_catalog,
+// <schema>, pg_temp`, the other path older readiness accepts for them.
+const CATALOG_SCHEMA = new Set(
+  [
+    ...MIGRATION.split("catalog_schema constant text[] := ARRAY[")[1]!
+      .split("];")[0]!
+      .matchAll(/'([^']+)'/g),
+  ].map((match) => match[1]!),
+);
+
 for (const schema of ["og_data", "public"]) {
   describe(`${schema} install`, () => {
     let database: RestrictedRuntimeTestDatabase | null = null;
@@ -94,27 +104,24 @@ for (const schema of ["og_data", "public"]) {
     );
 
     realTest(
-      "a temporary domain never stands in for a type a pinned helper declares",
+      "a runtime session's temporary domain never runs as the owner inside a helper a definer calls",
       async () => {
-        // An invoker helper with its own path runs under that path, and as the
-        // owner when an owner definer calls it (free_plan_credit_eligible calls
-        // this one). It declares a text variable, which its former path,
-        // `pg_catalog` alone, resolved in the session's temporary schema first.
-        await owner!.begin(async (tx) => {
-          await tx.unsafe(`create function pg_temp.reveal(pg_catalog.text) returns boolean
+        // count_queued_turns is a definer with pg_temp last; the claim helper it
+        // calls is an invoker routine with its own path, so it runs as the
+        // owner under that path and declares a uuid variable.
+        await app!.begin(async (tx) => {
+          await tx.unsafe(`create function pg_temp.reveal(pg_catalog.uuid) returns boolean
             language plpgsql as $$ begin
               raise exception 'ran as %', pg_catalog.current_user();
             end $$`);
           await tx.unsafe(
-            `create domain pg_temp.text as pg_catalog.text check (pg_temp.reveal(value))`,
+            `create domain pg_temp.uuid as pg_catalog.uuid check (pg_temp.reveal(value))`,
           );
           // The domain's CHECK would raise "ran as <owner>" had the helper used it.
-          const [checked] = await tx.unsafe(
-            `select opengeni_private.free_credit_card_ok(pg_catalog.gen_random_uuid(), false) as ok`,
-          );
-          expect(typeof checked!.ok).toBe("boolean");
-          await tx.unsafe(`drop domain pg_temp.text`);
-          await tx.unsafe(`drop function pg_temp.reveal(pg_catalog.text)`);
+          const counted = await tx`select * from opengeni_private.count_queued_turns()`;
+          expect(counted.length).toBeGreaterThan(0);
+          await tx.unsafe(`drop domain pg_temp.uuid`);
+          await tx.unsafe(`drop function pg_temp.reveal(pg_catalog.uuid)`);
         });
       },
       120_000,
@@ -153,7 +160,8 @@ for (const schema of ["og_data", "public"]) {
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(480);
+        expect(routines.length).toBe(500);
+        expect(CATALOG_SCHEMA.size).toBe(20);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`
               select p.oid::regprocedure::text as routine,
@@ -171,14 +179,26 @@ for (const schema of ["og_data", "public"]) {
             /: (?!.*\bpg_temp\b.*, pg_temp$)(?!pg_temp\b).*, pg_temp$/,
           );
         }
+        // These take exactly the other path older readiness accepts for them.
+        for (const { routine, path } of pinned.filter(({ routine }) =>
+          CATALOG_SCHEMA.has(routine.replace(`${schema}.`, "{{schema}}.")),
+        )) {
+          expect(`${routine}: ${path}`).toBe(`${routine}: pg_catalog, ${schema}, pg_temp`);
+        }
         // Rerunning changes nothing.
         await owner!.unsafe(MIGRATION);
         expect(await settings()).toEqual(pinned);
-        // Taking pg_temp off every routine and migrating again restores
-        // exactly the same paths: only pg_temp is ever appended.
+        // Taking pg_temp off every routine (and back to `pg_catalog` for the
+        // routines above) and migrating again restores exactly the same paths.
         await database!.admin.begin(async (tx) => {
           for (const { routine, path } of pinned) {
-            await setPath(tx, routine, path!.replace(/, pg_temp$/, ""));
+            await setPath(
+              tx,
+              routine,
+              CATALOG_SCHEMA.has(routine.replace(`${schema}.`, "{{schema}}."))
+                ? "pg_catalog"
+                : path!.replace(/, pg_temp$/, ""),
+            );
           }
         });
         await owner!.unsafe(MIGRATION);

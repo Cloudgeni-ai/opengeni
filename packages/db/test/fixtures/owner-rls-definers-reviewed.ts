@@ -251,8 +251,8 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 // that pin a path) whose search_path is still exactly `pg_catalog`, without
 // pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
 // releases before 1858_owner_routines_temp_schema_last requires that exact path
-// for these maintenance probes, due checks, capability predicates and helpers,
-// so a rolling migration cannot change it yet; readiness since then accepts
+// for these due checks, capability predicates and one helper, so a rolling
+// migration cannot change it yet (issue #8523); readiness since then accepts
 // `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Once both
 // scripts/runtime-posture-baseline.json and production's live revision include
 // pinsCatalogSearchPath, pin them with one rolling migration and delete this
@@ -276,24 +276,6 @@ export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "opengeni_private.list_stale_compute_sandbox_enrollments(uuid)",
   "opengeni_private.list_subscription_plan_maintenance_accounts(integer)",
   "opengeni_private.maintenance_claim_active(text,text)",
-  "opengeni_private.maintenance_claim_open(text)",
-  "opengeni_private.maintenance_probe_browser_sessions_sync()",
-  "opengeni_private.maintenance_probe_enrollments_sync()",
-  "opengeni_private.maintenance_probe_output_runner_eligible_v1(uuid,uuid,text)",
-  "opengeni_private.maintenance_probe_rig_changes_sync()",
-  "opengeni_private.maintenance_probe_rig_versions_sync()",
-  "opengeni_private.maintenance_probe_sandbox_checkpoint_artifacts_sync()",
-  "opengeni_private.maintenance_probe_sandbox_lease_holders_sync()",
-  "opengeni_private.maintenance_probe_sandbox_leases_sync()",
-  "opengeni_private.maintenance_probe_sandbox_retained_processes_sync()",
-  "opengeni_private.maintenance_probe_sandbox_workspace_mutation_admissions_sync()",
-  "opengeni_private.maintenance_probe_session_background_commands_sync()",
-  "opengeni_private.maintenance_probe_session_list_snapshots_sync()",
-  "opengeni_private.maintenance_probe_session_system_update_outbox_sync()",
-  "opengeni_private.maintenance_probe_session_turns_sync()",
-  "opengeni_private.maintenance_probe_session_workflow_wake_outbox_sync()",
-  "opengeni_private.maintenance_probe_sessions_sync()",
-  "opengeni_private.maintenance_probe_site_auth_connections_sync()",
   "opengeni_private.maintenance_title_event_visible(text,uuid)",
   "opengeni_private.sandbox_checkpoint_artifact_gc_due_v1(bigint)",
   "opengeni_private.sandbox_ended_epoch_blockers_due_v1()",
@@ -305,8 +287,6 @@ export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "opengeni_private.site_auth_maintenance_due_v1(bigint)",
   "opengeni_private.subscription_plan_free_anniversary(timestamp with time zone,timestamp with time zone)",
   "opengeni_private.terminal_retained_processes_due_v1()",
-  "opengeni_private.validate_sandbox_checkpoint_artifact_refs()",
-  "opengeni_private.validate_sandbox_checkpoint_refs()",
 ]);
 
 // Routines that open a maintenance claim or the fence inventory and also

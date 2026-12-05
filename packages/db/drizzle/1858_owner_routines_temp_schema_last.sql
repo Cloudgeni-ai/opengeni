@@ -1,8 +1,9 @@
 -- deployment-mode: rolling
 -- Pin pg_temp last on the search_path of older routines owned by the
 -- migration owner: 233 SECURITY DEFINER routines, 150 invoker helpers and
--- trigger functions that pin a path, and 97 PL/pgSQL invoker routines that
--- pin none. Unless pg_temp is listed last, PostgreSQL resolves table,
+-- trigger functions that pin a path, 97 PL/pgSQL invoker routines that pin
+-- none, and 20 maintenance-probe routines (below). Unless pg_temp is listed
+-- last, PostgreSQL resolves table,
 -- view and type names in the calling session's temporary schema first. A
 -- session that can create temporary objects could then put its own table,
 -- view or domain in place of one these routines name, and a view or a domain
@@ -28,7 +29,16 @@
 -- built-in objects, schema-qualify the rest and never read the path.
 -- SQL-language routines without a path are not listed: PostgreSQL 17 resolves
 -- their names on each call, under the calling definer's pinned path, and a
--- SET clause would stop the planner inlining them.
+-- SET clause would stop the planner inlining them. (PostgreSQL 18 caches
+-- their plans but plans again when the search path changes.)
+--
+-- Older readiness requires the 20 maintenance-probe routines (the probe
+-- triggers, maintenance_claim_open, the output-runner check and the
+-- checkpoint reference validators) to pin exactly `pg_catalog` or exactly
+-- `pg_catalog, <data schema>, pg_temp`, so they get the second. Their bodies
+-- qualify every table; the one function they call by bare name that also
+-- exists in the data schema, gen_random_uuid(), has the same signature in
+-- pg_catalog, which comes first.
 --
 -- Only proconfig changes: no body, owner, ACL, volatility or signature.
 -- ALTER ROUTINE locks only the routine's catalog row; statements already
@@ -44,10 +54,9 @@
 -- listed here (runtime-posture-compatibility-postgres.test.ts runs the
 -- baseline's and live production's checks against this schema; the others
 -- were checked the same way by hand). Those releases still require exactly
--- `pg_catalog` for 44 definers (maintenance probes, due checks and capability
--- predicates) and three helpers, among them maintenance_claim_open(text), so
--- those are not listed: this release's readiness accepts
--- both forms, and a later migration pins them once production runs it
+-- `pg_catalog` for 26 definers (due checks and capability predicates) and one
+-- helper, so those are not listed: this release's readiness accepts both
+-- forms, and a later migration pins them once production runs it
 -- (OWNER_ROUTINES_TEMP_PATH_PENDING in owner-rls-definers-reviewed.ts).
 DO $migration$
 DECLARE
@@ -545,6 +554,30 @@ DECLARE
     'opengeni_private.validate_sandbox_pty_process_v2()',
     'opengeni_private.validate_session_parent_turn()'
   ];
+  -- Routines older readiness requires to pin exactly pg_catalog or exactly
+  -- pg_catalog, the data schema and pg_temp: they get the second.
+  catalog_schema constant text[] := ARRAY[
+    'opengeni_private.maintenance_claim_open(text)',
+    'opengeni_private.maintenance_probe_browser_sessions_sync()',
+    'opengeni_private.maintenance_probe_enrollments_sync()',
+    'opengeni_private.maintenance_probe_output_runner_eligible_v1(uuid,uuid,text)',
+    'opengeni_private.maintenance_probe_rig_changes_sync()',
+    'opengeni_private.maintenance_probe_rig_versions_sync()',
+    'opengeni_private.maintenance_probe_sandbox_checkpoint_artifacts_sync()',
+    'opengeni_private.maintenance_probe_sandbox_lease_holders_sync()',
+    'opengeni_private.maintenance_probe_sandbox_leases_sync()',
+    'opengeni_private.maintenance_probe_sandbox_retained_processes_sync()',
+    'opengeni_private.maintenance_probe_sandbox_workspace_mutation_admissions_sync()',
+    'opengeni_private.maintenance_probe_session_background_commands_sync()',
+    'opengeni_private.maintenance_probe_session_list_snapshots_sync()',
+    'opengeni_private.maintenance_probe_session_system_update_outbox_sync()',
+    'opengeni_private.maintenance_probe_session_turns_sync()',
+    'opengeni_private.maintenance_probe_session_workflow_wake_outbox_sync()',
+    'opengeni_private.maintenance_probe_sessions_sync()',
+    'opengeni_private.maintenance_probe_site_auth_connections_sync()',
+    'opengeni_private.validate_sandbox_checkpoint_artifact_refs()',
+    'opengeni_private.validate_sandbox_checkpoint_refs()'
+  ];
   signature text;
   kind text;
   resolved text;
@@ -571,6 +604,8 @@ BEGIN
     SELECT listed.signature, 'helper' FROM pg_catalog.unnest(helpers) listed(signature)
     UNION ALL
     SELECT listed.signature, 'unpinned' FROM pg_catalog.unnest(unpinned) listed(signature)
+    UNION ALL
+    SELECT listed.signature, 'catalog_schema' FROM pg_catalog.unnest(catalog_schema) listed(signature)
   LOOP
     resolved := pg_catalog.replace(
       signature, '{{schema}}.', pg_catalog.quote_ident(data_schema) || '.');
@@ -582,7 +617,8 @@ BEGIN
     END IF;
     IF NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc p
-      WHERE p.oid = routine AND p.prosecdef = (kind = 'definer') AND p.proowner = owner_oid
+      WHERE p.oid = routine AND p.proowner = owner_oid
+        AND (kind = 'catalog_schema' OR p.prosecdef = (kind = 'definer'))
     ) THEN
       RAISE WARNING '% is no longer % owned by the migration owner; left alone', resolved,
         CASE WHEN kind = 'definer' THEN 'a SECURITY DEFINER' ELSE 'a SECURITY INVOKER routine' END;
@@ -592,7 +628,7 @@ BEGIN
     SELECT pg_catalog.substr(setting, 13) INTO current_path
     FROM pg_catalog.pg_proc p, pg_catalog.unnest(p.proconfig) setting
     WHERE p.oid = routine AND setting LIKE 'search_path=%';
-    IF current_path IS NULL AND kind = 'helper' THEN
+    IF current_path IS NULL AND kind IN ('helper', 'catalog_schema') THEN
       RAISE WARNING '% no longer pins a search_path; left alone', resolved;
       skipped := skipped + 1;
       CONTINUE;
@@ -633,6 +669,11 @@ BEGIN
         skipped := skipped + 1;
         CONTINUE;
       END IF;
+      IF kind = 'catalog_schema' AND entries <> ARRAY['pg_catalog'] THEN
+        RAISE WARNING '% no longer pins exactly pg_catalog: %; left alone', resolved, current_path;
+        skipped := skipped + 1;
+        CONTINUE;
+      END IF;
     END IF;
     statements := statements || pg_catalog.format(
       'ALTER ROUTINE %I.%I(%s) SET search_path FROM CURRENT',
@@ -642,7 +683,7 @@ BEGIN
       pg_catalog.pg_get_function_identity_arguments(routine)
     );
     paths := paths || CASE
-      WHEN current_path IS NULL
+      WHEN current_path IS NULL OR kind = 'catalog_schema'
         THEN pg_catalog.format('pg_catalog, %I, pg_temp', data_schema)
       ELSE current_path || ', pg_temp'
     END;
