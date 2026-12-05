@@ -234,6 +234,14 @@ test("a pasted webhook waiting for its secret can be picked, and a short secret 
     "Paste the signing secret Linear shows.",
   );
   expect(agentTriggerSecretIssue("lin_wh_0123456789", setup)).toBeUndefined();
+  // An app that can't sign shows no secret: the person pastes the one they added to the URL.
+  expect(
+    agentTriggerSecretIssue("short", {
+      app: "Azure Monitor",
+      secretName: "secret",
+      ownSecret: true,
+    }),
+  ).toBe("Paste the secret you added to the URL.");
 });
 
 test("the picker offers a schedule, the person's sources and every kind they can still add", () => {
@@ -258,6 +266,7 @@ test("the picker offers a schedule, the person's sources and every kind they can
   expect(setupOf("new:linear")).toBe("create_pasted");
   expect(setupOf("new:sentry")).toBe("create_pasted");
   expect(setupOf("new:tailscale")).toBe("create_pasted");
+  expect(setupOf("new:azure-monitor")).toBe("create_pasted");
   expect(setupOf("new:mcp")).toBe("add_source");
   expect(setupOf("new:gmail")).toBe("add_source");
   expect(options.find((option) => option.key === "new:webhook")?.label).toBe("Create a webhook");

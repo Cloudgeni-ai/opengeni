@@ -44695,6 +44695,7 @@
       "eventSourceChoiceName": "value",
       "eventSourceChoiceOf": "value",
       "eventSourceChoices": "value",
+      "eventSourceChoiceSecretIsOwn": "value",
       "eventSourceFitsTemplate": "value",
       "eventSourceKindLabel": "value",
       "eventSourceLogoResolver": "value",

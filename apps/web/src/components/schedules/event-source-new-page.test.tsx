@@ -106,3 +106,38 @@ test("with GitHub connected, the page adds the source", async () => {
   expect(buttons(container)).toContain("Add GitHub");
   expect(buttons(container)).not.toContain("Connect GitHub");
 });
+
+async function renderKind(kind?: string) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(<EventSourceNewPage workspaceId={WORKSPACE_ID} kind={kind} />);
+    await flush();
+  });
+  return container;
+}
+
+test("Azure Monitor is offered by name and says its secret is the person's own", async () => {
+  const picker = await renderKind();
+  expect(picker.textContent).toContain("Azure Monitor");
+  expect(picker.querySelector('a[href="/sources/new?kind=azure-monitor"]')).not.toBeNull();
+  await act(async () => root!.unmount());
+  root = null;
+  document.body.innerHTML = "";
+
+  const form = await renderKind("azure-monitor");
+  expect(buttons(form)).toContain("Add Azure Monitor");
+  // An action group can't sign, so no secret is shown to paste back.
+  expect(form.textContent).toContain(
+    "Next you get a URL to give Azure Monitor, with a secret of your own added to it.",
+  );
+  expect(form.textContent).not.toContain("paste back the secret it shows");
+});
+
+test("an app that signs still says to paste back the secret it shows", async () => {
+  const form = await renderKind("sentry");
+  expect(form.textContent).toContain(
+    "Next you get a URL to paste into Sentry, then paste back the secret it shows.",
+  );
+});

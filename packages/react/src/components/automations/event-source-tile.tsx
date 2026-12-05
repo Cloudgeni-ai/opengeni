@@ -22,7 +22,8 @@ export type EventSourceLogoSubject = Pick<EventSource, "kind" | "adapter" | "nam
 
 /**
  * Logos from a capability catalog: the app's own logo for GitHub, Slack,
- * Gmail, Linear, Sentry and apps with a webhook preset such as Tailscale, and
+ * Gmail, Linear, Sentry and apps with a webhook preset such as Tailscale or
+ * Azure Monitor, and
  * the MCP server's logo for an MCP source.
  * Build it once per catalog.
  */
