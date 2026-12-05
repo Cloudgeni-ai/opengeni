@@ -1500,7 +1500,7 @@ through `opengeni_host_export.host_export_claim_analytics_sidecars(kind,
 consumer, lease)` in the same transaction as the claim, and `createHostExportPump`
 sinks receive them on each `HostEventExport` / `HostUsageExport`. The fields are
 optional on the wire; rows enqueued before the migration export them as null.
-Migration `1731_turn_failure_analytics_sidecars.sql` adds
+Migration `1748_turn_failure_analytics_sidecars.sql` adds
 `opengeni_host_export.host_export_claim_failure_sidecars(kind, consumer, lease)`
 on the same pattern: one row per leased cursor with `failure_code`,
 `failure_origin` and `failure_recovery`, non-null only on `turn.failed` rows and

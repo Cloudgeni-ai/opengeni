@@ -28,7 +28,7 @@ BEGIN
   EXECUTE pg_catalog.replace($definition$
 CREATE FUNCTION opengeni_host_export.host_export_claim_failure_sidecars(p_export_kind text, p_consumer_id text, p_lease_token uuid) RETURNS TABLE(export_cursor bigint, failure_code text, failure_origin text, failure_recovery text)
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $body$
     DECLARE
       v_consumer {{schema}}.host_export_consumers%ROWTYPE;
