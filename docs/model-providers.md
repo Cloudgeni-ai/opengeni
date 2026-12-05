@@ -297,6 +297,10 @@ key for that turn. Revocation or an identity mismatch fails closed. Missing
 customer connections never fall back to deployment credentials. Customer routes
 use conservative text/function capabilities; hosted tools and reasoning controls
 are not enabled implicitly for an arbitrary Azure deployment name.
+A model whose price basis is a reviewed GPT model takes that model's image
+input, structured output and reasoning-effort control (the deployment's allowed
+efforts and default, sent as `reasoning.effort`), as the deployment's own GPT
+models do. The model name itself is never used to infer capabilities.
 
 #### A workspace's own OpenAI-compatible endpoint
 

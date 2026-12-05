@@ -8096,21 +8096,24 @@ function legacyModelCapabilities(
  * deployment name is arbitrary, so nothing is inferred from it: the model
  * takes the reviewed capabilities of the catalogue model it is priced as
  * (an Azure deployment's base model). A reviewed GPT model brings image
- * input and JSON-schema output, which the Responses wire sends natively as
- * `input_image` and `text.format`. Without a basis, with an explicit rate
- * instead, or with a basis outside the reviewed families, the conservative
- * text-only declaration stays.
+ * input, JSON-schema output and reasoning-effort control, which the Responses
+ * wire sends natively as `input_image`, `text.format` and `reasoning.effort`,
+ * as for the deployment's own GPT models. Without a basis, with an explicit
+ * rate instead, or with a basis outside the reviewed families, the
+ * conservative text-only declaration stays (reasoning control only where the
+ * route declares it, as an organization Azure deployment does).
  */
 function directOpenAIModelCapabilities(
   settings: Settings,
   input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
 ): ModelCapabilitiesV1 {
+  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
+  const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
   const capabilities = legacyModelCapabilities(settings, {
-    reasoningEffort: input.reasoningEffort,
+    reasoningEffort: input.reasoningEffort || reviewed,
     hostedWebSearch: false,
   });
-  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
-  if (!basis || !isReviewedGptVisionModel(basis)) return capabilities;
+  if (!reviewed) return capabilities;
   return normalizeCapabilities({
     ...capabilities,
     inputModalities: ["text", "image"],
