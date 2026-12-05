@@ -252,8 +252,11 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 // pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
 // releases before 1866_owner_routines_temp_schema_last requires that exact path
 // for these due checks, capability predicates and one helper, so a rolling
-// migration cannot change it yet (issue #8523); readiness since then accepts
-// `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Once both
+// migration cannot change it yet; readiness since then accepts
+// `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Until then each body names
+// every type and table with its schema
+// (1867_owner_definer_bodies_name_types_by_schema), so nothing in it is looked
+// up in the caller's temporary schema; the guard checks that too. Once both
 // scripts/runtime-posture-baseline.json and production's live revision include
 // pinsCatalogSearchPath, pin them with one rolling migration and delete this
 // list. Have that migration sweep every owner routine whose path still lacks

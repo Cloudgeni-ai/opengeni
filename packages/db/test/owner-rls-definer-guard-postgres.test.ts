@@ -294,6 +294,96 @@ function listsTempLast(setting: string | null): boolean {
   );
 }
 
+type Token = { kind: "word" | "quoted" | "string" | "symbol"; text: string };
+
+// Comments, dollar-quote delimiters (their content is lexed as code), string
+// literals, quoted identifiers, words, then any other single symbol.
+const LEXEME =
+  /(--[^\n]*|\/\*[\s\S]*?\*\/|\s+)|(\$[A-Za-z_]*\$)|([Ee]?'(?:[^']|'')*')|("(?:[^"]|"")*")|([A-Za-z_][A-Za-z0-9_$]*)|(::|[\s\S])/gy;
+
+function tokens(source: string): Token[] {
+  const out: Token[] = [];
+  LEXEME.lastIndex = 0;
+  for (let match = LEXEME.exec(source); match; match = LEXEME.exec(source)) {
+    if (match[1] !== undefined || match[2] !== undefined) continue;
+    if (match[3] !== undefined) {
+      const literal = match[3].replace(/^[Ee]/, "");
+      out.push({ kind: "string", text: literal.slice(1, -1).replaceAll("''", "'") });
+    } else if (match[4] !== undefined) {
+      out.push({ kind: "quoted", text: match[4].slice(1, -1).replaceAll('""', '"') });
+    } else if (match[5] !== undefined) {
+      out.push({ kind: "word", text: match[5].toLowerCase() });
+    } else {
+      out.push({ kind: "symbol", text: match[6]! });
+    }
+  }
+  return out;
+}
+
+// Type names the grammar maps straight to pg_catalog types, and the keyword
+// ANY, which is also a pseudo-type's name. None is looked up through the path.
+const KEYWORD_TYPES = new Set([
+  "any",
+  "bigint",
+  "bit",
+  "boolean",
+  "char",
+  "character",
+  "dec",
+  "decimal",
+  "double",
+  "float",
+  "int",
+  "integer",
+  "interval",
+  "nchar",
+  "numeric",
+  "real",
+  "smallint",
+  "time",
+  "timestamp",
+  "varchar",
+]);
+
+/**
+ * Names a routine body leaves to the search path that the caller's temporary
+ * schema could supply: any unqualified word naming a pg_catalog type or
+ * relation (functions and operators are never looked up there), and a string
+ * literal without a schema that is cast to regclass or regtype or passed to
+ * to_regclass or to_regtype. Comments are ignored; dynamic SQL in literals is not read.
+ */
+function namesThroughPath(source: string, catalogNames: ReadonlySet<string>): string[] {
+  const list = tokens(source);
+  const hits = new Set<string>();
+  const nameAt = (index: number): string | undefined => {
+    const token = list[index];
+    if (token?.kind !== "word") return undefined;
+    return token.text;
+  };
+  list.forEach((token, index) => {
+    const before = list[index - 1];
+    const after = list[index + 1];
+    if (token.kind === "word" || token.kind === "quoted") {
+      if (before?.text === "." || after?.text === ".") return;
+      if (token.kind === "word" && KEYWORD_TYPES.has(token.text)) return;
+      if (catalogNames.has(token.text)) hits.add(token.text);
+      return;
+    }
+    if (token.kind !== "string" || token.text.includes(".")) return;
+    let castIndex = index + 2;
+    if (nameAt(castIndex) === "pg_catalog" && list[castIndex + 1]?.text === ".") castIndex += 2;
+    const castTo = after?.text === "::" ? nameAt(castIndex) : undefined;
+    const callee = before?.text === "(" ? nameAt(index - 2) : undefined;
+    if (
+      (castTo !== undefined && ["regclass", "regtype"].includes(castTo)) ||
+      (callee !== undefined && ["to_regclass", "to_regtype"].includes(callee))
+    ) {
+      hits.add(`'${token.text}'`);
+    }
+  });
+  return [...hits].sort();
+}
+
 test("owner routines never resolve a name through the caller's temporary schema", async () => {
   const { schema } = await catalog();
   // Unless search_path is pinned and lists pg_temp last, PostgreSQL searches
@@ -337,6 +427,33 @@ test("owner routines never resolve a name through the caller's temporary schema"
       .filter((routine) => routine.searchPath !== "pg_catalog")
       .map((routine) => `${routine.signature}: ${routine.searchPath}`),
   ).toEqual([]);
+  // With exactly `pg_catalog`, the temporary schema is still searched first
+  // for tables, views and types, so a pending routine's body must name each
+  // one with its schema (1867_owner_definer_bodies_name_types_by_schema):
+  // write pg_catalog.uuid, ::pg_catalog.text, 'schema.table'::regclass.
+  const catalogNames = await shared.admin<{ name: string }[]>`
+    select typname::text as name from pg_type where typnamespace = 'pg_catalog'::regnamespace
+    union select relname::text from pg_class where relnamespace = 'pg_catalog'::regnamespace`;
+  const names = new Set(catalogNames.map((row) => row.name));
+  const bodies = await shared.admin<{ signature: string; source: string }[]>`
+    select format('%s.%s(%s)',
+        case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
+        array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
+        as signature,
+      p.prosrc as source
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'`;
+  const pendingBodies = bodies.filter((body) =>
+    OWNER_ROUTINES_TEMP_PATH_PENDING.has(body.signature),
+  );
+  expect(pendingBodies.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size);
+  expect(
+    Object.fromEntries(
+      pendingBodies
+        .map((body) => [body.signature, namesThroughPath(body.source, names)] as const)
+        .filter(([, hits]) => hits.length > 0),
+    ),
+  ).toEqual({});
 }, 60_000);
 
 test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
@@ -348,4 +465,21 @@ test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
   expect(listsTempLast("pg_catalog,pg_temp,public")).toBe(false);
   expect(listsTempLast("pg_temp, pg_catalog, pg_temp")).toBe(false);
   expect(listsTempLast(null)).toBe(false);
+});
+
+test("the temporary-schema rule finds names a body leaves to the search path", () => {
+  const names = new Set(["any", "pg_class", "text", "uuid"]);
+  const find = (source: string) => namesThroughPath(source, names);
+  expect(find("DECLARE v uuid; BEGIN RETURN x::text; END")).toEqual(["text", "uuid"]);
+  expect(find("DECLARE v pg_catalog.uuid; BEGIN RETURN x::pg_catalog.text; END")).toEqual([]);
+  expect(find('SELECT "uuid" FROM pg_class')).toEqual(["pg_class", "uuid"]);
+  expect(find("SELECT t.uuid, t.text FROM pg_catalog.pg_class t")).toEqual([]);
+  expect(find("-- uuid\n/* text */ SELECT 'uuid', $$x$$, 1 = ANY(y), n::integer")).toEqual([]);
+  expect(
+    find("SELECT 'sessions'::regclass, to_regclass('jobs'), 'pg_class'::pg_catalog.regtype"),
+  ).toEqual(["'jobs'", "'pg_class'", "'sessions'"]);
+  expect(
+    find("SELECT 'public.sessions'::pg_catalog.regclass, pg_catalog.to_regtype('x.y')"),
+  ).toEqual([]);
+  expect(find("SELECT E'it''s'::text")).toEqual(["text"]);
 });
