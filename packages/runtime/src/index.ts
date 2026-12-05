@@ -7607,12 +7607,18 @@ export async function prepareAgentTools(
       if (failed instanceof PrefixedMcpServer) {
         failed.releaseAggregateBudget();
         const error = connected.errors.get(failed);
+        const unreachable =
+          !setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error);
         unavailableMcpServers.set(
           failed.registryId,
-          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId)),
+          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId), {
+            ...(failed.destinationPolicyFailure?.reason
+              ? { destinationPolicyReason: failed.destinationPolicyFailure.reason }
+              : {}),
+            unreachable,
+          }),
         );
-        if (!setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error))
-          unreachableMcpServers.add(failed.registryId);
+        if (unreachable) unreachableMcpServers.add(failed.registryId);
       }
       if (
         !(failed instanceof PrefixedMcpServer) ||
@@ -9891,6 +9897,8 @@ export function mcpUnavailableReason(
   phase: "connect" | "list",
   /** The credential refusal behind the failure, when its setup had one. */
   authNeededReason?: ToolAuthNeededPayload["reason"],
+  /** What the transport knew about the address, when the request never got an answer. */
+  address: { destinationPolicyReason?: DestinationPolicyReason; unreachable?: boolean } = {},
 ): string {
   const what = phase === "connect" ? "could not connect" : "connected but could not list its tools";
   if (authNeededReason) return `${what}: ${mcpSetupAuthNeededReason(authNeededReason)}.`;
@@ -9911,6 +9919,14 @@ export function mcpUnavailableReason(
     fields.causeNumber <= 599
       ? fields.causeNumber
       : undefined);
+  // An HTTP or JSON-RPC answer means the address was reached, whatever the
+  // transport's retry classification says.
+  const answered = status !== undefined || fields.causeName === "McpError";
+  const addressReason = mcpAddressUnavailableReason({
+    ...address,
+    unreachable: address.unreachable === true && !answered,
+  });
+  if (addressReason) return `${what}: ${addressReason}.`;
   const code =
     fields.causeCode ??
     (fields.causeNumber === undefined || fields.causeNumber === status
@@ -9929,6 +9945,26 @@ export function mcpUnavailableReason(
         ? "; this may be temporary"
         : "";
   return `${what}${detail ? ` (${detail})` : ""}${next}`;
+}
+
+/**
+ * Why the connector's address gave no answer, in plain words. None of these
+ * is a credential problem: the connection stays as it is and every turn tries
+ * the address again, so the model must not send the person to reconnect.
+ */
+function mcpAddressUnavailableReason(address: {
+  destinationPolicyReason?: DestinationPolicyReason;
+  unreachable?: boolean;
+}): string | undefined {
+  const reason = address.destinationPolicyReason;
+  const refusal = mcpDestinationRefusal(reason);
+  if (reason === "dns_failed" || refusal === "unresolvable")
+    return "this deployment could not find the connector's address (its DNS lookup failed). This is not a sign-in problem and nothing needs reconnecting: the address is tried again automatically on every turn, so it works again by itself once it can be found";
+  if (refusal === "blocked")
+    return "this deployment's network rules do not allow the connector's address. This is not a sign-in problem: whoever manages this deployment can allow the address, and it is tried again automatically on every turn";
+  if (address.unreachable)
+    return "the connector's address could not be reached (the connection was refused or timed out). This is not a sign-in problem and nothing needs reconnecting: it is tried again automatically on every turn";
+  return undefined;
 }
 
 type McpTransportError = Error & {
@@ -11784,7 +11820,14 @@ export class PrefixedMcpServer implements MCPServer {
         this.registryId,
         tooLarge
           ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
-          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId)),
+          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId), {
+              ...(this.destinationPolicyFailure?.reason
+                ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
+                : {}),
+              unreachable:
+                !this.setupAuthNeededReasons?.has(this.registryId) &&
+                isMcpServerUnreachableError(error),
+            }),
       );
       if (
         !tooLarge &&
