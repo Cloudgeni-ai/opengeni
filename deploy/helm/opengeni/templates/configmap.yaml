@@ -41,6 +41,22 @@ data:
   {{- else if .Values.nats.url }}
   OPENGENI_NATS_URL: {{ .Values.nats.url | quote }}
   {{- end }}
+  {{- if .Values.appRuntime.enabled }}
+  # Self-hosted app runtime (docs/self-hosted-app-runtime.md): Site SQL, live
+  # hints and app server code on this release's gateway. The gateway secret is
+  # OPENGENI_SITES_GATEWAY_SECRET in the runtime Secret.
+  {{- $appRuntimeSettings := dict
+    "OPENGENI_SITES_DOMAIN" .Values.appRuntime.sitesDomain
+    "OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN" (printf "http://%s-app-runtime.%s.svc:8080" (include "opengeni.fullname" .) .Release.Namespace)
+    "OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED" "true"
+    "OPENGENI_SITES_LIVE_ENABLED" "true"
+    "OPENGENI_SITES_SERVER_CODE_ENABLED" (toString .Values.appRuntime.serverCode.enabled) }}
+  {{- range $key := keys $appRuntimeSettings | sortAlpha }}
+  {{- if not (hasKey $.Values.config $key) }}
+  {{ $key }}: {{ index $appRuntimeSettings $key | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
   {{- if ((.Values.observability).otel).enabled }}
   OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "opengeni.fullname" .)) ((.Values.observability).otel).endpoint | quote }}
   {{- end }}

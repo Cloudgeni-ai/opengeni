@@ -69,6 +69,9 @@ export { SiteLive } from "./site-live";
 /** The loopback entrypoint loaded app server code calls back through (`ctx.exports.AppServerHost`). */
 export { AppServerHost } from "./app-server";
 
+/** The self-hosted gateway's health path (`runtime/supervisor.ts`). */
+const SELF_HOSTED_HEALTH_PATH = "/_og/health";
+
 function plain(status: number, body: string, headers: HeadersInit = {}): Response {
   const out = applySecurityHeaders(new Headers(headers), { noindex: true, hsts: false });
   out.set("Content-Type", "text/plain; charset=utf-8");
@@ -139,6 +142,10 @@ export async function handleRequest(
     return plain(500, "App gateway is not configured.\n");
   }
   const url = new URL(request.url);
+  // workerd takes the scheme from the ingress's X-Forwarded-Proto, which
+  // some ingresses (Traefik) set to `wss` for a WebSocket over TLS.
+  if (url.protocol === "wss:") url.protocol = "https:";
+  else if (url.protocol === "ws:") url.protocol = "http:";
   // The API's signed Site database route is not a Site page: it answers on
   // any host the Worker serves and never looks up a Site host.
   if (isSiteDbInternalPath(url.pathname))
@@ -195,7 +202,7 @@ export async function handleRequest(
         ? ("self" as const)
         : ("none" as const),
   };
-  const clientIp = request.headers.get("cf-connecting-ip") ?? "";
+  const clientIp = request.headers.get(config.clientIpHeader) ?? "";
 
   let record;
   try {
@@ -338,6 +345,13 @@ function measureGateway(
 
 export default {
   async fetch(request: Request, env: GatewayEnv, ctx: WaitUntil): Promise<Response> {
+    // The self-hosted supervisor's probe (runtime/supervisor.ts): answers
+    // while the process's one thread is free, without counting as traffic.
+    if (
+      env.ENVIRONMENT === "self-hosted" &&
+      new URL(request.url).pathname === SELF_HOSTED_HEALTH_PATH
+    )
+      return plain(200, "ok\n");
     const started = Date.now();
     let status = 500;
     try {

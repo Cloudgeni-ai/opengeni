@@ -2203,7 +2203,7 @@ Manifests and `.changeset/config.json` own publication; this map describes respo
 | `apps/web` | `opengeni-web` | Stock React/Vite operator console consuming the public SDK and React packages, including Opengeni Console under `/console` ([`opengeni-console.md`](opengeni-console.md)) |
 | `apps/desktop` | `@opengeni/desktop-app` | Opengeni desktop app for macOS, Windows and Linux, built on `@opengeni/desktop` |
 | `apps/browser-extension` | `@opengeni/browser-extension` | Browser attachment extension; a leaf client, not session authority ([README](../apps/browser-extension/README.md), [privacy](../apps/browser-extension/PRIVACY.md)) |
-| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)) |
+| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)). Self-hosted, the same code runs on workerd from the Helm chart ([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)) |
 | `apps/mobile` | Standalone Expo app `opengeni-mobile` (own `bun.lock`) | iOS and Android client: web sign-in for its own app credential, accounts, workspace switching, settings, and push; a leaf client ([README](../apps/mobile/README.md)) |
 
 The standalone `apps/api` entrypoint installs a one-shot fatal process
@@ -2956,7 +2956,9 @@ jurisdiction (older databases move there on first use), reached only by the API
 through a signed internal gateway route. Postgres keeps the definitions
 (settings, migrations and named queries) so the database can be rebuilt; Site
 pages run only named queries with `:viewer` bound by the API. See
-[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage).
+[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage). Self-hosted,
+the gateway runs on workerd in the cluster with the databases on its volume
+([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)).
 
 App packages export an app's current version and data definitions (no data
 unless the author includes demo data) as one file and install it into another
