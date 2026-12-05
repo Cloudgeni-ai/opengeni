@@ -60,6 +60,7 @@ export {
   promotionalCreditScope,
 } from "./credit-promotions";
 import { isRetiredNativeAtlassianTool } from "@opengeni/contracts/atlassian-native-retirement";
+import { isClusterLocalServiceHostname } from "@opengeni/contracts/cluster-local";
 import { modelLogoUrl } from "@opengeni/contracts/model-display";
 import {
   normalizePersonalGitHubScopes,
@@ -2402,7 +2403,8 @@ const SettingsSchema = z.object({
   sitesLiveEnabled: EnvBoolean.default(false),
   // App server code (docs/app-server-code.md): run an app version's server
   // code in a Cloudflare Dynamic Worker the gateway loads (its LOADER
-  // binding). Also needs the gateway's internal origin and secret.
+  // binding), or self-hosted on the app runtime's runner. Also needs the
+  // gateway's internal origin and secret.
   sitesServerCodeEnabled: EnvBoolean.default(false),
   sitesGatewayInternalOrigin: z
     .string()
@@ -2412,8 +2414,14 @@ const SettingsSchema = z.object({
       if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
         return false;
       if (url.protocol === "https:") return true;
-      return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    }, "must be an https origin (http only on loopback)")
+      // Plain HTTP on loopback, or on the self-hosted app runtime's
+      // cluster-local Service name (docs/self-hosted-app-runtime.md).
+      return (
+        url.protocol === "http:" &&
+        (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+          isClusterLocalServiceHostname(url.hostname))
+      );
+    }, "must be an https origin (http only on loopback or a cluster-local <service>.<namespace>.svc name)")
     .optional(),
   // Site SQL storage per Site; defaults to the 5 GiB hard ceiling.
   sitesSqlFreeStorageBytes: z.coerce

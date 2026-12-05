@@ -864,6 +864,12 @@ Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
+Site SQL, live hints and app server code need the optional app runtime
+(`appRuntime.enabled`, off by default): two small workerd pods and a volume,
+about 50 MiB of memory at idle. See
+[self-hosted-app-runtime.md](self-hosted-app-runtime.md) for enabling it, its
+isolation model and sizing.
+
 The profile lets OpenAI-compatible model endpoints use `http` and private,
 LAN and localhost addresses (`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`),
 and sends a `localhost` model URL that nothing in the pod answers to the
