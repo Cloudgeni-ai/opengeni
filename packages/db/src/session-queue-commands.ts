@@ -3122,19 +3122,22 @@ export async function submitHumanPromptInTransaction(
       occurredAt: now,
     },
   ];
-  // A human/API prompt is external input for the goal. A goal paused only by
-  // its continuation ceiling (`max_auto_continuations`, pacing rather than
-  // intent) resumes in this same commit; a user/API/agent/limits pause is never
-  // touched here. It resumes before the turn insert so the insert trigger
-  // freezes the turn's goal snapshot as active, not paused; its `goal.resumed`
-  // fact is appended below at its usual place. A message waiting for the
-  // machine's owner is not input the goal can act on yet.
+  // A human/API prompt is directed input for the goal. A goal paused by its
+  // continuation ceiling (`max_auto_continuations`) or by a failed
+  // continuation (`continuation_failed`, `continuation_failure_limit`, see
+  // `autoResumeGoalPausedByCapInTransaction`) resumes in this same commit; a
+  // user/API/agent/limits pause is never touched here. It resumes before the
+  // turn insert so the insert trigger freezes the turn's goal snapshot as
+  // active, not paused; its `goal.resumed` fact is appended below at its usual
+  // place. A message waiting for the machine's owner is not input the goal can
+  // act on yet.
   //
-  // Lock order: session row and event cursor, queued turns, goal row, then
-  // the new and current turns (Steer supersession). Locking the goal before
-  // the current turn is safe because every writer that locks a goal row takes
-  // this session's row or event cursor first, so none can hold the current
-  // turn while waiting on the goal row this transaction holds.
+  // Lock order: session row and event cursor, edited withdrawn turn, queued
+  // turns, goal row, then the new and current turns (Steer supersession).
+  // Locking the goal before the current turn is safe because every writer that
+  // locks a goal row takes this session's row or event cursor first, so none
+  // can hold the current turn while waiting on the goal row this transaction
+  // holds.
   const goalAutoResumed = waitsForMachineOwner
     ? null
     : await autoResumeGoalPausedByCapInTransaction(db, {

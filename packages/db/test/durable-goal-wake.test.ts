@@ -795,18 +795,38 @@ describe("durable active-goal wake", () => {
     );
   });
 
-  test("the message that resumes a cap-paused goal freezes it as active; other pauses stay paused", async () => {
-    const cases = [
-      { pausedReason: "max_auto_continuations", delivery: "send" },
-      // Steer into the running turn: it supersedes that turn after the resume.
-      { pausedReason: "max_auto_continuations", delivery: "steer" },
+  test("the message that resumes a paused goal freezes it as active; intent pauses stay paused", async () => {
+    // `running`: Steer into the live turn. `requires_action`: Steer into a
+    // turn waiting on an approval, which this transaction settles as
+    // superseded after it locked the goal row.
+    const cases: Array<{
+      pausedReason: string;
+      delivery: "send" | "steer";
+      current?: "running" | "requires_action";
+    }> = [
+      ...["max_auto_continuations", "continuation_failed", "continuation_failure_limit"].flatMap(
+        (pausedReason) => [
+          { pausedReason, delivery: "send" as const },
+          { pausedReason, delivery: "steer" as const, current: "running" as const },
+          { pausedReason, delivery: "steer" as const, current: "requires_action" as const },
+        ],
+      ),
       { pausedReason: "user_pause", delivery: "send" },
       { pausedReason: "api", delivery: "send" },
       { pausedReason: "agent", delivery: "send" },
-    ] as const;
-    for (const { pausedReason, delivery } of cases) {
+    ];
+    for (const { pausedReason, delivery, current } of cases) {
       const ctx = await runningGoalFixture();
       if (delivery === "send") await settleIdle(ctx);
+      if (current === "requires_action") {
+        await shared.admin.begin(async (tx) => {
+          await tx`update session_turn_attempts set state = 'closed', outcome = 'requires_action',
+            closed_at = now(), quiesced_at = now() where id = ${ctx.attemptId}`;
+          await tx`update session_turns set status = 'requires_action', active_attempt_id = null
+            where id = ${ctx.turn.id}`;
+          await tx`update sessions set status = 'requires_action' where id = ${ctx.session.id}`;
+        });
+      }
       await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
         status: "paused",
         rationale: `paused: ${pausedReason}`,
@@ -834,15 +854,22 @@ describe("durable active-goal wake", () => {
             }),
           ),
       );
-      const resumes = pausedReason === "max_auto_continuations";
+      const resumes = !["user_pause", "api", "agent"].includes(pausedReason);
       const state = resumes ? "active" : "paused";
       const [turn] = await shared.admin<Array<{ goal_snapshot: Record<string, unknown> }>>`
         select goal_snapshot from session_turns where id = ${submitted.turnId}`;
-      expect({ pausedReason, delivery, snapshot: turn?.goal_snapshot?.state }).toEqual({
+      expect({ pausedReason, delivery, current, snapshot: turn?.goal_snapshot?.state }).toEqual({
         pausedReason,
         delivery,
+        current,
         snapshot: state,
       });
+      if (current === "requires_action") {
+        const [previous] = await shared.admin<Array<{ status: string }>>`
+          select status from session_turns where id = ${ctx.turn.id}`;
+        expect(previous?.status).toBe("superseded");
+        expect(submitted.events.map((event) => event.type)).toContain("turn.superseded");
+      }
       const [goal] = await shared.admin<Array<{ status: string }>>`
         select status from session_goals where session_id = ${ctx.session.id}`;
       expect(goal?.status).toBe(state);
@@ -858,7 +885,7 @@ describe("durable active-goal wake", () => {
         });
       }
     }
-  });
+  }, 120_000);
 
   test("API redirect wakes an idle goal while policy-controlled agent changes remain fenced", async () => {
     const ctx = await runningGoalFixture();
