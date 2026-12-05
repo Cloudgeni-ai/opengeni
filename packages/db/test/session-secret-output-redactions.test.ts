@@ -227,6 +227,37 @@ test("a value split across two frames: the stored second half and the result hid
   expect(output).not.toContain(VALUE);
 });
 
+test("a split value is found even while another command streams many frames", async () => {
+  const scope = await newSession();
+  await recordSessionSecretRedactions(client.db, scope, entries());
+  const identity = await command(scope);
+  const other = await command(scope);
+  await appendSessionCommandOutput(client.db, {
+    ...identity,
+    chunkId: "op-frame:1",
+    stream: "stdout",
+    chunk: `token=${VALUE.slice(0, 12)}`,
+  });
+  for (let frame = 1; frame <= 40; frame += 1) {
+    await appendSessionCommandOutput(client.db, {
+      ...other,
+      chunkId: `op-frame:${frame}`,
+      stream: "stdout",
+      chunk: `line ${frame}\n`,
+    });
+  }
+  await appendSessionCommandOutput(client.db, {
+    ...identity,
+    chunkId: "op-frame:2",
+    stream: "stdout",
+    chunk: `${VALUE.slice(12)}\n`,
+  });
+  expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([
+    `token=${VALUE.slice(0, 12)}`,
+    `${MARKER}\n`,
+  ]);
+});
+
 test("with stored-output redaction off, output is stored as captured", async () => {
   configureStoredCommandOutputRedaction({ enabled: false });
   try {

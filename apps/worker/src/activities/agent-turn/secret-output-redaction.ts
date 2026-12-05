@@ -76,20 +76,20 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   private async loadStored(again: boolean): Promise<void> {
     if (this.stored && !again) return await this.stored;
     const previous = this.stored;
-    const load: Promise<void> = previous
-      ? previous.then(async () => await this.read(load))
-      : this.read(null);
+    const load: Promise<void> = (previous ?? Promise.resolve()).then(
+      async () => await this.read(load),
+    );
     this.stored = load;
     await load;
   }
 
-  private async read(load: Promise<void> | null): Promise<void> {
+  private async read(load: Promise<void>): Promise<void> {
     try {
       this.redactor.add(await this.readStored());
     } catch {
       // Best effort: values this attempt resolved are still hidden, and the
-      // next result reads again.
-      if (load === null || this.stored === load) this.stored = null;
+      // next result reads again (unless a newer read already replaced this one).
+      if (this.stored === load) this.stored = null;
     }
   }
 

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import {
   isSecretRedactionOf,
@@ -351,6 +351,10 @@ async function storedCommandOutputTails(
   chunkIds: ReadonlySet<string>,
 ): Promise<Map<string, string>> {
   const prefix = commandOutputClientEventIdPrefix(input.commandId);
+  // This command's chunks only (the command-output client id index), so
+  // other commands streaming at the same time never push its previous frame
+  // out of the window.
+  const prefixBefore = `${prefix.slice(0, -1)};`;
   const rows = await tx
     .select({
       clientEventId: schema.sessionEvents.clientEventId,
@@ -362,7 +366,9 @@ async function storedCommandOutputTails(
       and(
         eq(schema.sessionEvents.workspaceId, input.workspaceId),
         eq(schema.sessionEvents.sessionId, input.sessionId),
-        eq(schema.sessionEvents.type, "sandbox.command.output.delta"),
+        sql`${schema.sessionEvents.type} = 'sandbox.command.output.delta'`,
+        sql`${schema.sessionEvents.clientEventId} collate "C" >= ${prefix}`,
+        sql`${schema.sessionEvents.clientEventId} collate "C" < ${prefixBefore}`,
       ),
     )
     .orderBy(desc(schema.sessionEvents.sequence))
