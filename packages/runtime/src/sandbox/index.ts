@@ -669,6 +669,7 @@ export {
 export {
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "./selfhosted/control-replay";
 // The transport-agnostic per-op observation seam (out-of-band telemetry — metrics

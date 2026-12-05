@@ -285,6 +285,7 @@ async function grantArtifactCapabilityRoleIfSchemaExists(
         ]
       : [
           "claim_editable_artifact_materializations(text,integer,integer,name)",
+          "claim_editable_artifact_conversions(text,integer,integer,name)",
           "renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)",
           "succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)",
           "fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)",
@@ -2915,6 +2916,12 @@ BEGIN
       );
       EXECUTE format(
         'REVOKE EXECUTE ON FUNCTION opengeni_private.fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name) FROM %I',
+        ${literal(role)}
+      );
+    END IF;
+    IF to_regprocedure('opengeni_private.claim_editable_artifact_conversions(text,integer,integer,name)') IS NOT NULL THEN
+      EXECUTE format(
+        'REVOKE EXECUTE ON FUNCTION opengeni_private.claim_editable_artifact_conversions(text, integer, integer, name) FROM %I',
         ${literal(role)}
       );
     END IF;

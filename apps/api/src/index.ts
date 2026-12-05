@@ -703,6 +703,7 @@ export async function startApi(options: StartApiOptions = {}) {
         db: dbClient.db,
         bus,
         objectStorage,
+        pdfConversion: settings.artifactPdfConversionDeployed,
       });
     } catch (error) {
       await Promise.allSettled([bus.close(), workflowClient.close(), dbClient.close()]);

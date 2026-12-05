@@ -770,6 +770,11 @@ const SettingsSchema = z.object({
   // tools leave the first-party ceiling. Helm sets this from
   // artifactMaterializer.enabled.
   artifactMaterializerDeployed: EnvBoolean.default(false),
+  // Deployment fact: control workers convert the materializer's DOCX/PPTX
+  // exports to PDF (they need its database login and LibreOffice). PDF export
+  // is offered only with this and artifactMaterializerDeployed. Helm sets it
+  // from artifactMaterializer.enabled and worker.enabled.
+  artifactPdfConversionDeployed: EnvBoolean.default(false),
   // sandbox workspace scoped stream-token HMAC secret (sandbox contract §C.3 / stream-token availability contract).
   // When unset, the API falls back to `delegationSecret` (the same HMAC envelope
   // family, `ogs_` vs `ogd_` prefix). REQUIRED-WHEN-DESKTOP, but the absence of
@@ -6634,6 +6639,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     defaultFirstPartyMcpTools: optional("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS"),
     allowedFirstPartyMcpTools: optional("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS"),
     artifactMaterializerDeployed: optional("OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED"),
+    artifactPdfConversionDeployed: optional("OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED"),
     streamTokenSecret: optional("OPENGENI_STREAM_TOKEN_SECRET"),
     streamControlEnabled: optional("OPENGENI_STREAM_CONTROL_ENABLED"),
     ogtoolPackageSpec: optional("OPENGENI_OGTOOL_PACKAGE_SPEC"),
@@ -8096,21 +8102,24 @@ function legacyModelCapabilities(
  * deployment name is arbitrary, so nothing is inferred from it: the model
  * takes the reviewed capabilities of the catalogue model it is priced as
  * (an Azure deployment's base model). A reviewed GPT model brings image
- * input and JSON-schema output, which the Responses wire sends natively as
- * `input_image` and `text.format`. Without a basis, with an explicit rate
- * instead, or with a basis outside the reviewed families, the conservative
- * text-only declaration stays.
+ * input, JSON-schema output and reasoning-effort control, which the Responses
+ * wire sends natively as `input_image`, `text.format` and `reasoning.effort`,
+ * as for the deployment's own GPT models. Without a basis, with an explicit
+ * rate instead, or with a basis outside the reviewed families, the
+ * conservative text-only declaration stays (reasoning control only where the
+ * route declares it, as an organization Azure deployment does).
  */
 function directOpenAIModelCapabilities(
   settings: Settings,
   input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
 ): ModelCapabilitiesV1 {
+  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
+  const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
   const capabilities = legacyModelCapabilities(settings, {
-    reasoningEffort: input.reasoningEffort,
+    reasoningEffort: input.reasoningEffort || reviewed,
     hostedWebSearch: false,
   });
-  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
-  if (!basis || !isReviewedGptVisionModel(basis)) return capabilities;
+  if (!reviewed) return capabilities;
   return normalizeCapabilities({
     ...capabilities,
     inputModalities: ["text", "image"],

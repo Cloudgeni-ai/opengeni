@@ -18,6 +18,8 @@ const ARTIFACT_OUTBOX_CAPABILITY_ROUTINES = [
 
 const ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES = [
   "claim_editable_artifact_materializations(text, integer, integer, name)",
+  // Migration 1858: the control worker's PDF conversion claim.
+  "claim_editable_artifact_conversions(text, integer, integer, name)",
   "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
   "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
   "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -758,6 +760,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0782: the owner-run trigger that leaves a release hold when a
   // published Site's hostname row is deleted (the app cannot write holds).
   "hold_deleted_site_hostname()",
+  // Migration 1858: keeps a materialization job's PDF source fixed; triggers
+  // fire without the writing role holding EXECUTE.
+  "guard_editable_artifact_materialization_source()",
   ...ARTIFACT_OUTBOX_CAPABILITY_ROUTINES,
   ...ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES,
   ...ARTIFACT_LIVE_TICKET_INTERNAL_ROUTINES,
@@ -2537,6 +2542,7 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  "session_skill_sets",
   "session_spawn_denials",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
@@ -2976,6 +2982,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  // 1860_session_skill_sets: the Skill folders sessions share.
+  "session_skill_sets",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
   "session_system_updates",
@@ -3636,9 +3644,9 @@ export type RuntimeDatabasePostureOptions = {
    */
   tablesCreatedByLaterMigrations?: readonly string[];
   /**
-   * The same, for runtime definers (named without their argument list): a definer a later
-   * migration creates may be absent even though every table it works on already exists. When
-   * one is present it is checked like every other definer.
+   * The same, for runtime definers and artifact materializer capabilities (named without their
+   * argument list): one a later migration creates may be absent even though every table it works
+   * on already exists. When one is present it is checked like every other definer.
    */
   routinesCreatedByLaterMigrations?: readonly string[];
   /**
@@ -5818,8 +5826,15 @@ export function evaluateRuntimeDatabasePosture(
         violations.push(`table ${tableName} lacks its owner materializer RLS policy`);
       }
     }
+    const notYetCreatedCapabilities = new Set(options.routinesCreatedByLaterMigrations ?? []);
     for (const expectedRoutine of ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES) {
       const matches = posture.privateRoutines.filter((routine) => routine.name === expectedRoutine);
+      if (
+        matches.length === 0 &&
+        notYetCreatedCapabilities.has(expectedRoutine.slice(0, expectedRoutine.indexOf("(")))
+      ) {
+        continue;
+      }
       if (matches.length !== 1) {
         violations.push(
           `artifact materializer capability ${expectedRoutine} is missing or ambiguous`,

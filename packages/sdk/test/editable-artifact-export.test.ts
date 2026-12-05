@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS,
   exportEditableArtifact,
   type EditableArtifactExportClient,
 } from "../src/artifacts";
@@ -90,6 +91,31 @@ describe("editable artifact export", () => {
     expect(calls).toEqual([]);
   });
 
+  for (const modality of ["document", "presentation"] as const) {
+    test(`a ${modality} exports as PDF when asked`, async () => {
+      const { client, calls } = exporter();
+      const file = await exportEditableArtifact(client, "work", target(modality), {
+        ...base,
+        format: "pdf",
+      });
+      expect(file.format).toBe("pdf");
+      expect(file.mimeType).toBe("mime/pdf");
+      expect(calls[0]!.args[2]).toMatchObject({ name: "PDF download" });
+      expect(calls[1]!.args[2]).toMatchObject({ format: "pdf" });
+    });
+  }
+
+  test("a format the artifact type has no export for is refused before any request", async () => {
+    const { client, calls } = exporter();
+    await expect(
+      exportEditableArtifact(client, "work", target("spreadsheet"), { ...base, format: "pdf" }),
+    ).rejects.toThrow("This workbook cannot be downloaded as pdf.");
+    await expect(
+      exportEditableArtifact(client, "work", target("document"), { ...base, format: "pptx" }),
+    ).rejects.toThrow("This document cannot be downloaded as pptx.");
+    expect(calls).toEqual([]);
+  });
+
   test("a failed export says so in words, and nothing is downloaded", async () => {
     const { client, calls } = exporter({ outcome: "failed" });
     await expect(
@@ -112,6 +138,22 @@ describe("editable artifact export", () => {
     ).rejects.toThrow("Export is taking too long. Try again.");
     expect(clock).toBe(EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS);
     expect(calls.map((call) => call.method)).not.toContain("download");
+  });
+
+  test("a PDF, made after its Office file, gets the longer deadline", async () => {
+    const { client } = exporter({ runningPolls: Number.POSITIVE_INFINITY });
+    let clock = 0;
+    await expect(
+      exportEditableArtifact(client, "work", target("document"), {
+        ...base,
+        format: "pdf",
+        wait: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      }),
+    ).rejects.toThrow("Export is taking too long. Try again.");
+    expect(clock).toBe(EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS);
   });
 
   test("time asleep in the background does not fail an export that finished meanwhile", async () => {

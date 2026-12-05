@@ -1251,13 +1251,15 @@
           "enum": [
             "codex",
             "xai",
-            "claude"
+            "claude",
+            "api_key"
           ],
           "type": "string",
           "x-opengeni-defs": [
             {
               "checks": [],
               "entries": {
+                "api_key": "api_key",
                 "claude": "claude",
                 "codex": "codex",
                 "xai": "xai"

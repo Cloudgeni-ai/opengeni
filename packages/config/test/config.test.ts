@@ -2145,6 +2145,14 @@ describe("sandbox preparation profiles", () => {
     });
   });
 
+  test("reports the PDF conversion step only when the deployment says it runs", () => {
+    expect(withEnv({}, () => getSettings()).artifactPdfConversionDeployed).toBe(false);
+    expect(
+      withEnv({ OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: "true" }, () => getSettings())
+        .artifactPdfConversionDeployed,
+    ).toBe(true);
+  });
+
   test("offers editable-artifact export only when the materializer is deployed", async () => {
     const { resolveFirstPartyMcpToolPolicy, allowedFirstPartyMcpToolsForSession } =
       await import("../src/index");

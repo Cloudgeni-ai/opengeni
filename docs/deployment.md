@@ -2213,6 +2213,37 @@ shows no Download action in an editable artifact when it is `false`.
 Collaborative editing is unaffected. A deployment that runs the materializer outside the
 chart must set it to `true` explicitly.
 
+PDF export of documents and presentations is a second step on the control
+workers: the materializer makes and verifies the DOCX or PPTX, then a control
+worker converts that exact file with the LibreOffice already in the worker image.
+The API offers `pdf` (in `exportFormats`, the export tool and the REST route) only
+when `OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED` is `true` (default `false`).
+Helm sets it when both `artifactMaterializer.enabled` and `worker.enabled` are
+on, unless `config` already names it, and while it is on gives control workers
+the materializer's database credential (`OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL`)
+for the conversion's own claim and settlement routines. Control workers write
+the PDF with the application's object-storage credentials, so those must be able
+to write the `editable-artifacts/materializations/` prefix. A control worker
+without LibreOffice (a custom `worker.image`), that credential, object storage or
+a safe database role logs `artifact_pdf_converter_*` and leaves PDF jobs for
+another worker; if no control worker can convert, set the flag to `false`, since
+PDF jobs wait until one can. One conversion runs at a time per control worker,
+after its memory fits beside the meeting aligner's (the same in-process budget),
+in a fresh temporary directory and LibreOffice profile, under `prlimit` (512 MiB
+data, 120 s CPU, output size, no core dumps), a 300 s wall timeout, no macros and
+no network; sources over 128 MiB, sources referencing anything outside their own
+package, and conversions that fail, run out of CPU or time out fail the export at
+once. Only infrastructure failures (storage, database, a process killed from
+outside) retry, at most ten attempts. The worker image runs `tini` as PID 1 so
+LibreOffice's exited helper processes are reaped.
+
+Migration `1858_editable_artifact_pdf_conversion` is `-- deployment-mode:
+rolling` (a nullable column, a NOT VALID check validated by `1859`, a guard
+trigger, the materializer's claim replaced with one that skips PDF jobs, and a
+new conversion claim). Run `db:provision-roles` after it so the materializer
+role may call the conversion claim; until then control workers log a failed
+claim and PDF jobs wait without using attempts.
+
 For Kubernetes nodes that restrict nested user namespaces or mask `/proc`, the
 materializer may require a pod user namespace in addition to its child sandbox:
 

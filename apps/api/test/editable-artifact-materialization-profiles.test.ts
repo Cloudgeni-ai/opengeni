@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { EditableArtifactNativeMaterializerCapabilities } from "@opengeni/artifact-tool/runtime/materializer";
 import { EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS } from "@opengeni/contracts/editable-artifact-versions";
-import { EDITABLE_ARTIFACT_EXPORT_MAX_DOWNLOAD_BYTES } from "@opengeni/core/editable-artifacts";
+import {
+  EDITABLE_ARTIFACT_EXPORT_MAX_DOWNLOAD_BYTES,
+  EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC,
+  editableArtifactMaterializationOptionsHash,
+  editableArtifactPdfConversionOptions,
+} from "@opengeni/core/editable-artifacts";
 
 import { materializationProfiles } from "../src/editable-artifact-production";
 
@@ -99,5 +104,72 @@ describe("editable artifact materialization profiles", () => {
 
     expect(profiles.supportedFormats?.presentation).toEqual([]);
     expect(profiles.supportedFormats?.document).toEqual(["docx"]);
+  });
+
+  test("offers PDF of documents and presentations only where the conversion runs", async () => {
+    const profiles = materializationProfiles(capabilities(), { pdfConversion: true });
+
+    expect(profiles.supportedFormats).toEqual({
+      spreadsheet: ["xlsx"],
+      document: ["docx", "pdf"],
+      presentation: ["pptx", "pdf"],
+    });
+    for (const [modality, format, codecId, codecVersion] of [
+      ["document", "docx", "opengeni.docx", "docx-v1@1"],
+      ["presentation", "pptx", "opengeni.pptx", "pptx-v1@1"],
+    ] as const) {
+      const source = {
+        modality,
+        format,
+        codecId,
+        codecVersion,
+        kernelVersion: "kernel-1",
+        fontRegistryHash: hash("1"),
+        policyHash: hash("2"),
+        normalizedOptions: "{}",
+      };
+      // The PDF names the exact Office export it converts, in its cache key too.
+      expect(await profiles.resolve({ modality, format: "pdf", options: {} } as never)).toEqual({
+        ...source,
+        format: "pdf",
+        codecId: EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC.codecId,
+        codecVersion: EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC.codecVersion,
+        normalizedOptions: editableArtifactPdfConversionOptions({
+          ...source,
+          optionsHash: editableArtifactMaterializationOptionsHash("{}"),
+        }),
+        source,
+      });
+    }
+    for (const request of [
+      { modality: "spreadsheet", format: "pdf", options: {} },
+      { modality: "document", format: "pdf", options: { pages: 1 } },
+    ]) {
+      expect(await profiles.resolve(request as never)).toBeNull();
+    }
+  });
+
+  test("offers no PDF without the conversion or without the Office codec it converts", async () => {
+    expect(
+      await materializationProfiles(capabilities()).resolve({
+        modality: "document",
+        format: "pdf",
+        options: {},
+      } as never),
+    ).toBeNull();
+    const withoutDocuments = materializationProfiles(
+      capabilities({
+        codecVersions: { "opengeni.xlsx": "xlsx-v1@1", "opengeni.pptx": "pptx-v1@1" },
+      }),
+      { pdfConversion: true },
+    );
+    expect(withoutDocuments.supportedFormats).toEqual({
+      spreadsheet: ["xlsx"],
+      document: [],
+      presentation: ["pptx", "pdf"],
+    });
+    expect(
+      await withoutDocuments.resolve({ modality: "document", format: "pdf", options: {} } as never),
+    ).toBeNull();
   });
 });

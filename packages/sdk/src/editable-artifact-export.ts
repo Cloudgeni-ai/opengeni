@@ -33,6 +33,8 @@ const EXPORT_WORDS: Record<EditableArtifactModality, { label: string; noun: stri
   presentation: { label: "PPTX", noun: "presentation" },
 };
 
+const PDF_MIME_TYPE = "application/pdf";
+
 export type EditableArtifactExportClient = Pick<
   OpenGeniClient,
   | "pinEditableArtifactVersion"
@@ -44,15 +46,23 @@ export type EditableArtifactExportClient = Pick<
 export type EditableArtifactExport = Readonly<{
   bytes: ArrayBuffer;
   mimeType: string;
-  /** The file extension, without a dot: `docx`, `xlsx` or `pptx`. */
+  /** The file extension, without a dot: `docx`, `xlsx`, `pptx` or `pdf`. */
   format: EditableArtifactMaterializationFormat;
 }>;
 
 export type ExportEditableArtifactOptions = Readonly<{
+  /**
+   * The file to make: the artifact's Office format (the default), or `pdf`
+   * for a document or presentation when its `exportFormats` lists `pdf`.
+   */
+  format?: EditableArtifactMaterializationFormat | undefined;
   signal?: AbortSignal | undefined;
   /** A fresh idempotency key per request (default `crypto.randomUUID`). */
   newKey?: (() => string) | undefined;
-  /** How long the server may take to make the file (default two minutes). */
+  /**
+   * How long the server may take to make the file (default two minutes, or
+   * seven for a PDF, which is converted after its Office file is made).
+   */
   deadlineMs?: number | undefined;
   /** Waits between status checks; tests pass their own. */
   wait?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
@@ -60,14 +70,15 @@ export type ExportEditableArtifactOptions = Readonly<{
 }>;
 
 export const EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS = 120_000;
+export const EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS = 420_000;
 const POLL_INTERVAL_MS = 1_000;
 
 /**
- * Export an editable artifact's saved head as its Office file, the way every
- * Download does: pin the head as a version, have the server make the DOCX,
- * XLSX or PPTX, wait for it, then fetch it. Never the imported file or a
- * client-side projection. `replicaId` is a replica that has joined the
- * artifact. Aborting the signal stops it at the next step.
+ * Export an editable artifact's saved head as a file, the way every Download
+ * does: pin the head as a version, have the server make the DOCX, XLSX or PPTX
+ * (or, with `format: "pdf"`, its PDF), wait for it, then fetch it. Never the
+ * imported file or a client-side projection. `replicaId` is a replica that has
+ * joined the artifact. Aborting the signal stops it at the next step.
  */
 export async function exportEditableArtifact(
   client: EditableArtifactExportClient,
@@ -83,22 +94,36 @@ export async function exportEditableArtifact(
   const office = EDITABLE_ARTIFACT_OFFICE_FORMAT[modality] ?? null;
   const words = EXPORT_WORDS[modality];
   if (!office || !words) throw new Error("This artifact type cannot be downloaded.");
+  const requested = options.format ?? office.format;
+  const file =
+    requested === office.format
+      ? office
+      : requested === "pdf" && modality !== "spreadsheet"
+        ? { format: "pdf" as const, mimeType: PDF_MIME_TYPE }
+        : null;
+  if (!file) throw new Error(`This ${words.noun} cannot be downloaded as ${requested}.`);
+  const label = file.format === "pdf" ? "PDF" : words.label;
   const { artifactId, replicaId } = target;
   throwIfAborted(signal);
   const version = await client.pinEditableArtifactVersion(
     workspaceId,
     artifactId,
-    { replicaId, idempotencyKey: newKey(), name: `${words.label} download` },
+    { replicaId, idempotencyKey: newKey(), name: `${label} download` },
     { signal },
   );
   throwIfAborted(signal);
   let job = await client.createEditableArtifactMaterialization(
     workspaceId,
     artifactId,
-    { replicaId, idempotencyKey: newKey(), versionId: version.id, format: office.format },
+    { replicaId, idempotencyKey: newKey(), versionId: version.id, format: file.format },
     { signal },
   );
-  const deadline = now() + (options.deadlineMs ?? EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS);
+  const deadline =
+    now() +
+    (options.deadlineMs ??
+      (file.format === "pdf"
+        ? EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS
+        : EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS));
   while (job.state === "pending" || job.state === "running") {
     await wait(POLL_INTERVAL_MS, signal);
     throwIfAborted(signal);
@@ -122,7 +147,7 @@ export async function exportEditableArtifact(
   throwIfAborted(signal);
   const bytes = await response.arrayBuffer();
   throwIfAborted(signal);
-  return { bytes, mimeType: job.result.mimeType || office.mimeType, format: office.format };
+  return { bytes, mimeType: job.result.mimeType || file.mimeType, format: file.format };
 }
 
 /* React Native's AbortSignal has no throwIfAborted, and may carry no reason. */

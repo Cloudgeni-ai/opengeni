@@ -53,13 +53,21 @@ mock.module(workbenchModule, () => ({
     spreadsheet,
     presentation,
   }: {
-    document: { title: string; showHeader: boolean; download?: unknown };
+    document: { title: string; showHeader: boolean; download?: unknown; downloadPdf?: unknown };
     spreadsheet: { showHeader: boolean; download?: unknown };
-    presentation: { showHeader: boolean; download?: unknown; display?: string };
+    presentation: {
+      showHeader: boolean;
+      download?: unknown;
+      downloadPdf?: unknown;
+      display?: string;
+    };
   }) => (
     <h1
       data-downloads={[document, spreadsheet, presentation]
         .map((surface) => (surface.download ? "yes" : "no"))
+        .join(",")}
+      data-pdf={[document, presentation]
+        .map((surface) => (surface.downloadPdf ? "yes" : "no"))
         .join(",")}
       data-document-header={String(document.showHeader)}
       data-spreadsheet-header={String(spreadsheet.showHeader)}
@@ -214,6 +222,8 @@ for (const [artifactExport, downloads] of [
         root.render(<RouterProvider router={router} />);
       });
       expect(container.querySelector("h1")!.getAttribute("data-downloads")).toBe(downloads);
+      // A server that lists no formats is older than PDF export: no PDF.
+      expect(container.querySelector("h1")!.getAttribute("data-pdf")).toBe("no,no");
     } finally {
       context.clientConfig = {};
       await act(async () => root.unmount());
@@ -223,12 +233,14 @@ for (const [artifactExport, downloads] of [
 }
 
 // Servers that report their export formats are believed, per artifact type.
-for (const [kind, formats, downloads] of [
-  ["document", ["docx"], "yes,yes,yes"],
-  ["presentation", ["pptx"], "yes,yes,yes"],
-  ["spreadsheet", ["xlsx"], "yes,yes,yes"],
-  ["document", [], "no,no,no"],
-  ["presentation", ["xlsx"], "no,no,no"],
+for (const [kind, formats, downloads, pdf] of [
+  ["document", ["docx"], "yes,yes,yes", "no,no"],
+  ["presentation", ["pptx"], "yes,yes,yes", "no,no"],
+  ["spreadsheet", ["xlsx"], "yes,yes,yes", "no,no"],
+  ["document", [], "no,no,no", "no,no"],
+  ["presentation", ["xlsx"], "no,no,no", "no,no"],
+  ["document", ["docx", "pdf"], "yes,yes,yes", "yes,yes"],
+  ["presentation", ["pptx", "pdf"], "yes,yes,yes", "yes,yes"],
 ] as const) {
   test(`offers ${kind} Download only when the server reports ${formats.join(",") || "nothing"}`, async () => {
     modality = kind;
@@ -253,6 +265,7 @@ for (const [kind, formats, downloads] of [
         root.render(<RouterProvider router={router} />);
       });
       expect(container.querySelector("h1")!.getAttribute("data-downloads")).toBe(downloads);
+      expect(container.querySelector("h1")!.getAttribute("data-pdf")).toBe(pdf);
     } finally {
       exportFormats = undefined;
       await act(async () => root.unmount());

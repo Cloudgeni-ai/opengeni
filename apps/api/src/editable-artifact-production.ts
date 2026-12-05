@@ -9,6 +9,9 @@ import {
   EditableArtifactAgentApplication,
   EDITABLE_ARTIFACT_EXPORT_FORMATS,
   EDITABLE_ARTIFACT_EXPORT_MAX_DOWNLOAD_BYTES,
+  EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC,
+  editableArtifactMaterializationOptionsHash,
+  editableArtifactPdfConversionOptions,
   EditableArtifactCompactionPipeline,
   EditableArtifactGenesisPipeline,
   EditableArtifactService,
@@ -96,6 +99,8 @@ export async function createStandaloneEditableArtifactApplication(input: {
   objectStorage: ObjectStorage;
   /** Native kernel worker threads; defaults to DEFAULT_EDITABLE_ARTIFACT_KERNEL_THREADS. */
   kernelThreads?: number;
+  /** The control worker converts DOCX/PPTX exports to PDF on this deployment. */
+  pdfConversion?: boolean;
 }): Promise<StandaloneEditableArtifactApplication> {
   const boundedObjects = createObjectStorageBoundedPorts(input.objectStorage);
   const materializationObjects = createObjectStorageBoundedPorts(input.objectStorage, {
@@ -156,7 +161,9 @@ export async function createStandaloneEditableArtifactApplication(input: {
       new PostgresEditableArtifactDurableExportStore(input.db),
     ),
     ids: new RandomEditableArtifactDurableExportIds(),
-    profiles: materializationProfiles(materializerCapabilities),
+    profiles: materializationProfiles(materializerCapabilities, {
+      pdfConversion: input.pdfConversion === true,
+    }),
     materializationObjects: materializationObjects.read,
   });
   const officeImports = new EditableArtifactOfficeImportAdapter({
@@ -354,6 +361,10 @@ class RandomEditableArtifactDurableExportIds implements EditableArtifactDurableE
 
 export function materializationProfiles(
   capabilities: EditableArtifactNativeMaterializerCapabilities,
+  options: Readonly<{
+    /** The control worker converts DOCX/PPTX exports to PDF on this deployment. */
+    pdfConversion?: boolean;
+  }> = {},
 ): EditableArtifactMaterializationProfilePort {
   const spreadsheetCompatibility = currentEditableArtifactCompatibility("spreadsheet");
   if (
@@ -397,23 +408,29 @@ export function materializationProfiles(
   if (!served.has("spreadsheet")) {
     throw new Error("Verified artifact materializer profile is incompatible");
   }
+  // PDF is the served DOCX/PPTX export converted on the control worker, so it
+  // is offered only beside that export and only where the conversion runs.
+  const convertsToPdf = (modality: EditableArtifactModality): boolean =>
+    options.pdfConversion === true &&
+    served.has(modality) &&
+    modality !== "spreadsheet" &&
+    EDITABLE_ARTIFACT_EXPORT_FORMATS[modality].includes("pdf");
+  const formatsFor = (modality: EditableArtifactModality) => {
+    const codec = served.get(modality);
+    if (!codec) return Object.freeze([]);
+    return Object.freeze(convertsToPdf(modality) ? [codec.format, "pdf" as const] : [codec.format]);
+  };
   const supportedFormats = Object.freeze({
-    spreadsheet: Object.freeze(
-      served.has("spreadsheet") ? [served.get("spreadsheet")!.format] : [],
-    ),
-    document: Object.freeze(served.has("document") ? [served.get("document")!.format] : []),
-    presentation: Object.freeze(
-      served.has("presentation") ? [served.get("presentation")!.format] : [],
-    ),
+    spreadsheet: formatsFor("spreadsheet"),
+    document: formatsFor("document"),
+    presentation: formatsFor("presentation"),
   });
   return Object.freeze({
     supportedFormats,
     async resolve(input: Parameters<EditableArtifactMaterializationProfilePort["resolve"]>[0]) {
       const codec = served.get(input.modality);
-      if (!codec || input.format !== codec.format || Object.keys(input.options).length !== 0) {
-        return null;
-      }
-      return Object.freeze({
+      if (!codec || Object.keys(input.options).length !== 0) return null;
+      const office = Object.freeze({
         modality: input.modality,
         format: codec.format,
         codecId: codec.codecId,
@@ -422,6 +439,19 @@ export function materializationProfiles(
         fontRegistryHash: capabilities.fontRegistryHash,
         policyHash: capabilities.policyHash,
         normalizedOptions: "{}",
+      });
+      if (input.format === codec.format) return office;
+      if (input.format !== "pdf" || !convertsToPdf(input.modality)) return null;
+      return Object.freeze({
+        ...office,
+        format: "pdf" as const,
+        codecId: EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC.codecId,
+        codecVersion: EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC.codecVersion,
+        normalizedOptions: editableArtifactPdfConversionOptions({
+          ...office,
+          optionsHash: editableArtifactMaterializationOptionsHash(office.normalizedOptions),
+        }),
+        source: office,
       });
     },
   });
