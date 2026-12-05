@@ -3342,12 +3342,12 @@ function useStableTimelineGroupKeys(
         entranceEnabled: retainedGroup?.entranceEnabled ?? entranceEnabled,
       };
     });
-    return remountRelocatedSummaries(keyed, previousRef.current, (entry) =>
-      summaryInUse(entry, foldMemory),
-    );
     // foldMemory is one mutable map for the timeline's life; it and the
     // reader's focus and selection are read when the groups change, which is
     // the commit that can relocate a row.
+    return remountRelocatedSummaries(keyed, previousRef.current, (entry) =>
+      summaryInUse(entry, foldMemory),
+    );
   }, [allGroups, entranceEnabled, foldMemory]);
 
   useLayoutEffect(() => {
@@ -3376,6 +3376,15 @@ function summaryInUse(
   });
 }
 
+/** Focus a keyboard reader placed; a mouse click on a header is not a place to keep. */
+function keyboardFocus(element: Element | null): Element | null {
+  try {
+    return element?.matches(":focus-visible") ? element : null;
+  } catch {
+    return element;
+  }
+}
+
 /**
  * When a turn settles, its work row moves from after the turn's prose to
  * before its answer. If the row kept its key, React would keep the row where
@@ -3386,15 +3395,6 @@ function summaryInUse(
  * never move. Its open/closed state lives in fold memory, keyed by group id.
  * Only a row the reader is using keeps its node.
  */
-/** Focus a keyboard reader placed; a mouse click on a header is not a place to keep. */
-function keyboardFocus(element: Element | null): Element | null {
-  try {
-    return element?.matches(":focus-visible") ? element : null;
-  } catch {
-    return element;
-  }
-}
-
 function remountRelocatedSummaries(
   keyed: KeyedTimelineGroup[],
   previous: KeyedTimelineGroup[],

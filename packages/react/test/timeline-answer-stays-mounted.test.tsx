@@ -167,6 +167,27 @@ test("a work row holding the reader's focus keeps its node and the focus", async
   );
 });
 
+test("a mouse focus left on the work header does not hold the answer back", async () => {
+  let trigger: HTMLElement | null = null;
+  await settle(
+    shapes[1]!,
+    true,
+    ({ container }, detached) => {
+      const answer = [...container.querySelectorAll("p")].find((p) => p.textContent === ANSWER)!;
+      expect(detached(answer.closest("[data-og-group-key]"))).toBe(false);
+      expect(detached(trigger)).toBe(true);
+    },
+    (container) => {
+      trigger = workStatus(container);
+      trigger!.focus();
+      // A browser doesn't match :focus-visible after a mouse click on a button.
+      const matches = trigger!.matches.bind(trigger!);
+      trigger!.matches = (selector: string) =>
+        selector === ":focus-visible" ? false : matches(selector);
+    },
+  );
+});
+
 test("a work row holding the reader's selection keeps its node", async () => {
   let row: Element | null = null;
   await settle(
