@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  dataLimitEnforced,
   inUserNamespace,
   limitDataMemory,
   startSupervisor,
@@ -235,6 +236,88 @@ describe("app runtime supervisor", () => {
     await until(() => supervisor!.restarts === 1 && supervisor!.ready, 10_000);
     expect(limited).toHaveLength(2);
     expect(limited[1]!.pid).not.toBe(pid);
+  }, 20_000);
+
+  test("this kernel enforces the writable-memory cap, and the test leaves this process's limit as it was", () => {
+    const limit = () =>
+      readFileSync("/proc/self/limits", "utf8")
+        .split("\n")
+        .find((row) => row.startsWith("Max data size"));
+    const before = limit();
+    // Linux (CI and the default user namespace) refuses mmap past RLIMIT_DATA; gVisor doesn't.
+    expect(dataLimitEnforced()).toBe(true);
+    expect(limit()).toBe(before);
+  });
+
+  test("where the kernel doesn't enforce the cap, kills a child at once when it allocates past it", async () => {
+    const port = freePort();
+    const events: Array<Record<string, unknown>> = [];
+    let rss = 100;
+    let data = 1_000;
+    supervisor = start(port, {
+      dataBudgetBytes: 500,
+      dataHeadroomBytes: 100,
+      dataLimitEnforced: false,
+      limitData: () => 2_000,
+      readRssBytes: () => rss,
+      readDataBytes: () => data,
+      // A run in progress and a long drain: the guard doesn't wait for either.
+      drainMs: 60_000,
+      recycleAtBytes: 1_000_000,
+      guardIntervalMs: 10,
+      log: (event) => events.push(event),
+    });
+    expect(events[0]).toEqual({ event: "workerd_data_limit_unenforced", guardIntervalMs: 10 });
+    await until(() => supervisor!.ready, 10_000);
+    await fetch(`http://127.0.0.1:${port}/busy`);
+    // Resident memory past what it had once capped (100) plus the budget (500).
+    rss = 601;
+    expect(await until(() => supervisor!.restarts === 1, 2_000)).toBeLessThan(500);
+    expect(events.find((event) => event.event === "workerd_memory_exceeded")).toMatchObject({
+      rssBytes: 601,
+      rssLimitBytes: 600,
+      dataLimitBytes: 2_000,
+    });
+    await until(() => supervisor!.ready, 10_000);
+    // Writable memory past the cap the kernel didn't hold, before it is touched.
+    rss = 100;
+    data = 2_001;
+    await until(() => supervisor!.restarts === 2, 2_000);
+    data = 1_000;
+    await until(() => supervisor!.ready, 10_000);
+  }, 20_000);
+
+  test("guards a child whose cap couldn't be set, and never one whose cap the kernel holds", async () => {
+    const port = freePort();
+    let rss = 100;
+    supervisor = start(port, {
+      dataBudgetBytes: 500,
+      dataLimitEnforced: true,
+      limitData: () => null,
+      readRssBytes: () => rss,
+      readDataBytes: () => 0,
+      guardIntervalMs: 10,
+    });
+    await until(() => supervisor!.ready, 10_000);
+    rss = 601;
+    await until(() => supervisor!.restarts === 1, 2_000);
+    await supervisor.stop("SIGKILL");
+
+    rss = 100;
+    supervisor = start(freePort(), {
+      dataBudgetBytes: 500,
+      dataHeadroomBytes: 100,
+      dataLimitEnforced: true,
+      limitData: () => 2_000,
+      readRssBytes: () => rss,
+      readDataBytes: () => 0,
+      guardIntervalMs: 10,
+    });
+    await until(() => supervisor!.ready, 10_000);
+    // The kernel holds the cap: past the budget, code gets a RangeError instead.
+    rss = 10_000;
+    await Bun.sleep(300);
+    expect(supervisor.restarts).toBe(0);
   }, 20_000);
 
   test("builds the workerd command for each mode and refuses bad settings", () => {
