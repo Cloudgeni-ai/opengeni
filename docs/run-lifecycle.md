@@ -661,6 +661,14 @@ peer events inert. Failed preparation leaves the old healthy peer active;
 recovery uses bounded backoff and terminal conflicts permanently stop its retry
 loop. Stop, reload without owner proof, and concurrent timer/network failure
 all abort pending negotiation and release peers, timers, media, and playback.
+A due proactive rotation waits for a quiet moment instead of cutting the voice
+off: the voice is not speaking, no reply audio is playing (transport-buffered
+playback, or received WebRTC audio energy), every update sent to the connection
+is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
+minutes after it fell due (twenty minutes into the connection by default),
+which stays well inside the shortest documented provider session lifetime
+(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
+peer is never deferred.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -761,11 +769,21 @@ that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
 Opengeni. Pinned V3 exposes no provider receipt for either append event, so
-provider sends remain at-least-once: a live
-bridge suppresses repeat sends only within that generation after a full local
-send, while a browser crash or connection rotation replays the same durable row
-and may repeat an ambiguous provider append. Stale connection identities cannot
-advance even the client-delivery ACK. No child session, fork, handoff framework,
+the bridge records provider delivery (`providerAckedAt`) itself: a row fully
+handed to an open event channel counts as delivered once that connection
+stayed healthy (channel open, nothing buffered, transport reporting connected)
+for five seconds after the send. The record rides the next ledger sync with the
+receipt ACK, and a planned rotation flushes it before the replacement is
+claimed. Connection claims and later syncs select only rows without that
+record, so a replacement provider conversation is never sent what an earlier
+connection of the mode delivered; its startup context (session history and the
+recent voice transcript) already carries that. A row sent into a connection
+that fails within the confirmation window, a partially sent row, or a delivery
+the browser could not record before the connection ended stays unrecorded and
+reaches the next connection once, so delivery remains at-least-once across
+connection loss. A live bridge also suppresses repeat sends within its own
+generation. Stale connection identities cannot advance either ACK. No child
+session, fork, handoff framework,
 or after-commit admission loop exists.
 
 Every accepted turn also carries one immutable `TurnInitiator`. Human/API
@@ -1603,7 +1621,8 @@ hints remain a lower bound. Subscription capacity waits retain their separate
 workflow jitter. Worker-owned main, compaction and title clients disable hidden
 OpenAI SDK retries before client resolution; the durable worker recovery budget
 owns retries. Standalone runtime clients retain `openaiMaxRetries`.
-An exhausted API-key provider quota is not a rate limit and is never retried:
+An exhausted API-key provider quota is not a rate limit and never spends the
+ordinary provider-recovery retry budget:
 a daily or monthly allowance (OpenRouter `free-models-per-day`, requests or
 tokens per day), a used-up quota (`insufficient_quota`, "exceeded your current
 quota", a reached usage limit), an account out of credits (HTTP 402,
@@ -1611,7 +1630,18 @@ quota", a reached usage limit), an account out of credits (HTTP 402,
 provider retry hint exceeds 15 minutes fails the turn at once with
 `provider_quota_exhausted`, `retryable: false`, a `quotaScope` of `daily`,
 `monthly`, `credits` or `quota`, plain-language copy, and the provider text as
-`detail`. Ordinary short limits stay `provider_rate_limited` and retryable: an
+`detail`. An ordinary chat's definitive `credits` refusal instead parks its
+exact accepted turn on the same durable, named capacity waiter as a pinned
+subscription. It notifies the owner (or the parent of a worker) once, holds new
+inputs in the queue and keeps the input the turn already owns attached to that
+nonterminal turn. Changing the chat's model releases the waiter. An API-key
+route with no common balance probe uses the waiter's existing timer and
+false-resumption backoff to try the blocked request itself, without making a
+separate paid probe, changing models or purchasing credit. Daily and monthly
+quotas and ambiguous transport failures do not enter this wait.
+During a rolling deploy an older worker cannot claim a parked API-credit turn
+or its exact recheck; the claim transaction rolls back before it can take input.
+Ordinary short limits stay `provider_rate_limited` and retryable: an
 explicit per-minute window (including snake_case metric ids such as Vertex
 `requests_per_minute_per_project`), quota wording whose provider retry hint is at
 most 60 s (Gemini reports per-minute limits with the same "exceeded your current

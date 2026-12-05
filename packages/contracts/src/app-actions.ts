@@ -1,6 +1,16 @@
 import { ACTION_CATALOG } from "./app-action-catalog.gen";
 import type { ActionCatalogEntry } from "./app-action-catalog-types";
 import {
+  toolReviewBeforeValues,
+  toolReviewChangeFacts,
+  toolReviewChanges,
+  toolReviewFieldList,
+  toolReviewOtherFields,
+  type ToolReviewAfter,
+  type ToolReviewBefore,
+} from "./tool-review-changes";
+import { toolReviewFieldLabel } from "./tool-review-presentation";
+import {
   presentedAppActionId,
   SESSION_EVENT_PRESENTED_APP_ACTIONS,
   type PresentedAppActionPage,
@@ -263,6 +273,14 @@ export type AppActionTarget = {
   account?: string | undefined;
   /** More facts that tell it apart from similar ones, in display order. */
   facts?: ReadonlyArray<{ label: string; value: string }> | undefined;
+  /**
+   * Its current values by the request field that sets them, for an update's
+   * approval to show what changes, and its version then. A nested field is
+   * named by its path ("agentConfig.prompt"). Absent where none were read.
+   */
+  current?:
+    | { values: Readonly<Record<string, unknown>>; revision?: string | undefined }
+    | undefined;
 };
 
 /** Targets by the path parameter that names them ("connectionId", "workspaceId"). */
@@ -351,9 +369,12 @@ export function appActionTargetFacts(
   args: unknown,
   here: { workspaceId: string; sessionId: string },
   targets: AppActionTargets | undefined,
+  /** Current values read apart from `targets` (a paired read), when they were. */
+  read?: { before: ToolReviewBefore; after?: ToolReviewAfter | undefined },
 ): Array<{ label: string; value: string }> {
   const call = appActionCallPathIds(args, here.workspaceId);
-  if (!call || !targets) return [];
+  if (!call || (!targets && !read)) return [];
+  targets ??= {};
   const parameter = appActionTargetParameter(call.entry);
   // What the question already says isn't said again.
   const title = appActionConfirmationTitle(args, here, targets);
@@ -386,7 +407,75 @@ export function appActionTargetFacts(
     const label = targetLabel(target);
     if (!label || !title.includes(label)) add(target.kind, label ?? "Not found");
   }
-  return facts;
+  // When the date it was made is all there is to say, it says nothing.
+  const known = facts.every((fact) => fact.label === "Created") ? [] : facts;
+  if (appActionChangeKind(args) !== "update") return known;
+  // An update says what it changes ("Instructions: +6 lines") in place of
+  // the facts about what it is, which the question already names, and
+  // names every other field it sets, so nothing it does goes unsaid.
+  const body = callArguments(args)?.body;
+  const before = read?.before ?? appActionBefore(args, here, targets);
+  const after = read?.before ? read.after : undefined;
+  const changes = before ? toolReviewChanges(body, before, after) : [];
+  const otherFields = toolReviewOtherFields(body, before, after);
+  const sets =
+    otherFields.length > 0
+      ? [
+          {
+            label: changes.length > 0 ? "Also sets" : "Sets",
+            value: toolReviewFieldList(otherFields),
+          },
+        ]
+      : [];
+  if (changes.length > 0) {
+    const others = facts.filter(
+      (fact) => !(primary?.facts ?? []).some((own) => own.label === fact.label),
+    );
+    // Saved with the chat, so its readers see counts, not the old values.
+    return [...toolReviewChangeFacts(changes, 6, { values: false }), ...sets, ...others].slice(
+      0,
+      12,
+    );
+  }
+  return [...sets, ...known].slice(0, 12);
+}
+
+/**
+ * What an update's target holds now, for the fields the call sets, as the
+ * server read it (`targets`), and its version then; undefined when nothing
+ * was read. Never a secret: see `toolReviewBeforeValues`.
+ */
+export function appActionBefore(
+  args: unknown,
+  here: { workspaceId: string },
+  targets: AppActionTargets | undefined,
+): ToolReviewBefore | undefined {
+  const call = appActionCallPathIds(args, here.workspaceId);
+  if (!call || !targets || appActionChangeKind(args) !== "update") return undefined;
+  const parameter = appActionTargetParameter(call.entry);
+  const current = parameter ? targets[parameter]?.current : undefined;
+  if (!current) return undefined;
+  const values = toolReviewBeforeValues(callArguments(args)?.body, current.values);
+  if (Object.keys(values).length === 0) return undefined;
+  return { values, ...(current.revision !== undefined ? { revision: current.revision } : {}) };
+}
+
+/**
+ * Whether an app action makes something new, changes something that exists
+ * or removes it, by its method and name; undefined for anything else (a
+ * run, a send, a read).
+ */
+export function appActionChangeKind(args: unknown): "create" | "update" | "delete" | undefined {
+  const call = callArguments(args);
+  const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
+  if (!entry) return undefined;
+  const method = entry.method.toUpperCase();
+  const verb = /^[a-z]+/.exec(entry.id)?.[0] ?? "";
+  if (method === "DELETE" || ["delete", "remove", "archive"].includes(verb)) return "delete";
+  if (method === "PATCH" || method === "PUT" || ["update", "edit", "rename"].includes(verb))
+    return "update";
+  if (method === "POST" && ["create", "add"].includes(verb)) return "create";
+  return undefined;
 }
 
 /**
@@ -571,9 +660,10 @@ function targetAction(
 }
 
 /**
- * "Let send_message run without asking", from a tool approval change: the
- * tools it names (only plain tool names, at most three, else a count) and the
- * approval it sets, or the default for tools without their own approval.
+ * "Let Send message run without asking", from a tool approval change: the
+ * tools it names as people read them (only plain tool names, at most three,
+ * else a count) and the approval it sets, or the default for tools without
+ * their own approval.
  */
 function toolApprovalQuestion(body: Record<string, unknown> | null, owner: string): string {
   const label = { allow: "Allow", ask: "Ask", block: "Block" } as const;
@@ -589,7 +679,10 @@ function toolApprovalQuestion(body: Record<string, unknown> | null, owner: strin
     names.length <= 3 &&
     names.every((name) => typeof name === "string" && PLAIN_TOOL_NAME.test(name));
   const tools = plain
-    ? names.join(names.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, ", and $1")
+    ? names
+        .map((name) => toolReviewFieldLabel(name))
+        .join(names.length === 2 ? " and " : ", ")
+        .replace(/, ([^,]*)$/, ", and $1")
     : `${names.length} tool${names.length === 1 ? "" : "s"}`;
   switch (permission) {
     case "allow":

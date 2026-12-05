@@ -203,6 +203,7 @@ const retiredSettingsMethods = [
   "listPreferenceRegistry",
   "listWorkspaceInstructionPolicyOnboardingProposals",
   "rejectPreferenceRegistryProposal",
+  "removeOrganizationSkill",
   "supersedePreferenceRegistry",
   // The personal-fallback opt-in is retired (a person turns their own
   // subscription on per workspace instead); the read stays for SDK callers.
@@ -252,6 +253,7 @@ const retiredLegacyAgentScreenMethods = [
   "postOpenGeniSlackAgentIntro",
   "updateBotTemplate",
   "updateOpenGeniSlackAgent",
+  "updateOrganizationSkillReach",
 ];
 
 // Chat share links: the public share page reads a link without the SDK (no
@@ -274,6 +276,7 @@ const retiredDeadWebComponentMethods = [
   // dialog; these routes now answer 410 for existing callers.
   "browseGoogleDriveFacetSource",
   "saveGoogleDriveFacetSource",
+  "saveOrganizationSkill",
 ];
 
 function countIdentifier(source: string, identifier: string): number {

@@ -255,6 +255,15 @@ export function recordingTitleSourceOutranks(
 }
 
 /**
+ * Whether a person or a calendar event named the meeting. The default title,
+ * an app's and the conversation's are guesses that a better name replaces, and
+ * so is a title whose source isn't known.
+ */
+export function recordingTitleSourceIsChosen(source: RecordingTitleSource | undefined): boolean {
+  return source !== undefined && TITLE_SOURCE_RANK[source] >= TITLE_SOURCE_RANK.calendar;
+}
+
+/**
  * A `to_tsquery('simple', …)` source that finds every word of `text` as a word
  * prefix, so search finds "onboarding" while someone is still typing "onboard".
  * Words are split as the simple parser splits them. Null when `text` has no
@@ -4575,6 +4584,33 @@ export async function listRecordingPeople(
       rows.filter((row) => row.voiceConsent).map((row) => row.id),
     );
     return rows.map((row) => personView(row, learned.get(row.id)));
+  });
+}
+
+/**
+ * The people in the workspace's speaker directory whose name is exactly
+ * `name`, ignoring case, surrounding spaces and runs of spaces. At most two
+ * ids come back: enough to tell one person from namesakes.
+ */
+export async function recordingPeopleNamed(
+  db: Database,
+  input: RecordingActor & { name: string },
+): Promise<string[]> {
+  const name = input.name.replace(/\s+/gu, " ").trim();
+  if (!name) return [];
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const rows = await tx
+      .select({ id: schema.recordingPeople.id })
+      .from(schema.recordingPeople)
+      .where(
+        and(
+          eq(schema.recordingPeople.workspaceId, input.workspaceId),
+          sql`lower(btrim(regexp_replace(${schema.recordingPeople.displayName}, '\\s+', ' ', 'g'))) = lower(${name})`,
+        ),
+      )
+      .orderBy(asc(schema.recordingPeople.id))
+      .limit(2);
+    return rows.map((row) => row.id);
   });
 }
 
