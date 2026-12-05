@@ -510,15 +510,28 @@ describe("published HTML artifacts", () => {
       await report({ type: "opengeni.preview.height", height: 32 });
       expect(preview.loading() === null).toBe(true);
       expect(preview.failure() === null).toBe(true);
+      const chromeActions = () =>
+        ["Reload app", "Open app full screen"].filter((label) =>
+          preview.container.querySelector(`button[aria-label="${label}"]`),
+        );
+      expect(chromeActions()).toEqual(["Reload app", "Open app full screen"]);
       // Another window cannot claim the visual failed.
       await report({ type: "opengeni.preview.failed", failed: true }, window);
       expect(preview.failure() === null).toBe(true);
       // A script error or failed resource left the page blank.
       await report({ type: "opengeni.preview.failed", failed: true });
       expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
+      // Retry is the one action, and the failed page keeps room for it.
+      expect(chromeActions()).toEqual([]);
+      expect(
+        preview.container
+          .querySelector("[data-artifact-frame-slot]")!
+          .classList.contains("min-h-32"),
+      ).toBe(true);
       // It drew something after all (a slow library arrived).
       await report({ type: "opengeni.preview.failed", failed: false });
       expect(preview.failure() === null).toBe(true);
+      expect(chromeActions()).toEqual(["Reload app", "Open app full screen"]);
       // A failure before the first paint replaces the loading surface.
       await report({ type: "opengeni.preview.failed", failed: true });
       await act(async () => preview.failure()!.querySelector<HTMLButtonElement>("button")!.click());

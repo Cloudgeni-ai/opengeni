@@ -180,6 +180,8 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   const reload = () => {
     setReloadKey((value) => value + 1);
   };
+  // A failed page shows Retry in its body as the one action.
+  const [pageFailed, setPageFailed] = useState(false);
   const frameKey = `${reloadKey}:${props.reloadToken ?? 0}:${props.frameKey ?? ""}`;
   // New HTML is a new page: count it, rather than keying on the HTML itself.
   const pageRef = useRef({ html: props.html, page: 0 });
@@ -334,16 +336,18 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           {props.showLiveStatus !== false && props.liveStatus === undefined && (
             <LiveLabel status={props.liveState} labels={labels} />
           )}
-          <ArtifactButton
-            variant="ghost"
-            size="icon"
-            className="size-8 rounded-md text-fg-muted hover:text-fg"
-            aria-label={labels.reloadSite}
-            onClick={reload}
-          >
-            <RefreshCwIcon className="size-3.5" />
-          </ArtifactButton>
-          {!focused && props.showFullScreen !== false ? (
+          {pageFailed ? null : (
+            <ArtifactButton
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-md text-fg-muted hover:text-fg"
+              aria-label={labels.reloadSite}
+              onClick={reload}
+            >
+              <RefreshCwIcon className="size-3.5" />
+            </ArtifactButton>
+          )}
+          {!focused && !pageFailed && props.showFullScreen !== false ? (
             <ArtifactButton
               variant="ghost"
               size="icon"
@@ -363,6 +367,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           className={cn((props.fill || focused) && "flex min-h-0 flex-1 flex-col")}
           theme={props.theme}
           onRetry={reload}
+          onFailedChange={setPageFailed}
         >
           {frame}
         </LoadingFrameSlot>
@@ -395,11 +400,13 @@ function LoadingFrameSlot({
   className,
   theme,
   onRetry,
+  onFailedChange,
   children,
 }: {
   className?: string | undefined;
   theme?: "light" | "dark" | undefined;
   onRetry: () => void;
+  onFailedChange: (failed: boolean) => void;
   children: (gate: FrameGate) => ReactNode;
 }) {
   const labels = useArtifactLabels();
@@ -408,6 +415,10 @@ function LoadingFrameSlot({
   const [contentFailed, setContentFailed] = useState(false);
   const failed = state === "failed" || contentFailed;
   const loading = state === "loading" && !contentFailed;
+  useEffect(() => {
+    onFailedChange(failed);
+    return () => onFailedChange(false);
+  }, [failed, onFailedChange]);
   useEffect(() => {
     if (!loading) return;
     const timer = setTimeout(() => setState("revealed"), FRAME_PAINT_TIMEOUT_MS);
@@ -427,7 +438,12 @@ function LoadingFrameSlot({
     onContentFailed: setContentFailed,
   }).current;
   return (
-    <div data-artifact-frame-slot="" aria-busy={loading} className={cn("relative", className)}>
+    <div
+      data-artifact-frame-slot=""
+      aria-busy={loading}
+      // A failed page reports almost no height: keep room for its message.
+      className={cn("relative", failed && "min-h-32", className)}
+    >
       {children(gate)}
       <span role="status" className="sr-only">
         {loading && announce ? labels.preparingPreview : ""}
@@ -443,7 +459,7 @@ function LoadingFrameSlot({
           className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface p-4 text-center text-sm text-fg-muted"
         >
           {labels.previewLoadFailed}
-          <ArtifactButton size="sm" onClick={onRetry}>
+          <ArtifactButton variant="outline" size="sm" onClick={onRetry}>
             {labels.retry}
           </ArtifactButton>
         </div>
