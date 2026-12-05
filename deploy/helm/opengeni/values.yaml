@@ -506,6 +506,13 @@ worker:
       periodSeconds: 20
       timeoutSeconds: 2
       failureThreshold: 3
+    # The worker listens only once Postgres, NATS and Temporal answer. A
+    # startup probe keeps liveness from killing it while it waits for them.
+    startup:
+      enabled: false
+      path: /healthz
+      periodSeconds: 5
+      failureThreshold: 30
   service:
     type: ClusterIP
     port: 8001

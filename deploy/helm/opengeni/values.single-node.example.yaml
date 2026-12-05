@@ -30,6 +30,13 @@ api:
     # orchestration or machine-control plumbing is temporarily unavailable.
     readiness:
       path: /traffic-readyz
+    # After a machine boots, every dependency starts at once. The API listens
+    # only once Postgres, NATS and Temporal answer, so liveness waits for it
+    # (up to 5 minutes) instead of restarting it with growing back-off.
+    startup:
+      enabled: true
+      periodSeconds: 2
+      failureThreshold: 150
   service:
     type: NodePort
     port: 8000
@@ -44,6 +51,12 @@ worker:
       valueFrom:
         fieldRef:
           fieldPath: status.hostIP
+  # As for the API: liveness waits until the worker has reached its dependencies.
+  probes:
+    startup:
+      enabled: true
+      periodSeconds: 2
+      failureThreshold: 150
   control:
     replicaCount: 1
     resources: null

@@ -882,6 +882,15 @@ explicitly and recover after reconnect. `/readyz` remains the complete
 Postgres/NATS/Temporal dependency report, so the outage is still visible to
 operators. Losing Postgres fails both readiness paths.
 
+After the machine reboots, every service starts at once, and the API and
+workers listen only once Postgres, NATS and Temporal answer. The single-node
+profile gives them startup probes (up to 5 minutes) so liveness doesn't
+restart them with growing back-off while they wait, and the chart's Temporal
+waits for Postgres with a short connect timeout: right after boot the Postgres
+Service may not be routed yet, and Temporal's own single check could hang for
+about 2 minutes. In our k3s test this brought the core services back about
+80 seconds after boot instead of about 4 minutes.
+
 The one turn worker uses Temporal's resource-based slot tuner. It admits more
 agent turns while whole-machine CPU stays below 80% and memory stays below 75%,
 up to 256 active turns; excess work remains durable in Temporal. This is a
