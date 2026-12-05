@@ -930,6 +930,15 @@ explicitly and recover after reconnect. `/readyz` remains the complete
 Postgres/NATS/Temporal dependency report, so the outage is still visible to
 operators. Losing Postgres fails both readiness paths.
 
+After the machine reboots, every service starts at once, and the API and
+workers listen only once Postgres, NATS and Temporal answer. The single-node
+profile gives them startup probes (up to 5 minutes) so liveness doesn't
+restart them with growing back-off while they wait, and the chart's Temporal
+waits for Postgres with a short connect timeout: right after boot the Postgres
+Service may not be routed yet, and Temporal's own single check could hang for
+about 2 minutes. In our k3s test this brought the core services back about
+80 seconds after boot instead of about 4 minutes.
+
 The one turn worker uses Temporal's resource-based slot tuner. It admits more
 agent turns while whole-machine CPU stays below 80% and memory stays below 75%,
 up to 256 active turns; excess work remains durable in Temporal. This is a
@@ -1092,6 +1101,22 @@ helm upgrade opengeni deploy/helm/opengeni \
   --values deploy/helm/opengeni/values.single-node.example.yaml \
   --wait --timeout 15m
 ```
+
+Every later `helm upgrade` must pass the profile file again, before your own
+values, or use `--reuse-values`. The chart's in-cluster Postgres, Temporal,
+NATS and Garage are off by default and the profile turns them on, so an upgrade
+without it would delete them. The chart refuses such an upgrade: it looks up
+the release's running dependencies and fails the render with the workloads it
+would delete. To remove one on purpose, for example after moving to managed
+PostgreSQL, set `upgradeGuard.allowRemoval` (for example
+`--set upgradeGuard.allowRemoval='{postgres}'`). Their PersistentVolumeClaims
+are kept either way. Offline renders (`helm template`, Argo CD) can't look up
+and skip the check, so keep the profile in the Application's value files. See
+the [chart's upgrade guard](../deploy/helm/opengeni/README.md#upgrade-guard).
+
+Local access (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the chart default) has one
+built-in person, who can start Only me chats in the Local workspace like a
+signed-in person on a managed install. Agents and delegated tokens cannot.
 
 Generated Kubernetes deployment plans default to one rolling `helm upgrade
 --install`. Profiles whose durable dependencies live inside the Opengeni chart
@@ -2616,7 +2641,7 @@ requires, fail-closed:
   `canary-images-<source_sha>` artifact created after that attempt started.
   Admission downloads each exact artifact ID, verifies its archive digest and
   parses the canonical receipts. Source, workflow, run, attempt, full mode and
-  all eight workload image repositories/digests must match; a previous attempt's
+  all nine workload image repositories/digests must match; a previous attempt's
   receipt is not accepted even when its run ID or artifact name matches.
   Batch-ready or queue-ready signals are
   not full green, and nothing is borrowed from the Version merge's own CI.
@@ -3003,7 +3028,7 @@ Federated credentials must bind the exact `public-release`,
 workload identity must have the narrow push role on the selected registry.
 
 Whichever registry is selected must permit anonymous pulls. Candidate creation
-logs out before it writes a receipt and proves all seven image digests through
+logs out before it writes a receipt and proves all eight image digests through
 the unauthenticated path. Embedded and final promotion repeat that proof for
 the published image aliases and chart bytes. A private or inconsistently
 configured registry therefore fails closed before becoming distribution

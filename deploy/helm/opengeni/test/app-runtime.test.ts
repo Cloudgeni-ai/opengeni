@@ -160,6 +160,7 @@ describe("self-hosted app runtime chart", () => {
         serverCode: {
           runtimeClassName: "gvisor",
           autoscaling: { enabled: true },
+          resources: { limits: { memory: "768Mi" } },
         },
       },
     });
@@ -209,13 +210,34 @@ describe("self-hosted app runtime chart", () => {
     });
   });
 
-  test("refuses to render without an image tag, a Sites domain or the console origin", async () => {
-    const noTag = await render({
+  test("defaults the image to the chart's release, like every other released image", async () => {
+    const appVersion = (await Bun.file(resolve(chart, "Chart.yaml")).text()).match(
+      /^appVersion: "?([^"\n]+)"?$/m,
+    )![1];
+    const released = await render({
       ...ENABLED,
       appRuntime: { ...ENABLED.appRuntime, image: { tag: "" } },
     });
-    expect(noTag.code).not.toBe(0);
-    expect(noTag.stderr).toContain("appRuntime.image.tag");
+    expect(released.code).toBe(0);
+    for (const name of ["rt-opengeni-app-runtime", "rt-opengeni-app-runtime-runner"]) {
+      expect(
+        find(released.manifests, "Deployment", name)!.spec.template.spec.containers[0].image,
+      ).toBe(`ghcr.io/cloudgeni-ai/opengeni-app-runtime:${appVersion}`);
+    }
+    const pinned = await render({
+      ...ENABLED,
+      appRuntime: {
+        ...ENABLED.appRuntime,
+        image: { tag: "", digest: `sha256:${"b".repeat(64)}` },
+      },
+    });
+    expect(
+      find(pinned.manifests, "Deployment", "rt-opengeni-app-runtime")!.spec.template.spec
+        .containers[0].image,
+    ).toBe(`ghcr.io/cloudgeni-ai/opengeni-app-runtime:${appVersion}@sha256:${"b".repeat(64)}`);
+  });
+
+  test("refuses to render without a Sites domain or the console origin", async () => {
     const noDomain = await render({
       ...ENABLED,
       appRuntime: { ...ENABLED.appRuntime, sitesDomain: "" },
@@ -256,6 +278,39 @@ describe("self-hosted app runtime chart", () => {
       appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "runtimeClass" } },
     });
     expect(noRuntimeClass.stderr).toContain("appRuntime.serverCode.runtimeClassName is required");
+    // gVisor's own memory counts against the runner's limit.
+    const smallSandbox = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { runtimeClassName: "gvisor" } },
+    });
+    expect(smallSandbox.stderr).toContain(
+      "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName gvisor (got 512Mi;",
+    );
+    const gvisorWith = (memory: string | number) =>
+      render({
+        ...ENABLED,
+        appRuntime: {
+          ...ENABLED.appRuntime,
+          serverCode: { runtimeClassName: "gvisor", resources: { limits: { memory } } },
+        },
+      });
+    for (const memory of ["0.5Gi", "0.7Gi", "805306367"]) {
+      expect((await gvisorWith(memory)).stderr, memory).toContain("must be at least 768Mi");
+    }
+    expect((await gvisorWith("8e8")).stderr).toContain("must be a quantity such as 768Mi or 1Gi");
+    // A plain byte count in a values file reaches the chart as a float.
+    expect((await gvisorWith(1073741824)).code).toBe(0);
+    expect((await gvisorWith(536870912)).stderr).toContain("(got 536870912;");
+    for (const memory of ["805306368", "0.75Gi", "1Gi", "900M"]) {
+      const roomy = await render({
+        ...ENABLED,
+        appRuntime: {
+          ...ENABLED.appRuntime,
+          serverCode: { runtimeClassName: "gvisor", resources: { limits: { memory } } },
+        },
+      });
+      expect(roomy.code, memory).toBe(0);
+    }
   });
 
   test("network policies, your own runner token Secret and data volume", async () => {

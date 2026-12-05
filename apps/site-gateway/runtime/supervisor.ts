@@ -44,8 +44,16 @@
  *   the cap, code that allocates too much gets "Array buffer allocation
  *   failed", or at worst workerd stops and is restarted at once.
  *   The runner takes no runs until the supervisor has set that cap (its
- *   control key, below). Where it can't (gVisor), the runner runs uncapped
- *   and the supervisor logs `workerd_data_limit_failed`.
+ *   control key, below).
+ *   gVisor accepts the cap but applies it to brk only, not to the mmap'd
+ *   memory V8 gives ArrayBuffers, so there a large buffer took the container
+ *   past its limit and the whole pod was killed. The supervisor tests once
+ *   at start whether the kernel enforces the cap (`dataLimitEnforced`); where
+ *   it doesn't, or the cap can't be set, it reads workerd's memory every
+ *   20 ms and kills it at once (no drain) when its writable memory passes
+ *   the cap or its resident memory grows by more than the same budget
+ *   (`workerd_memory_exceeded`). Where the kernel enforces the cap
+ *   (ordinary Linux, the default user namespace), nothing changes.
  *
  * Runner control: the supervisor gives each workerd it starts a new random
  * key (APP_RUNNER_CONTROL_KEY) and calls `/_control/arm` once the memory cap
@@ -85,6 +93,10 @@ export type SupervisorOptions = {
   dataHeadroomBytes?: number;
   /** Applies that cap; returns the limit set, or null (default: `limitDataMemory`). */
   limitData?: (pid: number, budgetBytes: number) => number | null;
+  /** Whether the kernel enforces that cap (default: `dataLimitEnforced()`, tested once). */
+  dataLimitEnforced?: boolean;
+  /** Where it doesn't, how often to read workerd's memory and kill it past the cap (default 20 ms). */
+  guardIntervalMs?: number;
   /**
    * The runner's control URL (`…/_control`): each workerd gets a new key in
    * APP_RUNNER_CONTROL_KEY, takes runs only once armed, and is drained
@@ -109,25 +121,41 @@ const MEMORY_CHECK_MS = 250;
 /** The header that carries the control key (src/runner.ts `RUNNER_CONTROL_KEY_HEADER`). */
 const CONTROL_KEY_HEADER = "x-opengeni-runner-control";
 
-/** A memory field of a process (VmRSS, VmData), from /proc; null when it can't be read. */
-function procStatusBytes(pid: number, field: string): number | null {
+const STATUS_FIELDS = {
+  VmRSS: /^VmRSS:\s+(\d+)\s+kB$/mu,
+  VmData: /^VmData:\s+(\d+)\s+kB$/mu,
+} as const;
+
+function statusField(status: string | null, field: keyof typeof STATUS_FIELDS): number | null {
+  const match = status === null ? null : STATUS_FIELDS[field].exec(status);
+  return match ? Number(match[1]) * 1024 : null;
+}
+
+function procStatus(pid: number): string | null {
   try {
-    const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB$`, "mu").exec(
-      readFileSync(`/proc/${pid}/status`, "utf8"),
-    );
-    return match ? Number(match[1]) * 1024 : null;
+    return readFileSync(`/proc/${pid}/status`, "utf8");
   } catch {
     return null;
   }
 }
 
 /** VmRSS of a process, from /proc; null when it can't be read. */
-export const procRssBytes = (pid: number) => procStatusBytes(pid, "VmRSS");
+export const procRssBytes = (pid: number) => statusField(procStatus(pid), "VmRSS");
 
 /** VmData of a process, from /proc; null when it can't be read. */
-export const procDataBytes = (pid: number) => procStatusBytes(pid, "VmData");
+export const procDataBytes = (pid: number) => statusField(procStatus(pid), "VmData");
+
+/**
+ * VmRSS and VmData from one /proc read, for the guard's 20 ms tick. (gVisor's
+ * statm, cheaper still, reports only size and resident.)
+ */
+export function procMemoryBytes(pid: number): { rss: number | null; data: number | null } {
+  const status = procStatus(pid);
+  return { rss: statusField(status, "VmRSS"), data: statusField(status, "VmData") };
+}
 
 const RLIMIT_DATA = 2;
+const GIB = 1024 * 1024 * 1024;
 
 /**
  * Caps a process's writable private memory (RLIMIT_DATA, soft and hard) at
@@ -155,6 +183,59 @@ export function limitDataMemory(pid: number, budgetBytes: number): number | null
     }
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether this kernel refuses private writable memory past RLIMIT_DATA, as
+ * Linux does for mmap, mprotect and brk. gVisor checks it in brk only, so
+ * there the cap above does not stop an ArrayBuffer. Tests it on this
+ * process: maps 1 GiB it never touches, which must succeed, then lowers its
+ * own soft limit to what it uses plus 256 MiB (room for anything another
+ * thread allocates meanwhile), maps 1 GiB again, which must fail, and
+ * restores the limit. False when it can't tell.
+ */
+export function dataLimitEnforced(): boolean {
+  try {
+    const used = procDataBytes(process.pid);
+    if (used === null) return false;
+    const libc = dlopen("libc.so.6", {
+      prlimit: {
+        args: [FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      mmap: {
+        args: [FFIType.u64, FFIType.u64, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i64],
+        returns: FFIType.i64,
+      },
+      munmap: { args: [FFIType.u64, FFIType.u64], returns: FFIType.i32 },
+    });
+    try {
+      // PROT_READ | PROT_WRITE; MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
+      const map = () => {
+        const address = libc.symbols.mmap(0, GIB, 0x3, 0x4022, -1, 0);
+        if (Number(address) === -1) return false;
+        libc.symbols.munmap(address, GIB);
+        return true;
+      };
+      if (!map()) return false;
+      const old = new BigUint64Array(2);
+      if (libc.symbols.prlimit(0, RLIMIT_DATA, null, ptr(old)) !== 0) return false;
+      const soft = BigInt(used + GIB / 4);
+      const lowered = new BigUint64Array([soft < old[0]! ? soft : old[0]!, old[1]!]);
+      if (libc.symbols.prlimit(0, RLIMIT_DATA, ptr(lowered), null) !== 0) return false;
+      let mapped: boolean;
+      try {
+        mapped = map();
+      } finally {
+        libc.symbols.prlimit(0, RLIMIT_DATA, ptr(old), null);
+      }
+      return !mapped;
+    } finally {
+      libc.close();
+    }
+  } catch {
+    return false;
   }
 }
 
@@ -204,7 +285,16 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
   const readData = options.readDataBytes ?? procDataBytes;
+  const readMemory =
+    options.readRssBytes || options.readDataBytes
+      ? (pid: number) => ({ rss: readRss(pid), data: readData(pid) })
+      : procMemoryBytes;
   const limitData = options.limitData ?? limitDataMemory;
+  const guardInterval = options.guardIntervalMs ?? 20;
+  const enforced = options.dataBudgetBytes
+    ? (options.dataLimitEnforced ?? dataLimitEnforced())
+    : true;
+  if (!enforced) log({ event: "workerd_data_limit_unenforced", guardIntervalMs: guardInterval });
   let child: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
   let restarts = 0;
@@ -222,6 +312,14 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   let limitedPid: number | null = null;
   /** That cap, in bytes; null when it couldn't be set. */
   let dataLimit: number | null = null;
+  /**
+   * Where the kernel doesn't hold that cap: the resident memory past which
+   * the guard kills workerd at once (resident at cap time plus the budget).
+   */
+  let rssLimit: number | null = null;
+  /** Whether the guard watches the current workerd (the cap isn't held). */
+  let guarded = false;
+  let guardTimer: ReturnType<typeof setInterval> | undefined;
   /** The current workerd's control key, and whether it has been armed. */
   let controlKey = "";
   let armed = false;
@@ -248,6 +346,8 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     active = null;
     recyclingSince = null;
     dataLimit = null;
+    rssLimit = null;
+    guarded = false;
     armed = !options.controlUrl;
     controlKey = options.controlUrl
       ? `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "")
@@ -284,6 +384,38 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         spawn();
       }, delay);
     });
+  };
+
+  /**
+   * Where the kernel doesn't hold the cap (gVisor): past it, kill workerd at
+   * once. A drain would let code that allocates quickly take the container
+   * past its limit first, and then the whole pod is killed.
+   */
+  const guard = () => {
+    const current = child;
+    if (!current || stopping || !guarded || limitedPid !== current.pid) return;
+    // Writable memory and resident memory are checked independently: either
+    // can be unreadable without the other.
+    const memory = readMemory(current.pid);
+    const rss = rssLimit === null ? null : memory.rss;
+    const data = dataLimit === null ? null : memory.data;
+    const over =
+      (rss !== null && rssLimit !== null && rss > rssLimit) ||
+      (data !== null && dataLimit !== null && data > dataLimit);
+    if (!over) return;
+    log({
+      event: "workerd_memory_exceeded",
+      pid: current.pid,
+      rssBytes: rss,
+      dataBytes: data,
+      rssLimitBytes: rssLimit,
+      dataLimitBytes: dataLimit,
+    });
+    guarded = false;
+    ready = false;
+    // Not a crash loop: start again at once.
+    failures = 0;
+    current.kill("SIGKILL");
   };
 
   /**
@@ -333,6 +465,20 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
             ? { event: "workerd_data_limit_failed", pid: current.pid }
             : { event: "workerd_data_limited", pid: current.pid, limitBytes: limit },
         );
+        if (limit === null || !enforced) {
+          const rss = readRss(current.pid);
+          rssLimit = rss === null ? null : rss + options.dataBudgetBytes;
+          guarded = true;
+          if (rssLimit === null || dataLimit === null) {
+            log({
+              event: "workerd_memory_guard_degraded",
+              pid: current.pid,
+              watchesResident: rssLimit !== null,
+              watchesWritable: dataLimit !== null,
+            });
+          }
+          guardTimer ??= setInterval(guard, guardInterval);
+        }
       }
       // Takes runs only from here on, with its memory capped.
       if (current && !armed && recyclingSince === null) {
@@ -402,6 +548,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       ready = false;
       clearInterval(probeTimer);
       clearInterval(memoryTimer);
+      clearInterval(guardTimer);
       if (restartTimer !== undefined) clearTimeout(restartTimer);
       const current = child;
       if (current) {

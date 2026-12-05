@@ -2390,6 +2390,90 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  # The self-hosted app runtime (docs/self-hosted-app-runtime.md): the Sites
+  # gateway and app server runner on workerd. Hosted Opengeni runs the gateway
+  # on Cloudflare and never deploys it; releases ship it for self-hosted
+  # installs. Every run starts the image as gateway and runner and checks both
+  # answer; on main that is the pushed canary image itself.
+  app-runtime-image:
+    name: Build app runtime image
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push the immutable exact-main-SHA canary image; PR and automation runs remain build-only
+    outputs:
+      app_runtime_digest: ${{ steps.app_runtime_image.outputs.digest }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          cleanup: false # the hosted runner is discarded; removing the builder took minutes
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Every stage that runs code runs on the build machine; the target stage
+      # only copies, so arm64 needs no emulation.
+      - name: Build app runtime image
+        id: app_runtime_image
+        uses: ./.github/actions/docker-build-retry
+        with:
+          context: .
+          file: docker/app-runtime.Dockerfile
+          platforms: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          outputs: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '' || 'type=docker' }}
+          tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-app-runtime:canary-sha-{0}', github.sha) || 'opengeni-app-runtime:ci' }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=opengeni-ci-app-runtime
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=opengeni-ci-app-runtime,ignore-error=true' || '' }}
+
+      - name: Smoke test (gateway and runner start and answer)
+        env:
+          IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-app-runtime@{0}', steps.app_runtime_image.outputs.digest) || 'opengeni-app-runtime:ci' }}
+        run: |
+          set -eu
+          case "$IMAGE" in ghcr.io/*) docker pull --platform linux/amd64 "$IMAGE" ;; esac
+          docker network create app-runtime-smoke
+          docker run -d --name gw --network app-runtime-smoke --read-only --tmpfs /tmp --tmpfs /data:uid=65532 \
+            -e APP_RUNTIME_MODE=gateway -e APP_SERVER_RUNNER_ADDRESS=runner:8081 \
+            -e SITES_DOMAIN=sites.example.test -e API_ORIGIN=http://api.opengeni.svc:8000 \
+            -e APP_ORIGIN=https://app.example.test -e GATEWAY_SECRET=smoke-test-secret-0123456789abcdefghij \
+            -e APP_RUNNER_TOKEN=smoke-test-runner-token \
+            -p 127.0.0.1:9090:9090 "$IMAGE"
+          docker run -d --name runner --network app-runtime-smoke --read-only --tmpfs /tmp \
+            -e APP_RUNTIME_MODE=runner -e GATEWAY_ADDRESS=gw:8080 -e APP_RUNNER_TOKEN=smoke-test-runner-token \
+            -p 127.0.0.1:9091:9090 "$IMAGE"
+          for port in 9090 9091; do
+            for attempt in $(seq 1 30); do
+              curl -fsS "http://127.0.0.1:$port/readyz" && break
+              if [ "$attempt" = 30 ]; then docker logs gw; docker logs runner; exit 1; fi
+              sleep 1
+            done
+          done
+
+      - name: Smoke test logs
+        if: always()
+        run: |
+          docker logs gw 2>&1 | tail -50 || true
+          docker logs runner 2>&1 | tail -50 || true
+
   relay-image:
     name: Build relay workload image
     needs: [automation-admission, plan]
@@ -2697,6 +2781,7 @@ jobs:
       - web-image
       - artifact-materializer-image
       - artifact-outbox-dispatcher-image
+      - app-runtime-image
       - relay-image
       - sandbox-image
       - desktop-image
@@ -2713,6 +2798,7 @@ jobs:
           WEB_IMAGE_RESULT: ${{ needs.web-image.result }}
           ARTIFACT_MATERIALIZER_IMAGE_RESULT: ${{ needs.artifact-materializer-image.result }}
           ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: ${{ needs.artifact-outbox-dispatcher-image.result }}
+          APP_RUNTIME_IMAGE_RESULT: ${{ needs.app-runtime-image.result }}
           RELAY_IMAGE_RESULT: ${{ needs.relay-image.result }}
           SANDBOX_IMAGE_RESULT: ${{ needs.sandbox-image.result }}
           DESKTOP_IMAGE_RESULT: ${{ needs.desktop-image.result }}
@@ -2723,6 +2809,7 @@ jobs:
           test "$WEB_IMAGE_RESULT" = "success"
           test "$ARTIFACT_MATERIALIZER_IMAGE_RESULT" = "success"
           test "$ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT" = "success"
+          test "$APP_RUNTIME_IMAGE_RESULT" = "success"
           test "$RELAY_IMAGE_RESULT" = "success"
           test "$SANDBOX_IMAGE_RESULT" = "success"
           test "$DESKTOP_IMAGE_RESULT" = "success"
@@ -2742,6 +2829,7 @@ jobs:
           RELAY_DIGEST: ${{ needs.relay-image.outputs.relay_digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ needs.artifact-materializer-image.outputs.artifact_materializer_digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ needs.artifact-outbox-dispatcher-image.outputs.artifact_outbox_dispatcher_digest }}
+          APP_RUNTIME_DIGEST: ${{ needs.app-runtime-image.outputs.app_runtime_digest }}
           DESKTOP_DIGEST: ${{ needs.desktop-image.outputs.desktop_digest }}
         run: |
           set -euo pipefail
@@ -2753,6 +2841,7 @@ jobs:
             "$RELAY_DIGEST" \
             "$ARTIFACT_MATERIALIZER_DIGEST" \
             "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            "$APP_RUNTIME_DIGEST" \
             "$DESKTOP_DIGEST"; do
             printf '%s\n' "$digest" \
               | grep -Eq '^sha256:[0-9a-f]{64}$'
@@ -2775,6 +2864,7 @@ jobs:
             --arg relayDigest "$RELAY_DIGEST" \
             --arg artifactMaterializerDigest "$ARTIFACT_MATERIALIZER_DIGEST" \
             --arg artifactOutboxDispatcherDigest "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            --arg appRuntimeDigest "$APP_RUNTIME_DIGEST" \
             --arg desktopDigest "$DESKTOP_DIGEST" \
             '{
               schemaVersion: 1,
@@ -2798,6 +2888,7 @@ jobs:
                 relay: { repository: "ghcr.io/cloudgeni-ai/opengeni-relay", digest: $relayDigest },
                 "artifact-materializer": { repository: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer", digest: $artifactMaterializerDigest },
                 "artifact-outbox-dispatcher": { repository: "ghcr.io/cloudgeni-ai/opengeni-artifact-outbox-dispatcher", digest: $artifactOutboxDispatcherDigest },
+                "app-runtime": { repository: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: $appRuntimeDigest },
                 desktop: { repository: "ghcr.io/cloudgeni-ai/opengeni-desktop", digest: $desktopDigest }
               }
             }' > canary-images.json

@@ -6,10 +6,11 @@ Every published app can keep persistent JSON records and files in the workspace.
 Data belongs to the app, not a version: it survives new versions and
 rollbacks. An archived app keeps its data but its page cannot reach it. Read
 on load, and use `site.data.onChange` (or `collection.onChange`) to read again
-when another viewer, agent or schedule changes data: it hints which
-collections changed (null means "anything"), never the records. Hints are
-best effort, so keep a refresh button or a slow timer where missing one would
-matter.
+when another viewer, agent or schedule changes data. The listener gets one
+object, `{ collections, seq }`: `collections` is an array of the changed
+collection names, or `null` when anything may have changed, so reload
+everything then. It never carries the records. Hints are best effort, so keep
+a refresh button or a slow timer where missing one would matter.
 
 `onChange` runs only while someone has the app open. Anything that must
 happen whether or not the page is open (start a chat with an agent for each

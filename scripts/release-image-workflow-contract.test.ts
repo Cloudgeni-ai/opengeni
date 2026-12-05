@@ -7,6 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { excludedWorkspaceDirectories } from "./publishable-workspaces";
+import { DEPLOYED_RELEASE_IMAGE_ROLES, RELEASE_IMAGE_ROLES } from "./release-candidate";
 
 const root = resolve(import.meta.dir, "..");
 const exactCiSource =
@@ -151,6 +152,62 @@ function stepIndex(parsed: ParsedWorkflow, jobName: string, name: string): numbe
 }
 
 describe("release image workflow contract", () => {
+  test("every release image loop carries exactly the release candidate roles", async () => {
+    // One role list (scripts/release-candidate.ts) for every workflow that
+    // builds or audits the released images. The candidate and hotfix loops
+    // also carry the Modal desktop box the chart pins. Release and embedded
+    // release promote exactly the roles in the receipt, so a hotfix of a
+    // source that predates the app runtime promotes the rest. Staging never
+    // deploys self-hosted-only roles.
+    const roles = RELEASE_IMAGE_ROLES.join(" ");
+    const receiptLoop = `roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"\n          for role in $roles; do`;
+    const expected: Array<[string, number, string]> = [
+      ["release-candidate.yml", 1, `for role in ${roles}; do`],
+      ["release-candidate.yml", 2, `for role in ${roles} desktop; do`],
+      ["release.yml", 3, receiptLoop],
+      ["release-embedded.yml", 3, receiptLoop],
+      ["verify-public-container-packages.yml", 1, `for role in ${roles}; do`],
+      [
+        "staging-canary-dispatch.yml",
+        1,
+        `for image in ${DEPLOYED_RELEASE_IMAGE_ROLES.join(" ")}; do`,
+      ],
+    ];
+    for (const [name, count, loop] of expected) {
+      const text = await workflow(name);
+      expect(text.split(loop).length - 1, `${name}: ${loop}`).toBe(count);
+    }
+    for (const name of ["release.yml", "release-embedded.yml"]) {
+      expect(await workflow(name), name).not.toContain(`for role in ${roles}; do`);
+    }
+    const candidate = await workflow("release-candidate.yml");
+    expect(candidate).toContain(
+      "api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|app-runtime|desktop) ;;",
+    );
+    expect(candidate).toContain(
+      "for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do",
+    );
+    for (const role of RELEASE_IMAGE_ROLES) {
+      const digestVar = `${role.toUpperCase().replaceAll("-", "_")}_DIGEST`;
+      // Both the anonymous pull proof and the receipt read the role's digest.
+      expect(
+        candidate.split(`${digestVar}: \${{ steps.${role}.outputs.digest }}`).length - 1,
+        role,
+      ).toBe(2);
+    }
+    expect(candidate).toContain('"app-runtime":$appRuntime');
+    // A hotfix source that predates the app runtime builds no app runtime and
+    // its receipt omits the role.
+    expect(candidate.split("hashFiles('docker/app-runtime.Dockerfile') != ''").length - 1).toBe(2);
+    expect(candidate).toContain(
+      'if [ "$role" = app-runtime ] && [ -z "$expected" ] && [ ! -f docker/app-runtime.Dockerfile ]; then',
+    );
+    // Old per-commit app-runtime sha- tags never block an embedded release.
+    expect(await workflow("release-embedded.yml")).toContain(
+      'if [ "$role" = app-runtime ] && [ "$tag" != "$RELEASE_VERSION" ]; then',
+    );
+  });
+
   test("the CI image build wrapper forwards every input to one pinned build and one retry", async () => {
     const wrapper = Bun.YAML.parse(await action("docker-build-retry")) as {
       inputs: Record<string, unknown>;
@@ -201,8 +258,8 @@ describe("release image workflow contract", () => {
     const wrapped = Object.values(ci.jobs).flatMap((job) =>
       (job.steps ?? []).filter((step) => step.uses === "./.github/actions/docker-build-retry"),
     );
-    // Eight image roles, the batch API image and the two sandbox warm builds.
-    expect(wrapped).toHaveLength(11);
+    // Nine image roles, the batch API image and the two sandbox warm builds.
+    expect(wrapped).toHaveLength(12);
     for (const step of wrapped) {
       for (const name of Object.keys(step.with ?? {})) expect(wrapper.inputs).toHaveProperty(name);
     }
@@ -871,20 +928,21 @@ describe("release image workflow contract", () => {
       "target: artifact-outbox-dispatcher",
       "file: docker/sandbox.Dockerfile",
       "file: agent/crates/opengeni-relay/Dockerfile",
+      "file: docker/app-runtime.Dockerfile",
     ]) {
       expect(candidate).toContain(identity);
     }
     expect(candidate).toContain("docker/setup-qemu-action@");
-    expect(candidate.match(/platforms: linux\/amd64,linux\/arm64/g)).toHaveLength(7);
-    // The seven BOM roles plus the amd64 Modal desktop box the chart pins.
+    expect(candidate.match(/platforms: linux\/amd64,linux\/arm64/g)).toHaveLength(8);
+    // The eight BOM roles plus the amd64 Modal desktop box the chart pins.
     expect(
       candidate.match(/org\.opencontainers\.image\.revision=\$\{\{ inputs\.source_sha \}\}/g),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
     expect(
       candidate.match(
         /org\.opencontainers\.image\.source=https:\/\/github\.com\/\$\{\{ github\.repository \}\}/g,
       ),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
     expect(candidate).toContain(
       "candidate-${SOURCE_SHA}-run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}",
     );
@@ -1039,6 +1097,7 @@ describe("release image workflow contract", () => {
       "relay",
       "artifact-materializer",
       "artifact-outbox-dispatcher",
+      "app-runtime",
       "desktop",
     ]) {
       const key = role.replaceAll("-", "_");
@@ -1047,7 +1106,9 @@ describe("release image workflow contract", () => {
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
         mainReusable.has(role)
           ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-promoted.outputs.${key} != 'true' }}`
-          : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
+          : role === "app-runtime"
+            ? `\${{ steps.reuse.outputs.${key} != 'true' && hashFiles('docker/app-runtime.Dockerfile') != '' }}`
+            : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
         mainReusable.has(role)
@@ -1270,13 +1331,13 @@ describe("release image workflow contract", () => {
 
     const occupied =
       steps[stepIndex(parsed, "candidate", "Refuse occupied run-scoped candidate tags")];
-    expect(occupied.run).toContain("artifact-outbox-dispatcher desktop; do");
+    expect(occupied.run).toContain("artifact-outbox-dispatcher app-runtime desktop; do");
     const resolveDigest = steps[stepIndex(parsed, "candidate", "Resolve desktop candidate digest")];
     expect(resolveDigest.env?.BUILT_DIGEST).toBe("${{ steps.build-desktop.outputs.digest }}");
     const anonymous =
       steps[stepIndex(parsed, "candidate", "Verify candidate images support anonymous pull")];
     expect(anonymous.env?.DESKTOP_DIGEST).toBe("${{ steps.desktop.outputs.digest }}");
-    expect(anonymous.run).toContain("artifact-outbox-dispatcher desktop; do");
+    expect(anonymous.run).toContain("artifact-outbox-dispatcher app-runtime desktop; do");
 
     const chart =
       steps[
@@ -1322,6 +1383,7 @@ describe("release image workflow contract", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "desktop-image",
@@ -1330,6 +1392,7 @@ describe("release image workflow contract", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(parsed.jobs[jobName]?.needs).toEqual(["automation-admission", "plan"]);
@@ -1363,6 +1426,7 @@ describe("release image workflow contract", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "desktop-image",
@@ -1391,6 +1455,7 @@ describe("release image workflow contract", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(parsed.jobs[jobName]?.if).toBe(parsed.jobs["worker-image"]?.if);
@@ -1398,8 +1463,8 @@ describe("release image workflow contract", () => {
     expect(parsed.jobs.images?.if).toBe(
       "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}",
     );
-    // Seven image jobs, the batch API image and the speaker models publish job.
-    expect(images.match(/packages: write/g)).toHaveLength(9);
+    // Eight image jobs, the batch API image and the speaker models publish job.
+    expect(images.match(/packages: write/g)).toHaveLength(10);
     for (const jobName of leafNames) {
       const login = parsed.jobs[jobName]?.steps?.find((step) => step.name === "Log in to GHCR");
       expect(login?.with).toEqual({
@@ -1521,6 +1586,7 @@ describe("release image workflow contract", () => {
     expect(images).toContain(
       "ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: ${{ needs.artifact-outbox-dispatcher-image.result }}",
     );
+    expect(images).toContain("APP_RUNTIME_IMAGE_RESULT: ${{ needs.app-runtime-image.result }}");
     expect(images).toContain("RELAY_IMAGE_RESULT: ${{ needs.relay-image.result }}");
     expect(images).toContain("SANDBOX_IMAGE_RESULT: ${{ needs.sandbox-image.result }}");
     expect(images).toContain("DESKTOP_IMAGE_RESULT: ${{ needs.desktop-image.result }}");
@@ -1535,6 +1601,7 @@ describe("release image workflow contract", () => {
       ARTIFACT_MATERIALIZER_IMAGE_RESULT: "${{ needs.artifact-materializer-image.result }}",
       ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT:
         "${{ needs.artifact-outbox-dispatcher-image.result }}",
+      APP_RUNTIME_IMAGE_RESULT: "${{ needs.app-runtime-image.result }}",
       RELAY_IMAGE_RESULT: "${{ needs.relay-image.result }}",
       SANDBOX_IMAGE_RESULT: "${{ needs.sandbox-image.result }}",
       DESKTOP_IMAGE_RESULT: "${{ needs.desktop-image.result }}",
@@ -1548,15 +1615,16 @@ describe("release image workflow contract", () => {
           WEB_IMAGE_RESULT: results[2],
           ARTIFACT_MATERIALIZER_IMAGE_RESULT: results[3],
           ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: results[4],
-          RELAY_IMAGE_RESULT: results[5],
-          SANDBOX_IMAGE_RESULT: results[6],
-          DESKTOP_IMAGE_RESULT: results[7],
+          APP_RUNTIME_IMAGE_RESULT: results[5],
+          RELAY_IMAGE_RESULT: results[6],
+          SANDBOX_IMAGE_RESULT: results[7],
+          DESKTOP_IMAGE_RESULT: results[8],
         },
       }).exitCode;
-    expect(aggregateResult(...(Array(8).fill("success") as string[]))).toBe(0);
+    expect(aggregateResult(...(Array(9).fill("success") as string[]))).toBe(0);
     for (const result of ["failure", "skipped", "cancelled", ""]) {
-      for (let index = 0; index < 8; index += 1) {
-        const results = Array(8).fill("success") as string[];
+      for (let index = 0; index < 9; index += 1) {
+        const results = Array(9).fill("success") as string[];
         results[index] = result;
         expect(aggregateResult(...results)).not.toBe(0);
       }
@@ -1565,16 +1633,17 @@ describe("release image workflow contract", () => {
       images.match(
         /push: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/g,
       ),
-    ).toHaveLength(8);
-    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(8);
+    ).toHaveLength(9);
+    // The app runtime smoke test runs the pushed canary by digest.
+    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(9);
     expect(images).not.toMatch(/format\('ghcr\.io\/cloudgeni-ai\/opengeni-[^']+:sha-\{0\}'/);
-    // Eight roles plus the never-pushed batch API image.
-    expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(9);
+    // Nine roles plus the never-pushed batch API image.
+    expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(10);
     expect(
       images.match(
         /org\.opencontainers\.image\.source=https:\/\/github\.com\/\$\{\{ github\.repository \}\}/g,
       ),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     expect(images.split(`OPENGENI_SERVER_VERSION=sha-${exactCiSource}`).length - 1).toBe(6);
     expect(images).toContain(`OPENGENI_DEPLOYMENT_REVISION=${exactCiSource}`);
     expect(images).toContain("Write exact-main-SHA canary receipt");
@@ -1589,6 +1658,12 @@ describe("release image workflow contract", () => {
     );
     expect(images).toContain(
       "ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ needs.artifact-outbox-dispatcher-image.outputs.artifact_outbox_dispatcher_digest }}",
+    );
+    expect(images).toContain(
+      "APP_RUNTIME_DIGEST: ${{ needs.app-runtime-image.outputs.app_runtime_digest }}",
+    );
+    expect(images).toContain(
+      '"app-runtime": { repository: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: $appRuntimeDigest }',
     );
     expect(images).toContain("DESKTOP_DIGEST: ${{ needs.desktop-image.outputs.desktop_digest }}");
     expect(images).toContain(
@@ -2331,7 +2406,7 @@ ${parser}`,
     expect(invalidResult.status).not.toBe(0);
   });
 
-  test("ordinary CI builds the same seven physical image roles", async () => {
+  test("ordinary CI builds the same eight physical image roles", async () => {
     const ci = await workflow("ci.yml");
     const parsed = Bun.YAML.parse(ci) as { jobs: Record<string, { steps: Array<unknown> }> };
     const imagesJob = ci.slice(ci.indexOf("\n  api-image:\n"));
@@ -2344,6 +2419,7 @@ ${parser}`,
       "target: artifact-outbox-dispatcher",
       "file: docker/sandbox.Dockerfile",
       "file: agent/crates/opengeni-relay/Dockerfile",
+      "file: docker/app-runtime.Dockerfile",
     ]) {
       expect(imagesJob).toContain(identity);
     }
@@ -2353,8 +2429,8 @@ ${parser}`,
     // behind the exact main-push condition that restores both platforms.
     const bothPlatforms =
       /platforms: (?:linux\/amd64,linux\/arm64|\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && 'linux\/amd64,linux\/arm64' \|\| 'linux\/amd64' \}\})\n/g;
-    // Seven roles, plus the sandbox image's runtime-independent warm build.
-    expect(imagesJob.match(bothPlatforms)).toHaveLength(8);
+    // Eight roles, plus the sandbox image's runtime-independent warm build.
+    expect(imagesJob.match(bothPlatforms)).toHaveLength(9);
 
     const imageSteps = [
       "api-image",
@@ -2362,6 +2438,7 @@ ${parser}`,
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
     ].flatMap((jobName) =>
@@ -2405,6 +2482,11 @@ ${parser}`,
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
         fingerprint: "aa4f30a4e0931f9585de0395bfa73392c7ea9501c0326f217d49a5b9abb17809",
+      },
+      {
+        jobName: "app-runtime-image",
+        name: "Build app runtime image",
+        fingerprint: "10b38dbe38bd2b278639981fd9a8deee22767825549f6de8b0f202f22cb35f29",
       },
       {
         jobName: "relay-image",
@@ -2471,6 +2553,7 @@ ${parser}`,
       ["Build worker image", "opengeni-ci-worker"],
       ["Build artifact materializer image", "opengeni-ci-artifact-materializer"],
       ["Build artifact outbox dispatcher image", "opengeni-ci-artifact-outbox-dispatcher"],
+      ["Build app runtime image", "opengeni-ci-app-runtime"],
       ["Build web image", "opengeni-ci-web"],
       ["Build relay image", "opengeni-ci-relay"],
       ["Build headless sandbox image", "opengeni-ci-sandbox"],

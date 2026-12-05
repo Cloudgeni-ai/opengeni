@@ -11,9 +11,6 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $gatewayName := printf "%s-app-runtime" $fullname }}
 {{- $runnerName := printf "%s-app-runtime-runner" $fullname }}
 {{- $serverCode := $rt.serverCode.enabled }}
-{{- if not (or $rt.image.tag $rt.image.digest) }}
-{{- fail "appRuntime.image.tag (or digest) is required: the app runtime image is published per commit as ghcr.io/cloudgeni-ai/opengeni-app-runtime:sha-<commit>" }}
-{{- end }}
 {{- $sitesDomain := required "appRuntime.sitesDomain is required (for example sites.example.com; the gateway serves og.<sitesDomain>)" $rt.sitesDomain }}
 {{- $publicBase := index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "" }}
 {{- $appOrigin := $rt.appOrigin | default $publicBase | trimSuffix "/" }}
@@ -29,6 +26,26 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $isolation = "runtimeClass" }}
 {{- else if eq $isolation "runtimeClass" }}
 {{- fail "appRuntime.serverCode.runtimeClassName is required with isolation: runtimeClass (for example gvisor or kata)" }}
+{{- end }}
+{{- /*
+  A sandboxed runtime's own memory counts against the runner's limit (gVisor:
+  about 200 MiB). Below 768Mi, app code allowed 55% of the limit could take
+  the pod past it before the supervisor's guard kills workerd.
+*/}}
+{{- if and $serverCode (eq $isolation "runtimeClass") }}
+{{- $runnerMemoryValue := (($rt.serverCode.resources).limits).memory }}
+{{- /* Helm reads a plain byte count in a values file as a float (1.073741824e+09). */}}
+{{- $runnerMemory := ternary (printf "%.0f" $runnerMemoryValue) (toString ($runnerMemoryValue | default "")) (kindIs "float64" $runnerMemoryValue) }}
+{{- if $runnerMemory }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$" $runnerMemory) }}
+{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be a quantity such as 768Mi or 1Gi with runtimeClassName %s (got %s)" $rt.serverCode.runtimeClassName $runnerMemory) }}
+{{- end }}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "K" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
+{{- $runnerMemoryBytes := mulf (regexFind "^[0-9]+(\\.[0-9]+)?" $runnerMemory | float64) (index $units (regexReplaceAll "^[0-9]+(\\.[0-9]+)?" $runnerMemory "") | float64) }}
+{{- if lt $runnerMemoryBytes (float64 805306368) }}
+{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName %s (got %s; the runner's default is 512Mi): the sandboxed runtime's own memory counts against it" $rt.serverCode.runtimeClassName $runnerMemory) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- $runnerStall := $rt.serverCode.stallSeconds | int }}
 {{- if and $serverCode (or (lt $runnerStall 6) (gt $runnerStall 8)) }}
