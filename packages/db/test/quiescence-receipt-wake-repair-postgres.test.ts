@@ -1120,6 +1120,24 @@ describe("missing quiescence-receipt wake repair", () => {
       ),
       "utf8",
     );
+    // 1867 then names this routine's types by schema, and nothing else.
+    const qualifiedTypesMigration = await readFile(
+      new URL("../drizzle/1867_owner_definer_bodies_name_types_by_schema.sql", import.meta.url),
+      "utf8",
+    );
+    const QUALIFIED_TYPES_1867 = [
+      ...qualifiedTypesMigration.matchAll(
+        /^ {4}\['opengeni_private\.list_quiescence_receipt_wake_repairs_v1\(integer,uuid,uuid\)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm,
+      ),
+    ].map((match) => ({ unqualified: match[1]!, qualified: match[2]!, count: Number(match[3]) }));
+    expect(QUALIFIED_TYPES_1867.length).toBeGreaterThan(0);
+    const withoutQualifiedTypes = (body: string) => {
+      for (const { unqualified, qualified, count } of QUALIFIED_TYPES_1867) {
+        expect(body.split(qualified)).toHaveLength(count + 1);
+        body = body.replaceAll(qualified, unqualified);
+      }
+      return body;
+    };
     await shared.admin.begin(async (tx) => {
       const [scope] = await tx<{ schema: string }[]>`select current_schema() as schema`;
       const schema = `"${scope!.schema.replaceAll('"', '""')}"`;
@@ -1137,7 +1155,7 @@ describe("missing quiescence-receipt wake repair", () => {
         select prosrc as body from pg_proc
         where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
       // The body each earlier migration's replay is compared with.
-      const installed = [{ body: withoutWorkerDeath(latest[0]!.body) }];
+      const installed = [{ body: withoutWorkerDeath(withoutQualifiedTypes(latest[0]!.body)) }];
       const originalSql = original
         .replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
         .replaceAll('"{{schema}}"', schema)
@@ -1228,6 +1246,17 @@ describe("missing quiescence-receipt wake repair", () => {
       // owner, grants and signature.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(workerDeathMigration);
+        expect(await readPosture()).toEqual(initialPosture);
+        const [current] = await tx<{ body: string }[]>`
+          select prosrc as body from pg_proc
+          where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+        expect(current!.body).toBe(withoutQualifiedTypes(latest[0]!.body));
+      }
+
+      // 1867 then names its types by schema, idempotently, keeping the owner,
+      // grants, signature and search path.
+      for (let replay = 0; replay < 2; replay++) {
+        await tx.unsafe(qualifiedTypesMigration);
         expect(await readPosture()).toEqual(initialPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc

@@ -29,9 +29,11 @@ import {
 //      owner under their own path. It covers every PL/pgSQL routine too,
 //      whoever owns it and pinned or not: PL/pgSQL resolves declared variable
 //      types once per session, so a caller that runs one first could leave its
-//      own temporary type in it for a later definer. (SQL-language invoker
-//      routines that pin no path resolve names on each call, under their
-//      caller's path.)
+//      own temporary type in it for a later definer. SQL-language routines
+//      that pin no path (so they can be inlined) resolve names on each call,
+//      under their caller's path, so their bodies must name every type and
+//      table by schema; so must those of the few routines older readiness
+//      requires to keep exactly `pg_catalog`.
 //
 // A table needs no capability when a policy admits its owner outright
 // (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).
@@ -294,6 +296,257 @@ function listsTempLast(setting: string | null): boolean {
   );
 }
 
+type Token = { kind: "word" | "quoted" | "string" | "symbol"; text: string };
+
+// Comments, dollar-quoted strings, escape (E'') and plain string literals,
+// quoted identifiers, words, then any other single symbol.
+const LEXEME =
+  /(--[^\n]*|\/\*[\s\S]*?\*\/|\s+)|(\$((?:[A-Za-z_][A-Za-z0-9_]*)?)\$[\s\S]*?\$\3\$)|([Ee]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*')|("(?:[^"]|"")*")|([A-Za-z_][A-Za-z0-9_$]*)|(::|[\s\S])/gy;
+
+function tokens(source: string): Token[] {
+  const out: Token[] = [];
+  LEXEME.lastIndex = 0;
+  for (let match = LEXEME.exec(source); match; match = LEXEME.exec(source)) {
+    if (match[1] !== undefined) continue;
+    if (match[2] !== undefined) {
+      const tag = match[3]!.length + 2;
+      out.push({ kind: "string", text: match[2].slice(tag, -tag) });
+    } else if (match[4] !== undefined) {
+      const literal = match[4].replace(/^[Ee]/, "");
+      out.push({ kind: "string", text: literal.slice(1, -1).replaceAll("''", "'") });
+    } else if (match[5] !== undefined) {
+      out.push({ kind: "quoted", text: match[5].slice(1, -1).replaceAll('""', '"') });
+    } else if (match[6] !== undefined) {
+      out.push({ kind: "word", text: match[6].toLowerCase() });
+    } else {
+      out.push({ kind: "symbol", text: match[7]! });
+    }
+  }
+  return out;
+}
+
+// Type names the grammar maps straight to pg_catalog types, and the keyword
+// ANY, which is also a pseudo-type's name. None is looked up through the path.
+const KEYWORD_TYPES = new Set([
+  "any",
+  "bigint",
+  "bit",
+  "boolean",
+  "char",
+  "character",
+  "dec",
+  "decimal",
+  "double",
+  "float",
+  "int",
+  "integer",
+  "interval",
+  "nchar",
+  "numeric",
+  "real",
+  "smallint",
+  "time",
+  "timestamp",
+  "varchar",
+]);
+
+/**
+ * Names a routine body leaves to the search path that the caller's temporary
+ * schema could supply: any unqualified word naming one of `names` (types and
+ * relations; functions and operators are never looked up there), a
+ * `relation.column%TYPE` whose relation has no schema, a string literal
+ * without a schema that is cast to regclass or regtype or passed to
+ * to_regclass or to_regtype, and dynamic SQL, whose names this cannot read.
+ * Comments are ignored.
+ */
+function namesThroughPath(source: string, names: ReadonlySet<string>): string[] {
+  const list = tokens(source);
+  const hits = new Set<string>();
+  const nameAt = (index: number): string | undefined => {
+    const token = list[index];
+    if (token?.kind !== "word") return undefined;
+    return token.text;
+  };
+  list.forEach((token, index) => {
+    const before = list[index - 1];
+    const after = list[index + 1];
+    if (token.kind === "word" || token.kind === "quoted") {
+      if (token.kind === "word" && token.text === "execute") {
+        const next = nameAt(index + 1);
+        if (next !== "function" && next !== "procedure") hits.add("<dynamic SQL>");
+        return;
+      }
+      const relationColumnType =
+        before?.text !== "." &&
+        after?.text === "." &&
+        ["word", "quoted"].includes(list[index + 2]?.kind ?? "") &&
+        list[index + 3]?.text === "%";
+      if (relationColumnType) {
+        hits.add(`${token.text}%TYPE`);
+        return;
+      }
+      if (before?.text === "." || after?.text === ".") return;
+      if (token.kind === "word" && KEYWORD_TYPES.has(token.text)) return;
+      if (names.has(token.text)) hits.add(token.text);
+      return;
+    }
+    if (token.kind !== "string" || token.text.includes(".")) return;
+    let castIndex = index + 2;
+    if (nameAt(castIndex) === "pg_catalog" && list[castIndex + 1]?.text === ".") castIndex += 2;
+    const castTo = after?.text === "::" ? nameAt(castIndex) : undefined;
+    const callee = before?.text === "(" ? nameAt(index - 2) : undefined;
+    if (
+      (castTo !== undefined && ["regclass", "regtype"].includes(castTo)) ||
+      (callee !== undefined && ["to_regclass", "to_regtype"].includes(callee))
+    ) {
+      hits.add(`'${token.text}'`);
+    }
+  });
+  return [...hits].sort();
+}
+
+// Functions that look up the object a text argument names when they run.
+const RUNTIME_LOOKUPS = new Set([
+  "currval",
+  "nextval",
+  "pg_indexes_size",
+  "pg_relation_size",
+  "pg_table_size",
+  "pg_total_relation_size",
+  "row_security_active",
+  "setval",
+]);
+const REG_TYPES = new Set([
+  "regclass",
+  "regcollation",
+  "regconfig",
+  "regdictionary",
+  "regoper",
+  "regoperator",
+  "regproc",
+  "regprocedure",
+  "regtype",
+]);
+
+/**
+ * String literals a stored expression (policy, constraint, default or view)
+ * looks an object up by without naming every schema: passed to a to_reg*
+ * function or another function that resolves its text argument when it runs,
+ * or cast to text and then to a reg* type. PostgreSQL resolves these each time
+ * the expression runs, with the running session's search path, so a schema
+ * that session can create in could supply the object. Literals cast straight
+ * to a reg* type are stored by OID and never looked up.
+ */
+function pathLookups(expression: string): string[] {
+  const list = tokens(expression);
+  const typeAt = (index: number): string | undefined =>
+    list[index]?.text === "pg_catalog" && list[index + 1]?.text === "."
+      ? list[index + 2]?.text
+      : list[index]?.text;
+  const hits: string[] = [];
+  list.forEach((token, index) => {
+    if (token.kind !== "string") return;
+    const callee = list[index - 1]?.text === "(" ? list[index - 2] : undefined;
+    const castTo = list[index + 1]?.text === "::" ? typeAt(index + 2) : undefined;
+    let label: string | undefined;
+    if (
+      callee?.kind === "word" &&
+      (callee.text.startsWith("to_reg") || RUNTIME_LOOKUPS.has(callee.text))
+    ) {
+      if (castTo !== undefined && REG_TYPES.has(castTo)) return;
+      label = `${callee.text}('${token.text}')`;
+    } else if (castTo === "text") {
+      let next = index + 3;
+      if (list[index + 2]?.text === "pg_catalog") next += 2;
+      while (list[next]?.text === ")") next += 1;
+      const target = list[next]?.text === "::" ? typeAt(next + 1) : undefined;
+      if (target !== undefined && REG_TYPES.has(target)) label = `'${token.text}'::${target}`;
+    }
+    if (label === undefined) return;
+    const inner = tokens(token.text);
+    const unqualified = inner.some(
+      (part, at) =>
+        (part.kind === "word" || part.kind === "quoted") &&
+        inner[at - 1]?.text !== "." &&
+        inner[at + 1]?.text !== "." &&
+        !(part.kind === "word" && KEYWORD_TYPES.has(part.text)),
+    );
+    if (unqualified) hits.push(label);
+  });
+  return hits;
+}
+
+// Lookups whose path dependence is the point: the three scoped_owner_read
+// policies admit only a caller whose path finds the real `workspaces`
+// (compared with the OID stored when the policy was created), so any other
+// object makes them fail closed.
+const PATH_LOOKUPS_REVIEWED = new Set([
+  "opengeni_private.session_usage_limit_receipts.scoped_owner_read: to_regclass('workspaces')",
+  "opengeni_private.session_usage_limit_roots.scoped_owner_read: to_regclass('workspaces')",
+  "opengeni_private.workspace_usage_allowances.scoped_owner_read: to_regclass('workspaces')",
+]);
+
+test("stored expressions never look an object up through the running session's path", async () => {
+  const { schema } = await catalog();
+  const expressions = await shared.admin<{ object: string; expression: string }[]>`
+    with objects as (
+      select pol.polrelid as relid, pol.polname::text as name,
+        concat_ws(' ', pg_get_expr(pol.polqual, pol.polrelid),
+          pg_get_expr(pol.polwithcheck, pol.polrelid)) as expression
+      from pg_policy pol
+      union all
+      select con.conrelid, con.conname::text, pg_get_constraintdef(con.oid)
+      from pg_constraint con where con.conrelid <> 0 and con.contype = 'c'
+      union all
+      select def.adrelid, 'default ' || att.attname, pg_get_expr(def.adbin, def.adrelid)
+      from pg_attrdef def
+      join pg_attribute att on att.attrelid = def.adrelid and att.attnum = def.adnum
+      union all
+      select c.oid, 'view', pg_get_viewdef(c.oid)
+      from pg_class c where c.relkind in ('v', 'm'))
+    select format('%s.%s.%s',
+        case n.nspname when ${schema} then '<data>' else n.nspname end, c.relname, o.name)
+        as object,
+      o.expression
+    from objects o
+    join pg_class c on c.oid = o.relid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+      and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass
+        and d.objid = c.oid and d.deptype = 'e')
+      and o.expression is not null`;
+  expect(expressions.length).toBeGreaterThan(0);
+  const found = expressions.flatMap((row) =>
+    pathLookups(row.expression).map((lookup) => `${row.object}: ${lookup}`),
+  );
+  expect(found.filter((lookup) => !PATH_LOOKUPS_REVIEWED.has(lookup))).toEqual([]);
+  expect(found.sort()).toEqual([...PATH_LOOKUPS_REVIEWED].sort());
+}, 60_000);
+
+test("the stored-expression rule finds lookups that leave a schema to the path", () => {
+  expect(pathLookups("to_regprocedure('f(uuid,text)'::text)")).toEqual([
+    "to_regprocedure('f(uuid,text)')",
+  ]);
+  expect(pathLookups("to_regprocedure('s.f(pg_catalog.uuid,pg_catalog.text)'::text)")).toEqual([]);
+  expect(pathLookups("to_regprocedure('s.f(uuid)'::text)")).toEqual([
+    "to_regprocedure('s.f(uuid)')",
+  ]);
+  expect(pathLookups("to_regprocedure('s.f(integer, bigint)'::text)")).toEqual([]);
+  expect(
+    pathLookups("(to_regclass('workspaces'::text))::oid = ('workspaces'::regclass)::oid"),
+  ).toEqual(["to_regclass('workspaces')"]);
+  expect(pathLookups("'s.t'::regclass, to_regclass('\"S\".\"t\"'::text)")).toEqual([]);
+  expect(pathLookups("nextval('jobs_id_seq'::regclass), nextval('jobs_id_seq'::text)")).toEqual([
+    "nextval('jobs_id_seq')",
+  ]);
+  expect(pathLookups("row_security_active('sessions'::text)")).toEqual([
+    "row_security_active('sessions')",
+  ]);
+  expect(pathLookups("(('jobs'::text))::regclass, ('s.jobs'::text)::pg_catalog.regclass")).toEqual([
+    "'jobs'::regclass",
+  ]);
+});
+
 test("owner routines never resolve a name through the caller's temporary schema", async () => {
   const { schema } = await catalog();
   // Unless search_path is pinned and lists pg_temp last, PostgreSQL searches
@@ -337,6 +590,48 @@ test("owner routines never resolve a name through the caller's temporary schema"
       .filter((routine) => routine.searchPath !== "pg_catalog")
       .map((routine) => `${routine.signature}: ${routine.searchPath}`),
   ).toEqual([]);
+  // With exactly `pg_catalog`, the temporary schema is still searched first
+  // for tables, views and types, so a pending routine's body must name each
+  // one with its schema (1867_owner_definer_bodies_name_types_by_schema):
+  // write pg_catalog.uuid, ::pg_catalog.text, 'schema.table'::regclass. So
+  // must every routine that pins no path (SQL policy and constraint helpers,
+  // which a SET clause would stop being inlined): it resolves names with its
+  // caller's path, which inside a pending routine is exactly `pg_catalog`.
+  const knownNames = await shared.admin<{ name: string }[]>`
+    select typname::text as name from pg_type
+    where typnamespace in ('pg_catalog'::regnamespace, ${schema}::regnamespace,
+      'opengeni_private'::regnamespace)
+    union select relname::text from pg_class
+    where relkind in ('r', 'p', 'v', 'm', 'f')
+      and relnamespace in ('pg_catalog'::regnamespace, ${schema}::regnamespace,
+        'opengeni_private'::regnamespace)`;
+  const names = new Set(knownNames.map((row) => row.name));
+  const bodies = await shared.admin<{ signature: string; source: string; pinned: boolean }[]>`
+    select format('%s.%s(%s)',
+        case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
+        array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
+        as signature,
+      p.prosrc as source,
+      exists (select from unnest(p.proconfig) setting where setting like 'search_path=%')
+        as pinned
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+      and p.prolang in (select oid from pg_language where lanname in ('sql', 'plpgsql'))
+      and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass
+        and d.objid = p.oid and d.deptype = 'e')`;
+  const pendingBodies = bodies.filter((body) =>
+    OWNER_ROUTINES_TEMP_PATH_PENDING.has(body.signature),
+  );
+  expect(pendingBodies.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size);
+  const unpinnedBodies = bodies.filter((body) => !body.pinned);
+  expect(unpinnedBodies.length).toBeGreaterThan(0);
+  expect(
+    Object.fromEntries(
+      [...pendingBodies, ...unpinnedBodies]
+        .map((body) => [body.signature, namesThroughPath(body.source, names)] as const)
+        .filter(([, hits]) => hits.length > 0),
+    ),
+  ).toEqual({});
 }, 60_000);
 
 test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
@@ -348,4 +643,29 @@ test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
   expect(listsTempLast("pg_catalog,pg_temp,public")).toBe(false);
   expect(listsTempLast("pg_temp, pg_catalog, pg_temp")).toBe(false);
   expect(listsTempLast(null)).toBe(false);
+});
+
+test("the temporary-schema rule finds names a body leaves to the search path", () => {
+  const names = new Set(["any", "pg_class", "text", "uuid"]);
+  const find = (source: string) => namesThroughPath(source, names);
+  expect(find("DECLARE v uuid; BEGIN RETURN x::text; END")).toEqual(["text", "uuid"]);
+  expect(find("DECLARE v pg_catalog.uuid; BEGIN RETURN x::pg_catalog.text; END")).toEqual([]);
+  expect(find('SELECT "uuid" FROM pg_class')).toEqual(["pg_class", "uuid"]);
+  expect(find("SELECT t.uuid, t.text FROM pg_catalog.pg_class t")).toEqual([]);
+  expect(find("-- uuid\n/* text */ SELECT 'uuid', $$x$$, 1 = ANY(y), n::integer")).toEqual([]);
+  expect(
+    find("SELECT 'sessions'::regclass, to_regclass('jobs'), 'pg_class'::pg_catalog.regtype"),
+  ).toEqual(["'jobs'", "'pg_class'", "'sessions'"]);
+  expect(
+    find("SELECT 'public.sessions'::pg_catalog.regclass, pg_catalog.to_regtype('x.y')"),
+  ).toEqual([]);
+  expect(find("SELECT E'it''s'::text")).toEqual(["text"]);
+  expect(find("SELECT E'\\'' || x::text || 'y'")).toEqual(["text"]);
+  expect(find("SELECT $m$it's uuid$m$; v := x::text")).toEqual(["text"]);
+  expect(find("SELECT $q1$it's uuid$q1$; v := x::text")).toEqual(["text"]);
+  expect(find("DECLARE v pg_class.relname%TYPE; w pg_catalog.pg_class.relname%TYPE;")).toEqual([
+    "pg_class%TYPE",
+  ]);
+  expect(find("BEGIN EXECUTE pg_catalog.format('SELECT 1'); END")).toEqual(["<dynamic SQL>"]);
+  expect(find("CREATE TRIGGER t AFTER INSERT ON x EXECUTE FUNCTION f()")).toEqual([]);
 });
