@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/app-runtime-image.yml",
-      "sha256": "95e076d6e65cbb64fa1d8463f51bb24b5b3ac6ace428c5df873a9d7f5ce03ef6"
+      "sha256": "528088e8194d1c9e93314c7719c16e47bbde0bdb769916f6a3dd4ab7021a664a"
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
@@ -565,7 +565,7 @@
       "workflow": ".github/workflows/app-runtime-image.yml",
       "job": "image",
       "step": "Smoke test (gateway and runner start and answer)",
-      "sha256": "199fbd875d3d5ce541015ca18405301b2857663fb9453f80d84c734214dadb83"
+      "sha256": "89082f791cd5bdce177f91ff395dbc0d850226e15f3f0e2061f66472b30ceb5c"
     },
     {
       "workflow": ".github/workflows/app-runtime-image.yml",

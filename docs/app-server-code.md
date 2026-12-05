@@ -265,6 +265,10 @@ and passes its `HOST` calls back through the gateway's relay route
 (`/_og/internal/app-server/<siteId>/host/<versionId>`, served only on the
 gateway's cluster-local Service name), which signs them for the API. The
 runner answers at once and sends a space each second until the result; the
-gateway fails a run whose runner stays silent for 10 seconds. A deployment
-without either keeps every other app feature; publishing server code is
-refused while the setting is off.
+gateway fails a run whose runner stays silent for 10 seconds. Self-hosted,
+the CPU limit is enforced per runner, not per run: code that holds the
+runner's one thread past `appRuntime.serverCode.stallSeconds` restarts it and
+fails every run in flight there
+([how it differs from hosted](self-hosted-app-runtime.md#how-it-differs-from-hosted)).
+A deployment without either keeps every other app feature; publishing server
+code is refused while the setting is off.

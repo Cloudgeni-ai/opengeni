@@ -1,23 +1,21 @@
 name: App runtime image
 
 # The self-hosted app runtime (docs/self-hosted-app-runtime.md): the Sites
-# gateway and app server runner on workerd. Published per main commit as
-# ghcr.io/cloudgeni-ai/opengeni-app-runtime:sha-<commit>; pull requests that
-# touch it build and smoke-test it without publishing. Not part of releases.
+# gateway and app server runner on workerd. Published for every main commit as
+# ghcr.io/cloudgeni-ai/opengeni-app-runtime:sha-<commit>, so a self-hosted
+# install can run the tag of the same commit as its API image; pull requests
+# that touch it build and smoke-test it without publishing. Not yet part of
+# releases.
 on:
   push:
     branches: [main]
+  pull_request:
     paths:
       - apps/site-gateway/**
       - packages/contracts/**
-      - packages/sdk/**
+      - bun.lock
       - docker/app-runtime.Dockerfile
-      - .github/workflows/app-runtime-image.yml
-  pull_request:
-    paths:
-      - apps/site-gateway/runtime/**
-      - apps/site-gateway/src/runner.ts
-      - docker/app-runtime.Dockerfile
+      - docker/distrust*
       - .github/workflows/app-runtime-image.yml
   workflow_dispatch:
 
@@ -37,6 +35,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -56,9 +56,10 @@ jobs:
             -e APP_RUNTIME_MODE=gateway -e APP_SERVER_RUNNER_ADDRESS=runner:8081 \
             -e SITES_DOMAIN=sites.example.test -e API_ORIGIN=http://api.opengeni.svc:8000 \
             -e APP_ORIGIN=https://app.example.test -e GATEWAY_SECRET=smoke-test-secret-0123456789abcdefghij \
+            -e APP_RUNNER_TOKEN=smoke-test-runner-token \
             -p 127.0.0.1:9090:9090 opengeni-app-runtime:smoke
           docker run -d --name runner --network app-runtime-smoke --read-only --tmpfs /tmp \
-            -e APP_RUNTIME_MODE=runner -e GATEWAY_ADDRESS=gw:8080 \
+            -e APP_RUNTIME_MODE=runner -e GATEWAY_ADDRESS=gw:8080 -e APP_RUNNER_TOKEN=smoke-test-runner-token \
             -p 127.0.0.1:9091:9090 opengeni-app-runtime:smoke
           for port in 9090 9091; do
             for attempt in $(seq 1 30); do

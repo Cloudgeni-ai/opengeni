@@ -354,10 +354,12 @@ export async function runAppServerCode(
   makeHost: (props: AppServerHostProps) => unknown,
   siteId: string,
   runRequest: AppServerGatewayRunRequest,
+  /** What names the loaded code in the cache; the self-hosted runner passes its own. */
+  codeDigest: string = runRequest.digest,
 ): Promise<AppServerGatewayRunResult> {
   try {
     // The cache key names the app, the version and the code itself.
-    const worker = loader.get(`${siteId}:${runRequest.versionId}:${runRequest.digest}`, async () =>
+    const worker = loader.get(`${siteId}:${runRequest.versionId}:${codeDigest}`, async () =>
       appServerWorkerCode(runRequest, makeHost({ siteId, versionId: runRequest.versionId })),
     );
     const headers = new Headers();
@@ -399,6 +401,22 @@ function failedResult(error: string): AppServerGatewayRunResult {
   return { status: 500, headers: [], bodyBase64: "", logs: "", error };
 }
 
+/**
+ * SHA-256 over everything `appServerWorkerCode` loads: the self-hosted
+ * runner's cache key. The run's own `digest` comes from whoever sent the run,
+ * so a runner that cached by it would serve one sender's code for another's
+ * runs of the same version.
+ */
+export async function appServerCodeDigest(
+  run: Pick<AppServerGatewayRunRequest, "main" | "modules" | "limits">,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify([run.main, run.limits.cpuMs, Object.entries(run.modules)]),
+  );
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function readRunResult(response: Response): Promise<AppServerGatewayRunResult> {
   const answer = await readBodyCapped(response, APP_SERVER_GATEWAY_RESULT_MAX_BYTES);
   return answer === "too_large"
@@ -424,9 +442,38 @@ export const RUNNER_ANSWER_MS = 10_000;
 /** How often the runner tells the gateway a run is still going. */
 export const RUNNER_HEARTBEAT_MS = 1_000;
 
+/** The header that carries the gateway's token to the runner (`appRuntime` chart Secret). */
+export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
+
+/**
+ * How long the gateway keeps retrying a runner that refuses connections: one
+ * restarting after a runaway run or for memory, or draining for a rollout.
+ * A refused connection never reached the runner, so retrying cannot run the
+ * code twice.
+ */
+const RUNNER_CONNECT_RETRY_MS = 4_000;
+const RUNNER_CONNECT_RETRY_DELAY_MS = 250;
+
 const RUNNER_UNAVAILABLE = "The server code runtime is unavailable. Try again shortly";
 const RUNNER_STOPPED =
   "The server code stopped: it used more CPU time or memory than it may, or its runtime restarted";
+
+/** A fetch error raised before any connection was made (workerd and Bun word it differently). */
+function connectionRefused(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /connect\(\)|refused|ECONNREFUSED|ConnectionRefused/iu.test(message);
+}
+
+export type RunOnRunnerOptions = {
+  /** The gateway's token for the runner. */
+  token?: string | undefined;
+  /** The run request exactly as the API signed it, forwarded without serialising it again. */
+  rawRun?: string;
+  /** How long the runner may stay silent; see `RUNNER_ANSWER_MS`. */
+  answerMs?: number;
+  /** How long to keep retrying refused connections; see `RUNNER_CONNECT_RETRY_MS`. */
+  connectRetryMs?: number;
+};
 
 /**
  * Self-hosted: hand a validated run to the separate app server runner
@@ -439,8 +486,10 @@ export async function runOnRunner(
   runner: FetcherLike,
   siteId: string,
   runRequest: AppServerGatewayRunRequest,
-  answerMs: number = RUNNER_ANSWER_MS,
+  options: RunOnRunnerOptions = {},
 ): Promise<AppServerGatewayRunResult> {
+  const answerMs = options.answerMs ?? RUNNER_ANSWER_MS;
+  const connectRetryMs = options.connectRetryMs ?? RUNNER_CONNECT_RETRY_MS;
   const deadlineMs = runRequest.limits.timeoutMs + RUNNER_GRACE_MS;
   const silentMs = Math.min(answerMs, deadlineMs);
   const timers: ReturnType<typeof setTimeout>[] = [];
@@ -449,18 +498,43 @@ export async function runOnRunner(
       timers.push(setTimeout(() => resolve(value), ms));
     });
   const deadline = after(deadlineMs, "deadline" as const);
+  const abort = new AbortController();
+  const body = `{"siteId":${JSON.stringify(siteId)},"run":${options.rawRun ?? JSON.stringify(runRequest)}}`;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (options.token) headers[APP_SERVER_RUNNER_TOKEN_HEADER] = options.token;
+  const started = Date.now();
+  let answered = false;
+  let finished = false;
   try {
-    const response = await Promise.race([
-      runner.fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ siteId, run: runRequest } satisfies AppServerRunnerRequest),
-      }),
-      deadline,
-      after(silentMs, "silent" as const),
-    ]);
+    let response: Response | "deadline" | "silent" | "refused";
+    for (;;) {
+      response = await Promise.race([
+        runner
+          .fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
+            method: "POST",
+            headers,
+            body,
+            signal: abort.signal,
+          })
+          .catch((error: unknown) => {
+            if (connectionRefused(error)) return "refused" as const;
+            throw error;
+          }),
+        deadline,
+        after(silentMs, "silent" as const),
+      ]);
+      if (response !== "refused") break;
+      if (Date.now() - started + RUNNER_CONNECT_RETRY_DELAY_MS > connectRetryMs)
+        return failedResult(RUNNER_UNAVAILABLE);
+      if (
+        (await Promise.race([after(RUNNER_CONNECT_RETRY_DELAY_MS, "retry" as const), deadline])) ===
+        "deadline"
+      )
+        return timeoutResult(runRequest.limits.timeoutMs);
+    }
     if (response === "deadline") return timeoutResult(runRequest.limits.timeoutMs);
     if (response === "silent") return failedResult(RUNNER_UNAVAILABLE);
+    answered = true;
     if (!response.ok || !response.body) {
       await response.body?.cancel();
       return failedResult(RUNNER_UNAVAILABLE);
@@ -490,6 +564,7 @@ export async function runOnRunner(
       }
       chunks.push(next.value);
     }
+    finished = true;
     const answer = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) {
@@ -499,9 +574,11 @@ export async function runOnRunner(
     // The heartbeats are leading whitespace, which JSON allows.
     return JSON.parse(new TextDecoder().decode(answer)) as AppServerGatewayRunResult;
   } catch {
-    return failedResult(RUNNER_STOPPED);
+    // Before an answer the runner never took the run; after one, it stopped mid-run.
+    return failedResult(answered ? RUNNER_STOPPED : RUNNER_UNAVAILABLE);
   } finally {
     for (const timer of timers) clearTimeout(timer);
+    if (!finished) abort.abort();
   }
 }
 
@@ -552,7 +629,10 @@ export async function handleAppServerInternal(
   const result =
     loader && makeHost
       ? await runAppServerCode(loader, (props) => makeHost({ props }), siteId, run)
-      : await runOnRunner(runner!, siteId, run);
+      : await runOnRunner(runner!, siteId, run, {
+          token: env.APP_SERVER_RUNNER_TOKEN,
+          rawRun: new TextDecoder().decode(body),
+        });
   return new Response(JSON.stringify(result), {
     status: 200,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },

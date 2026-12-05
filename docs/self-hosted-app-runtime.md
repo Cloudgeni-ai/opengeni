@@ -30,9 +30,13 @@ for a liveness probe's back-off.
 
 The API reaches the gateway at `http://<release>-app-runtime.<namespace>.svc:8080`
 with the same HMAC-signed internal requests it sends Cloudflare. The gateway
-accepts plain HTTP for those requests only on that cluster-local Service
-name, never on a name the ingress serves. Browsers reach only
-`og.<sitesDomain>` through your ingress.
+accepts plain HTTP for those requests only on a cluster-local Service name in
+that short `<service>.<namespace>.svc` form (it works whatever the cluster
+domain is), never on a name the ingress serves. Browsers reach only
+`og.<sitesDomain>` through your ingress. Traffic between the API, the gateway
+and the runner is signed or token-checked but not encrypted inside the
+cluster; run a service mesh with mTLS if your cluster network must be
+encrypted.
 
 ## Enabling it
 
@@ -43,12 +47,16 @@ name, never on a name the ingress serves. Browsers reach only
    the runtime Secret.
 3. Set the values and upgrade:
 
+Use the app runtime image from the same commit as your API image (the "App
+runtime image" workflow publishes `sha-<commit>` for every main commit; it
+needs an API from that commit or later).
+
 ```yaml
 appRuntime:
   enabled: true
   sitesDomain: apps-example.com
   image:
-    tag: sha-<commit> # an "App runtime image" workflow build from main
+    tag: sha-<commit> # the commit of your API image
 ingress:
   hosts:
     - host: og.apps-example.com
@@ -67,15 +75,18 @@ live hints without server code.
 | `appRuntime.enabled` | `false` | Turns the runtime on |
 | `appRuntime.sitesDomain` | required | The Sites domain; apps open from `og.<sitesDomain>` |
 | `appRuntime.appOrigin` | `config.OPENGENI_PUBLIC_BASE_URL` | The console's https origin |
-| `appRuntime.image.tag` / `digest` | required | Image built per main commit |
+| `appRuntime.image.tag` / `digest` | required | Image built per main commit; use your API image's commit |
+| `appRuntime.gateway.stallSeconds` | `30` | Restart the gateway when it stops answering this long (5–120) |
 | `appRuntime.gateway.clientIpHeader` | `x-real-ip` | The ingress controller's client address header (ingress-nginx and Traefik) |
 | `appRuntime.gateway.persistence.size` | `5Gi` | The Site SQL volume |
 | `appRuntime.gateway.persistence.storageClassName` / `existingClaim` | cluster default | Where Site SQL lives |
 | `appRuntime.serverCode.enabled` | `true` | App server code |
 | `appRuntime.serverCode.isolation` | `userNamespace` | How the runner is isolated from the node: `userNamespace`, `runtimeClass` or `none` (see below) |
 | `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata`; used in place of the user namespace |
-| `appRuntime.serverCode.autoscaling.*` | off, 1–3 | An HPA for the runner |
+| `appRuntime.serverCode.autoscaling.*` | off, 1–3, `600m` | An HPA for the runner, scaling at an average of 600 millicores |
+| `appRuntime.serverCode.runnerToken.existingSecret` | chart-made | Your own Secret (key `token`) for the token only the gateway sends the runner |
 | `appRuntime.serverCode.networkPolicy.enabled` | `true` | Lock the runner's network to the gateway |
+| `appRuntime.serverCode.networkPolicy.dnsEgress` | `kube-dns` pods | Where the runner may resolve the gateway's name |
 | `appRuntime.serverCode.stallSeconds` | `7` | Restart the runner when code holds it this long (6–8) |
 
 ## Isolation of app server code
@@ -94,9 +105,11 @@ says so), so the code runs behind several layers:
    run and replayed reaches only that run's own app.
 2. **A separate runner pod**: the code never runs in the gateway, which holds
    the Site databases and the gateway secret. The runner holds no data, no
-   secrets and no service account token; it runs as a non-root user with a
-   read-only root file system, no capabilities and the runtime's default
-   seccomp profile.
+   credentials and no service account token, only a token of its own that the
+   gateway must send with each run, so nothing else in the cluster can run
+   code there; it caches loaded code by its own digest of the code. It runs
+   as a non-root user with a read-only root file system, no capabilities and
+   the runtime's default seccomp profile.
 3. **Kernel isolation** for the runner, set by `appRuntime.serverCode.isolation`:
    - `userNamespace` (the default) runs the runner in a pod user namespace
      (`hostUsers: false`), so workerd is an unprivileged user that maps to
@@ -120,24 +133,62 @@ says so), so the code runs behind several layers:
    enforce NetworkPolicy (many don't, AKS among them, unless a network
    policy engine such as Calico, Cilium or Azure's is installed).
 
+With the chart's global `networkPolicy.enabled`, the gateway also gets a
+policy that admits only the ingress controller, the API, the workers and the
+runner, and the API's policy admits the gateway. If you set
+`networkPolicy.egress.rules`, allow the API and workers to reach the gateway
+on port 8080.
+
 We recommend the default user namespace, and gVisor or Kata where people
 outside your organization may write apps.
 
-What remains: code that escapes V8 would be inside the runner process, which
-sees the other runs on that runner while they are in flight (their code,
-requests and run tokens, until those runs end). It could not read stored app
-data or secrets, and the user namespace or sandboxed runtime keeps it off the
-node. Its network is then the pod's: with an enforcing NetworkPolicy, only
-the gateway and DNS; without one, whatever the pod network reaches, which on
-cloud clusters includes the node's metadata service (on AKS, tokens for the
-kubelet's identity). Where people outside your organization may write apps
-on a cluster that doesn't enforce NetworkPolicy, use gVisor or Kata, or
-install a network policy engine. One
-runner runs code on one thread: code that never yields delays other apps'
-runs for up to `stallSeconds` before the runner restarts, and code that uses
-more memory than the pod's limit restarts the pod. Runs in flight then fail
-and can be retried; new runs succeed once the runner is back (under a
-second for a stall, a few seconds for a memory restart).
+What remains if code escapes V8 (a V8 or workerd bug):
+
+- It is inside the runner process, which sees the other runs on that runner
+  while they are in flight: their code, requests and run tokens. With a
+  token it could act as that run's app (its data and the calls its server
+  code may make) until the run ends. It could not read stored app data or
+  secrets.
+- It shares the node's kernel. The user namespace keeps it an unprivileged
+  user on the node, but a kernel bug would reach the node; gVisor or Kata
+  put a separate kernel in between.
+- Its network is the pod's. With an enforcing NetworkPolicy that is the
+  gateway, whose every route it could call like a browser can, and DNS,
+  through which it could leak data it saw. Without one, whatever the pod
+  network reaches, which on cloud clusters includes the node's metadata
+  service (on AKS, tokens for the kubelet's identity).
+
+Where people outside your organization may write apps on a cluster that
+doesn't enforce NetworkPolicy, use gVisor or Kata, or install a network
+policy engine.
+
+## How it differs from hosted
+
+- **CPU.** Cloudflare stops one run at its CPU limit. Open-source workerd
+  doesn't enforce it, and one runner runs code on one thread, so code that
+  never yields delays other apps' runs until the supervisor restarts the
+  runner after `stallSeconds` (7), failing every run in flight. Several
+  CPU-heavy runs at once can trip it too, even when each stays within its
+  own limit. Runs in flight then fail and can be retried; new runs succeed
+  once the runner is back (about 2 seconds; the gateway retries a refused
+  connection for up to 4).
+- **Memory.** Each isolate's JavaScript heap is capped at 128 MB, as on
+  Cloudflare; code past it stops the runner process, which the supervisor
+  restarts at once. Memory outside the heap (large `ArrayBuffer`s) is
+  capped only by the pod's memory limit; past it, the kernel stops the
+  container and Kubernetes restarts it, after a back-off that grows if it
+  keeps happening. workerd keeps every app version it loaded, so the runner
+  grows with the versions it has run; past 75% of its memory limit the
+  supervisor waits for the runs in progress (up to 35 seconds) and restarts
+  it.
+- **Site SQL.** The gateway also runs on one thread: a slow query delays
+  every app's Site SQL and live hints until it ends, and one that runs past
+  `gateway.stallSeconds` (30) restarts the gateway, whose open live
+  connections then reconnect. More CPU and memory for the gateway help it
+  hold more databases open, not run queries side by side.
+- **Rate limits.** Cloudflare's rate limiter isn't available, so the gateway
+  doesn't limit request rates per app or visitor. Set limits at your
+  ingress if you need them.
 
 Verified on a k3s install (Kubernetes 1.37, containerd 2, NetworkPolicy
 enforced) under the default user namespace, gVisor and `none`: from inside
@@ -152,7 +203,8 @@ containerd 2, no network policy engine) the default user namespace worked
 with no extra setup, and hostile app code reached neither the metadata
 service, the Kubernetes API, the kubelet nor the internet, although the
 runner pod's own network reached all of them. On a cluster that dropped the
-user namespace, the runner refused to start and said why.
+user namespace, the runner refused to start and said why. A pod in another
+namespace could not run code on the runner without the gateway's token.
 
 ## Sizing and cost
 
@@ -162,7 +214,7 @@ Measured on one Azure `Standard_D8s_v6` k3s node, Traefik ingress:
 | --- | --- | --- |
 | Idle memory / CPU | 24–28 MiB / 1–2m | 17–22 MiB / 2m (gVisor: 206 MiB / 8m) |
 | Requests (default) | 50m CPU, 96Mi | 50m CPU, 96Mi |
-| Limits (default) | 512Mi | 1 CPU, 512Mi |
+| Limits (default) | 512Mi | 512Mi (no CPU limit) |
 | Restart until serving | 2.5–4 s | 1.9–2.6 s |
 
 Latency through the ingress and API (p50, p90): a Site SQL named query 19 ms,
@@ -170,8 +222,8 @@ Latency through the ingress and API (p50, p90): a Site SQL named query 19 ms,
 25 ms); with an insert 28 ms, 32 ms. For comparison, an app data query that
 stays in Postgres takes 7 ms. A live hint reaches open pages about 60 ms after
 the write (the API gathers notices for 50 ms). Inside the gateway, a SQL
-statement takes 1.6–2.3 ms and one gateway handled about 550 writes a second
-across 20 apps.
+statement takes 1.6–2.3 ms, and on a developer machine one gateway handled
+about 550 writes a second across 20 apps.
 
 So the runtime adds about 50 MiB of memory and a few millicores at idle,
 and requests 100m CPU and 192 MiB in total: no dedicated machine.

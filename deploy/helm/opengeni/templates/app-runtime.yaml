@@ -17,8 +17,8 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $sitesDomain := required "appRuntime.sitesDomain is required (for example sites.example.com; the gateway serves og.<sitesDomain>)" $rt.sitesDomain }}
 {{- $publicBase := index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "" }}
 {{- $appOrigin := $rt.appOrigin | default $publicBase | trimSuffix "/" }}
-{{- if not $appOrigin }}
-{{- fail "appRuntime.appOrigin (or config.OPENGENI_PUBLIC_BASE_URL) is required: the console's https origin" }}
+{{- if not (hasPrefix "https://" $appOrigin) }}
+{{- fail "appRuntime.appOrigin (or config.OPENGENI_PUBLIC_BASE_URL) must be the console's https:// origin: apps open in a frame that only it may embed" }}
 {{- end }}
 {{- $image := include "opengeni.image" (dict "root" . "image" $rt.image) }}
 {{- $isolation := $rt.serverCode.isolation | default "userNamespace" }}
@@ -31,10 +31,35 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- fail "appRuntime.serverCode.runtimeClassName is required with isolation: runtimeClass (for example gvisor or kata)" }}
 {{- end }}
 {{- $runnerStall := $rt.serverCode.stallSeconds | int }}
-{{- if or (lt $runnerStall 6) (gt $runnerStall 8) }}
+{{- if and $serverCode (or (lt $runnerStall 6) (gt $runnerStall 8)) }}
 {{- fail "appRuntime.serverCode.stallSeconds must be from 6 to 8: app code may use 5 s of CPU, and the gateway stops waiting for a runner that hasn't answered within 10 s" }}
 {{- end }}
+{{- $gatewayStall := $rt.gateway.stallSeconds | int }}
+{{- if or (lt $gatewayStall 5) (gt $gatewayStall 120) }}
+{{- fail "appRuntime.gateway.stallSeconds must be from 5 to 120" }}
+{{- end }}
 {{- $secretName := include "opengeni.secretName" . }}
+{{- /* The token only the gateway sends the runner, so nothing else in the cluster can run code there. */}}
+{{- $tokenSecret := $rt.serverCode.runnerToken.existingSecret | default (printf "%s-token" $runnerName) }}
+{{- $token := "" }}
+{{- if and $serverCode (not $rt.serverCode.runnerToken.existingSecret) }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $tokenSecret }}
+{{- $token = (and $existing (index $existing.data "token")) | default (randAlphaNum 48 | b64enc) }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $tokenSecret }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app-runtime-runner
+type: Opaque
+data:
+  token: {{ $token | quote }}
+{{- end }}
+{{- $tokenChecksum := ($token | default $tokenSecret) | sha256sum }}
+{{- if not $rt.gateway.persistence.existingClaim }}
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -53,6 +78,7 @@ spec:
   resources:
     requests:
       storage: {{ $rt.gateway.persistence.size | quote }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -75,14 +101,22 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: app-runtime
-      {{- with $rt.gateway.podAnnotations }}
       annotations:
+        {{- if .Values.secret.create }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if $serverCode }}
+        # Gateway and runner restart together when the runner token changes.
+        checksum/runner-token: {{ $tokenChecksum }}
+        {{- end }}
+        {{- with $rt.gateway.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 30
+      # Acknowledged Site SQL writes are already on disk; live WebSockets reconnect.
+      terminationGracePeriodSeconds: 10
       securityContext:
         {{- toYaml $rt.podSecurityContext | nindent 8 }}
       {{- with .Values.global.imagePullSecrets }}
@@ -108,6 +142,11 @@ spec:
             {{- if $serverCode }}
             - name: APP_SERVER_RUNNER_ADDRESS
               value: {{ printf "%s.%s.svc:8081" $runnerName .Release.Namespace | quote }}
+            - name: APP_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tokenSecret }}
+                  key: token
             {{- end }}
             - name: SITES_DOMAIN
               value: {{ $sitesDomain | quote }}
@@ -137,8 +176,10 @@ spec:
               path: /readyz
               port: health
             # A cheap local check; a short period keeps a restart's gap short.
+            # The one gateway stays in the Service through its own stall and
+            # restart: out of it, every app request would fail instead of wait.
             periodSeconds: 1
-            failureThreshold: 3
+            failureThreshold: {{ add $gatewayStall 4 }}
           livenessProbe:
             httpGet:
               path: /livez
@@ -210,17 +251,19 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: app-runtime-runner
-      {{- with $rt.serverCode.podAnnotations }}
       annotations:
+        checksum/runner-token: {{ $tokenChecksum }}
+        {{- with $rt.serverCode.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       # Untrusted app code runs here: no service account token, no secrets,
       # no Service environment variables, and (NetworkPolicy below) no
       # network but the gateway.
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 35
+      # The supervisor waits up to 35 s for runs in progress, then gives workerd 3 s.
+      terminationGracePeriodSeconds: 40
       {{- if eq $isolation "userNamespace" }}
       hostUsers: false
       {{- else if eq $isolation "runtimeClass" }}
@@ -253,6 +296,18 @@ spec:
               value: {{ mul ($rt.serverCode.stallSeconds | int) 1000 | quote }}
             - name: GATEWAY_ADDRESS
               value: {{ printf "%s.%s.svc:8080" $gatewayName .Release.Namespace | quote }}
+            - name: APP_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tokenSecret }}
+                  key: token
+            # workerd keeps every isolate it loaded; the supervisor restarts it
+            # (after its runs finish) at 75% of this.
+            - name: APP_RUNTIME_MEMORY_LIMIT_BYTES
+              valueFrom:
+                resourceFieldRef:
+                  containerName: runner
+                  resource: limits.memory
           readinessProbe:
             httpGet:
               path: /readyz
@@ -328,8 +383,9 @@ spec:
       resource:
         name: cpu
         target:
-          type: Utilization
-          averageUtilization: {{ $rt.serverCode.autoscaling.targetCPUUtilizationPercentage }}
+          # workerd runs code on one thread: scale before that core is busy.
+          type: AverageValue
+          averageValue: {{ $rt.serverCode.autoscaling.targetCPUAverageValue | quote }}
 {{- end }}
 {{- if $rt.serverCode.networkPolicy.enabled }}
 ---
@@ -373,15 +429,51 @@ spec:
         - port: 8080
           protocol: TCP
     - to:
-        - namespaceSelector: {}
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
+        {{- toYaml $rt.serverCode.networkPolicy.dnsEgress | nindent 8 }}
       ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
 {{- end }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The gateway takes requests from the ingress controller (apps in the
+# browser), the API and workers (Site SQL, app server runs) and the runner
+# (its relay). Egress stays open: it calls the API and nothing else, but
+# NetworkPolicy can't name a host.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $gatewayName }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app-runtime
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: app-runtime
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [api, worker-control, worker-turns, app-runtime-runner]
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.ingressController.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.ingressController.podSelector | nindent 12 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    - ports:
+        - port: 9090
+          protocol: TCP
 {{- end }}
 {{- end }}

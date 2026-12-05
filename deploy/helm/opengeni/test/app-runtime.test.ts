@@ -44,8 +44,18 @@ const config = (manifests: Manifest[]) => find(manifests, "ConfigMap", "rt-openg
 const env = (deployment: Manifest) =>
   Object.fromEntries(
     (
-      deployment.spec.template.spec.containers[0].env as Array<{ name: string; value?: string }>
-    ).map((item) => [item.name, item.value ?? "(from secret)"]),
+      deployment.spec.template.spec.containers[0].env as Array<{
+        name: string;
+        value?: string;
+        valueFrom?: { secretKeyRef?: { name: string; key: string }; resourceFieldRef?: unknown };
+      }>
+    ).map((item) => [
+      item.name,
+      item.value ??
+        (item.valueFrom?.secretKeyRef
+          ? `(secret ${item.valueFrom.secretKeyRef.name}/${item.valueFrom.secretKeyRef.key})`
+          : "(from the pod)"),
+    ]),
   );
 
 describe("self-hosted app runtime chart", () => {
@@ -87,8 +97,14 @@ describe("self-hosted app runtime chart", () => {
       API_ORIGIN: "http://rt-opengeni-api.og.svc:8000",
       APP_ORIGIN: "https://app.example.com",
       SITES_DOMAIN: "sites.example.com",
-      GATEWAY_SECRET: "(from secret)",
+      GATEWAY_SECRET: "(secret opengeni-runtime/OPENGENI_SITES_GATEWAY_SECRET)",
+      APP_RUNNER_TOKEN: "(secret rt-opengeni-app-runtime-runner-token/token)",
     });
+    expect(gateway.spec.template.spec.containers[0].readinessProbe.failureThreshold).toBe(34);
+    expect(gateway.spec.template.spec.terminationGracePeriodSeconds).toBe(10);
+    // Only the gateway and the runner hold the runner token; both restart when it changes.
+    const token = find(manifests, "Secret", "rt-opengeni-app-runtime-runner-token")!;
+    expect(Buffer.from(token.data!.token!, "base64").toString()).toMatch(/^[A-Za-z0-9]{48}$/u);
     expect(find(manifests, "Service", "rt-opengeni-app-runtime")!.spec.ports[0]).toMatchObject({
       name: "http",
       port: 8080,
@@ -111,14 +127,22 @@ describe("self-hosted app runtime chart", () => {
       readOnlyRootFilesystem: true,
       capabilities: { drop: ["ALL"] },
     });
-    // No secret, no credentials: only its mode and where the gateway is.
+    // No credentials: its mode, where the gateway is, and the token that lets only the gateway in.
     expect(env(runner)).toEqual({
       APP_RUNTIME_MODE: "runner",
       APP_RUNTIME_ISOLATION: "userNamespace",
       APP_RUNTIME_STALL_MS: "7000",
       GATEWAY_ADDRESS: "rt-opengeni-app-runtime.og.svc:8080",
+      APP_RUNNER_TOKEN: "(secret rt-opengeni-app-runtime-runner-token/token)",
+      APP_RUNTIME_MEMORY_LIMIT_BYTES: "(from the pod)",
     });
-    expect(JSON.stringify(runner)).not.toContain("secret");
+    // The runtime Secret (database, model keys, gateway secret) never reaches the runner.
+    expect(JSON.stringify(runner)).not.toContain("opengeni-runtime");
+    expect(pod.terminationGracePeriodSeconds).toBe(40);
+    expect(pod.containers[0].resources.limits).toEqual({ memory: "512Mi" });
+    expect(runner.spec.template.metadata.annotations["checksum/runner-token"]).toBe(
+      gateway.spec.template.metadata.annotations["checksum/runner-token"],
+    );
     const policy = find(manifests, "NetworkPolicy", "rt-opengeni-app-runtime-runner")!;
     expect(policy.spec.policyTypes).toEqual(["Ingress", "Egress"]);
     expect(policy.spec.egress).toHaveLength(2);
@@ -150,8 +174,9 @@ describe("self-hosted app runtime chart", () => {
     expect(pod.hostUsers).toBeUndefined();
     expect(env(sandboxedRunner).APP_RUNTIME_ISOLATION).toBe("runtimeClass");
     expect(
-      find(sandboxed.manifests, "HorizontalPodAutoscaler", "rt-opengeni-app-runtime-runner"),
-    ).toBeTruthy();
+      find(sandboxed.manifests, "HorizontalPodAutoscaler", "rt-opengeni-app-runtime-runner")!.spec
+        .metrics[0].resource.target,
+    ).toEqual({ type: "AverageValue", averageValue: "600m" });
 
     // No isolation beyond workerd only when asked for by name.
     const optOut = await render({
@@ -171,6 +196,9 @@ describe("self-hosted app runtime chart", () => {
     });
     expect(sqlOnly.code).toBe(0);
     expect(find(sqlOnly.manifests, "Deployment", "rt-opengeni-app-runtime-runner")).toBeUndefined();
+    expect(
+      find(sqlOnly.manifests, "Secret", "rt-opengeni-app-runtime-runner-token"),
+    ).toBeUndefined();
     expect(
       env(find(sqlOnly.manifests, "Deployment", "rt-opengeni-app-runtime")!),
     ).not.toHaveProperty("APP_SERVER_RUNNER_ADDRESS");
@@ -195,6 +223,22 @@ describe("self-hosted app runtime chart", () => {
     expect(noDomain.stderr).toContain("appRuntime.sitesDomain");
     const noOrigin = await render({ appRuntime: ENABLED.appRuntime });
     expect(noOrigin.stderr).toContain("appRuntime.appOrigin");
+    const plainOrigin = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, appOrigin: "http://app.example.com" },
+    });
+    expect(plainOrigin.stderr).toContain("must be the console's https:// origin");
+    const gatewayStall = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, gateway: { stallSeconds: 2 } },
+    });
+    expect(gatewayStall.stderr).toContain("appRuntime.gateway.stallSeconds must be from 5 to 120");
+    // The runner's stall time matters only with server code.
+    const sqlOnlyStall = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { enabled: false, stallSeconds: 30 } },
+    });
+    expect(sqlOnlyStall.code).toBe(0);
     const longStall = await render({
       ...ENABLED,
       appRuntime: { ...ENABLED.appRuntime, serverCode: { stallSeconds: 30 } },
@@ -212,5 +256,43 @@ describe("self-hosted app runtime chart", () => {
       appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "runtimeClass" } },
     });
     expect(noRuntimeClass.stderr).toContain("appRuntime.serverCode.runtimeClassName is required");
+  });
+
+  test("network policies, your own runner token Secret and data volume", async () => {
+    const { manifests, code, stderr } = await render({
+      ...ENABLED,
+      networkPolicy: { enabled: true },
+      appRuntime: {
+        ...ENABLED.appRuntime,
+        gateway: { persistence: { existingClaim: "my-sites" } },
+        serverCode: { runnerToken: { existingSecret: "my-runner-token" } },
+      },
+    });
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    // The API takes the gateway's calls when its own policy is on.
+    const api = find(manifests, "NetworkPolicy", "rt-opengeni-api")!;
+    expect(JSON.stringify(api.spec.ingress)).toContain(
+      '"app.kubernetes.io/component":"app-runtime"',
+    );
+    const gatewayPolicy = find(manifests, "NetworkPolicy", "rt-opengeni-app-runtime")!;
+    expect(gatewayPolicy.spec.policyTypes).toEqual(["Ingress"]);
+    expect(gatewayPolicy.spec.ingress[0].from[0].podSelector.matchExpressions[0].values).toEqual([
+      "api",
+      "worker-control",
+      "worker-turns",
+      "app-runtime-runner",
+    ]);
+    expect(find(manifests, "Secret", "rt-opengeni-app-runtime-runner-token")).toBeUndefined();
+    const runner = find(manifests, "Deployment", "rt-opengeni-app-runtime-runner")!;
+    expect(env(runner).APP_RUNNER_TOKEN).toBe("(secret my-runner-token/token)");
+    expect(
+      find(manifests, "PersistentVolumeClaim", "rt-opengeni-app-runtime-data"),
+    ).toBeUndefined();
+    const gateway = find(manifests, "Deployment", "rt-opengeni-app-runtime")!;
+    expect(gateway.spec.template.spec.volumes[0].persistentVolumeClaim.claimName).toBe("my-sites");
+    // Without the global policy switch, no gateway policy and the API's policy is unchanged.
+    const off = await render(ENABLED);
+    expect(find(off.manifests, "NetworkPolicy", "rt-opengeni-app-runtime")).toBeUndefined();
   });
 });

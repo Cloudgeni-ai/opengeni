@@ -69,6 +69,7 @@ const gatewayWorkerWithRunner :Workerd.Worker = (
     (name = "SITE_DB", durableObjectNamespace = "SiteDatabase"),
     (name = "SITE_LIVE", durableObjectNamespace = "SiteLive"),
     (name = "APP_SERVER_RUNNER", service = "runner"),
+    (name = "APP_SERVER_RUNNER_TOKEN", fromEnvironment = "APP_RUNNER_TOKEN"),
   ],
   durableObjectNamespaces = [
     (className = "SiteDatabase", uniqueKey = "opengeni-site-gateway-SiteDatabase", enableSql = true),

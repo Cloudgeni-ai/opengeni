@@ -84,6 +84,11 @@ export interface GatewayEnv {
    * Worker. Used only when `LOADER` is absent; see `src/app-server.ts`.
    */
   APP_SERVER_RUNNER?: FetcherLike;
+  /**
+   * Self-hosted: the token the runner requires on each run (the `appRuntime`
+   * chart Secret), so nothing else in the cluster can run code there.
+   */
+  APP_SERVER_RUNNER_TOKEN?: string;
 }
 
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };

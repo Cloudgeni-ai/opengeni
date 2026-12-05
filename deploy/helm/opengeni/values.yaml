@@ -1452,6 +1452,8 @@ appRuntime:
     runAsUser: 65532
     runAsGroup: 65532
     fsGroup: 65532
+    # Don't walk every Site database file on each start.
+    fsGroupChangePolicy: OnRootMismatch
     seccompProfile:
       type: RuntimeDefault
   securityContext:
@@ -1461,7 +1463,8 @@ appRuntime:
       drop:
         - ALL
   gateway:
-    # Restart workerd when it stops answering this long (a query that never ends).
+    # Restart workerd when it stops answering this long (a query that never
+    # ends), 5 to 120. Every app's Site SQL and live hints wait meanwhile.
     stallSeconds: 30
     # The ingress controller's client address header (ingress-nginx and Traefik set x-real-ip).
     clientIpHeader: x-real-ip
@@ -1486,7 +1489,8 @@ appRuntime:
       enabled: false
       minReplicas: 1
       maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
+      # Average CPU per runner to scale at: workerd runs code on one thread.
+      targetCPUAverageValue: 600m
     # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
     stallSeconds: 7
     # How app server code is isolated from the node, beyond workerd's V8
@@ -1502,14 +1506,29 @@ appRuntime:
     # A sandboxed runtime for the runner, for example gvisor or kata. When
     # set, it is used in place of the user namespace.
     runtimeClassName: ""
+    # The token the gateway sends the runner with each run. By default the
+    # chart creates a Secret (<release>-app-runtime-runner-token) and keeps
+    # it across upgrades; or name your own Secret with key `token`.
+    runnerToken:
+      existingSecret: ""
+    # A second layer under workerd's own no-network: the runner may reach
+    # only the gateway and DNS. Needs a CNI that enforces NetworkPolicy.
     networkPolicy:
       enabled: true
+      # Where the runner may resolve names (the gateway's Service name).
+      dnsEgress:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
     resources:
       requests:
         cpu: 50m
         memory: 96Mi
+      # No CPU limit: throttling would make the stall restart fire on
+      # ordinary runs. The supervisor restarts workerd at 75% of the memory
+      # limit, after its runs finish.
       limits:
-        cpu: "1"
         memory: 512Mi
     podAnnotations: {}
     nodeSelector: {}

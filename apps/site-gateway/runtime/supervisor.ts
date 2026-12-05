@@ -28,6 +28,15 @@
  *   may use 5 s of CPU).
  * - APP_RUNTIME_HEALTH_PORT: the supervisor's own probe port (default 9090):
  *   `/livez` while the supervisor runs, `/readyz` while workerd answers.
+ * - APP_RUNTIME_MEMORY_LIMIT_BYTES: the container's memory limit (the chart
+ *   passes `limits.memory`). Open-source workerd never unloads an isolate it
+ *   loaded, so a runner that has run many app versions keeps growing; past
+ *   75% of the limit the supervisor lets the runs in progress finish and
+ *   restarts workerd, before the kernel kills the whole container.
+ *
+ * Stopping (SIGTERM): the runner first waits up to 35 s for its runs in
+ * progress (it reports them on /healthz); the gateway stops at once. workerd
+ * then gets 3 s before SIGKILL.
  */
 
 import { readFileSync } from "node:fs";
@@ -40,6 +49,14 @@ export type SupervisorOptions = {
   stallMs: number;
   probeIntervalMs?: number;
   healthPort?: number;
+  /** On stop and before a memory restart, how long to wait for runs in progress. */
+  drainMs?: number;
+  /** After the drain, how long workerd gets after the stop signal before SIGKILL. */
+  killAfterMs?: number;
+  /** Restart workerd once its resident memory passes this many bytes. */
+  recycleAtBytes?: number;
+  /** workerd's resident memory in bytes (default: /proc/<pid>/status). */
+  readRssBytes?: (pid: number) => number | null;
   log?: (event: Record<string, unknown>) => void;
 };
 
@@ -51,6 +68,26 @@ export type Supervisor = {
 };
 
 const MAX_BACKOFF_MS = 5_000;
+
+/** VmRSS of a process, from /proc; null when it can't be read. */
+export function procRssBytes(pid: number): number | null {
+  try {
+    const match = /^VmRSS:\s+(\d+)\s+kB$/mu.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
+    return match ? Number(match[1]) * 1024 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The runs in progress a probe answer reports (`{ active }`), or null for none reported. */
+function activeRuns(body: string): number | null {
+  try {
+    const value = (JSON.parse(body) as { active?: unknown }).active;
+    return typeof value === "number" ? value : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Whether a /proc/self/uid_map describes a user namespace that keeps the pod
@@ -82,6 +119,9 @@ export const USER_NAMESPACE_MISSING =
 export function startSupervisor(options: SupervisorOptions): Supervisor {
   const log = options.log ?? ((event) => console.error(JSON.stringify(event)));
   const interval = options.probeIntervalMs ?? 1_000;
+  const drainMs = options.drainMs ?? 0;
+  const killAfterMs = options.killAfterMs ?? 3_000;
+  const readRss = options.readRssBytes ?? procRssBytes;
   let child: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
   let restarts = 0;
@@ -91,11 +131,17 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   let probing = false;
   let startedAt = Date.now();
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Runs in progress at the last probe; null when workerd doesn't report them. */
+  let active: number | null = null;
+  /** Since when a memory restart has waited for runs in progress. */
+  let recyclingSince: number | null = null;
 
   const spawn = () => {
     startedAt = Date.now();
     lastAnswer = startedAt;
     ready = false;
+    active = null;
+    recyclingSince = null;
     const current = Bun.spawn(options.command, {
       env: { ...process.env, ...options.env },
       stdin: "ignore",
@@ -128,9 +174,33 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         signal: AbortSignal.timeout(Math.min(interval, 2_000)),
         headers: { "user-agent": "opengeni-app-runtime-supervisor" },
       });
-      await response.body?.cancel();
+      const body = await response.text();
       lastAnswer = Date.now();
-      ready = response.status < 500;
+      active = activeRuns(body);
+      const current = child;
+      if (current && options.recycleAtBytes && recyclingSince === null) {
+        const rss = readRss(current.pid);
+        if (rss !== null && rss > options.recycleAtBytes) {
+          recyclingSince = Date.now();
+          log({
+            event: "workerd_memory_high",
+            rssBytes: rss,
+            recycleAtBytes: options.recycleAtBytes,
+          });
+        }
+      }
+      if (
+        current &&
+        recyclingSince !== null &&
+        (!active || Date.now() - recyclingSince >= drainMs)
+      ) {
+        log({ event: "workerd_memory_restart", active, waitedMs: Date.now() - recyclingSince });
+        failures = 0;
+        recyclingSince = null;
+        current.kill("SIGKILL");
+      }
+      // Out of the Service while a memory restart waits, so no new runs arrive.
+      ready = response.status < 500 && recyclingSince === null && child === current;
     } catch {
       ready = false;
       const current = child;
@@ -173,12 +243,24 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     },
     async stop(signal: NodeJS.Signals = "SIGTERM") {
       stopping = true;
+      ready = false;
       clearInterval(probeTimer);
       if (restartTimer !== undefined) clearTimeout(restartTimer);
       const current = child;
       if (current) {
+        // Let the runs in progress finish; Kubernetes already took the pod out of the Service.
+        const drainUntil = Date.now() + drainMs;
+        while (signal !== "SIGKILL" && active && Date.now() < drainUntil && child === current) {
+          await Bun.sleep(Math.min(interval, 250));
+          try {
+            const response = await fetch(options.probeUrl, { signal: AbortSignal.timeout(2_000) });
+            active = activeRuns(await response.text());
+          } catch {
+            break;
+          }
+        }
         current.kill(signal);
-        const killer = setTimeout(() => current.kill("SIGKILL"), 20_000);
+        const killer = setTimeout(() => current.kill("SIGKILL"), killAfterMs);
         await current.exited;
         clearTimeout(killer);
       }
@@ -207,6 +289,9 @@ export function supervisorOptionsFromEnv(
     return value;
   };
   const healthPort = Number(env.APP_RUNTIME_HEALTH_PORT || 9090);
+  const memoryLimit = Number(env.APP_RUNTIME_MEMORY_LIMIT_BYTES || 0);
+  const recycleAtBytes =
+    Number.isFinite(memoryLimit) && memoryLimit > 0 ? Math.floor(memoryLimit * 0.75) : undefined;
   if (mode === "gateway") {
     const runner = env.APP_SERVER_RUNNER_ADDRESS
       ? address("APP_SERVER_RUNNER_ADDRESS", env.APP_SERVER_RUNNER_ADDRESS)
@@ -224,6 +309,9 @@ export function supervisorOptionsFromEnv(
       probeUrl: "http://127.0.0.1:8080/_og/health",
       stallMs: stall(30_000),
       healthPort,
+      // Site SQL writes are durable once acknowledged; WebSockets reconnect.
+      drainMs: 0,
+      killAfterMs: 3_000,
     };
   }
   if (mode === "runner") {
@@ -242,6 +330,10 @@ export function supervisorOptionsFromEnv(
       probeUrl: "http://127.0.0.1:8081/healthz",
       stallMs: stall(7_000),
       healthPort,
+      // A run may take up to 30 s (the API's longest timeout).
+      drainMs: 35_000,
+      killAfterMs: 3_000,
+      ...(recycleAtBytes ? { recycleAtBytes } : {}),
     };
   }
   throw new Error("APP_RUNTIME_MODE must be gateway or runner");

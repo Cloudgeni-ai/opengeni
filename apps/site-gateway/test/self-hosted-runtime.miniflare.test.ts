@@ -22,12 +22,14 @@ import {
   type AppServerGatewayRunResult,
 } from "@opengeni/contracts";
 import { Miniflare } from "miniflare";
-import { runOnRunner } from "../src/app-server";
+import { APP_SERVER_RUNNER_TOKEN_HEADER, runOnRunner } from "../src/app-server";
+import type { FetcherLike } from "../src/env";
 import { TEST_SECRET, verifyGatewayHeaders } from "./helpers";
 
 const CLUSTER_ORIGIN = "http://opengeni-app-runtime.opengeni.svc:8080";
 const SITE = "33333333-3333-4333-8333-333333333333";
 const VERSION = "55555555-5555-4555-8555-555555555555";
+const RUNNER_TOKEN = "runner-token-for-tests";
 
 type HostCall = { path: string; token: string | null; signed: boolean };
 const hostCalls: HostCall[] = [];
@@ -141,7 +143,11 @@ beforeAll(async () => {
         scriptPath: join(buildDir, "index.js"),
         modulesRoot: buildDir,
         compatibilityDate: "2026-07-01",
-        bindings: { ...gatewayVars, ENVIRONMENT: "self-hosted" },
+        bindings: {
+          ...gatewayVars,
+          ENVIRONMENT: "self-hosted",
+          APP_SERVER_RUNNER_TOKEN: RUNNER_TOKEN,
+        },
         durableObjects: { SITE_DB: { className: "SiteDatabase", useSQLite: true } },
         serviceBindings: { APP_SERVER_RUNNER: "runner" },
       },
@@ -151,7 +157,7 @@ beforeAll(async () => {
         scriptPath: join(buildDir, "runner.js"),
         modulesRoot: buildDir,
         compatibilityDate: "2026-07-01",
-        bindings: { GATEWAY_HOST: new URL(CLUSTER_ORIGIN).host },
+        bindings: { GATEWAY_HOST: new URL(CLUSTER_ORIGIN).host, RUNNER_TOKEN },
         workerLoaders: { LOADER: {} },
         serviceBindings: { GATEWAY: "gateway" },
       },
@@ -263,6 +269,48 @@ describe("self-hosted app runtime", () => {
   });
 });
 
+describe("the runner", () => {
+  const runDirect = async (token: string | null, siteRun: AppServerGatewayRunRequest) => {
+    const runner = (await selfHosted!.getWorker("runner")) as unknown as FetcherLike;
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (token !== null) headers[APP_SERVER_RUNNER_TOKEN_HEADER] = token;
+    return await runner.fetch("http://app-server-runner.internal/run", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ siteId: SITE, run: siteRun }),
+    });
+  };
+  const app = (body: string) =>
+    runRequest({
+      "index.js": `export default { fetch: () => new Response(${JSON.stringify(body)}) };`,
+    });
+
+  test("refuses runs without the gateway's token", async () => {
+    for (const token of [null, "", "wrong", `${RUNNER_TOKEN}x`]) {
+      const response = await runDirect(token, app("mine"));
+      expect(response.status).toBe(401);
+      await response.arrayBuffer();
+    }
+  });
+
+  test("caches loaded code by its own digest, not the one the run names", async () => {
+    const first = app("first");
+    const response = await runDirect(RUNNER_TOKEN, first);
+    expect(JSON.parse((await response.text()).trim())).toMatchObject({ error: null });
+    // Same app, version and claimed digest, different code: the runner must run the new code.
+    const second = { ...app("second"), digest: first.digest };
+    const again = await runDirect(RUNNER_TOKEN, second);
+    const result = JSON.parse((await again.text()).trim()) as AppServerGatewayRunResult;
+    expect(text(result)).toBe("second");
+  });
+
+  test("reports the runs in progress on its health path", async () => {
+    const runner = (await selfHosted!.getWorker("runner")) as unknown as FetcherLike;
+    const health = await runner.fetch("http://app-server-runner.internal/healthz");
+    expect(await health.json()).toEqual({ ok: true, active: 0 });
+  });
+});
+
 describe("waiting for the runner", () => {
   const run = () => {
     const request = runRequest({
@@ -275,9 +323,58 @@ describe("waiting for the runner", () => {
     // A connection opened while the runner's pod is out of the Service is dropped: it never answers.
     const unreachable = { fetch: () => new Promise<Response>(() => {}) };
     const started = performance.now();
-    const result = await runOnRunner(unreachable, SITE, run(), 50);
+    const result = await runOnRunner(unreachable, SITE, run(), { answerMs: 50 });
     expect(performance.now() - started).toBeLessThan(300);
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+  });
+
+  test("retries a runner that refuses connections while it restarts", async () => {
+    let attempts = 0;
+    const restarting = {
+      fetch: async () => {
+        attempts += 1;
+        if (attempts < 3) throw new Error("connect(): Connection refused");
+        const result: AppServerGatewayRunResult = {
+          status: 200,
+          headers: [],
+          bodyBase64: Buffer.from("back").toString("base64"),
+          logs: "",
+          error: null,
+        };
+        return new Response(JSON.stringify(result));
+      },
+    };
+    const result = await runOnRunner(restarting, SITE, run(), { answerMs: 50 });
+    expect(attempts).toBe(3);
+    expect(text(result)).toBe("back");
+  });
+
+  test("gives up on a runner that keeps refusing, as unavailable", async () => {
+    const down = {
+      fetch: async () => {
+        throw new Error("connect(): Connection refused");
+      },
+    };
+    const result = await runOnRunner(down, SITE, run(), { answerMs: 50, connectRetryMs: 300 });
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+  });
+
+  test("sends the token and the run as the API signed it", async () => {
+    let seen: { token: string | null; body: string } | undefined;
+    const raw = JSON.stringify(run());
+    const recorder = {
+      fetch: async (_url: string, init?: RequestInit) => {
+        seen = {
+          token: new Headers(init?.headers).get(APP_SERVER_RUNNER_TOKEN_HEADER),
+          body: String(init?.body),
+        };
+        return new Response(
+          JSON.stringify({ status: 200, headers: [], bodyBase64: "", logs: "", error: null }),
+        );
+      },
+    };
+    await runOnRunner(recorder, SITE, run(), { token: "t", rawRun: raw });
+    expect(seen).toEqual({ token: "t", body: `{"siteId":"${SITE}","run":${raw}}` });
   });
 
   test("stops waiting for a runner that went silent mid-run", async () => {
@@ -286,7 +383,7 @@ describe("waiting for the runner", () => {
       fetch: async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) })),
     };
     const started = performance.now();
-    const result = await runOnRunner(died, SITE, run(), 50);
+    const result = await runOnRunner(died, SITE, run(), { answerMs: 50 });
     expect(performance.now() - started).toBeLessThan(300);
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("stopped") });
   });
@@ -321,7 +418,7 @@ describe("waiting for the runner", () => {
       controller.enqueue(new TextEncoder().encode(JSON.stringify(result)));
       controller.close();
     });
-    const result = await runOnRunner(done, SITE, run(), 50);
+    const result = await runOnRunner(done, SITE, run(), { answerMs: 50 });
     expect(result).toMatchObject({ status: 201, error: null });
     expect(text(result)).toBe("done");
   });
@@ -340,7 +437,7 @@ describe("waiting for the runner", () => {
         ),
     };
     const started = performance.now();
-    const result = await runOnRunner(forever, SITE, run(), 50);
+    const result = await runOnRunner(forever, SITE, run(), { answerMs: 50 });
     clearInterval(timer);
     expect(performance.now() - started).toBeGreaterThanOrEqual(2_300);
     expect(result).toMatchObject({ status: 504 });

@@ -8,19 +8,25 @@ import {
   supervisorOptionsFromEnv,
   USER_NAMESPACE_MISSING,
   type Supervisor,
+  type SupervisorOptions,
 } from "../runtime/supervisor";
 
 /** A stand-in for workerd: one thread, `/hang` never yields, `/exit` exits. */
 const CHILD = `
+let active = 0;
 const server = Bun.serve({
   port: Number(process.env.CHILD_PORT),
   fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/hang") { while (true) {} }
     if (path === "/exit") setTimeout(() => process.exit(3), 10);
+    if (path === "/busy") active += 1;
+    if (path === "/idle") active -= 1;
+    if (path === "/healthz") return Response.json({ ok: true, active });
     return new Response("ok");
   },
 });
+process.on("SIGTERM", () => process.exit(0));
 `;
 
 let dir = "";
@@ -41,7 +47,7 @@ async function until(check: () => boolean | Promise<boolean>, ms: number): Promi
   throw new Error("timed out");
 }
 
-function start(port: number): Supervisor {
+function start(port: number, extra: Partial<SupervisorOptions> = {}): Supervisor {
   dir = mkdtempSync(join(tmpdir(), "app-runtime-supervisor-"));
   writeFileSync(join(dir, "child.ts"), CHILD);
   return startSupervisor({
@@ -52,6 +58,7 @@ function start(port: number): Supervisor {
     probeIntervalMs: 200,
     healthPort: 0,
     log: () => {},
+    ...extra,
   });
 }
 
@@ -86,6 +93,51 @@ describe("app runtime supervisor", () => {
     expect((await fetch(`http://127.0.0.1:${supervisor.healthPort}/livez`)).status).toBe(200);
   }, 20_000);
 
+  test("restarts a child over its memory budget once its runs finish", async () => {
+    const port = freePort();
+    let rss = 10;
+    supervisor = start(port, { recycleAtBytes: 100, drainMs: 10_000, readRssBytes: () => rss });
+    await until(() => supervisor!.ready, 10_000);
+    await fetch(`http://127.0.0.1:${port}/busy`);
+    rss = 1_000;
+    // Out of the Service at once, but the run in progress keeps its process.
+    await until(() => !supervisor!.ready, 5_000);
+    await Bun.sleep(600);
+    expect(supervisor.restarts).toBe(0);
+    rss = 10;
+    await fetch(`http://127.0.0.1:${port}/idle`);
+    await until(() => supervisor!.restarts === 1 && supervisor!.ready, 10_000);
+  }, 20_000);
+
+  test("a memory restart waits no longer than the drain time", async () => {
+    const port = freePort();
+    let rss = 10;
+    supervisor = start(port, { recycleAtBytes: 100, drainMs: 500, readRssBytes: () => rss });
+    await until(() => supervisor!.ready, 10_000);
+    await fetch(`http://127.0.0.1:${port}/busy`);
+    rss = 1_000;
+    await until(() => supervisor!.restarts === 1, 5_000);
+    rss = 10;
+    await until(() => supervisor!.ready, 10_000);
+  }, 20_000);
+
+  test("stopping waits for runs in progress, up to the drain time", async () => {
+    const port = freePort();
+    supervisor = start(port, { drainMs: 10_000 });
+    await until(() => supervisor!.ready, 10_000);
+    await fetch(`http://127.0.0.1:${port}/busy`);
+    await Bun.sleep(400);
+    let stopped = false;
+    const stopping = supervisor.stop("SIGTERM").then(() => {
+      stopped = true;
+    });
+    await Bun.sleep(700);
+    expect(stopped).toBe(false);
+    await fetch(`http://127.0.0.1:${port}/idle`);
+    await stopping;
+    supervisor = null;
+  }, 20_000);
+
   test("builds the workerd command for each mode and refuses bad settings", () => {
     const gateway = supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "gateway" });
     expect(gateway.command).toEqual([
@@ -109,6 +161,16 @@ describe("app runtime supervisor", () => {
     expect(runner.command).toContain("--external-addr=gateway=og-gw.ns.svc:8080");
     expect(runner.env).toEqual({ GATEWAY_HOST: "og-gw.ns.svc:8080" });
     expect(runner.stallMs).toBe(7_000);
+    expect(runner.drainMs).toBe(35_000);
+    expect(runner.recycleAtBytes).toBeUndefined();
+    expect(
+      supervisorOptionsFromEnv({
+        APP_RUNTIME_MODE: "runner",
+        GATEWAY_ADDRESS: "og-gw.ns.svc:8080",
+        APP_RUNTIME_MEMORY_LIMIT_BYTES: "536870912",
+      }).recycleAtBytes,
+    ).toBe(402_653_184);
+    expect(gateway.drainMs).toBe(0);
     expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow(
       "GATEWAY_ADDRESS",
     );
