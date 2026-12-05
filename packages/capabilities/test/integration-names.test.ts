@@ -95,6 +95,17 @@ describe("integration names in a query", () => {
     expect(kinds("send it to wipsr flow", "Wispr Flow")).toEqual(["near_spelling"]);
   });
 
+  test("words that keep a one-word name's breaks still near-spell it", () => {
+    // The misspelling stays inside one word; the other is the name's own piece.
+    expect(kinds("transcribe the call with whisper flow", "Whisprflow", "wisprflow.ai")).toEqual([
+      "near_spelling",
+    ]);
+    expect(kinds("open full stroy", "Fullstory", "fullstory.com")).toEqual(["near_spelling"]);
+    // Letters added at the break, or a changed piece start, are ordinary words.
+    expect(kinds("open full history", "Fullstory", "fullstory.com")).toEqual([]);
+    expect(kinds("whisp erflow", "Whisprflow", "wisprflow.ai")).toEqual([]);
+  });
+
   test("swapped neighbouring letters name a name of five or more letters", () => {
     for (const [word, name] of [
       ["hubsopt", "hubspot"],
