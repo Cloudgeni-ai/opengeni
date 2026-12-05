@@ -64,8 +64,7 @@ impl Inner {
     /// (`held`) goes on from the store.
     fn lose_unheld(&mut self, id: HostId, held: &[Held]) {
         for sandbox in self.sandboxes.values_mut() {
-            if sandbox.ownership.owner == Some(id)
-                && !held.iter().any(|kept| kept.id == sandbox.id)
+            if sandbox.ownership.owner == Some(id) && !held.iter().any(|kept| kept.id == sandbox.id)
             {
                 sandbox.ownership = sandbox.ownership.lose().set;
                 sandbox.version += 1;
