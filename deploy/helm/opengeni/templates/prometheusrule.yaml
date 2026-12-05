@@ -74,7 +74,15 @@ spec:
         release: {{ .Release.Name | quote }}
       rules:
         # Alert on deployment-specific thresholds against these recordings.
-        # The run counter is DB-backed and identical across API replicas.
+        # The run counter is DB-backed and identical across API replicas, and
+        # its database total never goes down. Each replica reads it at its own
+        # time, so when the replica with the newest reading leaves (a rollout
+        # or scale-down), the max falls back to an older reading a few runs
+        # lower. increase() would read that small drop as a counter reset and
+        # add the whole total, so the windows take delta() of the
+        # deduplicated total: a replica switch moves it by a few runs at most.
+        # An increase per replica would instead lose the runs counted before
+        # the replica started, shrinking the 24h baseline after rollouts.
         - record: opengeni:automation_runs:deployment_total
           expr: |
             max by (trigger_kind, outcome) (
@@ -82,7 +90,10 @@ spec:
             )
         - record: opengeni:automation_runs:increase1h
           expr: |
-            increase(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[1h])
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[1h]), 0)
+        - record: opengeni:automation_runs:increase24h
+          expr: |
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h]), 0)
         - record: opengeni:automation_provider_cost_usd:increase1h
           expr: |
             sum by (payer) (
@@ -93,7 +104,7 @@ spec:
         - alert: OpenGeniAutomationRunsRamp
           expr: |
             sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
-              > {{ $automationRampRatio }} * (sum(increase(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h])) / 24)
+              > {{ $automationRampRatio }} * (sum(opengeni:automation_runs:increase24h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) / 24)
             and
             sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationRunsRampMinPerHour }}
           for: 15m
@@ -107,7 +118,7 @@ spec:
             user_impact: 'More automation runs than usual spend model credits and worker time, and can crowd out interactive chats.'
             next_step: 'Open the Automations dashboard to see which trigger kind ramped, then list the organization automation inventory in Insights to find the automations behind it.'
             description: The last hour of terminal automation runs (any outcome) against the trailing 24h hourly average from opengeni_automation_runs_total, which every API replica reads from the database. It fires only above {{ $automationRunsRampMinPerHour }} runs an hour, so a quiet deployment's first few runs do not alert. Event-triggered automations reacting to a burst of events, a schedule set too often, or retries of a failing automation are the usual causes.
-            action: Break the runs down by trigger kind and outcome on the Automations dashboard. In Insights, sort the organization automation inventory by runs in the last 24 hours, then pause or fix the automation behind the ramp.
+            action: Break the runs down by trigger kind and outcome on the Automations dashboard. Find the automation behind the ramp in the organization automation inventory (Insights over the last day, or the organization Insights usage API, which returns each automation's runs and cost for the last 24 hours, 7 days and 30 days), then pause or fix it.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniAutomationCostRamp
           expr: |
@@ -124,9 +135,9 @@ spec:
             headline: 'Automations: model spend well above usual'
             value: '{{ "{{ $value | humanize }}" }} USD in the last hour'
             user_impact: 'Automation runs are spending provider budget or customer credits much faster than usual.'
-            next_step: 'Open the Automations dashboard to see the spend by payer, then find the automations with the highest 24-hour cost in the organization automation inventory in Insights.'
+            next_step: 'Open the Automations dashboard to see the spend by payer, then find the automations with the highest cost in the organization automation inventory in Insights.'
             description: Estimated provider cost of model calls made by scheduled and event-triggered runs (opengeni_model_provider_cost_micros_total with source="schedule") over the last hour, against its trailing 24h hourly average. It fires only above {{ $automationCostRampMinUsdPerHour }} USD an hour. A new expensive automation, a larger model chosen for an existing one, or more runs than usual are the usual causes.
-            action: Check whether the run count ramped too (OpenGeniAutomationRunsRamp). In Insights, compare the organization automation inventory's 24-hour cost per automation, then pause or change the automation behind the spend.
+            action: Check whether the run count ramped too (OpenGeniAutomationRunsRamp). Compare each automation's cost in the organization automation inventory (the organization Insights usage API returns it for the last 24 hours, 7 days and 30 days), then pause or change the automation behind the spend.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # These recording rules admit only a complete inventory projection whose
         # matching domain refreshed on the same scrape target within the configured

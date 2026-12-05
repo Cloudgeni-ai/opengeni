@@ -47,7 +47,7 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
       ),
     }))
     .filter((group) => group.rules.length);
-  expect(groups.flatMap((group) => group.rules)).toHaveLength(5);
+  expect(groups.flatMap((group) => group.rules)).toHaveLength(6);
   const alerts = new Map(
     groups
       .flatMap((group) => group.rules)
@@ -157,6 +157,37 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
             alert_rule_test: [
               { eval_time: "25h50m", alertname: "OpenGeniAutomationRunsRamp", exp_alerts: [] },
               { eval_time: "25h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
+            ],
+          },
+          {
+            // A steady 1 run a minute while the API replicas roll twice. The
+            // replica that left had read the database a few runs ahead of the
+            // others, so the deduplicated total dips a little; that is not a
+            // counter reset and the runs ramp stays quiet. New replicas start
+            // from the database total, and the trailing day keeps its runs.
+            name: "API replica rollouts do not look like a runs ramp",
+            interval: "1m",
+            input_series: [
+              { series: runSeries("api-a"), values: "20+1x1400" },
+              { series: runSeries("api-b"), values: "0+1x1500" },
+              { series: runSeries("api-c"), values: "_x1450 1470+1x110" },
+            ],
+            promql_expr_test: [
+              {
+                eval_time: "25h",
+                // About 1440 runs; delta() extrapolates a fraction of a run.
+                expr: "floor(opengeni:automation_runs:increase24h)",
+                exp_samples: [
+                  {
+                    labels: `{${labels},outcome="ok",trigger_kind="event"}`,
+                    value: 1440,
+                  },
+                ],
+              },
+            ],
+            alert_rule_test: [
+              { eval_time: "24h", alertname: "OpenGeniAutomationRunsRamp", exp_alerts: [] },
+              { eval_time: "25h", alertname: "OpenGeniAutomationRunsRamp", exp_alerts: [] },
             ],
           },
         ],
