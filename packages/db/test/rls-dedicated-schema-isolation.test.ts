@@ -1591,7 +1591,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       WHERE namespace.nspname = 'opengeni_private'
         AND procedure.proname = 'claim_retained_screenshot_maintenance'`;
     expect(routine?.securityDefiner).toBe(true);
-    expect(routine?.settings).toEqual(["search_path=pg_catalog"]);
+    expect(routine?.settings).toEqual(["search_path=pg_catalog, pg_temp"]);
     expect(routine?.definition).toContain(`${SCHEMA}.retained_screenshot_artifacts`);
     expect(routine?.definition).toContain(`${SCHEMA}.files`);
   });
