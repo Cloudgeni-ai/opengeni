@@ -19,6 +19,7 @@ const AUTOMATION_TRIGGERS = [
   "manual",
   "retry",
   "repair",
+  "other",
 ] as const;
 const AUTOMATION_OUTCOMES = ["ok", "failed", "skipped"] as const;
 

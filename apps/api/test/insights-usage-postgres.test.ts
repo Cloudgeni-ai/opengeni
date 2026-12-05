@@ -932,7 +932,14 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
       throw rolledBack;
     }),
   ).rejects.toThrow(rolledBack.message);
+  // The run table does not constrain trigger_type: a value outside the
+  // contract still settles and counts as other.
+  await recordScheduledTaskAdmissionRefusal(client.db, {
+    ...refusal(ran),
+    triggerType: "schedule" as never,
+  });
   const beforeCompaction = await metrics();
+  expect(count(beforeCompaction, "other", "failed")).toBe(count(before, "other", "failed") + 1);
   expect(count(beforeCompaction, "manual", "failed")).toBe(count(before, "manual", "failed"));
   expect(count(beforeCompaction, "once", "failed")).toBe(count(after, "once", "failed") + 2);
   await Promise.all([

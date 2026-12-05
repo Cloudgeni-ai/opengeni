@@ -7,7 +7,7 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
 CREATE TABLE automation_run_counters (
-  trigger_kind text NOT NULL CHECK (trigger_kind IN ('clock', 'event', 'once', 'initial', 'manual', 'retry', 'repair')),
+  trigger_kind text NOT NULL CHECK (trigger_kind IN ('clock', 'event', 'once', 'initial', 'manual', 'retry', 'repair', 'other')),
   outcome text NOT NULL CHECK (outcome IN ('ok', 'failed', 'skipped')),
   runs bigint NOT NULL CHECK (runs > 0),
   PRIMARY KEY (trigger_kind, outcome)
@@ -39,13 +39,16 @@ BEGIN
       IF TG_OP = 'UPDATE' AND OLD.status IN ('succeeded', 'failed', 'skipped') THEN
         RETURN NULL;
       END IF;
-      kind := CASE NEW.trigger_type
-        WHEN 'event' THEN 'event' WHEN 'provider_event' THEN 'event'
-        WHEN 'scheduled' THEN CASE WHEN coalesce(NEW.accepted_execution_snapshot #>> '{task,schedule,type}',
+      -- trigger_type has no CHECK; an unlisted value counts as other so the
+      -- counter can never abort the run's own settlement.
+      kind := CASE
+        WHEN NEW.trigger_type IN ('event', 'provider_event') THEN 'event'
+        WHEN NEW.trigger_type = 'scheduled' THEN CASE WHEN coalesce(NEW.accepted_execution_snapshot #>> '{task,schedule,type}',
           (SELECT t.schedule->>'type' FROM %1$I.scheduled_tasks t
             WHERE t.workspace_id=NEW.workspace_id AND t.id=NEW.task_id)) = 'once'
           THEN 'once' ELSE 'clock' END
-        ELSE NEW.trigger_type END;
+        WHEN NEW.trigger_type IN ('initial', 'manual', 'retry', 'repair') THEN NEW.trigger_type
+        ELSE 'other' END;
       INSERT INTO %1$I.automation_run_outcome_events(trigger_kind, outcome, runs)
         VALUES(kind, CASE NEW.status WHEN 'succeeded' THEN 'ok' ELSE NEW.status END, 1);
       RETURN NULL;
