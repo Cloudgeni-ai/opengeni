@@ -1062,7 +1062,7 @@ default) has one built-in person, subject `dev`, with an active organization
 membership and owner access to the Local workspace. That person owns Only me
 chats there like a signed-in person on a managed install: the session-tenancy
 gates accept the in-process local bootstrap (never a delegated bearer or an
-agent), and migration 1867 lets `open_private_session_create_capability` admit
+agent), and migration 1869 lets `open_private_session_create_capability` admit
 `dev` only in the `opengeni:local`/`default` organization, which only the local
 bootstrap creates. Every other check is unchanged.
 

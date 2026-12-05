@@ -112,7 +112,7 @@ export function requireVerifiedOwningUser(
  * Who may own an Only me chat: a verified owning user, or the one built-in
  * person of a local-access install (the in-process local bootstrap, never a
  * delegated bearer or an agent). The database private-create capability
- * admits exactly these two (migration 1867 for the local person).
+ * admits exactly these two (migration 1869 for the local person).
  */
 function requireSessionTenancyOwner(
   authorization: AccessGrantAuthorization,
