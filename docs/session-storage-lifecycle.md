@@ -48,20 +48,20 @@ Sets are introduced expand/contract, because binaries that predate migration
    inline folders rather than the old set. Storage does not shrink yet.
 2. Once a stable release with 1860 is the pinned production baseline
    (`scripts/runtime-posture-baseline.json`), so that every deployer upgrades
-   from a binary that already writes and reads sets, the next one stops
-   writing the inline copy. Migration 1863 runs before that release rolls
-   out: the scheduled-run identity fence and the meeting summary shape guard
-   compare a row's set instead of its inline copy, and accept rows written
-   either way, and 1860's trigger for older binaries is dropped, since the
-   previous release always writes both. After the rollout, 1864 builds a
-   partial index of the rows still holding a copy and 1865 moves them to
-   sets with a batched backfill, one session per transaction; a session
-   another transaction holds is retried. Clearing an inline value logs the deletion of its TOAST chunks,
-   not their content: about 15 KB of write-ahead log per session with a
-   0.5 MB stored value, spread over the backfill rather than in one
-   transaction (see [the measurements](benchmarks/session-skill-sets.md)).
-   Sessions a site's row-level security hides from the migration owner keep
-   their inline copy; readers still return it.
+   from a binary that already writes and reads sets, the next one stops writing
+   the inline copy. Migration 1863 runs before that release rolls out: the
+   scheduled-run identity fence and the meeting summary shape guard compare a
+   row's set instead of its inline copy, and accept rows written either way,
+   and 1860's trigger for older binaries is dropped, since the previous release
+   always writes both. After the rollout, 1864 builds a partial index of the
+   rows still holding a copy and 1865 moves them to sets with a batched
+   backfill, one session per transaction; a session another transaction holds
+   is retried. Clearing an inline value logs the deletion of its TOAST chunks,
+   not their content: about 15 KB of write-ahead log per session with a 0.5 MB
+   stored value, spread over the backfill rather than in one transaction (see
+   [the measurements](benchmarks/session-skill-sets.md)). Sessions a site's
+   row-level security hides from the migration owner keep their inline copy;
+   readers still return it.
 3. The freed space is reusable inside PostgreSQL at once. To return it to
    the operating system, rewrite `sessions` afterwards (see "Returning disk
    space" below).
