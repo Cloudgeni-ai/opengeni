@@ -190,12 +190,15 @@ function siteKey(workspaceId: string, url: string): string | null {
  * none.
  */
 export function useLinkIcon(workspaceId: string, url: string, enabled: boolean): string | null {
-  const { client } = useAppContext();
+  const { client, clientConfig } = useAppContext();
+  // Not asked where the deployment turned server-side image fetching off: the
+  // link keeps its default icon, as for a site without one.
+  const offered = (clientConfig as typeof clientConfig | undefined)?.remoteImageFetch !== false;
   const key = siteKey(workspaceId, url);
   const known = key ? linkIcons.get(key) : null;
   const [icon, setIcon] = useState<string | null>(typeof known === "string" ? known : null);
   useEffect(() => {
-    if (!enabled || !key) return;
+    if (!enabled || !key || !offered) return;
     const getIcon = (client as { getSidebarLinkIcon?: typeof client.getSidebarLinkIcon })
       .getSidebarLinkIcon;
     if (typeof getIcon !== "function") return;
@@ -224,6 +227,6 @@ export function useLinkIcon(workspaceId: string, url: string, enabled: boolean):
     return () => {
       current = false;
     };
-  }, [client, enabled, key, url, workspaceId]);
+  }, [client, enabled, key, offered, url, workspaceId]);
   return icon;
 }

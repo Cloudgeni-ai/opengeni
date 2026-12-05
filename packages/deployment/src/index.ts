@@ -355,6 +355,17 @@ export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
 ];
 
+/** Operator switches for outbound requests to hosts the operator did not
+ * configure (both default on in @opengeni/config): public Skill search and
+ * import (skills.sh, api.github.com), read by the API and the workers, and the
+ * API's image fetches for the console (image proxy, sidebar link icons, custom
+ * MCP server icons). valueEnv passthroughs emitted only when set, so an unset
+ * deploy env leaves the defaults. See docs/deployment.md "Outbound lookups". */
+export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+  "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+];
+
 /** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
 function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
   if (env.OPENGENI_OPENAI_API_KEY || !env.OPENGENI_BEDROCK_REGION) return true;
@@ -3069,6 +3080,9 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of BEDROCK_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
 

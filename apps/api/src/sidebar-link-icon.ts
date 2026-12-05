@@ -10,6 +10,14 @@ import {
   type PinnedFetchOptions,
 } from "@opengeni/network";
 
+/**
+ * What the link icon route and the image proxy answer (404) when the operator
+ * turned server-side image fetching off
+ * (OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false): the API contacts no other host
+ * for an image, and the console shows its own fallback.
+ */
+export const REMOTE_IMAGE_FETCH_OFF_MESSAGE = "Remote images are turned off on this deployment.";
+
 export const SIDEBAR_LINK_ICON_MAX_BYTES = 100 * 1024;
 const TIMEOUT_MS = 4_000;
 const MAX_REDIRECTS = 2;
@@ -86,10 +94,12 @@ async function fetchIcon(
 /** The icon of the site `url` is on, or null when it has none the console can show. */
 export async function readSidebarLinkIcon(
   url: string,
-  settings: OutboundNetworkSettings,
+  settings: OutboundNetworkSettings & { remoteImageFetchEnabled?: boolean | undefined },
   options: PinnedFetchOptions = {},
   now = Date.now(),
 ): Promise<SidebarLinkIcon | null> {
+  // Turned off for the deployment: no site is asked, not even for a kept icon.
+  if (settings.remoteImageFetchEnabled === false) return null;
   const parsed = new URL(url);
   if (parsed.protocol !== "https:" || parsed.port !== "") return null;
   const origin = parsed.origin;
