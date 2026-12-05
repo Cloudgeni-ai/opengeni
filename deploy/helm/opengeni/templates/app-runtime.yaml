@@ -302,7 +302,8 @@ spec:
                   name: {{ $tokenSecret }}
                   key: token
             # workerd keeps every isolate it loaded; the supervisor restarts it
-            # (after its runs finish) at 75% of this.
+            # (after its runs finish) at 45% of this, and caps what app code
+            # may allocate at 55%.
             - name: APP_RUNTIME_MEMORY_LIMIT_BYTES
               valueFrom:
                 resourceFieldRef:

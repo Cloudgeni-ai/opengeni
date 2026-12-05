@@ -1526,8 +1526,8 @@ appRuntime:
         cpu: 50m
         memory: 96Mi
       # No CPU limit: throttling would make the stall restart fire on
-      # ordinary runs. The supervisor restarts workerd at 75% of the memory
-      # limit, after its runs finish.
+      # ordinary runs. App code may allocate up to 55% of the memory limit;
+      # the supervisor restarts workerd at 45%, after its runs finish.
       limits:
         memory: 512Mi
     podAnnotations: {}

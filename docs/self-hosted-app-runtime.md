@@ -123,7 +123,9 @@ says so), so the code runs behind several layers:
    - `runtimeClass`, or setting `runtimeClassName: gvisor` (or `kata`),
      puts the runner behind a user-space kernel (or a micro-VM) instead.
      gVisor adds about 185 MiB of memory per runner pod and about 2 ms per
-     run; raise the runner's memory limit to 768Mi with it.
+     run; raise the runner's memory limit to 768Mi with it. gVisor doesn't
+     apply the supervisor's memory cap (below), so code that allocates too
+     much restarts the runner pod; run two runners with it.
    - `none` runs the runner with no isolation beyond workerd. Choose it only
      when everyone who can write apps is trusted.
 4. **A NetworkPolicy**, as a second layer, lets the runner reach only the
@@ -174,13 +176,20 @@ policy engine.
   connection for up to 4).
 - **Memory.** Each isolate's JavaScript heap is capped at 128 MB, as on
   Cloudflare; code past it stops the runner process, which the supervisor
-  restarts at once. Memory outside the heap (large `ArrayBuffer`s) is
-  capped only by the pod's memory limit; past it, the kernel stops the
-  container and Kubernetes restarts it, after a back-off that grows if it
-  keeps happening. workerd keeps every app version it loaded, so the runner
-  grows with the versions it has run; past 75% of its memory limit the
-  supervisor waits for the runs in progress (up to 35 seconds) and restarts
-  it.
+  restarts at once. The supervisor also caps what workerd may allocate
+  beyond its start at 55% of the runner's memory limit (about 280 MB at the
+  default 512Mi): past it, code gets `RangeError: Array buffer allocation
+  failed`, or workerd stops and restarts at once: in our test, ten such runs
+  in a row never restarted the pod, and the next run succeeded within a
+  second each time. Without that cap a large `ArrayBuffer` took the whole
+  container past its limit, and Kubernetes restarted it after a back-off
+  that grows when it keeps happening (12, then 24 seconds without server
+  code). gVisor doesn't apply the cap: there such code restarts the pod (11
+  to 21 seconds in our test, and once, before the cap existed, the sandbox
+  stalled for over ten minutes). workerd keeps
+  every app version it loaded, so the runner grows with the versions it has
+  run; past 45% of its memory limit the supervisor waits for the runs in
+  progress (up to 35 seconds) and restarts it.
 - **Site SQL.** The gateway also runs on one thread: a slow query delays
   every app's Site SQL and live hints until it ends, and one that runs past
   `gateway.stallSeconds` (30) restarts the gateway, whose open live

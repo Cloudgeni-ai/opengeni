@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   inUserNamespace,
+  limitDataMemory,
   startSupervisor,
   supervisorOptionsFromEnv,
   USER_NAMESPACE_MISSING,
@@ -138,6 +139,32 @@ describe("app runtime supervisor", () => {
     supervisor = null;
   }, 20_000);
 
+  test("caps the child's writable memory once it answers", async () => {
+    const port = freePort();
+    const limited: Array<{ pid: number; limit: number | null }> = [];
+    supervisor = start(port, {
+      dataBudgetBytes: 256 * 1024 * 1024,
+      limitData: (pid, budget) => {
+        const limit = limitDataMemory(pid, budget);
+        limited.push({ pid, limit });
+        return limit;
+      },
+    });
+    await until(() => supervisor!.ready, 10_000);
+    expect(limited).toHaveLength(1);
+    const { pid, limit } = limited[0]!;
+    expect(limit).toBeGreaterThan(256 * 1024 * 1024);
+    const line = readFileSync(`/proc/${pid}/limits`, "utf8")
+      .split("\n")
+      .find((row) => row.startsWith("Max data size"))!;
+    expect(line.split(/\s{2,}/u).slice(1, 3)).toEqual([String(limit), String(limit)]);
+    // Once per process: a restarted child is capped again.
+    await fetch(`http://127.0.0.1:${port}/exit`);
+    await until(() => supervisor!.restarts === 1 && supervisor!.ready, 10_000);
+    expect(limited).toHaveLength(2);
+    expect(limited[1]!.pid).not.toBe(pid);
+  }, 20_000);
+
   test("builds the workerd command for each mode and refuses bad settings", () => {
     const gateway = supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "gateway" });
     expect(gateway.command).toEqual([
@@ -163,13 +190,13 @@ describe("app runtime supervisor", () => {
     expect(runner.stallMs).toBe(7_000);
     expect(runner.drainMs).toBe(35_000);
     expect(runner.recycleAtBytes).toBeUndefined();
-    expect(
-      supervisorOptionsFromEnv({
-        APP_RUNTIME_MODE: "runner",
-        GATEWAY_ADDRESS: "og-gw.ns.svc:8080",
-        APP_RUNTIME_MEMORY_LIMIT_BYTES: "536870912",
-      }).recycleAtBytes,
-    ).toBe(402_653_184);
+    const limitedRunner = supervisorOptionsFromEnv({
+      APP_RUNTIME_MODE: "runner",
+      GATEWAY_ADDRESS: "og-gw.ns.svc:8080",
+      APP_RUNTIME_MEMORY_LIMIT_BYTES: "536870912",
+    });
+    expect(limitedRunner.recycleAtBytes).toBe(241_591_910);
+    expect(limitedRunner.dataBudgetBytes).toBe(295_279_001);
     expect(gateway.drainMs).toBe(0);
     expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow(
       "GATEWAY_ADDRESS",

@@ -31,14 +31,23 @@
  * - APP_RUNTIME_MEMORY_LIMIT_BYTES: the container's memory limit (the chart
  *   passes `limits.memory`). Open-source workerd never unloads an isolate it
  *   loaded, so a runner that has run many app versions keeps growing; past
- *   75% of the limit the supervisor lets the runs in progress finish and
+ *   45% of the limit the supervisor lets the runs in progress finish and
  *   restarts workerd, before the kernel kills the whole container.
+ *   It also caps workerd's writable memory (RLIMIT_DATA) at what it uses
+ *   once started plus 55% of the limit (the rest holds workerd's own code,
+ *   the supervisor and what workerd reserved at start, all charged to the
+ *   same limit): V8 caps each isolate's heap, but not
+ *   ArrayBuffers, and a container past its limit is killed whole (the
+ *   supervisor too) and restarted by Kubernetes with growing back-off. With
+ *   the cap, code that allocates too much gets "Array buffer allocation
+ *   failed", or at worst workerd stops and is restarted at once.
  *
  * Stopping (SIGTERM): the runner first waits up to 35 s for its runs in
  * progress (it reports them on /healthz); the gateway stops at once. workerd
  * then gets 3 s before SIGKILL.
  */
 
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { readFileSync } from "node:fs";
 
 export type SupervisorOptions = {
@@ -57,6 +66,10 @@ export type SupervisorOptions = {
   recycleAtBytes?: number;
   /** workerd's resident memory in bytes (default: /proc/<pid>/status). */
   readRssBytes?: (pid: number) => number | null;
+  /** Once workerd answers, cap its writable memory at what it uses then plus this many bytes. */
+  dataBudgetBytes?: number;
+  /** Applies that cap; returns the limit set, or null (default: `limitDataMemory`). */
+  limitData?: (pid: number, budgetBytes: number) => number | null;
   log?: (event: Record<string, unknown>) => void;
 };
 
@@ -74,6 +87,37 @@ export function procRssBytes(pid: number): number | null {
   try {
     const match = /^VmRSS:\s+(\d+)\s+kB$/mu.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
     return match ? Number(match[1]) * 1024 : null;
+  } catch {
+    return null;
+  }
+}
+
+const RLIMIT_DATA = 2;
+
+/**
+ * Caps a process's writable private memory (RLIMIT_DATA, soft and hard) at
+ * its current VmData plus `budgetBytes`, with prlimit(2). Its current VmData
+ * is mostly address space reserved and never touched, so the cap bounds
+ * what it can still take, not what it holds. Same user, so no capability
+ * is needed. Returns the limit, or null when it couldn't be set.
+ */
+export function limitDataMemory(pid: number, budgetBytes: number): number | null {
+  try {
+    const match = /^VmData:\s+(\d+)\s+kB$/mu.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
+    if (!match) return null;
+    const limit = Number(match[1]) * 1024 + Math.floor(budgetBytes);
+    const libc = dlopen("libc.so.6", {
+      prlimit: {
+        args: [FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+    });
+    try {
+      const value = new BigUint64Array([BigInt(limit), BigInt(limit)]);
+      return libc.symbols.prlimit(pid, RLIMIT_DATA, ptr(value), null) === 0 ? limit : null;
+    } finally {
+      libc.close();
+    }
   } catch {
     return null;
   }
@@ -122,6 +166,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const drainMs = options.drainMs ?? 0;
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
+  const limitData = options.limitData ?? limitDataMemory;
   let child: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
   let restarts = 0;
@@ -135,6 +180,8 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   let active: number | null = null;
   /** Since when a memory restart has waited for runs in progress. */
   let recyclingSince: number | null = null;
+  /** The workerd process whose writable memory is capped. */
+  let limitedPid: number | null = null;
 
   const spawn = () => {
     startedAt = Date.now();
@@ -149,6 +196,12 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       stderr: "inherit",
     });
     child = current;
+    // Probe often until workerd first answers: it is ready sooner after a
+    // restart, and its memory cap is on before the first run can arrive.
+    const starting = setInterval(() => {
+      if (ready || stopping || child !== current) clearInterval(starting);
+      else void probe();
+    }, 50);
     void current.exited.then((code) => {
       if (child !== current) return;
       child = null;
@@ -178,6 +231,15 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       lastAnswer = Date.now();
       active = activeRuns(body);
       const current = child;
+      if (current && options.dataBudgetBytes && limitedPid !== current.pid) {
+        limitedPid = current.pid;
+        const limit = limitData(current.pid, options.dataBudgetBytes);
+        log(
+          limit === null
+            ? { event: "workerd_data_limit_failed", pid: current.pid }
+            : { event: "workerd_data_limited", pid: current.pid, limitBytes: limit },
+        );
+      }
       if (current && options.recycleAtBytes && recyclingSince === null) {
         const rss = readRss(current.pid);
         if (rss !== null && rss > options.recycleAtBytes) {
@@ -290,8 +352,9 @@ export function supervisorOptionsFromEnv(
   };
   const healthPort = Number(env.APP_RUNTIME_HEALTH_PORT || 9090);
   const memoryLimit = Number(env.APP_RUNTIME_MEMORY_LIMIT_BYTES || 0);
-  const recycleAtBytes =
-    Number.isFinite(memoryLimit) && memoryLimit > 0 ? Math.floor(memoryLimit * 0.75) : undefined;
+  const limited = Number.isFinite(memoryLimit) && memoryLimit > 0;
+  const recycleAtBytes = limited ? Math.floor(memoryLimit * 0.45) : undefined;
+  const dataBudgetBytes = limited ? Math.floor(memoryLimit * 0.55) : undefined;
   if (mode === "gateway") {
     const runner = env.APP_SERVER_RUNNER_ADDRESS
       ? address("APP_SERVER_RUNNER_ADDRESS", env.APP_SERVER_RUNNER_ADDRESS)
@@ -333,7 +396,7 @@ export function supervisorOptionsFromEnv(
       // A run may take up to 30 s (the API's longest timeout).
       drainMs: 35_000,
       killAfterMs: 3_000,
-      ...(recycleAtBytes ? { recycleAtBytes } : {}),
+      ...(recycleAtBytes && dataBudgetBytes ? { recycleAtBytes, dataBudgetBytes } : {}),
     };
   }
   throw new Error("APP_RUNTIME_MODE must be gateway or runner");
