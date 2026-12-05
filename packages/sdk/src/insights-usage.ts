@@ -47,7 +47,12 @@ export type OrganizationInsightsUsageOptions = FilterOptions<
   Omit<OrganizationInsightsUsageQueryInput, "seriesGroups">
 > & { seriesGroups?: boolean };
 /** workspaceId is intersected with the path workspace by the existing server gate. */
-export type WorkspaceInsightsUsageOptions = OrganizationInsightsUsageOptions;
+export type WorkspaceInsightsUsageOptions = OmitEach<
+  OrganizationInsightsUsageOptions,
+  "automationCursor"
+>;
+/** Omit from each member of a union, keeping the custom-range pairing intact. */
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type OrganizationInsightsCallsOptions = FilterOptions<OrganizationInsightsCallsQueryInput>;
 export type WorkspaceInsightsCallsOptions = OrganizationInsightsCallsOptions;
 export type InsightsCallsScope =

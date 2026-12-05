@@ -69,6 +69,7 @@ import {
   listCreditBalancesByAccount,
   checkCreditLedgerAccountTotals,
   checkSessionTurnCreditTotals,
+  summarizeAutomationInventory,
   summarizeTurnHolds,
   countActiveUsers,
   readCreditGrantTotals,
@@ -286,6 +287,7 @@ import {
   recordSandboxRotationBacklogGauges,
   recordSandboxCheckpointStalenessGauges,
   recordQueuedTurnHoldGauges,
+  recordAutomationInventoryGauges,
   recordCapacityWaitingTurnGauges,
   recordTurnsQueuedGauge,
   recordVerifiedSignupTrialDeploymentFlagGauge,
@@ -4399,6 +4401,17 @@ async function refreshQueueLeaseAndCreditGauges(
         recordCapacityWaitingTurnGauges(observability, holds.capacityWaiting);
       } catch (error) {
         observability.warn("sandbox reaper: queued-turn hold gauge refresh failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })(),
+    (async () => {
+      try {
+        // Null until the summary's runtime grant lands (1746): no gauge yet.
+        const automations = await summarizeAutomationInventory(db);
+        if (automations) recordAutomationInventoryGauges(observability, automations);
+      } catch (error) {
+        observability.warn("sandbox reaper: automation inventory gauge refresh failed", {
           error: error instanceof Error ? error.message : String(error),
         });
       }
