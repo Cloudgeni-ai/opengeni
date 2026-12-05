@@ -1045,6 +1045,22 @@ helm upgrade opengeni deploy/helm/opengeni \
   --wait --timeout 15m
 ```
 
+Every later `helm upgrade` must pass the profile file again, before your own
+values, or use `--reuse-values`. The chart's in-cluster Postgres, Temporal,
+NATS and Garage are off by default and the profile turns them on, so an upgrade
+without it would delete them. The chart refuses such an upgrade: it looks up
+the release's running dependencies and fails the render with the workloads it
+would delete. To remove one on purpose, for example after moving to managed
+PostgreSQL, set `upgradeGuard.allowRemoval` (for example
+`--set upgradeGuard.allowRemoval='{postgres}'`). Their PersistentVolumeClaims
+are kept either way. Offline renders (`helm template`, Argo CD) can't look up
+and skip the check, so keep the profile in the Application's value files. See
+the [chart's upgrade guard](../deploy/helm/opengeni/README.md#upgrade-guard).
+
+Local access (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the chart default) has one
+built-in person, who can start Only me chats in the Local workspace like a
+signed-in person on a managed install. Agents and delegated tokens cannot.
+
 Generated Kubernetes deployment plans default to one rolling `helm upgrade
 --install`. Profiles whose durable dependencies live inside the Opengeni chart
 add the disabled-application revision only when the Helm release does not yet

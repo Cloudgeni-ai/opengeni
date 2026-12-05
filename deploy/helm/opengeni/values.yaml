@@ -14,6 +14,16 @@ backup:
     digest: ""
     pullPolicy: IfNotPresent
 
+# A `helm upgrade` fails instead of deleting this release's running in-cluster
+# Postgres, Temporal, NATS, Garage or MinIO, for example when the profile
+# values file used at install was left out. Name components here to remove
+# them on purpose (their PersistentVolumeClaims are kept), for example
+# [postgres] after moving to managed PostgreSQL. Offline renders (helm
+# template, Argo CD) can't see the cluster and skip the check.
+upgradeGuard:
+  enabled: true
+  allowRemoval: []
+
 global:
   # Default to the public GHCR images so a vanilla `helm install` pulls the
   # released Opengeni images with no extra config. Per-cloud example values
