@@ -89,11 +89,17 @@ function EditableArtifactContent({
         presentationDisplay={presentationDisplay}
         // No Download on a deployment that reports it cannot export: the
         // request would only pin a version and then be refused.
-        downloadArtifact={
+        exportArtifact={
           context.clientConfig.artifactExport === false
             ? undefined
-            : (opened, signal) =>
-                downloadEditableArtifact(editableArtifactClient, workspaceId, opened, signal)
+            : (opened, format, signal) =>
+                downloadEditableArtifact(
+                  editableArtifactClient,
+                  workspaceId,
+                  opened,
+                  format,
+                  signal,
+                )
         }
         describeError={(error): ArtifactLoadErrorView =>
           isArtifactReadDenied(error, context.accessContext, workspaceId)

@@ -928,7 +928,7 @@ describe("editable artifact agent application", () => {
     expect((refusal as Error).message).toContain("spreadsheet → xlsx");
     expect(pinned).toBe(0);
     expect(describeEditableArtifactExportFormats()).toBe(
-      "Supported exports: spreadsheet → xlsx; document → docx; presentation → pptx.",
+      "Supported exports: spreadsheet → xlsx; document → docx, pdf; presentation → pptx, pdf.",
     );
   });
 

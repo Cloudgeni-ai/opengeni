@@ -4004,6 +4004,7 @@ describe("runtime database posture evaluator", () => {
     ];
     for (const name of [
       "claim_editable_artifact_materializations(text, integer, integer, name)",
+      "claim_editable_artifact_conversions(text, integer, integer, name)",
       "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
       "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
       "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -4024,9 +4025,29 @@ describe("runtime database posture evaluator", () => {
     };
     expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([]);
 
+    // A database migrated only up to a point before the conversion claim existed: the claim
+    // may be absent when a later migration creates it, and is still required otherwise.
+    const withConversionClaim = posture.privateRoutines;
+    posture.privateRoutines = withConversionClaim.filter(
+      (routine) => !routine.name.startsWith("claim_editable_artifact_conversions("),
+    );
+    expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([
+      "artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name) is missing or ambiguous",
+    ]);
+    expect(
+      evaluateRuntimeDatabasePosture(posture, {
+        ...artifactOptions,
+        routinesCreatedByLaterMigrations: ["claim_editable_artifact_conversions"],
+      }),
+    ).toEqual([]);
+    posture.privateRoutines = withConversionClaim;
+
     posture.tables[0]!.artifactMaterializerPolicy = false;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("claim_editable_artifact_materializations("),
+    )!.execute = true;
+    posture.privateRoutines.find((routine) =>
+      routine.name.startsWith("claim_editable_artifact_conversions("),
     )!.execute = true;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("renew_editable_artifact_materialization("),
@@ -4035,6 +4056,7 @@ describe("runtime database posture evaluator", () => {
       expect.arrayContaining([
         "table editable_artifact_materialization_jobs lacks its owner materializer RLS policy",
         expect.stringContaining("forbidden global artifact materializer capability"),
+        "generic runtime role has forbidden global artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name)",
         expect.stringContaining("does not match table owner"),
       ]),
     );
