@@ -174,6 +174,26 @@ describe("app runtime supervisor", () => {
     expect(supervisor.ready).toBe(false);
   }, 20_000);
 
+  test("restarts a child whose writable memory nears its cap, even with little resident", async () => {
+    const port = freePort();
+    let data = 0;
+    supervisor = start(port, {
+      recycleAtBytes: 1_000_000_000,
+      readRssBytes: () => 10,
+      dataBudgetBytes: 1,
+      limitData: () => 500 * 1024 * 1024,
+      readDataBytes: () => data,
+    });
+    await until(() => supervisor!.ready, 10_000);
+    data = 400 * 1024 * 1024;
+    await Bun.sleep(600);
+    expect(supervisor.restarts).toBe(0);
+    data = 450 * 1024 * 1024;
+    await until(() => supervisor!.restarts === 1, 5_000);
+    data = 0;
+    await until(() => supervisor!.ready, 10_000);
+  }, 20_000);
+
   test("stopping waits for runs in progress, up to the drain time", async () => {
     const port = freePort();
     supervisor = start(port, { drainMs: 10_000 });

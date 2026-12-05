@@ -6,7 +6,7 @@
  * (its V8 flag and token binding).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AppServerGatewayRunRequest } from "@opengeni/contracts";
@@ -152,6 +152,93 @@ describe("the runner on workerd", () => {
     // Without a control key (the runner above) there is no control path at all.
     const noControl = await fetch(`http://127.0.0.1:${port}/_control/drain`, { method: "POST" });
     expect(noControl.status).toBe(404);
+  }, 30_000);
+
+  test("the gateway's runner calls ride through a runner that isn't listening yet", async () => {
+    // workerd reports a refused connection to JavaScript only as "Network
+    // connection lost.", so this runs the gateway's own runOnRunner in workerd.
+    const runnerPort = freePort();
+    writeFileSync(
+      join(dir, "caller.ts"),
+      `import { runOnRunner } from ${JSON.stringify(resolve(import.meta.dir, "../src/app-server.ts"))};
+export default {
+  async fetch(request, env) {
+    const { siteId, run } = await request.json();
+    return Response.json(await runOnRunner(env.RUNNER, siteId, run, { token: "t" }));
+  },
+};`,
+    );
+    const build = await Bun.build({
+      entrypoints: [join(dir, "caller.ts")],
+      outdir: dir,
+      target: "browser",
+      format: "esm",
+      naming: "[name].js",
+    });
+    if (!build.success) throw new AggregateError(build.logs, "caller build failed");
+    writeFileSync(
+      join(dir, "caller.capnp"),
+      `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = .caller),
+    (name = "runner", external = (address = "127.0.0.1:${runnerPort}", http = ())),
+  ],
+  sockets = [ (name = "http", address = "127.0.0.1:0", http = (), service = "main") ],
+);
+const caller :Workerd.Worker = (
+  modules = [ (name = "caller.js", esModule = embed "caller.js") ],
+  compatibilityDate = "2026-07-01",
+  bindings = [ (name = "RUNNER", service = "runner") ],
+);
+`,
+    );
+    const callerPort = freePort();
+    processes.push(
+      Bun.spawn(
+        [binary, "serve", `--socket-addr=http=127.0.0.1:${callerPort}`, join(dir, "caller.capnp")],
+        { stdout: "inherit", stderr: "ignore" },
+      ),
+    );
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fetch(`http://127.0.0.1:${callerPort}/`);
+        break;
+      } catch {
+        if (attempt > 100) throw new Error("workerd did not start");
+        await Bun.sleep(100);
+      }
+    }
+    // The runner comes up a second after the run is sent.
+    let late: ReturnType<typeof Bun.serve> | undefined;
+    const opening = Bun.sleep(1_000).then(() => {
+      late = Bun.serve({
+        port: runnerPort,
+        hostname: "127.0.0.1",
+        fetch: () =>
+          Response.json({
+            status: 200,
+            headers: [],
+            bodyBase64: Buffer.from("late").toString("base64"),
+            logs: "",
+            error: null,
+          }),
+      });
+    });
+    try {
+      const started = performance.now();
+      const response = await fetch(`http://127.0.0.1:${callerPort}/`, {
+        method: "POST",
+        body: JSON.stringify({ siteId: SITE, run: run("export default {}") }),
+      });
+      const result = (await response.json()) as { bodyBase64: string; error: unknown };
+      expect(result.error).toBeNull();
+      expect(Buffer.from(result.bodyBase64, "base64").toString()).toBe("late");
+      expect(performance.now() - started).toBeGreaterThanOrEqual(900);
+    } finally {
+      await opening;
+      late?.stop(true);
+    }
   }, 30_000);
 
   test("answers at once and beats each second while code runs", async () => {

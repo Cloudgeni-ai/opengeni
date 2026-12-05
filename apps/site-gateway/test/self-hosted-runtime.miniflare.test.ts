@@ -333,7 +333,8 @@ describe("waiting for the runner", () => {
     const restarting = {
       fetch: async () => {
         attempts += 1;
-        if (attempts < 3) throw new Error("connect(): Connection refused");
+        // How workerd reports a refused connection to JavaScript.
+        if (attempts < 3) throw new Error("Network connection lost.");
         const result: AppServerGatewayRunResult = {
           status: 200,
           headers: [],
@@ -352,7 +353,7 @@ describe("waiting for the runner", () => {
   test("gives up on a runner that keeps refusing, as unavailable", async () => {
     const down = {
       fetch: async () => {
-        throw new Error("connect(): Connection refused");
+        throw new Error("Network connection lost.");
       },
     };
     const result = await runOnRunner(down, SITE, run(), { answerMs: 50, connectRetryMs: 300 });

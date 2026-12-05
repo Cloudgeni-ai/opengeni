@@ -446,11 +446,13 @@ export const RUNNER_HEARTBEAT_MS = 1_000;
 export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
 
 /**
- * How long the gateway keeps retrying a runner that refuses connections or
- * answers 503 `unavailable` (`RUNNER_RETRY_CODE`): one restarting after a
- * runaway run, waiting up to 3 s for its runs before a memory restart, or
- * draining for a rollout. Neither ever started the code, so retrying cannot
- * run it twice.
+ * How long the gateway keeps retrying a runner it couldn't reach (the fetch
+ * failed before any answer) or that answered 503 `unavailable`
+ * (`RUNNER_RETRY_CODE`): one restarting after a runaway run, waiting up to
+ * 3 s for its runs before a memory restart, or draining for a rollout.
+ * Neither started the code: the runner answers its headers before the code
+ * runs (the code first waits for the runner's own digest of it), so
+ * retrying does not run it twice.
  */
 const RUNNER_CONNECT_RETRY_MS = 6_000;
 const RUNNER_CONNECT_RETRY_DELAY_MS = 250;
@@ -476,12 +478,6 @@ const RUNNER_UNAVAILABLE = "The server code runtime is unavailable. Try again sh
 const RUNNER_STOPPED =
   "The server code stopped: it used more CPU time or memory than it may, or its runtime restarted";
 
-/** A fetch error raised before any connection was made (workerd and Bun word it differently). */
-function connectionRefused(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /connect\(\)|refused|ECONNREFUSED|ConnectionRefused/iu.test(message);
-}
-
 export type RunOnRunnerOptions = {
   /** The gateway's token for the runner. */
   token?: string | undefined;
@@ -489,7 +485,7 @@ export type RunOnRunnerOptions = {
   rawRun?: string;
   /** How long the runner may stay silent; see `RUNNER_ANSWER_MS`. */
   answerMs?: number;
-  /** How long to keep retrying refused connections; see `RUNNER_CONNECT_RETRY_MS`. */
+  /** How long to keep retrying a runner that didn't take the run; see `RUNNER_CONNECT_RETRY_MS`. */
   connectRetryMs?: number;
 };
 
@@ -534,10 +530,9 @@ export async function runOnRunner(
             body,
             signal: abort.signal,
           })
-          .catch((error: unknown) => {
-            if (connectionRefused(error)) return "refused" as const;
-            throw error;
-          }),
+          // Failed before any answer. workerd reports a refused connection
+          // only as "Network connection lost.", so any such failure counts.
+          .catch(() => "refused" as const),
         deadline,
         after(silentMs, "silent" as const),
       ]);
@@ -558,6 +553,7 @@ export async function runOnRunner(
     if (response === "silent") return failedResult(RUNNER_UNAVAILABLE);
     answered = true;
     if (!response.ok || !response.body) {
+      console.error("app-server-runner: the runner refused the run", response.status);
       await response.body?.cancel();
       return failedResult(RUNNER_UNAVAILABLE);
     }

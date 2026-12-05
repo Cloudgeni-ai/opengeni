@@ -84,7 +84,7 @@ live hints without server code.
 | `appRuntime.serverCode.isolation` | `userNamespace` | How the runner is isolated from the node: `userNamespace`, `runtimeClass` or `none` (see below) |
 | `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata`; used in place of the user namespace |
 | `appRuntime.serverCode.autoscaling.*` | off, 1–3, `600m` | An HPA for the runner, scaling at an average of 600 millicores |
-| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`), or the token itself, for the token only the gateway sends the runner. Set one when you render offline (`helm template`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods |
+| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`), or the token itself, for the token only the gateway sends the runner. Set one when you render offline (`helm template`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods. After changing the token in your own Secret, restart the gateway and the runner |
 | `appRuntime.serverCode.networkPolicy.enabled` | `true` | Lock the runner's network to the gateway |
 | `appRuntime.serverCode.networkPolicy.dnsEgress` | `kube-dns` pods | Where the runner may resolve the gateway's name |
 | `appRuntime.serverCode.stallSeconds` | `7` | Restart the runner when code holds it this long (6–8) |
@@ -172,8 +172,8 @@ policy engine.
   runner after `stallSeconds` (7), failing every run in flight. Several
   CPU-heavy runs at once can trip it too, even when each stays within its
   own limit. Runs in flight then fail and can be retried; new runs succeed
-  once the runner is back (about 2 seconds; the gateway retries a refused
-  connection for up to 6).
+  once the runner is back (about 2 seconds; the gateway retries a runner it
+  can't reach for up to 6).
 - **Memory.** Each isolate's JavaScript heap is capped at 128 MB, as on
   Cloudflare; code past it stops the runner process, which the supervisor
   restarts at once. The supervisor also caps what workerd may allocate
@@ -188,7 +188,8 @@ policy engine.
   to 21 seconds in our test, and once, before the cap existed, the sandbox
   stalled for over ten minutes). workerd keeps
   every app version it loaded, so the runner grows with the versions it has
-  run; past 45% of its memory limit the supervisor stops it taking new runs
+  run; past 45% of its memory limit, or within 64 MB of the cap above, the
+  supervisor stops it taking new runs
   (the gateway holds and retries them), gives the runs in progress up to 3
   seconds, and restarts it. New runs wait a few seconds; runs still going
   after those 3 seconds fail. A restarted runner takes runs only once its

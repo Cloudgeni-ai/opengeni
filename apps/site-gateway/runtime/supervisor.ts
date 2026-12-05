@@ -31,9 +31,10 @@
  * - APP_RUNTIME_MEMORY_LIMIT_BYTES: the container's memory limit (the chart
  *   passes `limits.memory`). Open-source workerd never unloads an isolate it
  *   loaded, so a runner that has run many app versions keeps growing; past
- *   45% of the limit the supervisor stops it taking new runs (the gateway
- *   retries them), gives the runs in progress up to 3 s, and restarts
- *   workerd, before the kernel kills the whole container.
+ *   45% of the limit, or within 64 MB of the writable-memory cap below, the
+ *   supervisor stops it taking new runs (the gateway retries them), gives
+ *   the runs in progress up to 3 s, and restarts workerd, before the kernel
+ *   kills the whole container or ordinary code hits the cap.
  *   It also caps workerd's writable memory (RLIMIT_DATA) at what it uses
  *   once started plus 55% of the limit (the rest holds workerd's own code,
  *   the supervisor and what workerd reserved at start, all charged to the
@@ -74,6 +75,8 @@ export type SupervisorOptions = {
   recycleAtBytes?: number;
   /** workerd's resident memory in bytes (default: /proc/<pid>/status). */
   readRssBytes?: (pid: number) => number | null;
+  /** workerd's writable memory (VmData) in bytes (default: /proc/<pid>/status). */
+  readDataBytes?: (pid: number) => number | null;
   /** Once workerd answers, cap its writable memory at what it uses then plus this many bytes. */
   dataBudgetBytes?: number;
   /** Applies that cap; returns the limit set, or null (default: `limitDataMemory`). */
@@ -96,18 +99,29 @@ export type Supervisor = {
 
 const MAX_BACKOFF_MS = 5_000;
 
+/** Restart before the writable memory left under the cap drops below this. */
+const DATA_HEADROOM_BYTES = 64 * 1024 * 1024;
+
 /** The header that carries the control key (src/runner.ts `RUNNER_CONTROL_KEY_HEADER`). */
 const CONTROL_KEY_HEADER = "x-opengeni-runner-control";
 
-/** VmRSS of a process, from /proc; null when it can't be read. */
-export function procRssBytes(pid: number): number | null {
+/** A memory field of a process (VmRSS, VmData), from /proc; null when it can't be read. */
+function procStatusBytes(pid: number, field: string): number | null {
   try {
-    const match = /^VmRSS:\s+(\d+)\s+kB$/mu.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
+    const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB$`, "mu").exec(
+      readFileSync(`/proc/${pid}/status`, "utf8"),
+    );
     return match ? Number(match[1]) * 1024 : null;
   } catch {
     return null;
   }
 }
+
+/** VmRSS of a process, from /proc; null when it can't be read. */
+export const procRssBytes = (pid: number) => procStatusBytes(pid, "VmRSS");
+
+/** VmData of a process, from /proc; null when it can't be read. */
+export const procDataBytes = (pid: number) => procStatusBytes(pid, "VmData");
 
 const RLIMIT_DATA = 2;
 
@@ -184,6 +198,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const recycleDrainMs = options.recycleDrainMs ?? drainMs;
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
+  const readData = options.readDataBytes ?? procDataBytes;
   const limitData = options.limitData ?? limitDataMemory;
   let child: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
@@ -200,6 +215,8 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   let recyclingSince: number | null = null;
   /** The workerd process whose writable memory is capped. */
   let limitedPid: number | null = null;
+  /** That cap, in bytes; null when it couldn't be set. */
+  let dataLimit: number | null = null;
   /** The current workerd's control key, and whether it has been armed. */
   let controlKey = "";
   let armed = false;
@@ -225,6 +242,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     ready = false;
     active = null;
     recyclingSince = null;
+    dataLimit = null;
     armed = !options.controlUrl;
     controlKey = options.controlUrl
       ? `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "")
@@ -278,6 +296,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       if (current && options.dataBudgetBytes && limitedPid !== current.pid) {
         limitedPid = current.pid;
         const limit = limitData(current.pid, options.dataBudgetBytes);
+        dataLimit = limit;
         log(
           limit === null
             ? { event: "workerd_data_limit_failed", pid: current.pid }
@@ -292,12 +311,17 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       }
       if (current && options.recycleAtBytes && recyclingSince === null) {
         const rss = readRss(current.pid);
-        if (rss !== null && rss > options.recycleAtBytes) {
+        const data = dataLimit === null ? null : readData(current.pid);
+        const nearCap =
+          dataLimit !== null && data !== null && data > dataLimit - DATA_HEADROOM_BYTES;
+        if ((rss !== null && rss > options.recycleAtBytes) || nearCap) {
           recyclingSince = Date.now();
           log({
             event: "workerd_memory_high",
             rssBytes: rss,
+            dataBytes: data,
             recycleAtBytes: options.recycleAtBytes,
+            dataLimitBytes: dataLimit,
           });
           // New runs go back to the gateway, which retries them, from now on.
           if (!(await control("drain"))) log({ event: "workerd_drain_failed", pid: current.pid });
@@ -363,6 +387,15 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       const current = child;
       if (current) {
         // Let the runs in progress finish; Kubernetes already took the pod out of the Service.
+        // The last probe may be up to a second old: ask afresh before deciding.
+        if (signal !== "SIGKILL" && drainMs > 0) {
+          try {
+            const response = await fetch(options.probeUrl, { signal: AbortSignal.timeout(2_000) });
+            active = activeRuns(await response.text());
+          } catch {
+            // Not answering: nothing to wait for.
+          }
+        }
         const drainUntil = Date.now() + drainMs;
         while (signal !== "SIGKILL" && active && Date.now() < drainUntil && child === current) {
           await Bun.sleep(Math.min(interval, 250));
