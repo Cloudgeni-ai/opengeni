@@ -410,7 +410,8 @@ async function composeDocumentAttempt(
     (cursor, limits) => ({ kind: "review", startItem: cursor, limits }),
   );
 
-  if (body.items.length !== summary.blockCount) {
+  // The summary counts every story block: body plus section headers and footers.
+  if (body.items.length + documentStoryBlockCount(sections.items) !== summary.blockCount) {
     throw new Error("Document body changed while it was opening");
   }
   if (sections.items.length !== summary.sectionCount) {
@@ -524,6 +525,16 @@ function summaryItem(
     throw new Error("Document summary projection is malformed");
   }
   return projection.items[0];
+}
+
+function documentStoryBlockCount(sections: readonly DocumentArtifactProjectionItem[]): number {
+  let total = 0;
+  for (const section of sections) {
+    if (section.kind !== "section") continue;
+    for (const count of section.headerBlockCounts) total += count;
+    for (const count of section.footerBlockCounts) total += count;
+  }
+  return total;
 }
 
 function assertDocumentRevision(page: DocumentArtifactProjection, revision: bigint): void {
