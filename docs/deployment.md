@@ -54,6 +54,21 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Dropping unread session indexes (1862)
+
+`1862_drop_unread_session_write_indexes.sql` is rolling: it drops two indexes
+that every write to their table maintains and no query reads.
+`sessions_workspace_activity_revision_idx` orders by a column nothing reads in
+order, and because it includes `updated_at`, every session update inserts into
+it. `session_events_meaningful_attention_idx` is the 0503 attention index that
+only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
+exclusive lock briefly, under the migrator's 5 s lock timeout.
+
+The other `updated_at` indexes on `sessions` grow when sessions are deleted in
+bulk and their empty pages are only reused, never returned. If
+`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
+with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
+
 ## Removing content masking (1259)
 
 This release stops masking secret values and secret-shaped text in tool
@@ -125,8 +140,8 @@ activity. While an older API process still runs next to a newer worker, it can
 post up to three progress notes per Slack interaction, wake `session_wait`
 change mode on each note, and mark a session unread for a note. Roll the API
 before the workers to avoid that window; nothing is stored wrongly either way.
-Once no API image older than 0527 can run, a later rolling migration drops
-`session_events_meaningful_attention_idx` (the 0503 index) and its schema entry.
+Migration 1862 drops `session_events_meaningful_attention_idx` (the 0503 index)
+and its schema entry.
 
 ## Signup and free-credit abuse controls
 
