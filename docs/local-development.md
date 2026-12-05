@@ -372,6 +372,10 @@ user role on the resource. Without that identity or base URL, embeddings report
 themselves unavailable and no other key is tried. Curation inherits the token
 only when it uses the same base URL.
 
+[Document embeddings](deployment.md#document-embeddings) lists which endpoint
+and credential each configuration uses, and what a deployment without an
+embedding credential does.
+
 Typical uploads include PDF, Word, PowerPoint, Excel, OpenDocument,
 plain-text/structured-text, email, and common image formats. The standalone API
 queues parsing to the existing control worker through Temporal. Only the worker
