@@ -836,12 +836,12 @@ impl<S: Store> Sizing<S> {
         let busy = self.shrinking.is_some();
         match step {
             Step::TakeBack(name) if !busy => {
-                let taken = self
-                    .service
-                    .undrain(&name)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string());
+                let taken = if self.shrinker.slow(&name) {
+                    self.service.take_back_slow(&name).await
+                } else {
+                    self.service.undrain(&name).await
+                };
+                let taken = taken.map(|_| ()).map_err(|error| error.to_string());
                 let held = taken.is_ok();
                 self.shrinker.taken_back(&name, taken);
                 return held;

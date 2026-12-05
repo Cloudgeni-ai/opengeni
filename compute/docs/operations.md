@@ -552,7 +552,10 @@ to hosts that offer them; other pools' teams reach none.
   its sandboxes have not all left within `--scale-drain-within-s` (six
   hours; it then leaves that host be as long), but never while a drain
   pass runs or once its removal was asked for. The store notes the
-  leader's drain, so a new leader goes on with it. A host of the group
+  leader's drain, so a new leader goes on with it, and when it took a
+  host back as too slow, so a new leader leaves that host be too. With
+  the chart, `computeControl.scaling.shrinkAfterSeconds` sets
+  `--scale-shrink-after-s`. A host of the group
   that you drain yourself (or drain again while the leader drains it)
   is yours: the leader removes it only with
   `--scale-adopt-drained-after-s` set (off by default). The leader logs
@@ -1105,6 +1108,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     with no sandboxes is usually given up before this fires and raises
     `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
     slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
+    draining host that holds no sandboxes never fires it: going away is
+    how its drain ends, as when the leader removes a host it emptied
+    (shrinking), whose instance's deletion outlasts the minute. A
     planned reboot that keeps a host holding sandboxes away for over about
     80 seconds fires it too; silence it for planned maintenance.
   - `OpenGeniComputeFleetFull`: the host group is at its maximum size

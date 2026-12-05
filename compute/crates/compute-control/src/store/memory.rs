@@ -249,6 +249,7 @@ impl MemoryStore {
         let restarts = known.map_or(0, |host| host.row.restarts);
         let drained = known.is_some_and(|host| host.drained);
         let leader_drained_ms = known.and_then(|host| host.row.leader_drained_ms);
+        let taken_back_ms = known.and_then(|host| host.row.taken_back_ms);
         let changed = inner.change();
         inner.by_name.insert(register.info.name.clone(), id);
         let mut row = HostRow {
@@ -267,6 +268,7 @@ impl MemoryStore {
             restarts,
             changed,
             leader_drained_ms,
+            taken_back_ms,
         };
         // A host registering afresh after a reboot runs its agent again.
         row.ran(register.capacity.run, register.capacity.after_asked_stop);
@@ -434,6 +436,18 @@ impl MemoryStore {
     }
 
     fn set_state_now(&self, host: HostId, from: HostState, to: HostState) -> bool {
+        self.set_state_marked(host, from, to, None)
+    }
+
+    /// Moves a host as [`Store::set_state`] does, leaving the take-back
+    /// mark at `taken_back_ms` if given, and none otherwise.
+    fn set_state_marked(
+        &self,
+        host: HostId,
+        from: HostState,
+        to: HostState,
+        taken_back_ms: Option<u64>,
+    ) -> bool {
         let mut inner = self.lock();
         let changed = inner.changes + 1;
         let Some(entry) = inner.hosts.get_mut(&host) else {
@@ -445,7 +459,8 @@ impl MemoryStore {
             && to == HostState::Live;
         let marked_apart = entry.row.state == to
             && (entry.drained != (to == HostState::Draining)
-                || entry.row.leader_drained_ms.is_some());
+                || entry.row.leader_drained_ms.is_some()
+                || entry.row.taken_back_ms.is_some() != taken_back_ms.is_some());
         if entry.row.state != from && !undrained_while_lost && !marked_apart {
             return false;
         }
@@ -454,6 +469,7 @@ impl MemoryStore {
         }
         entry.drained = to == HostState::Draining;
         entry.row.leader_drained_ms = None;
+        entry.row.taken_back_ms = taken_back_ms;
         entry.row.changed = changed;
         inner.changes = changed;
         true
@@ -473,6 +489,7 @@ impl MemoryStore {
         entry.row.state = HostState::Draining;
         entry.drained = true;
         entry.row.leader_drained_ms = Some(at_ms);
+        entry.row.taken_back_ms = None;
         entry.row.changed = changed;
         inner.changes = changed;
         true
@@ -760,6 +777,19 @@ impl Store for MemoryStore {
         at_ms: u64,
     ) -> impl Future<Output = Result<bool>> + Send {
         ready(Ok(self.drain_to_remove_now(host, at_ms)))
+    }
+
+    fn take_back_slow(
+        &self,
+        host: HostId,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        ready(Ok(self.set_state_marked(
+            host,
+            HostState::Draining,
+            HostState::Live,
+            Some(at_ms),
+        )))
     }
 
     fn try_lead(&self) -> impl Future<Output = Result<Option<MemoryLead>>> + Send {

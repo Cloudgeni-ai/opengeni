@@ -50,6 +50,7 @@ fn host(id: u64, name: &str, state: HostState) -> Known {
         },
         restarts: 3,
         leader_drained_ms: None,
+        taken_back_ms: None,
         tally: Tally::default(),
     }
 }
