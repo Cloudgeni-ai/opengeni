@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { entraSsoTesting } from "./entra-sso";
+import { entraSsoOffered, entraSsoTesting } from "./entra-sso";
 
 const { mintState, readState, safeReturnPath } = entraSsoTesting;
 const secret = "s".repeat(32);
@@ -48,4 +48,22 @@ test("return paths stay on this app", () => {
   ]) {
     expect(safeReturnPath(unsafe)).toBe("/");
   }
+});
+
+test("the plan decides who is offered SSO unless the deployment offers it to everyone", async () => {
+  let planReads = 0;
+  const plan = (answer: boolean) => async () => {
+    planReads += 1;
+    return answer;
+  };
+  expect(await entraSsoOffered({ entraSsoAvailability: "enterprise_plan" }, plan(false))).toBe(
+    false,
+  );
+  expect(await entraSsoOffered({ entraSsoAvailability: "enterprise_plan" }, plan(true))).toBe(true);
+  expect(planReads).toBe(2);
+  // A deployment that offers it to every organization needs no plan row.
+  expect(await entraSsoOffered({ entraSsoAvailability: "all_organizations" }, plan(false))).toBe(
+    true,
+  );
+  expect(planReads).toBe(2);
 });

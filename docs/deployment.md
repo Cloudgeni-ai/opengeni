@@ -1569,7 +1569,10 @@ Register a dedicated app in Microsoft Entra (**App registrations > New
 registration**), separate from any Teams or Dynamics app:
 
 - Supported account types: **Accounts in any organizational directory and
-  personal Microsoft accounts**.
+  personal Microsoft accounts**. To accept only your own company's accounts,
+  choose **Accounts in this organizational directory only** and set the
+  tenant as described under
+  [Restrict sign-in to one Microsoft tenant](#restrict-sign-in-to-one-microsoft-tenant).
 - Web redirect URIs: `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/microsoft`
   (sign-in) and `<OPENGENI_PUBLIC_BASE_URL>/v1/sso/microsoft/callback`
   (organizations connecting Entra ID SSO).
@@ -1588,11 +1591,82 @@ registration**), separate from any Teams or Dynamics app:
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY` | The certificate's RSA private key, PEM (literal `\n` line breaks accepted) |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT` | The certificate's SHA-256 thumbprint, hex or base64url |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET` | Instead of the certificate: a client secret |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` | Optional. Which Microsoft accounts may sign in: `common` (default), `organizations`, or one Entra tenant ID |
+| `OPENGENI_ENTRA_SSO_AVAILABILITY` | Optional. Which organizations may connect Entra ID single sign-on: `enterprise_plan` (default) or `all_organizations` |
 
 Set the client ID with either the key and thumbprint or the secret, not both.
 Apply migration `1703_microsoft_sign_in_entra_sso` before enabling the
-provider. The same app serves organizations' Entra ID single sign-on; nothing
-else needs configuring. See [entra-sso.md](entra-sso.md).
+provider. The same app serves organizations' Entra ID single sign-on. See
+[entra-sso.md](entra-sso.md).
+
+##### Restrict sign-in to one Microsoft tenant
+
+By default any Microsoft work, school or personal account can reach the
+sign-in (`common`). `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` narrows it:
+
+| Value | Who can sign in with Microsoft |
+| --- | --- |
+| `common` (default) | Any work, school or personal Microsoft account |
+| `organizations` | Any work or school account; no personal accounts |
+| An Entra tenant ID (a GUID) | Only accounts of that tenant, including guests it invited |
+
+A guest signs in at your tenant, so Opengeni identifies them by your tenant
+and their object ID there, not by their home tenant as under `common`. A guest
+who had linked Microsoft before the restriction links it again.
+
+With a tenant ID, Opengeni sends the browser to that tenant's Microsoft
+endpoints, redeems the code there, and refuses any ID token whose tenant
+(`tid`) is a different one, so the restriction does not depend on the app
+registration alone. An app registered as **Accounts in this organizational
+directory only** must set its tenant ID: Microsoft refuses such an app at the
+`common` endpoint. A tenant domain name is not accepted; use the directory
+(tenant) ID from the app's **Overview** page. An invalid value, or a tenant
+restriction without the Microsoft client ID, stops the API at startup.
+
+What the setting does not do:
+
+- It governs Microsoft sign-in only. Email and password, passkeys, Google,
+  GitHub and Apple stay as configured: leave the providers you don't want
+  unconfigured, and use **Require SSO** to hold your email domains to
+  Microsoft sign-in.
+- It applies to new sign-ins. Sessions that already exist are not ended, and
+  an active session keeps extending itself, so when you add the restriction to
+  a deployment that already has users from other tenants, end those
+  sessions. Microsoft
+  identities from other tenants stay stored on their accounts but can no
+  longer be used to sign in. The personal-account tenant
+  (`9188040d-6c67-4c5b-b112-36a304b66dad`) is refused at startup.
+- With a tenant ID, organizations can connect only that tenant for Entra ID
+  single sign-on. A tenant connected earlier that no longer matches stays
+  connected until an admin disconnects it; nobody can sign in through it.
+
+It is not a secret: with Helm, set it under `config`. The chart also accepts
+it in the runtime Secret with the other Microsoft settings; set it in one
+place only, and the same value on every API replica.
+
+##### Offer Entra ID single sign-on on your own deployment
+
+Organization admins see **Single sign-on** in organization settings only when
+SSO is offered to their organization. `OPENGENI_ENTRA_SSO_AVAILABILITY`
+decides that:
+
+| Value | Organizations that may connect Entra ID SSO |
+| --- | --- |
+| `enterprise_plan` (default) | Only an organization on the operator-assigned `enterprise` plan |
+| `all_organizations` | Every organization of the deployment, with or without a plan row |
+
+If you run your own deployment, set `OPENGENI_ENTRA_SSO_AVAILABILITY=all_organizations`
+on the API (with Helm, under `config`). It needs no plan row, no database
+access and no migration, and it changes nothing about billing, seats or
+credits. Each organization's owner or admin still connects their own tenant,
+and only an owner can turn on **Require SSO**. Setting it back to
+`enterprise_plan` hides the settings from organizations that are not
+connected; an organization that is already connected keeps its settings, can
+turn SSO off or disconnect, and its people keep signing in.
+
+The setting only decides who may connect. Microsoft sign-in itself must be
+configured as above, and SSO sign-ins follow
+`OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID`.
 
 Personal sign-in settings expose connected login methods separately from
 repository, Gmail, and Drive integrations. Sensitive changes require fresh

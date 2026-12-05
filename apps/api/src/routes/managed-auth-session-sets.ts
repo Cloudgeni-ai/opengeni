@@ -517,6 +517,7 @@ export function registerManagedAuthSessionSetRoutes(app: Hono, deps: ApiRouteDep
             `/v1/auth/callback/${body.provider}`,
             requestBaseUrl,
           ).toString(),
+          microsoftTenant: deps.settings.managedAuthMicrosoftTenantId,
         });
         const stateCookieName = authContext.createAuthCookie("state").name;
         const stateCookie = setCookieHeaders(result.headers).find((cookie) =>
@@ -699,6 +700,8 @@ export function validatedManagedAuthSocialAuthorizationUrl(input: {
   rawUrl: unknown;
   expectedClientId: string;
   expectedCallbackUrl: string;
+  /** The deployment's Microsoft sign-in tenant; `common` when not restricted. */
+  microsoftTenant?: string;
 }): string {
   if (typeof input.rawUrl !== "string") {
     throw new ManagedAuthCompletionOutcomeUnknownError();
@@ -715,7 +718,7 @@ export function validatedManagedAuthSocialAuthorizationUrl(input: {
     apple: { origin: "https://appleid.apple.com", pathname: "/auth/authorize" },
     microsoft: {
       origin: "https://login.microsoftonline.com",
-      pathname: "/common/oauth2/v2.0/authorize",
+      pathname: `/${input.microsoftTenant ?? "common"}/oauth2/v2.0/authorize`,
     },
   }[input.provider];
   const exactlyOne = (name: string, expected?: string): boolean => {

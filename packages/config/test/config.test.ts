@@ -914,6 +914,54 @@ describe("managed auth social providers", () => {
     }
     expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("the Microsoft sign-in tenant defaults to any account and can be one tenant", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    const microsoft = {
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+    };
+    const tenant = (value: string | undefined, base: Record<string, string> = microsoft) =>
+      withEnv({ ...managed, ...base, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: value }, () =>
+        getSettings(),
+      ).managedAuthMicrosoftTenantId;
+    expect(tenant(undefined)).toBe("common");
+    expect(tenant("")).toBe("common");
+    expect(tenant("common")).toBe("common");
+    expect(tenant("organizations")).toBe("organizations");
+    expect(tenant(" 017DCEE4-ABAB-4D45-9546-A26F65D15431 ")).toBe(
+      "017dcee4-abab-4d45-9546-a26f65d15431",
+    );
+    // A domain name, a URL or `consumers` is not accepted: the tenant must be checkable
+    // against the signed token's tenant ID.
+    for (const invalid of ["contoso.onmicrosoft.com", "consumers", "https://login.example/x"]) {
+      expect(() => tenant(invalid)).toThrow(/Microsoft Entra tenant ID/);
+    }
+    // Without Microsoft sign-in the restriction would silently do nothing.
+    expect(() => tenant("017dcee4-abab-4d45-9546-a26f65d15431", {})).toThrow(
+      /MANAGED_AUTH_MICROSOFT_TENANT_ID needs Microsoft sign-in/,
+    );
+    expect(tenant("common", {})).toBe("common");
+    // The personal-account tenant would admit personal accounts only.
+    expect(() => tenant("9188040D-6C67-4C5B-B112-36A304B66DAD")).toThrow(
+      /personal Microsoft accounts/,
+    );
+  });
+  test("Entra SSO is offered by plan unless the deployment offers it to every organization", () => {
+    const availability = (value: string | undefined) =>
+      withEnv({ OPENGENI_ENVIRONMENT: "test", OPENGENI_ENTRA_SSO_AVAILABILITY: value }, () =>
+        getSettings(),
+      ).entraSsoAvailability;
+    expect(availability(undefined)).toBe("enterprise_plan");
+    expect(availability("enterprise_plan")).toBe("enterprise_plan");
+    expect(availability("all_organizations")).toBe("all_organizations");
+    expect(() => availability("everyone")).toThrow();
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(

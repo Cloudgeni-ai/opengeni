@@ -40,6 +40,10 @@ export const ENTRA_SSO_RETURN_MESSAGES: Record<string, { ok: boolean; text: stri
     ok: false,
     text: "That's a personal Microsoft account. Connect with your work account.",
   },
+  tenant_not_allowed: {
+    ok: false,
+    text: "This Opengeni server only accepts sign-in from its own Microsoft tenant. Connect that tenant.",
+  },
   not_tenant_admin: {
     ok: false,
     text: "Connect as a Global Administrator or Privileged Role Administrator of your Entra tenant.",

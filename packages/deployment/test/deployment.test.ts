@@ -1050,6 +1050,8 @@ describe("deployment contract", () => {
         OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY:
           "-----BEGIN PRIVATE KEY-----\nmicrosoft\n-----END PRIVATE KEY-----",
         OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
+        OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "017dcee4-abab-4d45-9546-a26f65d15431",
+        OPENGENI_ENTRA_SSO_AVAILABILITY: "all_organizations",
         OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: testEnvironmentsEncryptionKey,
         OPENGENI_INTEGRATIONS_ENABLED: "true",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "integration-state",
@@ -1129,6 +1131,10 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nmicrosoft\\n-----END PRIVATE KEY-----",
     );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID=017dcee4-abab-4d45-9546-a26f65d15431",
+    );
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_ENTRA_SSO_AVAILABILITY=all_organizations");
     expect(artifacts.helmValuesYaml).not.toContain("PRIVATE KEY");
     expect(artifacts.runtimeEnv).not.toContain("OPENGENI_ACCESS_KEY=");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_PRODUCT_ACCESS_MODE=managed");

@@ -17,6 +17,10 @@ SSO is part of the Enterprise plan. [Contact us](mailto:support@opengeni.ai) to
 turn it on for your organization; then **Single sign-on** appears in your
 organization settings.
 
+If you run your own Opengeni deployment, you turn it on yourself, and you can
+limit Microsoft sign-in to your own tenant: see
+[Self-host](/guides/self-host#microsoft-sign-in-and-entra-id-single-sign-on).
+
 ## Requirements
 
 - **An Opengeni owner or admin** of the organization. Only an owner can turn on
@@ -105,10 +109,11 @@ the Entra admin center under **Enterprise applications**.
 
 ## Troubleshooting
 
-| Message                                                            | What to do                                                                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Connect as a Global Administrator or Privileged Role Administrator | The second Microsoft sign-in must be by one of those Entra administrators.           |
-| That's a personal Microsoft account                                | Connect with your work account.                                                      |
-| This Microsoft tenant is already connected to another organization | Disconnect it there first, or ask [support@opengeni.ai](mailto:support@opengeni.ai). |
-| A domain already uses single sign-on in another organization       | Each domain can belong to one organization.                                          |
-| Your organization requires single sign-on                          | Sign in with **Continue with Microsoft** using your work account.                    |
+| Message                                                                 | What to do                                                                           |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Connect as a Global Administrator or Privileged Role Administrator      | The second Microsoft sign-in must be by one of those Entra administrators.           |
+| That's a personal Microsoft account                                     | Connect with your work account.                                                      |
+| This Opengeni server only accepts sign-in from its own Microsoft tenant | The server is limited to one Microsoft tenant. Connect that tenant.                  |
+| This Microsoft tenant is already connected to another organization      | Disconnect it there first, or ask [support@opengeni.ai](mailto:support@opengeni.ai). |
+| A domain already uses single sign-on in another organization            | Each domain can belong to one organization.                                          |
+| Your organization requires single sign-on                               | Sign in with **Continue with Microsoft** using your work account.                    |

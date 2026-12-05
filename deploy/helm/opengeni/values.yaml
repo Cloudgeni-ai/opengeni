@@ -143,6 +143,14 @@ config:
   # products) use the organization's own connected subscriptions. Only for an
   # operator who owns the subscriptions it connects and accepts its provider's
   # terms. See docs/deployment.md.
+  # OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID (default "common", unset here):
+  # which Microsoft accounts may sign in. "organizations" excludes personal
+  # accounts; an Entra tenant ID (a GUID) accepts only that tenant and is
+  # required for a single-tenant app registration. Needs Microsoft sign-in
+  # configured in the runtime Secret. See docs/deployment.md.
+  # OPENGENI_ENTRA_SSO_AVAILABILITY (default "enterprise_plan", unset here):
+  # set "all_organizations" on your own deployment to let every organization's
+  # admins connect Entra ID single sign-on without a plan row.
   # The offer and both new resource charges require separate operator activation.
   OPENGENI_VERIFIED_SIGNUP_TRIAL_CREDITS_ENABLED: "false"
   OPENGENI_SANDBOX_WARM_BILLING_MODE: usage_only
