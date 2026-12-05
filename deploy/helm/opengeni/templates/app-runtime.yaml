@@ -127,8 +127,9 @@ spec:
             httpGet:
               path: /readyz
               port: health
-            periodSeconds: 5
-            failureThreshold: 2
+            # A cheap local check; a short period keeps a restart's gap short.
+            periodSeconds: 1
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /livez
@@ -245,8 +246,9 @@ spec:
             httpGet:
               path: /readyz
               port: health
-            periodSeconds: 5
-            failureThreshold: 2
+            # A cheap local check; a short period keeps a restart's gap short.
+            periodSeconds: 1
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /livez
