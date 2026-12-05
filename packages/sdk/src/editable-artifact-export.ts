@@ -4,8 +4,9 @@ import type { EditableArtifactModality } from "./editable-artifacts/types";
 
 /**
  * The Office file each kind of editable artifact exports as: DOCX, XLSX or
- * PPTX. A deployment may not serve every entry (a stock deployment exports
- * spreadsheets only); it refuses the others with `unsupported_format`.
+ * PPTX. A deployment may not serve every entry; the artifact's
+ * `exportFormats` (when present) lists what it serves, and it refuses the
+ * others with `unsupported_format`.
  */
 export const EDITABLE_ARTIFACT_OFFICE_FORMAT = {
   document: {

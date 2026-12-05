@@ -12,7 +12,6 @@ export type KnowledgeSubpage =
   /** Old links: Agent learning is Settings > Agent learning now, and redirects there. */
   | "learning"
   | "instructions"
-  | "identity"
   | "edit-instructions"
   | "instructions-history"
   /** Instructions > Personal: the signed-in person's own instructions. */
@@ -56,7 +55,6 @@ const SUBPAGES: readonly KnowledgeSubpage[] = [
   "edit",
   "learning",
   "instructions",
-  "identity",
   "edit-instructions",
   "instructions-history",
   "edit-personal-instructions",

@@ -1950,6 +1950,9 @@ jobs:
       # outputs are staged, and nothing here compiles agent code.
       - name: Download unsigned x86_64 canary agent bake
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        # A missing or expired bake must reach the staging step's own
+        # recovery message below, which still fails closed.
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: api-agent-bake-x86_64-${{ github.sha }}
@@ -1957,6 +1960,7 @@ jobs:
 
       - name: Download unsigned aarch64 canary agent bake
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: api-agent-bake-aarch64-${{ github.sha }}
@@ -1983,7 +1987,7 @@ jobs:
             fi
             archive="$BAKE_ARCHIVE_DIR/$arch/agent-$arch.tar"
             if [ ! -f "$archive" ]; then
-              echo "::error::the unsigned $arch bake from this run is missing or expired; $rerun"
+              echo "::error::the unsigned $arch bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise $rerun"
               exit 1
             fi
             actual="$(sha256sum "$archive" | cut -d' ' -f1)"
@@ -1993,9 +1997,12 @@ jobs:
             fi
             asset="opengeni-agent-$arch-unknown-linux-musl"
             # Exactly the agent and its checksum, both regular files (no links,
-            # directories or paths).
+            # directories or paths). The verbose listing is captured first so
+            # grep exiting early cannot SIGPIPE tar and, under pipefail, turn
+            # a refusal into acceptance.
+            listing="$(tar -tvf "$archive")"
             if [ "$(tar -tf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$asset" "$asset.sha256")" ] \
-              || tar -tvf "$archive" | grep -qv '^-'; then
+              || grep -qv '^-' <<<"$listing"; then
               echo "::error::the $arch bake archive must hold exactly $asset and its checksum as regular files"
               exit 1
             fi
@@ -2641,6 +2648,43 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"
           resolved="$(docker buildx imagetools inspect "ghcr.io/cloudgeni-ai/opengeni-desktop:canary-sha-${GITHUB_SHA}" --format '{{.Manifest.Digest}}')"
           [ "$resolved" = "$DIGEST" ]
+
+  # A release candidate promotes these exact-main-SHA canary images instead of
+  # rebuilding them only with this provenance: signed by this workflow for a
+  # push to main at this exact SHA (scripts/release/plan-main-image-reuse.ts).
+  # Nothing waits on this job and its failure never fails main CI (canary and
+  # runtime publication need a green run); without it the candidate rebuilds.
+  canary-image-provenance:
+    name: Attest reusable canary images
+    needs: [plan, sandbox-image, relay-image, desktop-image]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}
+    runs-on: ubuntu-24.04
+    # Canary admission and runtime publication wait for the whole run.
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      attestations: write # store the provenance with this repository
+      id-token: write # sign it as this workflow on main
+    steps:
+      - name: Attest sandbox canary image
+        if: ${{ needs.sandbox-image.result == 'success' && needs.sandbox-image.outputs.sandbox_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-sandbox
+          subject-digest: ${{ needs.sandbox-image.outputs.sandbox_digest }}
+      - name: Attest relay canary image
+        if: ${{ needs.relay-image.result == 'success' && needs.relay-image.outputs.relay_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-relay
+          subject-digest: ${{ needs.relay-image.outputs.relay_digest }}
+      - name: Attest desktop canary image
+        if: ${{ needs.desktop-image.result == 'success' && needs.desktop-image.outputs.desktop_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-desktop
+          subject-digest: ${{ needs.desktop-image.outputs.desktop_digest }}
 
   images:
     name: Workload image builds

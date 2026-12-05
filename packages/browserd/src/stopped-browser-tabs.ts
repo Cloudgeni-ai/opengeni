@@ -13,12 +13,15 @@ import { isBlankTabUrl } from "./cdp-driver";
  *   restart), and the browser stopped then or while unused afterwards;
  * - browser_lost: the browser process ended unexpectedly (a crash, or the
  *   system or a person ended it) and was relaunched;
+ * - browser_hung: the browser process stopped answering every call, so it was
+ *   stopped and relaunched;
  * - state_capture: the browser restarted to save its profile state.
  */
 export type BrowserRelaunchReason =
   | "idle_release"
   | "controller_restart"
   | "browser_lost"
+  | "browser_hung"
   | "state_capture";
 
 /** The tabs a browser had when it stopped, mapped to the browser's own IDs for

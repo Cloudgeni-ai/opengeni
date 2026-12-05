@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
+import { openLinkFromApp } from "@/app-link-registry";
 import { downloadArtifact } from "@/artifact-download";
 import { useDownloadSlot } from "@/download-slot";
 import {
@@ -41,6 +42,7 @@ import {
   nativeViewPath,
   viewerKeepsNavigation,
   viewerMode,
+  viewerLinkDestination,
   viewerPath,
   type ArtifactMenuAction,
   type ArtifactMenuItem,
@@ -118,6 +120,12 @@ function ArtifactViewer() {
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the address names what is loaded
   }, [attempt, client, params.id, workspaceId]);
+
+  // Opening an app records the open, as on web: it clears the app's sidebar dot.
+  useEffect(() => {
+    if (!workspaceId || kind !== "site") return;
+    void client.recordSiteOpened(workspaceId, params.id).catch(() => undefined);
+  }, [client, kind, params.id, workspaceId]);
 
   const url = item && account ? artifactWebUrl(account.baseUrl, workspaceId, item) : null;
   const menu = item
@@ -289,6 +297,7 @@ function ArtifactViewer() {
         <WebPageView
           account={account}
           path={webPath}
+          from={params.from}
           {...(mode === "file" ? { onPageMissing: () => setWebFileMissing(true) } : {})}
           fallbackPath={
             url
@@ -425,11 +434,14 @@ function WebPageView({
   account,
   path,
   fallbackPath,
+  from,
   onPageMissing,
 }: {
   account: { id: string; baseUrl: string };
   path: string;
   fallbackPath: string;
+  /** The chat the viewer was opened from, kept for a viewer this page opens. */
+  from?: string | undefined;
   onPageMissing?: (() => void) | undefined;
 }) {
   const theme = useNativeTimelineTheme();
@@ -470,9 +482,22 @@ function WebPageView({
           allowsBackForwardNavigationGestures={false}
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={(request) => {
+            // A workspace page never loads inside the viewer: a chat opens on
+            // the app's own screen, a Site or file in a viewer.
+            const destination = viewerLinkDestination(account.baseUrl, request, from);
+            if (destination?.kind === "viewer") {
+              router.push(destination.path);
+              return false;
+            }
+            if (destination) {
+              openLinkFromApp(request.url);
+              return false;
+            }
             if (viewerKeepsNavigation(account.baseUrl, request)) return true;
-            // Only web and mail links leave for the system; a Site can't open other apps.
-            if (/^(https?|mailto):/iu.test(request.url)) void Linking.openURL(request.url);
+            // Only web and mail links leave; a Site can't open other apps. A
+            // link to another Opengeni server the app is signed in to opens in the app.
+            if (/^https?:/iu.test(request.url)) openLinkFromApp(request.url);
+            else if (/^mailto:/iu.test(request.url)) void Linking.openURL(request.url);
             return false;
           }}
           onLoadEnd={() => {

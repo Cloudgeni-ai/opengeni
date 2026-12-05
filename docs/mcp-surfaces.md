@@ -1072,9 +1072,9 @@ programmatic callers receive the complete result shape. See
 [model-visible discovery results](knowledge.md#model-visible-discovery-results).
 The retired Memory and reviewed-claim tools are not registered for new work.
 
-First-party Opengeni MCP company-profile tools (separate organization policy):
-
-- `company_profile_propose` / `company_profile_confirm` - explicit organization-identity administration for an exact agent attempt whose live turn was initiated by an organization owner or admin. The separate owner/admin-managed organization policy (set on Settings > Agent learning) defaults to Review first (`suggest`): Off creates nothing, Review first stages one inactive immutable identity/mission revision and returns the exact `request_human_input` payload for `confirm`, and Automatic activates the proposal immediately through the existing compare-and-swap lifecycle and returns `status=activated`. Every mode retains exact live owner/admin admission and immutable receipts; this policy is independent of workspace Learning mode (see [`company-profile.md`](company-profile.md)).
+The retired company-profile tools (`company_profile_propose`,
+`company_profile_confirm`) are not registered; the organization identity no
+longer reaches prompts (see [`company-profile.md`](company-profile.md)).
 
 First-party Opengeni MCP session monitoring tools (`sessions:read`):
 

@@ -1,3 +1,10 @@
+/**
+ * Organization profile (company profile) contracts.
+ *
+ * @deprecated The organization profile is retired: it no longer reaches agents
+ * and the Opengeni app no longer edits it. The REST routes stay for existing
+ * callers; use workspace instructions instead.
+ */
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";

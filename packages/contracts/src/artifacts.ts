@@ -205,19 +205,25 @@ export const SiteOpenedResponse = /* @__PURE__ */ defineSchema(() =>
 export type SiteOpenedResponse = z.infer<typeof SiteOpenedResponse>;
 
 /**
- * Pin or archive a Site row in this person's own sidebar. Archive only hides
- * the row for them; the Site stays published for everyone.
+ * Pin, archive or mute the badge of a Site row in this person's own sidebar.
+ * Archive only hides the row for them; the Site stays published for everyone.
  */
 export const UpdateSiteSidebarStateRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       pinned: z.boolean().optional(),
       archived: z.boolean().optional(),
+      /** Hide the app's sidebar badge for this person only. */
+      badgeMuted: z.boolean().optional(),
     })
     .strict()
-    .refine((value) => value.pinned !== undefined || value.archived !== undefined, {
-      message: "Set pinned or archived",
-    }),
+    .refine(
+      (value) =>
+        value.pinned !== undefined ||
+        value.archived !== undefined ||
+        value.badgeMuted !== undefined,
+      { message: "Set pinned, archived or badgeMuted" },
+    ),
 );
 export type UpdateSiteSidebarStateRequest = z.infer<typeof UpdateSiteSidebarStateRequest>;
 
@@ -228,9 +234,34 @@ export const SiteSidebarStateResponse = /* @__PURE__ */ defineSchema(() =>
     pinnedAt: z.string().datetime({ offset: true }).nullable(),
     archived: z.boolean(),
     archivedAt: z.string().datetime({ offset: true }).nullable(),
+    /** Absent from servers without app badges. */
+    badgeMuted: z.boolean().optional(),
   }),
 );
 export type SiteSidebarStateResponse = z.infer<typeof SiteSidebarStateResponse>;
+
+/**
+ * One app's sidebar badge for the signed-in person: how many records that
+ * need them match the app's count rules (capped, 100 means 100 or more), and
+ * whether someone else changed a dot collection since they last opened it.
+ * Only records the person can read in the app are counted.
+ */
+export const AppBadge = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    appId: z.string().uuid(),
+    count: z.number().int().min(0).max(100),
+    dot: z.boolean(),
+    /** The person muted this app's badge; the menu offers to unmute it. */
+    muted: z.boolean(),
+  }),
+);
+export type AppBadge = z.infer<typeof AppBadge>;
+
+/** Every app with badge rules this person can see, including empty and muted ones. */
+export const AppBadgesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ badges: z.array(AppBadge) }),
+);
+export type AppBadgesResponse = z.infer<typeof AppBadgesResponse>;
 
 /**
  * Move a Site's sidebar row from one project to another, like moving a chat.

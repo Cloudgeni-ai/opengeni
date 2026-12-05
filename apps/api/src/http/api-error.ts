@@ -23,6 +23,7 @@ import {
   WorkspaceControlBusyError,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_CODE } from "@opengeni/db/account-denial";
 import {
   AuthenticationRequiredRefusal,
   ConnectionAccountSelectionError,
@@ -221,7 +222,10 @@ export function insufficientCreditsHttpError(error: unknown): ApiHttpError | nul
   if (!(error instanceof HTTPException)) return null;
   const cause = error.cause as { allowed?: unknown; code?: unknown } | null | undefined;
   if (!cause || typeof cause !== "object" || cause.allowed !== false) return null;
-  if (error.status === 403 && cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE) {
+  if (
+    error.status === 403 &&
+    (cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || cause.code === ACCOUNT_DENIED_CODE)
+  ) {
     return new ApiHttpError(403, {
       code: "forbidden",
       message: error.message,

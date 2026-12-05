@@ -44,7 +44,6 @@ export type OrganizationSettingsAccess = {
   /** Recurring card charges require the directly signed-in organization owner. */
   canManageAutomaticTopUp: boolean;
   canManageOrganizationKnowledge: boolean;
-  canManageCompanyProfileAgentPolicy: boolean;
   /**
    * Organization API keys and service accounts: a literal `api_keys:manage`
    * (the owner), or an organization admin who manages only member-level ones.
@@ -74,13 +73,10 @@ export function organizationSettingsAccess(input: {
   const canManageBilling = hasAccountPermission(accessContext, accountId, "billing:manage");
   const canReadBilling =
     canManageBilling || hasAccountPermission(accessContext, accountId, "billing:read");
-  // Organization Knowledge and the company profile: the owner or an admin.
+  // Organization Knowledge: the owner or an admin.
   const canManageOrganizationKnowledge = canAdministerOrganization(input);
   const accountGrant =
     accessContext.accountGrants.find((grant) => grant.accountId === accountId) ?? null;
-  const canManageCompanyProfileAgentPolicy =
-    canManageOrganizationKnowledge &&
-    (accountGrant?.role === "owner" || accountGrant?.role === "admin");
   const canManageOwnerLevelApiKeys = hasAccountPermission(
     accessContext,
     accountId,
@@ -122,10 +118,10 @@ export function organizationSettingsAccess(input: {
     )
     .map((grant) => grant.workspaceId);
 
-  // General holds the organization identity every agent knows, so everyone
-  // sees it; owners and admins also rename the organization there.
-  const visible = new Set<OrganizationAdminSection>(["general"]);
+  // General is where owners and admins rename the organization.
+  const visible = new Set<OrganizationAdminSection>();
   if (administrator) {
+    visible.add("general");
     if (managedHumanSession && !singleUser) visible.add("people");
     visible.add("workspaces");
     visible.add("shared");
@@ -184,7 +180,6 @@ export function organizationSettingsAccess(input: {
     canManageBilling,
     canManageAutomaticTopUp,
     canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
     canManageOrganizationApiKeys,
     canManageOwnerLevelApiKeys,
     canManageOrganizationIntegrations,
@@ -195,8 +190,8 @@ export function organizationSettingsAccess(input: {
 
 /**
  * The page a request lands on: the one asked for when visible, else the first
- * visible page. The organization identity is part of General, so its older
- * address opens General.
+ * visible page. The retired organization identity page's older address opens
+ * General.
  */
 export function resolveOrganizationSettingsSection(
   requested: OrganizationAdminSection | null | undefined,

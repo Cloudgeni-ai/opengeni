@@ -28,6 +28,8 @@ import {
   liveBox,
   responsesModel,
 } from "../../../packages/runtime/test/live-chat-fixture";
+import type { Settings } from "@opengeni/config";
+import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
 type Transition = {
   name: string;
@@ -293,6 +295,67 @@ for (const wire of WIRES) {
         "An earlier image was omitted",
       );
     }, 60_000);
+    // A compaction checkpoint is withheld in place of the next ordinary
+    // request and sent on that request's prefix: it must extend the previous
+    // request, so the checkpoint reads the cache the chat already warmed.
+    // Every route except Chat Completions summarizes on the agent's prefix.
+    if (!wire.name.startsWith("chat"))
+      for (const [name, earlierPrompt] of [
+        ["a compaction checkpoint extends the previous request", false],
+        [
+          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+          true,
+        ],
+      ] as const) {
+        const known = expectedBreak(`${wire.name}: ${name}`, name);
+        (known ? test.failing : test)(
+          `${name}${known ? ` (${known})` : ""}`,
+          async () => {
+            const chat = prefixChat(wire);
+            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+            await chat.turn(INITIAL_STATE, MESSAGE);
+            // The reply called a tool; a new attempt continues that reply.
+            // With an earlier prompt, a release changed the system prompt in
+            // between, so the reply's earlier thinking records that prompt.
+            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+            chat.transition(name);
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+            expect(checkpoint).toBeGreaterThan(0);
+            expect(
+              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
+            ).toEqual([]);
+          },
+          60_000,
+        );
+      }
+    // A new turn appends to history; it never changes how the previous
+    // request sent the reply before it, including that reply's thinking
+    // issued under an earlier system prompt (a release in between).
+    {
+      const name =
+        "a new turn extends the previous request when the reply holds thinking from an earlier system prompt";
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          const next = chat.requests.findIndex((request) => request.transition === name);
+          expect(next).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[next - 1]!, chat.requests[next]!)).toEqual([]);
+        },
+        60_000,
+      );
+    }
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);
@@ -337,7 +400,16 @@ describe.each([
     const managed = { backend: "docker", root: "/workspace" } as const;
     const machine = { backend: "selfhosted", root: "/home/user" } as const;
     const otherMachine = { backend: "selfhosted", root: "/Users/user" } as const;
-    const placements = [
+    // A chat created on a Connected Machine has that as its home backend; the
+    // worker's route rewrites the settings' backend to the managed sandbox the
+    // chat moves to (sandboxSettingsForRoute), so the settings differ per side.
+    type Placement = {
+      name: string;
+      from: typeof managed | typeof machine | typeof otherMachine;
+      to: typeof managed | typeof machine | typeof otherMachine;
+      home?: "selfhosted";
+    };
+    const placements: readonly Placement[] = [
       { name: "the sandbox restarts on the same machine", from: machine, to: machine },
       { name: "the chat moves to another machine", from: machine, to: otherMachine },
       { name: "the managed sandbox restarts", from: managed, to: managed },
@@ -351,7 +423,19 @@ describe.each([
         from: machine,
         to: managed,
       },
-    ] as const;
+      {
+        name: "a chat created on a Connected Machine moves to a managed sandbox",
+        from: machine,
+        to: managed,
+        home: "selfhosted",
+      },
+      {
+        name: "a chat created on a Connected Machine moves back to it from a managed sandbox",
+        from: managed,
+        to: machine,
+        home: "selfhosted",
+      },
+    ];
     for (const placement of placements) {
       const known = expectedBreak(`${name}: ${placement.name}`, placement.name);
       (known ? test.failing : test)(
@@ -363,14 +447,23 @@ describe.each([
           const conversationChat = liveChat(first, model, api);
           // Each box reports its own workspace root, so a move lands on another
           // root and backend as it does in production.
-          const on = (
-            box: typeof first,
-            side: (typeof placement)["from"] | (typeof placement)["to"],
-          ) => ({
+          const on = (box: typeof first, side: Placement["from"]) => ({
             box,
+            ...(placement.home
+              ? {
+                  settings: {
+                    sandboxBackend: sandboxSettingsForRoute({
+                      runSettings: { sandboxBackend: placement.home } as Settings,
+                      machinePrimary: side.backend === "selfhosted",
+                      groupBoxBackend: managed.backend,
+                    }).sandboxBackend,
+                  },
+                }
+              : {}),
             build: {
               ...agent,
               activeSandboxBackend: side.backend,
+              ...(placement.home ? { homeSandboxBackend: placement.home } : {}),
               sandboxWorkspaceRoot: box.session.state.manifest!.root!,
             },
           });

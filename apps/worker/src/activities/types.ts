@@ -579,6 +579,7 @@ export type DispatchScheduledTaskRunResult =
       /** Present when the occurrence was refused as a visible run receipt. */
       refusal?: import("@opengeni/contracts").ScheduledTaskAdmissionRefusal;
       reason:
+        | "account_denied"
         | "insufficient_credits"
         | "allowance_exhausted"
         | "monthly_model_cost_limit"

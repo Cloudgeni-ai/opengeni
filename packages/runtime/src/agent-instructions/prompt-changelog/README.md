@@ -36,11 +36,12 @@ file here, with its reason, in the same change as any wording edit.
 
 Composition order (each part separated by a blank line):
 
-1. **Identity** (replaceable, about 0.3k): session identity, else workspace
-   identity (explicit default, else the legacy `agentInstructions` persona with
-   `{{core}}` removed), else a non-default deployment template, else
-   `DEFAULT_AGENT_IDENTITY`. Workspace governance never drops it (the legacy
-   path drops a workspace persona once an instruction policy has entries).
+1. **Identity** (replaceable, about 0.3k): session identity, else the
+   workspace identity a chat pinned before that identity was retired, else a
+   non-default deployment template, else `DEFAULT_AGENT_IDENTITY`. New chats
+   take no identity from the workspace. Workspace governance never drops it
+   (the legacy path drops a workspace persona once an instruction policy has
+   entries).
 2. **Operational contract** (one inspector layer; module ids and sizes are
    reported as `modules` metadata):
    - `base_behavior` (always): precedence rule, Personality, Writing style,

@@ -3049,6 +3049,17 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/app-badges",
+      "sdk": [
+        "OpenGeniClient.listAppBadges"
+      ],
+      "request": [],
+      "response": [
+        "AppBadgesResponse"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/workspaces/:workspaceId/app-packages/install",
       "sdk": [
@@ -13492,6 +13503,28 @@
         "$.workspaceScope": "ref(OrganizationWorkspaceScope)?"
       }
     },
+    "AppBadge": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.appId": "string!",
+        "$.count": "integer!",
+        "$.dot": "boolean!",
+        "$.muted": "boolean!"
+      }
+    },
+    "AppBadgesResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.badges": "array!",
+        "$.badges[]": "ref(AppBadge)"
+      }
+    },
     "AppNotifyRequest": {
       "io": [
         "input"
@@ -14176,6 +14209,8 @@
         "$": "object",
         "$.contentType": "string?",
         "$.createdAt": "string!",
+        "$.exportFormats": "array?",
+        "$.exportFormats[]": "ref(ArtifactExportFormat)",
         "$.file": "ref(RetainedArtifactReferenceSchema)?",
         "$.filename": "string?",
         "$.id": "string!",
@@ -14209,6 +14244,14 @@
         "$.items": "array!",
         "$.items[]": "ref(ArtifactCatalogItem)",
         "$.nextCursor": "string! null"
+      }
+    },
+    "ArtifactExportFormat": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"docx\\\"\",\"\\\"pdf\\\"\",\"\\\"png\\\"\",\"\\\"pptx\\\"\",\"\\\"webp\\\"\",\"\\\"xlsx\\\"\"]"
       }
     },
     "ArtifactLinkResolution": {
@@ -33477,6 +33520,18 @@
         "$": "enum=[\"\\\"append_only\\\"\",\"\\\"per_viewer\\\"\",\"\\\"shared\\\"\",\"\\\"shared_read\\\"\"]"
       }
     },
+    "SiteDataBadgeRule": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.count": "object?",
+        "$.count.where": "array?",
+        "$.count.where[]": "ref(SiteDataFilter)",
+        "$.dot": "boolean?"
+      }
+    },
     "SiteDataCollectionDefinitionRequest": {
       "io": [
         "input"
@@ -33484,6 +33539,7 @@
       "shape": {
         "$": "object",
         "$.accessMode": "ref(SiteDataAccessMode)!",
+        "$.badge": "ref(SiteDataBadgeRule)? null",
         "$.guestAccess": "enum?=[\"\\\"append\\\"\",\"\\\"none\\\"\",\"\\\"own\\\"\",\"\\\"read\\\"\"]",
         "$.indexedFields": "array?",
         "$.indexedFields[]": "string",
@@ -33751,6 +33807,7 @@
         "$": "object",
         "$.archived": "boolean!",
         "$.archivedAt": "string! null",
+        "$.badgeMuted": "boolean?",
         "$.pinned": "boolean!",
         "$.pinnedAt": "string! null",
         "$.siteId": "string!"
@@ -34769,6 +34826,10 @@
         "$.approvedBy": "enum?=[\"\\\"account_owner\\\"\",\"\\\"you\\\"\"]",
         "$.availableActions": "array!",
         "$.availableActions[]": "enum=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",
+        "$.changeKind": "enum?=[\"\\\"create\\\"\",\"\\\"delete\\\"\",\"\\\"update\\\"\"]",
+        "$.changedSinceRequested": "boolean?",
+        "$.changes": "array?",
+        "$.changes[]": "ref(ToolReviewChange)",
         "$.consequence": "string?",
         "$.createdAt": "string!",
         "$.detailsAvailable": "boolean!",
@@ -34778,6 +34839,8 @@
         "$.fields[]": "ref(ToolReviewField)",
         "$.id": "string!",
         "$.moreFields": "integer!",
+        "$.otherFields": "array?",
+        "$.otherFields[]": "string",
         "$.reason": "string!",
         "$.reasonCode": "ref(ToolReviewReasonCode)?",
         "$.revision": "string!",
@@ -35594,6 +35657,19 @@
         "$.connector": "string!",
         "$.permission": "enum!=[\"\\\"ask\\\"\",\"\\\"block\\\"\"]",
         "$.tool": "string!"
+      }
+    },
+    "ToolReviewChange": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.after": "string! null",
+        "$.before": "string! null",
+        "$.format": "enum!=[\"\\\"list\\\"\",\"\\\"text\\\"\",\"\\\"value\\\"\"]",
+        "$.key": "string!",
+        "$.label": "string!"
       }
     },
     "ToolReviewDetailsPage": {
@@ -36809,6 +36885,7 @@
       "shape": {
         "$": "object",
         "$.archived": "boolean?",
+        "$.badgeMuted": "boolean?",
         "$.pinned": "boolean?"
       }
     },
@@ -39555,6 +39632,8 @@
       "ApiIntegrationUninstallPreview": "type",
       "ApiKey": "type",
       "ApiKeyConnectionCredential": "type",
+      "AppBadge": "type",
+      "AppBadgesResponse": "type",
       "ApplyOrgAgentRequest": "type",
       "ApplyOrgAgentResponse": "type",
       "applyOrganizationAgent": "value",
@@ -41642,6 +41721,7 @@
       "WorkspaceAllowanceConfig": "type",
       "WorkspaceAllowanceState": "type",
       "WorkspaceAllowanceUsage": "type",
+      "WorkspaceAppBadgesChangedEvent": "type",
       "WorkspaceArtifact": "type",
       "WorkspaceArtifactContentResponse": "type",
       "WorkspaceArtifactCurrentResponse": "type",
@@ -41803,7 +41883,8 @@
       "parseAppLink": "value",
       "parseComputerConnectLink": "value",
       "serverLabel": "value",
-      "sessionMoment": "value"
+      "sessionMoment": "value",
+      "workspacePagePath": "value"
     },
     "@opengeni/sdk/artifacts": {
       "CreateEditableArtifactMaterializationRequest": "type",
@@ -47662,6 +47743,7 @@
       "listAgents",
       "listApiIntegrations",
       "listApiKeys",
+      "listAppBadges",
       "listAppPackageStatus",
       "listAppServerRuns",
       "listAppSyncs",
@@ -48566,6 +48648,7 @@
       "listAgents",
       "listApiIntegrations",
       "listApiKeys",
+      "listAppBadges",
       "listAppPackageStatus",
       "listAppServerRuns",
       "listAppSyncs",
@@ -49495,6 +49578,7 @@
       "listAgents",
       "listApiIntegrations",
       "listApiKeys",
+      "listAppBadges",
       "listAppPackageStatus",
       "listAppServerRuns",
       "listAppSyncs",
@@ -51897,6 +51981,9 @@
       ],
       "listApiKeys": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ApiKey\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAppBadges": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppBadgesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAppPackageStatus": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppPackageStatus\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -54941,6 +55028,9 @@
       "listApiKeys": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ApiKey\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "listAppBadges": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppBadgesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "listAppPackageStatus": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppPackageStatus\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -57700,6 +57790,9 @@
       ],
       "listApiKeys": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ApiKey\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAppBadges": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppBadgesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAppPackageStatus": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppPackageStatus\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -60686,6 +60779,9 @@
       "listApiKeys": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ApiKey\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "listAppBadges": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppBadgesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "listAppPackageStatus": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppPackageStatus\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -63473,6 +63569,9 @@
       ],
       "listApiKeys": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ApiKey\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAppBadges": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppBadgesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAppPackageStatus": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"elementType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AppPackageStatus\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSArrayType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"

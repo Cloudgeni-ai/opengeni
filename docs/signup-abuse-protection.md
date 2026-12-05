@@ -678,6 +678,105 @@ verdicts. Privacy: the script reads the browser on Heedeo's full collection
 profile (its default), and Heedeo receives the email and address of each new
 signup; mention Heedeo in the privacy policy before turning it on.
 
+## Farm signals
+
+Migration `1740_farm_signals.sql` adds rule `farm-signals-v1` for account-pool
+and proxy farms: Free organizations kept busy by a keepalive schedule and
+serving their model access through a tunnel to someone else. It looks at four
+signals:
+
+- `frequent_schedule`: an active agent-turn schedule repeating more often
+  than hourly (interval under 3600 seconds). Calendar schedules fire at most
+  daily, knowledge and app syncs are not agent turns, and goal continuations
+  are not schedules, so none of them count.
+- `tunnel_endpoint`: an OpenAI-compatible model connection whose endpoint is
+  a quick tunnel (`trycloudflare.com`, ngrok, `sslip.io`, `nip.io`, `loca.lt`,
+  serveo, pinggy).
+- `pool_proxy_bridge_name`: such a connection whose label or endpoint host
+  contains `pool`, `bridge` or `proxy`.
+- `foreign_opengeni_workspace`: such a connection whose endpoint is this
+  deployment's direct model API of another organization's workspace
+  (`/v1/workspaces/<id>`), which only that organization's Opengeni API key
+  opens. An Opengeni API key used from inside another organization's sandbox
+  (a proxy running there) cannot be attributed to the key's owner and is not
+  covered.
+
+A connection to an ordinary provider or gateway (OpenRouter, a self-hosted
+gateway) shows none of these by itself. Never flagged: organizations a host
+provisioned (embedded), paid organizations (a paid or Enterprise plan, a
+Stripe subscription or bought credit) and organizations whose owner's email
+matches an operator-set exemption pattern (`farmSignalsExemptEmailPatterns`,
+lowercase `LIKE` patterns such as `%@example.com`, for the deployment's own
+test accounts).
+
+When it runs: `free_plan_credit_eligible` (Free issuance and every model call
+admission) evaluates the organization at most every six hours, and at once
+after any change to one of its interval schedules or compatible model
+connections (a trigger clears its evaluation stamp,
+`opengeni_private.farm_signal_evaluations`). Changing any farm signals
+setting while the mode is not `off` also evaluates every candidate
+organization immediately and returns the counts in `farmSignalsSweep`
+(candidates, evaluated, matched, held, excluded, clear, failed, truncated; at
+most 2000 per change, no account ids). Setting the same mode again re-runs the
+sweep. Every evaluation fails open: an error is logged as a warning and never
+blocks the user's action or admission.
+
+Modes (`farmSignalsMode`, `off` until set):
+
+- `observe`: records each match, changes nothing for the user.
+- `enforce`: as observe, and holds the organization's Free credit through the
+  audited decision setter (`policy_version` and `rule_id` `farm-signals-v1`,
+  actor `service:promotion-detector`) once it shows at least
+  `farmSignalsHoldMinSignals` signal kinds (1-4, default 2, so a lone
+  frequent schedule or connection name never holds). It holds only
+  organizations without a decision or that the detector itself left eligible:
+  denials, manual decisions and operator releases are never overwritten, and
+  a released organization is not held again.
+
+Observations: `opengeni_private.promotion_detector_observations`, one row per
+organization with `policy_version = 'farm-signals-v1'`. `evidence` holds
+`signals`, `signalCount`, `frequentSchedules`, up to five `schedules`
+(8-character task id and `everySeconds`), up to five `connections`
+(8-character id, provider kind, masked host such as `*.trycloudflare.com` or
+the host's last two labels, never an address; label cut to 60 characters,
+matched signals, and for `foreign_opengeni_workspace` the 8-character id of
+the workspace's organization as `keyOwnerAccount`), the mode and the settings
+revision. `last_seen_at` is the latest evaluation that still matched. A match
+that no longer holds keeps its row with `active` false, `clearedBecause`
+(`no_signals`, `paid`, `not_self_serve` or `exempt`) and `clearedAt`.
+
+```sql
+select left(account_id::text, 8) as account, evidence->'signals' as signals,
+  evidence->'active' as active, evidence->'connections' as connections,
+  evidence->'schedules' as schedules, first_seen_at, last_seen_at
+from opengeni_private.promotion_detector_observations
+where policy_version = 'farm-signals-v1'
+order by last_seen_at desc;
+```
+
+Switch it with the audited, revision-fenced network velocity setter, or the
+ops workflow's JSON changes, for example
+`{"farmSignalsMode":"observe","farmSignalsExemptEmailPatterns":["%@example.com"]}`:
+
+```sh
+bun scripts/operator/promotion-decisions.ts --network-velocity-set --farm-signals-mode observe \
+  --farm-signals-exempt-email-patterns '%@example.com' \
+  --revision <current-revision> --operator <operator-id> --reason 'Farm signals observe'
+
+# This rule's observations
+bun scripts/operator/promotion-decisions.ts --observations --rule farm-signals-v1
+# Enforce once the observations show no false hits (optionally --farm-signals-min-signals 2)
+bun scripts/operator/promotion-decisions.ts --network-velocity-set --farm-signals-mode enforce \
+  --revision <current-revision> --operator <operator-id> --reason 'Farm signals enforce'
+```
+
+Holds appear in `--network-holds` with a `farmSignals` evidence block.
+Release one with the ordinary `--decision eligible`; rollback releases every
+current hold of this rule with `--network-release-holds --rule
+farm-signals-v1` (try `--dry-run` first), after `--farm-signals-mode observe`
+or `off`. Turning the mode `off` stops evaluation and keeps the recorded
+observations.
+
 ## Funding and review
 
 `0981_promotion_funding_decisions.sql` adds account decisions: `eligible`,
@@ -752,6 +851,33 @@ bun scripts/operator/promotion-decisions.ts --account <uuid> --decision eligible
 
 The bounded list includes free allowance totals and current held balance. Preserve
 incident exports privately; do not commit customer identities or machine evidence.
+
+### Denied organizations run no agent work
+
+While enforcement is on, an organization whose own decision is `denied` runs no
+agent work, whatever starts it and whoever pays for it (`isAccountDenied` in
+`packages/db/src/account-denial.ts`, refusal code `account_denied`):
+
+- API turn admission (`checkLimit`: chat, Opengeni API keys, Slack and Teams,
+  triggers, Site AI) answers 403 with `details.code: "account_denied"`, not
+  retryable.
+- The worker refuses every claimed turn (`turn.failed` shows the message) and
+  stops a running one before its next model request, so a turn accepted by an
+  older API pod cannot run either.
+- Scheduled and event-triggered runs are recorded as skipped (`account_denied`)
+  without a chat or turn; the schedule keeps its status. Goal continuations
+  pause (`usage_policy`) instead of retrying. Meeting summaries do not start.
+- Direct model calls (`chat/completions`, `embeddings`) answer 403
+  `account_denied`, and live voice is refused.
+
+Nothing is revoked or changed: API keys, schedules, model connections and
+secrets stay as they are, so setting the decision back (`--decision eligible` or
+`held`) restores everything within the 30-second per-process cache. People can
+still sign in, see the restriction notice and request review. Held,
+verification-required and undecided organizations are unaffected, and so is every
+organization while enforcement is off. Only an operator denies: the automatic
+rules only hold, so a paid, Enterprise or embedded organization is affected only
+when an operator denies it explicitly. An unreadable decision admits (fail open).
 
 ## Free credit signup cutoff
 

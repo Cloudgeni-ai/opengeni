@@ -21,6 +21,14 @@ import { Button } from "./button";
 import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
+import {
+  diffLines,
+  diffStats,
+  diffWords,
+  type DiffLine,
+  type DiffLineKind,
+  type DiffSegment,
+} from "@opengeni/contracts/text-diff";
 
 /* ============================================================================
    Failed loads
@@ -65,133 +73,10 @@ export function failedLoadParts(failure: Pick<FailedLoad, "detail" | "cause">): 
    Diff logic (pure)
    ========================================================================== */
 
-export type DiffLineKind = "context" | "added" | "removed";
-
-export interface DiffLine {
-  kind: DiffLineKind;
-  text: string;
-}
-
-export interface DiffSegment {
-  kind: "same" | "added" | "removed";
-  text: string;
-}
-
-/** Longest common subsequence table, bottom-up. Inputs are small (a document's lines). */
-function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
-  const rows: Uint32Array[] = Array.from(
-    { length: a.length + 1 },
-    () => new Uint32Array(b.length + 1),
-  );
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    const row = rows[i]!;
-    const next = rows[i + 1]!;
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      row[j] = a[i] === b[j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!);
-    }
-  }
-  return rows;
-}
-
-function diffSequence<T>(
-  a: readonly T[],
-  b: readonly T[],
-): Array<{ kind: "same" | "added" | "removed"; value: T }> {
-  const table = lcsMatrix(a, b);
-  const out: Array<{ kind: "same" | "added" | "removed"; value: T }> = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      out.push({ kind: "same", value: a[i]! });
-      i += 1;
-      j += 1;
-    } else if (table[i + 1]![j]! >= table[i]![j + 1]!) {
-      out.push({ kind: "removed", value: a[i]! });
-      i += 1;
-    } else {
-      out.push({ kind: "added", value: b[j]! });
-      j += 1;
-    }
-  }
-  while (i < a.length) out.push({ kind: "removed", value: a[i++]! });
-  while (j < b.length) out.push({ kind: "added", value: b[j++]! });
-  return out;
-}
-
-function splitLines(text: string): string[] {
-  if (text === "") return [];
-  return text.replace(/\r\n?/g, "\n").split("\n");
-}
-
-/**
- * Line diff of two texts. Within each changed block, removed lines come
- * before added ones, like a reviewer reads them.
- */
-export function diffLines(before: string, after: string): DiffLine[] {
-  const raw = diffSequence(splitLines(before), splitLines(after));
-  const out: DiffLine[] = [];
-  let removed: string[] = [];
-  let added: string[] = [];
-  const flush = () => {
-    for (const text of removed) out.push({ kind: "removed", text });
-    for (const text of added) out.push({ kind: "added", text });
-    removed = [];
-    added = [];
-  };
-  for (const step of raw) {
-    if (step.kind === "same") {
-      flush();
-      out.push({ kind: "context", text: step.value });
-    } else if (step.kind === "removed") removed.push(step.value);
-    else added.push(step.value);
-  }
-  flush();
-  return out;
-}
-
-/** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
-export function diffWords(before: string, after: string): DiffSegment[] {
-  const tokens = (text: string) => text.match(/\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu) ?? [];
-  const merged: DiffSegment[] = [];
-  for (const step of diffSequence(tokens(before), tokens(after))) {
-    const last = merged.at(-1);
-    if (last && last.kind === step.kind) last.text += step.value;
-    else merged.push({ kind: step.kind, text: step.value });
-  }
-  // Fold whitespace that sits between two changes of the same kind into them,
-  // so "since the 1 Sep storage migration" reads as one change, not six.
-  const folded: DiffSegment[] = [];
-  for (let index = 0; index < merged.length; index += 1) {
-    const segment = merged[index]!;
-    const previous = folded.at(-1);
-    const next = merged[index + 1];
-    const bridging =
-      segment.kind === "same" &&
-      /^\s+$/.test(segment.text) &&
-      previous !== undefined &&
-      next !== undefined &&
-      previous.kind !== "same" &&
-      previous.kind === next.kind;
-    if (bridging) {
-      previous.text += segment.text;
-      continue;
-    }
-    if (previous && previous.kind === segment.kind) previous.text += segment.text;
-    else folded.push({ ...segment });
-  }
-  return folded;
-}
-
-export function diffStats(lines: readonly DiffLine[]): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of lines) {
-    if (line.kind === "added") added += 1;
-    else if (line.kind === "removed") removed += 1;
-  }
-  return { added, removed };
-}
+// The pure diff lives in contracts, so a card that counts changed lines and
+// this view that draws them always agree.
+export { diffLines, diffStats, diffWords };
+export type { DiffLine, DiffLineKind, DiffSegment };
 
 /** A row the views render: a single line, a changed pair, or a run of hidden context. */
 export type DiffRow =
@@ -215,7 +100,9 @@ export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[
       const atEnd = end === lines.length;
       const keepBefore = atStart ? 0 : context;
       const keepAfter = atEnd ? 0 : context;
-      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + 1) {
+      // With no context asked for, even one unchanged line folds.
+      const least = context === 0 ? 0 : 1;
+      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
         for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
         rows.push({
           type: "collapsed",

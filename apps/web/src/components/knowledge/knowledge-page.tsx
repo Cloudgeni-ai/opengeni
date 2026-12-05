@@ -35,7 +35,6 @@ import { useLocation } from "@opengeni/react/app/lib/navigation";
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
 import {
-  IdentityPage,
   InstructionsEditPage,
   InstructionsHistoryPage,
   InstructionsPage,
@@ -342,15 +341,6 @@ export function KnowledgePage({
         />
       );
     }
-    if (search.page === "identity") {
-      return (
-        <IdentityPage
-          workspaceId={workspaceId}
-          canManageOrganization={canWriteOrganization}
-          onBack={() => nav.showTab("instructions")}
-        />
-      );
-    }
     if (search.page === "edit-instructions" && canEditInstructions) {
       return (
         <InstructionsEditPage
@@ -621,7 +611,6 @@ export function KnowledgePage({
               onOpenInstructions={withScroll(() =>
                 nav.openPage("instructions", { view: "instructions" }),
               )}
-              onOpenIdentity={withScroll(() => nav.openPage("identity", { view: "instructions" }))}
               onGoToLibrary={() => nav.showTab("library")}
             />
           )}

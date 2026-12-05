@@ -558,6 +558,8 @@ export const englishMessages = {
   "automations.rows.type": "Type",
   "automations.run.error.accessUnavailable":
     "The access it was saved with has changed. Its owner can save it again to approve it with their current access. If they've left, it can't run as them again.",
+  "automations.run.error.accountDenied":
+    "Skipped because this organization can't run agents after a review.",
   "automations.run.error.accountUnavailable":
     "A connected account it needs can no longer be used. Reconnect that account.",
   "automations.run.error.agentUnavailable": "Its agent was deleted or is no longer shared.",
@@ -6795,6 +6797,13 @@ export const englishMessages = {
   "toolActionReview.approving": "Approving…",
   "toolActionReview.backTo": "Back to",
   "toolActionReview.backToReview": "Back to review",
+  "toolActionReview.alsoSets": "Also sets {fields}, shown below as sent.",
+  "toolActionReview.changedSinceRequested": "Changed since this was requested",
+  "toolActionReview.changedSinceRequestedDetail":
+    "It was edited after the agent read it, so allowing this won't apply. Ask the agent to try again.",
+  "toolActionReview.changeKind.create": "New",
+  "toolActionReview.changeKind.delete": "Removes",
+  "toolActionReview.changesTo": "changes to",
   "toolActionReview.blocked": "Blocked",
   "toolActionReview.cancelled": "Cancelled",
   "toolActionReview.couldnTLoadTheseDetails": "Couldn't load these details.",
@@ -6816,6 +6825,7 @@ export const englishMessages = {
   "toolActionReview.n1MoreValue": "1 more value",
   "toolActionReview.next": "Next",
   "toolActionReview.no": "No",
+  "toolActionReview.none": "None",
   "toolActionReview.noItems": "No items",
   "toolActionReview.noLongerValid": "No longer valid",
   "toolActionReview.openLabel": "Open {label}",
@@ -6828,6 +6838,8 @@ export const englishMessages = {
   "toolActionReview.reason.blockedByDefault": "This action is blocked by default.",
   "toolActionReview.previous": "Previous",
   "toolActionReview.reasonItDidNotRun": "{reason} It did not run.",
+  "toolActionReview.showSentValues": "Show the values sent",
+  "toolActionReview.hideSentValues": "Hide the values sent",
   "toolActionReview.someOfItRanCheck": "Some of it ran. Check the result before continuing.",
   "toolActionReview.theActionRanButReturned": "The action ran but returned an error.",
   "toolActionReview.onlyTheAccountOwnerCanApprove":

@@ -123,6 +123,7 @@ import {
   CONNECTED_COMMAND_CLAIM_TTL_MS,
   claimConnectedCommandOutputReleases,
   claimConnectedMachineSessionBackgroundCommands,
+  connectedCommandStopMayWake,
   deferConnectedMachineBackgroundCommandReconciliation,
   connectedCommandReconciliationRetryMs,
   getStoppingManagedCommandProcessGroupMarker,
@@ -551,6 +552,36 @@ export const RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS = 5;
 export const RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS = 24 * 60 * 60_000;
 export const CONNECTED_COMMAND_RECONCILIATION_LIMIT = 20;
 export const CONNECTED_COMMAND_RECONCILIATION_CLAIM_TTL_MS = CONNECTED_COMMAND_CLAIM_TTL_MS;
+/** How long after a stop was requested the reconciler may wake the compute
+ * sandbox to deliver it. A sandbox whose agent works answers the first waking
+ * delivery, or one of the few retries a wake refused for a full host or a
+ * move gets. Past this window the stop is sent as a no-wake request, even
+ * while the sandbox has a holder (a held sandbox may nap): a running
+ * sandbox's agent receives it, and a sleeping one is answered at once without
+ * waking anything, so a stop whose agent is gone or hung never keeps its
+ * sandbox awake on a timer. When its host reports the sandbox awake again,
+ * its pending stops become due, so the next pass delivers them while it runs.
+ * The command meanwhile stays stopping; while its sandbox sleeps it does not
+ * run. A Connected Machine never sleeps, and a no-wake request simply reaches
+ * its agent. */
+export const CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS = 15 * 60_000;
+
+/** Whether delivering this claimed stop may wake its sandbox: only within
+ * {@link CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS} of the stop's request, aged by
+ * the database's clock. When that cannot be read, the delivery does not wake
+ * (counted as `stop_wake_unreadable`); a later pass reads again. */
+async function connectedStopMayWake(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  claim: ConnectedMachineBackgroundCommandClaim,
+): Promise<boolean> {
+  try {
+    return await connectedCommandStopMayWake(db, claim, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS);
+  } catch {
+    recordConnectedCommandReconciliation(observability, "stop_wake_unreadable");
+    return false;
+  }
+}
 
 const drainCaptureFailures = new WeakSet<object>();
 
@@ -1847,7 +1878,8 @@ type ConnectedCommandReconciliationOutcome =
   | "output_released"
   | "output_runner_reports"
   | "settlement_failed"
-  | "defer_failed";
+  | "defer_failed"
+  | "stop_wake_unreadable";
 
 function recordConnectedCommandReconciliation(
   observability: ActivityServices["observability"],
@@ -2208,7 +2240,10 @@ function connectedCommandControlOptions(
  * runner's retirement. A runner that does not report its inventory is asked
  * again on a later pass, as when it is offline. When what the runner reports
  * cannot be read, the command is skipped for this pass with nothing recorded.
- * A stop is the user's own request and is delivered as before. */
+ * A stop is the user's own request and is delivered as before; it may wake
+ * a compute sandbox only while it is fresh (CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS),
+ * and is sent without waking after that, so an agent that never answers it
+ * cannot keep its sandbox awake. */
 export async function reconcileConnectedMachineBackgroundCommands(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
@@ -2257,19 +2292,25 @@ export async function reconcileConnectedMachineBackgroundCommands(
     await forEachWithConcurrency(claims, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (claim) => {
       let proof = claim.proof;
       let outputReplay: Awaited<ReturnType<OpStreamExecClient["readExisting"]>> | null = null;
-      const connectionKey = JSON.stringify([
+      const runnerKey = JSON.stringify([
         claim.controlWorkspaceId,
         claim.enrollmentId,
         claim.connectionInstanceId,
       ]);
-      // Recovery never wakes; only delivering a stop may.
+      // Recovery never wakes; only delivering a fresh stop may.
       const recovery = !proof && claim.state === "running";
-      const rpc = recovery ? withoutWaking(controlRpc) : controlRpc;
+      const wakes = !proof && !recovery && (await connectedStopMayWake(db, observability, claim));
+      const rpc = wakes ? controlRpc : withoutWaking(controlRpc);
+      // Requests that may wake and those that may not observe the connection
+      // differently (a sleeping sandbox leaves only the latter unanswered), so
+      // each kind shares its own first probe and offline observation in this
+      // pass. What is known of the runner itself is shared by both.
+      const connectionKey = JSON.stringify([runnerKey, wakes]);
       if (!proof) {
         const firstProbe = firstConnectionProbes.get(connectionKey);
         if (firstProbe) await firstProbe;
-        if (unreadableConnections.has(connectionKey)) return;
-        if (recovery && unansweredConnections.has(connectionKey)) {
+        if (unreadableConnections.has(runnerKey)) return;
+        if (recovery && unansweredConnections.has(runnerKey)) {
           await deferConnectedCommandClaim(
             db,
             settings,
@@ -2357,21 +2398,21 @@ export async function reconcileConnectedMachineBackgroundCommands(
           }
         } catch (error) {
           if (recovery && isAgentNotAnswered(error)) {
-            let mode = runnerModes.get(connectionKey);
+            let mode = runnerModes.get(runnerKey);
             if (!mode) {
               mode = runnerMode(db, claim).catch(() => null);
-              runnerModes.set(connectionKey, mode);
+              runnerModes.set(runnerKey, mode);
             }
             const runner = await mode;
             if (runner === null) {
               // Unknown whether the runner reports its inventory: nothing is
               // recorded, and its commands wait for a later pass.
-              unreadableConnections.add(connectionKey);
+              unreadableConnections.add(runnerKey);
               return;
             }
             if (runner === "inventory") {
               // Once: the runner's inventory takes over from here.
-              unansweredConnections.add(connectionKey);
+              unansweredConnections.add(runnerKey);
               await deferConnectedCommandClaim(
                 db,
                 settings,

@@ -847,6 +847,11 @@ BEGIN
     IF to_regclass('opengeni_private.signup_heedeo_evaluations') IS NOT NULL THEN
       EXECUTE format('GRANT INSERT, DELETE ON TABLE opengeni_private.signup_heedeo_evaluations TO %I', ${literal(role)});
     END IF;
+    -- Migration 1740's farm signals: a changed schedule or model connection
+    -- clears its own organization's evaluation stamp (account-scoped RLS).
+    IF to_regclass('opengeni_private.farm_signal_evaluations') IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, DELETE ON TABLE opengeni_private.farm_signal_evaluations TO %I', ${literal(role)});
+    END IF;
     -- Migration 0300's tenancy backfill ledger seam has the same shape: its
     -- own conditional GRANT block is skipped whenever opengeni_app does not
     -- yet exist, and these three live in the data schema rather than

@@ -5850,6 +5850,8 @@ describe("workflow contracts", () => {
           // Exact-main-push-only by design; asserted with the release-image
           // gate below.
           "api-agent-bake",
+          // Main-push provenance only; asserted in release-image-workflow-contract.test.ts.
+          "canary-image-provenance",
         ].includes(name)
       )
         continue;
