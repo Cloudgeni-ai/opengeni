@@ -73,6 +73,23 @@ MCP source the trigger also holds the subscription arguments the server's
    - *Batching*: the dispatcher waits about 3 seconds after the first pending
      event so a burst (a push with many commits, a bulk edit) becomes one run.
      Every pending event goes into that run's occurrence, oldest first.
+   - *Per subject* (`runPerSubject`, migration 1715): pending events are split
+     by their subject (a pull request, an issue, a thread) and each subject
+     becomes its own run, ordered by its first event's arrival. A subject's
+     next run waits while its previous run of the same automation is still
+     being started or its chat is queued, running, recovering or waiting for
+     capacity, rechecked every 30 seconds and for at most two hours after that
+     run was created. A chat the dispatcher's workspace scope cannot read (an
+     Only me chat) counts as settled. Events without a subject share one run.
+     A once-automation takes every event in its one run.
+   - *Quiet period* (`quietSeconds`, 0 to 900): a run, or each subject's run,
+     starts once no new event for it arrived for that long, and at the latest
+     three times that after its first event, so a series of pushes becomes one
+     run. Without it the run starts about 3 seconds after the first event, as
+     before. The storm guard counts each run started this way; groups past
+     the hour's allowance wait in the inbox. The PR reviewer's ready-made
+     trigger uses both (120 seconds), so it reviews each pull request again
+     once its pushes settle. The automation form offers both under Advanced.
    - *Overlap* keeps its existing meaning, because an event run is an ordinary
      occurrence: a run into an existing chat with `skip` needs that chat to be
      idle, and otherwise its update waits in the chat for the current turn;

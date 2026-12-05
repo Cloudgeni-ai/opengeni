@@ -2158,6 +2158,10 @@ export async function listAppSyncDefinitions(
               })),
               maxRunsPerHour: task.events.maxRunsPerHour,
               once: task.events.once,
+              ...(task.events.runPerSubject ? { runPerSubject: true } : {}),
+              ...(task.events.quietSeconds !== null
+                ? { quietSeconds: task.events.quietSeconds }
+                : {}),
             },
           }
         : {}),

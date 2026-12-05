@@ -559,6 +559,8 @@ interface FormErrors {
   when?: string;
   /** The event-runs-per-hour setting. */
   maxRunsPerHour?: string;
+  /** The quiet period before an event run. */
+  quietSeconds?: string;
 }
 
 function AgentScheduleForm({
@@ -756,6 +758,12 @@ function AgentScheduleForm({
   const [runsPerHourText, setRunsPerHourText] = useState(() =>
     String(initial.events.maxRunsPerHour),
   );
+  // The quiet-period box too; empty means the default settle delay.
+  const [quietText, setQuietText] = useState(() =>
+    initial.events.quietSeconds === undefined || initial.events.quietSeconds === null
+      ? ""
+      : String(initial.events.quietSeconds),
+  );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [accessChange, setAccessChange] = useState<{
     environment: boolean;
@@ -790,7 +798,7 @@ function AgentScheduleForm({
         ? { machine: undefined }
         : {}),
       ...(patch.cadence !== undefined || patch.events !== undefined ? { when: undefined } : {}),
-      ...(patch.events !== undefined ? { maxRunsPerHour: undefined } : {}),
+      ...(patch.events !== undefined ? { maxRunsPerHour: undefined, quietSeconds: undefined } : {}),
     }));
     if (patch.events !== undefined) setEventIssues(undefined);
   };
@@ -1271,6 +1279,14 @@ function AgentScheduleForm({
     ...(draft.events.triggers.length > 0 && Number.isFinite(draft.events.maxRunsPerHour)
       ? [`Up to ${draft.events.maxRunsPerHour} event runs an hour`]
       : []),
+    ...(draft.events.triggers.length > 0 && draft.events.runPerSubject
+      ? ["One run per subject"]
+      : []),
+    ...(draft.events.triggers.length > 0 &&
+    typeof draft.events.quietSeconds === "number" &&
+    Number.isFinite(draft.events.quietSeconds)
+      ? [`Waits ${draft.events.quietSeconds}s for quiet`]
+      : []),
     ...(eachRun === "existing_session"
       ? []
       : [learningCustom ? "Custom agent learning" : "Workspace learning defaults"]),
@@ -1319,9 +1335,11 @@ function AgentScheduleForm({
         ? validateEventTriggers(t, draft.events, formSources ?? [])
         : undefined;
     if (triggerIssues?.maxRunsPerHour) next.maxRunsPerHour = triggerIssues.maxRunsPerHour;
+    if (triggerIssues?.quietSeconds) next.quietSeconds = triggerIssues.quietSeconds;
     setErrors(next);
     setEventIssues(triggerIssues);
-    if (next.target || next.machine || next.maxRunsPerHour) setAdvancedOpen(true);
+    if (next.target || next.machine || next.maxRunsPerHour || next.quietSeconds)
+      setAdvancedOpen(true);
     if (
       Object.values(next).some(Boolean) ||
       cadenceProblem ||
@@ -1948,6 +1966,47 @@ function AgentScheduleForm({
                           maxRunsPerHour: /^\d+$/u.test(text.trim())
                             ? Number(text.trim())
                             : Number.NaN,
+                        },
+                      });
+                    }}
+                    className="w-24"
+                    suppressAutofill
+                  />
+                </Field>
+              ) : null}
+              {draft.events.triggers.length > 0 ? (
+                <CheckboxField
+                  label="One run per subject"
+                  description="Events about different pull requests, issues or threads start separate runs, and a subject's next run waits while its last one is still working."
+                  checked={draft.events.runPerSubject ?? false}
+                  onCheckedChange={(checked) =>
+                    update({ events: { ...draft.events, runPerSubject: checked } })
+                  }
+                />
+              ) : null}
+              {draft.events.triggers.length > 0 ? (
+                <Field
+                  label="Wait for quiet (seconds)"
+                  error={errors.quietSeconds}
+                  hint="Start a run only once no new event for it arrived for this long, so a series of pushes becomes one run. Empty: a few seconds after the first event."
+                >
+                  <TextInput
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={quietText}
+                    onChange={(event) => {
+                      const text = event.target.value;
+                      setQuietText(text);
+                      const trimmed = text.trim();
+                      update({
+                        events: {
+                          ...draft.events,
+                          quietSeconds:
+                            trimmed === ""
+                              ? null
+                              : /^\d+$/u.test(trimmed)
+                                ? Number(trimmed)
+                                : Number.NaN,
                         },
                       });
                     }}
