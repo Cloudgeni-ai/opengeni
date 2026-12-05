@@ -43,7 +43,9 @@
  *   supervisor too) and restarted by Kubernetes with growing back-off. With
  *   the cap, code that allocates too much gets "Array buffer allocation
  *   failed", or at worst workerd stops and is restarted at once.
- *   The runner takes no runs until that cap is on (its control key, below).
+ *   The runner takes no runs until the supervisor has set that cap (its
+ *   control key, below). Where it can't (gVisor), the runner runs uncapped
+ *   and the supervisor logs `workerd_data_limit_failed`.
  *
  * Runner control: the supervisor gives each workerd it starts a new random
  * key (APP_RUNNER_CONTROL_KEY) and calls `/_control/arm` once the memory cap

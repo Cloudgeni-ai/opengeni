@@ -173,7 +173,10 @@ policy engine.
   CPU-heavy runs at once can trip it too, even when each stays within its
   own limit. Runs in flight then fail and can be retried; new runs succeed
   once the runner is back (about 2 seconds; the gateway retries a runner it
-  can't reach for up to 6).
+  can't reach for up to 6). The gateway never sends a run twice: it retries
+  only when its health check of the runner, which runs no code, fails, or
+  when the runner turns the run away unstarted. A run whose connection
+  drops fails, since its code may already have written data.
 - **Memory.** Each isolate's JavaScript heap is capped at 128 MB, as on
   Cloudflare; code past it stops the runner process, which the supervisor
   restarts at once. The supervisor also caps what workerd may allocate

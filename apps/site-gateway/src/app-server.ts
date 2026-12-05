@@ -446,18 +446,18 @@ export const RUNNER_HEARTBEAT_MS = 1_000;
 export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
 
 /**
- * How long the gateway keeps retrying a runner it couldn't reach (the fetch
- * failed at once, before any answer) or that answered 503 `unavailable`
- * (`RUNNER_RETRY_CODE`): one restarting after a runaway run, waiting up to
- * 3 s for its runs before a memory restart, or draining for a rollout.
- * Neither started the code: the runner answers its headers before the code
- * runs (the code first waits for the runner's own digest of it), so
- * retrying does not run it twice.
+ * How long the gateway keeps retrying a runner it couldn't reach or that
+ * answered 503 `unavailable` (`RUNNER_RETRY_CODE`): one restarting after a
+ * runaway run, waiting up to 3 s for its runs before a memory restart, or
+ * draining for a rollout. Before each attempt the gateway checks the runner
+ * answers its health path, which runs no code; only a failed check or that
+ * 503 is retried. A run whose own call fails is never sent again: its
+ * answer may have been lost after the code ran (and wrote data).
  */
 const RUNNER_CONNECT_RETRY_MS = 6_000;
 const RUNNER_CONNECT_RETRY_DELAY_MS = 250;
-/** A runner call that fails within this long never reached a runner that took it. */
-const RUNNER_UNREACHED_MS = 1_000;
+/** The runner's health path (`src/runner.ts`); it runs no app code. */
+const RUNNER_HEALTH_PATH = "/healthz";
 
 /** The header that carries a runner supervisor's per-process control key (`src/runner.ts`). */
 export const RUNNER_CONTROL_KEY_HEADER = "x-opengeni-runner-control";
@@ -522,33 +522,45 @@ export async function runOnRunner(
   let answered = false;
   let finished = false;
   try {
-    let response: Response | "deadline" | "silent" | "refused" | "lost";
+    let response: Response | "deadline" | "silent" | "lost";
     for (;;) {
-      const attemptStarted = Date.now();
-      response = await Promise.race([
+      // workerd reports a refused connection and an answer lost after the
+      // code ran alike ("Network connection lost."), so only this check,
+      // which runs no code, is retried when it fails.
+      const probe = new AbortController();
+      const windowLeft = Math.max(0, connectRetryMs - (Date.now() - started));
+      const reachable = await Promise.race([
         runner
-          .fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
-            method: "POST",
-            headers,
-            body,
-            signal: abort.signal,
+          .fetch(`http://app-server-runner.internal${RUNNER_HEALTH_PATH}`, {
+            signal: probe.signal,
           })
-          // Failed before any answer, at once: workerd reports a refused
-          // connection only as "Network connection lost.". A failure that
-          // took longer may have reached a runner that had started the code.
-          .catch(() =>
-            Date.now() - attemptStarted <= RUNNER_UNREACHED_MS
-              ? ("refused" as const)
-              : ("lost" as const),
-          ),
+          .then(async (health) => {
+            await health.body?.cancel();
+            return health.ok ? ("reachable" as const) : ("refused" as const);
+          })
+          .catch(() => "refused" as const),
         deadline,
-        after(silentMs, "silent" as const),
+        after(Math.min(silentMs, windowLeft), "silent" as const),
       ]);
-      if (typeof response !== "string" && (await runnerAskedToRetry(response))) {
+      probe.abort();
+      if (reachable === "deadline") return timeoutResult(runRequest.limits.timeoutMs);
+      if (reachable === "silent") return failedResult(RUNNER_UNAVAILABLE);
+      if (reachable === "reachable") {
+        response = await Promise.race([
+          runner
+            .fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
+              method: "POST",
+              headers,
+              body,
+              signal: abort.signal,
+            })
+            .catch(() => "lost" as const),
+          deadline,
+          after(silentMs, "silent" as const),
+        ]);
+        if (typeof response === "string" || !(await runnerAskedToRetry(response))) break;
         await response.body?.cancel();
-        response = "refused";
       }
-      if (response !== "refused") break;
       if (Date.now() - started + RUNNER_CONNECT_RETRY_DELAY_MS > connectRetryMs)
         return failedResult(RUNNER_UNAVAILABLE);
       if (

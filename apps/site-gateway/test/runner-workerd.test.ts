@@ -154,10 +154,13 @@ describe("the runner on workerd", () => {
     expect(noControl.status).toBe(404);
   }, 30_000);
 
-  test("the gateway's runner calls ride through a runner that isn't listening yet", async () => {
-    // workerd reports a refused connection to JavaScript only as "Network
-    // connection lost.", so this runs the gateway's own runOnRunner in workerd.
-    const runnerPort = freePort();
+  /**
+   * Runs the gateway's own runOnRunner in workerd against a runner at
+   * `runnerPort`, since workerd reports both a refused connection and a
+   * dropped answer to JavaScript only as "Network connection lost.".
+   * Returns the caller's port.
+   */
+  async function startCaller(runnerPort: number): Promise<number> {
     writeFileSync(
       join(dir, "caller.ts"),
       `import { runOnRunner } from ${JSON.stringify(resolve(import.meta.dir, "../src/app-server.ts"))};
@@ -209,6 +212,12 @@ const caller :Workerd.Worker = (
         await Bun.sleep(100);
       }
     }
+    return callerPort;
+  }
+
+  test("the gateway's runner calls ride through a runner that isn't listening yet", async () => {
+    const runnerPort = freePort();
+    const callerPort = await startCaller(runnerPort);
     // The runner comes up a second after the run is sent.
     let late: ReturnType<typeof Bun.serve> | undefined;
     const opening = Bun.sleep(1_000).then(() => {
@@ -238,6 +247,49 @@ const caller :Workerd.Worker = (
     } finally {
       await opening;
       late?.stop(true);
+    }
+  }, 30_000);
+
+  test("the gateway never sends a run again whose answer was lost after it ran", async () => {
+    // A runner that takes the run (as if its code wrote data) and then drops
+    // the connection without answering, at once.
+    let runs = 0;
+    const runnerPort = freePort();
+    const dropping = Bun.listen<{ buffered: string }>({
+      hostname: "127.0.0.1",
+      port: runnerPort,
+      socket: {
+        open(socket) {
+          socket.data = { buffered: "" };
+        },
+        data(socket, chunk) {
+          socket.data.buffered += new TextDecoder().decode(chunk);
+          if (socket.data.buffered.startsWith("POST ")) {
+            runs += 1;
+            socket.data.buffered = "";
+            socket.end();
+            return;
+          }
+          if (socket.data.buffered.includes("\r\n\r\n")) {
+            socket.data.buffered = "";
+            socket.write(
+              'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{"ok":true}',
+            );
+          }
+        },
+      },
+    });
+    try {
+      const callerPort = await startCaller(runnerPort);
+      const response = await fetch(`http://127.0.0.1:${callerPort}/`, {
+        method: "POST",
+        body: JSON.stringify({ siteId: SITE, run: run("export default {}") }),
+      });
+      const result = (await response.json()) as { status: number; error: string | null };
+      expect(result.error).toContain("unavailable");
+      expect(runs).toBe(1);
+    } finally {
+      dropping.stop(true);
     }
   }, 30_000);
 

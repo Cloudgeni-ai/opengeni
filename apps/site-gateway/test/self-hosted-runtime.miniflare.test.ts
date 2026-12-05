@@ -318,6 +318,12 @@ describe("waiting for the runner", () => {
     });
     return { ...request, limits: { ...request.limits, timeoutMs: 400 } };
   };
+  /** A fake runner whose health path answers; `answer` answers its run path. */
+  const healthy = (answer: (url: string, init?: RequestInit) => Promise<Response>) => ({
+    fetch: async (url: string, init?: RequestInit) =>
+      url.endsWith("/healthz") ? Response.json({ ok: true, active: 0 }) : await answer(url, init),
+  });
+  const isRun = (url: string) => !url.endsWith("/healthz");
 
   test("stops waiting for a runner that hasn't answered, well before the run's deadline", async () => {
     // A connection opened while the runner's pod is out of the Service is dropped: it never answers.
@@ -329,12 +335,15 @@ describe("waiting for the runner", () => {
   });
 
   test("retries a runner that refuses connections while it restarts", async () => {
-    let attempts = 0;
+    let checks = 0;
+    let runs = 0;
     const restarting = {
-      fetch: async () => {
-        attempts += 1;
+      fetch: async (url: string) => {
+        if (isRun(url)) runs += 1;
+        else checks += 1;
         // How workerd reports a refused connection to JavaScript.
-        if (attempts < 3) throw new Error("Network connection lost.");
+        if (checks < 3) throw new Error("Network connection lost.");
+        if (!isRun(url)) return Response.json({ ok: true, active: 0 });
         const result: AppServerGatewayRunResult = {
           status: 200,
           headers: [],
@@ -346,7 +355,8 @@ describe("waiting for the runner", () => {
       },
     };
     const result = await runOnRunner(restarting, SITE, run(), { answerMs: 50 });
-    expect(attempts).toBe(3);
+    expect(checks).toBe(3);
+    expect(runs).toBe(1);
     expect(text(result)).toBe("back");
   });
 
@@ -362,45 +372,38 @@ describe("waiting for the runner", () => {
 
   test("retries a runner that turned the run away before starting it, but no other 503", async () => {
     let attempts = 0;
-    const draining = {
-      fetch: async () => {
-        attempts += 1;
-        if (attempts < 3)
-          return new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503 });
-        const result: AppServerGatewayRunResult = {
-          status: 200,
-          headers: [],
-          bodyBase64: Buffer.from("restarted").toString("base64"),
-          logs: "",
-          error: null,
-        };
-        return new Response(JSON.stringify(result));
-      },
-    };
+    const draining = healthy(async () => {
+      attempts += 1;
+      if (attempts < 3)
+        return new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503 });
+      const result: AppServerGatewayRunResult = {
+        status: 200,
+        headers: [],
+        bodyBase64: Buffer.from("restarted").toString("base64"),
+        logs: "",
+        error: null,
+      };
+      return new Response(JSON.stringify(result));
+    });
     expect(text(await runOnRunner(draining, SITE, run(), { answerMs: 50 }))).toBe("restarted");
     expect(attempts).toBe(3);
     let misconfiguredAttempts = 0;
-    const misconfigured = {
-      fetch: async () => {
-        misconfiguredAttempts += 1;
-        return new Response(JSON.stringify({ error: { code: "misconfigured" } }), { status: 503 });
-      },
-    };
+    const misconfigured = healthy(async () => {
+      misconfiguredAttempts += 1;
+      return new Response(JSON.stringify({ error: { code: "misconfigured" } }), { status: 503 });
+    });
     const result = await runOnRunner(misconfigured, SITE, run(), { answerMs: 50 });
     expect(misconfiguredAttempts).toBe(1);
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
   });
 
-  test("does not retry a call that failed only after a while: the runner may have started it", async () => {
+  test("never sends a run again whose call failed, even at once: its answer may be lost after it ran", async () => {
     let attempts = 0;
-    const slowlyLost = {
-      fetch: async () => {
-        attempts += 1;
-        await Bun.sleep(1_200);
-        throw new Error("Network connection lost.");
-      },
-    };
-    const result = await runOnRunner(slowlyLost, SITE, run(), { answerMs: 5_000 });
+    const lost = healthy(async () => {
+      attempts += 1;
+      throw new Error("Network connection lost.");
+    });
+    const result = await runOnRunner(lost, SITE, run(), { answerMs: 5_000 });
     expect(attempts).toBe(1);
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
   });
@@ -408,34 +411,32 @@ describe("waiting for the runner", () => {
   test("sends the token and the run as the API signed it", async () => {
     let seen: { token: string | null; body: string } | undefined;
     const raw = JSON.stringify(run());
-    const recorder = {
-      fetch: async (_url: string, init?: RequestInit) => {
-        seen = {
-          token: new Headers(init?.headers).get(APP_SERVER_RUNNER_TOKEN_HEADER),
-          body: String(init?.body),
-        };
-        return new Response(
-          JSON.stringify({ status: 200, headers: [], bodyBase64: "", logs: "", error: null }),
-        );
-      },
-    };
+    const recorder = healthy(async (_url, init) => {
+      seen = {
+        token: new Headers(init?.headers).get(APP_SERVER_RUNNER_TOKEN_HEADER),
+        body: String(init?.body),
+      };
+      return new Response(
+        JSON.stringify({ status: 200, headers: [], bodyBase64: "", logs: "", error: null }),
+      );
+    });
     await runOnRunner(recorder, SITE, run(), { token: "t", rawRun: raw });
     expect(seen).toEqual({ token: "t", body: `{"siteId":"${SITE}","run":${raw}}` });
   });
 
   test("stops waiting for a runner that went silent mid-run", async () => {
     // A sandboxed runner killed for memory never closes the connection.
-    const died = {
-      fetch: async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) })),
-    };
+    const died = healthy(
+      async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) })),
+    );
     const started = performance.now();
     const result = await runOnRunner(died, SITE, run(), { answerMs: 50 });
     expect(performance.now() - started).toBeLessThan(300);
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("stopped") });
   });
 
-  const beating = (finish: (controller: ReadableStreamDefaultController) => void) => ({
-    fetch: async () => {
+  const beating = (finish: (controller: ReadableStreamDefaultController) => void) =>
+    healthy(async () => {
       let timer: ReturnType<typeof setInterval> | undefined;
       return new Response(
         new ReadableStream({
@@ -449,8 +450,7 @@ describe("waiting for the runner", () => {
           cancel: () => clearInterval(timer),
         }),
       );
-    },
-  });
+    });
 
   test("heartbeats keep a long run going until its result", async () => {
     const done = beating((controller) => {
@@ -471,8 +471,8 @@ describe("waiting for the runner", () => {
 
   test("a runner that keeps beating but never finishes still ends at the run's deadline", async () => {
     let timer: ReturnType<typeof setInterval> | undefined;
-    const forever = {
-      fetch: async () =>
+    const forever = healthy(
+      async () =>
         new Response(
           new ReadableStream({
             start(controller) {
@@ -481,7 +481,7 @@ describe("waiting for the runner", () => {
             cancel: () => clearInterval(timer),
           }),
         ),
-    };
+    );
     const started = performance.now();
     const result = await runOnRunner(forever, SITE, run(), { answerMs: 50 });
     clearInterval(timer);
