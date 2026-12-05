@@ -11214,8 +11214,8 @@ function assertUniqueModelIdentities(models: ConfiguredModel[]): void {
  * (configuredAllowedModels-from-openai, mapped to "responses" with
  * hostedWebSearch/contextWindow/reasoningEffort from the flat settings), then
  * each registry provider's models (label→id, hostedWebSearch/reasoningEffort
- * default false). De-duplicated by id (first wins) so the default model stays
- * first and the built-in allow-list takes precedence over registry entries.
+ * default false), with the default model moved first. An id declared by two
+ * providers is an error (assertUniqueModelIdentities), never a silent choice.
  */
 export function configuredModels(
   settings: Settings,
@@ -11236,9 +11236,9 @@ export function configuredModels(
   // (opaque DeploymentNotFound 404). A `<provider>/<model>`-namespaced id (it
   // contains "/") that a registry actually owns is never a valid Azure/OpenAI
   // deployment name, and a `codex/`-prefixed id never is either — exclude both
-  // from the built-in list. A BARE id a registry merely redeclares (e.g.
-  // "gpt-5.6-sol") is left in place so the built-in still wins it via the first-wins
-  // de-dup below (preserving the documented built-in-precedence contract). When
+  // from the built-in list. A BARE id a registry redeclares (e.g. "gpt-5.6-sol")
+  // is left in place, and assertUniqueModelIdentities below then fails loud
+  // ("declared by both") instead of silently choosing an owner. When
   // a codex/ id has NO codex provider injected (no active subscription) it then
   // resolves to nothing and getModel fails loud with
   // CodexSubscriptionUnavailableError instead of mis-routing to Azure.
