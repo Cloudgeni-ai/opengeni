@@ -523,6 +523,9 @@ describe("published HTML artifacts", () => {
       expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
       // Retry is the one action, and the failed page keeps room for it.
       expect(chromeActions()).toEqual([]);
+      expect(preview.container.querySelector<HTMLElement>("[data-artifact-toolbar]")!.hidden).toBe(
+        true,
+      );
       expect(
         preview.container
           .querySelector("[data-artifact-frame-slot]")!
@@ -532,6 +535,9 @@ describe("published HTML artifacts", () => {
       await report({ type: "opengeni.preview.failed", failed: false });
       expect(preview.failure() === null).toBe(true);
       expect(chromeActions()).toEqual(["Reload app", "Open app full screen"]);
+      expect(preview.container.querySelector<HTMLElement>("[data-artifact-toolbar]")!.hidden).toBe(
+        false,
+      );
       // A failure before the first paint replaces the loading surface.
       await report({ type: "opengeni.preview.failed", failed: true });
       await act(async () => preview.failure()!.querySelector<HTMLButtonElement>("button")!.click());

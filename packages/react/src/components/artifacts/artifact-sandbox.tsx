@@ -182,6 +182,14 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   };
   // A failed page shows Retry in its body as the one action.
   const [pageFailed, setPageFailed] = useState(false);
+  // Without its reload and full-screen buttons the bar may have nothing left.
+  const toolbarEmpty =
+    pageFailed &&
+    !focused &&
+    !props.toolbarStart &&
+    props.showTitle === false &&
+    props.showLiveStatus === false;
+  const toolbarHidden = (props.showToolbar === false && !focused) || toolbarEmpty;
   const frameKey = `${reloadKey}:${props.reloadToken ?? 0}:${props.frameKey ?? ""}`;
   // New HTML is a new page: count it, rather than keying on the HTML itself.
   const pageRef = useRef({ html: props.html, page: 0 });
@@ -240,10 +248,10 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       <div
         data-artifact-toolbar
         data-window-drag={focused || undefined}
-        hidden={props.showToolbar === false && !focused}
+        hidden={toolbarHidden}
         className={cn(
           "flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-surface/95 px-3 sm:px-4",
-          props.showToolbar === false && !focused && "hidden",
+          toolbarHidden && "hidden",
         )}
       >
         <div className="flex min-w-0 items-center gap-2.5">
