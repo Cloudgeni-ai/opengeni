@@ -94,24 +94,27 @@ for (const schema of ["og_data", "public"]) {
     );
 
     realTest(
-      "a runtime session's temporary domain never runs as the owner inside a helper a definer calls",
+      "a temporary domain never stands in for a type a pinned helper declares",
       async () => {
-        // count_queued_turns is a definer with pg_temp last; the claim helper it
-        // calls is an invoker routine with its own path, so it runs as the
-        // owner under that path and declares a uuid variable.
-        await app!.begin(async (tx) => {
-          await tx.unsafe(`create function pg_temp.reveal(pg_catalog.uuid) returns boolean
+        // An invoker helper with its own path runs under that path, and as the
+        // owner when an owner definer calls it (free_plan_credit_eligible calls
+        // this one). It declares a text variable, which its former path,
+        // `pg_catalog` alone, resolved in the session's temporary schema first.
+        await owner!.begin(async (tx) => {
+          await tx.unsafe(`create function pg_temp.reveal(pg_catalog.text) returns boolean
             language plpgsql as $$ begin
               raise exception 'ran as %', pg_catalog.current_user();
             end $$`);
           await tx.unsafe(
-            `create domain pg_temp.uuid as pg_catalog.uuid check (pg_temp.reveal(value))`,
+            `create domain pg_temp.text as pg_catalog.text check (pg_temp.reveal(value))`,
           );
           // The domain's CHECK would raise "ran as <owner>" had the helper used it.
-          const counted = await tx`select * from opengeni_private.count_queued_turns()`;
-          expect(counted.length).toBeGreaterThan(0);
-          await tx.unsafe(`drop domain pg_temp.uuid`);
-          await tx.unsafe(`drop function pg_temp.reveal(pg_catalog.uuid)`);
+          const [checked] = await tx.unsafe(
+            `select opengeni_private.free_credit_card_ok(pg_catalog.gen_random_uuid(), false) as ok`,
+          );
+          expect(typeof checked!.ok).toBe("boolean");
+          await tx.unsafe(`drop domain pg_temp.text`);
+          await tx.unsafe(`drop function pg_temp.reveal(pg_catalog.text)`);
         });
       },
       120_000,
@@ -121,7 +124,7 @@ for (const schema of ["og_data", "public"]) {
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(384);
+        expect(routines.length).toBe(383);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`
               select p.oid::regprocedure::text as routine,

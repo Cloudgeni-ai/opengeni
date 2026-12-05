@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- Pin pg_temp last on the search_path of older routines owned by the
--- migration owner: 233 SECURITY DEFINER routines and 151 invoker helpers and
+-- migration owner: 233 SECURITY DEFINER routines and 150 invoker helpers and
 -- trigger functions. Unless pg_temp is listed last, PostgreSQL resolves table,
 -- view and type names in the calling session's temporary schema first. A
 -- session that can create temporary objects could then put its own table,
@@ -29,12 +29,14 @@
 -- blocking the release; the guard test keeps the migrated catalog in line.
 --
 -- Rolling deploys: readiness in the production baseline, live production,
--- staging and every main revision since the baseline accepts the new path of
--- each routine listed here (runtime-posture-compatibility-postgres.test.ts
--- runs the baseline's and live production's checks against this schema; the
--- others were checked by hand). Those releases still require exactly `pg_catalog`
--- for 44 definers (maintenance probes, due checks and capability predicates)
--- and two helpers, so those are not listed: this release's readiness accepts
+-- staging, every main revision since the baseline and the maintenance-claim
+-- release before this one (1800-1857) accepts the new path of each routine
+-- listed here (runtime-posture-compatibility-postgres.test.ts runs the
+-- baseline's and live production's checks against this schema; the others
+-- were checked the same way by hand). Those releases still require exactly
+-- `pg_catalog` for 44 definers (maintenance probes, due checks and capability
+-- predicates) and three helpers, among them maintenance_claim_open(text), so
+-- those are not listed: this release's readiness accepts
 -- both forms, and a later migration pins them once production runs it
 -- (OWNER_ROUTINES_TEMP_PATH_PENDING in owner-rls-definers-reviewed.ts).
 DO $migration$
@@ -345,7 +347,6 @@ DECLARE
     'opengeni_private.insights_usage_payer(text,text)',
     'opengeni_private.keep_subscription_codex_cutover_identity()',
     'opengeni_private.list_continuable_sessions(uuid,uuid)',
-    'opengeni_private.maintenance_claim_open(text)',
     'opengeni_private.mark_session_activity_pending()',
     'opengeni_private.model_context_contributions_valid(jsonb)',
     'opengeni_private.no_reply_text_v1(text)',

@@ -274,6 +274,7 @@ export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "opengeni_private.list_stale_compute_sandbox_enrollments(uuid)",
   "opengeni_private.list_subscription_plan_maintenance_accounts(integer)",
   "opengeni_private.maintenance_claim_active(text,text)",
+  "opengeni_private.maintenance_claim_open(text)",
   "opengeni_private.maintenance_probe_browser_sessions_sync()",
   "opengeni_private.maintenance_probe_enrollments_sync()",
   "opengeni_private.maintenance_probe_output_runner_eligible_v1(uuid,uuid,text)",
