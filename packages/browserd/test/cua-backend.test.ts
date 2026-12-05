@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   CUA_DESKTOP_TOOLS,
+  CUA_LINUX_DESKTOP_TOOLS,
   CUA_WINDOWS_DESKTOP_TOOLS,
   parseSecretReference,
   referenceKey,
@@ -953,6 +954,139 @@ describe("CUA desktop boundary", () => {
       expect(fixture.calls.filter((call) => call.name === "get_cursor_position")).toHaveLength(2);
     } finally {
       refusedSession = null;
+      await backend.close();
+    }
+  });
+
+  test("native pixels read before a pointer action on the window wait for a new native read", async () => {
+    const fixture = new Fixture();
+    fixture.listToolsJson = async () => JSON.stringify({ tools: CUA_DESKTOP_TOOLS });
+    const original = fixture.callTool.bind(fixture);
+    // Native results carry their MCP content; CUA keeps each session's own
+    // frame of a window, so it accepts the old pixels itself.
+    fixture.callTool = async (name, json) => {
+      const response = await original(name, json);
+      return {
+        ...response,
+        rawJson: JSON.stringify({
+          content: [],
+          structuredContent: JSON.parse(response.structuredJson ?? "{}"),
+        }),
+      };
+    };
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    const native = (tool: string, args: Record<string, unknown>) => ({
+      operationId: crypto.randomUUID(),
+      tool,
+      arguments: { pid: 42, window_id: 1, ...args },
+    });
+    const clicks = () => fixture.calls.filter((call) => call.name === "click").length;
+    try {
+      const target = (await backend.targets())[0]!;
+      const read = native("get_window_state", { include_screenshot: true });
+      expect((await backend.callNative(read)).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+      expect(clicks()).toBe(1);
+
+      const observation = await backend.observe(target.id);
+      const frame = await backend.capture(target.id);
+      await backend.dispatch({
+        targetId: target.id,
+        expectedTargetGeneration: observation.target.targetGeneration,
+        expectedObservationId: observation.observationId,
+        expectedFrameId: frame.frameId,
+        action: { type: "pointer", action: "click", frameId: frame.frameId, x: 20, y: 20 },
+      });
+      expect(clicks()).toBe(2);
+
+      for (const stale of [
+        native("click", { x: 10, y: 10 }),
+        native("zoom", { x1: 0, y1: 0, x2: 40, y2: 30 }),
+        native("click", { from_zoom: true, x: 5, y: 5 }),
+        native("run_steps", { steps: [{ tool: "click", args: { x: 10, y: 10 } }] }),
+        {
+          ...native("drag", { from_x: 1, from_y: 1, to_x: 9, to_y: 9 }),
+          arguments: { pid: 42, from_x: 1, from_y: 1, to_x: 9, to_y: 9 },
+        },
+      ])
+        await expect(backend.callNative(stale)).rejects.toMatchObject({
+          code: "frame_stale",
+          dispatched: false,
+          message: expect.stringContaining("get_window_state(pid:42"),
+        });
+      expect(clicks()).toBe(2);
+      expect(fixture.calls.some((call) => ["zoom", "drag", "run_steps"].includes(call.name))).toBe(
+        false,
+      );
+      // Desktop pixels and element tokens do not use the window's screenshot.
+      expect(
+        (await backend.callNative(native("click", { x: 10, y: 10, scope: "desktop" }))).outcome,
+      ).toBe("completed");
+      expect((await backend.callNative(native("click", { element_token: "s1:0" }))).outcome).toBe(
+        "completed",
+      );
+      // A read without a screenshot does not renew the pixels; one with does.
+      await backend.callNative(native("get_window_state", { include_screenshot: false }));
+      await expect(backend.callNative(native("click", { x: 10, y: 10 }))).rejects.toMatchObject({
+        code: "frame_stale",
+      });
+      expect((await backend.callNative(native("get_window_state", {}))).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+    } finally {
+      await backend.close();
+    }
+  });
+
+  test("on Linux a read of the pid alone renews its windows' pixels; a display-only read does not", async () => {
+    const fixture = new Fixture();
+    fixture.listToolsJson = async () => JSON.stringify({ tools: CUA_LINUX_DESKTOP_TOOLS });
+    const original = fixture.callTool.bind(fixture);
+    fixture.callTool = async (name, json) => {
+      const response = await original(name, json);
+      return {
+        ...response,
+        rawJson: JSON.stringify({
+          content: [],
+          structuredContent: JSON.parse(response.structuredJson ?? "{}"),
+        }),
+      };
+    };
+    const backend = await CuaComputerBackend.open(fixture, "linux");
+    const native = (tool: string, args: Record<string, unknown>) => ({
+      operationId: crypto.randomUUID(),
+      tool,
+      arguments: { pid: 42, ...args },
+    });
+    try {
+      const target = (await backend.targets())[0]!;
+      const observation = await backend.observe(target.id);
+      const frame = await backend.capture(target.id);
+      await backend.dispatch({
+        targetId: target.id,
+        expectedTargetGeneration: observation.target.targetGeneration,
+        expectedObservationId: observation.observationId,
+        expectedFrameId: frame.frameId,
+        action: { type: "pointer", action: "click", frameId: frame.frameId, x: 20, y: 20 },
+      });
+      const click = native("click", { x: 10, y: 10 });
+      await expect(backend.callNative(click)).rejects.toMatchObject({
+        code: "frame_stale",
+        message: expect.stringContaining("get_window_state(pid:42)"),
+      });
+      await backend.callNative(native("get_window_state", { display_only: true }));
+      await expect(backend.callNative(native("click", { x: 10, y: 10 }))).rejects.toMatchObject({
+        code: "frame_stale",
+      });
+      // The read the refusal asks for, by pid alone, renews the pixels.
+      expect((await backend.callNative(native("get_window_state", {}))).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+    } finally {
       await backend.close();
     }
   });
