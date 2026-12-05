@@ -250,14 +250,14 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 // Routines the owner owns (definers, and invoker helpers and trigger functions
 // that pin a path) whose search_path is still exactly `pg_catalog`, without
 // pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
-// releases before 1858_owner_routines_temp_schema_last requires that exact path
+// releases before 1866_owner_routines_temp_schema_last requires that exact path
 // for these due checks, capability predicates and one helper, so a rolling
 // migration cannot change it yet (issue #8523); readiness since then accepts
 // `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Once both
 // scripts/runtime-posture-baseline.json and production's live revision include
 // pinsCatalogSearchPath, pin them with one rolling migration and delete this
 // list. Have that migration sweep every owner routine whose path still lacks
-// pg_temp last, not only these, so an install where 1858 left one alone with a
+// pg_temp last, not only these, so an install where 1866 left one alone with a
 // warning gets a second pass. Never add an entry.
 export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "<data>.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)",

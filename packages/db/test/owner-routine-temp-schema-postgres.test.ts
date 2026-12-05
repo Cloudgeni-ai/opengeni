@@ -9,7 +9,7 @@ import {
 
 // A routine the migration owner owns resolves table, view and type names in
 // the calling session's temporary schema first unless its search_path lists
-// pg_temp last (1858_owner_routines_temp_schema_last). The runtime role keeps PUBLIC's TEMPORARY privilege, so
+// pg_temp last (1866_owner_routines_temp_schema_last). The runtime role keeps PUBLIC's TEMPORARY privilege, so
 // a runtime session could otherwise put its own table in place of one an owner
 // definer reads, or its own domain, whose CHECK runs any function, in place of
 // a type a definer or a helper running inside one uses, and have the owner run
@@ -19,7 +19,7 @@ import {
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const forged = "00000000-0000-4000-8000-00000000f0f0";
 const MIGRATION = readFileSync(
-  resolve(import.meta.dir, "../drizzle/1858_owner_routines_temp_schema_last.sql"),
+  resolve(import.meta.dir, "../drizzle/1866_owner_routines_temp_schema_last.sql"),
   "utf8",
 );
 
@@ -160,7 +160,7 @@ for (const schema of ["og_data", "public"]) {
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(500);
+        expect(routines.length).toBe(501);
         expect(CATALOG_SCHEMA.size).toBe(20);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`

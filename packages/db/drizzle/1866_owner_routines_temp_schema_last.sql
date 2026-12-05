@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- Pin pg_temp last on the search_path of older routines owned by the
--- migration owner: 233 SECURITY DEFINER routines, 150 invoker helpers and
+-- migration owner: 233 SECURITY DEFINER routines, 151 invoker helpers and
 -- trigger functions that pin a path, 97 PL/pgSQL invoker routines that pin
 -- none, and 20 maintenance-probe routines (below). Unless pg_temp is listed
 -- last, PostgreSQL resolves table,
@@ -425,6 +425,7 @@ DECLARE
     '{{schema}}.enforce_subscription_refresh_generation()',
     '{{schema}}.fence_background_command_launch_identity()',
     '{{schema}}.guard_agent_instructions_claim_protocol()',
+    '{{schema}}.guard_api_key_capacity_claim_protocol()',
     '{{schema}}.guard_billing_auto_top_up()',
     '{{schema}}.guard_meeting_summary_session_shape()',
     '{{schema}}.guard_org_agent_claim_protocol()',
