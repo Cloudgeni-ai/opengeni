@@ -495,9 +495,17 @@ describe("scheduled-task agent configuration (real PostgreSQL)", () => {
       creatorPolicy: null,
     });
     const { session, accepted } = await dispatchGeneratedSession(grant, task.id);
+    // The Skills the chat carries: its workspace's shared set when it names
+    // one, else the inline value (rows written before sets).
     const [row] = await shared!.admin<
       Array<{ memory_scope: string; agent_access: string; skills: unknown }>
-    >`select memory_scope, agent_access, skills from sessions where id = ${session.id}`;
+    >`select session.memory_scope, session.agent_access,
+        coalesce(skill_set.skills, session.skills) as skills
+      from sessions session
+      left join session_skill_sets skill_set
+        on skill_set.workspace_id = session.workspace_id
+        and skill_set.digest = session.skill_set_digest
+      where session.id = ${session.id}`;
     expect(row).toMatchObject({ memory_scope: "off", agent_access: "session", skills });
     const servers = await shared!.admin<Array<{ server_id: string; url: string }>>`
       select server_id, url from session_mcp_servers where session_id = ${session.id}`;
