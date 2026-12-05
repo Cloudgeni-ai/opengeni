@@ -19,10 +19,23 @@ import { OWNER_ROUTINES_TEMP_PATH_PENDING } from "./fixtures/owner-rls-definers-
 // helpers that pin no path resolve names with their caller's, so the
 // migration qualifies theirs too: on installs whose owner does not bypass row
 // security, a row a policy checks inside one of these routines inlines them.
+// The helpers used by constraints and other policies are covered by the
+// guard (owner-rls-definer-guard), not exercised here.
+//
+// 1868_subscription_connection_lifecycle_policies_name_routine_by_schema
+// closes a related lookup: two policies admitted whoever owns the routine
+// to_regprocedure found through the caller's path.
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const MIGRATION = readFileSync(
   resolve(import.meta.dir, "../drizzle/1867_owner_definer_bodies_name_types_by_schema.sql"),
+  "utf8",
+);
+const POLICY_MIGRATION = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../drizzle/1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql",
+  ),
   "utf8",
 );
 // (routine, original, replacement, count) rows from the migration.
@@ -237,6 +250,80 @@ for (const schema of ["og_data", "public"]) {
         expect(await routines()).toEqual(fixed);
       },
       180_000,
+    );
+
+    realTest(
+      "a routine a runtime session creates on its own path never passes the subscription connection lifecycle policies",
+      async () => {
+        const policies = () => owner!<{ name: string; qual: string }[]>`
+          select polname::text as name, pg_get_expr(polqual, polrelid) as qual
+          from pg_policy
+          where polrelid = 'subscription_connections'::regclass
+            and polname::text like 'subscription_connections_membership_lifecycle%'
+          order by 1`;
+        const fixed = await policies();
+        expect(fixed.length).toBe(2);
+        const qualified = `'${schema}.finalize_organization_retention_deletion(pg_catalog.uuid,pg_catalog.uuid,pg_catalog.uuid,pg_catalog.text)'::text`;
+        expect(fixed.every((policy) => policy.qual.includes(qualified))).toBe(true);
+
+        // Another tenant's connection, and a schema the runtime role may create
+        // in (as PUBLIC may in `public` on clusters created before PostgreSQL 15).
+        const space = `lifecycle_shadow_${schema}`;
+        const id = "00000000-0000-4000-8000-00000000c0c0";
+        await database!.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx.unsafe(`insert into ${schema}.subscription_connections
+              (id, account_id, provider, credential_encrypted)
+            values ('${id}', gen_random_uuid(), 'codex', 'x')`);
+        });
+        await database!.admin.unsafe(`create schema ${space}`);
+        await database!.admin.unsafe(`grant usage, create on schema ${space} to opengeni_app`);
+        const visible = async (): Promise<number> => {
+          const app = postgres(database!.appUrl, { max: 1, onnotice: () => {} });
+          try {
+            return await app.begin(async (tx) => {
+              await tx.unsafe(`create or replace function ${space}.finalize_organization_retention_deletion(
+                  uuid, uuid, uuid, text) returns void language sql as ''`);
+              await tx.unsafe(`set local search_path = ${space}, ${schema}`);
+              await tx`select set_config('opengeni.organization_tenancy_lifecycle',
+                'organization_membership_lifecycle', true)`;
+              const [row] = await tx<{ count: number }[]>`
+                select count(*)::int as count from subscription_connections where id = ${id}`;
+              return row!.count;
+            });
+          } finally {
+            await app.end();
+          }
+        };
+        try {
+          expect(await visible()).toBe(0);
+
+          // With the old unqualified lookup, the runtime role's own function
+          // admits it to another tenant's row.
+          for (const policy of fixed) {
+            await owner!.unsafe(
+              `alter policy ${policy.name} on subscription_connections using (${policy.qual.replace(
+                qualified,
+                "'finalize_organization_retention_deletion(uuid,uuid,uuid,text)'::text",
+              )})`,
+            );
+          }
+          expect(await visible()).toBe(1);
+
+          await owner!.unsafe(POLICY_MIGRATION);
+          expect(await policies()).toEqual(fixed);
+          expect(await visible()).toBe(0);
+          // A rerun changes nothing.
+          await owner!.unsafe(POLICY_MIGRATION);
+          expect(await policies()).toEqual(fixed);
+        } finally {
+          await database!.admin.unsafe(`drop schema ${space} cascade`);
+          await database!.admin.unsafe(
+            `delete from ${schema}.subscription_connections where id = '${id}'`,
+          );
+        }
+      },
+      120_000,
     );
   });
 }

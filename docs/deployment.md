@@ -54,7 +54,7 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
-## Owner routines and the caller's temporary schema (1866, 1867)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868)
 
 Both migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
@@ -69,6 +69,13 @@ which resolve names with their caller's path. Signatures, grants, owners,
 settings and results do not change. A routine whose installed body differs
 from what the migration expects is left alone with a warning; check the
 migration log for `left alone`.
+
+`1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
+makes two `subscription_connections` policies look up the lifecycle routine
+whose owner they admit by schema and argument types. Before, a runtime session
+that could create in a schema on its own path could create a same-named
+function there and read or delete other tenants' connections. Like 1867, it
+leaves a changed policy alone with a warning.
 
 Opengeni does not revoke PUBLIC's TEMPORARY privilege or, on clusters created
 before PostgreSQL 15, PUBLIC's CREATE on schema `public`. In an embedded
