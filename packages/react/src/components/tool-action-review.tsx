@@ -23,6 +23,7 @@ import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { reviewFacts } from "../approval-review-model";
+import { DiffView } from "../ui/diff-view";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
   DecisionActions,
@@ -361,6 +362,8 @@ function ReviewFacts({
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   </button>
+                ) : countedChange(review, field) ? (
+                  <ChangeCount text={field.preview} />
                 ) : (
                   <SecretRefText text={field.preview} />
                 )}
@@ -381,20 +384,109 @@ function ReviewFacts({
   );
 }
 
+/** "+6 −2 lines", "+1 item", "−3 lines": how much a field's text changes. */
+const CHANGE_COUNT = /^(\+[\d,]+)?(?: ?(−[\d,]+))? (lines?|items?)$/u;
+
+/** A card line that counts one of the review's own text or list changes. */
+const countedChange = (review: ToolActionReview, field: { label: string; preview: string }) =>
+  CHANGE_COUNT.test(field.preview) &&
+  /\d/.test(field.preview) &&
+  (review.changes ?? []).some(
+    (change) => change.format !== "value" && change.label === field.label,
+  );
+
+/** A change count with its additions and removals in the diff's colours. */
+function ChangeCount({ text }: { text: string }) {
+  const [, added, removed, unit] = CHANGE_COUNT.exec(text) ?? [];
+  return (
+    <span className="tabular-nums">
+      {added ? <span className="text-og-status-idle">{added}</span> : null}
+      {added && removed ? " " : null}
+      {removed ? <span className="text-og-danger">{removed}</span> : null}{" "}
+      <span className="text-og-fg-muted">{unit}</span>
+    </span>
+  );
+}
+
+/** The record changed after the version the update expects. */
+function ChangedSinceNotice() {
+  const t = useOpenGeniText();
+  return (
+    <div
+      role="status"
+      className="flex min-w-0 items-start gap-2 text-og-sm leading-relaxed"
+      data-og-review-stale=""
+    >
+      <CircleAlertIcon
+        className="mt-[0.2em] size-4 shrink-0 text-og-status-waiting"
+        aria-hidden="true"
+      />
+      <p className="m-0 min-w-0">
+        <span className="font-medium text-og-fg">
+          {t("toolActionReview.changedSinceRequested")}
+        </span>
+        <span className="block text-og-fg-muted">
+          {t("toolActionReview.changedSinceRequestedDetail")}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
+
+/** A short value's change as two lines: what it is now, then what it becomes. */
+const valueLines = (change: ReviewChange) => [
+  ...(change.before !== null ? [{ kind: "removed" as const, text: change.before }] : []),
+  ...(change.after !== null ? [{ kind: "added" as const, text: change.after }] : []),
+];
+
+/**
+ * What an update changes, one field at a time: long text and lists as a line
+ * diff with unchanged runs folded, short values as old and new lines.
+ */
+export function ToolReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
+      {changes.map((change) => (
+        <DiffView
+          key={change.key}
+          title={change.label}
+          lines={change.format === "value" ? valueLines(change) : undefined}
+          before={change.before ?? ""}
+          after={change.after ?? ""}
+          format={change.format === "text" ? "markdown" : "text"}
+          hideStats={change.format === "value"}
+          size="sm"
+          context={2}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function DeclineButton({
   busy,
   submitting,
   label,
   onClick,
+  primary = false,
 }: {
   busy: boolean;
   submitting: boolean;
   label?: string | undefined;
   onClick: () => void;
+  /** Leads the row, when declining is the expected answer. */
+  primary?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
   return (
-    <DecisionButton kind="secondary" disabled={busy} busy={submitting} onClick={onClick}>
+    <DecisionButton
+      kind={primary ? "primary" : "secondary"}
+      disabled={busy}
+      busy={submitting}
+      onClick={onClick}
+    >
       {submitting ? t("toolActionReview.declining") : (label ?? t("toolActionReview.decline"))}
     </DecisionButton>
   );
@@ -497,11 +589,12 @@ export function ToolActionReviewCard({
                 submitting={submitting === "reject"}
                 label={rejectLabel}
                 onClick={onReject!}
+                primary={Boolean(review.changedSinceRequested)}
               />
             ) : null}
             {canApprove ? (
               <DecisionButton
-                kind="primary"
+                kind={review.changedSinceRequested ? "secondary" : "primary"}
                 disabled={busy}
                 busy={submitting === "approve"}
                 onClick={onApprove}
@@ -526,6 +619,11 @@ export function ToolActionReviewCard({
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {t("toolActionReview.onlyYouCanApprove")}
         </p>
+      ) : null}
+      {actionable && review.changedSinceRequested ? (
+        <div className="mb-3">
+          <ChangedSinceNotice />
+        </div>
       ) : null}
       <ReviewFacts
         review={review}
@@ -561,6 +659,12 @@ export function ToolActionReviewDetails({
   manageFocus?: boolean;
 }) {
   const t = useOpenGeniText();
+  // An update leads with what it changes; the values sent stay one tap away.
+  const changes = initialPath === "" ? (review.changes ?? []) : [];
+  const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
+  // Open while some fields it sets show only as sent, until the person toggles it.
+  const [sentToggled, setSentToggled] = useState<boolean | null>(null);
+  const showSent = sentToggled ?? (changes.length === 0 || otherFields.length > 0);
   const [path, setPath] = useState(initialPath);
   const [trail, setTrail] = useState<Array<{ path: string; label: string }>>([]);
   const [offset, setOffset] = useState(0);
@@ -625,20 +729,69 @@ export function ToolActionReviewDetails({
         <ArrowLeftIcon className="size-4" aria-hidden="true" />
         {t("toolActionReview.backToReview")}
       </button>
-      <h2
-        ref={heading}
-        tabIndex={-1}
-        className="m-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
-      >
-        {toolActionTitle(t, review.toolName) ?? review.title}
-      </h2>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <h2
+          ref={heading}
+          tabIndex={-1}
+          className="m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+        >
+          {toolActionTitle(t, review.toolName) ?? review.title}
+        </h2>
+        {review.changeKind === "create" || review.changeKind === "delete" ? (
+          <span
+            className={cn(
+              "inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-og-xs font-medium",
+              review.changeKind === "create"
+                ? "border-og-status-idle/40 text-og-status-idle"
+                : "border-og-danger/40 text-og-danger",
+            )}
+            data-og-review-change-kind={review.changeKind}
+          >
+            {review.changeKind === "create"
+              ? t("toolActionReview.changeKind.create")
+              : t("toolActionReview.changeKind.delete")}
+          </span>
+        ) : null}
+      </div>
       {review.accountLabel ? (
         <p className="m-0 mt-1 text-og-sm text-og-fg-muted">{review.accountLabel}</p>
       ) : null}
       <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
-        {t("toolActionReview.theExactValuesSavedFor")}
+        {changes.length > 0
+          ? t("toolActionReview.whatChanges")
+          : t("toolActionReview.theExactValuesSavedFor")}
       </p>
-      {trail.length > 0 ? (
+      {changes.length > 0 ? (
+        <div className="mt-4 flex min-w-0 flex-col gap-4">
+          {review.status === "pending" && review.changedSinceRequested ? (
+            <ChangedSinceNotice />
+          ) : null}
+          <ToolReviewChanges changes={changes} />
+          {otherFields.length > 0 ? (
+            <p className="m-0 text-og-sm text-og-fg-muted" data-og-review-other-fields="">
+              {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+            </p>
+          ) : null}
+          <div>
+            <button
+              type="button"
+              aria-expanded={showSent}
+              onClick={() => setSentToggled(!showSent)}
+              className={linkButton}
+              data-og-review-sent-toggle=""
+            >
+              {showSent
+                ? t("toolActionReview.hideSentValues")
+                : t("toolActionReview.showSentValues")}
+              <ChevronRightIcon
+                className={cn("size-3.5 shrink-0 transition-transform", showSent && "rotate-90")}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {!showSent ? null : trail.length > 0 ? (
         <button
           type="button"
           className="mt-3 inline-flex min-h-11 items-center gap-1.5 text-og-sm text-og-fg-muted underline underline-offset-4 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
@@ -648,7 +801,7 @@ export function ToolActionReviewDetails({
           {t("toolActionReview.backTo")} {trail.at(-1)?.label ?? t("toolActionReview.allValues")}
         </button>
       ) : null}
-      {error ? (
+      {!showSent ? null : error ? (
         <div role="alert" className="mt-4 py-4 text-og-sm">
           {t("toolActionReview.couldnTLoadTheseDetails")}{" "}
           <button

@@ -13,8 +13,20 @@ import {
   toolReviewFields,
   type ToolReviewStatus,
   decodeReviewArguments,
+  toolReviewChanges,
+  toolReviewChangedSinceRequested,
+  toolReviewOtherFields,
+  toolReviewChangeSummary,
+  TOOL_REVIEW_CHANGED,
+  type ToolReviewChange,
 } from "@opengeni/contracts";
-import { findAppAction } from "@opengeni/contracts/app-actions";
+import {
+  appActionCallPathIds,
+  appActionChangeKind,
+  appActionTargetParameter,
+  findAppAction,
+} from "@opengeni/contracts/app-actions";
+import { resolveAppActionTargets } from "./app-action-targets";
 import { type Database, withRlsContext } from "./database";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
@@ -405,6 +417,33 @@ export async function getToolActionReview(
     accountOwner === viewerSubjectId &&
     request.reviewArguments !== null &&
     (await sessionSharedWithWorkspace(db, scope));
+  // What an update changes, against the values read when it was requested
+  // (as the person who asked), and whether the record moved on since. The
+  // person it was read as always sees it again as it was; another person
+  // only while they can see the record themselves.
+  const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
+  const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
+  const before = context?.before;
+  const computed = appAction ? toolReviewChanges(parsed?.body, before) : [];
+  const readAsViewer = viewerSubjectId !== undefined && before?.subjectId === viewerSubjectId;
+  // Already stale by its own snapshot: no read changes that.
+  const staleWhenAsked = toolReviewChangedSinceRequested(parsed?.body, before);
+  const live =
+    computed.length > 0 &&
+    viewerSubjectId !== undefined &&
+    (!readAsViewer || (waiting && before?.revision !== undefined && !staleWhenAsked))
+      ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
+      : undefined;
+  // Without a person looking (a Slack thread, an API key), nobody's access
+  // is known: the card's saved counts and "Changed" are all it says.
+  const visible = computed.length > 0 && (readAsViewer || live?.visible === true);
+  const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
+  const changes = checked?.success ? (checked.data ?? []) : [];
+  const otherFields = changes.length > 0 ? toolReviewOtherFields(parsed?.body, before) : [];
+  const changedSinceRequested =
+    changes.length > 0 &&
+    toolReviewChangedSinceRequested(parsed?.body, before, waiting ? live?.revision : undefined);
+  const reviewFields = toolReviewFields(args, context, request.toolName);
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -425,7 +464,10 @@ export async function getToolActionReview(
           }),
         }
       : {}),
-    ...toolReviewFields(args, context, request.toolName),
+    ...reviewFields,
+    // The card's saved lines say only "Changed" for a short value; this
+    // viewer may see what it changes from and to.
+    ...(changes.length > 0 ? { fields: withChangeValues(reviewFields.fields, changes) } : {}),
     ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
@@ -445,8 +487,57 @@ export async function getToolActionReview(
     ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
       ? { accessNeeded: context.accessNeeded }
       : {}),
+    ...(changes.length > 0 ? { changes } : {}),
+    ...(otherFields.length > 0 ? { otherFields } : {}),
+    ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
+    ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
   });
+}
+
+/** Card lines that say only "Changed", with the change's old and new value. */
+function withChangeValues<Field extends { label: string; preview: string }>(
+  fields: readonly Field[],
+  changes: readonly ToolReviewChange[],
+): Field[] {
+  return fields.map((field) => {
+    const change =
+      field.preview === TOOL_REVIEW_CHANGED
+        ? changes.find((entry) => entry.format === "value" && entry.label === field.label)
+        : undefined;
+    return change ? { ...field, preview: toolReviewChangeSummary(change) } : field;
+  });
+}
+
+/**
+ * Whether the viewer can see an app action's target now, and its version,
+ * read with their own access and without the values an approval compares;
+ * undefined when it can't be read, so nothing is shown or claimed.
+ */
+async function appActionTargetForViewer(
+  db: Database,
+  scope: ReviewScope,
+  viewerSubjectId: string,
+  args: Record<string, unknown> | null,
+): Promise<{ visible: boolean; revision: string | undefined } | undefined> {
+  const call = appActionCallPathIds(args, scope.workspaceId);
+  const parameter = call ? appActionTargetParameter(call.entry) : undefined;
+  if (!parameter) return undefined;
+  const targets = await resolveAppActionTargets(
+    db,
+    {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: viewerSubjectId,
+      timeoutMs: 1_500,
+      values: false,
+      only: parameter,
+    },
+    args,
+  ).catch(() => undefined);
+  if (!targets) return undefined;
+  const target = targets[parameter];
+  return { visible: Boolean(target?.name), revision: target?.current?.revision };
 }
 
 /**

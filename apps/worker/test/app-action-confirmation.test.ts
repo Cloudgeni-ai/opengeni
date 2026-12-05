@@ -422,3 +422,49 @@ test("a cut title never splits an emoji, and a card without facts keeps no old o
   expect(Buffer.from(title, "utf8").toString("utf8")).toBe(title);
   expect(seen[0]!.call.reviewContext).not.toHaveProperty("targetFacts");
 });
+
+test("an agent update's card says what changes and saves the values it changes from", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  const instructions = "Build Opengeni.\n\n## Principles\n- Never break production.";
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: {
+        kind: "agent",
+        name: "Engineer",
+        facts: [{ label: "Created", value: "3 Dec 2026" }],
+        current: {
+          values: { name: "Engineer", instructions, memoryEnabled: false },
+          revision: "3",
+        },
+      },
+    }),
+    cards,
+  });
+  await hooks.prepare(
+    appCall("call-1", {
+      id: "updateAgent",
+      pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+      body: {
+        expectedVersion: 3,
+        instructions: `${instructions}\n- Fix what is broken, not the symptom.`,
+      },
+    }),
+  );
+  const context = seen[0]!.call.reviewContext!;
+  expect(context.title).toBe("Update agent “Engineer”?");
+  // No lone "Created": the card says how the instructions change.
+  expect(context.targetFacts).toEqual([{ label: "Instructions", value: "+1 line" }]);
+  // Only what the call sets, never the rest of the agent.
+  // Read as the person the chat acts for, who sees it again as it was.
+  expect(context.before).toEqual({
+    values: { instructions },
+    revision: "3",
+    subjectId: "user:bendik",
+  });
+  // A resumed attempt asks with the same saved card, values included.
+  expect(cards.get("call-1")).toMatchObject({ before: { revision: "3" } });
+});
