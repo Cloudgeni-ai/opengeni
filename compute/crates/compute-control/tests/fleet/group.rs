@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use compute_control::shrink::Shrinking;
 
 use super::support::{
-    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until,
+    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until, value,
 };
 
 const GROUP: &str = "projects/p/zones/z/instanceGroupManagers/hosts";
@@ -1471,13 +1471,6 @@ async fn a_host_whose_sandbox_stays_in_use_is_not_removed() {
         !asked.iter().any(|asked| asked.starts_with("remove")),
         "{asked:?}"
     );
-}
-
-/// The value of the one sample `line` starts with, if it is there.
-fn value(text: &str, series: &str) -> Option<f64> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
-        .map(|value| value.parse().unwrap())
 }
 
 /// A host the leader removes stops renewing as its machine shuts down on

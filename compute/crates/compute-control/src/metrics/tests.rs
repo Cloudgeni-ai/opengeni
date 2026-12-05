@@ -255,6 +255,49 @@ fn a_host_its_group_removes_as_planned_reports_no_renewal_age() {
     );
 }
 
+/// Which hosts are leaving the group stands only as long as the leader's
+/// looks confirm it: a failed look, a look the leader has not repeated
+/// within [`LEAVING_FRESH_FOR`], or a look that finds the group keeps the
+/// host, each has the host's renewal age reported again.
+#[test]
+fn a_host_leaving_its_group_is_reported_again_without_a_fresh_look() {
+    let metrics = Metrics::default();
+    metrics.leads(true);
+    let mut removed = host(1, "hosts-removed", HostState::Draining);
+    removed.capacity.sandboxes = 0;
+    let hosts = [removed];
+    metrics.still([(HostId(1), Duration::from_secs(90))]);
+    let seen = |leaving: &[&str]| GroupSeen {
+        view: GroupView::default(),
+        size: 1,
+        max: 4,
+        shrink: None,
+        leaving: leaving.iter().copied().map(str::to_owned).collect(),
+    };
+    let age = |metrics: &Metrics| {
+        value(
+            &metrics.render(&hosts),
+            "compute_fleet_host_renewal_age_seconds{host_name=\"hosts-removed\"}",
+        )
+    };
+
+    metrics.group(seen(&["hosts-removed"]));
+    assert_eq!(age(&metrics), None);
+    metrics.group_failed();
+    assert_eq!(age(&metrics), Some(90.0), "after a failed look");
+
+    metrics.group(seen(&["hosts-removed"]));
+    assert_eq!(age(&metrics), None);
+    locked(&metrics.led).looked =
+        Instant::now().checked_sub(LEAVING_FRESH_FOR + Duration::from_secs(1));
+    assert_eq!(age(&metrics), Some(90.0), "past a stale look");
+
+    metrics.group(seen(&["hosts-removed"]));
+    assert_eq!(age(&metrics), None);
+    metrics.group(seen(&[]));
+    assert_eq!(age(&metrics), Some(90.0), "once the group keeps it");
+}
+
 #[test]
 fn every_replica_reports_each_host_s_registrations_and_refusals() {
     let metrics = Metrics::default();

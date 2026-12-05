@@ -111,8 +111,8 @@ pub struct GroupSeen {
     pub max: u32,
     /// How the leader's shrinking of it stands, if it shrinks it.
     pub shrink: Option<ShrinkSeen>,
-    /// Its registered hosts, by name, whose instance it is deleting or no
-    /// longer lists: on their way out of the group.
+    /// Its registered hosts, by name, whose instance it is deleting or
+    /// abandoning, or no longer lists: on their way out of the group.
     pub leaving: BTreeSet<String>,
 }
 
@@ -149,6 +149,8 @@ struct Led {
     still: BTreeMap<HostId, Duration>,
     gaps: BTreeMap<HostId, Gaps>,
     group: Option<GroupSeen>,
+    /// When the leader last looked at the group and saw it.
+    looked: Option<Instant>,
 }
 
 /// A route: its method and template.
@@ -241,12 +243,19 @@ impl Metrics {
 
     /// Notes how the host group looked when it was last sized.
     pub fn group(&self, seen: GroupSeen) {
-        locked(&self.led).group = Some(seen);
+        let mut led = locked(&self.led);
+        led.group = Some(seen);
+        led.looked = Some(Instant::now());
     }
 
-    /// Notes a sizing of the host group that failed.
+    /// Notes a sizing of the host group that failed. Which hosts are
+    /// leaving the group is then no longer known, so each is reported
+    /// again until a look sees the group.
     pub fn group_failed(&self) {
         self.group_failures.fetch_add(1, Ordering::Relaxed);
+        if let Some(group) = &mut locked(&self.led).group {
+            group.leaving.clear();
+        }
     }
 
     /// Notes whether the fleet's pointers are in the service, and how many
@@ -404,17 +413,22 @@ fn state_label(state: HostState) -> &'static str {
 }
 
 /// Whether `host` is leaving its group as planned: drained, owning no
-/// sandbox, and its instance being deleted or no longer listed by the
-/// group (`leaving`, as the leader last looked). Its renewals stop as its
-/// machine shuts down, which says nothing of a host cut off or stuck, and
-/// the leader gives it up as soon as its fence finds the instance gone
-/// ([`GaveUp::Removed`]); one that still owns a sandbox, or that its group
-/// keeps, is reported as any other.
+/// sandbox, and its instance being deleted or abandoned, or no longer
+/// listed by the group (`leaving`, as the leader last looked, within
+/// [`LEAVING_FRESH_FOR`]). Its renewals stop as its machine shuts down,
+/// which says nothing of a host cut off or stuck, and the leader gives it
+/// up as soon as its fence finds the instance gone ([`GaveUp::Removed`]);
+/// one that still owns a sandbox, or that its group keeps, is reported as
+/// any other.
 fn removed_as_planned(host: &Known, leaving: Option<&BTreeSet<String>>) -> bool {
     host.state == HostState::Draining
         && host.capacity.sandboxes == 0
         && leaving.is_some_and(|leaving| leaving.contains(&host.target.name))
 }
+
+/// How long what the leader last saw leaving the group stands without a
+/// new look: past it, a host is reported as any other.
+const LEAVING_FRESH_FOR: Duration = Duration::from_secs(60);
 
 const MIB: u64 = 1 << 20;
 
@@ -590,9 +604,10 @@ fn render_fleet(out: &mut Text, hosts: &[Known], led: &Led) {
     out.family(
         "compute_fleet_host_renewal_age_seconds",
         "gauge",
-        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed. Absent for a drained host owning no sandbox whose instance its group is deleting, which stops renewing as planned.",
+        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed. Absent for a drained host owning no sandbox whose instance its group is deleting or abandoning, which stops renewing as planned.",
     );
-    let leaving = led.group.as_ref().map(|group| &group.leaving);
+    let fresh = led.looked.is_some_and(|looked| looked.elapsed() <= LEAVING_FRESH_FOR);
+    let leaving = led.group.as_ref().filter(|_| fresh).map(|group| &group.leaving);
     for host in &counted {
         if removed_as_planned(host, leaving) {
             continue;

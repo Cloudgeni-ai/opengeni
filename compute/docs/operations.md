@@ -679,8 +679,11 @@ to hosts that offer them; other pools' teams reach none.
   `compute_fleet_host_renewal_age_seconds`: alert on that, or on
   `compute_control_give_up_failures_total`, and fence it by hand (stop
   the machine). A drained host that owns no sandbox and whose instance
-  its group is deleting, such as one the leader removes, reports no
-  renewal age: its renewals stop as its machine shuts down, as planned.
+  its group is deleting or abandoning (or no longer lists), such as one
+  the leader removes, reports no renewal age: its renewals stop as its
+  machine shuts down, as planned. That holds only while the leader's
+  looks at the group confirm it: after a failed look, or a minute without
+  one, the host's age is reported again.
 
 ## Keys and certificates
 
