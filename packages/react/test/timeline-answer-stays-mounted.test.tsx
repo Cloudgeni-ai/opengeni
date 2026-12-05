@@ -1,0 +1,124 @@
+import { expect, test } from "bun:test";
+import type { SessionEvent } from "@opengeni/sdk";
+import { MessageTimeline } from "../src";
+import { flush, registerDom, renderComponent } from "./render-hook";
+
+registerDom();
+
+// While a turn runs, its work row trails the prose; once it settles, the row
+// leads the answer. Moving the answer's DOM to get there reloads any frame in
+// it (a moved iframe gets a new window) and drops a visual's state, so the
+// answer must stay where it is and only the work row may change place.
+
+let sequence = 0;
+const START = Date.now() - 60_000;
+function event(type: string, payload: unknown, turnId: string | null = "turn-1"): SessionEvent {
+  sequence += 1;
+  return {
+    id: `stay-evt-${sequence}`,
+    workspaceId: "ws-1",
+    sessionId: "session-1",
+    sequence,
+    type,
+    payload,
+    occurredAt: new Date(START + sequence * 5_000).toISOString(),
+    turnId,
+  };
+}
+
+const ANSWER = "Here is the comparison you asked for.";
+// The visual renders as a plain frame, as the app's chat would render it.
+const renderInteractiveBlock = (block: { kind: "html" | "site"; content: string }) => (
+  <iframe sandbox="allow-scripts" title="Visual" srcDoc={block.content} />
+);
+const VISUAL = "```opengeni-html\n<button>Tick a row</button>\n```";
+
+type Shape = { name: string; work: () => SessionEvent[] };
+const shapes: Shape[] = [
+  { name: "text only", work: () => [] },
+  {
+    name: "tools, then the answer",
+    work: () => [
+      event("agent.toolCall.created", { id: "call-1", name: "web_search", arguments: {} }),
+      event("agent.toolCall.output", { id: "call-1", output: "ok" }),
+    ],
+  },
+  {
+    name: "narration and tools, then the answer",
+    work: () => [
+      event("agent.message.delta", { text: "Let me look.", messageId: "note" }),
+      event("agent.message.completed", { text: "Let me look.", messageId: "note" }),
+      event("agent.toolCall.created", { id: "call-1", name: "web_search", arguments: {} }),
+      event("agent.toolCall.output", { id: "call-1", output: "ok" }),
+    ],
+  },
+  {
+    name: "reasoning, then the answer",
+    work: () => [event("agent.reasoning.delta", { text: "The person wants a table." })],
+  },
+];
+
+for (const shape of shapes) {
+  test(`the answer keeps its DOM node when its turn settles: ${shape.name}`, async () => {
+    sequence = 0;
+    const live = [
+      event("user.message", { text: "compare them" }, null),
+      event("turn.started", {}),
+      ...shape.work(),
+      event("agent.message.delta", { text: `${ANSWER}\n\n${VISUAL}`, messageId: "answer" }),
+      event("agent.message.completed", { text: `${ANSWER}\n\n${VISUAL}`, messageId: "answer" }),
+    ];
+    const settled = [
+      ...live,
+      event("turn.completed", { output: `${ANSWER}\n\n${VISUAL}` }),
+      event("session.status.changed", { status: "idle" }, null),
+    ];
+    const view = await renderComponent(
+      <MessageTimeline
+        events={live}
+        renderInteractiveBlock={renderInteractiveBlock}
+        turnSummary={{ rolling: true }}
+      />,
+    );
+    try {
+      await flush(50);
+      const answer = [...view.container.querySelectorAll("p")].find(
+        (node) => node.textContent === ANSWER,
+      );
+      expect(answer).toBeDefined();
+      const row = answer!.closest("[data-og-group-key]")!;
+      expect(row).not.toBeNull();
+      // A browser gives a re-inserted iframe a new window and reloads it.
+      const frame = row.querySelector("iframe");
+      expect(frame).not.toBeNull();
+
+      const removed: Node[] = [];
+      const observer = new MutationObserver((records) => {
+        for (const record of records) removed.push(...record.removedNodes);
+      });
+      observer.observe(view.container, { childList: true, subtree: true });
+      await view.rerender(
+        <MessageTimeline
+          events={settled}
+          renderInteractiveBlock={renderInteractiveBlock}
+          turnSummary={{ rolling: true }}
+        />,
+      );
+      await flush(50);
+      for (const record of observer.takeRecords()) removed.push(...record.removedNodes);
+      observer.disconnect();
+
+      // Never detached, not even to be re-inserted at its new index.
+      expect(removed.some((node) => node === row || node.contains(row))).toBe(false);
+      expect(row.isConnected).toBe(true);
+      expect(removed.some((node) => node === frame || node.contains(frame))).toBe(false);
+      expect(row.querySelector("iframe")).toBe(frame);
+      // The settled order still reads work first, then the answer.
+      const status = view.container.querySelector("[data-og-exchange-status]");
+      expect(status?.getAttribute("data-og-exchange-status")).toBe("worked");
+      expect(status!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    } finally {
+      await view.unmount();
+    }
+  });
+}
