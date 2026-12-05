@@ -124,7 +124,7 @@ searches or reads these directories, at any depth:
 | Directory | Holds |
 | --- | --- |
 | `.opengeni/` | Per-session sandbox state: Codemode bearer tokens, Git credential files and bindings, delivered clients |
-| `.azure/` | The Azure CLI login cache from the sandbox's service-principal login (`HOME=/workspace`) |
+| `.azure/` | An Azure CLI sign-in kept in the home directory: a person's own `az login`, or the service-principal sign-in that releases before the `azure` profile moved it out of the workspace left there |
 | `.config/opengeni/` | A Connected Machine agent's enrollment credentials, when its working directory is its home |
 
 The rule is path exclusion at the source, never content redaction:
