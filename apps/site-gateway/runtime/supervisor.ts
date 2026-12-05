@@ -414,7 +414,9 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
           }
         }
         const drainUntil = Date.now() + drainMs;
-        while (signal !== "SIGKILL" && active && Date.now() < drainUntil && child === current) {
+        const draining = () =>
+          signal !== "SIGKILL" && Boolean(active) && Date.now() < drainUntil && child === current;
+        while (draining()) {
           await Bun.sleep(Math.min(interval, 250));
           try {
             const response = await fetch(options.probeUrl, { signal: AbortSignal.timeout(2_000) });

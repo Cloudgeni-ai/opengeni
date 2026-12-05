@@ -301,17 +301,22 @@ describe("self-hosted app runtime chart", () => {
       ...ENABLED,
       appRuntime: {
         ...ENABLED.appRuntime,
-        serverCode: { runnerToken: { value: "a-token-from-my-secret-store" } },
+        serverCode: { runnerToken: { value: "a-token-from-my-own-secret-store-0123" } },
       },
     };
     const [first, second] = [await render(values), await render(values)];
     const token = find(first.manifests, "Secret", "rt-opengeni-app-runtime-runner-token")!;
     expect(Buffer.from(token.data!.token!, "base64").toString()).toBe(
-      "a-token-from-my-secret-store",
+      "a-token-from-my-own-secret-store-0123",
     );
     const checksum = (manifests: typeof first.manifests) =>
       find(manifests, "Deployment", "rt-opengeni-app-runtime-runner")!.spec.template.metadata
         .annotations["checksum/runner-token"];
     expect(checksum(first.manifests)).toBe(checksum(second.manifests));
+    const short = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { runnerToken: { value: "short" } } },
+    });
+    expect(short.stderr).toContain("runnerToken.value must be at least 32 characters");
   });
 });

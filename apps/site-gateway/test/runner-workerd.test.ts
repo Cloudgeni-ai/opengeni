@@ -269,6 +269,26 @@ const caller :Workerd.Worker = (
     expect(Buffer.from(result.bodyBase64, "base64").toString()).toBe("slow");
   });
 
+  test("sends its headers before code that never yields has run", async () => {
+    // The gateway retries a call that failed before headers: safe only
+    // because the headers leave before the code runs.
+    const at = await startRunner({});
+    const started = performance.now();
+    const response = await post(
+      {
+        siteId: SITE,
+        run: run(
+          "const until = Date.now() + 1500; while (Date.now() < until) {} export default { fetch() { const end = Date.now() + 1500; while (Date.now() < end) {} return new Response('done'); } };",
+        ),
+      },
+      TOKEN,
+      at,
+    );
+    expect(response.status).toBe(200);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(JSON.parse(await response.text())).toMatchObject({ error: null });
+  }, 30_000);
+
   test("reports runs in progress", async () => {
     const pending = post({
       siteId: SITE,

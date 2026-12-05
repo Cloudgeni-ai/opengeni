@@ -84,7 +84,7 @@ live hints without server code.
 | `appRuntime.serverCode.isolation` | `userNamespace` | How the runner is isolated from the node: `userNamespace`, `runtimeClass` or `none` (see below) |
 | `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata`; used in place of the user namespace |
 | `appRuntime.serverCode.autoscaling.*` | off, 1–3, `600m` | An HPA for the runner, scaling at an average of 600 millicores |
-| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`), or the token itself, for the token only the gateway sends the runner. Set one when you render offline (`helm template` without `--dry-run=server`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods. After changing the token in your own Secret, restart the gateway and the runner |
+| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`, preferred), or the token itself (32 characters or more), for the token only the gateway sends the runner. Set one when you render offline (`helm template` without `--dry-run=server`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods. After changing the token in your own Secret, restart the gateway and the runner |
 | `appRuntime.serverCode.networkPolicy.enabled` | `true` | Lock the runner's network to the gateway |
 | `appRuntime.serverCode.networkPolicy.dnsEgress` | `kube-dns` pods | Where the runner may resolve the gateway's name |
 | `appRuntime.serverCode.stallSeconds` | `7` | Restart the runner when code holds it this long (6–8) |

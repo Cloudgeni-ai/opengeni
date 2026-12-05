@@ -1511,7 +1511,8 @@ appRuntime:
     # it across upgrades. That needs the cluster at render time: with helm
     # template, Argo CD or other offline renders the token would change on
     # every render (and restart both pods), so there name your own Secret
-    # with key `token` (existingSecret), or give the token as `value`.
+    # with key `token` (existingSecret, preferred: it keeps the token out of
+    # values files), or give the token as `value` (32 characters or more).
     runnerToken:
       existingSecret: ""
       value: ""

@@ -42,6 +42,9 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- /* The token only the gateway sends the runner, so nothing else in the cluster can run code there. */}}
 {{- $tokenSecret := $rt.serverCode.runnerToken.existingSecret | default (printf "%s-token" $runnerName) }}
 {{- $token := "" }}
+{{- if and $rt.serverCode.runnerToken.value (lt (len $rt.serverCode.runnerToken.value) 32) }}
+{{- fail "appRuntime.serverCode.runnerToken.value must be at least 32 characters (its hash is on the pods)" }}
+{{- end }}
 {{- if and $serverCode (not $rt.serverCode.runnerToken.existingSecret) }}
 {{- /* A value given wins; otherwise keep the live Secret's token, or make one.
 lookup finds nothing in offline renders (helm template, Argo CD), where a made
