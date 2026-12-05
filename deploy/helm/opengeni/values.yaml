@@ -1489,11 +1489,19 @@ appRuntime:
       targetCPUUtilizationPercentage: 70
     # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
     stallSeconds: 7
-    # Optional sandboxed runtime for the runner pod, for example gvisor or kata.
+    # How app server code is isolated from the node, beyond workerd's V8
+    # isolates (docs/self-hosted-app-runtime.md):
+    # - userNamespace: the runner runs in a pod user namespace (hostUsers:
+    #   false). Needs Kubernetes 1.33+, containerd 2 or CRI-O and a kernel
+    #   with idmapped mounts (for example Ubuntu 24.04 nodes); the runner
+    #   refuses to start when the pod is not in a user namespace.
+    # - runtimeClass: the runner runs under runtimeClassName (gVisor or Kata).
+    # - none: no isolation beyond workerd. Only for clusters where everyone
+    #   who can write apps is trusted.
+    isolation: userNamespace
+    # A sandboxed runtime for the runner, for example gvisor or kata. When
+    # set, it is used in place of the user namespace.
     runtimeClassName: ""
-    # null keeps the cluster default; false runs the pod in a user namespace
-    # (Kubernetes 1.33+, containerd 2 or CRI-O and a supporting kernel).
-    hostUsers: null
     networkPolicy:
       enabled: true
     resources:

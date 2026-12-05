@@ -20,12 +20,17 @@
  *   APP_SERVER_RUNNER_ADDRESS (`host:port`) turns on app server code.
  * - Runner: GATEWAY_ADDRESS (`host:port`, required); GATEWAY_HOST, the
  *   gateway's cluster-local name its relay requires (default GATEWAY_ADDRESS).
+ *   APP_RUNTIME_ISOLATION=userNamespace makes the runner refuse to start
+ *   unless the pod runs in a user namespace (Kubernetes drops `hostUsers:
+ *   false` silently on clusters that don't support it).
  * - APP_RUNTIME_STALL_MS: how long workerd may not answer before it is
  *   restarted (default 30000 for the gateway, 7000 for the runner: app code
  *   may use 5 s of CPU).
  * - APP_RUNTIME_HEALTH_PORT: the supervisor's own probe port (default 9090):
  *   `/livez` while the supervisor runs, `/readyz` while workerd answers.
  */
+
+import { readFileSync } from "node:fs";
 
 export type SupervisorOptions = {
   command: string[];
@@ -46,6 +51,33 @@ export type Supervisor = {
 };
 
 const MAX_BACKOFF_MS = 5_000;
+
+/**
+ * Whether a /proc/self/uid_map describes a user namespace that keeps the pod
+ * off the node's own users: no range may map onto host root, and the ranges
+ * may not cover every id (the identity map of the host's own namespace).
+ */
+export function inUserNamespace(uidMap: string): boolean {
+  let mapped = 0;
+  for (const line of uidMap.split("\n")) {
+    const fields = line.trim().split(/\s+/u);
+    if (fields.length !== 3) continue;
+    const outside = Number(fields[1]);
+    const length = Number(fields[2]);
+    if (!Number.isFinite(outside) || !Number.isFinite(length)) return false;
+    if (outside === 0) return false;
+    mapped += length;
+  }
+  return mapped > 0 && mapped < 4_294_967_295;
+}
+
+export const USER_NAMESPACE_MISSING =
+  "app server code is set to run in a user namespace (appRuntime.serverCode.isolation: " +
+  "userNamespace), but this pod is not in one, so the runner will not start. User namespaces " +
+  "need Kubernetes 1.33+ with containerd 2 or CRI-O on a kernel with idmapped mounts (for " +
+  "example Ubuntu 24.04 nodes). Otherwise set appRuntime.serverCode.runtimeClassName to a " +
+  "sandboxed runtime such as gvisor or kata, or set isolation: none only if everyone who can " +
+  "write apps is trusted. See docs/self-hosted-app-runtime.md.";
 
 export function startSupervisor(options: SupervisorOptions): Supervisor {
   const log = options.log ?? ((event) => console.error(JSON.stringify(event)));
@@ -158,6 +190,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
 /** The workerd command line and probe for this pod, from its environment. */
 export function supervisorOptionsFromEnv(
   env: Record<string, string | undefined>,
+  readUidMap: () => string = () => readFileSync("/proc/self/uid_map", "utf8"),
 ): SupervisorOptions {
   const mode = env.APP_RUNTIME_MODE;
   const dir = env.APP_RUNTIME_CONFIG_DIR || "/opt/opengeni-app-runtime";
@@ -195,6 +228,8 @@ export function supervisorOptionsFromEnv(
   }
   if (mode === "runner") {
     const gateway = address("GATEWAY_ADDRESS", env.GATEWAY_ADDRESS);
+    if (env.APP_RUNTIME_ISOLATION === "userNamespace" && !inUserNamespace(readUidMap()))
+      throw new Error(USER_NAMESPACE_MISSING);
     return {
       command: [
         workerd,

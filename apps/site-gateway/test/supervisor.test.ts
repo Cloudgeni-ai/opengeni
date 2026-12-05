@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startSupervisor, supervisorOptionsFromEnv, type Supervisor } from "../runtime/supervisor";
+import {
+  inUserNamespace,
+  startSupervisor,
+  supervisorOptionsFromEnv,
+  USER_NAMESPACE_MISSING,
+  type Supervisor,
+} from "../runtime/supervisor";
 
 /** A stand-in for workerd: one thread, `/hang` never yields, `/exit` exits. */
 const CHILD = `
@@ -110,5 +116,27 @@ describe("app runtime supervisor", () => {
     expect(() =>
       supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "gateway", APP_RUNTIME_STALL_MS: "5" }),
     ).toThrow("APP_RUNTIME_STALL_MS");
+  });
+
+  test("the runner refuses to start outside a user namespace when one is required", () => {
+    const hostMap = "         0          0 4294967295\n";
+    const podMap = "         0 3349544960      65536\n";
+    expect(inUserNamespace(hostMap)).toBe(false);
+    expect(inUserNamespace(podMap)).toBe(true);
+    expect(inUserNamespace("0 0 65536\n")).toBe(false);
+    expect(inUserNamespace("")).toBe(false);
+    const env = {
+      APP_RUNTIME_MODE: "runner",
+      GATEWAY_ADDRESS: "og-gw.ns.svc:8080",
+      APP_RUNTIME_ISOLATION: "userNamespace",
+    };
+    expect(() => supervisorOptionsFromEnv(env, () => hostMap)).toThrow(USER_NAMESPACE_MISSING);
+    expect(supervisorOptionsFromEnv(env, () => podMap).command[0]).toBe("/usr/local/bin/workerd");
+    // A sandboxed runtime (gVisor, Kata) or an explicit opt-out is not checked.
+    for (const isolation of ["runtimeClass", "none"])
+      expect(
+        supervisorOptionsFromEnv({ ...env, APP_RUNTIME_ISOLATION: isolation }, () => hostMap)
+          .command[0],
+      ).toBe("/usr/local/bin/workerd");
   });
 });

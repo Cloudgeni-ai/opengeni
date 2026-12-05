@@ -21,9 +21,14 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- fail "appRuntime.appOrigin (or config.OPENGENI_PUBLIC_BASE_URL) is required: the console's https origin" }}
 {{- end }}
 {{- $image := include "opengeni.image" (dict "root" . "image" $rt.image) }}
-{{- $hostUsers := $rt.serverCode.hostUsers }}
-{{- if and (ne $hostUsers nil) (not (kindIs "bool" $hostUsers)) }}
-{{- fail "appRuntime.serverCode.hostUsers must be a boolean or null" }}
+{{- $isolation := $rt.serverCode.isolation | default "userNamespace" }}
+{{- if not (has $isolation (list "userNamespace" "runtimeClass" "none")) }}
+{{- fail "appRuntime.serverCode.isolation must be userNamespace, runtimeClass or none" }}
+{{- end }}
+{{- if $rt.serverCode.runtimeClassName }}
+{{- $isolation = "runtimeClass" }}
+{{- else if eq $isolation "runtimeClass" }}
+{{- fail "appRuntime.serverCode.runtimeClassName is required with isolation: runtimeClass (for example gvisor or kata)" }}
 {{- end }}
 {{- $runnerStall := $rt.serverCode.stallSeconds | int }}
 {{- if or (lt $runnerStall 6) (gt $runnerStall 8) }}
@@ -216,11 +221,10 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 35
-      {{- if kindIs "bool" $hostUsers }}
-      hostUsers: {{ $hostUsers }}
-      {{- end }}
-      {{- with $rt.serverCode.runtimeClassName }}
-      runtimeClassName: {{ . | quote }}
+      {{- if eq $isolation "userNamespace" }}
+      hostUsers: false
+      {{- else if eq $isolation "runtimeClass" }}
+      runtimeClassName: {{ $rt.serverCode.runtimeClassName | quote }}
       {{- end }}
       securityContext:
         {{- toYaml $rt.podSecurityContext | nindent 8 }}
@@ -242,6 +246,9 @@ spec:
           env:
             - name: APP_RUNTIME_MODE
               value: runner
+            # The supervisor refuses to start workerd outside a user namespace in userNamespace mode.
+            - name: APP_RUNTIME_ISOLATION
+              value: {{ $isolation | quote }}
             - name: APP_RUNTIME_STALL_MS
               value: {{ mul ($rt.serverCode.stallSeconds | int) 1000 | quote }}
             - name: GATEWAY_ADDRESS

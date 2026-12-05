@@ -98,6 +98,9 @@ describe("self-hosted app runtime chart", () => {
     const pod = runner.spec.template.spec;
     expect(pod.automountServiceAccountToken).toBe(false);
     expect(pod.enableServiceLinks).toBe(false);
+    // Isolated by default: a pod user namespace, no sandboxed runtime needed.
+    expect(pod.hostUsers).toBe(false);
+    expect(pod.runtimeClassName).toBeUndefined();
     expect(pod.volumes).toEqual([{ name: "tmp", emptyDir: { sizeLimit: "64Mi" } }]);
     expect(pod.securityContext).toMatchObject({
       runAsNonRoot: true,
@@ -111,6 +114,7 @@ describe("self-hosted app runtime chart", () => {
     // No secret, no credentials: only its mode and where the gateway is.
     expect(env(runner)).toEqual({
       APP_RUNTIME_MODE: "runner",
+      APP_RUNTIME_ISOLATION: "userNamespace",
       APP_RUNTIME_STALL_MS: "7000",
       GATEWAY_ADDRESS: "rt-opengeni-app-runtime.og.svc:8080",
     });
@@ -124,26 +128,41 @@ describe("self-hosted app runtime chart", () => {
     ]);
   });
 
-  test("sandboxed runtime, user namespace, autoscaling and SQL-only setups", async () => {
+  test("sandboxed runtime, explicit opt-out, autoscaling and SQL-only setups", async () => {
     const sandboxed = await render({
       ...ENABLED,
       appRuntime: {
         ...ENABLED.appRuntime,
         serverCode: {
           runtimeClassName: "gvisor",
-          hostUsers: false,
           autoscaling: { enabled: true },
         },
       },
     });
     expect(sandboxed.code).toBe(0);
-    const pod = find(sandboxed.manifests, "Deployment", "rt-opengeni-app-runtime-runner")!.spec
-      .template.spec;
+    const sandboxedRunner = find(
+      sandboxed.manifests,
+      "Deployment",
+      "rt-opengeni-app-runtime-runner",
+    )!;
+    const pod = sandboxedRunner.spec.template.spec;
     expect(pod.runtimeClassName).toBe("gvisor");
-    expect(pod.hostUsers).toBe(false);
+    expect(pod.hostUsers).toBeUndefined();
+    expect(env(sandboxedRunner).APP_RUNTIME_ISOLATION).toBe("runtimeClass");
     expect(
       find(sandboxed.manifests, "HorizontalPodAutoscaler", "rt-opengeni-app-runtime-runner"),
     ).toBeTruthy();
+
+    // No isolation beyond workerd only when asked for by name.
+    const optOut = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "none" } },
+    });
+    expect(optOut.code).toBe(0);
+    const optOutRunner = find(optOut.manifests, "Deployment", "rt-opengeni-app-runtime-runner")!;
+    expect(optOutRunner.spec.template.spec.hostUsers).toBeUndefined();
+    expect(optOutRunner.spec.template.spec.runtimeClassName).toBeUndefined();
+    expect(env(optOutRunner).APP_RUNTIME_ISOLATION).toBe("none");
 
     const sqlOnly = await render({
       ...ENABLED,
@@ -181,5 +200,17 @@ describe("self-hosted app runtime chart", () => {
       appRuntime: { ...ENABLED.appRuntime, serverCode: { stallSeconds: 30 } },
     });
     expect(longStall.stderr).toContain("appRuntime.serverCode.stallSeconds must be from 6 to 8");
+    const unknownIsolation = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "off" } },
+    });
+    expect(unknownIsolation.stderr).toContain(
+      "appRuntime.serverCode.isolation must be userNamespace, runtimeClass or none",
+    );
+    const noRuntimeClass = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "runtimeClass" } },
+    });
+    expect(noRuntimeClass.stderr).toContain("appRuntime.serverCode.runtimeClassName is required");
   });
 });

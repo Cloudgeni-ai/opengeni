@@ -72,8 +72,8 @@ live hints without server code.
 | `appRuntime.gateway.persistence.size` | `5Gi` | The Site SQL volume |
 | `appRuntime.gateway.persistence.storageClassName` / `existingClaim` | cluster default | Where Site SQL lives |
 | `appRuntime.serverCode.enabled` | `true` | App server code |
-| `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata` |
-| `appRuntime.serverCode.hostUsers` | unset | `false` runs the runner in a user namespace |
+| `appRuntime.serverCode.isolation` | `userNamespace` | How the runner is isolated from the node: `userNamespace`, `runtimeClass` or `none` (see below) |
+| `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata`; used in place of the user namespace |
 | `appRuntime.serverCode.autoscaling.*` | off, 1–3 | An HPA for the runner |
 | `appRuntime.serverCode.networkPolicy.enabled` | `true` | Lock the runner's network to the gateway |
 | `appRuntime.serverCode.stallSeconds` | `7` | Restart the runner when code holds it this long (6–8) |
@@ -97,38 +97,62 @@ says so), so the code runs behind several layers:
    secrets and no service account token; it runs as a non-root user with a
    read-only root file system, no capabilities and the runtime's default
    seccomp profile.
-3. **A NetworkPolicy** lets the runner reach only the gateway (port 8080) and
-   DNS, and accept connections only from the gateway. This needs a CNI that
-   enforces NetworkPolicy (Calico, Cilium, the k3s default, Azure CNI with a
-   network policy engine).
-4. **Optional kernel isolation** for the runner:
-   - `hostUsers: false` runs it in a user namespace, so workerd is an
-     unprivileged, unmapped user on the node. It costs nothing, but needs
-     Kubernetes 1.33+, containerd 2 or CRI-O, and a kernel with idmapped
-     mounts (for example Ubuntu 24.04 nodes).
-   - `runtimeClassName: gvisor` (or `kata`) puts the runner behind a
-     user-space kernel (or a micro-VM). gVisor adds about 185 MiB of memory
-     per runner pod and about 2 ms per run; raise the runner's memory limit
-     to 768Mi with it.
+3. **Kernel isolation** for the runner, set by `appRuntime.serverCode.isolation`:
+   - `userNamespace` (the default) runs the runner in a pod user namespace
+     (`hostUsers: false`), so workerd is an unprivileged user that maps to
+     no user on the node. It costs nothing, but needs Kubernetes 1.33+,
+     containerd 2 or CRI-O, and a kernel with idmapped mounts (for example
+     Ubuntu 24.04 nodes, current AKS, GKE and EKS node images, or k3s with
+     containerd 2). Clusters that don't support user namespaces may drop the
+     setting silently, so the runner checks for itself: outside a user
+     namespace it logs why and does not start (server code runs then fail
+     with "runtime unavailable"; Site SQL and live hints keep working).
+   - `runtimeClass`, or setting `runtimeClassName: gvisor` (or `kata`),
+     puts the runner behind a user-space kernel (or a micro-VM) instead.
+     gVisor adds about 185 MiB of memory per runner pod and about 2 ms per
+     run; raise the runner's memory limit to 768Mi with it.
+   - `none` runs the runner with no isolation beyond workerd. Choose it only
+     when everyone who can write apps is trusted.
+4. **A NetworkPolicy**, as a second layer, lets the runner reach only the
+   gateway (port 8080) and DNS, and accept connections only from the
+   gateway. The first layer is workerd itself, which gives app code no
+   network at all, so the runner stays closed off on clusters that don't
+   enforce NetworkPolicy (many don't, AKS among them, unless a network
+   policy engine such as Calico, Cilium or Azure's is installed).
 
-We recommend `hostUsers: false` where the nodes support it, and gVisor or
-Kata where people outside your organization may write apps.
+We recommend the default user namespace, and gVisor or Kata where people
+outside your organization may write apps.
 
 What remains: code that escapes V8 would be inside the runner process, which
 sees the other runs on that runner while they are in flight (their code,
 requests and run tokens, until those runs end). It could not read stored app
-data, secrets, the Kubernetes API, cloud metadata or other services. One
+data or secrets, and the user namespace or sandboxed runtime keeps it off the
+node. Its network is then the pod's: with an enforcing NetworkPolicy, only
+the gateway and DNS; without one, whatever the pod network reaches, which on
+cloud clusters includes the node's metadata service (on AKS, tokens for the
+kubelet's identity). Where people outside your organization may write apps
+on a cluster that doesn't enforce NetworkPolicy, use gVisor or Kata, or
+install a network policy engine. One
 runner runs code on one thread: code that never yields delays other apps'
 runs for up to `stallSeconds` before the runner restarts, and code that uses
 more memory than the pod's limit restarts the pod. Runs in flight then fail
 and can be retried; new runs succeed once the runner is back (under a
 second for a stall, a few seconds for a memory restart).
 
-Verified on a k3s install (NetworkPolicy enforced): from inside the runner,
-the cloud metadata address, the Kubernetes API, the kubelet, the Opengeni API,
-Postgres, NATS, object storage and the internet were unreachable, there was no
-service account token, the gateway answered only its health route and the
-relay, and code could not reach another app's data with a captured token.
+Verified on a k3s install (Kubernetes 1.37, containerd 2, NetworkPolicy
+enforced) under the default user namespace, gVisor and `none`: from inside
+the runner, the cloud metadata address, the Kubernetes API, the kubelet, the
+Opengeni API, Postgres, NATS, object storage and the internet were
+unreachable, there was no service account token, the gateway answered only
+its health route and the relay, and code could not reach another app's data
+with a captured token. With the NetworkPolicy removed, app code still
+reached nothing, and hosts an app lists in `egress` that resolve to private
+or metadata addresses were refused. On AKS (Kubernetes 1.35, Ubuntu 24.04,
+containerd 2, no network policy engine) the default user namespace worked
+with no extra setup, and hostile app code reached neither the metadata
+service, the Kubernetes API, the kubelet nor the internet, although the
+runner pod's own network reached all of them. On a cluster that dropped the
+user namespace, the runner refused to start and said why.
 
 ## Sizing and cost
 
