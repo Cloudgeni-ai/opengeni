@@ -528,7 +528,6 @@ export async function runOnRunner(
       // code ran alike ("Network connection lost."), so only this check,
       // which runs no code, is retried when it fails.
       const probe = new AbortController();
-      const windowLeft = Math.max(0, connectRetryMs - (Date.now() - started));
       const reachable = await Promise.race([
         runner
           .fetch(`http://app-server-runner.internal${RUNNER_HEALTH_PATH}`, {
@@ -540,7 +539,8 @@ export async function runOnRunner(
           })
           .catch(() => "refused" as const),
         deadline,
-        after(Math.min(silentMs, windowLeft), "silent" as const),
+        // A busy runner answers late but still takes the run, as before.
+        after(silentMs, "silent" as const),
       ]);
       probe.abort();
       if (reachable === "deadline") return timeoutResult(runRequest.limits.timeoutMs);

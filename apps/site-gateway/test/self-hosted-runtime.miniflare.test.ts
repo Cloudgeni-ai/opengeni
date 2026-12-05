@@ -370,6 +370,31 @@ describe("waiting for the runner", () => {
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
   });
 
+  test("waits for a busy runner's health answer past the retry window", async () => {
+    let runs = 0;
+    const busy = {
+      fetch: async (url: string) => {
+        if (!isRun(url)) {
+          await Bun.sleep(300);
+          return Response.json({ ok: true, active: 1 });
+        }
+        runs += 1;
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            headers: [],
+            bodyBase64: Buffer.from("queued").toString("base64"),
+            logs: "",
+            error: null,
+          }),
+        );
+      },
+    };
+    const result = await runOnRunner(busy, SITE, run(), { answerMs: 1_000, connectRetryMs: 100 });
+    expect(runs).toBe(1);
+    expect(text(result)).toBe("queued");
+  });
+
   test("retries a runner that turned the run away before starting it, but no other 503", async () => {
     let attempts = 0;
     const draining = healthy(async () => {
