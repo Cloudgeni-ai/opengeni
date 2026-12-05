@@ -157,6 +157,13 @@ describe("release candidate receipt", () => {
       producer,
       aliases: { migration: "api" },
     });
+    // The app runtime ships for self-hosted installs; hosted deployments
+    // never run it, so it is a BOM image but not a deployment image.
+    expect(RELEASE_IMAGE_NAMES["app-runtime"]).toBe("ghcr.io/cloudgeni-ai/opengeni-app-runtime");
+    expect(receipt.images["app-runtime"]).toEqual({
+      name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime",
+      digest: imageDigests["app-runtime"],
+    });
     expect(deploymentImageDigests(receipt)).toEqual({
       api: imageDigests.api,
       migration: imageDigests.api,

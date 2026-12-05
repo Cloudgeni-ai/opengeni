@@ -5,6 +5,7 @@ const sourceSha = "a".repeat(40);
 const integrity = `sha512-${Buffer.from("release-integrity").toString("base64")}`;
 const images = [
   { name: "ghcr.io/cloudgeni-ai/opengeni-api", digest: `sha256:${"1".repeat(64)}` },
+  { name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: `sha256:${"8".repeat(64)}` },
   {
     name: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer",
     digest: `sha256:${"6".repeat(64)}`,
@@ -71,6 +72,7 @@ describe("release BOM", () => {
       ],
       images: [
         { name: "ghcr.io/cloudgeni-ai/opengeni-api", digest: `sha256:${"1".repeat(64)}` },
+        { name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: `sha256:${"8".repeat(64)}` },
         {
           name: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer",
           digest: `sha256:${"6".repeat(64)}`,

@@ -6181,6 +6181,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
     ];
@@ -6188,6 +6189,7 @@ describe("workflow contracts", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(ci.jobs[jobName].if).toBe(ci.jobs.images.if.replace("always()", "!cancelled()"));
@@ -6211,6 +6213,7 @@ describe("workflow contracts", () => {
       "Build web image",
       "Build artifact materializer image",
       "Build artifact outbox dispatcher image",
+      "Build app runtime image",
       "Build relay image",
       "Build headless sandbox image",
     ]);
@@ -6239,6 +6242,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "images",
@@ -6260,6 +6264,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "images",

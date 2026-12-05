@@ -506,6 +506,7 @@ function ciFor(sha: string, runId: number): CiFixture {
                   "relay",
                   "artifact-materializer",
                   "artifact-outbox-dispatcher",
+                  "app-runtime",
                   "desktop",
                 ].map((role) => [
                   role,

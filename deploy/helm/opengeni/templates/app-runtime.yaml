@@ -11,9 +11,6 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $gatewayName := printf "%s-app-runtime" $fullname }}
 {{- $runnerName := printf "%s-app-runtime-runner" $fullname }}
 {{- $serverCode := $rt.serverCode.enabled }}
-{{- if not (or $rt.image.tag $rt.image.digest) }}
-{{- fail "appRuntime.image.tag (or digest) is required: the app runtime image is published per commit as ghcr.io/cloudgeni-ai/opengeni-app-runtime:sha-<commit>" }}
-{{- end }}
 {{- $sitesDomain := required "appRuntime.sitesDomain is required (for example sites.example.com; the gateway serves og.<sitesDomain>)" $rt.sitesDomain }}
 {{- $publicBase := index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "" }}
 {{- $appOrigin := $rt.appOrigin | default $publicBase | trimSuffix "/" }}
