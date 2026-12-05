@@ -34,11 +34,14 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 */}}
 {{- if and $serverCode (eq $isolation "runtimeClass") }}
 {{- $runnerMemory := toString ((($rt.serverCode.resources).limits).memory | default "") }}
-{{- if regexMatch "^[0-9]+(Ki|Mi|Gi|Ti|K|M|G|T)?$" $runnerMemory }}
+{{- if $runnerMemory }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$" $runnerMemory) }}
+{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be a quantity such as 768Mi or 1Gi with runtimeClassName %s (got %s)" $rt.serverCode.runtimeClassName $runnerMemory) }}
+{{- end }}
 {{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "K" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
-{{- $runnerMemoryBytes := mul (regexFind "^[0-9]+" $runnerMemory | int64) (index $units (regexReplaceAll "^[0-9]+" $runnerMemory "")) }}
-{{- if lt (int64 $runnerMemoryBytes) (int64 805306368) }}
-{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName %s (got %s): the sandboxed runtime's own memory counts against it" $rt.serverCode.runtimeClassName $runnerMemory) }}
+{{- $runnerMemoryBytes := mulf (regexFind "^[0-9]+(\\.[0-9]+)?" $runnerMemory | float64) (index $units (regexReplaceAll "^[0-9]+(\\.[0-9]+)?" $runnerMemory "") | float64) }}
+{{- if lt $runnerMemoryBytes (float64 805306368) }}
+{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName %s (got %s; the runner's default is 512Mi): the sandboxed runtime's own memory counts against it" $rt.serverCode.runtimeClassName $runnerMemory) }}
 {{- end }}
 {{- end }}
 {{- end }}

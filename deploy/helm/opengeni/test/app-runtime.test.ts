@@ -284,9 +284,21 @@ describe("self-hosted app runtime chart", () => {
       appRuntime: { ...ENABLED.appRuntime, serverCode: { runtimeClassName: "gvisor" } },
     });
     expect(smallSandbox.stderr).toContain(
-      "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName gvisor (got 512Mi)",
+      "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName gvisor (got 512Mi;",
     );
-    for (const memory of ["805306368", "1Gi", "900M"]) {
+    const gvisorWith = (memory: string) =>
+      render({
+        ...ENABLED,
+        appRuntime: {
+          ...ENABLED.appRuntime,
+          serverCode: { runtimeClassName: "gvisor", resources: { limits: { memory } } },
+        },
+      });
+    for (const memory of ["0.5Gi", "0.7Gi", "805306367"]) {
+      expect((await gvisorWith(memory)).stderr, memory).toContain("must be at least 768Mi");
+    }
+    expect((await gvisorWith("8e8")).stderr).toContain("must be a quantity such as 768Mi or 1Gi");
+    for (const memory of ["805306368", "0.75Gi", "1Gi", "900M"]) {
       const roomy = await render({
         ...ENABLED,
         appRuntime: {
