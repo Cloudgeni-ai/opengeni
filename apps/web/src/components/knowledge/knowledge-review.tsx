@@ -1456,6 +1456,9 @@ function ProposalBody({
       ? loaded.beforeTitle
       : null;
   const fresh = !before.trim();
+  // Instructions and Skills are long: their changed lines, with the rest
+  // folded, read faster than the whole text with words struck through.
+  const lineDiff = loaded.kind !== "knowledge";
   const sectionTitle = fresh
     ? loaded.kind === "knowledge"
       ? "What agents will know"
@@ -1469,13 +1472,22 @@ function ProposalBody({
       <DetailSection
         title={sectionTitle}
         description={
-          fresh
+          fresh || lineDiff
             ? undefined
             : `${renamed ? `Renamed from “${renamed}”. ` : ""}Added text is highlighted and removed text is struck through.`
         }
       >
         {fresh ? (
           read(after)
+        ) : lineDiff ? (
+          <DiffView
+            before={before}
+            after={after}
+            format={markdown ? "markdown" : "text"}
+            size="sm"
+            label={`Changes to ${item.title}`}
+            emptyMessage="The text doesn't change. Only its details do."
+          />
         ) : (
           <DiffView
             before={before}
