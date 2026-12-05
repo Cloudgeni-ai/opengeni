@@ -43,8 +43,11 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $tokenSecret := $rt.serverCode.runnerToken.existingSecret | default (printf "%s-token" $runnerName) }}
 {{- $token := "" }}
 {{- if and $serverCode (not $rt.serverCode.runnerToken.existingSecret) }}
+{{- /* A value given wins; otherwise keep the live Secret's token, or make one.
+lookup finds nothing in offline renders (helm template, Argo CD), where a made
+token would change on every render: use value or existingSecret there. */}}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $tokenSecret }}
-{{- $token = (and $existing (index $existing.data "token")) | default (randAlphaNum 48 | b64enc) }}
+{{- $token = (and $rt.serverCode.runnerToken.value (b64enc $rt.serverCode.runnerToken.value)) | default (and $existing (index $existing.data "token")) | default (randAlphaNum 48 | b64enc) }}
 ---
 apiVersion: v1
 kind: Secret

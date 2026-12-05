@@ -295,4 +295,23 @@ describe("self-hosted app runtime chart", () => {
     const off = await render(ENABLED);
     expect(find(off.manifests, "NetworkPolicy", "rt-opengeni-app-runtime")).toBeUndefined();
   });
+
+  test("a runner token given as a value renders the same every time (offline renders, Argo CD)", async () => {
+    const values = {
+      ...ENABLED,
+      appRuntime: {
+        ...ENABLED.appRuntime,
+        serverCode: { runnerToken: { value: "a-token-from-my-secret-store" } },
+      },
+    };
+    const [first, second] = [await render(values), await render(values)];
+    const token = find(first.manifests, "Secret", "rt-opengeni-app-runtime-runner-token")!;
+    expect(Buffer.from(token.data!.token!, "base64").toString()).toBe(
+      "a-token-from-my-secret-store",
+    );
+    const checksum = (manifests: typeof first.manifests) =>
+      find(manifests, "Deployment", "rt-opengeni-app-runtime-runner")!.spec.template.metadata
+        .annotations["checksum/runner-token"];
+    expect(checksum(first.manifests)).toBe(checksum(second.manifests));
+  });
 });

@@ -14,6 +14,12 @@
  * - `GET /healthz`: answers `{ ok, active }` while the runner's thread is
  *   free; `active` counts the runs in progress, so the supervisor can wait
  *   for them before restarting.
+ * - `POST /_control/arm` and `/_control/drain`, with the per-process key
+ *   its supervisor passed (`CONTROL_KEY`): with a key, the runner takes runs
+ *   only once the supervisor has capped its memory (`arm`), and stops taking
+ *   new ones before a memory restart (`drain`). It refuses runs meanwhile
+ *   with 503 `unavailable`, which the gateway retries like a refused
+ *   connection: the code never started.
  * - `POST /run`: `{ siteId, run }` from the gateway, which has verified the
  *   API's signature, with the gateway's token (`RUNNER_TOKEN`) so nothing
  *   else in the cluster can run code here; runs it exactly like the hosted
@@ -26,7 +32,9 @@ import { APP_SERVER_RUN_TOKEN_HEADER } from "@opengeni/contracts";
 import {
   APP_SERVER_RUNNER_TOKEN_HEADER,
   APP_SERVER_RUNNER_RUN_PATH,
+  RUNNER_CONTROL_KEY_HEADER,
   RUNNER_HEARTBEAT_MS,
+  RUNNER_RETRY_CODE,
   appServerCodeDigest,
   appServerRelayPath,
   isAppServerRunRequest,
@@ -46,6 +54,8 @@ export interface RunnerEnv {
   GATEWAY_HOST?: string;
   /** The token the gateway sends with each run (the `appRuntime` chart Secret). */
   RUNNER_TOKEN?: string;
+  /** This process's key for its supervisor's control calls; none: always takes runs. */
+  CONTROL_KEY?: string;
 }
 
 type RunnerExports = {
@@ -63,6 +73,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** Runs in progress in this process. */
 let active = 0;
+/** Whether the supervisor has capped this process's memory (needed only with a control key). */
+let armed = false;
+/** Whether a memory restart is waiting for the runs in progress. */
+let draining = false;
+
+const CONTROL_PREFIX = "/_control/";
+/** A little above the largest run the gateway sends (4 MiB). */
+const DISCARD_MAX_BYTES = 5 * 1024 * 1024;
 
 /** Compares in time that depends only on the expected token's length. */
 function tokenMatches(given: string | null, expected: string): boolean {
@@ -74,6 +92,32 @@ function tokenMatches(given: string | null, expected: string): boolean {
   return difference === 0;
 }
 
+/**
+ * Reads and drops a refused request's body (up to a bound), so the caller's
+ * connection stays usable: answering without reading it makes the next
+ * request on the same connection fail with a reset.
+ */
+async function refuse(request: Request, status: number, code: string): Promise<Response> {
+  const reader = request.body?.getReader();
+  if (reader) {
+    let total = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        total += next.value.byteLength;
+        if (total > DISCARD_MAX_BYTES) {
+          await reader.cancel();
+          break;
+        }
+      }
+    } catch {
+      // The caller went away.
+    }
+  }
+  return json(status, { error: { code } });
+}
+
 export async function handleRunnerRequest(
   request: Request,
   env: RunnerEnv,
@@ -81,15 +125,25 @@ export async function handleRunnerRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/healthz") return json(200, { ok: true, active });
-  if (url.pathname !== APP_SERVER_RUNNER_RUN_PATH)
-    return json(404, { error: { code: "not_found" } });
-  if (request.method !== "POST") return json(405, { error: { code: "method_not_allowed" } });
+  if (url.pathname.startsWith(CONTROL_PREFIX) && env.CONTROL_KEY) {
+    if (request.method !== "POST") return await refuse(request, 405, "method_not_allowed");
+    if (!tokenMatches(request.headers.get(RUNNER_CONTROL_KEY_HEADER), env.CONTROL_KEY))
+      return await refuse(request, 401, "unauthorized");
+    const action = url.pathname.slice(CONTROL_PREFIX.length);
+    if (action === "arm") armed = true;
+    else if (action === "drain") draining = true;
+    else return await refuse(request, 404, "not_found");
+    return json(200, { ok: true, active });
+  }
+  if (url.pathname !== APP_SERVER_RUNNER_RUN_PATH) return await refuse(request, 404, "not_found");
+  if (request.method !== "POST") return await refuse(request, 405, "method_not_allowed");
   const loader = env.LOADER as WorkerLoaderLike | undefined;
   const makeHost = exports?.RunnerHost;
-  if (!loader || !makeHost || !env.RUNNER_TOKEN)
-    return json(503, { error: { code: "misconfigured" } });
+  if (!loader || !makeHost || !env.RUNNER_TOKEN) return await refuse(request, 503, "misconfigured");
   if (!tokenMatches(request.headers.get(APP_SERVER_RUNNER_TOKEN_HEADER), env.RUNNER_TOKEN))
-    return json(401, { error: { code: "unauthorized" } });
+    return await refuse(request, 401, "unauthorized");
+  // Not yet memory-capped, or about to restart for memory: the gateway retries.
+  if (env.CONTROL_KEY && (!armed || draining)) return await refuse(request, 503, RUNNER_RETRY_CODE);
   let body: unknown;
   try {
     body = await request.json();

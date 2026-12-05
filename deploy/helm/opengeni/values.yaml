@@ -1508,9 +1508,13 @@ appRuntime:
     runtimeClassName: ""
     # The token the gateway sends the runner with each run. By default the
     # chart creates a Secret (<release>-app-runtime-runner-token) and keeps
-    # it across upgrades; or name your own Secret with key `token`.
+    # it across upgrades. That needs the cluster at render time: with helm
+    # template, Argo CD or other offline renders the token would change on
+    # every render (and restart both pods), so there name your own Secret
+    # with key `token` (existingSecret), or give the token as `value`.
     runnerToken:
       existingSecret: ""
+      value: ""
     # A second layer under workerd's own no-network: the runner may reach
     # only the gateway and DNS. Needs a CNI that enforces NetworkPolicy.
     networkPolicy:

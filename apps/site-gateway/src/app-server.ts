@@ -446,13 +446,31 @@ export const RUNNER_HEARTBEAT_MS = 1_000;
 export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
 
 /**
- * How long the gateway keeps retrying a runner that refuses connections: one
- * restarting after a runaway run or for memory, or draining for a rollout.
- * A refused connection never reached the runner, so retrying cannot run the
- * code twice.
+ * How long the gateway keeps retrying a runner that refuses connections or
+ * answers 503 `unavailable` (`RUNNER_RETRY_CODE`): one restarting after a
+ * runaway run, waiting up to 3 s for its runs before a memory restart, or
+ * draining for a rollout. Neither ever started the code, so retrying cannot
+ * run it twice.
  */
-const RUNNER_CONNECT_RETRY_MS = 4_000;
+const RUNNER_CONNECT_RETRY_MS = 6_000;
 const RUNNER_CONNECT_RETRY_DELAY_MS = 250;
+
+/** The header that carries a runner supervisor's per-process control key (`src/runner.ts`). */
+export const RUNNER_CONTROL_KEY_HEADER = "x-opengeni-runner-control";
+
+/** The error code of a runner's 503 for a run it didn't start and the gateway may retry. */
+export const RUNNER_RETRY_CODE = "unavailable";
+
+/** Whether a runner's answer refused the run before starting it, so it may be retried. */
+async function runnerAskedToRetry(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  try {
+    const body = (await response.clone().json()) as { error?: { code?: unknown } };
+    return body.error?.code === RUNNER_RETRY_CODE;
+  } catch {
+    return false;
+  }
+}
 
 const RUNNER_UNAVAILABLE = "The server code runtime is unavailable. Try again shortly";
 const RUNNER_STOPPED =
@@ -523,6 +541,10 @@ export async function runOnRunner(
         deadline,
         after(silentMs, "silent" as const),
       ]);
+      if (typeof response !== "string" && (await runnerAskedToRetry(response))) {
+        await response.body?.cancel();
+        response = "refused";
+      }
       if (response !== "refused") break;
       if (Date.now() - started + RUNNER_CONNECT_RETRY_DELAY_MS > connectRetryMs)
         return failedResult(RUNNER_UNAVAILABLE);

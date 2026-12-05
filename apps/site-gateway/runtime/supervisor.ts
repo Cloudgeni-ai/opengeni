@@ -31,8 +31,9 @@
  * - APP_RUNTIME_MEMORY_LIMIT_BYTES: the container's memory limit (the chart
  *   passes `limits.memory`). Open-source workerd never unloads an isolate it
  *   loaded, so a runner that has run many app versions keeps growing; past
- *   45% of the limit the supervisor lets the runs in progress finish and
- *   restarts workerd, before the kernel kills the whole container.
+ *   45% of the limit the supervisor stops it taking new runs (the gateway
+ *   retries them), gives the runs in progress up to 3 s, and restarts
+ *   workerd, before the kernel kills the whole container.
  *   It also caps workerd's writable memory (RLIMIT_DATA) at what it uses
  *   once started plus 55% of the limit (the rest holds workerd's own code,
  *   the supervisor and what workerd reserved at start, all charged to the
@@ -41,6 +42,11 @@
  *   supervisor too) and restarted by Kubernetes with growing back-off. With
  *   the cap, code that allocates too much gets "Array buffer allocation
  *   failed", or at worst workerd stops and is restarted at once.
+ *   The runner takes no runs until that cap is on (its control key, below).
+ *
+ * Runner control: the supervisor gives each workerd it starts a new random
+ * key (APP_RUNNER_CONTROL_KEY) and calls `/_control/arm` once the memory cap
+ * is on and `/_control/drain` before a memory restart (src/runner.ts).
  *
  * Stopping (SIGTERM): the runner first waits up to 35 s for its runs in
  * progress (it reports them on /healthz); the gateway stops at once. workerd
@@ -60,6 +66,8 @@ export type SupervisorOptions = {
   healthPort?: number;
   /** On stop and before a memory restart, how long to wait for runs in progress. */
   drainMs?: number;
+  /** Before a memory restart, how long to wait for runs in progress (default `drainMs`). */
+  recycleDrainMs?: number;
   /** After the drain, how long workerd gets after the stop signal before SIGKILL. */
   killAfterMs?: number;
   /** Restart workerd once its resident memory passes this many bytes. */
@@ -70,6 +78,12 @@ export type SupervisorOptions = {
   dataBudgetBytes?: number;
   /** Applies that cap; returns the limit set, or null (default: `limitDataMemory`). */
   limitData?: (pid: number, budgetBytes: number) => number | null;
+  /**
+   * The runner's control URL (`…/_control`): each workerd gets a new key in
+   * APP_RUNNER_CONTROL_KEY, takes runs only once armed, and is drained
+   * before a memory restart.
+   */
+  controlUrl?: string;
   log?: (event: Record<string, unknown>) => void;
 };
 
@@ -81,6 +95,9 @@ export type Supervisor = {
 };
 
 const MAX_BACKOFF_MS = 5_000;
+
+/** The header that carries the control key (src/runner.ts `RUNNER_CONTROL_KEY_HEADER`). */
+const CONTROL_KEY_HEADER = "x-opengeni-runner-control";
 
 /** VmRSS of a process, from /proc; null when it can't be read. */
 export function procRssBytes(pid: number): number | null {
@@ -164,6 +181,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const log = options.log ?? ((event) => console.error(JSON.stringify(event)));
   const interval = options.probeIntervalMs ?? 1_000;
   const drainMs = options.drainMs ?? 0;
+  const recycleDrainMs = options.recycleDrainMs ?? drainMs;
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
   const limitData = options.limitData ?? limitDataMemory;
@@ -182,6 +200,24 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   let recyclingSince: number | null = null;
   /** The workerd process whose writable memory is capped. */
   let limitedPid: number | null = null;
+  /** The current workerd's control key, and whether it has been armed. */
+  let controlKey = "";
+  let armed = false;
+
+  const control = async (action: "arm" | "drain") => {
+    if (!options.controlUrl) return true;
+    try {
+      const response = await fetch(`${options.controlUrl}/${action}`, {
+        method: "POST",
+        headers: { [CONTROL_KEY_HEADER]: controlKey },
+        signal: AbortSignal.timeout(2_000),
+      });
+      await response.arrayBuffer();
+      return response.ok;
+    } catch {
+      return false;
+    }
+  };
 
   const spawn = () => {
     startedAt = Date.now();
@@ -189,8 +225,16 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     ready = false;
     active = null;
     recyclingSince = null;
+    armed = !options.controlUrl;
+    controlKey = options.controlUrl
+      ? `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "")
+      : "";
     const current = Bun.spawn(options.command, {
-      env: { ...process.env, ...options.env },
+      env: {
+        ...process.env,
+        ...options.env,
+        ...(controlKey ? { APP_RUNNER_CONTROL_KEY: controlKey } : {}),
+      },
       stdin: "ignore",
       stdout: "inherit",
       stderr: "inherit",
@@ -240,6 +284,12 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
             : { event: "workerd_data_limited", pid: current.pid, limitBytes: limit },
         );
       }
+      // Takes runs only from here on, with its memory capped.
+      if (current && !armed && recyclingSince === null) {
+        const ok = await control("arm");
+        if (child === current) armed = ok;
+        if (!ok) log({ event: "workerd_arm_failed", pid: current.pid });
+      }
       if (current && options.recycleAtBytes && recyclingSince === null) {
         const rss = readRss(current.pid);
         if (rss !== null && rss > options.recycleAtBytes) {
@@ -249,12 +299,14 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
             rssBytes: rss,
             recycleAtBytes: options.recycleAtBytes,
           });
+          // New runs go back to the gateway, which retries them, from now on.
+          if (!(await control("drain"))) log({ event: "workerd_drain_failed", pid: current.pid });
         }
       }
       if (
         current &&
         recyclingSince !== null &&
-        (!active || Date.now() - recyclingSince >= drainMs)
+        (!active || Date.now() - recyclingSince >= recycleDrainMs)
       ) {
         log({ event: "workerd_memory_restart", active, waitedMs: Date.now() - recyclingSince });
         failures = 0;
@@ -262,7 +314,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         current.kill("SIGKILL");
       }
       // Out of the Service while a memory restart waits, so no new runs arrive.
-      ready = response.status < 500 && recyclingSince === null && child === current;
+      ready = response.status < 500 && armed && recyclingSince === null && child === current;
     } catch {
       ready = false;
       const current = child;
@@ -391,10 +443,14 @@ export function supervisorOptionsFromEnv(
       ],
       env: { GATEWAY_HOST: env.GATEWAY_HOST || gateway },
       probeUrl: "http://127.0.0.1:8081/healthz",
+      controlUrl: "http://127.0.0.1:8081/_control",
       stallMs: stall(7_000),
       healthPort,
       // A run may take up to 30 s (the API's longest timeout).
       drainMs: 35_000,
+      // A memory restart is abnormal: new runs already go elsewhere or are
+      // retried, so the runs in progress get a few seconds, not 35.
+      recycleDrainMs: 3_000,
       killAfterMs: 3_000,
       ...(recycleAtBytes && dataBudgetBytes ? { recycleAtBytes, dataBudgetBytes } : {}),
     };

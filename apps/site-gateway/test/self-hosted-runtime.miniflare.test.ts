@@ -359,6 +359,37 @@ describe("waiting for the runner", () => {
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
   });
 
+  test("retries a runner that turned the run away before starting it, but no other 503", async () => {
+    let attempts = 0;
+    const draining = {
+      fetch: async () => {
+        attempts += 1;
+        if (attempts < 3)
+          return new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503 });
+        const result: AppServerGatewayRunResult = {
+          status: 200,
+          headers: [],
+          bodyBase64: Buffer.from("restarted").toString("base64"),
+          logs: "",
+          error: null,
+        };
+        return new Response(JSON.stringify(result));
+      },
+    };
+    expect(text(await runOnRunner(draining, SITE, run(), { answerMs: 50 }))).toBe("restarted");
+    expect(attempts).toBe(3);
+    let misconfiguredAttempts = 0;
+    const misconfigured = {
+      fetch: async () => {
+        misconfiguredAttempts += 1;
+        return new Response(JSON.stringify({ error: { code: "misconfigured" } }), { status: 503 });
+      },
+    };
+    const result = await runOnRunner(misconfigured, SITE, run(), { answerMs: 50 });
+    expect(misconfiguredAttempts).toBe(1);
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+  });
+
   test("sends the token and the run as the API signed it", async () => {
     let seen: { token: string | null; body: string } | undefined;
     const raw = JSON.stringify(run());

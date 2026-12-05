@@ -12,13 +12,24 @@ import {
   type SupervisorOptions,
 } from "../runtime/supervisor";
 
-/** A stand-in for workerd: one thread, `/hang` never yields, `/exit` exits. */
+/**
+ * A stand-in for workerd: one thread, `/hang` never yields, `/exit` exits;
+ * `/_control/*` records the supervisor's calls made with its key.
+ */
 const CHILD = `
 let active = 0;
+const calls = [];
 const server = Bun.serve({
   port: Number(process.env.CHILD_PORT),
   fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/_control/")) {
+      if (request.headers.get("x-opengeni-runner-control") !== process.env.APP_RUNNER_CONTROL_KEY)
+        return new Response("no", { status: 401 });
+      calls.push(path.slice(10));
+      return Response.json({ ok: true, active });
+    }
+    if (path === "/calls") return Response.json(calls);
     if (path === "/hang") { while (true) {} }
     if (path === "/exit") setTimeout(() => process.exit(3), 10);
     if (path === "/busy") active += 1;
@@ -113,13 +124,54 @@ describe("app runtime supervisor", () => {
   test("a memory restart waits no longer than the drain time", async () => {
     const port = freePort();
     let rss = 10;
-    supervisor = start(port, { recycleAtBytes: 100, drainMs: 500, readRssBytes: () => rss });
+    supervisor = start(port, {
+      recycleAtBytes: 100,
+      drainMs: 60_000,
+      recycleDrainMs: 500,
+      readRssBytes: () => rss,
+    });
     await until(() => supervisor!.ready, 10_000);
     await fetch(`http://127.0.0.1:${port}/busy`);
     rss = 1_000;
-    await until(() => supervisor!.restarts === 1, 5_000);
+    const waited = await until(() => supervisor!.restarts === 1, 5_000);
+    expect(waited).toBeLessThan(2_000);
     rss = 10;
     await until(() => supervisor!.ready, 10_000);
+  }, 20_000);
+
+  test("arms each child with its own key once it answers, and drains it before a memory restart", async () => {
+    const port = freePort();
+    let rss = 10;
+    supervisor = start(port, {
+      controlUrl: `http://127.0.0.1:${port}/_control`,
+      recycleAtBytes: 100,
+      recycleDrainMs: 10_000,
+      readRssBytes: () => rss,
+    });
+    await until(() => supervisor!.ready, 10_000);
+    expect(await (await fetch(`http://127.0.0.1:${port}/calls`)).json()).toEqual(["arm"]);
+    await fetch(`http://127.0.0.1:${port}/busy`);
+    rss = 1_000;
+    await until(() => !supervisor!.ready, 5_000);
+    await until(
+      async () =>
+        JSON.stringify(await (await fetch(`http://127.0.0.1:${port}/calls`)).json()) ===
+        '["arm","drain"]',
+      5_000,
+    );
+    expect(supervisor.restarts).toBe(0);
+    rss = 10;
+    await fetch(`http://127.0.0.1:${port}/idle`);
+    await until(() => supervisor!.restarts === 1 && supervisor!.ready, 10_000);
+    // The new child got a new key (the old one's calls are gone) and was armed again.
+    expect(await (await fetch(`http://127.0.0.1:${port}/calls`)).json()).toEqual(["arm"]);
+  }, 20_000);
+
+  test("a child that can't be armed never becomes ready", async () => {
+    const port = freePort();
+    supervisor = start(port, { controlUrl: `http://127.0.0.1:${freePort()}/_control` });
+    await Bun.sleep(1_000);
+    expect(supervisor.ready).toBe(false);
   }, 20_000);
 
   test("stopping waits for runs in progress, up to the drain time", async () => {
@@ -189,6 +241,8 @@ describe("app runtime supervisor", () => {
     expect(runner.env).toEqual({ GATEWAY_HOST: "og-gw.ns.svc:8080" });
     expect(runner.stallMs).toBe(7_000);
     expect(runner.drainMs).toBe(35_000);
+    expect(runner.recycleDrainMs).toBe(3_000);
+    expect(runner.controlUrl).toBe("http://127.0.0.1:8081/_control");
     expect(runner.recycleAtBytes).toBeUndefined();
     const limitedRunner = supervisorOptionsFromEnv({
       APP_RUNTIME_MODE: "runner",
@@ -198,6 +252,7 @@ describe("app runtime supervisor", () => {
     expect(limitedRunner.recycleAtBytes).toBe(241_591_910);
     expect(limitedRunner.dataBudgetBytes).toBe(295_279_001);
     expect(gateway.drainMs).toBe(0);
+    expect(gateway.controlUrl).toBeUndefined();
     expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow(
       "GATEWAY_ADDRESS",
     );

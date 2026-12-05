@@ -9,7 +9,9 @@
 # the runner's own RunnerHost entrypoint. GATEWAY_HOST is the gateway's
 # cluster-local Service name, the host the gateway's relay route requires.
 # RUNNER_TOKEN is the token the gateway sends with each run (APP_RUNNER_TOKEN,
-# the chart's runner-token Secret). The V8 flag caps each isolate's JS heap at
+# the chart's runner-token Secret). CONTROL_KEY is the per-process key its
+# supervisor uses to let it take runs once its memory is capped, and to stop
+# new runs before a memory restart. The V8 flag caps each isolate's JS heap at
 # 128 MB, the memory a hosted Worker gets, so a heap bomb stops V8 (and the
 # supervisor restarts the runner) before it takes the whole pod's memory.
 using Workerd = import "/workerd/workerd.capnp";
@@ -32,6 +34,7 @@ const runnerWorker :Workerd.Worker = (
     (name = "GATEWAY", service = "gateway"),
     (name = "GATEWAY_HOST", fromEnvironment = "GATEWAY_HOST"),
     (name = "RUNNER_TOKEN", fromEnvironment = "APP_RUNNER_TOKEN"),
+    (name = "CONTROL_KEY", fromEnvironment = "APP_RUNNER_CONTROL_KEY"),
   ],
   globalOutbound = "no-network",
 );

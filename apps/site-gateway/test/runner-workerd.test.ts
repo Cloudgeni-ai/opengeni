@@ -10,14 +10,16 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AppServerGatewayRunRequest } from "@opengeni/contracts";
-import { APP_SERVER_RUNNER_TOKEN_HEADER } from "../src/app-server";
+import { APP_SERVER_RUNNER_TOKEN_HEADER, RUNNER_CONTROL_KEY_HEADER } from "../src/app-server";
 
 const SITE = "33333333-3333-4333-8333-333333333333";
 const VERSION = "55555555-5555-4555-8555-555555555555";
 const TOKEN = "runner-token-for-workerd-test";
+const CONTROL_KEY = "control-key-for-workerd-test";
 
 let dir = "";
-let workerd: ReturnType<typeof Bun.spawn> | null = null;
+let binary = "";
+const processes: Array<ReturnType<typeof Bun.spawn>> = [];
 let port = 0;
 
 const freePort = () => {
@@ -49,8 +51,8 @@ function run(source: string): AppServerGatewayRunRequest {
   };
 }
 
-const post = (body: unknown, token: string | null = TOKEN) =>
-  fetch(`http://127.0.0.1:${port}/run`, {
+const post = (body: unknown, token: string | null = TOKEN, at = port) =>
+  fetch(`http://127.0.0.1:${at}/run`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -58,6 +60,36 @@ const post = (body: unknown, token: string | null = TOKEN) =>
     },
     body: JSON.stringify(body),
   });
+
+/** Starts the runner on workerd and returns its port once it answers. */
+async function startRunner(env: Record<string, string>): Promise<number> {
+  const at = freePort();
+  processes.push(
+    Bun.spawn(
+      [
+        binary,
+        "serve",
+        "--experimental",
+        `--socket-addr=http=127.0.0.1:${at}`,
+        `--external-addr=gateway=127.0.0.1:${freePort()}`,
+        join(dir, "runner.capnp"),
+      ],
+      {
+        env: { ...process.env, APP_RUNNER_TOKEN: TOKEN, GATEWAY_HOST: "gw.ns.svc:8080", ...env },
+        stdout: "inherit",
+        stderr: "inherit",
+      },
+    ),
+  );
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${at}/healthz`)).ok) return at;
+    } catch {
+      if (attempt > 100) throw new Error("workerd did not start");
+      await Bun.sleep(100);
+    }
+  }
+}
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "runner-workerd-"));
@@ -70,46 +102,57 @@ beforeAll(async () => {
   });
   if (!build.success) throw new AggregateError(build.logs, "runner build failed");
   copyFileSync(resolve(import.meta.dir, "../runtime/runner.capnp"), join(dir, "runner.capnp"));
-  const binary = (await import(import.meta.resolve("workerd", import.meta.resolve("miniflare"))))
+  binary = (await import(import.meta.resolve("workerd", import.meta.resolve("miniflare"))))
     .default as string;
-  port = freePort();
-  workerd = Bun.spawn(
-    [
-      binary,
-      "serve",
-      "--experimental",
-      `--socket-addr=http=127.0.0.1:${port}`,
-      `--external-addr=gateway=127.0.0.1:${freePort()}`,
-      join(dir, "runner.capnp"),
-    ],
-    {
-      env: { ...process.env, APP_RUNNER_TOKEN: TOKEN, GATEWAY_HOST: "gw.ns.svc:8080" },
-      stdout: "inherit",
-      stderr: "inherit",
-    },
-  );
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) break;
-    } catch {
-      if (attempt > 100) throw new Error("workerd did not start");
-      await Bun.sleep(100);
-    }
-  }
+  port = await startRunner({});
 }, 30_000);
 
 afterAll(async () => {
-  workerd?.kill("SIGKILL");
-  await workerd?.exited;
+  for (const child of processes) {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("the runner on workerd", () => {
   test("refuses runs without the gateway's token", async () => {
-    const response = await post({ siteId: SITE, run: run("export default {}") }, null);
-    expect(response.status).toBe(401);
-    await response.arrayBuffer();
+    // Several on one kept-alive connection: a refusal must leave it usable.
+    for (const token of [null, "", "wrong", `${TOKEN}x`]) {
+      const response = await post({ siteId: SITE, run: run("export default {}") }, token);
+      expect(response.status).toBe(401);
+      await response.arrayBuffer();
+    }
   });
+
+  test("with a control key, takes runs only once armed and none once draining", async () => {
+    const at = await startRunner({ APP_RUNNER_CONTROL_KEY: CONTROL_KEY });
+    const hello = run("export default { fetch: () => new Response('hi') };");
+    const control = (action: string, key: string) =>
+      fetch(`http://127.0.0.1:${at}/_control/${action}`, {
+        method: "POST",
+        headers: { [RUNNER_CONTROL_KEY_HEADER]: key },
+      });
+    const before = await post({ siteId: SITE, run: hello }, TOKEN, at);
+    expect(before.status).toBe(503);
+    expect(await before.json()).toEqual({ error: { code: "unavailable" } });
+    // The token still comes first: no hint to a caller without it.
+    expect((await post({ siteId: SITE, run: hello }, "wrong", at)).status).toBe(401);
+    expect((await control("arm", "wrong")).status).toBe(401);
+    expect((await control("arm", CONTROL_KEY)).status).toBe(200);
+    const armed = await post({ siteId: SITE, run: hello }, TOKEN, at);
+    expect(armed.status).toBe(200);
+    const result = JSON.parse(await armed.text()) as { bodyBase64: string; error: unknown };
+    expect(result.error).toBeNull();
+    expect(Buffer.from(result.bodyBase64, "base64").toString()).toBe("hi");
+    expect((await control("drain", CONTROL_KEY)).status).toBe(200);
+    const drained = await post({ siteId: SITE, run: hello }, TOKEN, at);
+    expect(drained.status).toBe(503);
+    expect(await drained.json()).toEqual({ error: { code: "unavailable" } });
+    // Without a control key (the runner above) there is no control path at all.
+    const noControl = await fetch(`http://127.0.0.1:${port}/_control/drain`, { method: "POST" });
+    expect(noControl.status).toBe(404);
+  }, 30_000);
 
   test("answers at once and beats each second while code runs", async () => {
     const started = performance.now();
