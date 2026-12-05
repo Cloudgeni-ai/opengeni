@@ -2537,6 +2537,7 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  "session_skill_sets",
   "session_spawn_denials",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
@@ -2976,6 +2977,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  // 1860_session_skill_sets: the Skill folders sessions share.
+  "session_skill_sets",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
   "session_system_updates",
