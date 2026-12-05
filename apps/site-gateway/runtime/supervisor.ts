@@ -31,7 +31,7 @@
  * - APP_RUNTIME_MEMORY_LIMIT_BYTES: the container's memory limit (the chart
  *   passes `limits.memory`). Open-source workerd never unloads an isolate it
  *   loaded, so a runner that has run many app versions keeps growing; past
- *   45% of the limit, or within 64 MB of the writable-memory cap below, the
+ *   45% of the limit, or within 15% of the limit of the writable-memory cap below, the
  *   supervisor stops it taking new runs (the gateway retries them), gives
  *   the runs in progress up to 3 s, and restarts workerd, before the kernel
  *   kills the whole container or ordinary code hits the cap.
@@ -79,6 +79,8 @@ export type SupervisorOptions = {
   readDataBytes?: (pid: number) => number | null;
   /** Once workerd answers, cap its writable memory at what it uses then plus this many bytes. */
   dataBudgetBytes?: number;
+  /** Restart before less than this much writable memory is left under the cap (default 64 MiB). */
+  dataHeadroomBytes?: number;
   /** Applies that cap; returns the limit set, or null (default: `limitDataMemory`). */
   limitData?: (pid: number, budgetBytes: number) => number | null;
   /**
@@ -99,8 +101,8 @@ export type Supervisor = {
 
 const MAX_BACKOFF_MS = 5_000;
 
-/** Restart before the writable memory left under the cap drops below this. */
-const DATA_HEADROOM_BYTES = 64 * 1024 * 1024;
+/** How often the supervisor reads workerd's memory. */
+const MEMORY_CHECK_MS = 250;
 
 /** The header that carries the control key (src/runner.ts `RUNNER_CONTROL_KEY_HEADER`). */
 const CONTROL_KEY_HEADER = "x-opengeni-runner-control";
@@ -196,6 +198,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const interval = options.probeIntervalMs ?? 1_000;
   const drainMs = options.drainMs ?? 0;
   const recycleDrainMs = options.recycleDrainMs ?? drainMs;
+  const dataHeadroom = options.dataHeadroomBytes ?? 64 * 1024 * 1024;
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
   const readData = options.readDataBytes ?? procDataBytes;
@@ -281,6 +284,32 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     });
   };
 
+  /**
+   * Past the resident threshold, or near the writable-memory cap: stop new
+   * runs (the gateway retries them) and mark a restart, which the probe
+   * makes once the runs in progress end or `recycleDrainMs` passes. Runs
+   * every 250 ms as well as on each probe: a burst of new app versions can
+   * cross both thresholds within a second.
+   */
+  const checkMemory = async () => {
+    const current = child;
+    if (!current || stopping || !options.recycleAtBytes || recyclingSince !== null) return;
+    const rss = readRss(current.pid);
+    const data = dataLimit === null ? null : readData(current.pid);
+    const nearCap = dataLimit !== null && data !== null && data > dataLimit - dataHeadroom;
+    if (!((rss !== null && rss > options.recycleAtBytes) || nearCap)) return;
+    recyclingSince = Date.now();
+    ready = false;
+    log({
+      event: "workerd_memory_high",
+      rssBytes: rss,
+      dataBytes: data,
+      recycleAtBytes: options.recycleAtBytes,
+      dataLimitBytes: dataLimit,
+    });
+    if (!(await control("drain"))) log({ event: "workerd_drain_failed", pid: current.pid });
+  };
+
   const probe = async () => {
     if (probing || stopping || !child) return;
     probing = true;
@@ -309,24 +338,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         if (child === current) armed = ok;
         if (!ok) log({ event: "workerd_arm_failed", pid: current.pid });
       }
-      if (current && options.recycleAtBytes && recyclingSince === null) {
-        const rss = readRss(current.pid);
-        const data = dataLimit === null ? null : readData(current.pid);
-        const nearCap =
-          dataLimit !== null && data !== null && data > dataLimit - DATA_HEADROOM_BYTES;
-        if ((rss !== null && rss > options.recycleAtBytes) || nearCap) {
-          recyclingSince = Date.now();
-          log({
-            event: "workerd_memory_high",
-            rssBytes: rss,
-            dataBytes: data,
-            recycleAtBytes: options.recycleAtBytes,
-            dataLimitBytes: dataLimit,
-          });
-          // New runs go back to the gateway, which retries them, from now on.
-          if (!(await control("drain"))) log({ event: "workerd_drain_failed", pid: current.pid });
-        }
-      }
+      await checkMemory();
       if (
         current &&
         recyclingSince !== null &&
@@ -337,7 +349,8 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         recyclingSince = null;
         current.kill("SIGKILL");
       }
-      // Out of the Service while a memory restart waits, so no new runs arrive.
+      // Unready while a memory restart waits; the runner itself already
+      // turns new runs away (drain), before Kubernetes takes it out of the Service.
       ready = response.status < 500 && armed && recyclingSince === null && child === current;
     } catch {
       ready = false;
@@ -354,6 +367,9 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   };
 
   const probeTimer = setInterval(() => void probe(), interval);
+  const memoryTimer = options.recycleAtBytes
+    ? setInterval(() => void checkMemory(), MEMORY_CHECK_MS)
+    : undefined;
   const server = Bun.serve({
     port: options.healthPort ?? 9090,
     hostname: "0.0.0.0",
@@ -383,6 +399,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       stopping = true;
       ready = false;
       clearInterval(probeTimer);
+      clearInterval(memoryTimer);
       if (restartTimer !== undefined) clearTimeout(restartTimer);
       const current = child;
       if (current) {
@@ -485,7 +502,10 @@ export function supervisorOptionsFromEnv(
       // retried, so the runs in progress get a few seconds, not 35.
       recycleDrainMs: 3_000,
       killAfterMs: 3_000,
-      ...(recycleAtBytes && dataBudgetBytes ? { recycleAtBytes, dataBudgetBytes } : {}),
+      ...(recycleAtBytes && dataBudgetBytes
+        ? // Loading app versions grows writable memory faster than resident memory.
+          { recycleAtBytes, dataBudgetBytes, dataHeadroomBytes: Math.floor(memoryLimit * 0.15) }
+        : {}),
     };
   }
   throw new Error("APP_RUNTIME_MODE must be gateway or runner");

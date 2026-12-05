@@ -271,6 +271,7 @@ describe("app runtime supervisor", () => {
     });
     expect(limitedRunner.recycleAtBytes).toBe(241_591_910);
     expect(limitedRunner.dataBudgetBytes).toBe(295_279_001);
+    expect(limitedRunner.dataHeadroomBytes).toBe(80_530_636);
     expect(gateway.drainMs).toBe(0);
     expect(gateway.controlUrl).toBeUndefined();
     expect(() => supervisorOptionsFromEnv({ APP_RUNTIME_MODE: "runner" })).toThrow(

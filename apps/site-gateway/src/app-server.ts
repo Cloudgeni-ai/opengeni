@@ -447,7 +447,7 @@ export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
 
 /**
  * How long the gateway keeps retrying a runner it couldn't reach (the fetch
- * failed before any answer) or that answered 503 `unavailable`
+ * failed at once, before any answer) or that answered 503 `unavailable`
  * (`RUNNER_RETRY_CODE`): one restarting after a runaway run, waiting up to
  * 3 s for its runs before a memory restart, or draining for a rollout.
  * Neither started the code: the runner answers its headers before the code
@@ -456,6 +456,8 @@ export const APP_SERVER_RUNNER_TOKEN_HEADER = "x-opengeni-runner-token";
  */
 const RUNNER_CONNECT_RETRY_MS = 6_000;
 const RUNNER_CONNECT_RETRY_DELAY_MS = 250;
+/** A runner call that fails within this long never reached a runner that took it. */
+const RUNNER_UNREACHED_MS = 1_000;
 
 /** The header that carries a runner supervisor's per-process control key (`src/runner.ts`). */
 export const RUNNER_CONTROL_KEY_HEADER = "x-opengeni-runner-control";
@@ -520,8 +522,9 @@ export async function runOnRunner(
   let answered = false;
   let finished = false;
   try {
-    let response: Response | "deadline" | "silent" | "refused";
+    let response: Response | "deadline" | "silent" | "refused" | "lost";
     for (;;) {
+      const attemptStarted = Date.now();
       response = await Promise.race([
         runner
           .fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
@@ -530,9 +533,14 @@ export async function runOnRunner(
             body,
             signal: abort.signal,
           })
-          // Failed before any answer. workerd reports a refused connection
-          // only as "Network connection lost.", so any such failure counts.
-          .catch(() => "refused" as const),
+          // Failed before any answer, at once: workerd reports a refused
+          // connection only as "Network connection lost.". A failure that
+          // took longer may have reached a runner that had started the code.
+          .catch(() =>
+            Date.now() - attemptStarted <= RUNNER_UNREACHED_MS
+              ? ("refused" as const)
+              : ("lost" as const),
+          ),
         deadline,
         after(silentMs, "silent" as const),
       ]);
@@ -550,7 +558,7 @@ export async function runOnRunner(
         return timeoutResult(runRequest.limits.timeoutMs);
     }
     if (response === "deadline") return timeoutResult(runRequest.limits.timeoutMs);
-    if (response === "silent") return failedResult(RUNNER_UNAVAILABLE);
+    if (response === "silent" || response === "lost") return failedResult(RUNNER_UNAVAILABLE);
     answered = true;
     if (!response.ok || !response.body) {
       console.error("app-server-runner: the runner refused the run", response.status);

@@ -391,6 +391,20 @@ describe("waiting for the runner", () => {
     expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
   });
 
+  test("does not retry a call that failed only after a while: the runner may have started it", async () => {
+    let attempts = 0;
+    const slowlyLost = {
+      fetch: async () => {
+        attempts += 1;
+        await Bun.sleep(1_200);
+        throw new Error("Network connection lost.");
+      },
+    };
+    const result = await runOnRunner(slowlyLost, SITE, run(), { answerMs: 5_000 });
+    expect(attempts).toBe(1);
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+  });
+
   test("sends the token and the run as the API signed it", async () => {
     let seen: { token: string | null; body: string } | undefined;
     const raw = JSON.stringify(run());

@@ -84,7 +84,7 @@ live hints without server code.
 | `appRuntime.serverCode.isolation` | `userNamespace` | How the runner is isolated from the node: `userNamespace`, `runtimeClass` or `none` (see below) |
 | `appRuntime.serverCode.runtimeClassName` | unset | A sandboxed runtime for the runner, such as `gvisor` or `kata`; used in place of the user namespace |
 | `appRuntime.serverCode.autoscaling.*` | off, 1–3, `600m` | An HPA for the runner, scaling at an average of 600 millicores |
-| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`), or the token itself, for the token only the gateway sends the runner. Set one when you render offline (`helm template`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods. After changing the token in your own Secret, restart the gateway and the runner |
+| `appRuntime.serverCode.runnerToken.existingSecret` / `value` | chart-made | Your own Secret (key `token`), or the token itself, for the token only the gateway sends the runner. Set one when you render offline (`helm template` without `--dry-run=server`, Argo CD): the chart-made token is kept across `helm upgrade` but would change on every offline render, restarting both pods. After changing the token in your own Secret, restart the gateway and the runner |
 | `appRuntime.serverCode.networkPolicy.enabled` | `true` | Lock the runner's network to the gateway |
 | `appRuntime.serverCode.networkPolicy.dnsEgress` | `kube-dns` pods | Where the runner may resolve the gateway's name |
 | `appRuntime.serverCode.stallSeconds` | `7` | Restart the runner when code holds it this long (6–8) |
@@ -188,8 +188,8 @@ policy engine.
   to 21 seconds in our test, and once, before the cap existed, the sandbox
   stalled for over ten minutes). workerd keeps
   every app version it loaded, so the runner grows with the versions it has
-  run; past 45% of its memory limit, or within 64 MB of the cap above, the
-  supervisor stops it taking new runs
+  run; past 45% of its memory limit, or within 15% of that limit of the cap
+  above, the supervisor stops it taking new runs
   (the gateway holds and retries them), gives the runs in progress up to 3
   seconds, and restarts it. New runs wait a few seconds; runs still going
   after those 3 seconds fail. A restarted runner takes runs only once its
@@ -244,11 +244,18 @@ Scaling:
 
 - The gateway is one replica. workerd keeps each Durable Object in one
   process and its SQLite files on one volume, so it scales vertically
-  (raise its CPU and memory limits). Scale to zero is not offered: the
+  only, and only in memory: more memory keeps more Site databases open, but
+  it serves queries one at a time whatever its CPU (about 550 writes a
+  second in total on a developer machine). Scale to zero is not offered: the
   gateway holds live connections, starting it takes a few seconds, and idle
   it costs about 25 MiB.
 - The runner holds no state, so it may scale out with
   `serverCode.autoscaling`. One runner is enough for most installs.
+- The runner's memory limit sets how many app versions it keeps loaded
+  (workerd never unloads one): each takes about 1.5 to 5 MB, so at the
+  default 512Mi the runner restarts after roughly 50 to 150 distinct
+  versions, and the next run of each app loads it again (30 to 40 ms). With
+  many active apps, raise `serverCode.resources.limits.memory`.
 
 ## Data and backups
 
