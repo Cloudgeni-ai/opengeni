@@ -1242,7 +1242,9 @@ function relaunchText(relaunch: { reason: BrowserRelaunchReason; idleReleaseMinu
       ? "this browser stopped when its controller restarted (or while unused afterwards) and was relaunched on its next call"
       : relaunch.reason === "browser_lost"
         ? "this browser's process ended unexpectedly (a crash, or the system or a person ended it) and was relaunched"
-        : "this browser restarted to save its profile state";
+        : relaunch.reason === "browser_hung"
+          ? "this browser stopped responding and was restarted"
+          : "this browser restarted to save its profile state";
 }
 
 /** A tab a relaunched browser reopened under its earlier ID: its page loaded
@@ -2089,7 +2091,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  async close(): Promise<void> {
+  async close(options?: { hung?: boolean }): Promise<void> {
+    if (options?.hung) {
+      // A hung browser answers nothing: asking it to close its tabs or shut
+      // down would only wait out each deadline, so stop its process.
+      try {
+        await this.closeDriver({ hung: true });
+      } finally {
+        await this.ownedTabs?.onClosed?.(false);
+      }
+      return;
+    }
     // In the person's own browser, the empty tabs this session opened go
     // with it, whatever ends the runtime. Best effort: closing never fails
     // because a tab could not be closed.
@@ -2102,7 +2114,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async closeDriver(): Promise<void> {
+  private async closeDriver(options?: { hung?: boolean }): Promise<void> {
     this.windowParking?.close();
     for (const unsubscribe of this.browserUnsubscribe.splice(0)) unsubscribe();
     for (const targetId of [...this.states.keys()]) this.removeState(targetId);
@@ -2117,7 +2129,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     this.connectionPromise = null;
     let closeError: unknown = null;
     let terminationError: unknown = null;
-    if (this.started && this.targetLifecycle === "runner") {
+    if (this.started && this.targetLifecycle === "runner" && !options?.hung) {
       // Ask the browser to shut down cleanly over CDP, so it writes its
       // profile state, then wait for the process to exit.
       if (connection) {
