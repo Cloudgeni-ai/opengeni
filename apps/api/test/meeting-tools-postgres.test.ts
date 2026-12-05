@@ -16,8 +16,10 @@ import {
   ensureManagedAccessForUser,
   finalizeRecording,
   getRecording,
+  importRecordingTranscript,
   listRecordingNotes,
   markRecordingChunksUploaded,
+  rememberEndUserLabel,
   reserveRecordingChunks,
   saveRecordingNote,
   startRecordingLiveTrack,
@@ -289,6 +291,7 @@ describe("meeting tools", () => {
       title: "Planning",
       status: "ready",
       recordedBy: "Ingrid Solberg",
+      recordedByYou: true,
       speakers: [
         { label: "speaker_0", name: "Ingrid" },
         { label: "speaker_1", name: "Speaker 2" },
@@ -296,6 +299,30 @@ describe("meeting tools", () => {
       link: meetingLink(recordingId),
     });
     expect(Object.keys(part.meeting).at(-1)).toBe("link");
+    // The recorder's name, and whether it is the person the agent acts for:
+    // a person, or someone who came in through a product.
+    const colleague = toolsFor(scope.grantFor(`user:colleague-${crypto.randomUUID()}`));
+    expect((await colleague("meeting_read", { meetingId: recordingId })).meeting).toMatchObject({
+      recordedBy: "Ingrid Solberg",
+      recordedByYou: false,
+    });
+    const endUser = `external_user:${crypto.randomUUID()}`;
+    await rememberEndUserLabel(client.db, {
+      accountId: scope.accountId,
+      subjectId: endUser,
+      source: "product",
+      externalId: "customer-42",
+      displayName: "Kari Nordmann",
+    });
+    const theirs = await scope.meeting({ title: "Site visit", visibility: "workspace" });
+    await shared!.admin`update recordings set owner_subject_id = ${endUser} where id = ${theirs}`;
+    expect(
+      (await toolsFor(scope.grantFor(endUser))("meeting_read", { meetingId: theirs })).meeting,
+    ).toMatchObject({ recordedBy: "Kari Nordmann", recordedByYou: true });
+    expect((await call("meeting_read", { meetingId: theirs })).meeting).toMatchObject({
+      recordedBy: "Kari Nordmann",
+      recordedByYou: false,
+    });
     expect(part.transcript).toMatchObject({ version: 1, model: "scribe_v2", current: true });
     const lines = part.lines.split("\n");
     // One speaker's consecutive segments read as one line.
@@ -521,6 +548,97 @@ describe("meeting tools", () => {
       }),
     ).toMatchObject({ saved: true, titleUsed: true });
     expect((await titleOf(long)).title.length).toBeLessThanOrEqual(300);
+  });
+
+  test("search and read say whether a person or a calendar event named a meeting, recorded or imported", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const tools = toolsFor(scope.grantFor(scope.owner));
+    const recorded = await scope.meeting({ visibility: "workspace" });
+    // A transcript imported without a title is named after when it started,
+    // as a recorded meeting nobody named is.
+    const imported = crypto.randomUUID();
+    await importRecordingTranscript(client.db, {
+      ...scope.actor,
+      accountId: scope.accountId,
+      recordingId: imported,
+      versionId: crypto.randomUUID(),
+      startedAt: new Date("2026-11-29T09:15:00Z"),
+      visibility: "workspace",
+      segments: [{ startMilliseconds: 0, endMilliseconds: 4_000, speaker: "Kari", text: "Hi." }],
+    });
+    expect(await getRecording(client.db, { ...scope.actor, recordingId: imported })).toMatchObject({
+      title: "Recording 2026-11-29 09:15 UTC",
+      titleSource: "default",
+    });
+    const budget = await scope.meeting({ title: "Budget", visibility: "workspace" });
+    // An app's title and the conversation's are guesses, as the default is.
+    const created = async (title: string, titleSource: "app" | "calendar") => {
+      const recordingId = crypto.randomUUID();
+      await createRecording(client!.db, {
+        ...scope.actor,
+        accountId: scope.accountId,
+        recordingId,
+        title,
+        titleSource,
+        visibility: "workspace",
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+      return recordingId;
+    };
+    const fromApp = await created("Call with +47 400 00 000", "app");
+    const fromCalendar = await created("Site walk", "calendar");
+    const talk = await scope.meeting({ visibility: "workspace" });
+    await tools("meeting_notes_save", {
+      meetingId: talk,
+      notes: "- Pour the deck on Friday.",
+      expectedRevision: 0,
+      title: "Preparing the deck pour",
+    });
+    expect(await getRecording(client.db, { ...scope.actor, recordingId: talk })).toMatchObject({
+      title: "Preparing the deck pour",
+      titleSource: "conversation",
+    });
+
+    const found = await tools("meetings_search", {});
+    const namedIn = (id: string) =>
+      found.meetings.find((meeting: { id: string }) => meeting.id === id);
+    expect(namedIn(recorded)).toMatchObject({ named: false });
+    expect(namedIn(imported)).toMatchObject({
+      title: "Recording 2026-11-29 09:15 UTC",
+      named: false,
+    });
+    expect(namedIn(fromApp)).toMatchObject({ title: "Call with +47 400 00 000", named: false });
+    expect(namedIn(talk)).toMatchObject({ title: "Preparing the deck pour", named: false });
+    expect(namedIn(budget)).toMatchObject({ title: "Budget", named: true });
+    expect(namedIn(fromCalendar)).toMatchObject({ title: "Site walk", named: true });
+    // It comes right after the title.
+    expect(Object.keys(namedIn(budget)).slice(0, 3)).toEqual(["id", "title", "named"]);
+    const read = (await tools("meeting_read", { meetingId: talk })).meeting;
+    expect(read).toMatchObject({ named: false });
+    expect(Object.keys(read).slice(0, 3)).toEqual(["id", "title", "named"]);
+    for (const [meetingId, named] of [
+      [imported, false],
+      [fromApp, false],
+      [budget, true],
+      [fromCalendar, true],
+    ] as const) {
+      expect((await tools("meeting_read", { meetingId })).meeting.named).toBe(named);
+    }
+
+    expect(await tools("meeting_update", { meetingId: talk, title: "Crane day" })).toMatchObject({
+      updated: true,
+      title: "Crane day",
+    });
+    expect((await tools("meeting_read", { meetingId: talk })).meeting).toMatchObject({
+      title: "Crane day",
+      named: true,
+    });
+    expect(
+      (await tools("meetings_search", { query: "Crane" })).meetings.map(
+        (meeting: { id: string; named: boolean }) => [meeting.id, meeting.named],
+      ),
+    ).toEqual([[talk, true]]);
   });
 
   test("the person's own Only me meetings from their other workspaces of the organization, never another organization's", async () => {
@@ -1003,6 +1121,115 @@ describe("meeting tools", () => {
       updated: true,
       title: "Crane day",
       link: `meeting:${meetingId}`,
+    });
+    // Only its recorder passes visibility, even the one it already has.
+    expect(await theirs("meeting_update", { meetingId, visibility: "workspace" })).toMatchObject({
+      isError: true,
+      error: { code: "not_owner" },
+    });
+    // Already so: nothing changed, and it says so.
+    expect(
+      await call("meeting_update", {
+        meetingId,
+        title: "Crane day",
+        visibility: "workspace",
+        speakers: [{ label: "speaker_1", name: "Kari Nordmann" }],
+      }),
+    ).toEqual({
+      updated: false,
+      title: "Crane day",
+      visibility: "workspace",
+      speakers: [{ label: "speaker_1", name: "Kari Nordmann" }],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    // A name that is exactly one person in the directory links that person;
+    // namesakes keep the plain name.
+    for (const id of [crypto.randomUUID(), crypto.randomUUID()]) {
+      await createRecordingPerson(client.db, {
+        ...inTeam,
+        accountId: team.accountId,
+        personId: id,
+        displayName: "Ola Hansen",
+      });
+    }
+    expect(
+      await theirs("meeting_update", {
+        meetingId,
+        speakers: [
+          { label: "speaker_1", name: " ingrid  SOLBERG " },
+          { label: "speaker_2", name: "Ola Hansen" },
+        ],
+      }),
+    ).toEqual({
+      updated: true,
+      speakers: [
+        { label: "speaker_1", name: "Ingrid Solberg", personId: ingrid },
+        { label: "speaker_2", name: "Ola Hansen" },
+      ],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    await theirs("meeting_update", {
+      meetingId,
+      speakers: [
+        { label: "speaker_1", name: "Kari Nordmann" },
+        { label: "speaker_2", personId: ingrid },
+      ],
+    });
+    // The exact name, found among many that only contain it.
+    await shared!.admin`
+      insert into recording_people (id, account_id, workspace_id, display_name, created_by_subject_id)
+      select gen_random_uuid(), ${team.accountId}, ${team.workspaceId}, 'Per Lie ' || g, ${scope.owner}
+      from generate_series(1, 520) g`;
+    const per = crypto.randomUUID();
+    await createRecordingPerson(client.db, {
+      ...inTeam,
+      accountId: team.accountId,
+      personId: per,
+      displayName: "Per  Lie",
+    });
+    expect(
+      await call("meeting_update", {
+        meetingId,
+        speakers: [{ label: "speaker_0", name: "per lie" }],
+      }),
+    ).toMatchObject({ updated: true, speakers: [{ label: "speaker_0", personId: per }] });
+    // Named as it already is: nothing is written, so who named it and when stay.
+    const assignment = () => shared!.admin`
+      select a.assigned_by_subject_id, a.assigned_at::text as at
+      from recording_speaker_assignments a
+      join recording_transcript_versions v on v.id = a.version_id and v.is_current
+      where a.recording_id = ${meetingId} and a.speaker_label in ('speaker_0', 'speaker_1')
+      order by a.speaker_label`;
+    const assigned = await assignment();
+    const stored = await getRecording(client.db, { ...inTeam, recordingId: meetingId });
+    expect(
+      await theirs("meeting_update", {
+        meetingId,
+        title: "Crane day",
+        speakers: [
+          { label: "speaker_0", personId: per },
+          { label: "speaker_1", name: "Kari Nordmann" },
+        ],
+      }),
+    ).toEqual({
+      updated: false,
+      title: "Crane day",
+      speakers: [
+        { label: "speaker_0", name: "Per  Lie", personId: per },
+        { label: "speaker_1", name: "Kari Nordmann" },
+      ],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    expect(await assignment()).toEqual(assigned);
+    expect((await getRecording(client.db, { ...inTeam, recordingId: meetingId })).updatedAt).toBe(
+      stored.updatedAt,
+    );
+    await theirs("meeting_update", {
+      meetingId,
+      speakers: [{ label: "speaker_0", personId: tomas }],
     });
     expect(await theirs("meeting_update", { meetingId, visibility: "only_me" })).toMatchObject({
       isError: true,
