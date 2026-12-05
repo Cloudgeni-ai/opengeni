@@ -1179,6 +1179,7 @@ export {
   buildCompactionPromptInput,
   buildCompactionReplacement,
   buildCompactionReplacementHistory,
+  isSessionContextSnapshot,
   buildTrimmedCompactionReplacement,
   buildTrimmedContextCheckpointItem,
   DETERMINISTIC_TRIM_COMPACTION_IMPLEMENTATION,

@@ -338,16 +338,19 @@ describe("compaction pairs a retained request only with its own turn's reply", (
     test(`${mode}: turn ids stay aligned when skill catalog and governance context lead the history`, () => {
       const catalog = skillCatalogContextItem("current catalog");
       const governance = workspaceGovernanceContextItem("current governance");
+      // As a turn stores them: each before the turn's first item, so the one
+      // written last (governance) comes first.
       const { items, itemTurnIds } = rows([
-        [T1, catalog],
         [T1, governance],
+        [T1, catalog],
         [T1, user("ask")],
         [T1, assistant("answer", "final_answer")],
         [T2, updates("child finished")],
         [T2, call("c1")],
       ]);
       const { history, turnIds } = rebuild(mode, items, { itemTurnIds, activeTurnId: T2 });
-      expect(history.slice(0, 2)).toEqual([catalog, governance]);
+      // The rebuilt history starts with them in the same order.
+      expect(history.slice(0, 2)).toEqual([governance, catalog]);
       expect(shape(history.slice(2))).toEqual([
         "user: ask",
         "assistant: answer",
@@ -359,21 +362,21 @@ describe("compaction pairs a retained request only with its own turn's reply", (
       expect(turnIds).toEqual([null, null, T1, null, T2, null]);
     });
 
-    test(`${mode}: only the newest workspace filesystem layout is carried, after governance`, () => {
+    test(`${mode}: only the newest workspace filesystem layout is carried, before governance`, () => {
       const governance = workspaceGovernanceContextItem("current governance");
       const { items, itemTurnIds } = rows([
         [T0, workspaceFilesystemContextItem("/workspace")],
         [T0, user("first")],
-        [T1, governance],
         [T1, workspaceFilesystemContextItem("/home/user")],
+        [T1, governance],
         [T1, user("ask")],
         [T1, assistant("answer", "final_answer")],
         [T2, call("c1")],
       ]);
       const { history } = rebuild(mode, items, { itemTurnIds, activeTurnId: T2 });
       expect(history.slice(0, 2)).toEqual([
-        governance,
         workspaceFilesystemContextItem("/home/user"),
+        governance,
       ]);
       expect(history.filter((item) => readWorkspaceFilesystemContext(item) !== null)).toHaveLength(
         1,
