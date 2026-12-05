@@ -4285,6 +4285,9 @@ describe("CUA desktop boundary", () => {
         message:
           "This window is on screen but shows no accessibility elements, so input sent to it in the background could reach another window of its app, and none was sent: use the app or menu bar control that opened it, or ask the person to click it at the computer",
       });
+      // The click took its own capture, which nobody was shown: the next
+      // reading still names the screenshot the agent has.
+      expect((await backend.observe(target!.id)).frameId).toBe(frame.frameId);
       // Once accessibility shows it, it reads with its elements again.
       fixture.axless = false;
       expect((await backend.observe(target!.id)).roots.length).toBeGreaterThan(0);

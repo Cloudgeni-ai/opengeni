@@ -2170,10 +2170,7 @@ export class CuaComputerBackend implements ComputerBackend {
     const observation: ComputerBackendObservation = {
       observationId: `${this.session}:axless:${randomUUID()}`,
       target: { ...target.native, focused: false },
-      frameId:
-        [...this.frames.entries()]
-          .reverse()
-          .find(([, frame]) => frame.targetId === targetId)?.[0] ?? null,
+      frameId: this.shownFrameId(targetId),
       roots: [],
       nodeCount: 0,
       focusedRef: null,
