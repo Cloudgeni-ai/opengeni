@@ -243,6 +243,7 @@ fn a_host_its_group_removes_as_planned_reports_no_renewal_age() {
         leaving: ["hosts-removed", "hosts-holding", "hosts-live"]
             .map(str::to_owned)
             .into(),
+        every: Duration::from_secs(10),
     });
     let text = metrics.render(&hosts);
     assert_eq!(age(&text, "hosts-removed"), None, "{text}");
@@ -257,8 +258,9 @@ fn a_host_its_group_removes_as_planned_reports_no_renewal_age() {
 
 /// Which hosts are leaving the group stands only as long as the leader's
 /// looks confirm it: a failed look, a look the leader has not repeated
-/// within [`LEAVING_FRESH_FOR`], or a look that finds the group keeps the
-/// host, each has the host's renewal age reported again.
+/// within six of its looks and at least [`LEAVING_FRESH_FOR`], or a look
+/// that finds the group keeps the host, each has the host's renewal age
+/// reported again.
 #[test]
 fn a_host_leaving_its_group_is_reported_again_without_a_fresh_look() {
     let metrics = Metrics::default();
@@ -267,12 +269,13 @@ fn a_host_leaving_its_group_is_reported_again_without_a_fresh_look() {
     removed.capacity.sandboxes = 0;
     let hosts = [removed];
     metrics.still([(HostId(1), Duration::from_secs(90))]);
-    let seen = |leaving: &[&str]| GroupSeen {
+    let seen = |leaving: &[&str], every: u64| GroupSeen {
         view: GroupView::default(),
         size: 1,
         max: 4,
         shrink: None,
         leaving: leaving.iter().copied().map(str::to_owned).collect(),
+        every: Duration::from_secs(every),
     };
     let age = |metrics: &Metrics| {
         value(
@@ -281,20 +284,31 @@ fn a_host_leaving_its_group_is_reported_again_without_a_fresh_look() {
         )
     };
 
-    metrics.group(seen(&["hosts-removed"]));
+    let looked_ago = |ago: Duration| {
+        locked(&metrics.led).looked = Instant::now().checked_sub(ago);
+    };
+    let past_a_minute = LEAVING_FRESH_FOR + Duration::from_secs(1);
+
+    metrics.group(seen(&["hosts-removed"], 10));
     assert_eq!(age(&metrics), None);
     metrics.group_failed();
     assert_eq!(age(&metrics), Some(90.0), "after a failed look");
 
-    metrics.group(seen(&["hosts-removed"]));
+    metrics.group(seen(&["hosts-removed"], 10));
     assert_eq!(age(&metrics), None);
-    locked(&metrics.led).looked =
-        Instant::now().checked_sub(LEAVING_FRESH_FOR + Duration::from_secs(1));
+    looked_ago(past_a_minute);
     assert_eq!(age(&metrics), Some(90.0), "past a stale look");
 
-    metrics.group(seen(&["hosts-removed"]));
+    // A leader that looks every 30 s waits six looks.
+    metrics.group(seen(&["hosts-removed"], 30));
+    looked_ago(past_a_minute);
+    assert_eq!(age(&metrics), None, "within six slower looks");
+    looked_ago(Duration::from_secs(181));
+    assert_eq!(age(&metrics), Some(90.0), "past six slower looks");
+
+    metrics.group(seen(&["hosts-removed"], 10));
     assert_eq!(age(&metrics), None);
-    metrics.group(seen(&[]));
+    metrics.group(seen(&[], 10));
     assert_eq!(age(&metrics), Some(90.0), "once the group keeps it");
 }
 
@@ -428,6 +442,7 @@ fn every_family_says_what_it_is_once() {
         max: 4,
         shrink: Some(ShrinkSeen::default()),
         leaving: BTreeSet::new(),
+        every: Duration::from_secs(10),
     });
     let text = metrics.render(&[host(1, "hosts-a", HostState::Live)]);
     let mut families = Vec::new();
@@ -476,6 +491,7 @@ fn the_leaders_shrinking_is_reported() {
             taken_back: [2, 1],
         }),
         leaving: BTreeSet::new(),
+        every: Duration::from_secs(10),
     });
     let text = metrics.render(&[]);
     for (series, expected) in [

@@ -682,8 +682,8 @@ to hosts that offer them; other pools' teams reach none.
   its group is deleting or abandoning (or no longer lists), such as one
   the leader removes, reports no renewal age: its renewals stop as its
   machine shuts down, as planned. That holds only while the leader's
-  looks at the group confirm it: after a failed look, or a minute without
-  one, the host's age is reported again.
+  looks at the group confirm it: after a failed look, or six looks (at
+  least a minute) without one, the host's age is reported again.
 
 ## Keys and certificates
 

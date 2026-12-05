@@ -970,14 +970,15 @@ async fn scale<S: Store>(
             .is_some()
             .then(|| sizing.shrinker.seen(Instant::now())),
         leaving: leaving(&members, &hosts),
+        every: scaling.every,
     };
     Ok((prefix, seen))
 }
 
 /// The names of the group's registered `hosts` whose instance `members`
-/// lists as being deleted, or does not list at all: hosts on their way out
-/// of the group, whose renewals stopping is no sign of a host cut off once
-/// they are drained and own no sandbox.
+/// lists as being deleted or abandoned, or does not list at all: hosts on
+/// their way out of the group, whose renewals stopping is no sign of a
+/// host cut off once they are drained and own no sandbox.
 fn leaving(members: &[Member], hosts: &HashMap<String, GroupHost>) -> BTreeSet<String> {
     hosts
         .keys()

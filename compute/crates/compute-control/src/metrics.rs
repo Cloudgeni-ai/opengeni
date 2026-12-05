@@ -114,6 +114,8 @@ pub struct GroupSeen {
     /// Its registered hosts, by name, whose instance it is deleting or
     /// abandoning, or no longer lists: on their way out of the group.
     pub leaving: BTreeSet<String>,
+    /// How often the leader looks at it.
+    pub every: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -414,21 +416,33 @@ fn state_label(state: HostState) -> &'static str {
 
 /// Whether `host` is leaving its group as planned: drained, owning no
 /// sandbox, and its instance being deleted or abandoned, or no longer
-/// listed by the group (`leaving`, as the leader last looked, within
-/// [`LEAVING_FRESH_FOR`]). Its renewals stop as its machine shuts down,
-/// which says nothing of a host cut off or stuck, and the leader gives it
-/// up as soon as its fence finds the instance gone ([`GaveUp::Removed`]);
-/// one that still owns a sandbox, or that its group keeps, is reported as
-/// any other.
+/// listed by the group (`leaving`, from [`leaving_seen`]). Its renewals
+/// stop as its machine shuts down, which says nothing of a host cut off or
+/// stuck, and the leader gives it up as soon as its fence finds the
+/// instance gone ([`GaveUp::Removed`]); one that still owns a sandbox, or
+/// that its group keeps, is reported as any other.
 fn removed_as_planned(host: &Known, leaving: Option<&BTreeSet<String>>) -> bool {
     host.state == HostState::Draining
         && host.capacity.sandboxes == 0
         && leaving.is_some_and(|leaving| leaving.contains(&host.target.name))
 }
 
-/// How long what the leader last saw leaving the group stands without a
-/// new look: past it, a host is reported as any other.
+/// The least time what the leader last saw leaving the group stands
+/// without a new look.
 const LEAVING_FRESH_FOR: Duration = Duration::from_secs(60);
+
+/// The hosts the leader last saw leaving its group, if its last look saw
+/// the group and is recent: within six of its looks, and at least
+/// [`LEAVING_FRESH_FOR`]. A failed look clears them.
+fn leaving_seen(led: &Led) -> Option<&BTreeSet<String>> {
+    let group = led.group.as_ref()?;
+    let fresh_for = LEAVING_FRESH_FOR.max(group.every.saturating_mul(6));
+    if led.looked?.elapsed() <= fresh_for {
+        Some(&group.leaving)
+    } else {
+        None
+    }
+}
 
 const MIB: u64 = 1 << 20;
 
@@ -606,8 +620,7 @@ fn render_fleet(out: &mut Text, hosts: &[Known], led: &Led) {
         "gauge",
         "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed. Absent for a drained host owning no sandbox whose instance its group is deleting or abandoning, which stops renewing as planned.",
     );
-    let fresh = led.looked.is_some_and(|looked| looked.elapsed() <= LEAVING_FRESH_FOR);
-    let leaving = led.group.as_ref().filter(|_| fresh).map(|group| &group.leaving);
+    let leaving = leaving_seen(led);
     for host in &counted {
         if removed_as_planned(host, leaving) {
             continue;
