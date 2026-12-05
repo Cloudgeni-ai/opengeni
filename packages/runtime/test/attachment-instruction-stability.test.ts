@@ -205,8 +205,31 @@ describe("file attachments and the cached instruction prefix", () => {
       ...homeOnMachine,
       activeSandboxBackend: settings.sandboxBackend,
     });
-    expect(movedToManaged).toStartWith(`${managed}\n\nThis chat now runs in a managed sandbox`);
+    expect(movedToManaged).toStartWith(`${managed}\n\nThis chat runs in a managed sandbox`);
     expect(movedToManaged).toContain("never link to `/tmp`");
+    expect(movedToManaged).not.toContain("OPENGENI_GIT_BINDING");
+    // Several bindings for one provider: the managed-sandbox system prompt
+    // would say how to pick one, so the moved chat's layout says it instead.
+    const binding = (credentialBindingId: string) => ({
+      credentialBindingId,
+      provider: "github" as const,
+      token: "unused",
+    });
+    const twoBindings = [binding("app"), binding("personal")];
+    expect(
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: settings.sandboxBackend,
+        gitCredentialBindings: twoBindings,
+      }),
+    ).toContain("$HOME/.opengeni/git-bindings.json and set OPENGENI_GIT_BINDING");
+    expect(
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: settings.sandboxBackend,
+        gitCredentialBindings: [binding("app")],
+      }),
+    ).toBe(movedToManaged);
     expect(
       workspaceFilesystemLayout({ ...settings, sandboxBackend: "selfhosted" }, [REPOSITORY], {
         ...homeOnMachine,

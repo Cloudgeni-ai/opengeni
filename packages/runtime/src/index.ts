@@ -14525,6 +14525,8 @@ export function workspaceFilesystemLayout(
     renderer?: AgentRenderer;
     /** The session's own backend, as the system prompt describes it (`promptSandboxBackend`). */
     homeSandboxBackend?: Settings["sandboxBackend"];
+    /** The Git credential bindings installed in the turn's managed sandbox. */
+    gitCredentialBindings?: GitCredentialBindingSeed[];
   } = {},
 ): string | null {
   if (settings.sandboxBackend === "none") return null;
@@ -14537,14 +14539,21 @@ export function workspaceFilesystemLayout(
   );
   const layout = renderManifestDescription(manifest, { depth: 3 }).text;
   // A chat created on a Connected Machine keeps that system prompt after it
-  // moves to a managed sandbox; it learns what the managed sandbox means here.
+  // moves to a managed sandbox; it learns what the managed sandbox means here,
+  // including how to pick among several Git credential bindings, which the
+  // system prompt of a managed-sandbox chat would have said.
   const activeBackend = options.activeSandboxBackend ?? settings.sandboxBackend;
   if (
     options.homeSandboxBackend === "selfhosted" &&
     activeBackend !== "selfhosted" &&
     activeBackend !== "none"
   )
-    return [layout, MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE].join("\n\n");
+    return [
+      layout,
+      gitBindingDiscoveryApplies(options.gitCredentialBindings, activeBackend)
+        ? `${MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE} ${GIT_BINDING_DISCOVERY_DIRECTIVE}`
+        : MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE,
+    ].join("\n\n");
   // The system prompt describes the deployment's own kind of compute
   // (promptSandboxBackend). A session that moved onto a Connected Machine
   // learns what that means here, with the layout that changes with the move.
@@ -14567,7 +14576,7 @@ const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
 
 /** What a chat whose system prompt describes a Connected Machine needs to know in a managed sandbox. */
 const MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE =
-  "This chat now runs in a managed sandbox, not on a Connected Machine, so guidance about Connected Machines does not apply here. In a `sandbox:` link use a path inside the workspace root above; never link to `/tmp` or another file outside it, and copy such a file into the workspace first. Repository resources are mounted under repos/<host>/<owner>/<repo>, and provider CLIs such as gh may be pre-authenticated through brokered Git credentials, so try them before asking for credentials.";
+  "This chat runs in a managed sandbox, not on a Connected Machine, so guidance about Connected Machines does not apply here. In a `sandbox:` link use a path inside the workspace root above; never link to `/tmp` or another file outside it, and copy such a file into the workspace first. Repository resources are mounted under repos/<host>/<owner>/<repo>, and provider CLIs such as gh may be pre-authenticated through brokered Git credentials, so try them before asking for credentials.";
 
 export function repositoryWorkspaceSkillPathsOption(resources: readonly ResourceRef[]): {
   workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];

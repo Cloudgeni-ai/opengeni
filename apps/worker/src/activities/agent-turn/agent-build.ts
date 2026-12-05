@@ -762,6 +762,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...workspacePlacement,
         homeSandboxBackend: runSettings.sandboxBackend,
         ...(session.agent ? { renderer: session.agent.renderer } : {}),
+        ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
+          ? { gitCredentialBindings: sandboxGitCredentialBindings }
+          : {}),
       }),
     },
   );
