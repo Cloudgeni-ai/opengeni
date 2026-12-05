@@ -33,7 +33,9 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
   the pod past it before the supervisor's guard kills workerd.
 */}}
 {{- if and $serverCode (eq $isolation "runtimeClass") }}
-{{- $runnerMemory := toString ((($rt.serverCode.resources).limits).memory | default "") }}
+{{- $runnerMemoryValue := (($rt.serverCode.resources).limits).memory }}
+{{- /* Helm reads a plain byte count in a values file as a float (1.073741824e+09). */}}
+{{- $runnerMemory := ternary (printf "%.0f" $runnerMemoryValue) (toString ($runnerMemoryValue | default "")) (kindIs "float64" $runnerMemoryValue) }}
 {{- if $runnerMemory }}
 {{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$" $runnerMemory) }}
 {{- fail (printf "appRuntime.serverCode.resources.limits.memory must be a quantity such as 768Mi or 1Gi with runtimeClassName %s (got %s)" $rt.serverCode.runtimeClassName $runnerMemory) }}

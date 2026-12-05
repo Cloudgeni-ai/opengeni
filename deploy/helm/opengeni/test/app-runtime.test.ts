@@ -286,7 +286,7 @@ describe("self-hosted app runtime chart", () => {
     expect(smallSandbox.stderr).toContain(
       "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName gvisor (got 512Mi;",
     );
-    const gvisorWith = (memory: string) =>
+    const gvisorWith = (memory: string | number) =>
       render({
         ...ENABLED,
         appRuntime: {
@@ -298,6 +298,9 @@ describe("self-hosted app runtime chart", () => {
       expect((await gvisorWith(memory)).stderr, memory).toContain("must be at least 768Mi");
     }
     expect((await gvisorWith("8e8")).stderr).toContain("must be a quantity such as 768Mi or 1Gi");
+    // A plain byte count in a values file reaches the chart as a float.
+    expect((await gvisorWith(1073741824)).code).toBe(0);
+    expect((await gvisorWith(536870912)).stderr).toContain("(got 536870912;");
     for (const memory of ["805306368", "0.75Gi", "1Gi", "900M"]) {
       const roomy = await render({
         ...ENABLED,
