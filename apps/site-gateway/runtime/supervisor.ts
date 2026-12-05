@@ -1,0 +1,227 @@
+/**
+ * Self-hosted app runtime supervisor (docs/self-hosted-app-runtime.md): PID 1
+ * of the gateway and runner pods. It runs workerd and restarts it at once
+ * when it exits or stops answering.
+ *
+ * Open-source workerd runs every request on one thread and does not enforce
+ * a loaded isolate's CPU limit (Cloudflare's edge does). App code that never
+ * yields, or a query that never ends, would hold the process until killed.
+ * A Kubernetes liveness probe alone would restart it with growing back-off
+ * (up to minutes); the supervisor kills a stalled workerd and starts it
+ * again within a second, so one app's runaway code costs other apps only
+ * the runs in flight.
+ *
+ * Settings (environment):
+ * - APP_RUNTIME_MODE: `gateway` or `runner`.
+ * - APP_RUNTIME_CONFIG_DIR: the directory holding gateway.capnp, runner.capnp
+ *   and their bundles (default /opt/opengeni-app-runtime).
+ * - WORKERD_BIN: the workerd binary (default /usr/local/bin/workerd).
+ * - Gateway: APP_RUNTIME_DATA_DIR (default /data) holds the Site databases;
+ *   APP_SERVER_RUNNER_ADDRESS (`host:port`) turns on app server code.
+ * - Runner: GATEWAY_ADDRESS (`host:port`, required); GATEWAY_HOST, the
+ *   gateway's cluster-local name its relay requires (default GATEWAY_ADDRESS).
+ * - APP_RUNTIME_STALL_MS: how long workerd may not answer before it is
+ *   restarted (default 30000 for the gateway, 7000 for the runner: app code
+ *   may use 5 s of CPU).
+ * - APP_RUNTIME_HEALTH_PORT: the supervisor's own probe port (default 9090):
+ *   `/livez` while the supervisor runs, `/readyz` while workerd answers.
+ */
+
+export type SupervisorOptions = {
+  command: string[];
+  env?: Record<string, string | undefined>;
+  /** workerd's own port and a cheap path it answers on its one thread. */
+  probeUrl: string;
+  stallMs: number;
+  probeIntervalMs?: number;
+  healthPort?: number;
+  log?: (event: Record<string, unknown>) => void;
+};
+
+export type Supervisor = {
+  readonly restarts: number;
+  readonly ready: boolean;
+  readonly healthPort: number;
+  stop(signal?: NodeJS.Signals): Promise<void>;
+};
+
+const MAX_BACKOFF_MS = 5_000;
+
+export function startSupervisor(options: SupervisorOptions): Supervisor {
+  const log = options.log ?? ((event) => console.error(JSON.stringify(event)));
+  const interval = options.probeIntervalMs ?? 1_000;
+  let child: ReturnType<typeof Bun.spawn> | null = null;
+  let stopping = false;
+  let restarts = 0;
+  let failures = 0;
+  let lastAnswer = Date.now();
+  let ready = false;
+  let probing = false;
+  let startedAt = Date.now();
+  let restartTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const spawn = () => {
+    startedAt = Date.now();
+    lastAnswer = startedAt;
+    ready = false;
+    const current = Bun.spawn(options.command, {
+      env: { ...process.env, ...options.env },
+      stdin: "ignore",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    child = current;
+    void current.exited.then((code) => {
+      if (child !== current) return;
+      child = null;
+      ready = false;
+      if (stopping) return;
+      // Healthy for a minute: start again at once; crashing in a loop: back off.
+      failures = Date.now() - startedAt > 60_000 ? 0 : failures + 1;
+      const delay = failures <= 1 ? 0 : Math.min(MAX_BACKOFF_MS, 250 * 2 ** (failures - 2));
+      log({ event: "workerd_exited", code, restartInMs: delay });
+      restartTimer = setTimeout(() => {
+        if (stopping) return;
+        restarts += 1;
+        spawn();
+      }, delay);
+    });
+  };
+
+  const probe = async () => {
+    if (probing || stopping || !child) return;
+    probing = true;
+    try {
+      const response = await fetch(options.probeUrl, {
+        signal: AbortSignal.timeout(Math.min(interval, 2_000)),
+        headers: { "user-agent": "opengeni-app-runtime-supervisor" },
+      });
+      await response.body?.cancel();
+      lastAnswer = Date.now();
+      ready = response.status < 500;
+    } catch {
+      ready = false;
+      const current = child;
+      if (current && Date.now() - lastAnswer > options.stallMs) {
+        log({ event: "workerd_stalled", silentForMs: Date.now() - lastAnswer, pid: current.pid });
+        // The exit handler starts it again; a stall is not a crash loop.
+        failures = 0;
+        current.kill("SIGKILL");
+      }
+    } finally {
+      probing = false;
+    }
+  };
+
+  const probeTimer = setInterval(() => void probe(), interval);
+  const server = Bun.serve({
+    port: options.healthPort ?? 9090,
+    hostname: "0.0.0.0",
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/livez") return new Response("ok\n");
+      if (path === "/readyz")
+        return new Response(ready ? "ok\n" : "workerd is not answering\n", {
+          status: ready ? 200 : 503,
+        });
+      return new Response("not found\n", { status: 404 });
+    },
+  });
+  spawn();
+
+  return {
+    get restarts() {
+      return restarts;
+    },
+    get ready() {
+      return ready;
+    },
+    get healthPort() {
+      return server.port ?? 0;
+    },
+    async stop(signal: NodeJS.Signals = "SIGTERM") {
+      stopping = true;
+      clearInterval(probeTimer);
+      if (restartTimer !== undefined) clearTimeout(restartTimer);
+      const current = child;
+      if (current) {
+        current.kill(signal);
+        const killer = setTimeout(() => current.kill("SIGKILL"), 20_000);
+        await current.exited;
+        clearTimeout(killer);
+      }
+      await server.stop(true);
+    },
+  };
+}
+
+/** The workerd command line and probe for this pod, from its environment. */
+export function supervisorOptionsFromEnv(
+  env: Record<string, string | undefined>,
+): SupervisorOptions {
+  const mode = env.APP_RUNTIME_MODE;
+  const dir = env.APP_RUNTIME_CONFIG_DIR || "/opt/opengeni-app-runtime";
+  const workerd = env.WORKERD_BIN || "/usr/local/bin/workerd";
+  const address = (name: string, value: string | undefined) => {
+    if (!value || !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(value))
+      throw new Error(`${name} must be host:port`);
+    return value;
+  };
+  const stall = (fallback: number) => {
+    const value = Number(env.APP_RUNTIME_STALL_MS || fallback);
+    if (!Number.isInteger(value) || value < 2_000)
+      throw new Error("APP_RUNTIME_STALL_MS must be a whole number of at least 2000");
+    return value;
+  };
+  const healthPort = Number(env.APP_RUNTIME_HEALTH_PORT || 9090);
+  if (mode === "gateway") {
+    const runner = env.APP_SERVER_RUNNER_ADDRESS
+      ? address("APP_SERVER_RUNNER_ADDRESS", env.APP_SERVER_RUNNER_ADDRESS)
+      : null;
+    return {
+      command: [
+        workerd,
+        "serve",
+        "--experimental",
+        `--directory-path=do-storage=${env.APP_RUNTIME_DATA_DIR || "/data"}`,
+        ...(runner ? [`--external-addr=runner=${runner}`] : []),
+        `${dir}/${runner ? "gateway-runner.capnp" : "gateway.capnp"}`,
+      ],
+      // Any answer means the thread is free; the gateway serves no Site on loopback.
+      probeUrl: "http://127.0.0.1:8080/_og/health",
+      stallMs: stall(30_000),
+      healthPort,
+    };
+  }
+  if (mode === "runner") {
+    const gateway = address("GATEWAY_ADDRESS", env.GATEWAY_ADDRESS);
+    return {
+      command: [
+        workerd,
+        "serve",
+        "--experimental",
+        `--external-addr=gateway=${gateway}`,
+        `${dir}/runner.capnp`,
+      ],
+      env: { GATEWAY_HOST: env.GATEWAY_HOST || gateway },
+      probeUrl: "http://127.0.0.1:8081/healthz",
+      stallMs: stall(7_000),
+      healthPort,
+    };
+  }
+  throw new Error("APP_RUNTIME_MODE must be gateway or runner");
+}
+
+if (import.meta.main) {
+  let supervisor: Supervisor;
+  try {
+    supervisor = startSupervisor(supervisorOptionsFromEnv(process.env));
+  } catch (error) {
+    console.error(`opengeni-app-runtime: ${error instanceof Error ? error.message : error}`);
+    process.exit(2);
+  }
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.on(signal, () => {
+      void supervisor.stop(signal).then(() => process.exit(0));
+    });
+}

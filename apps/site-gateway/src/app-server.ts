@@ -6,12 +6,19 @@ import {
   APP_SERVER_INTERNAL_PREFIX,
   APP_SERVER_RUN_TOKEN_HEADER,
   appServerHostSuffix,
+  isClusterLocalServiceHostname,
   isAppServerModulePath,
   type AppServerGatewayRunRequest,
   type AppServerGatewayRunResult,
 } from "@opengeni/contracts";
 import { readBodyCapped } from "./api";
-import { gatewayConfig, type GatewayConfig, type GatewayEnv } from "./env";
+import {
+  gatewayConfig,
+  internalTransportAllowed,
+  type FetcherLike,
+  type GatewayConfig,
+  type GatewayEnv,
+} from "./env";
 import { jsonError } from "./headers";
 import { signedApiRequest } from "./signing";
 import { precheckSiteDbSignature, verifySiteDbSignature } from "./site-db";
@@ -38,6 +45,16 @@ import { precheckSiteDbSignature, verifySiteDbSignature } from "./site-db";
  *   the gateway with the app and version in the signed path, carrying the
  *   run's token, which the API checks names the same app and version.
  * - Without the `LOADER` binding the route answers 404.
+ *
+ * Self-hosted (docs/self-hosted-app-runtime.md), the gateway has no
+ * `LOADER`: open-source workerd neither enforces an isolate's CPU limit nor
+ * runs it apart from the gateway's own thread. A separate runner
+ * (`src/runner.ts`, bound as `APP_SERVER_RUNNER`) loads the code the same
+ * way (`runAppServerCode`), in its own pod with no secrets and no network
+ * but this gateway, and is restarted when code overruns. Its `RunnerHost`
+ * passes the code's calls back through this gateway's relay route, which
+ * signs them like `AppServerHost`. Without `LOADER` or `APP_SERVER_RUNNER`
+ * the route answers 404.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -77,6 +94,12 @@ export type LoopbackExports = {
 
 export type AppServerHostProps = { siteId: string; versionId: string };
 
+/** The self-hosted runner's run route (`src/runner.ts`). */
+export const APP_SERVER_RUNNER_RUN_PATH = "/run";
+
+/** Gateway -> runner: one run request the gateway already verified. */
+export type AppServerRunnerRequest = { siteId: string; run: AppServerGatewayRunRequest };
+
 export function isAppServerInternalPath(pathname: string): boolean {
   return (
     pathname === APP_SERVER_INTERNAL_PREFIX || pathname.startsWith(`${APP_SERVER_INTERNAL_PREFIX}/`)
@@ -87,6 +110,19 @@ export function isAppServerInternalPath(pathname: string): boolean {
 export function parseAppServerPath(pathname: string): string | null {
   const match = /^\/_og\/internal\/app-server\/([^/]+)\/run$/u.exec(pathname);
   return match && UUID.test(match[1]!) ? match[1]! : null;
+}
+
+/** The app and version from `/_og/internal/app-server/<siteId>/host/<versionId>`, or null. */
+export function parseAppServerRelayPath(pathname: string): AppServerHostProps | null {
+  const match = /^\/_og\/internal\/app-server\/([^/]+)\/host\/([^/]+)$/u.exec(pathname);
+  return match && UUID.test(match[1]!) && UUID.test(match[2]!)
+    ? { siteId: match[1]!, versionId: match[2]! }
+    : null;
+}
+
+/** The runner's relay path for one app version (`parseAppServerRelayPath`). */
+export function appServerRelayPath(props: AppServerHostProps): string {
+  return `/_og/internal/app-server/${props.siteId}/host/${props.versionId}`;
 }
 
 /**
@@ -265,7 +301,11 @@ export function appServerWorkerCode(
   };
 }
 
-function isRunRequest(value: unknown): value is AppServerGatewayRunRequest {
+/** A well-formed run request for `siteId` (its context names the same app and version). */
+export function isAppServerRunRequest(
+  value: unknown,
+  siteId: string,
+): value is AppServerGatewayRunRequest {
   if (!value || typeof value !== "object") return false;
   const run = value as Partial<AppServerGatewayRunRequest>;
   return (
@@ -288,7 +328,9 @@ function isRunRequest(value: unknown): value is AppServerGatewayRunRequest {
     !!run.limits &&
     Number.isFinite(run.limits.timeoutMs) &&
     Number.isFinite(run.limits.cpuMs) &&
-    Number.isFinite(run.limits.responseBytes)
+    Number.isFinite(run.limits.responseBytes) &&
+    run.context.appId === siteId &&
+    run.context.versionId === run.versionId
   );
 }
 
@@ -306,54 +348,17 @@ function timeoutResult(timeoutMs: number): AppServerGatewayRunResult {
   };
 }
 
-export async function handleAppServerInternal(
-  request: Request,
-  url: URL,
-  env: GatewayEnv,
-  config: GatewayConfig,
-  exports: LoopbackExports | undefined,
-): Promise<Response> {
-  const security = { noindex: true, hsts: !config.development };
-  const loader = env.LOADER as WorkerLoaderLike | undefined;
-  const makeHost = exports?.AppServerHost;
-  if (!loader || !makeHost)
-    return jsonError(404, { code: "not_found", message: "Not found" }, security);
-  if (!config.development && url.protocol !== "https:")
-    return jsonError(400, { code: "https_required", message: "Use https" }, security);
-  const siteId = parseAppServerPath(url.pathname);
-  if (!siteId || url.search)
-    return jsonError(404, { code: "not_found", message: "Not found" }, security);
-  if (request.method !== "POST")
-    return jsonError(405, { code: "method_not_allowed", message: "Use POST" }, security);
-  const unauthorized = () =>
-    jsonError(401, { code: "unauthorized", message: "Invalid or expired signature" }, security);
-  if (precheckSiteDbSignature(request) === null) return unauthorized();
-  const body = await readBodyCapped(request, APP_SERVER_GATEWAY_BODY_MAX_BYTES);
-  if (body === "too_large")
-    return jsonError(
-      413,
-      { code: "too_large", message: "The request body is too large" },
-      security,
-    );
-  const secrets = [config.secret, ...(config.previousSecret ? [config.previousSecret] : [])];
-  if (!(await verifySiteDbSignature(secrets, request, url, body))) return unauthorized();
-  let run: unknown;
-  try {
-    run = JSON.parse(new TextDecoder().decode(body));
-  } catch {
-    run = null;
-  }
-  if (!isRunRequest(run) || run.context.appId !== siteId || run.context.versionId !== run.versionId)
-    return jsonError(400, { code: "invalid_request", message: "Invalid run request" }, security);
-  const runRequest = run;
-  let result: AppServerGatewayRunResult;
+/** Run one validated request's code in its own isolate from `loader`. Never throws. */
+export async function runAppServerCode(
+  loader: WorkerLoaderLike,
+  makeHost: (props: AppServerHostProps) => unknown,
+  siteId: string,
+  runRequest: AppServerGatewayRunRequest,
+): Promise<AppServerGatewayRunResult> {
   try {
     // The cache key names the app, the version and the code itself.
     const worker = loader.get(`${siteId}:${runRequest.versionId}:${runRequest.digest}`, async () =>
-      appServerWorkerCode(
-        runRequest,
-        makeHost({ props: { siteId, versionId: runRequest.versionId } }),
-      ),
+      appServerWorkerCode(runRequest, makeHost({ siteId, versionId: runRequest.versionId })),
     );
     const headers = new Headers();
     for (const [name, value] of runRequest.request.headers)
@@ -376,38 +381,151 @@ export async function handleAppServerInternal(
     });
     try {
       const response = await Promise.race([worker.getEntrypoint().fetch(inner), timedOut]);
-      if (response === null) result = timeoutResult(runRequest.limits.timeoutMs);
-      else {
-        // Bounded: the isolate's own limits are advisory, since the app's code runs there.
-        const answer = await readBodyCapped(response, APP_SERVER_GATEWAY_RESULT_MAX_BYTES);
-        result =
-          answer === "too_large"
-            ? {
-                status: 500,
-                headers: [],
-                bodyBase64: "",
-                logs: "",
-                error: "The server code answered more than it may",
-              }
-            : (JSON.parse(new TextDecoder().decode(answer)) as AppServerGatewayRunResult);
-      }
+      if (response === null) return timeoutResult(runRequest.limits.timeoutMs);
+      // Bounded: the isolate's own limits are advisory, since the app's code runs there.
+      return await readRunResult(response);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   } catch (error) {
     // The code would not load (a syntax error, a missing import) or its isolate failed.
-    result = {
-      status: 500,
-      headers: [],
-      bodyBase64: "",
-      logs: "",
-      error: error instanceof Error ? error.message.slice(0, 2000) : "The server code failed",
-    };
+    return failedResult(
+      error instanceof Error ? error.message.slice(0, 2000) : "The server code failed",
+    );
   }
+}
+
+function failedResult(error: string): AppServerGatewayRunResult {
+  return { status: 500, headers: [], bodyBase64: "", logs: "", error };
+}
+
+async function readRunResult(response: Response): Promise<AppServerGatewayRunResult> {
+  const answer = await readBodyCapped(response, APP_SERVER_GATEWAY_RESULT_MAX_BYTES);
+  return answer === "too_large"
+    ? failedResult("The server code answered more than it may")
+    : (JSON.parse(new TextDecoder().decode(answer)) as AppServerGatewayRunResult);
+}
+
+/** How long past the run's own deadline the gateway waits for the self-hosted runner. */
+const RUNNER_GRACE_MS = 2_000;
+
+/**
+ * Self-hosted: hand a validated run to the separate app server runner
+ * (`src/runner.ts`), which loads the code exactly as above. The runner may
+ * restart mid-run when code overruns its CPU time (docs/self-hosted-app-runtime.md);
+ * the run then fails like code whose isolate failed.
+ */
+async function runOnRunner(
+  runner: FetcherLike,
+  siteId: string,
+  runRequest: AppServerGatewayRunRequest,
+): Promise<AppServerGatewayRunResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), runRequest.limits.timeoutMs + RUNNER_GRACE_MS);
+  });
+  try {
+    const response = await Promise.race([
+      runner.fetch(`http://app-server-runner.internal${APP_SERVER_RUNNER_RUN_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ siteId, run: runRequest } satisfies AppServerRunnerRequest),
+      }),
+      timedOut,
+    ]);
+    if (response === null) return timeoutResult(runRequest.limits.timeoutMs);
+    if (!response.ok) {
+      await response.body?.cancel();
+      return failedResult("The server code runtime is unavailable. Try again shortly");
+    }
+    return await readRunResult(response);
+  } catch {
+    return failedResult(
+      "The server code stopped: it used more CPU time than it may, or its runtime restarted",
+    );
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function handleAppServerInternal(
+  request: Request,
+  url: URL,
+  env: GatewayEnv,
+  config: GatewayConfig,
+  exports: LoopbackExports | undefined,
+): Promise<Response> {
+  const security = { noindex: true, hsts: !config.development };
+  const notFound = () => jsonError(404, { code: "not_found", message: "Not found" }, security);
+  const loader = env.LOADER as WorkerLoaderLike | undefined;
+  const makeHost = exports?.AppServerHost;
+  // Self-hosted: no Worker Loader here; the runner loads the code.
+  const runner = loader ? undefined : env.APP_SERVER_RUNNER;
+  if (loader ? !makeHost : !runner) return notFound();
+  if (runner) {
+    const relay = parseAppServerRelayPath(url.pathname);
+    if (relay) return await handleRunnerRelay(request, url, env, config, relay);
+  }
+  if (!internalTransportAllowed(config, url))
+    return jsonError(400, { code: "https_required", message: "Use https" }, security);
+  const siteId = parseAppServerPath(url.pathname);
+  if (!siteId || url.search) return notFound();
+  if (request.method !== "POST")
+    return jsonError(405, { code: "method_not_allowed", message: "Use POST" }, security);
+  const unauthorized = () =>
+    jsonError(401, { code: "unauthorized", message: "Invalid or expired signature" }, security);
+  if (precheckSiteDbSignature(request) === null) return unauthorized();
+  const body = await readBodyCapped(request, APP_SERVER_GATEWAY_BODY_MAX_BYTES);
+  if (body === "too_large")
+    return jsonError(
+      413,
+      { code: "too_large", message: "The request body is too large" },
+      security,
+    );
+  const secrets = [config.secret, ...(config.previousSecret ? [config.previousSecret] : [])];
+  if (!(await verifySiteDbSignature(secrets, request, url, body))) return unauthorized();
+  let run: unknown;
+  try {
+    run = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    run = null;
+  }
+  if (!isAppServerRunRequest(run, siteId))
+    return jsonError(400, { code: "invalid_request", message: "Invalid run request" }, security);
+  const result =
+    loader && makeHost
+      ? await runAppServerCode(loader, (props) => makeHost({ props }), siteId, run)
+      : await runOnRunner(runner!, siteId, run);
   return new Response(JSON.stringify(result), {
     status: 200,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
+}
+
+/**
+ * Self-hosted: `POST /_og/internal/app-server/<siteId>/host/<versionId>`,
+ * the runner's `RunnerHost` passing on one call from loaded code, which the
+ * gateway signs and forwards exactly like `AppServerHost`. The runner holds
+ * no secret; the call carries the run's token, which the API checks names
+ * this app and version. Served only on the gateway's cluster-local Service
+ * name over plain HTTP, never through the ingress.
+ */
+async function handleRunnerRelay(
+  request: Request,
+  url: URL,
+  env: GatewayEnv,
+  config: GatewayConfig,
+  props: AppServerHostProps,
+): Promise<Response> {
+  const security = { noindex: true, hsts: false };
+  if (
+    !config.selfHosted ||
+    url.protocol !== "http:" ||
+    !isClusterLocalServiceHostname(url.hostname) ||
+    url.search
+  )
+    return jsonError(404, { code: "not_found", message: "Not found" }, security);
+  return await forwardHostCall(request, env, props);
 }
 
 /**
@@ -422,52 +540,60 @@ export const AppServerHost = {
     env: GatewayEnv,
     ctx: { props?: Partial<AppServerHostProps> },
   ): Promise<Response> {
-    const props = ctx.props ?? {};
-    const refuse = (status: number, code: string, message: string) =>
-      new Response(JSON.stringify({ error: { code, message } }), {
-        status,
-        headers: { "content-type": "application/json" },
-      });
-    if (
-      !props.siteId ||
-      !props.versionId ||
-      !UUID.test(props.siteId) ||
-      !UUID.test(props.versionId)
-    )
-      return refuse(500, "misconfigured", "This server code has no app");
-    if (request.method !== "POST") return refuse(405, "method_not_allowed", "Use POST");
-    const token = request.headers.get(APP_SERVER_RUN_TOKEN_HEADER) ?? "";
-    if (!token) return refuse(401, "unauthorized", "Missing run token");
-    const body = await readBodyCapped(request, APP_SERVER_HOST_BODY_MAX_BYTES);
-    if (body === "too_large") return refuse(413, "too_large", "The call is too large");
-    let config: GatewayConfig;
-    try {
-      config = gatewayConfig(env);
-    } catch {
-      return refuse(500, "misconfigured", "The app gateway is not configured");
-    }
-    try {
-      const response = await fetch(
-        await signedApiRequest(
-          config,
-          { host: config.sitesDomain, session: "", visitor: "", clientIp: "", human: false },
-          {
-            method: "POST",
-            suffix: appServerHostSuffix(props.siteId, props.versionId),
-            body,
-            headers: new Headers({
-              "content-type": "application/json",
-              [APP_SERVER_RUN_TOKEN_HEADER]: token,
-            }),
-          },
-        ),
-      );
-      return new Response(response.body, {
-        status: response.status,
-        headers: { "content-type": "application/json" },
-      });
-    } catch {
-      return refuse(502, "unavailable", "Opengeni could not be reached. Try again shortly");
-    }
+    return await forwardHostCall(request, env, ctx.props ?? {});
   },
 };
+
+/** Sign and forward one call from loaded code (its app and version fixed by `props`) to the API. */
+async function forwardHostCall(
+  request: Request,
+  env: GatewayEnv,
+  props: Partial<AppServerHostProps>,
+): Promise<Response> {
+  const refuse = (status: number, code: string, message: string) =>
+    new Response(JSON.stringify({ error: { code, message } }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  if (
+    !props.siteId ||
+    !props.versionId ||
+    !UUID.test(props.siteId) ||
+    !UUID.test(props.versionId)
+  )
+    return refuse(500, "misconfigured", "This server code has no app");
+  if (request.method !== "POST") return refuse(405, "method_not_allowed", "Use POST");
+  const token = request.headers.get(APP_SERVER_RUN_TOKEN_HEADER) ?? "";
+  if (!token) return refuse(401, "unauthorized", "Missing run token");
+  const body = await readBodyCapped(request, APP_SERVER_HOST_BODY_MAX_BYTES);
+  if (body === "too_large") return refuse(413, "too_large", "The call is too large");
+  let config: GatewayConfig;
+  try {
+    config = gatewayConfig(env);
+  } catch {
+    return refuse(500, "misconfigured", "The app gateway is not configured");
+  }
+  try {
+    const response = await fetch(
+      await signedApiRequest(
+        config,
+        { host: config.sitesDomain, session: "", visitor: "", clientIp: "", human: false },
+        {
+          method: "POST",
+          suffix: appServerHostSuffix(props.siteId, props.versionId),
+          body,
+          headers: new Headers({
+            "content-type": "application/json",
+            [APP_SERVER_RUN_TOKEN_HEADER]: token,
+          }),
+        },
+      ),
+    );
+    return new Response(response.body, {
+      status: response.status,
+      headers: { "content-type": "application/json" },
+    });
+  } catch {
+    return refuse(502, "unavailable", "Opengeni could not be reached. Try again shortly");
+  }
+}

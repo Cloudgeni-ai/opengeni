@@ -1425,6 +1425,89 @@ sessionArchive:
   enabled: true
   idleDays: 30
 
+# Self-hosted app runtime: Site SQL, live hints and app server code without
+# Cloudflare (docs/self-hosted-app-runtime.md). The Sites gateway runs on
+# open-source workerd, one replica with the Site databases on a volume; app
+# server code runs in a separate runner pod with no secrets and no network but
+# the gateway. Off by default. When enabled the chart also sets the API's
+# OPENGENI_SITES_* settings (unless set in config); the runtime Secret must
+# hold OPENGENI_SITES_GATEWAY_SECRET (32+ characters), and ingress.hosts must
+# route og.<sitesDomain> (with TLS) to service `app-runtime`.
+appRuntime:
+  enabled: false
+  # The Sites domain, for example sites.example.com. Apps open from
+  # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
+  # needs a wildcard host and certificate routed to the gateway.
+  sitesDomain: ""
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL.
+  appOrigin: ""
+  image:
+    repository: opengeni-app-runtime
+    # Required: published per commit as sha-<commit> (not yet part of releases).
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  gateway:
+    # Restart workerd when it stops answering this long (a query that never ends).
+    stallSeconds: 30
+    # The ingress controller's client address header (ingress-nginx and Traefik set x-real-ip).
+    clientIpHeader: x-real-ip
+    persistence:
+      size: 5Gi
+      storageClassName: ""
+      existingClaim: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  serverCode:
+    enabled: true
+    replicaCount: 1
+    autoscaling:
+      enabled: false
+      minReplicas: 1
+      maxReplicas: 3
+      targetCPUUtilizationPercentage: 70
+    # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
+    stallSeconds: 7
+    # Optional sandboxed runtime for the runner pod, for example gvisor or kata.
+    runtimeClassName: ""
+    # null keeps the cluster default; false runs the pod in a user namespace
+    # (Kubernetes 1.33+, containerd 2 or CRI-O and a supporting kernel).
+    hostUsers: null
+    networkPolicy:
+      enabled: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
 # Bring-your-own-compute (selfhosted SandboxBackend) NON-SECRET wiring threaded
 # into the api/worker configmap. The SECRET values live in the runtime secret
 # (see the DEPLOY NOTES / secret keys below). Disabled by default so existing
