@@ -24,6 +24,7 @@ use futures::StreamExt as _;
 
 use super::{Asked, Failure, Service, host_failure, now_ms};
 use crate::store::{Forsaken, Gone, SandboxRow, Store};
+use crate::view::Refused;
 
 /// How long a host may take to hand a sandbox off: it archives it first.
 const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
@@ -96,9 +97,9 @@ pub struct Drained {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaving {
     /// It stays for now: something holds it or it runs, a step is under
-    /// way, no copy of it can be trusted, or its host does not report it
-    /// under its owner's epoch (being created or taken up). A later pass
-    /// looks again; nothing forces it.
+    /// way, no copy of it can be trusted, or its host reports it under
+    /// another epoch (being taken up). A later pass looks again; nothing
+    /// forces it.
     Stays,
     /// Idle with its memory on the host: it is put to sleep with its
     /// programs and archived, which an explicit sleep does whatever its
@@ -106,10 +107,17 @@ pub enum Leaving {
     Sleeps,
     /// Everything it keeps is in the store: it is handed off.
     Goes,
+    /// Its host reports nothing of it under any epoch: being created, or
+    /// given to it by an adopt that never landed. Asked to hand it off, the
+    /// host answers that it holds nothing, which clears its owner once no
+    /// create or adopt under its epoch can still land, and leaves it as it
+    /// is until then.
+    NotHeld,
 }
 
 /// What a drain that keeps programs does next with a sandbox its host
-/// reports as `status` (`None`: not reported under its owner's epoch).
+/// reports as `status` (`None`: not reported under its owner's epoch;
+/// [`Leaving::NotHeld`] is for one not reported at all).
 #[must_use]
 pub fn leaving(status: Option<&SandboxStatus>) -> Leaving {
     let Some(status) = status else {
@@ -228,6 +236,14 @@ impl<S: Store> Service<S> {
         if let Some(host) = row.ownership.owner {
             if to == Some(host) {
                 return Ok(row);
+            }
+            // A named host that just refused one like it as full, and has
+            // reported nothing new since, refuses it too: it stays where it
+            // is rather than be handed off for nothing.
+            if let Some(to) = to
+                && self.view.refuses(to, &Refused::Place(self.placing(&row)))
+            {
+                return Err(Failure::NoCapacity);
             }
             self.hand_off(&row, host, awake).await?;
         }
@@ -492,11 +508,13 @@ impl<S: Store> Service<S> {
         let total = rows.len();
         let outcomes: Vec<Result<bool, Failure>> = futures::stream::iter(rows)
             .map(|row| {
-                let status = reported
-                    .get(&row.id)
-                    .copied()
-                    .filter(|status| status.owner_epoch == row.ownership.epoch.0);
-                let next = leaving(status);
+                let held = reported.get(&row.id).copied();
+                let status = held.filter(|status| status.owner_epoch == row.ownership.epoch.0);
+                let next = if held.is_none() {
+                    Leaving::NotHeld
+                } else {
+                    leaving(status)
+                };
                 let generation = status.map(|status| status.generation);
                 async move {
                     match next {
@@ -509,7 +527,7 @@ impl<S: Store> Service<S> {
                         // the sandbox as it is then: one that woke and
                         // paused again since the status was read keeps
                         // what it ran meanwhile.
-                        Leaving::Goes => self
+                        Leaving::Goes | Leaving::NotHeld => self
                             .hand_off_keeping(&row, host, false, true)
                             .await
                             .map(|()| true),
