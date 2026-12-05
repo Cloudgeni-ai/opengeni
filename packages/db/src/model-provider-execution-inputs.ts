@@ -30,6 +30,8 @@ export type ModelProviderExecutionInputs = {
   workspaceId: string;
   claudeSubscriptionEnabled: boolean;
   loadOrganizationCredentials: boolean;
+  /** Whether exhausted organization Anthropic API keys were offered again. */
+  recheckExhaustedAnthropicKeys?: boolean;
   workspaceModels: Record<WorkspaceCustomModelProviderKind, WorkspaceProviderCustomModel[]>;
   organizationModels: Record<
     OrganizationModelCatalogProviderKind,
@@ -101,6 +103,7 @@ export async function loadModelProviderExecutionInputs(
     workspaceId: string;
     claudeSubscriptionEnabled: boolean;
     loadOrganizationCredentials: boolean;
+    recheckExhaustedAnthropicKeys?: boolean;
   },
 ): Promise<ModelProviderExecutionInputs> {
   return await withRlsContext(db, input, async (scopedDb) => {
@@ -222,7 +225,10 @@ export async function loadModelProviderExecutionInputs(
         organizationAuthMethods.azure_openai = row.authMethod;
       }
       if (row.providerKind === "anthropic") {
-        organizationAnthropicApiKeys = organizationAnthropicApiKeyPool(row);
+        organizationAnthropicApiKeys = organizationAnthropicApiKeyPool(
+          row,
+          input.recheckExhaustedAnthropicKeys,
+        );
       }
     }
     const organizationCompatibleEndpoints = settledValue(compatibleEndpointsRead);
@@ -231,6 +237,7 @@ export async function loadModelProviderExecutionInputs(
       workspaceId: input.workspaceId,
       claudeSubscriptionEnabled: input.claudeSubscriptionEnabled,
       loadOrganizationCredentials: input.loadOrganizationCredentials,
+      ...(input.recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
       workspaceModels,
       workspaceConnections,
       organizationModels,
