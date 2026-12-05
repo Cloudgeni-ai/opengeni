@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as opengeniDb from "@opengeni/db";
+import * as accountDenial from "@opengeni/db/account-denial";
 import { testSettings } from "@opengeni/testing/settings";
 import type { Settings } from "@opengeni/config";
 import { ADD_CREDITS_ACTION, type BillingOrigin } from "@opengeni/contracts";
@@ -74,5 +75,27 @@ describe("credit admission by funding origin", () => {
       checkLimit(deps(), run()),
     );
     expect(decision).toMatchObject({ allowed: false, code: "api_credits_required" });
+  });
+
+  test("a denied organization gets a non-retryable 403 for app and API work alike", async () => {
+    const denied = spyOn(accountDenial, "isAccountDenied").mockResolvedValue(true);
+    try {
+      for (const origin of ["app", "api"] as const) {
+        let failure: unknown;
+        try {
+          await requireLimit(deps(), run(origin));
+        } catch (error) {
+          failure = error;
+        }
+        expect((failure as HTTPException).status).toBe(403);
+        const mapped = insufficientCreditsHttpError(failure);
+        expect(mapped?.status).toBe(403);
+        expect(mapped?.retryable).toBe(false);
+        expect(mapped?.message).toBe(accountDenial.ACCOUNT_DENIED_MESSAGE);
+        expect(mapped?.details).toEqual({ code: "account_denied" });
+      }
+    } finally {
+      denied.mockRestore();
+    }
   });
 });

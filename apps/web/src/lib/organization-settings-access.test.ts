@@ -100,17 +100,12 @@ describe("organization settings access", () => {
     );
   });
 
-  test("members see only what they can use: General (identity, read-only), Models, their agents, People (names only) and security", () => {
+  test("members see only what they can use: Models, their agents, People (names only) and security", () => {
     // Models shows a member their own Personal workspace's default and allowed models.
     // Every member connects their own coding agents to the organization MCP server.
     // People shows a member who is in the organization, by name only.
-    expect(visible("member", ["account:read"])).toEqual([
-      "agents",
-      "general",
-      "models",
-      "people",
-      "security",
-    ]);
+    // General only renames the organization, so members don't get it.
+    expect(visible("member", ["account:read"])).toEqual(["agents", "models", "people", "security"]);
     // Single-user local mode has no people, and a key or service is no member.
     expect(visible("member", ["account:read"], local)).not.toContain("people");
     expect([
@@ -126,10 +121,10 @@ describe("organization settings access", () => {
   });
 
   test("a session without an organization membership gets no Models page", () => {
-    expect(visible(undefined, ["account:read"])).toEqual(["general", "security"]);
+    expect(visible(undefined, ["account:read"])).toEqual(["security"]);
   });
 
-  test("owners and admins manage the organization identity and Knowledge; members don't", () => {
+  test("owners and admins manage organization Knowledge; members don't", () => {
     const access = (
       role: "owner" | "admin" | "member",
       permissions: string[],
@@ -142,15 +137,12 @@ describe("organization settings access", () => {
       });
     const admin = access("admin", ["account:read", "members:manage", "billing:read"]);
     expect(admin.canManageOrganizationKnowledge).toBe(true);
-    expect(admin.canManageCompanyProfileAgentPolicy).toBe(true);
     // Billing stays the owner's.
     expect(admin.canManageBilling).toBe(false);
     const owner = access("owner", ["account:read", "account:admin", "billing:manage"]);
     expect(owner.canManageOrganizationKnowledge).toBe(true);
-    expect(owner.canManageCompanyProfileAgentPolicy).toBe(true);
     const member = access("member", ["account:read"]);
     expect(member.canManageOrganizationKnowledge).toBe(false);
-    expect(member.canManageCompanyProfileAgentPolicy).toBe(false);
     // The admin role counts only in a signed-in session, as on the server.
     expect(
       access("admin", ["account:read"], {
@@ -242,7 +234,6 @@ describe("organization settings access", () => {
     ];
     expect(visible("member", ["account:read"], managed, grants)).toEqual([
       "agents",
-      "general",
       "models",
       "people",
       "security",
@@ -285,7 +276,7 @@ describe("organization settings access", () => {
   test("a hidden page falls back to the first page the person can use", () => {
     const sections = new Set(["general", "security"] as const);
     expect(resolveOrganizationSettingsSection("people", sections)).toBe("general");
-    // The identity page now lives in General; old links land there.
+    // The retired organization identity page's old links land on General.
     expect(resolveOrganizationSettingsSection("identity", sections)).toBe("general");
     expect(resolveOrganizationSettingsSection("security", sections)).toBe("security");
     expect(resolveOrganizationSettingsSection(null, sections)).toBe("general");

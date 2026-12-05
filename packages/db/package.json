@@ -71,6 +71,10 @@
       "types": "./src/editable-artifacts.ts",
       "default": "./src/editable-artifacts.ts"
     },
+    "./account-denial": {
+      "types": "./src/account-denial.ts",
+      "default": "./src/account-denial.ts"
+    },
     "./editable-artifact-durable-export": {
       "types": "./src/editable-artifact-durable-export.ts",
       "default": "./src/editable-artifact-durable-export.ts"

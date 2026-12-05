@@ -254,6 +254,9 @@ ENV NODE_ENV=production
 # Control activities parse Documents with LibreOffice and native OCR data;
 # turn activities validate video with ffprobe (provided by ffmpeg). Desktop
 # recordings execute ffmpeg in the sandbox, not on this worker host.
+# tini runs as PID 1 and reaps orphaned descendants: LibreOffice (document
+# parsing, PDF export) leaves soffice.bin/gpg/gpgconf to the container's init,
+# and Bun as PID 1 never reaps processes it did not start.
 # Debian's ffmpeg links SDL and libGL, which pull in Mesa's GPU drivers: the
 # Gallium library, LLVM and Z3 (about 200 MB). Those are loaded only through
 # GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
@@ -273,7 +276,7 @@ USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
@@ -290,6 +293,7 @@ RUN apt-get update \
   && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
+  && /usr/bin/tini --version >/dev/null \
   && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace
@@ -319,6 +323,7 @@ RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dis
   for (const m of ['webpack', '@swc/core', 'swc-loader', 'terser', 'source-map-loader', 'memfs', 'unionfs']) { \
     let found = true; try { t.resolve(m); } catch { found = false; } \
     if (found) throw new Error('workflow compiler dependency shipped: ' + m); }"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build

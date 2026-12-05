@@ -110,7 +110,10 @@ async function handOver(file: File, mimeType: string): Promise<void> {
 export async function downloadArtifact(
   client: DownloadClient,
   workspaceId: string,
-  item: Pick<ArtifactCatalogItem, "kind" | "id" | "title" | "versionId" | "file" | "filename">,
+  item: Pick<
+    ArtifactCatalogItem,
+    "kind" | "id" | "title" | "versionId" | "file" | "filename" | "exportFormats"
+  >,
   signal?: AbortSignal,
 ): Promise<void> {
   const format = downloadFormat(item);

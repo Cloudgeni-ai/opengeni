@@ -7,6 +7,56 @@ and streamed text is stored as one row per fragment next to the completed
 message. This document owns how session data is stored compactly while a
 session is live, and how idle sessions leave PostgreSQL.
 
+## Session Skill sets
+
+The Skill folders a session carries itself (every file's content, often
+about a megabyte when a host attaches its own) are stored once per workspace
+in `session_skill_sets` (migration 1860), keyed by the SHA-256 of the
+folders' jsonb text. `sessions.skill_set_digest` names the set a session
+carries; NULL means it carries none. Every session, child and repeated chat
+with the same folders in the same order names one row, so a chat costs a
+digest instead of a copy, and an archived or finished chat keeps only that
+digest.
+
+- The set holds exactly the jsonb the session would hold inline, and every
+  reader returns it unchanged: the model sees the same folders, in the same
+  order, byte for byte. PostgreSQL computes the digest, and a CHECK
+  constraint proves it matches the folders on every insert.
+- Sets are shared across the workspace, under the workspace's row-level
+  security, and never across workspaces. A private chat's set holds nothing
+  more than other chats in the workspace with the same folders already hold;
+  readers reach a set only through a session they can read.
+- A set leaves when the last session naming it does: deleting a chat (a
+  tree, or an uninitialised shell) and replacing a session's folders collect
+  the sets they stopped naming, in the same transaction, and deleting the
+  workspace deletes its sets. Writers hold the set's advisory lock shared
+  until the transaction that names it commits, and the collector deletes a
+  set only when it gets that lock exclusively, so it never removes a set a
+  writer is about to name. The foreign key from `sessions` is the backstop:
+  deleting a set some session still names fails, and the set stays.
+
+### Rolling out
+
+Sets are introduced expand/contract, because binaries that predate migration
+1860 read only the inline `sessions.skills`:
+
+1. The release with 1860 writes every session's folders both to its set and
+   inline, and reads the set first, falling back to the inline value for rows
+   that have no set. A binary that predates 1860 (in the rolling window, or
+   after a rollback) changes a session's folders by writing the inline value
+   alone; a trigger then forgets the row's set, so readers return the new
+   inline folders rather than the old set. Storage does not shrink yet.
+2. Once that release is the previous production release, the next one stops
+   writing the inline copy and moves existing rows to sets with a batched
+   backfill, one session per transaction. Clearing an inline value logs the
+   deletion of its TOAST chunks, not their content: about 15 KB of
+   write-ahead log per session with a 0.5 MB stored value, spread over the
+   backfill rather than in one transaction (see
+   [the measurements](benchmarks/session-skill-sets.md)).
+3. The freed space is reusable inside PostgreSQL at once. To return it to
+   the operating system, rewrite `sessions` afterwards (see "Returning disk
+   space" below).
+
 ## Content-addressed session content
 
 `session_content_blobs` stores large JSON values once per session, keyed by

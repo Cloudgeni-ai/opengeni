@@ -493,10 +493,14 @@ audit only. Replaceable fanout follows commit. Separate conversation history
 uses sequence cursors; `packages/db/src/session-event-slices.ts` transfers bounded
 message-scalar slices, never whole histories. Exact tool-name/call-ID filters use
 trigger-maintained metadata to avoid detoasting skipped arguments and outputs.
-A session's inline Skill folders are its largest value, so the `sessions` row
-model omits them: whole-row reads, `.returning()` and event-write locks never
-detoast them. Only readers that return a complete `Session` select them, through
-`schema.sessionSkillSets` in the same statement, and responses that never carry
+A session's Skill folders are its largest value. They are stored once per
+workspace in `session_skill_sets` and named by `sessions.skill_set_digest`, so
+children and repeated chats with the same folders share one row (see
+[session Skill sets](session-storage-lifecycle.md#session-skill-sets)). The
+`sessions` row model omits them: whole-row reads, `.returning()` and
+event-write locks never read them. Only readers that return a complete
+`Session` select them, through `schema.sessionSkillColumns` and
+`sessionSkillsColumn` in the same statement, and responses that never carry
 them (the compact chat projection) read with `skills: "omit"`. See
 [the measurements](benchmarks/session-skills-row-model.md).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:
@@ -665,14 +669,9 @@ unique exact-text anchors; full replacement requires explicit intent. Active-hea
 CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 [`knowledge.md`](knowledge.md).
 
-Organization identity has a separate organization-owner autonomy policy: Off rejects
-agent-authored changes before proposal creation, Review first (`suggest`) binds human
-confirmation, and Automatic activates eligible proposals without another
-prompt. Every mode requires an exact live turn from the active organization
-owner and the company-profile compare-and-swap lifecycle; workspace Learning
-mode and admin authority cannot widen this scope. The web app shows it as an
-owner-only row on Settings > Agent learning, in the same Off / Review first /
-Automatic words as the workspace modes, while each store stays separate.
+The organization identity (company profile) is retired: it never reaches a
+prompt, and its agent tools are no longer offered (see
+[`company-profile.md`](company-profile.md)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -1528,7 +1527,7 @@ flowchart LR
 Send and Steer create durable turn intent. A normal human Send is promoted to
 Steer-equivalent replacement only when the active, unpaused, admissible branch
 is waiting with no live attempt: in `requires_action`, or in
-`waiting_capacity` on a parked subscription turn (`sendTakesOverActiveWait`);
+`waiting_capacity` on a parked provider turn (`sendTakesOverActiveWait`);
 checked-out queue edits, paused sessions, and other active lifecycle states
 keep ordinary Send ordering. Human prompts are the reorderable
 queue surface; machine-origin inputs remain typed records and join a turn only
@@ -1539,6 +1538,11 @@ input whose durable pending-event sequence was inside the resume attempt's
 frozen start boundary. Pause blocks
 admission without pretending that physical execution has already stopped.
 Cancel fences a session subtree and is terminal for the affected sessions.
+
+A definitive API-key credit refusal parks the accepted turn on the same durable
+capacity waiter as an unusable subscription account. Ordinary machine inputs
+remain pending and do not advance the provider recheck timer. See
+[Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
@@ -1989,8 +1993,7 @@ Library, Instructions and Review tabs on the Knowledge page (`/state`).
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
-home per scope in the web app: workspace and private-chat defaults (plus the
-owner-only organization identity row) on Settings > Agent learning (also opened
+home per scope in the web app: workspace and private-chat defaults on Settings > Agent learning (also opened
 from Knowledge's ⋯ menu), and one
 chat's override in the session dock's Settings tab beside its identity and
 capabilities (`packages/react/src/app/components/session/agent-configuration-panel.tsx`);

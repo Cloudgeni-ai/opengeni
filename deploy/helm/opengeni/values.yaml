@@ -370,6 +370,8 @@ worker:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
+  # Replaces the image entrypoint, including its tini init that reaps exited
+  # LibreOffice helpers; start a custom command with /usr/bin/tini -- to keep it.
   command: []
   containerPort: 8001
   control:
@@ -512,7 +514,11 @@ worker:
 
 # Native, isolated Office-file materialization. This is a distinct workload,
 # database identity, executable, and image; it never runs inside turn/control
-# workers. Its selected credentials Secret must provide
+# workers. PDF export of documents and presentations converts its DOCX/PPTX on
+# the control workers with their LibreOffice; they settle those PDF jobs with
+# the same database login, which the chart projects into them while this is
+# enabled (OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED follows enabled and
+# worker.enabled). Its selected credentials Secret must provide
 # OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL for the dedicated
 # opengeni_artifact_materializer login. Only that URL and the selected optional
 # object-storage credential keys are projected; ordinary application secrets are
@@ -1856,6 +1862,12 @@ observability:
     # the slowest single observation, so one slow write on a quiet deployment
     # would page.
     sessionEventMinSamples: 100
+    # Automation ramp alerts (warning, never page): the last hour's automation
+    # runs or automation model spend must exceed ratio x the deployment's own
+    # trailing 24h hourly average AND the absolute floor.
+    automationRampRatio: 3
+    automationRunsRampMinPerHour: 20
+    automationCostRampMinUsdPerHour: 5
     # An API pod whose event loop is blocked longer than this cannot answer
     # anything, including its own health checks. Requests that hang that long
     # are usually cut off by a probe restart before they complete, so they

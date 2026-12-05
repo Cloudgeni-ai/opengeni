@@ -989,6 +989,19 @@ test("the connection state tells an answering browser from a silent or lost one"
   }
 });
 
+test("closing a hung browser stops it without waiting for its answers", async () => {
+  const fixture = await captureFixture();
+  await fixture.driver.start();
+  fixture.calls.length = 0;
+  // A hung browser would leave a shutdown request unanswered.
+  fixture.stallNext("Browser.close");
+  const started = Date.now();
+  await fixture.driver.close({ hung: true });
+  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(fixture.calls.map((call) => call.method)).not.toContain("Browser.close");
+  expect(await fixture.driver.connectionState()).toBe("lost");
+});
+
 test("the supervisor preserves target authority when a failed capture has a slow liveness probe", async () => {
   const reference = { browserSessionId: randomUUID(), controllerGeneration: randomUUID() };
   const fixture = await captureFixture(reference);
@@ -996,6 +1009,8 @@ test("the supervisor preserves target authority when a failed capture has a slow
   let driverLifecycles = 0;
   const supervisor = await BrowserSupervisor.open({
     rootDirectory: join(directory, "state"),
+    // The next probe follows at once and finds the browser answering again.
+    hungBrowserProbeIntervalMs: 0,
     createDriver: async () => {
       driverLifecycles += 1;
       return fixture.driver;

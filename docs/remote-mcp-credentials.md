@@ -477,7 +477,11 @@ Tool search and tool listing report the same connectors in
 `unavailableSources`, beside connectors that fail to connect or list at run
 time; a setup refused a credential there says why (for example an expired
 sign-in or a personal sign-in not usable in this workspace) instead of a bare
-HTTP 401. The notice is a new item of the current turn and never changes text
+HTTP 401. A setup whose address gave no answer says which way (this deployment
+could not find the address, its network rules do not allow it, or the
+connection was refused or timed out), that it is not a sign-in problem, and
+that every turn tries the address again; a server that answered keeps its HTTP
+detail. The notice is a new item of the current turn and never changes text
 an earlier request sent. Connectors the agent configuration excludes are not
 reported.
 

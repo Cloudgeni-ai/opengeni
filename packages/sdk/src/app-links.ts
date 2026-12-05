@@ -212,6 +212,35 @@ export function accountForAppLink<Account extends AppLinkAccount>(
   );
 }
 
+/**
+ * The path of a workspace page or chat on the deployment at `origin` that
+ * `url` names, for an app showing that deployment's web app to open in place
+ * (`/workspaces/…`, with its query and hash). Null for anything else: other
+ * origins, addresses with credentials, pages outside a workspace (sign-in,
+ * consent and passkey hand-offs belong where they are) and paths a browser
+ * would read as another host (`//host/…`).
+ */
+export function workspacePagePath(
+  url: string,
+  origin: string,
+  paths: AppWebPaths = OPENGENI_WEB_PATHS,
+): string | null {
+  let parsed: URL;
+  let base: URL;
+  try {
+    parsed = new URL(url.trim());
+    base = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (parsed.origin !== base.origin || parsed.username || parsed.password) return null;
+  if (parsed.pathname.startsWith("//")) return null;
+  const link = parseAppLink(parsed.href, { paths, anyPage: true });
+  if (!link || (!link.workspaceId && !link.sessionId)) return null;
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
 /** The web's handoff link that opens a web page in the app. */
 export function appHandoffUrl(webUrl: string, scheme?: string): string {
   return `${appScheme(scheme)}://open?url=${encodeURIComponent(webUrl)}`;

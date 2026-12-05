@@ -350,9 +350,25 @@
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
     },
+    "./text-diff": {
+      "types": "./src/text-diff.ts",
+      "default": "./src/text-diff.ts"
+    },
+    "./target-wording": {
+      "types": "./src/target-wording.ts",
+      "default": "./src/target-wording.ts"
+    },
     "./app-actions": {
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
+    },
+    "./app-action-current-values": {
+      "types": "./src/app-action-current-values.ts",
+      "default": "./src/app-action-current-values.ts"
+    },
+    "./tool-review-current-values": {
+      "types": "./src/tool-review-current-values.ts",
+      "default": "./src/tool-review-current-values.ts"
     },
     "./workspace-integration-wire": {
       "types": "./src/workspace-integration-wire.ts",

@@ -30,6 +30,11 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
     [{ expression: "record.kernelVersion !== job.kernelVersion", category: "materialization" }],
   ],
   [
+    // A PDF conversion reads only a source DOCX/PPTX that the same kernel built.
+    "apps/worker/src/editable-artifact-pdf-converter.ts",
+    [{ expression: "source.kernelVersion !== job.kernelVersion", category: "materialization" }],
+  ],
+  [
     "apps/worker/src/editable-artifact-materializer.ts",
     [
       { expression: "identity.kernelVersion === job.kernelVersion", category: "materialization" },
@@ -108,6 +113,24 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
       {
         expression: "existing.kernelVersion === candidate.kernelVersion",
         category: "exact immutable record",
+      },
+    ],
+  ],
+  [
+    "packages/core/src/domain/editable-artifacts/durable-export.ts",
+    [
+      {
+        expression: "source.kernelVersion !== profile.kernelVersion",
+        category: "materialization",
+      },
+    ],
+  ],
+  [
+    "packages/db/src/editable-artifact-durable-export.ts",
+    [
+      {
+        expression: "source.kernelVersion !== validated.kernelVersion",
+        category: "materialization",
       },
     ],
   ],

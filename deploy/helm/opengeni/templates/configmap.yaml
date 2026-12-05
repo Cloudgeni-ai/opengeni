@@ -22,6 +22,11 @@ data:
   # API/worker offer Office-file export only when the materializer workload runs.
   OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED: {{ .Values.artifactMaterializer.enabled | quote }}
   {{- end }}
+  {{- if not (hasKey .Values.config "OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED") }}
+  # API offers PDF export only where control workers convert the materializer's
+  # DOCX/PPTX (they get its database login below the worker deployment).
+  OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: {{ include "opengeni.artifactPdfConversionDeployed" . | quote }}
+  {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_SESSION_ARCHIVE_ENABLED") }}
   # Idle-session archive (docs/session-storage-lifecycle.md); requires object storage.
   # On unless sessionArchive.enabled is explicitly false (`default` would turn false into true).

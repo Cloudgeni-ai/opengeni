@@ -1,16 +1,15 @@
 /**
- * Settings > General > New session defaults > Agent: what agents can do and
- * who they are when someone starts a new chat or schedule in this workspace.
- * A flush form page (DESIGN.md section 8): starting point, capabilities in
- * three groups, identity, Save. Running chats keep what they started with.
+ * Settings > General > New session defaults > Agent: what agents can do when
+ * someone starts a new chat or schedule in this workspace. A flush form page
+ * (DESIGN.md section 8): starting point, capabilities in three groups, Save.
+ * Running chats keep what they started with.
  *
  * Saved as `settings.sessionAgentDefaults`; Opengeni's own defaults (every
- * capability, the default identity) are stored as no value at all.
+ * capability) are stored as no value at all. The retired workspace identity is
+ * never written: standing guidance belongs in workspace instructions.
  */
 import {
-  AGENT_IDENTITY_MAX_CHARACTERS,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
   type AgentCapabilities,
   type WorkspaceAgentDefaults,
 } from "@opengeni/contracts";
@@ -25,7 +24,7 @@ import {
 } from "@opengeni/react/app/components/agent/capability-learning";
 import { InAppHelpLink } from "@opengeni/react/app/components/in-app-help-link";
 import { Button } from "@opengeni/react/ui/button";
-import { Field, FieldStack, TextArea } from "@opengeni/react/ui/field";
+import { FieldStack } from "@opengeni/react/ui/field";
 import { FlushFormPage } from "@opengeni/react/ui/flush-form-page";
 import { Notice } from "@opengeni/react/ui/notice";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -39,9 +38,6 @@ import {
   type AgentCapabilityDraft,
 } from "@opengeni/react/app/lib/agent-capabilities";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
-
-export const IDENTITY_PLACEHOLDER =
-  "You are Acme's operations assistant. You help the team triage support tickets and keep answers short and friendly.";
 
 export function SessionDefaultsPage({
   workspaceId,
@@ -61,18 +57,12 @@ export function SessionDefaultsPage({
   const saved = useMemo(() => {
     if (!workspace) return null;
     const defaults = resolveWorkspaceAgentDefaults(workspace.settings);
-    const identity = resolveWorkspaceDefaultAgentIdentity(
-      workspace.settings,
-      workspace.agentInstructions,
-    );
     return {
       defaults,
       draft: workspaceAgentDefaultsDraft({
         capabilities: defaults?.capabilities,
         legacyHumanInputOff: workspace.settings.agentHumanInputEnabled === false,
       }),
-      identity: identity.identity ?? "",
-      identitySource: identity.source,
     };
   }, [workspace]);
   const [draft, setDraft] = useState<AgentCapabilityDraft | null>(saved?.draft ?? null);
@@ -89,21 +79,16 @@ export function SessionDefaultsPage({
     learning.modes !== null &&
     learningDraft !== null &&
     !learningModesEqual(learning.modes, learningDraft);
-  const [identity, setIdentity] = useState(saved?.identity ?? "");
   // A fresh read (first load, or someone else saved) resets the form.
-  const savedKey = saved ? JSON.stringify([saved.defaults, saved.identity]) : null;
+  const savedKey = saved ? JSON.stringify(saved.defaults) : null;
   useEffect(() => {
     if (!saved) return;
     setDraft(saved.draft);
-    setIdentity(saved.identity);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- reset only when the saved value changes
   }, [savedKey]);
 
-  const identityChanged = saved !== null && identity.trim() !== saved.identity.trim();
-  const capabilitiesChanged =
-    saved !== null && draft !== null && (!draftsEqual(draft, saved.draft) || identityChanged);
+  const capabilitiesChanged = saved !== null && draft !== null && !draftsEqual(draft, saved.draft);
   const dirty = capabilitiesChanged || learningChanged;
-  const identityTooLong = identity.trim().length > AGENT_IDENTITY_MAX_CHARACTERS;
   const legacyHumanInputOff = workspace?.settings.agentHumanInputEnabled === false;
   const capabilitiesRequest = (current: AgentCapabilityDraft): AgentCapabilities => {
     const request = requestFromDraft(current, availability, { saved: true });
@@ -113,27 +98,16 @@ export function SessionDefaultsPage({
       ? { from: request, humanInput: true }
       : { ...request, humanInput: true };
   };
-  const openGeniDefaults =
-    draft !== null &&
-    capabilitiesRequest(draft) === "all" &&
-    !identity.trim() &&
-    saved?.identitySource !== "legacy_agent_instructions";
+  const openGeniDefaults = draft !== null && capabilitiesRequest(draft) === "all";
   const readOnlyReason = canManage ? undefined : "Only workspace admins can change these.";
   async function save(): Promise<boolean> {
     if (!workspace || !draft || !saved || !canManage) return false;
     const invocation = context.captureWorkspaceInvocation(workspaceId);
     if (!invocation) return false;
-    const trimmed = identity.trim();
-    // Keep an identity nobody touched exactly as it is: an older custom
-    // persona stays where it lives instead of being copied here.
-    const nextIdentity = identityChanged
-      ? trimmed || null
-      : (saved.defaults?.identity ?? undefined);
     const next: WorkspaceAgentDefaults | null = openGeniDefaults
       ? null
       : {
           capabilities: capabilitiesRequest(draft),
-          ...(nextIdentity !== undefined ? { identity: nextIdentity } : {}),
           ...(saved.defaults?.renderer ? { renderer: saved.defaults.renderer } : {}),
         };
     if (capabilitiesChanged) {
@@ -183,7 +157,7 @@ export function SessionDefaultsPage({
       loadingFields={4}
       submitLabel="Save"
       pendingLabel="Saving…"
-      submitDisabled={!canManage || !dirty || identityTooLong}
+      submitDisabled={!canManage || !dirty}
       // The footer shows only while there is something to save.
       className={canManage && dirty ? undefined : "[&>form>footer]:hidden"}
       footerStart={draft ? capabilitySummary(draft.values, availability) : null}
@@ -213,34 +187,6 @@ export function SessionDefaultsPage({
               .
             </p>
           ) : null}
-          <Field
-            label="Who the agent is"
-            optional
-            aside={
-              <span className={identityTooLong ? "text-danger" : undefined}>
-                {identity.trim().length.toLocaleString()} /{" "}
-                {AGENT_IDENTITY_MAX_CHARACTERS.toLocaleString()}
-              </span>
-            }
-            error={
-              identityTooLong
-                ? `Use ${AGENT_IDENTITY_MAX_CHARACTERS.toLocaleString()} characters or fewer.`
-                : undefined
-            }
-            hint={
-              saved?.identitySource === "legacy_agent_instructions" && !identityChanged
-                ? "From this workspace's earlier custom persona. Saving new text replaces it for new chats."
-                : "Replaces how Opengeni introduces the agent. Workspace instructions still apply on top. Empty uses Opengeni's default."
-            }
-          >
-            <TextArea
-              rows={4}
-              value={identity}
-              disabled={!canManage}
-              placeholder={IDENTITY_PLACEHOLDER}
-              onChange={(event) => setIdentity(event.target.value)}
-            />
-          </Field>
           {canManage && !openGeniDefaults ? (
             <div>
               <Button
@@ -254,9 +200,6 @@ export function SessionDefaultsPage({
                       capabilities: undefined,
                       legacyHumanInputOff: false,
                     }),
-                  );
-                  setIdentity(
-                    saved?.identitySource === "legacy_agent_instructions" ? saved.identity : "",
                   );
                 }}
               >

@@ -392,6 +392,13 @@ impl<S: Store> Service<S> {
     /// sandbox's row as it is now, and writes the row if they change it.
     /// Returns what follows and the row as written, or `None` if the
     /// sandbox no longer exists.
+    ///
+    /// An adopt its host refused outright leaves the sandbox without an
+    /// owner again, under a new epoch, in the same write that records the
+    /// answer: that host holds nothing of it and never will under that
+    /// epoch, so whatever the caller does next (another host, or giving up
+    /// as a move to a full host does), the row never names an owner that
+    /// never took it.
     async fn settle(
         &self,
         id: Id,
@@ -429,6 +436,9 @@ impl<S: Store> Service<S> {
                     row.sends.send(change.set.epoch, stamp);
                 }
                 Next::Clear(change) => row.ownership = change.set,
+                Next::PlaceElsewhere if asked.op == Op::Adopt => {
+                    row.ownership = row.ownership.clear().set;
+                }
                 // It exists nowhere: its row goes, unless written meanwhile.
                 Next::Forget => {
                     if self.store.delete(id, row.version).await? {

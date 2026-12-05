@@ -125,17 +125,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "privacy",
     "control the screen",
   ],
-  "organization:general": [
-    "organization name",
-    "organization id",
-    "rename organization",
-    "organization identity",
-    "identity and mission",
-    "mission",
-    "company profile",
-    "about",
-    "documents",
-  ],
+  "organization:general": ["organization name", "organization id", "rename organization"],
   "organization:people": ["members", "invite", "roles", "owner", "admin", "team"],
   "organization:workspaces": ["new workspace", "create workspace", "delete workspace"],
   "organization:shared": [

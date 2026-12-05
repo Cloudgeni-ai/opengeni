@@ -381,6 +381,7 @@ import { requireAccessKey } from "./http/auth";
 import {
   publicListenerServesMetrics,
   registerPrometheusMetricsRoute,
+  automationRunMetrics,
 } from "./http/metrics-listener";
 import { allowedCorsOrigin } from "./http/cors";
 import {
@@ -1779,7 +1780,9 @@ export function createAppComposition(
   });
 
   if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability);
+    registerPrometheusMetricsRoute(app, observability, () =>
+      automationRunMetrics(deps.db, deps.settings),
+    );
   }
 
   registerMcpOAuthRoutes(app, routeDeps);
@@ -3577,7 +3580,6 @@ export function assertConfiguredCodemodeSessionProxyPath(
         memory: "knowledge_search",
         "instruction-policy": "instruction_policy_get",
         preferences: "preference_registry_get",
-        "company-profile": "company_profile_propose",
         artifacts: "artifacts_list",
         "scheduled-tasks": "scheduled_tasks_list",
         automations: "scheduled_tasks_list",

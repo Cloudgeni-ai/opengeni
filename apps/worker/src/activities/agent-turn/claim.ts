@@ -1,5 +1,5 @@
 import type { FailureOrigin } from "@opengeni/observability";
-import { recordSettledTurnFailureOrigin } from "./failure-attribution";
+import { recordSettledTurnFailureOrigin, settledTurnFailureOrigin } from "./failure-attribution";
 import { assertTurnServingPolicyMatchesConfigV1 } from "@opengeni/config";
 import { claimServingAttempt, type ServingAttempt } from "./subscription-serving-claim";
 import { servingTurnProviders } from "./subscription-serving-providers";
@@ -21,6 +21,7 @@ import {
   loadModelProviderExecutionInputs,
   requestSessionTurnRecovery,
   requireSession,
+  readCodexCapacityRecovery,
   type ApiIntegrationRuntime,
   type CanonicalTurnStartupMilestoneReceipt,
   type ClaimSessionWorkForAttemptInput,
@@ -437,11 +438,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // reads below. The overlay still applies to the capability settings, and
   // reads its inputs again when the settings it derives would read different
   // ones.
+  // A turn parked on exhausted API credits rechecks the exhausted keys.
+  const recheckExhaustedAnthropicKeys = readCodexCapacityRecovery(turn.metadata).apiKeyRecheck;
   const providerInputsRead = loadModelProviderExecutionInputs(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     claudeSubscriptionEnabled: deploymentCatalogSettings.claudeSubscriptionEnabled,
     loadOrganizationCredentials: environmentsEncryptionKeyBytes(deploymentCatalogSettings) !== null,
+    ...(recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
   });
   void providerInputsRead.catch(() => undefined);
   const providerRead = capabilitiesRead.then((mcpSettings) => {
@@ -464,6 +468,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
             claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
           codexSubscriptionActive: mcpSettings.codexSubscriptionEnabled,
           preparedInputs: providerInputsRead,
+          ...(recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
         }),
     );
   });
@@ -923,9 +928,25 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     const dropProactiveCompactionRequest = inputSettlement.dropProactiveCompactionRequest
       ? { producerId, producerSeq: ++producerSeq }
       : undefined;
+    // A failed turn records who its failure belongs to on its `turn.failed`
+    // payload (per-turn failure analytics); settlement adds its `recoveryHint`.
+    const settledFailureOrigin =
+      inputSettlement.turnStatus === "failed"
+        ? settledTurnFailureOrigin(
+            turnExecutionPolicy.billing,
+            inputSettlement.turnStatus,
+            inputSettlement.events,
+          )
+        : null;
     const inputs = inputSettlement.events.map((event) => ({
       ...event,
-      payload: event.payload,
+      payload:
+        settledFailureOrigin &&
+        event.type === "turn.failed" &&
+        event.payload !== null &&
+        typeof event.payload === "object"
+          ? { ...(event.payload as object), failureOrigin: settledFailureOrigin }
+          : event.payload,
       turnId: attempt.turnId!,
       producerId,
       producerSeq: ++producerSeq,
@@ -954,9 +975,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           : {}),
         ...(inputSettlement.allowanceGoalPause
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
-          : {}),
-        ...(inputSettlement.goalContinuationFailurePause
-          ? { goalContinuationFailurePause: inputSettlement.goalContinuationFailurePause }
           : {}),
         events: inputs,
         ...(runState ? { runState } : {}),

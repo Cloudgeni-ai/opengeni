@@ -9,6 +9,7 @@ import {
   editableArtifactContentHash,
   editableArtifactStateHash,
   type EditableArtifactApplicationPort,
+  type EditableArtifactDurableExportService,
   type EditableArtifactOfficeImportPort,
 } from "@opengeni/core";
 import { getTableName, type SQL } from "drizzle-orm";
@@ -73,6 +74,9 @@ function routeFixture(
     sourcePrivate?: boolean;
     /** Draws the card picture. */
     preview?: EditableArtifactPreviewPort;
+    /** Formats the deployment's export service serves per artifact type. */
+    exportFormats?: Readonly<Record<string, readonly string[] | undefined>>;
+    materializerDeployed?: boolean;
   }> = {},
 ): RecordedApplication {
   const modality = options.modality ?? "spreadsheet";
@@ -161,6 +165,7 @@ function routeFixture(
     settings: testSettings({
       productAccessMode: "managed",
       delegationSecret: SECRET,
+      ...(options.materializerDeployed === false ? { artifactMaterializerDeployed: false } : {}),
     }),
     db: sessionAuthorizationDb(options.privateSessionOwner),
     managedAuth: null,
@@ -181,6 +186,13 @@ function routeFixture(
     editableArtifactAudiences: audiencePort,
     ...(options.uncomposed ? {} : { editableArtifacts: application }),
     ...(options.preview ? { editableArtifactAgent: options.preview } : {}),
+    ...(options.exportFormats
+      ? {
+          editableArtifactExports: {
+            supportedFormats: (type: string) => options.exportFormats![type],
+          } as unknown as EditableArtifactDurableExportService,
+        }
+      : {}),
   });
   return {
     app,
@@ -532,6 +544,7 @@ describe("editable artifact create/open routes", () => {
       updatedAt: "2026-08-08T12:00:00.000Z",
       visibility: "workspace",
       ownedByViewer: false,
+      exportFormats: [],
     });
     expect(fixture.createCalls[0]).toMatchObject({
       scope: { accountId: ACCOUNT_ID, workspaceId: WORKSPACE_ID },
@@ -638,6 +651,43 @@ describe("editable artifact create/open routes", () => {
     });
   });
 
+  test("reports the formats a download can produce for each artifact type", async () => {
+    const served = { spreadsheet: ["xlsx"], document: ["docx"], presentation: [] };
+    for (const [modality, expected] of [
+      ["spreadsheet", ["xlsx"]],
+      ["document", ["docx"]],
+      ["presentation", []],
+    ] as const) {
+      const fixture = routeFixture({ modality, exportFormats: served });
+      const response = await fixture.app.request(
+        `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+        { headers: { authorization: await bearer() } },
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).exportFormats).toEqual([...expected]);
+    }
+
+    // Nothing to offer without a materializer or an export service.
+    for (const fixture of [
+      routeFixture({ exportFormats: served, materializerDeployed: false }),
+      routeFixture(),
+    ]) {
+      const response = await fixture.app.request(
+        `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+        { headers: { authorization: await bearer() } },
+      );
+      expect((await response.json()).exportFormats).toEqual([]);
+    }
+
+    // A custom profile that decides per request reports nothing either way.
+    const unknown = routeFixture({ exportFormats: {} });
+    const response = await unknown.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+      { headers: { authorization: await bearer() } },
+    );
+    expect(await response.json()).not.toHaveProperty("exportFormats");
+  });
+
   test("discovers session artifacts then authorizes each exact resource", async () => {
     const fixture = routeFixture();
     const response = await fixture.app.request(
@@ -659,6 +709,7 @@ describe("editable artifact create/open routes", () => {
           updatedAt: "2026-08-08T12:00:00.000Z",
           visibility: "workspace",
           ownedByViewer: false,
+          exportFormats: [],
         },
       ],
     });

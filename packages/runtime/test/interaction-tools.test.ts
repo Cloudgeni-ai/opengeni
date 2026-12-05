@@ -429,6 +429,26 @@ describe("interaction attempt tools", () => {
     expect(schema).not.toContain('"fit"');
   });
 
+  test("computer_observe and browser_screenshot both say how to save the screenshot to a file", () => {
+    const definitions = createInteractionAttemptToolDefinitions({
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe", "browser_screenshot"],
+      permissions: ["sessions:read", "sessions:control"],
+      transport: partialTransport({}),
+    });
+    const description = (name: string) =>
+      definitions.find((definition) => definition.modelName === `interaction__${name}`)!
+        .description;
+    expect(description("browser_screenshot")).toContain("tab.screenshot({saveTo})");
+    expect(description("computer_observe")).toContain(
+      "computer.targets.use(targetId).screenshot({saveTo})",
+    );
+    for (const name of ["computer_observe", "browser_screenshot"]) {
+      expect(description(name)).toContain("--save-image <path>");
+    }
+  });
+
   test("browser and computer entry tools tell the model to solve CAPTCHAs itself", () => {
     const definitions = createInteractionAttemptToolDefinitions({
       workspaceId,
@@ -2433,6 +2453,80 @@ describe("interaction attempt tools", () => {
       );
     },
   );
+
+  test("browser_open naming a session in the person's Chrome that still read as active when Chrome had reconnected continues in that profile", async () => {
+    // The server ends such a session only when it is next used (here, by the
+    // tab read), so the open first sees it active.
+    const deviceId = randomUUID();
+    const replacementId = randomUUID();
+    const stale = discoveredBrowserSession(browserSessionId, sessionId);
+    stale.lifecycle = "active";
+    stale.placement = { kind: "attached_device", deviceId };
+    stale.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-1",
+      placementInstanceId: "chrome-generation-1",
+    };
+    const replacement = discoveredBrowserSession(replacementId, sessionId);
+    replacement.lifecycle = "active";
+    replacement.placement = { kind: "attached_device", deviceId };
+    replacement.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-2",
+      placementInstanceId: "chrome-generation-2",
+    };
+    const target = { ...browserTarget(), browserSessionId: replacementId };
+    let ended = false;
+    const creates: Array<Record<string, unknown>> = [];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getBrowserSession: async (_workspaceId, id) =>
+          id === browserSessionId
+            ? ended
+              ? reconnectedAttachedBrowser(deviceId)
+              : stale
+            : replacement,
+        listBrowserSessions: async () => ({ revision: 1, sessions: [] }),
+        createBrowserSession: async (_workspaceId, request) => {
+          creates.push(request as unknown as Record<string, unknown>);
+          return { session: replacement } as never;
+        },
+        listBrowserTargets: async (_workspaceId, id) => {
+          if (id === browserSessionId) {
+            ended = true;
+            throw new OpenGeniApiError(409, "BrowserSession controller authority changed");
+          }
+          return {
+            browserSessionId: replacementId,
+            controllerGeneration: "controller-2",
+            targets: [target],
+          };
+        },
+        observeBrowserTarget: async () => browserObservation(target),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_open"],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const result = await definitions[0]!.execute(
+      { browserSessionId },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      session: { id: replacementId, lifecycle: "active" },
+    });
+    expect(creates).toEqual([
+      expect.objectContaining({ placement: { kind: "attached_device", deviceId } }),
+    ]);
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(text).toContain(
+      `BrowserSession ${browserSessionId} ended when the person's Chrome reconnected; this continues in the same Chrome profile as BrowserSession ${replacementId}. Use the new ID from now on.`,
+    );
+  });
 
   test.each([
     ["browser_observe", { targetId: "tab-1" }],
@@ -7681,6 +7775,60 @@ describe("interaction attempt tools", () => {
         { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
       ),
     ).rejects.toThrow("window capture is not available");
+  });
+
+  test("observes a window from its tree, saying why, when its picture is refused", async () => {
+    const target = computerTarget();
+    const observation = { ...computerObservation(target), frameId: null };
+    const message = `${target.id} is still open, but no usable picture of it could be taken, even when tried again a moment later, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`;
+    let capture: () => never = () => {
+      throw new OpenGeniApiError(
+        422,
+        JSON.stringify({
+          error: { code: "validation_failed", message, retryable: false, outcomeUnknown: false },
+        }),
+      );
+    };
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        observeComputerTarget: async () => observation,
+        captureComputerTarget: async () => capture(),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe"],
+      permissions: ["sessions:read"],
+    });
+    const observe = () =>
+      definitions[0]!.execute(
+        { computerSessionId, targetId: target.id },
+        { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+      );
+    const result = await observe();
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("capturedFrame");
+    expect(result.content).toEqual([
+      { type: "text", text: computerObservationText(observation) },
+      { type: "text", text: `No screenshot: ${message}` },
+    ]);
+
+    // An outage is not a refused picture: the observation still fails.
+    capture = () => {
+      throw new OpenGeniApiError(
+        503,
+        JSON.stringify({
+          error: {
+            code: "upstream_unavailable",
+            message: "The workspace is temporarily unavailable — retry.",
+            retryable: true,
+            outcomeUnknown: false,
+          },
+        }),
+      );
+    };
+    const outage = await observe();
+    expect(outage.isError).toBe(true);
+    expect(outage.structuredContent).toMatchObject({ error: { code: "upstream_unavailable" } });
   });
 
   test("returns browser pixels only when a still image is requested", async () => {

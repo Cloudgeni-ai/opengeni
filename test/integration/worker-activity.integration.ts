@@ -1806,6 +1806,10 @@ describe("worker activities integration", () => {
       quotaScope: "daily",
       detail: `429 ${providerMessage}`,
       usage: ZERO_TURN_USAGE,
+      // The deployment pays for this model, and the failure stopped the chat,
+      // so it needs a person (docs/goals.md, "Failed automatic continuations").
+      failureOrigin: "platform",
+      recoveryHint: "user",
     });
     expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("failed");
     const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id, 10);

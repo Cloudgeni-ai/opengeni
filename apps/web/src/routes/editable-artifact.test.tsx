@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 
 let state = "ready";
 let modality = "document";
+let exportFormats: string[] | undefined;
 let loadError: unknown = new Error("Fixture unavailable");
 const workspaceId = "5d929faa-c755-4146-9d60-e55f42251f0d";
 const fromSession = "cf39f8d3-673f-43c0-9f98-c2787fdcf84e";
@@ -34,7 +35,7 @@ mock.module("@/lib/editable-artifact-client", () => ({
     getEditableArtifact: async () => {
       if (state === "loading") return new Promise(() => {});
       if (state === "error") throw loadError;
-      return { modality, title: `Native ${modality}` };
+      return { modality, title: `Native ${modality}`, ...(exportFormats ? { exportFormats } : {}) };
     },
   },
 }));
@@ -52,13 +53,21 @@ mock.module(workbenchModule, () => ({
     spreadsheet,
     presentation,
   }: {
-    document: { title: string; showHeader: boolean; download?: unknown };
+    document: { title: string; showHeader: boolean; download?: unknown; downloadPdf?: unknown };
     spreadsheet: { showHeader: boolean; download?: unknown };
-    presentation: { showHeader: boolean; download?: unknown; display?: string };
+    presentation: {
+      showHeader: boolean;
+      download?: unknown;
+      downloadPdf?: unknown;
+      display?: string;
+    };
   }) => (
     <h1
       data-downloads={[document, spreadsheet, presentation]
         .map((surface) => (surface.download ? "yes" : "no"))
+        .join(",")}
+      data-pdf={[document, presentation]
+        .map((surface) => (surface.downloadPdf ? "yes" : "no"))
         .join(",")}
       data-document-header={String(document.showHeader)}
       data-spreadsheet-header={String(spreadsheet.showHeader)}
@@ -213,8 +222,52 @@ for (const [artifactExport, downloads] of [
         root.render(<RouterProvider router={router} />);
       });
       expect(container.querySelector("h1")!.getAttribute("data-downloads")).toBe(downloads);
+      // A server that lists no formats is older than PDF export: no PDF.
+      expect(container.querySelector("h1")!.getAttribute("data-pdf")).toBe("no,no");
     } finally {
       context.clientConfig = {};
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+}
+
+// Servers that report their export formats are believed, per artifact type.
+for (const [kind, formats, downloads, pdf] of [
+  ["document", ["docx"], "yes,yes,yes", "no,no"],
+  ["presentation", ["pptx"], "yes,yes,yes", "no,no"],
+  ["spreadsheet", ["xlsx"], "yes,yes,yes", "no,no"],
+  ["document", [], "no,no,no", "no,no"],
+  ["presentation", ["xlsx"], "no,no,no", "no,no"],
+  ["document", ["docx", "pdf"], "yes,yes,yes", "yes,yes"],
+  ["presentation", ["pptx", "pdf"], "yes,yes,yes", "yes,yes"],
+] as const) {
+  test(`offers ${kind} Download only when the server reports ${formats.join(",") || "nothing"}`, async () => {
+    modality = kind;
+    state = "ready";
+    exportFormats = [...formats];
+    const { EditableArtifactRoute } = await import("./editable-artifact");
+    const route = createRootRoute({
+      component: () => (
+        <EditableArtifactRoute workspaceId={workspaceId} artifactId={artifactId} embedded />
+      ),
+    });
+    const router = createRouter({
+      routeTree: route,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        await router.load();
+        root.render(<RouterProvider router={router} />);
+      });
+      expect(container.querySelector("h1")!.getAttribute("data-downloads")).toBe(downloads);
+      expect(container.querySelector("h1")!.getAttribute("data-pdf")).toBe(pdf);
+    } finally {
+      exportFormats = undefined;
       await act(async () => root.unmount());
       container.remove();
     }
