@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use compute_control::shrink::Shrinking;
 
 use super::support::{
-    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until,
+    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until, value,
 };
 
 const GROUP: &str = "projects/p/zones/z/instanceGroupManagers/hosts";
@@ -1539,4 +1539,93 @@ async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
         .await;
     assert_eq!(status, 200, "{woken}");
     assert_ne!(woken["host"], "hosts-a1b2", "{woken}");
+}
+
+/// A host the leader removes stops renewing as its machine shuts down on
+/// its way to being deleted. That is planned, so while the leader fences
+/// it (the fence waits for the instance to stop or go) its renewal age is
+/// not reported, and an alert on that age does not page for a removal.
+/// Before, the drained, empty host read as unreachable for as long as
+/// its fence waited (staging, 5 Dec 2026). A host the group keeps is
+/// reported as before, and the removed one is given up as removed once
+/// its instance is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_the_leader_removed_does_not_read_as_unreachable_while_it_goes() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        SHRINKING,
+    )
+    .await;
+    let outgoing = fleet.host("hosts-a1b2").await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let others = [
+        FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await,
+        FakeHost::start(&fleet, "hosts-e5f6", fuller).await,
+    ];
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    // Its machine shuts down: its agent stops renewing, and its instance
+    // stops on its way to being deleted, which the fence waits out.
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), "STOPPING".to_owned());
+    outgoing.renewing(false);
+    // One of the group it keeps falls silent too, and is reported.
+    others[0].renewing(false);
+    let age = |text: &str, name: &str| {
+        value(
+            text,
+            &format!("compute_fleet_host_renewal_age_seconds{{host_name=\"{name}\"}}"),
+        )
+    };
+    tokio::time::sleep(fleet.terms.term / 2).await;
+    let text = fleet.scrape().await;
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+    assert!(
+        age(&text, "hosts-c3d4").is_some_and(|age| age > 0.5),
+        "{text}"
+    );
+    assert!(age(&text, "hosts-e5f6").is_some(), "{text}");
+
+    // Past its lapse it is still not given up on, as its fence waits for
+    // the instance, and still not reported.
+    tokio::time::sleep(past_lapse(&fleet)).await;
+    let text = fleet.scrape().await;
+    assert!(counted(&fleet, &outgoing).await, "its fence waits");
+    assert!(
+        text.contains("compute_fleet_host_info{host_name=\"hosts-a1b2\",state=\"draining\""),
+        "{text}"
+    );
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+
+    // Once its instance is gone, the leader gives it up as removed.
+    compute.instances.lock().unwrap().remove("hosts-a1b2");
+    until(
+        Duration::from_secs(10),
+        "the host is given up",
+        async || !counted(&fleet, &outgoing).await,
+    )
+    .await;
+    until(
+        Duration::from_secs(10),
+        "the host counts as removed",
+        async || {
+            value(
+                &fleet.scrape().await,
+                "compute_control_hosts_given_up_total{cause=\"removed\"}",
+            ) == Some(1.0)
+        },
+    )
+    .await;
 }

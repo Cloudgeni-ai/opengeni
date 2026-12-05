@@ -102,6 +102,12 @@ pub struct HostRow {
     /// leader after the one that drained it goes on with that drain as its
     /// own. `None` while it is not draining, or someone else drained it.
     pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back because its sandboxes did not leave its
+    /// drain to remove it in time ([`Store::take_back_slow`]), by the
+    /// service's clock in milliseconds, so that a leader after the one that
+    /// took it back leaves it be as long. `None` once anyone drains or
+    /// undrains it again.
+    pub taken_back_ms: Option<u64>,
 }
 
 impl HostRow {
@@ -454,6 +460,14 @@ pub trait Store: Send + Sync + 'static {
         host: HostId,
         at_ms: u64,
     ) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Takes back a host the leader drained to remove it, whose sandboxes
+    /// did not leave in time: moves it from draining to live as
+    /// [`Store::set_state`] does, noting that the leader took it back at
+    /// `at_ms` ([`HostRow::taken_back_ms`]). True if it moved, or was
+    /// live already and is noted now.
+    fn take_back_slow(&self, host: HostId, at_ms: u64)
+    -> impl Future<Output = Result<bool>> + Send;
 
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;

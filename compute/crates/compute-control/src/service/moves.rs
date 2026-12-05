@@ -657,4 +657,16 @@ impl<S: Store> Service<S> {
             .set_state(known.target.host, HostState::Draining, HostState::Live)
             .await?)
     }
+
+    /// Takes the host named `name`, which the leader drained to remove it,
+    /// back into placement because its sandboxes did not leave in time,
+    /// noting when ([`crate::store::Store::take_back_slow`]) so that a
+    /// leader after this one does not drain it again at once.
+    pub async fn take_back_slow(&self, name: &str) -> Result<bool, Failure> {
+        let known = self.view.named(name).ok_or(Failure::NotFound)?;
+        Ok(self
+            .store
+            .take_back_slow(known.target.host, now_ms())
+            .await?)
+    }
 }
