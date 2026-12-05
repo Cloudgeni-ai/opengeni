@@ -394,14 +394,23 @@ export class CuaComputerBackend implements ComputerBackend {
           ? await this.agentInput.around(() => nativeTools.call(request))
           : await nativeTools.call(request);
         const read = request.arguments as Record<string, unknown>;
+        // A read with a screenshot to act on renews the pixels of the window
+        // it names, or of every window of its pid when it names none (Linux
+        // reads a pid's window without window_id).
         if (
           request.tool === "get_window_state" &&
           receipt.outcome === "completed" &&
           read.include_screenshot !== false &&
-          typeof read.pid === "number" &&
-          typeof read.window_id === "number"
+          read.display_only !== true &&
+          typeof read.pid === "number"
         )
-          this.pointerSinceNativeRead.delete(`${read.pid}:${read.window_id}`);
+          for (const window of [...this.pointerSinceNativeRead])
+            if (
+              typeof read.window_id === "number"
+                ? window === `${read.pid}:${read.window_id}`
+                : window.startsWith(`${read.pid}:`)
+            )
+              this.pointerSinceNativeRead.delete(window);
         return receipt;
       } finally {
         await fronted?.giveBack();
