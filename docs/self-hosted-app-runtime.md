@@ -51,6 +51,9 @@ The image ships with every release, like the API, worker and web images, and
 the chart uses the release it ships with: leave `appRuntime.image.tag` empty,
 and pin `appRuntime.image.digest` the same way you pin the other images. Keep
 it on the same release as your API image.
+A chart installed from a git checkout rather than a published release resolves
+to an `appVersion` that may have no app-runtime image yet; set
+`appRuntime.image.tag` to a published release or `canary-sha-<commit>` tag.
 
 ```yaml
 appRuntime:
@@ -122,10 +125,10 @@ says so), so the code runs behind several layers:
    - `runtimeClass`, or setting `runtimeClassName: gvisor` (or `kata`),
      puts the runner behind a user-space kernel (or a micro-VM) instead.
      gVisor adds about 185 MiB of memory per runner pod and about 2 ms per
-     run; raise the runner's memory limit to 768Mi with it. gVisor doesn't
-     enforce the kernel memory cap the supervisor sets (below), so there
-     the supervisor checks workerd's memory every 20 ms itself and stops it
-     at the same cap.
+     run; with a runtime class the chart requires a runner memory limit of
+     at least 768Mi. gVisor doesn't enforce the kernel memory cap the
+     supervisor sets (below), so there the supervisor checks workerd's
+     memory every 20 ms itself and stops it at the same cap.
    - `none` runs the runner with no isolation beyond workerd. Choose it only
      when everyone who can write apps is trusted.
 4. **A NetworkPolicy**, as a second layer, lets the runner reach only the

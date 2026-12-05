@@ -248,6 +248,14 @@ turns the check off. The StatefulSets' PersistentVolumeClaims come from
 `volumeClaimTemplates`, which Helm does not own, so Kubernetes keeps them when a
 StatefulSet is deleted and a StatefulSet of the same name binds them again.
 
+Two limits:
+
+- The deployer needs `list` on Deployments and StatefulSets in the release
+  namespace. Without it Helm's lookup fails and so does every upgrade; grant it
+  or set `upgradeGuard.enabled=false`.
+- `helm rollback` doesn't render templates, so rolling back to a revision that
+  didn't run a dependency removes it without this check.
+
 The API, workers, web and relay are not guarded: they hold no durable state,
 and maintenance drains disable them on purpose. Fresh installs see no live
 workloads, and offline renders (`helm template`, client dry runs, Argo CD) cannot

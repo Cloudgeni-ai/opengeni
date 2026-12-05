@@ -238,16 +238,48 @@ describe("app runtime supervisor", () => {
     expect(limited[1]!.pid).not.toBe(pid);
   }, 20_000);
 
-  test("this kernel enforces the writable-memory cap, and the test leaves this process's limit as it was", () => {
+  test("the writable-memory probe leaves this process's limit as it was", () => {
     const limit = () =>
       readFileSync("/proc/self/limits", "utf8")
         .split("\n")
         .find((row) => row.startsWith("Max data size"));
     const before = limit();
-    // Linux (CI and the default user namespace) refuses mmap past RLIMIT_DATA; gVisor doesn't.
-    expect(dataLimitEnforced()).toBe(true);
+    const enforced = dataLimitEnforced();
+    // Linux (CI runners and the default user namespace) refuses mmap past
+    // RLIMIT_DATA; gVisor, which some developer and agent sandboxes run on,
+    // doesn't, so only CI pins the answer.
+    if (process.env.GITHUB_ACTIONS === "true") expect(enforced).toBe(true);
+    else expect(typeof enforced).toBe("boolean");
     expect(limit()).toBe(before);
   });
+
+  test("checks writable memory even when resident memory can't be read at cap time", async () => {
+    const port = freePort();
+    const events: Array<Record<string, unknown>> = [];
+    let data = 1_000;
+    supervisor = start(port, {
+      dataBudgetBytes: 500,
+      dataHeadroomBytes: 100,
+      dataLimitEnforced: false,
+      limitData: () => 2_000,
+      readRssBytes: () => null,
+      readDataBytes: () => data,
+      guardIntervalMs: 10,
+      log: (event) => events.push(event),
+    });
+    await until(() => supervisor!.ready, 10_000);
+    expect(events.find((event) => event.event === "workerd_memory_guard_degraded")).toMatchObject({
+      watchesResident: false,
+      watchesWritable: true,
+    });
+    data = 2_001;
+    await until(() => supervisor!.restarts === 1, 2_000);
+    expect(events.find((event) => event.event === "workerd_memory_exceeded")).toMatchObject({
+      dataBytes: 2_001,
+      rssBytes: null,
+    });
+    data = 1_000;
+  }, 20_000);
 
   test("where the kernel doesn't enforce the cap, kills a child at once when it allocates past it", async () => {
     const port = freePort();

@@ -623,10 +623,19 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
+          # The receipt carries exactly the roles its source ships (a hotfix of a
+          # source that predates the app runtime omits it).
+          roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"
+          for role in $roles; do
             name="$(jq -er --arg role "$role" '.images[$role].name' evidence/release-candidate.json)"
             expected="$(jq -er --arg role "$role" '.images[$role].digest' evidence/release-candidate.json)"
             for tag in "$RELEASE_VERSION" "sha-${SOURCE_SHA}"; do
+              # The retired per-commit app-runtime workflow pushed sha-<commit>
+              # tags that no release produced; promotion below replaces them.
+              # The version tag stays this role's reconciliation anchor.
+              if [ "$role" = app-runtime ] && [ "$tag" != "$RELEASE_VERSION" ]; then
+                continue
+              fi
               resolved="$(cd .release/controller && bun scripts/resolve-optional-oci-manifest.ts "${name}:${tag}")"
               if [ -n "$resolved" ] && [ "$resolved" != "$expected" ]; then
                 echo "${name}:${tag} resolves to ${resolved}, not accepted ${expected}" >&2
@@ -855,7 +864,10 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
+          # The receipt carries exactly the roles its source ships (a hotfix of a
+          # source that predates the app runtime omits it).
+          roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"
+          for role in $roles; do
             name="$(jq -er --arg role "$role" '.images[$role].name' evidence/release-candidate.json)"
             digest="$(jq -er --arg role "$role" '.images[$role].digest' evidence/release-candidate.json)"
             source="${name}@${digest}"
@@ -882,7 +894,10 @@ jobs:
         run: |
           set -euo pipefail
           docker logout "$REGISTRY"
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
+          # The receipt carries exactly the roles its source ships (a hotfix of a
+          # source that predates the app runtime omits it).
+          roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"
+          for role in $roles; do
             name="$(jq -er --arg role "$role" '.images[$role].name' evidence/release-candidate.json)"
             expected="$(jq -er --arg role "$role" '.images[$role].digest' evidence/release-candidate.json)"
             for tag in "$RELEASE_VERSION" "sha-${SOURCE_SHA}"; do

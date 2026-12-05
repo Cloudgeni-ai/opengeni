@@ -150,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "8492459aeeee1e9a960df47c172efc1c7d3cb827418e4d0403f39dfb6a7b4b52"
+      "sha256": "cb17e2ba8780161e49cb3de2b15a0ece5ffc81d089ff2b08ba4bd5bb5098a7e9"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "de8339d76d57a3357a2c6b15cbeb5bbb3ad520b22165785fac7585c3f8b6c1a6"
+      "sha256": "ce4ee0caaed450d8304a01eeaf711f0330cd2d6a8c23dc9ab5a339b96b9d433d"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "1a921f25fe9f15511ef3caa7ed9ed8031bfc135450020cb044ec864863d53ad7"
+      "sha256": "4d47e4d8993c28809ba21bd39f042896ddd7ee8e92f44604bf16cff798998375"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -186,7 +186,7 @@
     },
     {
       "path": ".github/workflows/staging-canary-dispatch.yml",
-      "sha256": "c862201d4ae4b7a4a9b5616854f4e8ac1cf43c0a770eb4ebfc222337e1c7a7c9"
+      "sha256": "66b22ada263079c40c3d28c354ab4ffd6c3122f9dd6f3bc5e9feba5bb8639871"
     },
     {
       "path": ".github/workflows/verify-public-container-packages.yml",
@@ -2121,7 +2121,7 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Resolve app runtime candidate digest",
-      "sha256": "daed5d1fe90f1415342a69c98635e80c37f73bccdf3759151245bd306516e4aa"
+      "sha256": "eb66821570190794ba55a92f732958d5d30486c67b55299c81d650f315bb525f"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2187,7 +2187,7 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Verify candidate images support anonymous pull",
-      "sha256": "25d539e73d776ec9585f7c8eda0895bab7f650ec455c485d53fbcd9f43b07ec1"
+      "sha256": "09370a73d6c6c1e1cee37d62c141e71caab1510ab0114484919bbc8cc238b2d1"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2235,7 +2235,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Promote exact candidate manifests",
-      "sha256": "29d64ca0d0b4964b4ceb004d58313e63ff0ad813681902c0bbc24d01e3318e68"
+      "sha256": "163d188378bc79aca744629646bcf7c174013eea7fff047f87747a974ddc23fb"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2259,7 +2259,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Reconcile existing distribution aliases before publication",
-      "sha256": "ae4bcc2f42de71eaad910c69bd0cd47b235c210ce9d63e3f27ab987b1448c930"
+      "sha256": "223cf6f2406deda6b0a2de77f93cce6ee72804ccaa8a8dc439109a2b19102e95"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2295,7 +2295,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Verify anonymous distribution pulls",
-      "sha256": "ceb2d0a350c3cdb343d02f926a4e8fbd66ae89ac624a953391edbf42504606ed"
+      "sha256": "4492a87dfd8081a2ba7723644bfe00e29709f47e3a6e1a47debf9973a0f3e688"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2379,7 +2379,7 @@
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Promote exact accepted manifests",
-      "sha256": "350a8635f4edbffc13a10e808cfc1194e2f5a4ed4e4968162c48365ba049c431"
+      "sha256": "41d8ec3052c846041ea78a51dd09280222d9ebb4f4e5e6ce695ddfe0af21ba8f"
     },
     {
       "workflow": ".github/workflows/release.yml",
@@ -2397,13 +2397,13 @@
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Reconcile existing product image aliases before mutation",
-      "sha256": "9af0a7274135a2ec4ebc2bc045ad03fea466fb0c13ac1ba91e5cfac98f063468"
+      "sha256": "0eebca904cde5e17d6317ea1de58a3c3c41eb028866ca138b78af6dd14bc1c53"
     },
     {
       "workflow": ".github/workflows/release.yml",
       "job": "images",
       "step": "Verify official images support anonymous pull",
-      "sha256": "635b93495abd4058ef244bc90423743803cb9824e38e9ae57909da0e37a599c5"
+      "sha256": "22bab4a14cafa924c14bb3b8742f8fc2fd64ebb0e6404c67ff6f612d4be06584"
     },
     {
       "workflow": ".github/workflows/release.yml",
@@ -2583,7 +2583,7 @@
       "workflow": ".github/workflows/staging-canary-dispatch.yml",
       "job": "receipt",
       "step": "Require lowercase SHA and canary-sha tags",
-      "sha256": "575fd37177ece73e8c36441943a8e152cd5c29eb1c217d995cec5cfa9c9ad891"
+      "sha256": "5835652950f8689f55770b19a94add134bfdd4214ad5ed17e65d1746607994e0"
     },
     {
       "workflow": ".github/workflows/verify-public-container-packages.yml",

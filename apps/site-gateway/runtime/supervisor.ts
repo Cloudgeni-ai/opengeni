@@ -121,23 +121,38 @@ const MEMORY_CHECK_MS = 250;
 /** The header that carries the control key (src/runner.ts `RUNNER_CONTROL_KEY_HEADER`). */
 const CONTROL_KEY_HEADER = "x-opengeni-runner-control";
 
-/** A memory field of a process (VmRSS, VmData), from /proc; null when it can't be read. */
-function procStatusBytes(pid: number, field: string): number | null {
+const STATUS_FIELDS = {
+  VmRSS: /^VmRSS:\s+(\d+)\s+kB$/mu,
+  VmData: /^VmData:\s+(\d+)\s+kB$/mu,
+} as const;
+
+function statusField(status: string | null, field: keyof typeof STATUS_FIELDS): number | null {
+  const match = status === null ? null : STATUS_FIELDS[field].exec(status);
+  return match ? Number(match[1]) * 1024 : null;
+}
+
+function procStatus(pid: number): string | null {
   try {
-    const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB$`, "mu").exec(
-      readFileSync(`/proc/${pid}/status`, "utf8"),
-    );
-    return match ? Number(match[1]) * 1024 : null;
+    return readFileSync(`/proc/${pid}/status`, "utf8");
   } catch {
     return null;
   }
 }
 
 /** VmRSS of a process, from /proc; null when it can't be read. */
-export const procRssBytes = (pid: number) => procStatusBytes(pid, "VmRSS");
+export const procRssBytes = (pid: number) => statusField(procStatus(pid), "VmRSS");
 
 /** VmData of a process, from /proc; null when it can't be read. */
-export const procDataBytes = (pid: number) => procStatusBytes(pid, "VmData");
+export const procDataBytes = (pid: number) => statusField(procStatus(pid), "VmData");
+
+/**
+ * VmRSS and VmData from one /proc read, for the guard's 20 ms tick. (gVisor's
+ * statm, cheaper still, reports only size and resident.)
+ */
+export function procMemoryBytes(pid: number): { rss: number | null; data: number | null } {
+  const status = procStatus(pid);
+  return { rss: statusField(status, "VmRSS"), data: statusField(status, "VmData") };
+}
 
 const RLIMIT_DATA = 2;
 const GIB = 1024 * 1024 * 1024;
@@ -270,6 +285,10 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
   const killAfterMs = options.killAfterMs ?? 3_000;
   const readRss = options.readRssBytes ?? procRssBytes;
   const readData = options.readDataBytes ?? procDataBytes;
+  const readMemory =
+    options.readRssBytes || options.readDataBytes
+      ? (pid: number) => ({ rss: readRss(pid), data: readData(pid) })
+      : procMemoryBytes;
   const limitData = options.limitData ?? limitDataMemory;
   const guardInterval = options.guardIntervalMs ?? 20;
   const enforced = options.dataBudgetBytes
@@ -298,6 +317,8 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
    * the guard kills workerd at once (resident at cap time plus the budget).
    */
   let rssLimit: number | null = null;
+  /** Whether the guard watches the current workerd (the cap isn't held). */
+  let guarded = false;
   let guardTimer: ReturnType<typeof setInterval> | undefined;
   /** The current workerd's control key, and whether it has been armed. */
   let controlKey = "";
@@ -326,6 +347,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
     recyclingSince = null;
     dataLimit = null;
     rssLimit = null;
+    guarded = false;
     armed = !options.controlUrl;
     controlKey = options.controlUrl
       ? `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "")
@@ -371,11 +393,15 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
    */
   const guard = () => {
     const current = child;
-    if (!current || stopping || rssLimit === null || limitedPid !== current.pid) return;
-    const rss = readRss(current.pid);
-    const data = dataLimit === null ? null : readData(current.pid);
+    if (!current || stopping || !guarded || limitedPid !== current.pid) return;
+    // Writable memory and resident memory are checked independently: either
+    // can be unreadable without the other.
+    const memory = readMemory(current.pid);
+    const rss = rssLimit === null ? null : memory.rss;
+    const data = dataLimit === null ? null : memory.data;
     const over =
-      (rss !== null && rss > rssLimit) || (data !== null && dataLimit !== null && data > dataLimit);
+      (rss !== null && rssLimit !== null && rss > rssLimit) ||
+      (data !== null && dataLimit !== null && data > dataLimit);
     if (!over) return;
     log({
       event: "workerd_memory_exceeded",
@@ -385,7 +411,7 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
       rssLimitBytes: rssLimit,
       dataLimitBytes: dataLimit,
     });
-    rssLimit = null;
+    guarded = false;
     ready = false;
     // Not a crash loop: start again at once.
     failures = 0;
@@ -442,6 +468,15 @@ export function startSupervisor(options: SupervisorOptions): Supervisor {
         if (limit === null || !enforced) {
           const rss = readRss(current.pid);
           rssLimit = rss === null ? null : rss + options.dataBudgetBytes;
+          guarded = true;
+          if (rssLimit === null || dataLimit === null) {
+            log({
+              event: "workerd_memory_guard_degraded",
+              pid: current.pid,
+              watchesResident: rssLimit !== null,
+              watchesWritable: dataLimit !== null,
+            });
+          }
           guardTimer ??= setInterval(guard, guardInterval);
         }
       }

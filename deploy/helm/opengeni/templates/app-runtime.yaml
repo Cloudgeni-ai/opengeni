@@ -27,6 +27,21 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- else if eq $isolation "runtimeClass" }}
 {{- fail "appRuntime.serverCode.runtimeClassName is required with isolation: runtimeClass (for example gvisor or kata)" }}
 {{- end }}
+{{- /*
+  A sandboxed runtime's own memory counts against the runner's limit (gVisor:
+  about 200 MiB). Below 768Mi, app code allowed 55% of the limit could take
+  the pod past it before the supervisor's guard kills workerd.
+*/}}
+{{- if and $serverCode (eq $isolation "runtimeClass") }}
+{{- $runnerMemory := toString ((($rt.serverCode.resources).limits).memory | default "") }}
+{{- if regexMatch "^[0-9]+(Ki|Mi|Gi|Ti|K|M|G|T)?$" $runnerMemory }}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "K" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
+{{- $runnerMemoryBytes := mul (regexFind "^[0-9]+" $runnerMemory | int64) (index $units (regexReplaceAll "^[0-9]+" $runnerMemory "")) }}
+{{- if lt (int64 $runnerMemoryBytes) (int64 805306368) }}
+{{- fail (printf "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName %s (got %s): the sandboxed runtime's own memory counts against it" $rt.serverCode.runtimeClassName $runnerMemory) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $runnerStall := $rt.serverCode.stallSeconds | int }}
 {{- if and $serverCode (or (lt $runnerStall 6) (gt $runnerStall 8)) }}
 {{- fail "appRuntime.serverCode.stallSeconds must be from 6 to 8: app code may use 5 s of CPU, and the gateway stops waiting for a runner that hasn't answered within 10 s" }}

@@ -1092,6 +1092,9 @@ postgres:
 temporal:
   enabled: false
   priorityClassName: ""
+  # The pod waits for Postgres, then runs the image's
+  # `/etc/temporal/entrypoint.sh autosetup`; a replacement image must be
+  # temporalio/auto-setup compatible.
   image:
     repository: temporalio/auto-setup
     tag: "1.28"

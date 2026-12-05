@@ -28,12 +28,15 @@ spec:
         - name: temporal
           image: {{ printf "%s:%s" .Values.temporal.image.repository .Values.temporal.image.tag | quote }}
           imagePullPolicy: {{ .Values.temporal.image.pullPolicy }}
-          # auto-setup waits for Postgres with one `nc -z` that has no connect
-          # timeout. Right after a node boots, kube-proxy may not have
-          # programmed the Postgres Service yet, so that connect is dropped and
-          # hangs for the kernel's whole SYN timeout (about 2 minutes) even
-          # once Postgres is up. Wait here with a 2 s timeout per try first,
-          # then run the image's own entrypoint.
+          {{- /*
+            auto-setup waits for Postgres with one `nc -z` that has no connect
+            timeout. Right after a node boots, kube-proxy may not have
+            programmed the Postgres Service yet, so that connect is dropped and
+            hangs for the kernel's whole SYN timeout (about 2 minutes) even
+            once Postgres is up. Wait here with a 2 s timeout per try first,
+            then run the image's own entrypoint (temporal.image must be
+            temporalio/auto-setup compatible).
+          */}}
           command: ["/bin/sh", "-c"]
           args:
             - |

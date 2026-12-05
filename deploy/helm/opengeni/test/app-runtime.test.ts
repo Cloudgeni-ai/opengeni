@@ -160,6 +160,7 @@ describe("self-hosted app runtime chart", () => {
         serverCode: {
           runtimeClassName: "gvisor",
           autoscaling: { enabled: true },
+          resources: { limits: { memory: "768Mi" } },
         },
       },
     });
@@ -277,6 +278,24 @@ describe("self-hosted app runtime chart", () => {
       appRuntime: { ...ENABLED.appRuntime, serverCode: { isolation: "runtimeClass" } },
     });
     expect(noRuntimeClass.stderr).toContain("appRuntime.serverCode.runtimeClassName is required");
+    // gVisor's own memory counts against the runner's limit.
+    const smallSandbox = await render({
+      ...ENABLED,
+      appRuntime: { ...ENABLED.appRuntime, serverCode: { runtimeClassName: "gvisor" } },
+    });
+    expect(smallSandbox.stderr).toContain(
+      "appRuntime.serverCode.resources.limits.memory must be at least 768Mi with runtimeClassName gvisor (got 512Mi)",
+    );
+    for (const memory of ["805306368", "1Gi", "900M"]) {
+      const roomy = await render({
+        ...ENABLED,
+        appRuntime: {
+          ...ENABLED.appRuntime,
+          serverCode: { runtimeClassName: "gvisor", resources: { limits: { memory } } },
+        },
+      });
+      expect(roomy.code, memory).toBe(0);
+    }
   });
 
   test("network policies, your own runner token Secret and data volume", async () => {

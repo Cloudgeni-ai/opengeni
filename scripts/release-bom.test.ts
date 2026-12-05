@@ -204,8 +204,15 @@ describe("release BOM", () => {
     ).toThrow("invalid release BOM package identity");
     expect(() => buildReleaseBom({ ...valid, images: [] })).toThrow("images must not be empty");
     expect(() => buildReleaseBom({ ...valid, images: valid.images.slice(0, -1) })).toThrow(
-      "must contain exactly",
+      "missing required image",
     );
+    // A hotfix of a source that predates the self-hosted app runtime omits it.
+    expect(() =>
+      buildReleaseBom({
+        ...valid,
+        images: valid.images.filter((image) => !image.name.endsWith("/opengeni-app-runtime")),
+      }),
+    ).not.toThrow();
     expect(() =>
       buildReleaseBom({
         ...valid,
@@ -217,7 +224,7 @@ describe("release BOM", () => {
           },
         ],
       }),
-    ).toThrow("must contain exactly");
+    ).toThrow("unknown image");
     expect(() =>
       buildReleaseBom({
         ...valid,

@@ -7,7 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { excludedWorkspaceDirectories } from "./publishable-workspaces";
-import { RELEASE_IMAGE_ROLES } from "./release-candidate";
+import { DEPLOYED_RELEASE_IMAGE_ROLES, RELEASE_IMAGE_ROLES } from "./release-candidate";
 
 const root = resolve(import.meta.dir, "..");
 const exactCiSource =
@@ -154,20 +154,31 @@ function stepIndex(parsed: ParsedWorkflow, jobName: string, name: string): numbe
 describe("release image workflow contract", () => {
   test("every release image loop carries exactly the release candidate roles", async () => {
     // One role list (scripts/release-candidate.ts) for every workflow that
-    // builds, proves, promotes or audits the released images. The candidate
-    // and hotfix loops also carry the Modal desktop box the chart pins.
+    // builds or audits the released images. The candidate and hotfix loops
+    // also carry the Modal desktop box the chart pins. Release and embedded
+    // release promote exactly the roles in the receipt, so a hotfix of a
+    // source that predates the app runtime promotes the rest. Staging never
+    // deploys self-hosted-only roles.
     const roles = RELEASE_IMAGE_ROLES.join(" ");
+    const receiptLoop = `roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"\n          for role in $roles; do`;
     const expected: Array<[string, number, string]> = [
       ["release-candidate.yml", 1, `for role in ${roles}; do`],
       ["release-candidate.yml", 2, `for role in ${roles} desktop; do`],
-      ["release.yml", 3, `for role in ${roles}; do`],
-      ["release-embedded.yml", 3, `for role in ${roles}; do`],
+      ["release.yml", 3, receiptLoop],
+      ["release-embedded.yml", 3, receiptLoop],
       ["verify-public-container-packages.yml", 1, `for role in ${roles}; do`],
-      ["staging-canary-dispatch.yml", 1, `for image in ${roles}; do`],
+      [
+        "staging-canary-dispatch.yml",
+        1,
+        `for image in ${DEPLOYED_RELEASE_IMAGE_ROLES.join(" ")}; do`,
+      ],
     ];
     for (const [name, count, loop] of expected) {
       const text = await workflow(name);
       expect(text.split(loop).length - 1, `${name}: ${loop}`).toBe(count);
+    }
+    for (const name of ["release.yml", "release-embedded.yml"]) {
+      expect(await workflow(name), name).not.toContain(`for role in ${roles}; do`);
     }
     const candidate = await workflow("release-candidate.yml");
     expect(candidate).toContain(
@@ -185,6 +196,16 @@ describe("release image workflow contract", () => {
       ).toBe(2);
     }
     expect(candidate).toContain('"app-runtime":$appRuntime');
+    // A hotfix source that predates the app runtime builds no app runtime and
+    // its receipt omits the role.
+    expect(candidate.split("hashFiles('docker/app-runtime.Dockerfile') != ''").length - 1).toBe(2);
+    expect(candidate).toContain(
+      'if [ "$role" = app-runtime ] && [ -z "$expected" ] && [ ! -f docker/app-runtime.Dockerfile ]; then',
+    );
+    // Old per-commit app-runtime sha- tags never block an embedded release.
+    expect(await workflow("release-embedded.yml")).toContain(
+      'if [ "$role" = app-runtime ] && [ "$tag" != "$RELEASE_VERSION" ]; then',
+    );
   });
 
   test("the CI image build wrapper forwards every input to one pinned build and one retry", async () => {
@@ -1085,7 +1106,9 @@ describe("release image workflow contract", () => {
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
         mainReusable.has(role)
           ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-promoted.outputs.${key} != 'true' }}`
-          : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
+          : role === "app-runtime"
+            ? `\${{ steps.reuse.outputs.${key} != 'true' && hashFiles('docker/app-runtime.Dockerfile') != '' }}`
+            : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
         mainReusable.has(role)
