@@ -272,7 +272,7 @@ describe("meeting tools", () => {
     });
   });
 
-  test("search and read name who recorded a meeting for product end users too, never by id", async () => {
+  test("search and read name who recorded a meeting for product end users too, by their product id", async () => {
     if (!client) return;
     const scope = await fixture();
     const call = toolsFor(scope.grantFor(scope.owner));
@@ -290,6 +290,10 @@ describe("meeting tools", () => {
       return subjectId;
     };
     const named = await endUser({ displayName: "Kari Nordmann", email: "kari@example.test" });
+    // The product's own id for Kari, as the product sent it.
+    await shared!.admin`insert into organization_end_user_labels
+        (account_id, subject_id, source, external_id)
+      values (${scope.accountId}, ${named}, 'default', 'crm-42')`;
     const emailOnly = await endUser({ email: "ola@example.test" });
     const unnamed = await endUser();
     const meetings = {
@@ -328,14 +332,37 @@ describe("meeting tools", () => {
     const relabelled = { ...expected, emailOnly: "Site lead" };
     expect(await recordedBy()).toEqual({ search: relabelled, read: relabelled });
 
+    // Next to each name, the person's id: the product's own id when it is on
+    // record, else the id of the end user; never the subject itself.
+    const ids = async () => {
+      const found = (await call("meetings_search", {})).meetings as Array<{
+        id: string;
+        recordedById?: string;
+      }>;
+      const read = async (id: string) =>
+        (await call("meeting_read", { meetingId: id })).meeting.recordedById as string | undefined;
+      const result: Record<string, { search?: string; read?: string }> = {};
+      for (const [key, id] of Object.entries(meetings))
+        result[key] = {
+          search: found.find((meeting) => meeting.id === id)?.recordedById,
+          read: await read(id),
+        };
+      return result;
+    };
+    const uuid = (subjectId: string) => subjectId.slice("external_user:".length);
+    expect(await ids()).toEqual({
+      named: { search: "crm-42", read: "crm-42" },
+      emailOnly: { search: uuid(emailOnly), read: uuid(emailOnly) },
+      unnamed: { search: uuid(unnamed), read: uuid(unnamed) },
+    });
+
     const everything = JSON.stringify([
       await call("meetings_search", {}),
+      await call("meeting_read", { meetingId: meetings.named }),
       await call("meeting_read", { meetingId: meetings.unnamed }),
     ]);
-    for (const subjectId of [named, emailOnly, unnamed]) {
-      expect(everything).not.toContain(subjectId);
-      expect(everything).not.toContain(subjectId.slice("external_user:".length));
-    }
+    expect(everything).not.toContain("external_user:");
+    expect(everything).not.toContain(uuid(named));
   });
 
   test("read gives details once, speaker-named lines in parts, and stretches by time", async () => {
@@ -363,6 +390,7 @@ describe("meeting tools", () => {
       title: "Planning",
       status: "ready",
       recordedBy: "Ingrid Solberg",
+      recordedById: scope.owner.slice("user:".length),
       recordedByYou: true,
       speakers: [
         { label: "speaker_0", name: "Ingrid" },
@@ -393,6 +421,7 @@ describe("meeting tools", () => {
     ).toMatchObject({ recordedBy: "Kari Nordmann", recordedByYou: true });
     expect((await call("meeting_read", { meetingId: theirs })).meeting).toMatchObject({
       recordedBy: "Kari Nordmann",
+      recordedById: "product/customer-42",
       recordedByYou: false,
     });
     expect(part.transcript).toMatchObject({ version: 1, model: "scribe_v2", current: true });

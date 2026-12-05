@@ -45,7 +45,8 @@ import {
   recordingTitleSourceIsChosen,
   recordingVisible,
   sharedRecordingHome,
-  readWorkspacePersonNames,
+  readWorkspacePeople,
+  type WorkspacePerson,
   RecordingConflictError,
   RecordingForbiddenError,
   RecordingNotFoundError,
@@ -388,8 +389,8 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           )
         ).flat(),
       );
-      // Who recorded each meeting, named as in meeting_read.
-      const recorders = await readWorkspacePersonNames(
+      // Who recorded each meeting, as in meeting_read.
+      const recorders = await readWorkspacePeople(
         deps.db,
         grant.workspaceId,
         page.recordings.map((recording) => recording.ownerSubjectId),
@@ -397,7 +398,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       return json({
         meetings: page.recordings.map((recording) => {
           const found = searchDetails.get(recording.id);
-          const recordedBy = recorders.get(recording.ownerSubjectId);
+          const recorder = recorders.get(recording.ownerSubjectId);
           return {
             id: recording.id,
             title: recording.title,
@@ -409,7 +410,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             ...(page.sourceWorkspaces.has(recording.workspaceId)
               ? { recordedIn: page.sourceWorkspaces.get(recording.workspaceId) }
               : {}),
-            ...(recordedBy ? { recordedBy } : {}),
+            ...recordedByFields(recorder),
             speakers: (found?.speakers ?? []).map(speakerName),
             ...(recording.externalRef ? { externalRef: recording.externalRef } : {}),
             ...(found && found.matches.length > 0
@@ -976,8 +977,8 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     /** The other workspace of the organization storing the person's own meeting. */
     recordedIn: string | null,
   ) {
-    const recordedBy = (
-      await readWorkspacePersonNames(deps.db, grant.workspaceId, [recording.ownerSubjectId])
+    const recorder = (
+      await readWorkspacePeople(deps.db, grant.workspaceId, [recording.ownerSubjectId])
     ).get(recording.ownerSubjectId);
     const versions = (
       await listRecordingTranscriptVersions(deps.db, { ...who, recordingId: recording.id })
@@ -995,7 +996,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       status: meetingStatus(recording),
       visibility: recording.visibility === "private" ? "only_me" : "workspace",
       ...(recordedIn ? { recordedIn } : {}),
-      ...(recordedBy ? { recordedBy } : {}),
+      ...recordedByFields(recorder),
       recordedByYou: recording.ownerSubjectId === who.subjectId,
       speakers: speakers.map((speaker) => ({
         label: speaker.label,
@@ -1059,4 +1060,19 @@ function renderWithin(
   }
   text = joinTurns(kept).map(renderLine).join("\n");
   return { text, lastKey, truncated: false };
+}
+
+/**
+ * Who recorded a meeting: their name, when known, and next to it their person
+ * id, which notify_user and other tools that take a person accept.
+ */
+function recordedByFields(recorder: WorkspacePerson | undefined): {
+  recordedBy?: string;
+  recordedById?: string;
+} {
+  if (!recorder) return {};
+  return {
+    ...(recorder.name ? { recordedBy: recorder.name } : {}),
+    recordedById: recorder.personId,
+  };
 }

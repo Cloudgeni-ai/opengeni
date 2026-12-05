@@ -1193,12 +1193,18 @@ chat saved as "Written by an agent".
 
 Both `meetings_search` and `meeting_read` name who recorded each meeting as
 `recordedBy`, the way the conversation's workspace names that person
-(`readWorkspacePersonNames`): the name on their account, or for a product's
+(`readWorkspacePeople`): the name on their account, or for a product's
 end user (`external_user:`) the `displayName` the product sent with them
 (`asUser(id, { displayName, email })`, see `docs/opengeni-console.md`), else
-their member name in that workspace, else that email. It is never an id: with
-none of these the field is left out. `personLabel` (notification and call
-labels) uses the same names.
+their member name in that workspace, else that email. With none of these the
+name is left out. Next to it, `recordedById` is the recorder's stable person
+id (`workspacePersonId`): an account's user id, or for a product's end user
+the id the product knows them by (the `id` passed to `asUser`, prefixed with
+`<source>/` when the product registered a non-default source). Tools that take
+a person, such as `notify_user`'s `recipient` and `set_waiting_on`'s `person`,
+accept that same id, and their results return it as `recipientId` or
+`personId`. No tool shows the model a raw `user:` or `external_user:` subject.
+`personLabel` (notification and call labels) uses the same names.
 
 Every meeting `meetings_search` and `meeting_read` return carries
 `named` right after its `title`: true only when a person or a calendar event
