@@ -18,7 +18,7 @@
 //! error codes, hosts the fleet's own names. Nothing names a sandbox or a
 //! team.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -111,6 +111,9 @@ pub struct GroupSeen {
     pub max: u32,
     /// How the leader's shrinking of it stands, if it shrinks it.
     pub shrink: Option<ShrinkSeen>,
+    /// Its registered hosts, by name, whose instance it is deleting or no
+    /// longer lists: on their way out of the group.
+    pub leaving: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -400,6 +403,19 @@ fn state_label(state: HostState) -> &'static str {
     }
 }
 
+/// Whether `host` is leaving its group as planned: drained, owning no
+/// sandbox, and its instance being deleted or no longer listed by the
+/// group (`leaving`, as the leader last looked). Its renewals stop as its
+/// machine shuts down, which says nothing of a host cut off or stuck, and
+/// the leader gives it up as soon as its fence finds the instance gone
+/// ([`GaveUp::Removed`]); one that still owns a sandbox, or that its group
+/// keeps, is reported as any other.
+fn removed_as_planned(host: &Known, leaving: Option<&BTreeSet<String>>) -> bool {
+    host.state == HostState::Draining
+        && host.capacity.sandboxes == 0
+        && leaving.is_some_and(|leaving| leaving.contains(&host.target.name))
+}
+
 const MIB: u64 = 1 << 20;
 
 /// What this replica counted of each host it holds, which every replica
@@ -574,9 +590,13 @@ fn render_fleet(out: &mut Text, hosts: &[Known], led: &Led) {
     out.family(
         "compute_fleet_host_renewal_age_seconds",
         "gauge",
-        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed.",
+        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed. Absent for a drained host owning no sandbox whose instance its group is deleting, which stops renewing as planned.",
     );
+    let leaving = led.group.as_ref().map(|group| &group.leaving);
     for host in &counted {
+        if removed_as_planned(host, leaving) {
+            continue;
+        }
         if let Some(still) = led.still.get(&host.target.host) {
             out.float(
                 "compute_fleet_host_renewal_age_seconds",
