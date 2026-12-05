@@ -5674,6 +5674,14 @@ export const sessions = pgTable(
     // NULL is a legacy chat (instructions already in `instructions`): never
     // add the agent layer to it.
     agentPromptRevision: integer("agent_prompt_revision"),
+    // Migration 1790: the automation this chat is a run of, derived by the
+    // sessions_scheduled_task_id trigger from metadata.scheduledTaskId when
+    // the scheduler started the chat (its creator provenance names the same
+    // automation), on every insert and on every update of those columns.
+    // Never written directly. A plain
+    // column so lookups by automation are leakproof index conditions under
+    // row-level security, which `metadata ->> ...` is not.
+    scheduledTaskId: text("scheduled_task_id"),
     // Migration 1505: the organization agent version this chat runs (with
     // agentId), the version whose Instructions are in its system prompt (NULL:
     // no agent layer, a worker without shared Instructions) and what the chat
@@ -5843,6 +5851,41 @@ export const sessions = pgTable(
     agent: index("sessions_agent_idx")
       .on(table.workspaceId, table.agentId, table.createdAt.desc())
       .where(sql`${table.agentId} is not null`),
+    // Migration 1794 (concurrent): runs of one automation, newest activity
+    // first. Session lists that fold runs probe it for the first matching run
+    // in activity order and count runs. The trailing `created_at` lets a
+    // creation-date bound skip newer runs in the index, without reading them.
+    scheduledTaskRuns: index("sessions_scheduled_task_runs_idx")
+      .on(
+        table.workspaceId,
+        table.scheduledTaskId,
+        table.activityXid.desc(),
+        table.updatedAt.desc(),
+        table.id.desc(),
+        table.createdAt,
+      )
+      .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 1795 (concurrent): runs of one automation, newest first, for
+    // folds in creation order. The trailing `updated_at` does the same for an
+    // activity-date bound.
+    scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
+      .on(
+        table.workspaceId,
+        table.scheduledTaskId,
+        table.createdAt.desc(),
+        table.id.desc(),
+        table.updatedAt,
+      )
+      .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 1796 (concurrent): chats that are not automation runs, newest
+    // activity first. A folded session list reads its ordinary chats here, so
+    // it never steps over the runs it hides: through the full activity index
+    // with a `scheduled_task_id is null` filter, a first page in a workspace of
+    // 20k runs and few chats took 38.6 ms, against 2.7 ms here. Runs are left
+    // out, so it is smaller than that index.
+    workspaceActivityUnscheduled: index("sessions_workspace_activity_unscheduled_idx")
+      .on(table.workspaceId, table.activityXid.desc(), table.updatedAt.desc(), table.id.desc())
+      .where(sql`${table.scheduledTaskId} is null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",
