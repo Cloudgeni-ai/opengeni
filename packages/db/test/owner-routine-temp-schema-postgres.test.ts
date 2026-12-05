@@ -180,8 +180,8 @@ for (const schema of ["og_data", "public"]) {
           );
         }
         // These take exactly the other path older readiness accepts for them.
-        for (const { routine, path } of pinned.filter(({ routine }) =>
-          CATALOG_SCHEMA.has(routine.replace(`${schema}.`, "{{schema}}.")),
+        for (const { routine, path } of pinned.filter(({ routine: name }) =>
+          CATALOG_SCHEMA.has(name.replace(`${schema}.`, "{{schema}}.")),
         )) {
           expect(`${routine}: ${path}`).toBe(`${routine}: pg_catalog, ${schema}, pg_temp`);
         }
