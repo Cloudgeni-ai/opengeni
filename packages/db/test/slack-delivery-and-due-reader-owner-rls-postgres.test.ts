@@ -692,7 +692,7 @@ test("the claim's grants and the owner-only policies that test them are in place
       name,
       owner: shared.ownerRole,
       definer: true,
-      config: ["search_path=pg_catalog"],
+      config: ["search_path=pg_catalog, pg_temp"],
       runtime: true,
       public: false,
     })),

@@ -3079,9 +3079,12 @@ describe("retained-process terminal-owner reconciliation", () => {
         if (fn.name === "claim_terminal_retained_processes") {
           expect(fn.config).toEqual(["search_path=pg_catalog, public, pg_temp"]);
           expect(fn.definition).toContain("SET search_path TO 'pg_catalog', 'public', 'pg_temp'");
-        } else {
+        } else if (fn.name === "validate_sandbox_retained_process_v2") {
           expect(fn.config).toEqual(["search_path=pg_catalog"]);
           expect(fn.definition).not.toContain("pg_temp");
+        } else {
+          // The owner definers resolve the caller's temporary schema last.
+          expect(fn.config).toEqual(["search_path=pg_catalog, pg_temp"]);
         }
       }
       expect(result.owners).toContainEqual({
