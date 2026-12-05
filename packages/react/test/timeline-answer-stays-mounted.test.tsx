@@ -186,3 +186,29 @@ test("a work row holding the reader's selection keeps its node", async () => {
   );
   document.getSelection()!.removeAllRanges();
 });
+
+test("a work row mounted at its new place keeps that node through the following events", async () => {
+  const { live, settled } = turnEvents(shapes[0]!);
+  const timeline = (events: SessionEvent[]) => (
+    <MessageTimeline
+      events={events}
+      renderInteractiveBlock={renderInteractiveBlock}
+      turnSummary={{ rolling: true }}
+    />
+  );
+  const view = await renderComponent(timeline(live));
+  try {
+    await flush(50);
+    // The turn ends, then the session goes idle, then the person writes again.
+    await view.rerender(timeline(settled.slice(0, -1)));
+    await flush(50);
+    const row = workStatus(view.container)!.closest("[data-og-group-key]")!;
+    for (const events of [settled, [...settled, event("user.message", { text: "thanks" }, null)]]) {
+      await view.rerender(timeline(events));
+      await flush(50);
+      expect(workStatus(view.container)!.closest("[data-og-group-key]")).toBe(row);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
