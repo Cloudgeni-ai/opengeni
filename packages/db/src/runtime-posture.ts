@@ -2546,6 +2546,7 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
+  "session_secret_redactions",
   "session_share_links",
   "session_skill_sets",
   "session_spawn_denials",
@@ -2986,6 +2987,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
+  // 1863_session_secret_redactions: fingerprints of secrets a session resolved.
+  "session_secret_redactions",
   "session_share_links",
   // 1860_session_skill_sets: the Skill folders sessions share.
   "session_skill_sets",

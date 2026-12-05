@@ -487,6 +487,70 @@ tool-policy access for a chat profile. Use the HTTP routes below or
 the `secret_profile_get` and `secret_profile_set` agent tools; there is no web
 UI yet. Profiles hold references, never values.
 
+## Secret values in tool output
+
+A command that prints a resolved value (`echo {{secret:X}}`, `env`, `cat` of a
+file the value was written to) no longer puts it in the chat. Every tool
+result is checked once, when the tool returns it, and every saved secret value
+the session resolved is replaced with `[redacted secret: Item/field]` before
+the result is stored, shown or sent to the model. The marker names the item
+and field, never the value, and has no braces, so it can never resolve again.
+
+**What is matched.** Only exact text of concealed fields (or fields of unknown
+kind) the session's references resolved: usernames, emails, URLs, file fields
+and TOTP codes are not. A value matches when it appears as written, trimmed,
+JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
+standard or URL alphabet: alone, inside longer encoded data at any byte
+offset (up to two bytes either side of the marker can stay encoded), or
+wrapped at 76 characters. Each line of a multi-line value of 16 characters or
+more (a PEM body) matches on its own. Nothing else: no patterns, no guessing,
+and no hex or other encodings.
+
+**Minimum length.** Values shorter than 8 characters (after trimming) are
+never redacted, because matching them would hide ordinary text. Encoded forms
+match from 12 characters.
+
+**Where it runs.** In the agent's tool boundary, innermost: every function
+tool (`exec_command`, background command reads, file reads, `apply_patch`
+and the hosted patch editor, browser and computer reads, connectors and
+first-party tools, `tool_result_read`), every Codemode call's result and
+error, a thrown tool error's message, and finished background command results
+delivered with a tool result. The oversized-result store, the stored
+tool-output event, the history item and the model input all receive the same
+redacted bytes. Command output stored for the chat
+(`sandbox.command.output.delta`) and the output a background command result
+carries are redacted when they are stored; the stored copy of a value split
+across two output chunks keeps its first part, while the result,
+`command_read` and the model always see joined text and the whole value
+replaced. `secret_get`, the explicit plaintext read, is left as it is.
+
+**Which values.** The attempt's resolvers add each value as it is delivered,
+in memory. Every resolution by a live attempt (the worker, the API's browser
+and computer typing, the tool gateway, `run_on`) also stores entries in
+`session_secret_redactions`: the length, a 16-bit anchor and a 128-bit HMAC
+of each matched text, keyed with a key derived from
+`OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` and scoped to the workspace, plus the
+marker's label. No value is stored, and an entry cannot confirm a guessed
+value without the server key. An attempt reads them before its first tool
+result and after any call whose arguments carry a reference. Entries belong
+to one chat and leave with it; values used only in another chat are not
+matched. Without an encryption key nothing is stored and each process matches
+only the values it resolved itself.
+
+**Prompt cache.** The redaction is deterministic for a value set and only
+ever applies to a result as it is produced, so nothing already sent to a
+model changes and every replay sends the same bytes. Learning a new value
+changes only later results.
+
+**Speed.** One pass per text with an 8-character rolling hash; candidates are
+confirmed by HMAC. About 7 ms per MiB of output with 50 saved values (258
+matched texts) on one core, and nothing at all when the chat has resolved no
+secret.
+
+**Rollout.** The table is new, and a release that predates it stores output
+as before. A retry that stores a chunk again accepts a copy redacted with
+fewer values, so changing binaries never fails a capture.
+
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
@@ -496,7 +560,10 @@ also in `AGENTS.md`:
    rewritten, re-masked or reordered later.
 2. Agent-visible content is never rewritten for secrecy: secrets flow by
    reference, delivery keeps values out of output, and leaks are removed by an
-   explicit operator scrub.
+   explicit operator scrub. The one exception is
+   [Secret values in tool output](#secret-values-in-tool-output): exact values
+   of saved secrets the session resolved are replaced in each tool result
+   once, as it is produced, before it is stored or sent.
 3. No heuristics that guess whether text is secret in the agent path.
 4. Protection may leave a field value out by standard markup; it never
    refuses an action the agent is authorized to take and never fails closed.
@@ -514,9 +581,12 @@ How secrets stay out of the chat instead:
 - Delivery keeps values out of output: environment files deleted by the same
   command, secret-file paths, and browser or desktop fills that type a value
   without echoing it.
-- What a tool returns is what the agent sees and what is stored. A command
-  that prints a secret puts that secret in the chat; rotate it, or remove it
-  with the [scrub](#removing-secrets-from-stored-history).
+- What a tool returns is what the agent sees and what is stored, with the
+  values of saved secrets the session resolved replaced by a marker
+  ([Secret values in tool output](#secret-values-in-tool-output)). Anything
+  else a command prints, such as a value that was never saved or one shorter
+  than 8 characters, stays in the chat; rotate it, or remove it with the
+  [scrub](#removing-secrets-from-stored-history).
 - Page reads leave out the values of fields that standard markup marks
   private: `type=password`, the `autocomplete` tokens `current-password`,
   `new-password`, `one-time-code` and `cc-*`, `type=hidden`, and the

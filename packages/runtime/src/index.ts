@@ -33,6 +33,12 @@ export {
   type CommandCompletionSource,
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import {
+  installToolOutputSecretRedaction,
+  redactingAttemptToolDefinitions,
+  secretRedactingExecute,
+  type ToolOutputSecretRedaction,
+} from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
 import {
   commandCompletionModelCallFilter,
@@ -46,6 +52,13 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+export {
+  installToolOutputSecretRedaction,
+  isPlaintextSecretReadTool,
+  secretRedactingTool,
+  type ToolOutputSecretRedaction,
+  type ToolOutputSecretRedactionCall,
+} from "./tool-output-secret-redaction";
 import {
   isRetryableSetupFileWriteFailure,
   SOFT_SETUP_FAILURE_NOTICE_PREFIX,
@@ -3213,6 +3226,12 @@ export type BuildAgentOptions = {
    */
   modelToolResultStore?: ModelToolResultStore | null;
   /**
+   * Hides saved secret values the session resolved in every tool result
+   * before the model, the stored events or the oversized-result store see it
+   * (tool-output-secret-redaction.ts). Omitted: results are kept as produced.
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+  /**
    * Receives each sandbox setup notice appended to a tool result
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
@@ -4492,6 +4511,9 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolOutputSecretRedaction) {
+      installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+    }
     installRepeatedToolCallGuard(agent);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
@@ -4659,6 +4681,9 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolOutputSecretRedaction) {
+    installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+  }
   installRepeatedToolCallGuard(agent);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
@@ -6761,6 +6786,12 @@ export type PrepareToolsOptions = {
    */
   modelToolResultStore?: ModelToolResultStore;
   /**
+   * Hides saved secret values the session resolved in every attempt tool's
+   * result and errors, for model and Codemode callers alike, before the
+   * result store sees them (tool-output-secret-redaction.ts).
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+  /**
    * The current model's tool-output truncation policy in tokens, read for each
    * call so a mid-attempt model change is honoured. Local bridge projections
    * size their model-visible copy to it. Defaults to the settings value.
@@ -7159,7 +7190,10 @@ export async function prepareAgentTools(
     throw new Error("in-process attempt tools require exact attempt scope");
   }
   const attemptToolDefinitions = wrapAttemptToolDefinitions(
-    options.attemptToolDefinitions ?? [],
+    redactingAttemptToolDefinitions(
+      options.attemptToolDefinitions ?? [],
+      options.toolOutputSecretRedaction,
+    ),
     options.modelToolResultStore,
   );
   const registry = new Map(settings.mcpServers.map((server) => [server.id, server]));
@@ -8139,7 +8173,12 @@ async function prepareAttemptToolEnvironment(
           return {
             ...definition,
             execute: wrapAttemptToolExecute(
-              async (argumentsValue, context) => await definition.execute(argumentsValue, context),
+              secretRedactingExecute(
+                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
+                  await definition.execute(argumentsValue, context),
+                options.toolOutputSecretRedaction,
+                toolName,
+              ),
               options.modelToolResultStore,
               definition.identity,
               server?.hasModelToolResultProjection()
@@ -8150,7 +8189,10 @@ async function prepareAttemptToolEnvironment(
           };
         }),
       ...wrapAttemptToolDefinitions(
-        options.attemptToolDefinitions ?? [],
+        redactingAttemptToolDefinitions(
+          options.attemptToolDefinitions ?? [],
+          options.toolOutputSecretRedaction,
+        ),
         options.modelToolResultStore,
       ),
     ],
