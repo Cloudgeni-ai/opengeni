@@ -4,7 +4,7 @@ import * as schema from "./schema";
 
 /**
  * Session Skill sets: the Skill folders a session carries itself, stored once
- * per workspace (migration 1743, docs/session-storage-lifecycle.md, "Session
+ * per workspace (migration 1860, docs/session-storage-lifecycle.md, "Session
  * Skill sets").
  *
  * A set is keyed by the SHA-256 of the folders' jsonb text, so every session,
@@ -87,7 +87,7 @@ export async function storeSessionSkillSet(
 
 /**
  * Write a session's folders: its set, and (until every running binary reads
- * sets) the same folders inline for binaries that predate migration 1743.
+ * sets) the same folders inline for binaries that predate migration 1860.
  * Returns the digest the session named before, for `collectSessionSkillSets`.
  */
 export async function storeSessionSkills(

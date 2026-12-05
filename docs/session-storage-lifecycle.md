@@ -11,7 +11,7 @@ session is live, and how idle sessions leave PostgreSQL.
 
 The Skill folders a session carries itself (every file's content, often
 about a megabyte when a host attaches its own) are stored once per workspace
-in `session_skill_sets` (migration 1743), keyed by the SHA-256 of the
+in `session_skill_sets` (migration 1860), keyed by the SHA-256 of the
 folders' jsonb text. `sessions.skill_set_digest` names the set a session
 carries; NULL means it carries none. Every session, child and repeated chat
 with the same folders in the same order names one row, so a chat costs a
@@ -38,11 +38,11 @@ digest.
 ### Rolling out
 
 Sets are introduced expand/contract, because binaries that predate migration
-1743 read only the inline `sessions.skills`:
+1860 read only the inline `sessions.skills`:
 
-1. The release with 1743 writes every session's folders both to its set and
+1. The release with 1860 writes every session's folders both to its set and
    inline, and reads the set first, falling back to the inline value for rows
-   that have no set. A binary that predates 1743 (in the rolling window, or
+   that have no set. A binary that predates 1860 (in the rolling window, or
    after a rollback) changes a session's folders by writing the inline value
    alone; a trigger then forgets the row's set, so readers return the new
    inline folders rather than the old set. Storage does not shrink yet.

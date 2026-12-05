@@ -1,6 +1,6 @@
 # Session Skill sets: storage measurements
 
-What sharing Skill folders per workspace (migration 1743, see
+What sharing Skill folders per workspace (migration 1860, see
 [session Skill sets](../session-storage-lifecycle.md#session-skill-sets))
 changes on disk, measured on PostgreSQL 17 with the default TOAST
 compression (pglz).

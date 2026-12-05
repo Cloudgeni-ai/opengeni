@@ -41,7 +41,7 @@ const ADDED_SESSION_COLUMNS = [
   // Migration 1546: the connection cards the idle chat waits on; NULL until a card is posted.
   "awaiting_connection_keys",
   "awaiting_connection_since",
-  // Migration 1743: the session's shared Skill set; NULL for a chat without Skill folders.
+  // Migration 1860: the session's shared Skill set; NULL for a chat without Skill folders.
   "skill_set_digest",
 ];
 /** Values that differ between any two runs (transaction ids, hashes of ids). */

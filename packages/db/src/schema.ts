@@ -5876,7 +5876,7 @@ export const sessions = pgTable(
  * The Skill columns of `sessions`: the Skill folders a session carries itself
  * (every file's content, often hundreds of kilobytes) are stored once per
  * workspace in `session_skill_sets`, and `skill_set_digest` names the set a
- * session carries (NULL: none, or a row written before migration 1743 whose
+ * session carries (NULL: none, or a row written before migration 1860 whose
  * folders are still inline in `skills`). Children and repeated chats with the
  * same folders share one set. See `session-skill-sets.ts` and
  * docs/session-storage-lifecycle.md, "Session Skill sets".
@@ -5897,7 +5897,7 @@ export const sessionSkillColumns = pgTable("sessions", {
 
 /**
  * One workspace's distinct session Skill folders, keyed by the SHA-256 of the
- * array's jsonb text (migration 1743). Rows are immutable; a set leaves when
+ * array's jsonb text (migration 1860). Rows are immutable; a set leaves when
  * the last session naming it is deleted or moves to other folders, or with
  * its workspace.
  */

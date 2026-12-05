@@ -14,7 +14,7 @@ import {
 } from "../src/index";
 import { collectSessionSkillSets, storeSessionSkillSet } from "../src/session-skill-sets";
 
-// Session Skill sets (migration 1743): a session's Skill folders are stored
+// Session Skill sets (migration 1860): a session's Skill folders are stored
 // once per workspace and named by digest, so sessions, children and repeated
 // chats with the same folders share one row, and every reader still returns
 // exactly the folders the session was given, in order.
@@ -144,7 +144,7 @@ test("a session written before sets reads its inline folders", async () => {
   const grant = await workspace();
   const skills = skillFolders("legacy");
   const session = await createSession(client.db, sessionInput(grant, []));
-  // What a binary that predates migration 1743 writes.
+  // What a binary that predates migration 1860 writes.
   await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
     where id = ${session.id}`;
   expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
@@ -158,7 +158,7 @@ test("a binary that predates sets changing a session's folders is never hidden b
   expect((await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest).not.toBe(
     null,
   );
-  // What a binary that predates migration 1743 writes, in the rolling window
+  // What a binary that predates migration 1860 writes, in the rolling window
   // or after a rollback: the inline folders alone.
   for (const skills of [second, []]) {
     await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
