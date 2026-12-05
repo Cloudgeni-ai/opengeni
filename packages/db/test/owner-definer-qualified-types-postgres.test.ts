@@ -173,12 +173,13 @@ for (const schema of ["og_data", "public"]) {
           await tx`select set_config('search_path', 'pg_catalog', true)`;
           // Old helper bodies name tables the data schema's path found.
           await tx`select set_config('check_function_bodies', 'off', true)`;
-          let [{ definition }] = await tx<{ definition: string }[]>`
+          const [installed] = await tx<{ definition: string }[]>`
             select pg_get_functiondef(to_regprocedure(${resolved})) as definition`;
+          let definition = installed!.definition;
           for (const edit of EDITS.filter((row) => row.signature === signature)) {
-            definition = definition!.replaceAll(data(edit.replacement), data(edit.original));
+            definition = definition.replaceAll(data(edit.replacement), data(edit.original));
           }
-          await tx.unsafe(definition!);
+          await tx.unsafe(definition);
         });
       }
     }
