@@ -3281,10 +3281,22 @@ function useStableTimelineGroupKeys(
       }
     }
 
+    // A row with no items yet (a text-only turn's work row) can only be
+    // matched by its group id, so a key it took when it moved stays put.
+    const previousEmptyById = new Map<string, KeyedTimelineGroup>();
+    for (const previous of previousRef.current) {
+      if (previous.group.kind !== "item" && timelineGroupItemIds(previous.group).length === 0) {
+        previousEmptyById.set(timelineGroupKey(previous.group), previous);
+      }
+    }
+
     const usedKeys = new Set<string>();
     const keyed = allGroups.map((group, index) => {
       const itemIds = timelineGroupItemIds(group);
       let retainedGroup: KeyedTimelineGroup | undefined;
+      const sameRow =
+        itemIds.length === 0 ? previousEmptyById.get(timelineGroupKey(group)) : undefined;
+      if (sameRow?.group.kind === group.kind && !usedKeys.has(sameRow.key)) retainedGroup = sameRow;
       for (const itemId of itemIds) {
         const previous = previousByItemId.get(itemId);
         // Retain only same-kind matches. Activity → turn wrap must NOT keep the
@@ -3345,7 +3357,7 @@ function useStableTimelineGroupKeys(
   return keyedGroups;
 }
 
-/** The reader opened this row by hand, or their focus or selection is in it. */
+/** The reader opened this row by hand, or their keyboard focus or selection is in it. */
 function summaryInUse(
   entry: KeyedTimelineGroup,
   foldMemory: ReadonlyMap<string, FoldRestingState>,
@@ -3354,7 +3366,7 @@ function summaryInUse(
   if (typeof document === "undefined") return false;
   const selection = document.getSelection();
   const nodes = [
-    document.activeElement,
+    keyboardFocus(document.activeElement),
     selection && !selection.isCollapsed ? selection.anchorNode : null,
     selection && !selection.isCollapsed ? selection.focusNode : null,
   ];
@@ -3374,6 +3386,15 @@ function summaryInUse(
  * never move. Its open/closed state lives in fold memory, keyed by group id.
  * Only a row the reader is using keeps its node.
  */
+/** Focus a keyboard reader placed; a mouse click on a header is not a place to keep. */
+function keyboardFocus(element: Element | null): Element | null {
+  try {
+    return element?.matches(":focus-visible") ? element : null;
+  } catch {
+    return element;
+  }
+}
+
 function remountRelocatedSummaries(
   keyed: KeyedTimelineGroup[],
   previous: KeyedTimelineGroup[],
