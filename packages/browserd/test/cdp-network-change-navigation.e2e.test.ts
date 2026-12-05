@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 // A navigation the browser cancelled because the machine's network changed
@@ -16,6 +17,12 @@ e2e(
     const ip = Bun.which("ip") ?? Bun.which("ip", { PATH: "/usr/sbin:/sbin" });
     if (!unshare || !ip) {
       console.warn("skipping: unshare or iproute2 is not installed");
+      return;
+    }
+    // Some hosts (Ubuntu's AppArmor default among them) refuse unprivileged
+    // user namespaces; the probe needs one to change an interface address.
+    if (spawnSync(unshare, ["--user", "--map-root-user", "--net", "--", "true"]).status !== 0) {
+      console.warn("skipping: this host does not allow unprivileged user namespaces");
       return;
     }
     const probe = join(import.meta.dir, "fixtures", "network-change-navigation-probe.ts");

@@ -11398,14 +11398,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     url: string,
     options: BrowserTabNavigationOptions = {},
   ): Promise<string | null> {
-    let errorText = await this.loadDestination(state, url);
+    let errorText = await this.loadDestination(state, url, options);
     // The browser cancels a load that is still connecting whenever an
     // address appears or disappears on any of the machine's interfaces (on
     // Linux even a container's bridge or veth), and its own error page then
     // reloads it. The website never answered, so load it once more, as the
-    // browser would.
+    // browser would. A load kept on the browser's timed-out page never
+    // connected (its request failed before it left), so it is not retried.
     if (errorText === NETWORK_CHANGED_LOAD_ERROR)
-      errorText = await this.loadDestination(state, url);
+      errorText = await this.loadDestination(state, url, options);
     // A failed load is reported whichever page the tab shows.
     if (errorText !== null && options.keepTabOnLoadError !== true) {
       const failure = new InteractionDefiniteDriverError(
@@ -11424,7 +11425,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
 
   /** Load `url` in the tab once, until its document (or the browser's error
    * page) committed. Returns Chromium's load error, if any. */
-  private async loadDestination(state: TargetState, url: string): Promise<string | null> {
+  private async loadDestination(
+    state: TargetState,
+    url: string,
+    options: BrowserTabNavigationOptions,
+  ): Promise<string | null> {
     this.connection?.assertNavigable?.(url);
     const startedAt = Date.now();
     const loaderBefore = state.frame.loaderId;
