@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use compute_fleet::{HostEpoch, HostId, HostState, Stamp};
-use compute_protocol::fleet::{Register, Renew, Report, Ruling, Verdict as Wire};
+use compute_protocol::fleet::{Held, Register, Renew, Report, Ruling, Verdict as Wire};
 use compute_protocol::host::{Id, ImageId};
 
 use super::{
@@ -58,6 +58,19 @@ impl Inner {
     fn change(&mut self) -> u64 {
         self.changes += 1;
         self.changes
+    }
+
+    /// Each sandbox host `id` owns that its registration does not hold
+    /// (`held`) goes on from the store.
+    fn lose_unheld(&mut self, id: HostId, held: &[Held]) {
+        for sandbox in self.sandboxes.values_mut() {
+            if sandbox.ownership.owner == Some(id)
+                && !held.iter().any(|kept| kept.id == sandbox.id)
+            {
+                sandbox.ownership = sandbox.ownership.lose().set;
+                sandbox.version += 1;
+            }
+        }
     }
 
     /// The live or draining host `id` named one of `names`, under `epoch`.
@@ -235,14 +248,7 @@ impl MemoryStore {
             rulings.push(ruling);
         }
         // What waited for it that it no longer has goes on from the store.
-        for sandbox in inner.sandboxes.values_mut() {
-            if sandbox.ownership.owner == Some(id)
-                && !register.held.iter().any(|held| held.id == sandbox.id)
-            {
-                sandbox.ownership = sandbox.ownership.lose().set;
-                sandbox.version += 1;
-            }
-        }
+        inner.lose_unheld(id, &register.held);
         let known = inner.hosts.get(&id);
         let renewals = known.map_or(0, |host| host.row.renewals) + 1;
         let run = known.and_then(|host| host.row.run);
