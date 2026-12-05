@@ -286,7 +286,7 @@ const caller :Workerd.Worker = (
         body: JSON.stringify({ siteId: SITE, run: run("export default {}") }),
       });
       const result = (await response.json()) as { status: number; error: string | null };
-      expect(result.error).toContain("unavailable");
+      expect(result.error).toContain("stopped");
       expect(runs).toBe(1);
     } finally {
       dropping.stop(true);

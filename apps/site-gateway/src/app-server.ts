@@ -570,7 +570,9 @@ export async function runOnRunner(
         return timeoutResult(runRequest.limits.timeoutMs);
     }
     if (response === "deadline") return timeoutResult(runRequest.limits.timeoutMs);
-    if (response === "silent" || response === "lost") return failedResult(RUNNER_UNAVAILABLE);
+    if (response === "silent") return failedResult(RUNNER_UNAVAILABLE);
+    // The code may have run: say it stopped rather than inviting a retry.
+    if (response === "lost") return failedResult(RUNNER_STOPPED);
     answered = true;
     if (!response.ok || !response.body) {
       console.error("app-server-runner: the runner refused the run", response.status);

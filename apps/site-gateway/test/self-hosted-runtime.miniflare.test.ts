@@ -405,7 +405,7 @@ describe("waiting for the runner", () => {
     });
     const result = await runOnRunner(lost, SITE, run(), { answerMs: 5_000 });
     expect(attempts).toBe(1);
-    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("unavailable") });
+    expect(result).toMatchObject({ status: 500, error: expect.stringContaining("stopped") });
   });
 
   test("sends the token and the run as the API signed it", async () => {
