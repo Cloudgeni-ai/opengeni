@@ -60,7 +60,7 @@ export function billingInboxCopy(
         body:
           details.lastHourSpendMicros === undefined
             ? "Review your recent usage."
-            : `${dollars(details.lastHourSpendMicros)} used in the last hour. Review your recent usage.`,
+            : `${dollars(details.lastHourSpendMicros)} used in one hour. Review your recent usage.`,
       };
     case "topup_success":
       return {

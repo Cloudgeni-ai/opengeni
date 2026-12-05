@@ -11,13 +11,23 @@ import { CREDIT_BALANCE_CHANGED } from "@opengeni/react/app/lib/credit-balance-e
 import { AutoTopUpForm, CreditAlertForm, type AutoTopUpView } from "./credit-protection-forms";
 import type { AutoTopUpValues } from "./credit-protection-values";
 
-type AlertSettings = { accountId: string; lowBalanceThresholdMicros: number };
+type AlertSettings = {
+  accountId: string;
+  lowBalanceThresholdMicros: number;
+  /** Absent from servers that predate the setting. */
+  unusualSpendAlertsEnabled?: boolean | undefined;
+};
 type AutoTopUpSettings = AutoTopUpView & { accountId: string };
 
 /** The billing-only client boundary, shared by the real page and its focused tests. */
 export interface CreditProtectionClient {
   getBillingAlertSettings(options: { accountId: string }): Promise<AlertSettings>;
-  updateBillingAlertSettings(request: AlertSettings): Promise<AlertSettings>;
+  /** Changes only the settings it names. */
+  updateBillingAlertSettings(request: {
+    accountId: string;
+    lowBalanceThresholdMicros?: number;
+    unusualSpendAlertsEnabled?: boolean;
+  }): Promise<AlertSettings>;
   getBillingAutoTopUp(options: { accountId: string }): Promise<AutoTopUpSettings>;
   updateBillingAutoTopUp(
     request: AutoTopUpValues & { accountId: string; idempotencyKey: string },
@@ -73,6 +83,17 @@ function AlertSettingsSection(props: {
                 }),
               )
             ).lowBalanceThresholdMicros
+          }
+          unusualSpendEnabled={resource.data.unusualSpendAlertsEnabled}
+          onSaveUnusualSpend={async (unusualSpendAlertsEnabled) =>
+            (
+              await resource.save(() =>
+                props.client.updateBillingAlertSettings({
+                  accountId: props.accountId,
+                  unusualSpendAlertsEnabled,
+                }),
+              )
+            ).unusualSpendAlertsEnabled !== false
           }
         />
       ) : null}
