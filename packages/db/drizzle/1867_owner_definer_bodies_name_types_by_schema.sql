@@ -18,13 +18,23 @@
 -- they read is already qualified, and their regclass literals name a schema.
 -- 13 bodies change; the other 14 already name nothing through the path.
 --
+-- The same holds for the 31 SQL routines that pin no search_path (policy and
+-- constraint helpers such as current_workspace_id(); a SET clause would stop
+-- PostgreSQL inlining them). They resolve names with their caller's path, so
+-- inside one of the 27, for example through a row security policy the owner
+-- is subject to, they would search the temporary schema first too. 13 of them
+-- name a type, and two a table, through the path; those are now qualified as
+-- well (tables with this install's data schema, where the caller's path found
+-- them before).
+--
 -- Each routine is recreated from its installed definition
 -- (pg_get_functiondef) with exactly the listed text replacements, so the
 -- install's own schema names and OIDs in the body stay as they are. CREATE
 -- OR REPLACE keeps the routine's OID, owner, grants, comment, signature,
 -- return type, volatility, SECURITY DEFINER, its SET clauses (so the path
--- stays exactly `pg_catalog`) and every dependency on it. `pg_catalog.uuid`
--- is the type `uuid` resolved to before, so results are identical.
+-- stays exactly `pg_catalog`, and helpers still pin none) and every
+-- dependency on it. `pg_catalog.uuid` is the type `uuid` resolved to before,
+-- so results are identical.
 -- Statements already running keep their plan; later calls use the new body.
 --
 -- Rerunning changes nothing: a routine whose body already holds every
@@ -32,7 +42,7 @@
 -- missing, changed owner, or whose body does not hold each original the
 -- listed number of times is left alone with a WARNING rather than blocking
 -- the release; the guard test (owner-rls-definer-guard-postgres.test.ts) fails
--- CI on any body in that list that still names a type or table through the
+-- CI on any of these bodies that still names a type or table through the
 -- path.
 --
 -- Rolling deploys: readiness never reads routine bodies (it checks name,
@@ -46,7 +56,7 @@ DECLARE
       AND relation.relnamespace = pg_catalog.to_regnamespace(pg_catalog.quote_ident(data_schema))
   );
   -- (routine, original text, replacement, times the original occurs).
-  -- `{{schema}}` stands for this install's data schema.
+  -- `{{schema}}.` stands for this install's data schema.
   edits constant text[][] := ARRAY[
     ['opengeni_private.browser_deadline_checkpoint_due_v1()', '::text', '::pg_catalog.text', '1'],
     ['opengeni_private.end_site_session_cancellation(uuid)', '::oid', '::pg_catalog.oid', '1'],
@@ -71,8 +81,28 @@ DECLARE
     ['opengeni_private.sandbox_checkpoint_artifact_gc_due_v1(bigint)', '::text', '::pg_catalog.text', '2'],
     ['opengeni_private.sandbox_idle_checkpoint_due_v1(bigint)', 'due_before timestamptz;', 'due_before pg_catalog.timestamptz;', '1'],
     ['{{schema}}.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)', '::uuid', '::pg_catalog.uuid', '2'],
-    ['{{schema}}.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)', '::oid', '::pg_catalog.oid', '1']
+    ['{{schema}}.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)', '::oid', '::pg_catalog.oid', '1'],
+    -- SQL helpers that pin no path.
+    ['opengeni_private.current_account_id()', '::uuid', '::pg_catalog.uuid', '1'],
+    ['opengeni_private.current_memory_session_id()', '::uuid', '::pg_catalog.uuid', '1'],
+    ['opengeni_private.current_workspace_id()', '::uuid', '::pg_catalog.uuid', '1'],
+    ['opengeni_private.governed_learning_derived_uuid(uuid,text)', '::uuid', '::pg_catalog.uuid', '1'],
+    ['opengeni_private.scoped_knowledge_scope_key(text,uuid,text)', '::text', '::pg_catalog.text', '1'],
+    ['{{schema}}.claude_provider_account_authority_snapshot_v1_valid(jsonb)', '::jsonb', '::pg_catalog.jsonb', '3'],
+    ['{{schema}}.codex_provider_account_authority_snapshot_v1_valid(jsonb)', '::jsonb', '::pg_catalog.jsonb', '2'],
+    ['{{schema}}.xai_provider_account_authority_snapshot_v1_valid(jsonb)', '::jsonb', '::pg_catalog.jsonb', '3'],
+    ['{{schema}}.company_profile_canonical_snapshot_at(uuid,timestamp with time zone)', '::text', '::pg_catalog.text', '1'],
+    ['{{schema}}.company_profile_canonical_snapshot_at(uuid,timestamp with time zone)', 'FROM company_profile_activation_events', 'FROM {{schema}}.company_profile_activation_events', '1'],
+    ['{{schema}}.company_profile_canonical_snapshot_at(uuid,timestamp with time zone)', 'JOIN company_profile_revisions', 'JOIN {{schema}}.company_profile_revisions', '1'],
+    ['{{schema}}.slack_task_policy_hash(jsonb)', '::text', '::pg_catalog.text', '1'],
+    ['{{schema}}.workspace_learning_policy_canonical_at(uuid,uuid,timestamp with time zone)', '::jsonb', '::pg_catalog.jsonb', '1'],
+    ['{{schema}}.workspace_learning_policy_canonical_at(uuid,uuid,timestamp with time zone)', '::text', '::pg_catalog.text', '1'],
+    ['{{schema}}.workspace_learning_policy_canonical_at(uuid,uuid,timestamp with time zone)', 'FROM "workspace_learning_policy_activation_events"', 'FROM {{schema}}."workspace_learning_policy_activation_events"', '1'],
+    ['{{schema}}.workspace_learning_policy_canonical_at(uuid,uuid,timestamp with time zone)', 'JOIN "workspace_learning_policy_revisions"', 'JOIN {{schema}}."workspace_learning_policy_revisions"', '1'],
+    ['{{schema}}.workspace_learning_policy_hash(text,jsonb)', '::text', '::pg_catalog.text', '1'],
+    ['{{schema}}.workspace_learning_policy_snapshot_hash(uuid,bigint,text,bigint,timestamp with time zone,text,jsonb)', '::text', '::pg_catalog.text', '1']
   ];
+  schema_prefix constant text := pg_catalog.quote_ident(data_schema) || '.';
   signature text;
   resolved text;
   routine regprocedure;
@@ -101,8 +131,7 @@ BEGIN
       LATERAL (SELECT edits[row_index][1] AS signature) listed
     ORDER BY listed.signature
   LOOP
-    resolved := pg_catalog.replace(
-      signature, '{{schema}}.', pg_catalog.quote_ident(data_schema) || '.');
+    resolved := pg_catalog.replace(signature, '{{schema}}.', schema_prefix);
     routine := pg_catalog.to_regprocedure(resolved);
     IF routine IS NULL THEN
       RAISE WARNING 'owner routine % is missing; left alone', resolved;
@@ -121,8 +150,8 @@ BEGIN
     changed := true;
     FOR index IN 1..pg_catalog.array_length(edits, 1) LOOP
       CONTINUE WHEN edits[index][1] <> signature;
-      original := edits[index][2];
-      replacement := edits[index][3];
+      original := pg_catalog.replace(edits[index][2], '{{schema}}.', schema_prefix);
+      replacement := pg_catalog.replace(edits[index][3], '{{schema}}.', schema_prefix);
       expected := edits[index][4]::integer;
       -- How often each text occurs in the whole definition.
       done := done
@@ -143,7 +172,9 @@ BEGIN
     END IF;
     FOR index IN 1..pg_catalog.array_length(edits, 1) LOOP
       CONTINUE WHEN edits[index][1] <> signature;
-      definition := pg_catalog.replace(definition, edits[index][2], edits[index][3]);
+      definition := pg_catalog.replace(definition,
+        pg_catalog.replace(edits[index][2], '{{schema}}.', schema_prefix),
+        pg_catalog.replace(edits[index][3], '{{schema}}.', schema_prefix));
     END LOOP;
     statements := statements || definition;
   END LOOP;
@@ -154,6 +185,8 @@ BEGIN
     RAISE WARNING '% owner routines still name types through the search path; see the warnings above',
       skipped;
   END IF;
+  -- Both settings were set for this transaction only; restore them in case
+  -- the migrator runs more in it.
   PERFORM pg_catalog.set_config('search_path', original_path, true);
   PERFORM pg_catalog.set_config('lock_timeout', original_lock_timeout, true);
 END

@@ -15,7 +15,10 @@ import { OWNER_ROUTINES_TEMP_PATH_PENDING } from "./fixtures/owner-rls-definers-
 // named `uuid` or `text`, whose CHECK runs any function, in place of one, and
 // have the owner run it. 1867_owner_definer_bodies_name_types_by_schema names
 // those types by schema in the bodies instead. Checked on a dedicated data
-// schema and on a standalone `public` install.
+// schema and on a standalone `public` install. The SQL policy and constraint
+// helpers that pin no path resolve names with their caller's, so the
+// migration qualifies theirs too: on installs whose owner does not bypass row
+// security, a row a policy checks inside one of these routines inlines them.
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const MIGRATION = readFileSync(
@@ -26,6 +29,8 @@ const MIGRATION = readFileSync(
 const EDITS = [...MIGRATION.matchAll(/^ {4}\['([^']+)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm)].map(
   (match) => ({ signature: match[1]!, original: match[2]!, replacement: match[3]! }),
 );
+const EDITED = new Set(EDITS.map((edit) => edit.signature.replace("{{schema}}.", "<data>.")));
+const HELPERS = new Set([...EDITED].filter((name) => !OWNER_ROUTINES_TEMP_PATH_PENDING.has(name)));
 const DOMAINS = ["jsonb", "oid", "regclass", "regnamespace", "text", "timestamptz", "uuid"];
 const SOME_ID = "'00000000-0000-4000-8000-00000000f0f0'";
 const ARGUMENT: Record<string, string> = {
@@ -60,6 +65,16 @@ for (const schema of ["og_data", "public"]) {
         onnotice: () => {},
         connection: { search_path: schema },
       });
+      // A live scheduled task, so the owner's row security policies, and the
+      // helpers they inline, run inside list_exhausted_scheduled_tasks. Seeded
+      // without its parents, which the routine never reads.
+      await database.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`insert into scheduled_tasks (id, name, schedule, temporal_schedule_id,
+            agent_config, account_id, workspace_id, execution_digest)
+          values (gen_random_uuid(), 'seed', '{}', 'seed', '{}', gen_random_uuid(),
+            gen_random_uuid(), repeat('a', 64))`;
+      });
     }, 300_000);
 
     afterAll(async () => {
@@ -67,8 +82,8 @@ for (const schema of ["og_data", "public"]) {
       await database?.release();
     }, 180_000);
 
-    // The pending routines, how the runtime role would call each, and
-    // everything about them but the body.
+    // The pending routines and the helpers the migration changes, how the
+    // runtime role would call each, and everything about them but the body.
     async function routines(): Promise<Routine[]> {
       const rows = await owner!<(Omit<Routine, "call"> & { name: string; arguments: string[] })[]>`
         select p.oid::int as oid,
@@ -90,7 +105,10 @@ for (const schema of ["og_data", "public"]) {
         where n.nspname in (${schema}, 'opengeni_private')
         order by 2`;
       return rows
-        .filter((row) => OWNER_ROUTINES_TEMP_PATH_PENDING.has(row.signature))
+        .filter(
+          (row) =>
+            OWNER_ROUTINES_TEMP_PATH_PENDING.has(row.signature) || HELPERS.has(row.signature),
+        )
         .map(({ name, arguments: types, ...row }) => ({
           ...row,
           call: `${name}(${types.map((type) => ARGUMENT[type]!).join(", ")})`,
@@ -133,15 +151,19 @@ for (const schema of ["og_data", "public"]) {
     }
 
     // Puts back the bodies the migration replaced, as installs had them before.
-    async function restoreOldBodies(): Promise<void> {
+    async function restoreOldBodies(only?: ReadonlySet<string>): Promise<void> {
+      const data = (text: string) => text.replaceAll("{{schema}}.", `${schema}.`);
       for (const signature of new Set(EDITS.map((edit) => edit.signature))) {
+        if (only && !only.has(signature.replace("{{schema}}.", "<data>."))) continue;
         const resolved = signature.replace("{{schema}}.", `${schema}.`);
         await owner!.begin(async (tx) => {
           await tx`select set_config('search_path', 'pg_catalog', true)`;
+          // Old helper bodies name tables the data schema's path found.
+          await tx`select set_config('check_function_bodies', 'off', true)`;
           let [{ definition }] = await tx<{ definition: string }[]>`
             select pg_get_functiondef(to_regprocedure(${resolved})) as definition`;
           for (const edit of EDITS.filter((row) => row.signature === signature)) {
-            definition = definition!.replaceAll(edit.replacement, edit.original);
+            definition = definition!.replaceAll(data(edit.replacement), data(edit.original));
           }
           await tx.unsafe(definition!);
         });
@@ -152,37 +174,64 @@ for (const schema of ["og_data", "public"]) {
       "a runtime session's temporary domain never runs as the owner in a routine that keeps exactly pg_catalog",
       async () => {
         const fixed = await routines();
-        expect(fixed.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size);
-        const calls = fixed.filter((routine) => routine.executable).map((routine) => routine.call);
+        expect(HELPERS.size).toBe(13);
+        expect(fixed.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size + HELPERS.size);
+        const calls = fixed
+          .filter((routine) => routine.executable && !HELPERS.has(routine.signature))
+          .map((routine) => routine.call);
         expect(calls.length).toBeGreaterThan(20);
         expect(await hijacked(calls)).toEqual([]);
+        const owners = await owner!<{ name: string }[]>`select current_user as name`;
+        const ranAsOwner = `ran as ${owners[0]!.name}`;
+
+        // Without the helpers' part, a policy helper the owner inlines while
+        // checking the live task runs the domain's CHECK as the owner.
+        await restoreOldBodies(HELPERS);
+        expect(await hijacked(["opengeni_private.list_exhausted_scheduled_tasks(10)"])).toEqual([
+          `opengeni_private.list_exhausted_scheduled_tasks(10): ${ranAsOwner}`,
+        ]);
+        await owner!.unsafe(MIGRATION);
+        expect(await routines()).toEqual(fixed);
 
         // Without the migration, the same calls run the domain's CHECK as the owner.
         await restoreOldBodies();
         const old = await routines();
         expect(old.filter((routine, index) => routine.source !== fixed[index]!.source).length).toBe(
-          new Set(EDITS.map((edit) => edit.signature)).size,
+          EDITED.size,
         );
         const ran = await hijacked(calls);
-        const owners = await owner!<{ name: string }[]>`select current_user as name`;
-        for (const call of [
-          "opengeni_private.knowledge_index_due_v1('x', 10)",
-          "opengeni_private.list_exhausted_scheduled_tasks(10)",
-          `opengeni_private.list_pending_child_terminal_wake_repairs_v1(10, ${SOME_ID}, ${SOME_ID})`,
-          "opengeni_private.list_subscription_plan_maintenance_accounts(10)",
-        ]) {
-          expect(ran).toContain(`${call}: ran as ${owners[0]!.name}`);
-        }
+        expect(ran.every((line) => line.endsWith(`: ${ranAsOwner}`))).toBe(true);
+        // The routines whose old bodies reach a cast or declaration with this
+        // data. The other five changed bodies reach theirs only with rows this
+        // test does not seed; the guard covers them.
+        expect(ran.map((line) => line.split("(")[0]!.replace(`${schema}.`, "<data>."))).toEqual([
+          "<data>.site_session_cancellation_capability_active",
+          "opengeni_private.knowledge_index_due_v1",
+          "opengeni_private.list_exhausted_scheduled_tasks",
+          "opengeni_private.list_pending_child_terminal_wake_repairs_v1",
+          "opengeni_private.list_quiescence_receipt_wake_repairs_v1",
+          "opengeni_private.list_scheduled_task_schedule_reconciliations",
+          "opengeni_private.list_subscription_plan_maintenance_accounts",
+          "opengeni_private.sandbox_idle_checkpoint_due_v1",
+        ]);
 
         // The migration fixes them again and changes nothing else.
         await owner!.unsafe(MIGRATION);
         const again = await routines();
         expect(again).toEqual(fixed);
         expect(await hijacked(calls)).toEqual([]);
-        // Still exactly the path older readiness requires.
-        expect(new Set(again.map((routine) => routine.searchPath))).toEqual(
-          new Set(["search_path=pg_catalog"]),
-        );
+        // Still exactly the path older readiness requires, and the helpers
+        // still pin none, so PostgreSQL can inline them.
+        expect(
+          new Set(
+            again
+              .filter((routine) => !HELPERS.has(routine.signature))
+              .map((routine) => routine.searchPath),
+          ),
+        ).toEqual(new Set(["search_path=pg_catalog"]));
+        expect(
+          again.filter((routine) => HELPERS.has(routine.signature) && routine.searchPath !== null),
+        ).toEqual([]);
         // A rerun changes nothing.
         await owner!.unsafe(MIGRATION);
         expect(await routines()).toEqual(fixed);

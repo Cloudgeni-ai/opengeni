@@ -252,7 +252,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 // pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
 // releases before 1866_owner_routines_temp_schema_last requires that exact path
 // for these due checks, capability predicates and one helper, so a rolling
-// migration cannot change it yet; readiness since then accepts
+// migration cannot change it yet (issue #8535); readiness since then accepts
 // `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Until then each body names
 // every type and table with its schema
 // (1867_owner_definer_bodies_name_types_by_schema), so nothing in it is looked
