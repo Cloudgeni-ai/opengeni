@@ -1,9 +1,12 @@
 -- deployment-mode: rolling
--- Pin pg_temp last on 233 older owner SECURITY DEFINER routines. Without it,
--- PostgreSQL resolves a table or type name in the calling session's temporary
--- schema before any schema on the routine's path, so a session that can
--- create temporary objects could put its own table or view in place of one
--- the routine names and have the owner read or write it.
+-- Pin pg_temp last on the search_path of older routines owned by the
+-- migration owner: 233 SECURITY DEFINER routines and 151 invoker helpers and
+-- trigger functions. Unless pg_temp is listed last, PostgreSQL resolves table,
+-- view and type names in the calling session's temporary schema first. A
+-- session that can create temporary objects could then put its own table,
+-- view or domain in place of one these routines name, and a view or a domain
+-- CHECK runs arbitrary functions. An owner definer, and any helper or trigger
+-- that runs inside one, would run that code as the owner.
 --
 -- Each routine keeps the path it has on this install, with pg_temp appended:
 -- `pg_catalog` becomes `pg_catalog, pg_temp`, `"$user", public` becomes
@@ -11,24 +14,29 @@
 -- between installs, which is why the path is read from the catalog here
 -- rather than written out. Every other schema keeps its place, so each name
 -- the routine resolves today resolves to the same object; only the temporary
--- schema moves from first to last. The nine routines that pinned no path (and
+-- schema moves from first to last. The nine definers that pinned no path (and
 -- so used the caller's) get pg_catalog, the data schema and pg_temp, which is
--- what the runtime's path resolves their names to.
+-- what the runtime's path resolves their names to. Invoker routines without
+-- a path are not listed: they run under their caller's path, which is a
+-- pinned definer's path or the caller's own privileges.
 --
 -- Only proconfig changes: no body, owner, ACL, volatility or signature.
--- ALTER FUNCTION locks only the routine's catalog row; statements already
--- planned keep running and later calls use the new setting. A routine that
--- already ends in pg_temp is skipped, so rerunning changes nothing. A missing
--- or changed routine stops the migration rather than being skipped.
+-- ALTER ROUTINE locks only the routine's catalog row; statements already
+-- planned keep running and later calls use the new setting. A routine whose
+-- path already lists pg_temp once and last is skipped, so rerunning changes
+-- nothing. A routine that is missing, changed owner or kind, or has a path
+-- that lists pg_temp anywhere else is left alone with a WARNING rather than
+-- blocking the release; the guard test keeps the migrated catalog in line.
 --
--- Rolling deploys: readiness in every release that may still be serving
--- accepts the new path of each routine listed here
--- (runtime-posture-compatibility-postgres.test.ts runs those releases' checks
--- against this schema). Those releases still require exactly
--- `pg_catalog` for 44 maintenance probes, due checks and capability
--- predicates, so those are not listed: this release's readiness accepts both
--- forms, and a later migration pins them once production runs it
--- (OWNER_DEFINERS_TEMP_PATH_PENDING in owner-rls-definers-reviewed.ts).
+-- Rolling deploys: readiness in the production baseline, live production,
+-- staging and every main revision since the baseline accepts the new path of
+-- each routine listed here (runtime-posture-compatibility-postgres.test.ts
+-- runs the baseline's and live production's checks against this schema; the
+-- others were checked by hand). Those releases still require exactly `pg_catalog`
+-- for 44 definers (maintenance probes, due checks and capability predicates)
+-- and two helpers, so those are not listed: this release's readiness accepts
+-- both forms, and a later migration pins them once production runs it
+-- (OWNER_ROUTINES_TEMP_PATH_PENDING in owner-rls-definers-reviewed.ts).
 DO $migration$
 DECLARE
   data_schema constant text := pg_catalog.current_schema();
@@ -38,7 +46,7 @@ DECLARE
       AND relation.relnamespace = pg_catalog.to_regnamespace(pg_catalog.quote_ident(data_schema))
   );
   -- `{{schema}}` stands for this install's data schema.
-  signatures constant text[] := ARRAY[
+  definers constant text[] := ARRAY[
     '{{schema}}.acquire_automatic_session_title_quarantine_fences_v1(integer)',
     '{{schema}}.acquire_session_tenancy_fence(uuid)',
     '{{schema}}.admit_session_attempt_personal_documents()',
@@ -273,13 +281,170 @@ DECLARE
     'opengeni_private.upgrade_temporal_schedule_connector_cleanup(uuid,uuid,text,uuid,text,jsonb,uuid)',
     'opengeni_private.vault_authority_capability_active(text)'
   ];
+  helpers constant text[] := ARRAY[
+    'opengeni_insights_internal.insights_usage_hour_lock(uuid,timestamp with time zone)',
+    'opengeni_insights_internal.insights_usage_hourly_value({{schema}}.model_call_facts)',
+    'opengeni_private.analytics_model_provider(text)',
+    'opengeni_private.attached_browser_devices_update_guard()',
+    'opengeni_private.bound_workspace_control_event()',
+    'opengeni_private.browser_identities_update_guard()',
+    'opengeni_private.browser_state_artifacts_update_guard()',
+    'opengeni_private.browser_state_uploads_update_guard()',
+    'opengeni_private.browser_system_checkpoint_digest(text,uuid,uuid,uuid,bigint,text,text,text)',
+    'opengeni_private.browser_system_checkpoint_operation_id(text)',
+    'opengeni_private.claude_subscription_pool_protocol_v1_active()',
+    'opengeni_private.clear_command_containment_reason()',
+    'opengeni_private.clear_deadline_forced_admissions()',
+    'opengeni_private.clear_unobservable_command_drain()',
+    'opengeni_private.clear_untracked_writer_since()',
+    'opengeni_private.codex_cooldown_revision_guard()',
+    'opengeni_private.company_brain_legacy_instruction_projection(text)',
+    'opengeni_private.company_brain_memory_selections_valid(jsonb)',
+    'opengeni_private.connected_output_runner_eligible_v1(uuid,uuid,text)',
+    'opengeni_private.connection_account_intent_is_valid(jsonb)',
+    'opengeni_private.credit_grant_class(text,text)',
+    'opengeni_private.default_interaction_device_workspace()',
+    'opengeni_private.enforce_automatic_session_title_policy_v1()',
+    'opengeni_private.enforce_model_connection_access_update()',
+    'opengeni_private.enforce_rig_platform_base_only_v1()',
+    'opengeni_private.enforce_sandbox_checkpoint_artifact_immutability()',
+    'opengeni_private.enqueue_automatic_session_title_fanout_v1(uuid,uuid,uuid,uuid)',
+    'opengeni_private.farm_signal_connection_matches(text,text)',
+    'opengeni_private.farm_signal_endpoint_host(text)',
+    'opengeni_private.farm_signal_masked_host(text)',
+    'opengeni_private.farm_signal_schedule_seconds(jsonb,jsonb)',
+    'opengeni_private.farm_signal_source_changed()',
+    'opengeni_private.farm_signal_tunnel_suffix(text)',
+    'opengeni_private.fence_legacy_lossless_content_update()',
+    'opengeni_private.free_credit_card_ok(uuid,boolean)',
+    'opengeni_private.governed_learning_reason_codes_valid(text[])',
+    'opengeni_private.guard_connect_attempt_origin()',
+    'opengeni_private.guard_external_identity_link_lifecycle()',
+    'opengeni_private.guard_external_link_work_snapshot()',
+    'opengeni_private.guard_host_mcp_binding_update()',
+    'opengeni_private.guard_host_mcp_child_turn_authority()',
+    'opengeni_private.guard_host_mcp_delegation()',
+    'opengeni_private.guard_host_mcp_inherited_turn_authority()',
+    'opengeni_private.guard_host_mcp_resolver_write()',
+    'opengeni_private.guard_host_mcp_scheduled_turn_authority()',
+    'opengeni_private.guard_host_mcp_task_authority()',
+    'opengeni_private.guard_host_mcp_turn_authority()',
+    'opengeni_private.guard_mcp_operation_immutable()',
+    'opengeni_private.guard_pending_tool_event_output_delete()',
+    'opengeni_private.guard_subscription_disconnect_history()',
+    'opengeni_private.guard_subscription_request_history()',
+    'opengeni_private.guard_unresolved_provider_create()',
+    'opengeni_private.guard_workspace_session_activity_revision()',
+    'opengeni_private.inbox_approval_source_v1(jsonb)',
+    'opengeni_private.inbox_approval_title_v1(jsonb)',
+    'opengeni_private.inbox_server_question_text_v1(jsonb)',
+    'opengeni_private.inbox_server_question_v1(jsonb)',
+    'opengeni_private.index_session_message_search_text()',
+    'opengeni_private.informational_update_origin_human_v1(uuid,uuid,uuid,text,jsonb)',
+    'opengeni_private.insights_usage_filter(jsonb,jsonb)',
+    'opengeni_private.insights_usage_payer(text,text)',
+    'opengeni_private.keep_subscription_codex_cutover_identity()',
+    'opengeni_private.list_continuable_sessions(uuid,uuid)',
+    'opengeni_private.maintenance_claim_open(text)',
+    'opengeni_private.mark_session_activity_pending()',
+    'opengeni_private.model_context_contributions_valid(jsonb)',
+    'opengeni_private.no_reply_text_v1(text)',
+    'opengeni_private.normalize_api_key_credential_kind()',
+    'opengeni_private.organization_membership_row_json({{schema}}.organization_memberships)',
+    'opengeni_private.organization_user_setup_delivery_json({{schema}}.organization_user_setup_deliveries)',
+    'opengeni_private.preserve_credit_grant_scope()',
+    'opengeni_private.prevent_connection_account_intent_mutation()',
+    'opengeni_private.product_lifecycle_auth_method(text)',
+    'opengeni_private.product_lifecycle_connection_class(text)',
+    'opengeni_private.product_lifecycle_fact_valid(text,text)',
+    'opengeni_private.project_session_event_payload(jsonb)',
+    'opengeni_private.refresh_concurrent_capture_takeover()',
+    'opengeni_private.reject_session_turn_surface_mutation()',
+    'opengeni_private.reject_unfinalized_session_activity()',
+    'opengeni_private.sandbox_checkpoint_staleness_at(text)',
+    'opengeni_private.session_depth_snapshot_immutable()',
+    'opengeni_private.session_variable_set_attachments_protocol_v1_active()',
+    'opengeni_private.settle_background_command_from_retained_process()',
+    'opengeni_private.signup_email_domain_hash(text,text)',
+    'opengeni_private.signup_email_domain_key(text)',
+    'opengeni_private.signup_email_domain_kind(text)',
+    'opengeni_private.signup_email_domain_provider(text)',
+    'opengeni_private.signup_network_exact_unit(text)',
+    'opengeni_private.signup_network_session_hash(text,text)',
+    'opengeni_private.signup_network_velocity_settings(text)',
+    'opengeni_private.stamp_sandbox_drain_teardown_fence()',
+    'opengeni_private.stamp_sandbox_lease_holders_changed()',
+    'opengeni_private.stamp_session_workflow_control_revision()',
+    'opengeni_private.subscription_codex_cutover_v1_active()',
+    'opengeni_private.supervised_command_blocker_guard()',
+    'opengeni_private.supervised_command_capture_guard()',
+    'opengeni_private.supervised_command_guard()',
+    'opengeni_private.supervised_provider_loss_commit_guard()',
+    'opengeni_private.tenancy_activation_canonical_json(jsonb)',
+    'opengeni_private.truncate_workspace_control_text(text,integer)',
+    'opengeni_private.validate_mcp_account_bindings(jsonb,jsonb)',
+    'opengeni_private.validate_sandbox_retained_process_v2()',
+    'opengeni_private.validate_usage_event_execution_context()',
+    'opengeni_private.vault_capability_close()',
+    'opengeni_private.vault_capability_open(text)',
+    'opengeni_private.vault_name_is_valid(text)',
+    'opengeni_private.vault_policy_ids(jsonb)',
+    'opengeni_private.vault_policy_intersect(jsonb,jsonb)',
+    'opengeni_private.vault_policy_is_valid(jsonb)',
+    'opengeni_private.vault_sanitize_legacy_name(text)',
+    'opengeni_private.vault_workspace_set(uuid[])',
+    'opengeni_private.workspace_member_custom_permissions_valid(jsonb)',
+    'opengeni_private.workspace_member_legacy_permissions_0516()',
+    'opengeni_private.workspace_member_legacy_permissions_0555()',
+    'opengeni_private.workspace_member_legacy_permissions_0865()',
+    'opengeni_private.workspace_member_role(text,jsonb)',
+    'opengeni_private.workspace_member_role_permissions(text)',
+    '{{schema}}.bump_social_connection_version()',
+    '{{schema}}.channel_audience_guard()',
+    '{{schema}}.clear_subscription_connection_health_retry()',
+    '{{schema}}.enforce_subscription_refresh_generation()',
+    '{{schema}}.fence_background_command_launch_identity()',
+    '{{schema}}.guard_agent_instructions_claim_protocol()',
+    '{{schema}}.guard_billing_auto_top_up()',
+    '{{schema}}.guard_meeting_summary_session_shape()',
+    '{{schema}}.guard_org_agent_claim_protocol()',
+    '{{schema}}.guard_session_admission_block()',
+    '{{schema}}.guard_session_agent_id_immutable()',
+    '{{schema}}.knowledge_file_owner_immutable()',
+    '{{schema}}.knowledge_memory_plan_hash(jsonb)',
+    '{{schema}}.knowledge_memory_stable_jsonb(jsonb)',
+    '{{schema}}.model_fact_reconciliation_enqueue()',
+    '{{schema}}.notify_session_list_change()',
+    '{{schema}}.prevent_subscription_authority_v2_mutation()',
+    '{{schema}}.reject_legacy_claude_subscription_credentials()',
+    '{{schema}}.session_attempt_interruption_fill_quiescence_hint()',
+    '{{schema}}.session_events_fill_tool_identity()',
+    '{{schema}}.session_events_fill_usage_source_key()',
+    '{{schema}}.session_project_audience_fit()',
+    '{{schema}}.session_site_actor_visible(uuid,uuid,uuid,text,text)',
+    '{{schema}}.session_turn_attempt_propagate_quiescence_hint()',
+    '{{schema}}.session_work_claim_subject_digest(text,text,text)',
+    '{{schema}}.set_credit_promotion_policy(jsonb,text,text)',
+    '{{schema}}.set_subscription_plan_catalog(jsonb,text,text)',
+    '{{schema}}.site_audience_leaves_private_project()',
+    '{{schema}}.site_placement_project_audience_fit()',
+    '{{schema}}.skill_files_valid(jsonb)',
+    '{{schema}}.skill_guard_legacy_activation()',
+    '{{schema}}.skill_guard_legacy_revision()',
+    '{{schema}}.stamp_session_activity_xid()',
+    '{{schema}}.vault_name_key(text)'
+  ];
   signature text;
+  definer boolean;
   routine oid;
   current_path text;
+  entries text[];
+  temp_at integer[];
   statements text[] := ARRAY[]::text[];
   paths text[] := ARRAY[]::text[];
   index integer;
   original_path constant text := pg_catalog.current_setting('search_path');
+  original_lock_timeout constant text := pg_catalog.current_setting('lock_timeout');
 BEGIN
   IF owner_oid IS NULL THEN
     RAISE EXCEPTION 'no sessions table in schema %', data_schema;
@@ -287,27 +452,69 @@ BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
   -- Render every name fully qualified before the path changes below.
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
-  FOREACH signature IN ARRAY signatures LOOP
+  FOR signature, definer IN
+    SELECT listed.signature, true FROM pg_catalog.unnest(definers) listed(signature)
+    UNION ALL
+    SELECT listed.signature, false FROM pg_catalog.unnest(helpers) listed(signature)
+  LOOP
     routine := pg_catalog.to_regprocedure(pg_catalog.replace(
       signature, '{{schema}}.', pg_catalog.quote_ident(data_schema) || '.'));
     IF routine IS NULL THEN
-      RAISE EXCEPTION 'owner definer % is missing', signature;
+      RAISE WARNING 'owner routine % is missing; left alone', signature;
+      CONTINUE;
     END IF;
     IF NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc p
-      WHERE p.oid = routine AND p.prosecdef AND p.proowner = owner_oid
+      WHERE p.oid = routine AND p.prosecdef = definer AND p.proowner = owner_oid
     ) THEN
-      RAISE EXCEPTION '% is no longer a SECURITY DEFINER owned by the migration owner', signature;
+      RAISE WARNING '% is no longer % owned by the migration owner; left alone', signature,
+        CASE WHEN definer THEN 'a SECURITY DEFINER' ELSE 'a SECURITY INVOKER routine' END;
+      CONTINUE;
     END IF;
     SELECT pg_catalog.substr(setting, 13) INTO current_path
     FROM pg_catalog.pg_proc p, pg_catalog.unnest(p.proconfig) setting
     WHERE p.oid = routine AND setting LIKE 'search_path=%';
-    CONTINUE WHEN current_path ~ '(^|, )pg_temp$';
-    IF current_path ~ '(^|, )"?pg_temp"?(,|$)' THEN
-      RAISE EXCEPTION '% lists pg_temp before other schemas: %', signature, current_path;
+    IF current_path IS NULL AND NOT definer THEN
+      RAISE WARNING '% no longer pins a search_path; left alone', signature;
+      CONTINUE;
+    END IF;
+    IF current_path IS NOT NULL THEN
+      -- Parse the path as PostgreSQL does: comma-separated, unquoted names
+      -- folded to lower case, quoted names taken literally.
+      entries := ARRAY(
+        SELECT CASE
+          WHEN entry ~ '^".*"$'
+            THEN pg_catalog.replace(pg_catalog.substr(entry, 2, pg_catalog.length(entry) - 2), '""', '"')
+          ELSE pg_catalog.lower(entry)
+        END
+        FROM pg_catalog.unnest(pg_catalog.regexp_split_to_array(pg_catalog.btrim(current_path), '\s*,\s*'))
+          WITH ORDINALITY listed(entry, ordinal)
+        ORDER BY listed.ordinal
+      );
+      IF EXISTS (
+        SELECT 1 FROM pg_catalog.unnest(entries) entry
+        WHERE entry = '' OR entry ~ '^"' OR entry ~ '"$'
+      ) THEN
+        RAISE WARNING '% has a search_path this migration cannot parse: %; left alone',
+          signature, current_path;
+        CONTINUE;
+      END IF;
+      temp_at := ARRAY(
+        SELECT listed.ordinal::integer
+        FROM pg_catalog.unnest(entries) WITH ORDINALITY listed(entry, ordinal)
+        WHERE listed.entry = 'pg_temp'
+      );
+      CONTINUE WHEN pg_catalog.cardinality(temp_at) = 1
+        AND temp_at[1] = pg_catalog.cardinality(entries)
+        AND pg_catalog.cardinality(entries) > 1;
+      IF pg_catalog.cardinality(temp_at) > 0 THEN
+        RAISE WARNING '% lists pg_temp other than once and last: %; left alone',
+          signature, current_path;
+        CONTINUE;
+      END IF;
     END IF;
     statements := statements || pg_catalog.format(
-      'ALTER FUNCTION %I.%I(%s) SET search_path FROM CURRENT',
+      'ALTER ROUTINE %I.%I(%s) SET search_path FROM CURRENT',
       (SELECT n.nspname FROM pg_catalog.pg_proc p
         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.oid = routine),
       (SELECT p.proname FROM pg_catalog.pg_proc p WHERE p.oid = routine),
@@ -324,5 +531,6 @@ BEGIN
     EXECUTE statements[index];
   END LOOP;
   PERFORM pg_catalog.set_config('search_path', original_path, true);
+  PERFORM pg_catalog.set_config('lock_timeout', original_lock_timeout, true);
 END
 $migration$;

@@ -7352,18 +7352,21 @@ export function evaluateRuntimeDatabasePosture(
 }
 
 /**
- * The catalog-only path that maintenance probes, due checks and capability
- * predicates pin. Owner definers must also list pg_temp last, so a caller's
- * temporary table or type can never stand in for a name they resolve; both
- * forms are accepted until every install has run the migration that appends
- * it, because readiness in older releases still requires the first exactly.
+ * The catalog-only path that maintenance probes, due checks, capability
+ * predicates and their helpers pin. Owner routines must also list pg_temp
+ * last, so a caller's temporary table, view or type can never stand in for a
+ * name they resolve; both forms are accepted until every install has run the
+ * migration that appends it, because readiness in older releases still
+ * requires the first exactly.
  */
 const CATALOG_SEARCH_PATHS: ReadonlySet<string> = new Set([
   "search_path=pg_catalog",
   "search_path=pg_catalog, pg_temp",
 ]);
 
-function pinsCatalogSearchPath(configuration: readonly string[] | null | undefined): boolean {
+export function pinsCatalogSearchPath(
+  configuration: readonly string[] | null | undefined,
+): boolean {
   return configuration?.some((value) => CATALOG_SEARCH_PATHS.has(value)) ?? false;
 }
 

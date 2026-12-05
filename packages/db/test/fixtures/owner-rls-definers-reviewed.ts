@@ -247,14 +247,17 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_subscription_internal.subscription_core_connection_target(text,uuid,uuid,uuid,uuid,uuid,text,bigint)": CALLER_SCOPE,
 };
 
-// Owner definers whose search_path is still exactly `pg_catalog`, without
+// Routines the owner owns (definers, and invoker helpers and trigger functions
+// that pin a path) whose search_path is still exactly `pg_catalog`, without
 // pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
-// releases before 1858 requires that exact path for these maintenance probes,
-// due checks and capability predicates, so a rolling migration cannot change
-// it yet; readiness since 1858 accepts `pg_catalog, pg_temp` too. Pin them with
-// one migration once production runs a release that includes 1858, then
-// delete this list. Never add an entry.
-export const OWNER_DEFINERS_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
+// releases before 1858_owner_routines_temp_schema_last requires that exact path
+// for these maintenance probes, due checks, capability predicates and helpers,
+// so a rolling migration cannot change it yet; readiness since then accepts
+// `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Once both
+// scripts/runtime-posture-baseline.json and production's live revision include
+// pinsCatalogSearchPath, pin them with one rolling migration and delete this
+// list. Never add an entry.
+export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "<data>.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)",
   "opengeni_private.automatic_session_title_fanout_due_v1()",
   "opengeni_private.browser_deadline_checkpoint_due_v1()",
@@ -273,6 +276,7 @@ export const OWNER_DEFINERS_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "opengeni_private.maintenance_claim_active(text,text)",
   "opengeni_private.maintenance_probe_browser_sessions_sync()",
   "opengeni_private.maintenance_probe_enrollments_sync()",
+  "opengeni_private.maintenance_probe_output_runner_eligible_v1(uuid,uuid,text)",
   "opengeni_private.maintenance_probe_rig_changes_sync()",
   "opengeni_private.maintenance_probe_rig_versions_sync()",
   "opengeni_private.maintenance_probe_sandbox_checkpoint_artifacts_sync()",
@@ -296,6 +300,7 @@ export const OWNER_DEFINERS_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "opengeni_private.session_system_update_outbox_due_v1()",
   "opengeni_private.session_workflow_wakes_due_v1()",
   "opengeni_private.site_auth_maintenance_due_v1(bigint)",
+  "opengeni_private.subscription_plan_free_anniversary(timestamp with time zone,timestamp with time zone)",
   "opengeni_private.terminal_retained_processes_due_v1()",
   "opengeni_private.validate_sandbox_checkpoint_artifact_refs()",
   "opengeni_private.validate_sandbox_checkpoint_refs()",

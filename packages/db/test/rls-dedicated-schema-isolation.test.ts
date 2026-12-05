@@ -857,7 +857,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
     for (const routine of knowledgeFunctions) {
       expect(routine.security_definer).toBe(true);
       expect(routine.public_execute).toBe(false);
-      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog`);
+      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog, pg_temp`);
       expect(routine.app_execute).toBe(!routine.name.includes("_guard_"));
     }
 
@@ -1191,7 +1191,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       securityDefiner: true,
       appExecute: true,
       publicExecute: false,
-      settings: [`search_path=${SCHEMA}, pg_catalog`],
+      settings: [`search_path=${SCHEMA}, pg_catalog, pg_temp`],
     });
 
     const workspace = await freshWorkspace();
