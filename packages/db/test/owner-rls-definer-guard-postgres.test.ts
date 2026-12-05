@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   OWNER_CLAIM_ROUTINES_TENANT_ACCESS,
-  OWNER_DEFINERS_TEMP_PATH_PENDING,
+  OWNER_ROUTINES_TEMP_PATH_PENDING,
   OWNER_RLS_DEFINERS_REVIEWED,
 } from "./fixtures/owner-rls-definers-reviewed";
 
@@ -22,8 +22,16 @@ import {
 //      and that operation is granted something;
 //   3. one that opens only a maintenance claim or the session tenancy fence
 //      inventory may read and write only what they admit, per command;
-//   4. its search_path is pinned and lists pg_temp last, so a caller's
-//      temporary table cannot stand in for one it names.
+//   4. its search_path is pinned and lists pg_temp once and last, so a
+//      caller's temporary table, view or type cannot stand in for one it
+//      names. This rule also covers every invoker helper and trigger function
+//      the owner owns that pins a path: inside a definer they run as the
+//      owner under their own path. It covers every PL/pgSQL routine too,
+//      whoever owns it and pinned or not: PL/pgSQL resolves declared variable
+//      types once per session, so a caller that runs one first could leave its
+//      own temporary type in it for a later definer. (SQL-language invoker
+//      routines that pin no path resolve names on each call, under their
+//      caller's path.)
 //
 // A table needs no capability when a policy admits its owner outright
 // (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).
@@ -267,19 +275,77 @@ test("a routine that opens a maintenance claim or the fence reads and writes onl
   );
 }, 60_000);
 
-test("owner definers never resolve a name through the caller's temporary schema", async () => {
-  const { routines } = await catalog();
+// The schemas a search_path setting lists, parsed as PostgreSQL does.
+function searchPathEntries(setting: string): string[] {
+  return setting
+    .split(",")
+    .map((entry) => entry.trim())
+    .map((entry) =>
+      /^".*"$/.test(entry) ? entry.slice(1, -1).replaceAll('""', '"') : entry.toLowerCase(),
+    );
+}
+function listsTempLast(setting: string | null): boolean {
+  if (setting === null) return false;
+  const entries = searchPathEntries(setting);
+  return (
+    entries.length > 1 &&
+    entries.indexOf("pg_temp") === entries.length - 1 &&
+    entries.filter((entry) => entry === "pg_temp").length === 1
+  );
+}
+
+test("owner routines never resolve a name through the caller's temporary schema", async () => {
+  const { schema } = await catalog();
   // Unless search_path is pinned and lists pg_temp last, PostgreSQL searches
-  // the session's temporary schema first (or the caller's path) for tables
-  // and types, so a caller could put its own temp table or view in place of
-  // one the routine names and have it read or written as the owner.
+  // the session's temporary schema first (or the caller's path) for tables,
+  // views and types, so a caller could put its own temp table, view or domain
+  // in place of one the routine names and have it run as the owner. Every
+  // definer, every PL/pgSQL routine, and every routine the owner owns that
+  // pins a path.
+  const routines = await shared.admin<
+    { signature: string; definer: boolean; searchPath: string | null }[]
+  >`
+    select format('%s.%s(%s)',
+        case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
+        array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
+        as signature,
+      p.prosecdef as definer,
+      (select substr(setting, 13) from unnest(p.proconfig) setting
+        where setting like 'search_path=%') as "searchPath"
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+      and (p.prosecdef or (
+        p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+        or (p.proowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass)
+          and exists (select from unnest(p.proconfig) setting where setting like 'search_path=%'))))
+    order by 1`;
+  expect(routines.filter((routine) => !routine.definer).length).toBeGreaterThan(0);
   const unsafe = routines
-    .filter((routine) => !/(?:^|, )pg_temp$/.test(routine.searchPath ?? ""))
+    .filter((routine) => !listsTempLast(routine.searchPath))
     .map((routine) => routine.signature);
-  const added = unsafe.filter((name) => !OWNER_DEFINERS_TEMP_PATH_PENDING.has(name));
-  const fixed = [...OWNER_DEFINERS_TEMP_PATH_PENDING].filter((name) => !unsafe.includes(name));
-  // A new or rewritten definer: give it SET search_path TO 'pg_catalog', '<schema>', 'pg_temp'.
+  const added = unsafe.filter((name) => !OWNER_ROUTINES_TEMP_PATH_PENDING.has(name));
+  const fixed = [...OWNER_ROUTINES_TEMP_PATH_PENDING].filter((name) => !unsafe.includes(name));
+  // A new or rewritten routine: give it SET search_path TO 'pg_catalog', '<schema>', 'pg_temp'.
   expect(added).toEqual([]);
   // A pending routine was fixed or dropped: remove it from the list.
   expect(fixed).toEqual([]);
+  // Pending routines wait only because older readiness requires exactly this
+  // path; any other path would also have to end in pg_temp.
+  expect(
+    routines
+      .filter((routine) => OWNER_ROUTINES_TEMP_PATH_PENDING.has(routine.signature))
+      .filter((routine) => routine.searchPath !== "pg_catalog")
+      .map((routine) => `${routine.signature}: ${routine.searchPath}`),
+  ).toEqual([]);
 }, 60_000);
+
+test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
+  expect(listsTempLast("pg_catalog, pg_temp")).toBe(true);
+  expect(listsTempLast('"$user", public, "pg_temp"')).toBe(true);
+  expect(listsTempLast("pg_catalog,pg_temp")).toBe(true);
+  expect(listsTempLast("pg_catalog")).toBe(false);
+  expect(listsTempLast("pg_temp")).toBe(false);
+  expect(listsTempLast("pg_catalog,pg_temp,public")).toBe(false);
+  expect(listsTempLast("pg_temp, pg_catalog, pg_temp")).toBe(false);
+  expect(listsTempLast(null)).toBe(false);
+});

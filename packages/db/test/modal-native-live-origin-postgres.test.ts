@@ -486,7 +486,7 @@ describe("inert LIVE native origin projection under restricted FORCE RLS", () =>
       expect(routine.proconfig).toEqual([
         routine.proname === "lock_live_native_original_origin_v2"
           ? "search_path=pg_catalog, public, pg_temp"
-          : "search_path=pg_catalog",
+          : "search_path=pg_catalog, pg_temp",
       ]);
     }
   });

@@ -1413,16 +1413,17 @@ test("one owner-only policy per table and command tests the registry", async () 
   const granted = new Set(before.grants.map((grant) => grant.operation));
   for (const operation of opened) expect(granted).toContain(operation);
 
-  // Rerunning this change's migrations changes nothing.
+  // Rerunning this change's migrations, and the later one that pins their
+  // routines' paths with pg_temp last, changes nothing.
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(58);
+  expect(files).toHaveLength(59);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,

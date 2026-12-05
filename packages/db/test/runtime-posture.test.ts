@@ -4858,3 +4858,15 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     });
   });
 });
+
+test("catalog-only search paths are accepted with or without pg_temp last, and nothing else", () => {
+  const pins = runtimePosture.pinsCatalogSearchPath;
+  expect(pins(["search_path=pg_catalog"])).toBe(true);
+  expect(pins(["search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["lock_timeout=1s", "search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["search_path=pg_temp, pg_catalog"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public, pg_temp"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public"])).toBe(false);
+  expect(pins([])).toBe(false);
+  expect(pins(null)).toBe(false);
+});
