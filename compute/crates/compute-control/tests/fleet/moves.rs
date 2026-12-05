@@ -102,7 +102,8 @@ async fn a_move_without_a_target_leaves_it_for_its_next_wake_to_place() {
 /// The move fails without leaving it owned by that host (where nothing
 /// could reach it until a wake repaired it), and a second move there,
 /// while that host has reported nothing new, fails before the owner hands
-/// anything off, so that sandbox stays where it is under the same epoch.
+/// anything off, so that sandbox stays where it is under the same epoch,
+/// also when the full host is of another class than its owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_a_full_host_refuses_leaves_no_owner_that_never_took_it() {
     let fleet = Fleet::start().await;
@@ -110,6 +111,20 @@ async fn a_move_a_full_host_refuses_leaves_no_owner_that_never_took_it() {
     let first = fleet.create(json!({})).await;
     let second = fleet.create(json!({})).await;
     let b = fleet.host("host-b.example").await;
+    b.restarts_in_place_as(|info| info.cpu_template = "other".into());
+    until(
+        Duration::from_secs(10),
+        "b is of another class",
+        async || {
+            let (_, hosts) = operator(&fleet, reqwest::Method::GET, "/v1/hosts").await;
+            hosts
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|host| host["name"] == "host-b.example" && host["cpu_template"] == "other")
+        },
+    )
+    .await;
     b.behave(|envelope| match envelope.request {
         Request::Adopt { .. } => Act::Reply(Reply::Error {
             code: ErrorCode::HostFull,
@@ -153,6 +168,50 @@ async fn a_move_a_full_host_refuses_leaves_no_owner_that_never_took_it() {
         .post(&format!("/v1/sandboxes/{first}/wake"), json!({}))
         .await;
     assert_eq!((status, &woken["host"]), (200, &json!("host-a.example")));
+}
+
+/// A move whose adopt the named host fails without refusing it outright
+/// (broken, busy) does not leave the sandbox owned by that host either:
+/// asked to hand it off again, a host that never took it answers that it
+/// holds nothing, which clears the owner, and the next wake places it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_whose_adopt_fails_leaves_no_owner_that_never_took_it() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let b = fleet.host("host-b.example").await;
+    b.behave(|envelope| match envelope.request {
+        Request::Adopt { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Broken,
+            message: "the adopt failed".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let (status, failed) = fleet
+        .post(
+            &format!("/v1/sandboxes/{sandbox}/move"),
+            json!({ "to": "host-b.example" }),
+        )
+        .await;
+    assert_ne!(status, 200, "{failed}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert!(row["host"].is_null(), "not left to b: {row}");
+    assert_eq!(b.holds(id(&sandbox)), None);
+    // Its next wake places it where there is room.
+    b.behave(|envelope| match envelope.request {
+        Request::Adopt { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::HostFull,
+            message: "no room".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let (status, woken) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{woken}");
+    assert_eq!(woken["host"], "host-a.example", "{woken}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert_eq!(a.holds(id(&sandbox)), row["owner_epoch"].as_u64());
 }
 
 /// A wake that finds no host to place a sandbox nobody owns on (its only

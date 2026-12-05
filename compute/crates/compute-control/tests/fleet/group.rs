@@ -1503,11 +1503,14 @@ async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
     let id = super::support::id(&sandbox);
     assert!(first.holds(id).is_some());
     let outgoing = fleet.host("hosts-a1b2").await;
+    // It fails the adopt, and the move's hand-off to undo it too, as an
+    // older controller's move left such a row.
     outgoing.behave(|envelope| match envelope.request {
-        compute_protocol::host::Request::Adopt { .. } => {
+        compute_protocol::host::Request::Adopt { .. }
+        | compute_protocol::host::Request::HandOff { .. } => {
             Act::Reply(compute_protocol::host::Reply::Error {
                 code: compute_protocol::host::ErrorCode::Broken,
-                message: "the adopt failed".into(),
+                message: "failed".into(),
             })
         }
         _ => Act::Ordinary,
@@ -1522,6 +1525,7 @@ async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
     let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
     assert_eq!(row["host"], "hosts-a1b2", "owned, never landed: {row}");
     assert_eq!(outgoing.holds(id), None);
+    outgoing.behave(|_| Act::Ordinary);
     let _other = FakeHost::start(&fleet, "hosts-e5f6", fuller).await;
 
     until(Duration::from_secs(20), "the host is removed", async || {

@@ -232,16 +232,23 @@ impl<S: Store> Service<S> {
                 known.target.name
             )));
         }
-        let to = named.map(|known| known.target.host);
+        let to = named.as_ref().map(|known| known.target.host);
         if let Some(host) = row.ownership.owner {
             if to == Some(host) {
                 return Ok(row);
             }
             // A named host that just refused one like it as full, and has
             // reported nothing new since, refuses it too: it stays where it
-            // is rather than be handed off for nothing.
-            if let Some(to) = to
-                && self.view.refuses(to, &Refused::Place(self.placing(&row)))
+            // is rather than be handed off for nothing. Asked as the adopt
+            // there would be, in that host's class.
+            if let Some(known) = &named
+                && self.view.refuses(
+                    known.target.host,
+                    &Refused::Place(self.placing(&SandboxRow {
+                        class: Some(known.target.class.clone()),
+                        ..row.clone()
+                    })),
+                )
             {
                 return Err(Failure::NoCapacity);
             }
@@ -249,11 +256,33 @@ impl<S: Store> Service<S> {
         }
         if let Some(to) = to {
             let row = self.get(team, id).await?;
-            if row.ownership.owner.is_none() {
-                self.adopt(row, Some(to), HashSet::new()).await?;
+            if row.ownership.owner.is_none()
+                && let Err(failed) = self.adopt(row, Some(to), HashSet::new()).await
+            {
+                self.undo_failed_adopt(team, id, to).await;
+                return Err(failed);
             }
         }
         self.get(team, id).await
+    }
+
+    /// After a move's adopt on `to` failed without saying the host holds
+    /// nothing of it (a refusal clears the owner as it is answered), asks
+    /// that host, while the row still names it, to hand the sandbox off
+    /// again: one it never took answers that it holds nothing, which
+    /// clears the owner, and one it took after all is handed off with what
+    /// it ran, so the move leaves no owner that may not hold it. Best
+    /// effort: otherwise its next wake, or a drain, settles it.
+    async fn undo_failed_adopt(&self, team: &str, id: Id, to: HostId) {
+        let Ok(row) = self.get(team, id).await else {
+            return;
+        };
+        if row.ownership.owner != Some(to) {
+            return;
+        }
+        if let Err(error) = self.hand_off(&row, to, false).await {
+            tracing::info!(%error, sandbox = %id, "a failed move's target still owns it");
+        }
     }
 
     /// Gives a team's sandbox a new shape, keeping its files: its owner
