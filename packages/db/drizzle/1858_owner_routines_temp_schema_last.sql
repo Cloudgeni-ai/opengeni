@@ -1,7 +1,8 @@
 -- deployment-mode: rolling
 -- Pin pg_temp last on the search_path of older routines owned by the
--- migration owner: 233 SECURITY DEFINER routines and 150 invoker helpers and
--- trigger functions. Unless pg_temp is listed last, PostgreSQL resolves table,
+-- migration owner: 233 SECURITY DEFINER routines, 150 invoker helpers and
+-- trigger functions that pin a path, and 97 PL/pgSQL invoker routines that
+-- pin none. Unless pg_temp is listed last, PostgreSQL resolves table,
 -- view and type names in the calling session's temporary schema first. A
 -- session that can create temporary objects could then put its own table,
 -- view or domain in place of one these routines name, and a view or a domain
@@ -16,9 +17,18 @@
 -- the routine resolves today resolves to the same object; only the temporary
 -- schema moves from first to last. The nine definers that pinned no path (and
 -- so used the caller's) get pg_catalog, the data schema and pg_temp, which is
--- what the runtime's path resolves their names to. Invoker routines without
--- a path are not listed: they run under their caller's path, which is a
--- pinned definer's path or the caller's own privileges.
+-- what the runtime's path resolves their names to.
+--
+-- The same goes for 97 PL/pgSQL invoker routines (91 of them triggers) that
+-- pin no path. PL/pgSQL resolves a function's declared variable types once
+-- per session, on its first call, and keeps them. A runtime session could
+-- call such a routine, or fire its trigger, while its own temporary domain is
+-- in place, and an owner definer calling it later in that session would run
+-- the domain's CHECK as the owner. Their bodies name only data-schema and
+-- built-in objects, schema-qualify the rest and never read the path.
+-- SQL-language routines without a path are not listed: PostgreSQL 17 resolves
+-- their names on each call, under the calling definer's pinned path, and a
+-- SET clause would stop the planner inlining them.
 --
 -- Only proconfig changes: no body, owner, ACL, volatility or signature.
 -- ALTER ROUTINE locks only the routine's catalog row; statements already
@@ -435,14 +445,116 @@ DECLARE
     '{{schema}}.stamp_session_activity_xid()',
     '{{schema}}.vault_name_key(text)'
   ];
+  -- PL/pgSQL invoker routines that pin no path: they get the data schema.
+  unpinned constant text[] := ARRAY[
+    '{{schema}}.capability_plugin_versions_restrict_update()',
+    '{{schema}}.capability_v2_reject_immutable_update()',
+    '{{schema}}.capability_v2_validate_component_owner()',
+    '{{schema}}.capability_v2_validate_facet_binding()',
+    '{{schema}}.capability_v2_validate_facet_binding_owner()',
+    '{{schema}}.capability_v2_validate_facet_installation()',
+    '{{schema}}.capability_v2_validate_plugin_installation()',
+    '{{schema}}.company_profile_guard_head_mutation()',
+    '{{schema}}.company_profile_reject_history_mutation()',
+    '{{schema}}.company_profile_reject_snapshot_mutation()',
+    '{{schema}}.company_profile_validate_event()',
+    '{{schema}}.company_profile_validate_head()',
+    '{{schema}}.company_profile_validate_revision()',
+    '{{schema}}.company_profile_validate_snapshot()',
+    '{{schema}}.derive_session_execution_authority_epoch()',
+    '{{schema}}.managed_auth_session_set_operations_append_only()',
+    '{{schema}}.normalize_session_variable_set_selection()',
+    '{{schema}}.preference_registry_canonical_snapshot_at(uuid,uuid,text,timestamp with time zone)',
+    '{{schema}}.preference_registry_guard_head_mutation()',
+    '{{schema}}.preference_registry_reject_history_mutation()',
+    '{{schema}}.preference_registry_require_proposal_event()',
+    '{{schema}}.preference_registry_validate_head()',
+    '{{schema}}.preference_registry_validate_snapshot()',
+    '{{schema}}.prevent_claude_snapshot_mutation()',
+    '{{schema}}.prevent_codex_provider_account_authority_snapshot_mutation()',
+    '{{schema}}.prevent_xai_snapshot_mutation()',
+    '{{schema}}.reject_managed_auth_new_signups_switch_revision_mutation()',
+    '{{schema}}.reject_remember_knowledge_memory_materialization_mutation()',
+    '{{schema}}.reject_verified_signup_trial_switch_revision_mutation()',
+    '{{schema}}.scoped_knowledge_guard_head_insert()',
+    '{{schema}}.scoped_knowledge_guard_object_mutation()',
+    '{{schema}}.scoped_knowledge_guard_provider_mutation()',
+    '{{schema}}.scoped_knowledge_guard_source_mutation()',
+    '{{schema}}.scoped_knowledge_guard_sync_mutation()',
+    '{{schema}}.scoped_knowledge_reject_immutable_mutation()',
+    '{{schema}}.scoped_knowledge_validate_bridge()',
+    '{{schema}}.scoped_knowledge_validate_claim_relation()',
+    '{{schema}}.session_document_inspection_receipt_immutable()',
+    '{{schema}}.session_document_inspection_receipt_retained()',
+    '{{schema}}.session_goal_freeze_report_requirements()',
+    '{{schema}}.session_goal_freeze_turn_snapshot()',
+    '{{schema}}.session_goal_normalize_root_constraints(jsonb)',
+    '{{schema}}.session_goal_normalize_root_constraints_before_write()',
+    '{{schema}}.session_goal_prompt_projection(text,integer)',
+    '{{schema}}.session_goal_reject_turn_snapshot_mutation()',
+    '{{schema}}.session_goal_report_requirements_before_delete()',
+    '{{schema}}.session_goal_report_requirements_before_write()',
+    '{{schema}}.session_goal_revision_after_write()',
+    '{{schema}}.session_goal_revision_before_write()',
+    '{{schema}}.session_goal_revision_bound_insert()',
+    '{{schema}}.session_goal_revision_reject_mutation()',
+    '{{schema}}.session_turn_attempts_fill_authority_snapshot()',
+    '{{schema}}.session_turn_attempts_guard_authority_snapshot_immutable()',
+    '{{schema}}.slack_shared_task_origin_forbid_mutation()',
+    '{{schema}}.slack_task_policy_forbid_mutation()',
+    '{{schema}}.slack_task_policy_guard_head_mutation()',
+    '{{schema}}.slack_task_policy_valid(jsonb)',
+    '{{schema}}.subscription_personal_authority_v2_valid(jsonb)',
+    '{{schema}}.sync_session_history_items_ordered()',
+    '{{schema}}.sync_session_pending_tool_calls_ordered()',
+    '{{schema}}.validate_personal_codex_credential_authority()',
+    '{{schema}}.workspace_artifact_reject_history_mutation()',
+    '{{schema}}.workspace_artifact_validate_current()',
+    '{{schema}}.workspace_artifact_validate_event_links()',
+    '{{schema}}.workspace_governance_reject_turn_human_mutation()',
+    '{{schema}}.workspace_governance_snapshot_reject_mutation()',
+    '{{schema}}.workspace_instruction_policy_reject_session_role_mutation()',
+    '{{schema}}.workspace_instruction_policy_validate_revision_link()',
+    '{{schema}}.workspace_instruction_policy_validate_snapshot()',
+    '{{schema}}.workspace_learning_policy_guard_head_mutation()',
+    '{{schema}}.workspace_learning_policy_reject_history_mutation()',
+    '{{schema}}.workspace_learning_policy_reject_snapshot_mutation()',
+    '{{schema}}.workspace_learning_policy_source_overrides_valid(jsonb)',
+    '{{schema}}.workspace_learning_policy_validate_event()',
+    '{{schema}}.workspace_learning_policy_validate_head()',
+    '{{schema}}.workspace_learning_policy_validate_revision_link()',
+    '{{schema}}.workspace_learning_policy_validate_snapshot()',
+    'opengeni_private.enforce_sandbox_recovery_protocol_v2()',
+    'opengeni_private.fence_new_session_draft_project_provenance_v1()',
+    'opengeni_private.fence_slack_bot_post_claim_mode()',
+    'opengeni_private.guard_memory_slack_publication_identity()',
+    'opengeni_private.immutable_memory_lifecycle_event()',
+    'opengeni_private.invalidate_stale_verified_install()',
+    'opengeni_private.knowledge_memory_relationship_guard()',
+    'opengeni_private.knowledge_memory_row_guard()',
+    'opengeni_private.prevent_connector_action_request_identity_mutation()',
+    'opengeni_private.prevent_scheduled_task_creator_mutation()',
+    'opengeni_private.prevent_session_creator_mutation()',
+    'opengeni_private.prevent_session_turn_initiator_mutation()',
+    'opengeni_private.prevent_workspace_control_revision_rollback()',
+    'opengeni_private.queue_detached_retained_screenshot()',
+    'opengeni_private.reject_document_migration_receipt_mutation()',
+    'opengeni_private.reject_session_turn_prompt_routing_mutation()',
+    'opengeni_private.reject_skill_config_receipt_mutation()',
+    'opengeni_private.session_insert_not_archived()',
+    'opengeni_private.validate_sandbox_pty_process_v2()',
+    'opengeni_private.validate_session_parent_turn()'
+  ];
   signature text;
-  definer boolean;
+  kind text;
+  resolved text;
   routine oid;
   current_path text;
   entries text[];
   temp_at integer[];
   statements text[] := ARRAY[]::text[];
   paths text[] := ARRAY[]::text[];
+  skipped integer := 0;
   index integer;
   original_path constant text := pg_catalog.current_setting('search_path');
   original_lock_timeout constant text := pg_catalog.current_setting('lock_timeout');
@@ -453,30 +565,36 @@ BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
   -- Render every name fully qualified before the path changes below.
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
-  FOR signature, definer IN
-    SELECT listed.signature, true FROM pg_catalog.unnest(definers) listed(signature)
+  FOR signature, kind IN
+    SELECT listed.signature, 'definer' FROM pg_catalog.unnest(definers) listed(signature)
     UNION ALL
-    SELECT listed.signature, false FROM pg_catalog.unnest(helpers) listed(signature)
+    SELECT listed.signature, 'helper' FROM pg_catalog.unnest(helpers) listed(signature)
+    UNION ALL
+    SELECT listed.signature, 'unpinned' FROM pg_catalog.unnest(unpinned) listed(signature)
   LOOP
-    routine := pg_catalog.to_regprocedure(pg_catalog.replace(
-      signature, '{{schema}}.', pg_catalog.quote_ident(data_schema) || '.'));
+    resolved := pg_catalog.replace(
+      signature, '{{schema}}.', pg_catalog.quote_ident(data_schema) || '.');
+    routine := pg_catalog.to_regprocedure(resolved);
     IF routine IS NULL THEN
-      RAISE WARNING 'owner routine % is missing; left alone', signature;
+      RAISE WARNING 'owner routine % is missing; left alone', resolved;
+      skipped := skipped + 1;
       CONTINUE;
     END IF;
     IF NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_proc p
-      WHERE p.oid = routine AND p.prosecdef = definer AND p.proowner = owner_oid
+      WHERE p.oid = routine AND p.prosecdef = (kind = 'definer') AND p.proowner = owner_oid
     ) THEN
-      RAISE WARNING '% is no longer % owned by the migration owner; left alone', signature,
-        CASE WHEN definer THEN 'a SECURITY DEFINER' ELSE 'a SECURITY INVOKER routine' END;
+      RAISE WARNING '% is no longer % owned by the migration owner; left alone', resolved,
+        CASE WHEN kind = 'definer' THEN 'a SECURITY DEFINER' ELSE 'a SECURITY INVOKER routine' END;
+      skipped := skipped + 1;
       CONTINUE;
     END IF;
     SELECT pg_catalog.substr(setting, 13) INTO current_path
     FROM pg_catalog.pg_proc p, pg_catalog.unnest(p.proconfig) setting
     WHERE p.oid = routine AND setting LIKE 'search_path=%';
-    IF current_path IS NULL AND NOT definer THEN
-      RAISE WARNING '% no longer pins a search_path; left alone', signature;
+    IF current_path IS NULL AND kind = 'helper' THEN
+      RAISE WARNING '% no longer pins a search_path; left alone', resolved;
+      skipped := skipped + 1;
       CONTINUE;
     END IF;
     IF current_path IS NOT NULL THEN
@@ -497,7 +615,8 @@ BEGIN
         WHERE entry = '' OR entry ~ '^"' OR entry ~ '"$'
       ) THEN
         RAISE WARNING '% has a search_path this migration cannot parse: %; left alone',
-          signature, current_path;
+          resolved, current_path;
+        skipped := skipped + 1;
         CONTINUE;
       END IF;
       temp_at := ARRAY(
@@ -510,7 +629,8 @@ BEGIN
         AND pg_catalog.cardinality(entries) > 1;
       IF pg_catalog.cardinality(temp_at) > 0 THEN
         RAISE WARNING '% lists pg_temp other than once and last: %; left alone',
-          signature, current_path;
+          resolved, current_path;
+        skipped := skipped + 1;
         CONTINUE;
       END IF;
     END IF;
@@ -531,6 +651,10 @@ BEGIN
     PERFORM pg_catalog.set_config('search_path', paths[index], true);
     EXECUTE statements[index];
   END LOOP;
+  IF skipped > 0 THEN
+    RAISE WARNING '% owner routines were left without pg_temp last; see the warnings above',
+      skipped;
+  END IF;
   PERFORM pg_catalog.set_config('search_path', original_path, true);
   PERFORM pg_catalog.set_config('lock_timeout', original_lock_timeout, true);
 END

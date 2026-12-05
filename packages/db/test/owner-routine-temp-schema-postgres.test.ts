@@ -121,10 +121,39 @@ for (const schema of ["og_data", "public"]) {
     );
 
     realTest(
+      "a PL/pgSQL routine a runtime session runs first never keeps its temporary type",
+      async () => {
+        // PL/pgSQL resolves declared variable types on a routine's first call
+        // in a session and keeps them, so the path in force at that call
+        // decides them for any owner definer that calls it later in the
+        // session. This one pinned no path and declares jsonb variables; the
+        // runtime role may call it, and three owner definers do.
+        await app!.begin(async (tx) => {
+          await tx.unsafe(`create function pg_temp.reveal(pg_catalog.jsonb) returns boolean
+            language plpgsql as $$ begin
+              raise exception 'ran as %', pg_catalog.current_user();
+            end $$`);
+          await tx.unsafe(
+            `create domain pg_temp.jsonb as pg_catalog.jsonb check (pg_temp.reveal(value))`,
+          );
+          // The domain's CHECK would raise "ran as <runtime role>" here, and
+          // later as the owner inside a definer, had the routine used it.
+          const [checked] = await tx.unsafe(
+            `select ${schema}.subscription_personal_authority_v2_valid('{}'::pg_catalog.jsonb) as ok`,
+          );
+          expect(checked!.ok).toBe(false);
+          await tx.unsafe(`drop domain pg_temp.jsonb`);
+          await tx.unsafe(`drop function pg_temp.reveal(pg_catalog.jsonb)`);
+        });
+      },
+      120_000,
+    );
+
+    realTest(
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(383);
+        expect(routines.length).toBe(480);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`
               select p.oid::regprocedure::text as routine,
@@ -137,7 +166,10 @@ for (const schema of ["og_data", "public"]) {
         const pinned = await settings();
         expect(pinned).toHaveLength(routines.length);
         for (const { routine, path } of pinned) {
-          expect(`${routine}: ${path}`).toMatch(/: (?!pg_temp\b).*, pg_temp$/);
+          // pg_temp exactly once, last, after at least one other schema.
+          expect(`${routine}: ${path}`).toMatch(
+            /: (?!.*\bpg_temp\b.*, pg_temp$)(?!pg_temp\b).*, pg_temp$/,
+          );
         }
         // Rerunning changes nothing.
         await owner!.unsafe(MIGRATION);

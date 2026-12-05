@@ -26,8 +26,12 @@ import {
 //      caller's temporary table, view or type cannot stand in for one it
 //      names. This rule also covers every invoker helper and trigger function
 //      the owner owns that pins a path: inside a definer they run as the
-//      owner under their own path. (Invoker routines that pin no path run
-//      under their caller's.)
+//      owner under their own path. It covers every PL/pgSQL routine the owner
+//      owns too, pinned or not: PL/pgSQL resolves declared variable types once
+//      per session, so a caller that runs one first could leave its own
+//      temporary type in it for a later definer. (SQL-language invoker
+//      routines that pin no path resolve names on each call, under their
+//      caller's path.)
 //
 // A table needs no capability when a policy admits its owner outright
 // (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).
@@ -296,7 +300,7 @@ test("owner routines never resolve a name through the caller's temporary schema"
   // the session's temporary schema first (or the caller's path) for tables,
   // views and types, so a caller could put its own temp table, view or domain
   // in place of one the routine names and have it run as the owner. Every
-  // definer, and every routine the owner owns that pins a path.
+  // definer, and every routine the owner owns that pins a path or is PL/pgSQL.
   const routines = await shared.admin<
     { signature: string; definer: boolean; searchPath: string | null }[]
   >`
@@ -311,7 +315,8 @@ test("owner routines never resolve a name through the caller's temporary schema"
     where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
       and (p.prosecdef or (
         p.proowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass)
-        and exists (select from unnest(p.proconfig) setting where setting like 'search_path=%')))
+        and (p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+          or exists (select from unnest(p.proconfig) setting where setting like 'search_path=%'))))
     order by 1`;
   expect(routines.filter((routine) => !routine.definer).length).toBeGreaterThan(0);
   const unsafe = routines

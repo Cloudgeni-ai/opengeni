@@ -256,7 +256,9 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 // `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Once both
 // scripts/runtime-posture-baseline.json and production's live revision include
 // pinsCatalogSearchPath, pin them with one rolling migration and delete this
-// list. Never add an entry.
+// list. Have that migration sweep every owner routine whose path still lacks
+// pg_temp last, not only these, so an install where 1858 left one alone with a
+// warning gets a second pass. Never add an entry.
 export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
   "<data>.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)",
   "opengeni_private.automatic_session_title_fanout_due_v1()",
