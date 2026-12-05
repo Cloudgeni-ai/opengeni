@@ -194,7 +194,13 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       html={props.html}
       autoHeight={Boolean(props.autoHeight && !focused)}
       {...(props.maxAutoHeight ? { maxAutoHeight: props.maxAutoHeight } : {})}
-      {...(gate ? { onPainted: gate.onPainted, onFailed: gate.onFailed } : {})}
+      {...(gate
+        ? {
+            onPainted: gate.onPainted,
+            onFailed: gate.onFailed,
+            onContentFailed: gate.onContentFailed,
+          }
+        : {})}
       {...(props.theme ? { theme: props.theme } : {})}
       {...(!focused && props.height ? { style: { height: props.height } } : {})}
       {...(props.toolBridge ? { toolBridge: props.toolBridge } : {})}
@@ -367,7 +373,11 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   );
 }
 
-type FrameGate = { onPainted: () => void; onFailed: () => void };
+type FrameGate = {
+  onPainted: () => void;
+  onFailed: () => void;
+  onContentFailed: (failed: boolean) => void;
+};
 
 /**
  * Past this, the frame is shown whatever it has drawn: a resource that never
@@ -376,7 +386,11 @@ type FrameGate = { onPainted: () => void; onFailed: () => void };
  */
 export const FRAME_PAINT_TIMEOUT_MS = 15_000;
 
-/** One page in the frame: loading until it paints, or an error with Retry. */
+/**
+ * One page in the frame: loading until it paints, or an error with Retry
+ * when the frame cannot be delivered or its document failed and shows
+ * nothing.
+ */
 function LoadingFrameSlot({
   className,
   theme,
@@ -390,7 +404,10 @@ function LoadingFrameSlot({
 }) {
   const labels = useArtifactLabels();
   const [state, setState] = useState<"loading" | "revealed" | "painted" | "failed">("loading");
-  const loading = state === "loading";
+  // The document's own report that it failed and is blank; it may recover.
+  const [contentFailed, setContentFailed] = useState(false);
+  const failed = state === "failed" || contentFailed;
+  const loading = state === "loading" && !contentFailed;
   useEffect(() => {
     if (!loading) return;
     const timer = setTimeout(() => setState("revealed"), FRAME_PAINT_TIMEOUT_MS);
@@ -407,6 +424,7 @@ function LoadingFrameSlot({
       ),
     onFailed: () =>
       setState((current) => (current === "loading" || current === "revealed" ? "failed" : current)),
+    onContentFailed: setContentFailed,
   }).current;
   return (
     <div data-artifact-frame-slot="" aria-busy={loading} className={cn("relative", className)}>
@@ -419,7 +437,7 @@ function LoadingFrameSlot({
           <PreviewLoading fill />
         </div>
       ) : null}
-      {state === "failed" ? (
+      {failed ? (
         <div
           role="alert"
           className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface p-4 text-center text-sm text-fg-muted"

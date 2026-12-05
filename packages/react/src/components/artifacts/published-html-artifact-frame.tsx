@@ -65,6 +65,12 @@ export type PublishedHtmlArtifactFrameProps = {
    * announced itself. Reloading the frame tries again.
    */
   onFailed?: () => void;
+  /**
+   * The document reported (`opengeni.preview.failed`, see `inlineHtmlDocument`)
+   * that it hit an error and shows nothing (`true`), or that it shows
+   * something again (`false`).
+   */
+  onContentFailed?: (failed: boolean) => void;
   theme?: "light" | "dark";
   title: string;
   className?: string;
@@ -141,6 +147,8 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   onPaintedRef.current = props.onPainted;
   const onFailedRef = useRef(props.onFailed);
   onFailedRef.current = props.onFailed;
+  const onContentFailedRef = useRef(props.onContentFailed);
+  onContentFailedRef.current = props.onContentFailed;
   const paintedRef = useRef(false);
   // Once per document: new HTML is a new page that has not painted yet.
   const paintedHtmlRef = useRef(props.html);
@@ -153,7 +161,10 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
     paintedRef.current = true;
     onPaintedRef.current?.();
   }).current;
-  const listensForHeight = props.autoHeight === true || props.onPainted !== undefined;
+  const listensForHeight =
+    props.autoHeight === true ||
+    props.onPainted !== undefined ||
+    props.onContentFailed !== undefined;
   const height =
     reportedHeight === undefined
       ? undefined
@@ -161,11 +172,12 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   useEffect(() => {
     if (!listensForHeight) return;
     const receive = (event: MessageEvent) => {
-      if (
-        event.source !== frameRef.current?.contentWindow ||
-        event.data?.type !== "opengeni.preview.height"
-      )
+      if (event.source !== frameRef.current?.contentWindow) return;
+      if (event.data?.type === "opengeni.preview.failed") {
+        if (typeof event.data.failed === "boolean") onContentFailedRef.current?.(event.data.failed);
         return;
+      }
+      if (event.data?.type !== "opengeni.preview.height") return;
       const value = event.data.height;
       if (typeof value !== "number" || !Number.isFinite(value)) return;
       setHeight(value);

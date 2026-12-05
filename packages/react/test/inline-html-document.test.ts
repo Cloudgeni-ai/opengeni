@@ -25,3 +25,11 @@ test("inline visuals report their height before the helpers' CDN scripts, so slo
   expect(reporter).toBeLessThan(firstCdnScript);
   expect(html.endsWith("</body></html>")).toBe(true);
 });
+
+test("inline visuals listen for their own failures before the fragment runs", () => {
+  const html = inlineHtmlDocument('<div id="chart"></div><script>d3.select("#chart")</script>');
+  const reporter = html.indexOf("opengeni.preview.failed");
+  expect(reporter).toBeGreaterThan(-1);
+  expect(reporter).toBeLessThan(html.indexOf("</head>"));
+  expect(reporter).toBeLessThan(html.indexOf('<div id="chart">'));
+});

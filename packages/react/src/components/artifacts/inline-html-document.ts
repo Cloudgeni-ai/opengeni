@@ -14,7 +14,9 @@ export function inlineHtmlDocument(fragment: string): string {
   return (
     '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>' +
     VISUALIZATION_CSS +
-    "</style><style>html,body{margin:0;min-height:0}body{padding:16px;box-sizing:border-box}</style></head><body>" +
+    "</style><style>html,body{margin:0;min-height:0}body{padding:16px;box-sizing:border-box}</style>" +
+    FAILURE_REPORTER +
+    "</head><body>" +
     fragment +
     `<script>
 (()=>{
@@ -32,3 +34,26 @@ export function inlineHtmlDocument(fragment: string): string {
     "</body></html>"
   );
 }
+
+/**
+ * Tells the host when the visual failed: a script error, a rejected promise
+ * or a resource that did not load, or a page still loading after 15 s (the
+ * host's `FRAME_PAINT_TIMEOUT_MS`, for a CDN that never answers), while the
+ * page shows nothing (no text and no media or controls). The host then shows
+ * its failure state with Retry instead of an empty frame, and hides it again
+ * if the page draws something later; a visual that still draws something
+ * stays as it is. It runs first, so it hears the fragment's own errors.
+ */
+const FAILURE_REPORTER = `<script>
+(()=>{
+  let failed=false,shown=false,timer=0;
+  const blank=()=>{const body=document.body;return !body||(!body.innerText.trim()&&!body.querySelector('img,svg,canvas,video,iframe,object,embed,input,select,textarea,button'))};
+  const report=()=>{const value=failed&&blank();if(value!==shown){shown=value;parent.postMessage({type:'opengeni.preview.failed',failed:value},'*')}};
+  const check=()=>{if(!failed||document.readyState!=='complete')return;clearTimeout(timer);timer=setTimeout(report)};
+  const fail=()=>{failed=true;check()};
+  addEventListener('error',fail,true);
+  addEventListener('unhandledrejection',fail);
+  addEventListener('load',()=>{new MutationObserver(check).observe(document.body,{childList:true,subtree:true,characterData:true});check()});
+  setTimeout(()=>{if(document.readyState!=='complete'){failed=true;report()}},15000);
+})();
+</script>`;
