@@ -37,9 +37,10 @@ export function inlineHtmlDocument(fragment: string): string {
 
 /**
  * Tells the host when the visual failed: a script error, a rejected promise
- * or a script that did not load, or a page still loading after 15 s (the
- * host's `FRAME_PAINT_TIMEOUT_MS`, for a CDN that never answers), while the
- * page shows nothing (no text, media, controls, shadow DOM or painted box).
+ * or a script that did not load, or a page still loading after 12 s (a CDN
+ * that never answers; before the host's 15 s `FRAME_PAINT_TIMEOUT_MS`
+ * reveals the frame), while the page shows nothing (no text, drawn SVG,
+ * media, controls, shadow DOM or painted box).
  * The host then shows its failure state with Retry instead of an empty frame,
  * and hides it again if the page draws something later; a visual that still
  * draws something stays as it is. Each load posts its state once, so a
@@ -50,13 +51,13 @@ const FAILURE_REPORTER = `<script>
 (()=>{
   let failed=false,shown,timer=0;
   const drawn=el=>{if(el.shadowRoot)return true;const box=el.getBoundingClientRect();if(!box.width||!box.height)return false;const style=getComputedStyle(el);return style.backgroundImage!=='none'||!/^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(style.backgroundColor)};
-  const blank=()=>{const body=document.body;return !body||(!body.innerText.trim()&&!body.querySelector('img,svg,canvas,video,iframe,object,embed,input,select,textarea,button')&&![...body.querySelectorAll('*')].some(drawn))};
+  const blank=()=>{const body=document.body;return !body||(!body.querySelector('img,svg *,canvas,video,iframe,object,embed,input,select,textarea,button')&&!body.innerText.trim()&&![...body.querySelectorAll('*')].some(drawn))};
   const report=()=>{const value=failed&&blank();if(value!==shown){shown=value;parent.postMessage({type:'opengeni.preview.failed',failed:value},'*')}};
-  const check=()=>{if(!failed||document.readyState!=='complete')return;clearTimeout(timer);timer=setTimeout(report)};
+  const check=()=>{if(!failed||document.readyState!=='complete'||timer)return;timer=setTimeout(()=>{timer=0;report()},250)};
   const fail=event=>{if(event.type==='error'&&event.target!==window&&!(event.target instanceof HTMLScriptElement))return;failed=true;check()};
   addEventListener('error',fail,true);
   addEventListener('unhandledrejection',fail);
   addEventListener('load',()=>{new MutationObserver(check).observe(document.body,{childList:true,subtree:true,characterData:true});report()});
-  setTimeout(()=>{if(document.readyState!=='complete'){failed=true;report()}},15000);
+  setTimeout(()=>{if(document.readyState!=='complete'){failed=true;report()}},12000);
 })();
 </script>`;

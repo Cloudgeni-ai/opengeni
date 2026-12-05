@@ -33,3 +33,97 @@ test("inline visuals listen for their own failures before the fragment runs", ()
   expect(reporter).toBeLessThan(html.indexOf("</head>"));
   expect(reporter).toBeLessThan(html.indexOf('<div id="chart">'));
 });
+
+/** Runs the failure reporter against a stand-in page and records its reports. */
+function runFailureReporter() {
+  const html = inlineHtmlDocument("");
+  const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((match) => match[1]!)
+    .find((script) => script.includes("opengeni.preview.failed"))!;
+  const listeners = new Map<string, (event: { type: string; target?: unknown }) => void>();
+  const timers: Array<() => void> = [];
+  let mutated = () => {};
+  const page = { text: "", drawn: false };
+  const window = {};
+  class HTMLScriptElement {}
+  const body = {
+    get innerText() {
+      return page.text;
+    },
+    querySelector: () => (page.drawn ? {} : null),
+    querySelectorAll: () => [],
+  };
+  const document = { readyState: "loading", body };
+  const reports: boolean[] = [];
+  new Function(
+    "addEventListener",
+    "document",
+    "parent",
+    "getComputedStyle",
+    "MutationObserver",
+    "setTimeout",
+    "clearTimeout",
+    "window",
+    "HTMLScriptElement",
+    source,
+  )(
+    (type: string, listener: (event: { type: string }) => void) => listeners.set(type, listener),
+    document,
+    { postMessage: (data: { failed: boolean }) => reports.push(data.failed) },
+    () => ({}),
+    class {
+      constructor(callback: () => void) {
+        mutated = callback;
+      }
+      observe() {}
+    },
+    (callback: () => void, delay: number) => (delay >= 12_000 ? 0 : timers.push(callback)),
+    () => {},
+    window,
+    HTMLScriptElement,
+  );
+  return {
+    reports,
+    page,
+    error: (target: unknown = window) => listeners.get("error")!({ type: "error", target }),
+    scriptFailed: () => listeners.get("error")!({ type: "error", target: new HTMLScriptElement() }),
+    load() {
+      document.readyState = "complete";
+      listeners.get("load")!({ type: "load" });
+    },
+    mutate() {
+      mutated();
+      for (const timer of timers.splice(0)) timer();
+    },
+  };
+}
+
+test("the failure reporter flags a blank failed visual, clears it once it draws, and ignores image errors", () => {
+  const fine = runFailureReporter();
+  fine.load();
+  // Each document says where it stands once, so a re-created frame clears an
+  // earlier failure.
+  expect(fine.reports).toEqual([false]);
+  // A broken image is not a failed visual.
+  fine.error({ tagName: "IMG" });
+  fine.mutate();
+  expect(fine.reports).toEqual([false]);
+
+  // The library script did not load, and the code using it threw.
+  const broken = runFailureReporter();
+  broken.scriptFailed();
+  broken.error();
+  broken.load();
+  expect(broken.reports).toEqual([true]);
+  // It drew something after all (a slow library arrived).
+  broken.page.text = "Revenue";
+  broken.mutate();
+  expect(broken.reports).toEqual([true, false]);
+
+  // A visual that errors but still shows something stays as it is.
+  const partial = runFailureReporter();
+  partial.page.drawn = true;
+  partial.error();
+  partial.load();
+  expect(partial.reports).toEqual([false]);
+});
