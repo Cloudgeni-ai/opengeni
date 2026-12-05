@@ -1108,9 +1108,6 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     with no sandboxes is usually given up before this fires and raises
     `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
     slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
-    draining host that holds no sandboxes never fires it: going away is
-    how its drain ends, as when the leader removes a host it emptied
-    (shrinking), whose instance's deletion outlasts the minute. A
     planned reboot that keeps a host holding sandboxes away for over about
     80 seconds fires it too; silence it for planned maintenance.
   - `OpenGeniComputeFleetFull`: the host group is at its maximum size

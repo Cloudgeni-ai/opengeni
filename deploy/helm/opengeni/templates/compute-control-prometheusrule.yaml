@@ -234,20 +234,8 @@ spec:
             user_impact: 'Chats whose sandboxes sleep on this host wait for them to wake, or fail when the wait runs out.'
             next_step: 'Check the host''s free memory and sandboxes on the compute dashboard; drain it or add hosts so its sandboxes can move.'
         - alert: OpenGeniComputeHostUnreachable
-          # A draining host that holds no sandboxes going silent is the
-          # planned end of a drain (the leader removing a host it emptied,
-          # or an operator deleting one): the leader gives it up as removed,
-          # nobody waits for it, and nothing is paged.
           expr: |
-            (
-              max by (host_name) (compute_fleet_host_renewal_age_seconds{ {{- $scope }}}) > 20
-            )
-            unless on (host_name)
-            (
-              max by (host_name) (compute_fleet_host_info{ {{- $scope }},state="draining"})
-              and on (host_name)
-              max by (host_name) (compute_fleet_host_sandboxes{ {{- $scope }}}) == 0
-            )
+            max by (host_name) (compute_fleet_host_renewal_age_seconds{ {{- $scope }}}) > 20
           for: 1m
           # The leader gives a silent host up within give_up_after and its
           # series goes, which would resolve the alert before Alertmanager's
@@ -256,7 +244,7 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: 'A compute host has not renewed its 30-second lease for over 20 seconds, for a minute: its agent is stuck or the host is cut off from the control service. The leader waits for a host holding sandboxes for its give-up time (give_up_after) before giving it up; the alert keeps firing for 15 minutes after the host is given up or recovers. A draining host holding no sandboxes, such as one the leader removes, does not fire it.'
+            summary: 'A compute host has not renewed its 30-second lease for over 20 seconds, for a minute: its agent is stuck or the host is cut off from the control service. The leader waits for a host holding sandboxes for its give-up time (give_up_after) before giving it up; the alert keeps firing for 15 minutes after the host is given up or recovers.'
             headline: 'Compute host {{ "{{ $labels.host_name }}" }} unreachable'
             value: '{{ "{{ printf `%.0f` $value }}" }}s since a renewal'
             user_impact: 'Its sandboxes do not answer; if it stays silent, its VMs stop and lose their running programs.'

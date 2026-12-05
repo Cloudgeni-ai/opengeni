@@ -788,68 +788,6 @@ describe("compute alerts", () => {
         fires: [],
       },
       {
-        // Staging, 5 Dec 2026: the leader removed a host it had drained and
-        // emptied, and its instance going away paged as unreachable.
-        name: "a draining host holding no sandboxes going silent, as one removed does",
-        series: [
-          {
-            series: `compute_fleet_host_renewal_age_seconds{${own},pod="a",host_name="h1"}`,
-            values: "1x10 30x10",
-          },
-          {
-            series: `compute_fleet_host_info{${own},pod="a",host_name="h1",state="draining"}`,
-            values: "1x20",
-          },
-          {
-            series: `compute_fleet_host_sandboxes{${own},pod="a",host_name="h1"}`,
-            values: "0x20",
-          },
-        ],
-        alert: "OpenGeniComputeHostUnreachable",
-        at: "7m",
-        fires: [],
-      },
-      {
-        name: "a draining host still holding sandboxes going silent",
-        series: [
-          {
-            series: `compute_fleet_host_renewal_age_seconds{${own},pod="a",host_name="h1"}`,
-            values: "1x10 30x10",
-          },
-          {
-            series: `compute_fleet_host_info{${own},pod="a",host_name="h1",state="draining"}`,
-            values: "1x20",
-          },
-          {
-            series: `compute_fleet_host_sandboxes{${own},pod="a",host_name="h1"}`,
-            values: "2x20",
-          },
-        ],
-        alert: "OpenGeniComputeHostUnreachable",
-        at: "7m",
-        fires: [{ labels: { host_name: "h1" }, value: 30 }],
-      },
-      {
-        name: "a live host holding no sandboxes going silent",
-        series: [
-          {
-            series: `compute_fleet_host_renewal_age_seconds{${own},pod="a",host_name="h1"}`,
-            values: "1x10 30x10",
-          },
-          {
-            series: `compute_fleet_host_info{${own},pod="a",host_name="h1",state="live"}`,
-            values: "1x20",
-          },
-          {
-            series: `compute_fleet_host_sandboxes{${own},pod="a",host_name="h1"}`,
-            values: "0x20",
-          },
-        ],
-        alert: "OpenGeniComputeHostUnreachable",
-        at: "7m",
-        fires: [{ labels: { host_name: "h1" }, value: 30 }],
-      },
-      {
         name: "another release's host silent",
         series: [
           {
