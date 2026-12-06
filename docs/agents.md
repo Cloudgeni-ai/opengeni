@@ -716,7 +716,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | --- | --- | --- | --- |
 | Triage | Sorts new issues and reports | Bug fixer | A GitHub issue opens; a new message in a Slack channel; a Linear issue is created |
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
-| PR reviewer | Reviews pull requests | None | A pull request opens or is ready for review; someone on the team mentions it on a pull request (one click) |
+| PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 120 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
 | Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |

@@ -292,6 +292,13 @@ export const EVENT_TRIGGER_TYPES_MAX = 32;
 export const EVENT_TRIGGER_CONDITIONS_MAX = 16;
 export const DEFAULT_EVENT_RUNS_PER_HOUR = 30;
 export const MAX_EVENT_RUNS_PER_HOUR = 1000;
+/** The longest quiet period an automation may wait for before an event run. */
+export const MAX_EVENT_QUIET_SECONDS = 900;
+/**
+ * A quiet period never holds a run back longer than this many times its
+ * length after the first event, so a steady stream of events still runs.
+ */
+export const EVENT_QUIET_MAX_WAIT_FACTOR = 3;
 /** Raw delivery bodies are deleted after this many days; delivery rows stay. */
 export const EVENT_DELIVERY_BODY_RETENTION_DAYS = 7;
 /** Normalized events and delivery rows are deleted after this many days. */
@@ -1164,6 +1171,19 @@ export const ScheduledTaskEventsInput = /* @__PURE__ */ defineSchema(() =>
       maxRunsPerHour: z.number().int().min(1).max(MAX_EVENT_RUNS_PER_HOUR).optional(),
       /** Finish the automation after its first run, whichever trigger fires first. */
       once: z.boolean().optional(),
+      /**
+       * One run per subject (a pull request, an issue, a thread): events
+       * about different subjects start separate runs, and a subject's next
+       * run waits while the chat of its previous run is still working.
+       */
+      runPerSubject: z.boolean().optional(),
+      /**
+       * Start a run only once no new event about it has arrived for this many
+       * seconds (and at the latest three times this after the first), so a
+       * burst becomes one run. Null keeps the default: a few seconds after the
+       * first event.
+       */
+      quietSeconds: z.number().int().min(0).max(MAX_EVENT_QUIET_SECONDS).nullable().optional(),
     })
     .strict(),
 );
@@ -1175,6 +1195,10 @@ export const ScheduledTaskEvents = /* @__PURE__ */ defineSchema(() =>
     triggers: z.array(EventTrigger),
     maxRunsPerHour: z.number().int(),
     once: z.boolean(),
+    /** Events about different subjects start separate runs. Absent from older servers. */
+    runPerSubject: z.boolean().default(false),
+    /** The quiet period before a run, in seconds; null is the default settle delay. */
+    quietSeconds: z.number().int().nullable().default(null),
     /** When a once-automation finished. */
     completedAt: Timestamp.nullable(),
     /** When the storm guard last held events back; null when it is not holding any. */

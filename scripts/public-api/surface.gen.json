@@ -13220,6 +13220,8 @@
         "$.instructions": "string!",
         "$.name": "string!",
         "$.oneClick": "boolean?",
+        "$.quietSeconds": "integer?",
+        "$.runPerSubject": "boolean?",
         "$.schedule": "ref(AutomationTemplateSchedule)! null",
         "$.triggers": "array!",
         "$.triggers[]": "ref(AutomationTemplateTrigger)"
@@ -13760,6 +13762,8 @@
         "$.events": "object?",
         "$.events.maxRunsPerHour": "integer?",
         "$.events.once": "boolean?",
+        "$.events.quietSeconds": "integer? null",
+        "$.events.runPerSubject": "boolean?",
         "$.events.triggers": "array!",
         "$.events.triggers[]": "ref(EventTriggerInput)",
         "$.fields": "array? null",
@@ -15982,7 +15986,7 @@
         "input"
       ],
       "shape": {
-        "$": "enum=[\"\\\"builtin:agents\\\"\",\"\\\"builtin:document-parsing\\\"\",\"\\\"builtin:documents\\\"\",\"\\\"builtin:event-triggers\\\"\",\"\\\"builtin:opengeni-client\\\"\",\"\\\"builtin:opengeni-documents\\\"\",\"\\\"builtin:opengeni-help\\\"\",\"\\\"builtin:opengeni-presentations\\\"\",\"\\\"builtin:opengeni-projects\\\"\",\"\\\"builtin:opengeni-schedules\\\"\",\"\\\"builtin:opengeni-secrets\\\"\",\"\\\"builtin:opengeni-sites\\\"\",\"\\\"builtin:opengeni-skills\\\"\",\"\\\"builtin:opengeni-spreadsheets\\\"\",\"\\\"builtin:opengeni-video-generation\\\"\",\"\\\"builtin:opengeni-visualize\\\"\",\"\\\"builtin:presentations\\\"\",\"\\\"builtin:projects\\\"\",\"\\\"builtin:schedules\\\"\",\"\\\"builtin:secrets\\\"\",\"\\\"builtin:sites\\\"\",\"\\\"builtin:skill-management\\\"\",\"\\\"builtin:spreadsheets\\\"\",\"\\\"builtin:video-generation\\\"\",\"\\\"builtin:visualize\\\"\"]"
+        "$": "enum=[\"\\\"builtin:agents\\\"\",\"\\\"builtin:code-review\\\"\",\"\\\"builtin:document-parsing\\\"\",\"\\\"builtin:documents\\\"\",\"\\\"builtin:event-triggers\\\"\",\"\\\"builtin:opengeni-client\\\"\",\"\\\"builtin:opengeni-documents\\\"\",\"\\\"builtin:opengeni-help\\\"\",\"\\\"builtin:opengeni-presentations\\\"\",\"\\\"builtin:opengeni-projects\\\"\",\"\\\"builtin:opengeni-schedules\\\"\",\"\\\"builtin:opengeni-secrets\\\"\",\"\\\"builtin:opengeni-sites\\\"\",\"\\\"builtin:opengeni-skills\\\"\",\"\\\"builtin:opengeni-spreadsheets\\\"\",\"\\\"builtin:opengeni-video-generation\\\"\",\"\\\"builtin:opengeni-visualize\\\"\",\"\\\"builtin:presentations\\\"\",\"\\\"builtin:projects\\\"\",\"\\\"builtin:schedules\\\"\",\"\\\"builtin:secrets\\\"\",\"\\\"builtin:sites\\\"\",\"\\\"builtin:skill-management\\\"\",\"\\\"builtin:spreadsheets\\\"\",\"\\\"builtin:video-generation\\\"\",\"\\\"builtin:visualize\\\"\"]"
       }
     },
     "CancelBillingSubscriptionRequest": {
@@ -30862,6 +30866,8 @@
         "$.completedAt": "string! null",
         "$.maxRunsPerHour": "integer!",
         "$.once": "boolean!",
+        "$.quietSeconds": "integer! null",
+        "$.runPerSubject": "boolean!",
         "$.throttledSince": "string! null",
         "$.triggers": "array!",
         "$.triggers[]": "ref(EventTrigger)"
@@ -30875,6 +30881,8 @@
         "$": "object",
         "$.maxRunsPerHour": "integer?",
         "$.once": "boolean?",
+        "$.quietSeconds": "integer? null",
+        "$.runPerSubject": "boolean?",
         "$.triggers": "array!",
         "$.triggers[]": "ref(EventTriggerInput)"
       }

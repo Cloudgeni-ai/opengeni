@@ -3689,8 +3689,9 @@ auto-installs, and reuses source preview/pinned installation. Popular/trending
 feeds are excluded.
 
 Existing library installations remain manageable; uninstalled legacy entries
-are unadvertised. `bundled_default_skills` includes document parsing independently
-of editable-artifact tools.
+are unadvertised. `bundled_default_skills` includes document parsing and the
+`code-review` guide (adapted from OpenAI Codex's Apache-2.0 review rubric, see its
+`SOURCES.md`) independently of editable-artifact tools.
 
 Plugin marketplace discovery uses `scripts/refresh-plugin-catalog.ts` →
 `data/catalog/plugins-snapshot.json` → the workspace-authorized capabilities
