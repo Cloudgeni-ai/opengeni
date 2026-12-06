@@ -246,3 +246,32 @@ test("catalog fallback uses its incoming runtime Secret and non-hook Jobs keep o
     noApi.some((item) => /-(migrate|catalog-import)-(config|runtime)$/.test(item.metadata.name)),
   ).toBe(false);
 });
+
+test("an SMTP relay boots from chart config, with its password only in the runtime Secret", async () => {
+  const relay = {
+    OPENGENI_MANAGED_EMAIL_DELIVERY: "smtp",
+    OPENGENI_SMTP_HOST: "smtp-relay.mail.svc.cluster.local",
+    OPENGENI_SMTP_TLS_MODE: "starttls",
+    OPENGENI_SMTP_USERNAME: "opengeni",
+    OPENGENI_EMAIL_FROM: "Example <no-reply@example.test>",
+  };
+  const password = "fixture-relay-password";
+  const resources = await render({
+    config: { ...managed, ...relay },
+    secret: { create: true, stringData: { OPENGENI_SMTP_PASSWORD: password } },
+  });
+  const live = new Map(resources.map((item) => [key(item), item]));
+  const migrate = resources.find(
+    (item) => item.kind === "Job" && item.metadata.name.endsWith("-migrate"),
+  )!;
+
+  const settings = getSettings(environment(migrate.spec!.template.spec.containers[0]!, live));
+
+  expect(settings.managedEmailDelivery).toBe("smtp");
+  expect(settings.smtpHost).toBe(relay.OPENGENI_SMTP_HOST);
+  expect(settings.smtpPassword).toBe(password);
+  expect(settings.resendApiKey).toBeUndefined();
+  for (const resource of resources.filter((item) => item.kind !== "Secret")) {
+    expect(JSON.stringify(resource)).not.toContain(password);
+  }
+});
