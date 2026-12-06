@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
 
 /**
@@ -144,7 +145,9 @@ export async function collectSessionSkillSets(
       });
     } catch (error) {
       // 23503: a session this transaction's row security hides still names it.
-      if ((error as { code?: unknown }).code !== "23503") throw error;
+      // The driver error arrives wrapped by the query builder, so the SQLSTATE
+      // is read through its causes.
+      if (nestedPostgresSqlState(error) !== "23503") throw error;
     }
   }
   return deleted;
