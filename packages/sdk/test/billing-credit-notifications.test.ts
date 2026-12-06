@@ -85,4 +85,16 @@ test("billing alert SDK methods retain selected organization, exact verbs and mi
       UpdateBillingAlertSettingsRequest.safeParse({ ...settings, lowBalanceThresholdMicros: bad })
         .success,
     ).toBe(false);
+  // Each setting can change alone; the account is always named.
+  expect(
+    UpdateBillingAlertSettingsRequest.safeParse({ accountId, unusualSpendAlertsEnabled: false })
+      .success,
+  ).toBe(true);
+  expect(
+    UpdateBillingAlertSettingsRequest.safeParse({ unusualSpendAlertsEnabled: false }).success,
+  ).toBe(false);
+  expect(
+    UpdateBillingAlertSettingsRequest.safeParse({ ...settings, unusualSpendAlertsEnabled: 1 })
+      .success,
+  ).toBe(false);
 });
