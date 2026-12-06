@@ -1577,6 +1577,15 @@ maintenance disposition, while installations with no suspect population can appl
 the bounded rolling path. Child lifecycle remains child lifecycle—the root id is attribution
 context, not permission to settle a root run.
 Execution IDs on usage rows are validated soft references: deletion never rewrites the frozen fact.
+A model call can still settle after its chat was deleted (a fenced attempt, or one that outlived its
+stopped turn). Deleting a chat records the sessions it removed, with their root and audience (owner
+and Site viewer) but no content, in `deleted_sessions`, and their turns, with the funding origin and
+initiating person each was admitted with, in `deleted_session_turns`. Such usage still names its
+session: the usage trigger accepts a session the workspace deleted and a turn recorded with it, keeps
+the attempt id as given, and refuses any other unknown session or turn as before. Its charge is billed
+under the recorded turn's origin and initiator, those rows stay visible to the deleted chat's
+audience, and host export takes the root recorded at deletion. A deleted session's id is retired:
+creating a session with that id is refused like an id in use.
 The usage trigger locks the workspace before the session, turn, and attempt, matching lifecycle
 writers. Rolling migration 0541 repairs this ordering without changing validation or retained facts.
 Usage field limits are enforced only when the optional usage export is enabled; an unrepresentable

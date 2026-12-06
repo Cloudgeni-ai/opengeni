@@ -485,6 +485,7 @@ import {
   CreditDebitAttribution,
   creditDebitAttributionMetadata,
   currentCreditDebitAttribution,
+  turnBillingFacts,
 } from "./credit-debit-attribution";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
@@ -7641,12 +7642,11 @@ async function resolveUsageOrigin(
         ? attribution.turnId
         : null;
   if (turnId && input.workspaceId && USAGE_ORIGIN_TURN_ID.test(turnId)) {
-    const [turn] = await rawRows<{ billingOrigin: string | null }>(
-      scopedDb,
-      sql`SELECT billing_origin AS "billingOrigin" FROM session_turns
-        WHERE account_id=${input.accountId}::uuid AND workspace_id=${input.workspaceId}::uuid
-          AND id=${turnId}::uuid`,
-    );
+    const turn = await turnBillingFacts(scopedDb, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      turnId,
+    });
     if (turn) return storedBillingOrigin(turn.billingOrigin);
   }
   return ambientBillingOrigin() ?? "app";
@@ -25213,7 +25213,21 @@ function isSessionChannelFkViolation(error: unknown): boolean {
   );
 }
 
-function translateSessionCreateError(error: unknown): never {
+/**
+ * A requested id this workspace deleted stays retired (1871's trigger on
+ * sessions): its deletion record keeps the deleted chat's audience for that
+ * chat's usage, so a new session under the same id would share it.
+ */
+function isRetiredSessionIdViolation(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "23505" &&
+    safeDatabaseErrorFacts(error).constraint === "deleted_sessions_pkey"
+  );
+}
+
+function translateSessionCreateError(error: unknown, requestedSessionId?: string): never {
+  if (requestedSessionId && isRetiredSessionIdViolation(error))
+    throw new SessionIdConflictError(requestedSessionId);
   const connectionFailure = sessionCreateConnectionSelectionFailure(error);
   if (connectionFailure) throw connectionFailure;
   throw error;
@@ -34904,7 +34918,7 @@ export async function createSession(db: Database, input: SessionCreateInput): Pr
         ),
     );
   } catch (error) {
-    return translateSessionCreateError(error);
+    return translateSessionCreateError(error, input.requestedSessionId);
   }
   if (result.denied) {
     // Throw only after withRlsContext's outer transaction commits the denial.
@@ -34941,7 +34955,7 @@ export async function createSessionWithIdempotencyKeyResult(
         ),
     );
   } catch (error) {
-    return translateSessionCreateError(error);
+    return translateSessionCreateError(error, input.requestedSessionId);
   }
 }
 
@@ -35801,6 +35815,37 @@ export async function deleteSessionTreeIfQuiescent(
                 inArray(schema.sessionSkillColumns.id, sessionIds),
               ),
             );
+          // Record which sessions leave, with their audience, and their turns,
+          // with the origin and person each was admitted for. A model call of
+          // this tree that is still finishing (a fenced attempt, or one that
+          // outlived its stopped turn) settles after this commit; its usage
+          // and charge still name these sessions, the usage ledger admits
+          // them only through this record (1871, 1872), and the charge is
+          // billed by the recorded turn. Deleted ids are never reused, so a
+          // record never exists yet.
+          await tx.execute(sql`
+            insert into deleted_sessions (account_id, workspace_id, session_id, root_session_id,
+              visibility, owner_organization_membership_id, owner_subject_id, site_id,
+              site_access_root_id, site_viewer_principal, site_owner_subject_id)
+            select s.account_id, s.workspace_id, s.id, s.root_session_id,
+              s.visibility, s.owner_organization_membership_id, s.owner_subject_id, s.site_id,
+              s.site_access_root_id, s.site_viewer_principal, s.site_owner_subject_id
+            from sessions s
+            where s.workspace_id = ${input.workspaceId}
+              and s.root_session_id = ${input.sessionId}
+          `);
+          await tx.execute(sql`
+            insert into deleted_session_turns (account_id, workspace_id, session_id, turn_id,
+              billing_origin, initiating_human_subject_id)
+            select t.account_id, t.workspace_id, t.session_id, t.id,
+              t.billing_origin, t.initiating_human_subject_id
+            from session_turns t
+            where t.workspace_id = ${input.workspaceId}
+              and t.session_id in (${sql.join(
+                sessionIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})
+          `);
           const deleted = await tx
             .delete(schema.sessions)
             .where(
