@@ -35801,6 +35801,21 @@ export async function deleteSessionTreeIfQuiescent(
                 inArray(schema.sessionSkillColumns.id, sessionIds),
               ),
             );
+          // Record which sessions leave, with their audience. A model call of
+          // this tree that is still finishing (a fenced attempt, or one that
+          // outlived its stopped turn) settles after this commit; its usage
+          // and charge still name these sessions, and the usage ledger admits
+          // them only through this record (1871, 1872).
+          await tx.execute(sql`
+            insert into deleted_sessions (account_id, workspace_id, session_id, root_session_id,
+              visibility, owner_organization_membership_id, owner_subject_id)
+            select s.account_id, s.workspace_id, s.id, s.root_session_id,
+              s.visibility, s.owner_organization_membership_id, s.owner_subject_id
+            from sessions s
+            where s.workspace_id = ${input.workspaceId}
+              and s.root_session_id = ${input.sessionId}
+            on conflict (workspace_id, session_id) do nothing
+          `);
           const deleted = await tx
             .delete(schema.sessions)
             .where(

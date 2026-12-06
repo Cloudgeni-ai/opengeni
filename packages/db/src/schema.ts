@@ -5923,6 +5923,36 @@ export const sessionSkillSets = pgTable(
   }),
 );
 
+/**
+ * Sessions a workspace deleted: ids and root only, no content. A model call
+ * that settles after its chat was deleted still records its usage against
+ * the deleted session (1871_deleted_session_usage_identity).
+ */
+export const deletedSessions = pgTable(
+  "deleted_sessions",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    rootSessionId: uuid("root_session_id").notNull(),
+    visibility: text("visibility").notNull(),
+    ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
+    ownerSubjectId: text("owner_subject_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "deleted_sessions_pkey",
+      columns: [table.workspaceId, table.sessionId],
+    }),
+    workspaceAccount: foreignKey({
+      name: "deleted_sessions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  }),
+);
+
 export const organizationUserResourceGrants = pgTable(
   "organization_user_resource_grants",
   {
