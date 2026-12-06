@@ -2150,6 +2150,11 @@ later). It is independent of the allowlist layers: a workspace that follows its
 organization's allowlist keeps following it, and saving, deleting or following
 an allowlist never changes the switch. The model-policy `GET`, `PUT` and
 `DELETE` responses report it as `allowCreditModels`; `PUT` ignores the field if sent.
+The switch only applies where the deployment bills credits
+(`OPENGENI_BILLING_MODE=stripe` or `OPENGENI_USAGE_LIMITS_MODE=managed`). Elsewhere
+nothing spends credits, so it blocks nothing, the policy responses report
+`creditBilling: false`, and the Models page hides it. Models the deployment
+pays for, such as Amazon Bedrock, keep the cost `credits`.
 It is enforced everywhere the allowlists are: the API edges (422, naming
 credits), the omitted-model default, goal resume and continuation, and the
 worker's post-resolution gate, which classifies the frozen turn with the same

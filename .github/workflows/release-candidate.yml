@@ -989,6 +989,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           DESKTOP_IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop@${{ steps.desktop.outputs.digest }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           mkdir -p .release/charts .release/chart-proof
@@ -1000,7 +1001,8 @@ jobs:
               --output "$GITHUB_WORKSPACE/$chart_path" \
               --version "$RELEASE_VERSION" \
               --app-version "$RELEASE_VERSION" \
-              --desktop-image-ref "$DESKTOP_IMAGE_REF"
+              --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+              --deployment-revision "$SOURCE_SHA"
           )
           chart_bytes_sha256="$(sha256sum "$chart_path" | awk '{print $1}')"
           (
@@ -1010,7 +1012,8 @@ jobs:
               --output "$GITHUB_WORKSPACE/.release/chart-proof/opengeni.tgz" \
               --version "$RELEASE_VERSION" \
               --app-version "$RELEASE_VERSION" \
-              --desktop-image-ref "$DESKTOP_IMAGE_REF"
+              --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+              --deployment-revision "$SOURCE_SHA"
           )
           cmp "$chart_path" .release/chart-proof/opengeni.tgz
           helm lint "$chart_path"
@@ -1021,6 +1024,12 @@ jobs:
           helm show values "$chart_path" > .release/chart-proof/values.yaml
           grep -qxF "  imageRef: \"${DESKTOP_IMAGE_REF}\"" .release/chart-proof/values.yaml || {
             echo "packaged chart desktop.imageRef is not this candidate's desktop image ${DESKTOP_IMAGE_REF}" >&2
+            exit 1
+          }
+          # Release gate: the chart's default deployment revision is the source
+          # commit the candidate web bundle bakes, so tabs never reload for skew.
+          grep -qxF "  OPENGENI_DEPLOYMENT_REVISION: \"${SOURCE_SHA}\"" .release/chart-proof/values.yaml || {
+            echo "packaged chart config.OPENGENI_DEPLOYMENT_REVISION is not this candidate's source ${SOURCE_SHA}" >&2
             exit 1
           }
           echo "Desktop pin: \`${DESKTOP_IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"

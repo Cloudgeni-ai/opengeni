@@ -108,6 +108,10 @@ config:
   # Comma-separated exact hosts, optionally host:port, allowed to resolve privately.
   # Example: "admin-api.example.com:443,auth.example.com:8443". No wildcards or URLs.
   OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS: ""
+  # Must equal the source commit the web image was built from (its
+  # OPENGENI_DEPLOYMENT_REVISION build argument); otherwise every open tab
+  # reloads once after each deploy. Packaged release and canary charts set
+  # this to their source commit; "dev" is only the unpackaged-checkout default.
   OPENGENI_DEPLOYMENT_REVISION: dev
   OPENGENI_API_HOST: 0.0.0.0
   OPENGENI_API_PORT: "8000"

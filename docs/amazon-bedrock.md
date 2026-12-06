@@ -54,6 +54,12 @@ A `bedrock/<profile id>` default works without listing it in
 `OPENGENI_BEDROCK_MODELS`. Workspace and organization model access policy
 applies to Bedrock models like any other deployment model.
 
+When `OPENGENI_OPENAI_ALLOWED_MODELS` names any `bedrock/` model, it bounds
+what discovery adds: people can choose only the Bedrock models it names, the
+default and the ids in `OPENGENI_BEDROCK_MODELS`. Discovery then only supplies
+application profile names and the models they copy. Without a `bedrock/` entry
+in the allowed list, every model discovery finds is offered.
+
 ## AWS identity on EKS
 
 Credentials come from the AWS SDK default chain, in its order: environment
@@ -138,17 +144,20 @@ identity (IAM principal) allocation data**. For an assumed role it is the sessio
 ARN, including the session name
 ([AWS](https://aws.amazon.com/blogs/aws-cloud-financial-management/track-amazon-bedrock-costs-by-caller-identity-with-iam-based-cost-allocation/)).
 
-With `OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN` set, the worker assumes that role
-from the pod role for each person and signs their requests with it, so each
+With `OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN` set, the worker and API assume that
+role from the pod role for each person and sign their requests with it, so each
 request shows as
 `arn:aws:sts::<account id>:assumed-role/<role name>/og-user-<user id>`. The
 session name is `og-` and the person's stable Opengeni user id, never their
 email; an id too long for STS's 64-character limit is replaced by a digest of
 it. Sessions last an hour (the role-chaining limit) and are renewed before they
-expire. Agent turns and chat titles a person started are attributed to them;
-other model calls, and work started by no person (such as scheduled runs
-without an initiating human), use the pod role. Converse `requestMetadata` is not used: it reaches
-invocation logs, not CUR.
+expire. Everything a person started is attributed to them: their agent turns
+(including context compaction), the chat titles those turns generate, and
+model calls they make through the API, including an agent's calls during
+their turn. Work started by no person (such as scheduled runs without an
+initiating human, or calls with an API key or service account) uses the pod
+role. Converse `requestMetadata` is not used: it reaches invocation logs, not
+CUR.
 
 The attribution role carries the same `InvokeClaude` and `InvokeErgo`
 statements as above. Its

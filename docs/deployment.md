@@ -1119,10 +1119,10 @@ built-in person, who can start Only me chats in the Local workspace like a
 signed-in person on a managed install. Agents and delegated tokens cannot.
 
 Generated Kubernetes deployment plans default to one rolling `helm upgrade
---install`. Profiles whose durable dependencies live inside the Opengeni chart
-add the disabled-application revision only when the Helm release does not yet
-exist, so bootstrap can create Postgres/Temporal/NATS/object storage before the
-migration hook without turning every later release into an outage. Database migrations are forward-only: after a migration succeeds, stay on the
+--install`. When the Helm release does not yet exist they first install a
+revision without the application, so in-cluster Postgres/Temporal/NATS/object
+storage exist and the next revision's pre-upgrade Job migrates before API and
+worker pods start; later releases skip it, so it never causes an outage. Database migrations are forward-only: after a migration succeeds, stay on the
 new image and schema and fix forward.
 
 Failure behavior is intentionally uneven:
@@ -3262,6 +3262,38 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
+The packaged chart sets `config.OPENGENI_DEPLOYMENT_REVISION` to the release's
+source commit, which its web image bakes in. Leave it as packaged. If the
+server reports any other revision, such as the Opengeni version, every open tab
+reloads once after each deploy. For images you build yourself, set it to the
+value you passed as the web image's `OPENGENI_DEPLOYMENT_REVISION` build
+argument.
+
+The database migration Job is a post-install hook: it needs the chart's
+ServiceAccount and, with in-cluster dependencies, a running Postgres. A first
+install with `--wait` therefore waits for API and worker pods that can't become
+ready before the schema exists, and times out. Install the first revision
+without the application, then upgrade normally; the pre-upgrade Job migrates
+before any application pod starts, and later upgrades can use `--wait`:
+
+```bash
+helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni --create-namespace --version "$OPENGENI_VERSION" \
+  --set secret.existingSecret=opengeni-runtime \
+  --set api.enabled=false --set worker.enabled=false --set web.enabled=false \
+  --set relay.enabled=false --set artifactMaterializer.enabled=false \
+  --set artifactOutboxDispatcher.enabled=false --set terraformMcp.enabled=false \
+  --set migrations.enabled=false
+helm upgrade opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni --version "$OPENGENI_VERSION" \
+  --set secret.existingSecret=opengeni-runtime --wait --timeout 15m
+```
+
+Leaving `--wait` off the first install also works: the Job runs right after
+the resources are created, and the pods become ready once it finishes (they
+may restart until then). The deployment plans from `bun run deployment:stack`
+always bootstrap a new release in these two phases.
+
 Every migration declares `-- deployment-mode: rolling` or
 `-- deployment-mode: maintenance`. Rolling migrations apply while the previous
 release keeps serving; a maintenance migration needs every API, control and
@@ -3627,6 +3659,16 @@ that CA through a private ConfigMap/Secret before running
 `bun run deployment:temporal-values`. That database-to-Temporal-server TLS is
 separate from the Opengeni-to-Temporal client settings below.
 
+Every Opengeni database connection, including the managed sign-in (Better
+Auth) pool, reads `sslmode` as libpq does: `require` (and `prefer`) encrypts
+without verifying the server certificate, so it works on RDS without a CA;
+`verify-full` also verifies the certificate and host name against the
+authorities Bun trusts. Use `sslmode=require` with the Helm chart. `verify-full`
+against a private authority such as the RDS CA bundle needs that bundle in
+`NODE_EXTRA_CA_CERTS` of every pod that connects, and the chart's migration and
+catalog-import Jobs take no extra mounts. Do not put `sslrootcert` in the URL:
+the application pools would send it to the server as a setting.
+
 Budget PostgreSQL connections across processes, not just current activity:
 each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32) and
 a separate managed-auth pool (maximum 10); each worker has the default runtime
@@ -3965,9 +4007,10 @@ defaults are unchanged. It is installed only when a Kubernetes deployment
 contract explicitly selects `sandbox.backend=opensandbox`. The stack wrapper:
 
 - downloads exact upstream source commit
-  `88004c989e334ffd7811acbe193cddcd9014f14e` and verifies the source, CRD,
-  deterministic chart, and image digests from
-  `deploy/stacks/opensandbox-source.lock`;
+  `88004c989e334ffd7811acbe193cddcd9014f14e` and verifies the source archive,
+  CRDs, assembled chart files and image digests from
+  `deploy/stacks/opensandbox-source.lock`. The chart check covers file
+  contents only, so it reproduces with any tar, gzip or umask;
 - installs the official upstream controller/server chart into
   `opensandbox-system`, with sandbox CRs and Pods in `opensandbox`;
 - enables the controller's native metrics endpoint and installs a private
@@ -4457,8 +4500,9 @@ trusted proxy must append the address of the peer that connected to it, or
 overwrite the header with the original client address. A missing, short, or
 malformed chain falls back to the transport peer. Enable it only when firewall
 or network-policy rules prevent direct API access; with `networkPolicy.enabled`
-the chart's API NetworkPolicy admits only the ingress controller, web, and
-collector pods. `OPENGENI_API_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs or
+the chart's API NetworkPolicy admits only the ingress controller, web,
+Opengeni's own worker pods (agent turns call the API's built-in tool server),
+the app runtime and collector pods. `OPENGENI_API_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs or
 addresses, optional, requires a hop count) additionally honors the forwarded
 chain only when the transport peer is inside one of those ranges, for example
 the node/pod subnet the ingress controller runs in. Boot fails on a malformed
@@ -4926,6 +4970,11 @@ The AWS Terraform root lives at `deploy/terraform/aws`.
 It supports EKS, ECR, S3, AWS Secrets Manager, optional RDS PostgreSQL, and existing Postgres/Temporal endpoints. Use `deploy/helm/opengeni/values.aws-managed.example.yaml` as the non-secret Helm values shape.
 
 With `postgres.mode = "managed"`, the RDS security group admits PostgreSQL from the created VPC CIDR, or from the EKS cluster security group when the root runs in an existing VPC (`network.create_vpc = false`). Declare any other client, including pods on Karpenter or self-managed nodes and Security Groups for Pods, with `postgres.allowed_client_cidrs` and/or `postgres.allowed_security_group_ids`. Existing-VPC deployments upgrading from the old `10.0.0.0/8` rule should read the upgrade note in `deploy/terraform/aws/README.md` first.
+
+Connect to RDS with `?sslmode=require` on `OPENGENI_DATABASE_URL` and
+`OPENGENI_MIGRATIONS_DATABASE_URL`. Every Opengeni pool, managed sign-in
+included, then encrypts without needing the RDS CA bundle (see the managed
+PostgreSQL TLS notes above).
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can
 upload files to signed S3 URLs without per-application registration.

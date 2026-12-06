@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/publish-canary-chart.yml",
-      "sha256": "f22f7947ba4dcd9660e77b4ccf4bb77c7a0ca3fae1f54ab1bb4ecce756e31dab"
+      "sha256": "42fbdafcf799237f43d5178a1c94c00dc2ef2a0c74cc5a7a4602f5c3c2b99b83"
     },
     {
       "path": ".github/workflows/publish-canary.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "cb17e2ba8780161e49cb3de2b15a0ece5ffc81d089ff2b08ba4bd5bb5098a7e9"
+      "sha256": "3bece4553789be1a2f24d3dc1b48c84c2b370c8ed73df6a8bc783cee6bad6d64"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -1701,7 +1701,7 @@
       "workflow": ".github/workflows/publish-canary-chart.yml",
       "job": "publish",
       "step": "Package exact chart",
-      "sha256": "c991c239c9b586b5a11191689e1c4e8934796dd515b2643478a5bb2220fbfca3"
+      "sha256": "1b770559e4b8ec5acaf2e756070cf23c46560c33fc896fce3fa66e7527749b86"
     },
     {
       "workflow": ".github/workflows/publish-canary-chart.yml",
@@ -2073,7 +2073,7 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Package the deterministic immutable Helm chart candidate",
-      "sha256": "e27fd84847b289ab16b715927a1fe0150a102c6c4857c66464d7af9b440784e5"
+      "sha256": "48440c08d31bb06080ccf69d2dd89b84af4c28642cf2cc5ca77796a06d0d086e"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
