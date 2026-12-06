@@ -3701,7 +3701,44 @@ export function safeResolveVoiceInputPricing(
 export function voiceInputCreditBillingActive(
   settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
 ): boolean {
+  return creditBillingActive(settings);
+}
+
+/**
+ * Whether this deployment keeps Opengeni credit balances and debits them
+ * (Stripe billing or managed usage limits). Without it nothing spends
+ * credits, so a workspace's credit switch blocks nothing.
+ */
+export function creditBillingActive(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+): boolean {
   return settings.billingMode === "stripe" || settings.usageLimitsMode === "managed";
+}
+
+/**
+ * Whether a workspace's "Use Opengeni credits" switch lets work spend credits:
+ * a saved `allowCreditModels: false` blocks only where credits are billed.
+ * Every credit-funded path (models, images, video, web search) reads this one
+ * value, so a switch the settings page hides never blocks anything.
+ */
+export function workspaceCreditSwitchAllows(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+  allowCreditModels: boolean | null | undefined,
+): boolean {
+  return allowCreditModels !== false || !creditBillingActive(settings);
+}
+
+/**
+ * Whether new work on this configured model spends Opengeni credits here:
+ * the `chargesCredits` the workspace credit switch evaluates. A model the
+ * deployment pays for keeps its `credits` cost class (payer labels, App
+ * agents for outsiders), but spends nothing where credits are not billed.
+ */
+export function modelSpendsCredits(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+  model: Pick<ConfiguredModel, "cost">,
+): boolean {
+  return model.cost === "credits" && creditBillingActive(settings);
 }
 
 /** Provider-reported transcription usage, normalized. Never client-reported. */
@@ -8727,6 +8764,9 @@ export function bedrockModelPricing(upstreamModelId: string): ModelPricingSchedu
  * Completions for the other reviewed models (`BEDROCK_CHAT_MODELS`). Their
  * models are the configured ids, the ids the account offers (discovery) and
  * a `bedrock/` default model, each priced and placed from its profile.
+ * When OPENGENI_OPENAI_ALLOWED_MODELS names a `bedrock/` model, it bounds
+ * what discovery adds: only discovered models it names are offered, and
+ * discovery otherwise only supplies application profile names and bases.
  */
 function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[] {
   const region = settings.bedrockRegion;
@@ -8745,10 +8785,22 @@ function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[
     names.set(id, undefined);
   }
   setBedrockConfiguredApplicationProfiles(configuredBases);
-  for (const model of bedrockDiscoveredModels())
+  const allowed = splitCsv(settings.openaiAllowedModels);
+  const allowedBedrock = new Set(
+    [settings.openaiModel, ...allowed].filter((id) => id.startsWith(BEDROCK_MODEL_ID_PREFIX)),
+  );
+  const discoveryBounded = allowed.some((id) => id.startsWith(BEDROCK_MODEL_ID_PREFIX));
+  for (const model of bedrockDiscoveredModels()) {
+    if (
+      discoveryBounded &&
+      !names.has(model.upstreamModelId) &&
+      !allowedBedrock.has(bedrockProductModelId(model.upstreamModelId))
+    )
+      continue;
     if (!names.get(model.upstreamModelId)) names.set(model.upstreamModelId, model.name);
+  }
   // A default or allowed `bedrock/<profile id>` model works without listing it.
-  for (const id of [settings.openaiModel, ...splitCsv(settings.openaiAllowedModels)]) {
+  for (const id of allowedBedrock) {
     const upstream = id.startsWith(BEDROCK_MODEL_ID_PREFIX)
       ? id.slice(BEDROCK_MODEL_ID_PREFIX.length)
       : "";
@@ -11113,8 +11165,9 @@ const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
 
 /**
  * Whether a model id spends Opengeni credits, for the workspace model
- * policy's credit switch. MUST agree with the cost the worker bills
- * (`ConfiguredModel.cost === "credits"`):
+ * policy's credit switch. Never where the deployment bills no credits
+ * (`creditBillingActive`). Otherwise it MUST agree with the cost the worker
+ * bills (`ConfiguredModel.cost === "credits"`):
  *   - a configured model → its own cost class;
  *   - `codex/…`, `xai…/`, and workspace/organization connection ids → never;
  *   - anything else → the legacy built-in fallback, which the deployment pays
@@ -11123,6 +11176,7 @@ const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
  *     that turned credits off.
  */
 export function policyChargesCreditsForModel(settings: Settings, modelId: string): boolean {
+  if (!creditBillingActive(settings)) return false;
   const canonicalModelId = canonicalizeConfiguredModelId(settings, modelId);
   const configured = configuredModels(settings).find((model) => model.id === canonicalModelId);
   if (configured) return configured.cost === "credits";

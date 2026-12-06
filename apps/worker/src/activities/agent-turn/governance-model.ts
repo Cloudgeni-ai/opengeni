@@ -26,8 +26,10 @@ import {
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
+  workspaceCreditSwitchAllows,
   type Settings,
 } from "@opengeni/config";
 import { projectReasoningConfigurations, supportsReasoningConfiguration } from "@opengeni/codex";
@@ -578,7 +580,7 @@ export async function prepareGovernanceAndModel(
         // The same cost class the claim bills (`chargesOpenGeniCredits`):
         // the resolved definition when present, else the frozen product id.
         chargesCredits: resolvedModel
-          ? resolvedModel.configured.cost === "credits"
+          ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
@@ -636,7 +638,10 @@ export async function prepareGovernanceAndModel(
       workspaceGovernance,
       personalInstructions,
       structuredWorkspacePolicyActive,
-      workspaceCreditModelsAllowed: workspaceModelPolicy?.allowCreditModels !== false,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(
+        capabilitySettings,
+        workspaceModelPolicy?.allowCreditModels,
+      ),
       hostedToolsBillCredits,
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,

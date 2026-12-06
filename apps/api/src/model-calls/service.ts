@@ -9,6 +9,7 @@ import {
 } from "@opengeni/codex";
 import {
   codexUpstreamModelSlugs,
+  creditBillingActive,
   organizationDirectModelIdPrefix,
   organizationDirectModelProviderOf,
   resolveModelProvider,
@@ -88,9 +89,11 @@ import {
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
 } from "@opengeni/runtime/model-call";
+import { withBedrockCaller } from "@opengeni/runtime/bedrock";
 import { XaiSubscriptionReloginRequired } from "@opengeni/xai-subscription";
 import { PendingUsageSettlements } from "./pending-usage-settlements";
 import {
+  bedrockCallerForGrant,
   billingOriginForAccessGrant,
   creditDebitAttributionForGrant,
   withAccessGrantSessionRlsContext,
@@ -299,7 +302,10 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     const { admission, settings } = prepared;
     let dispatched: Awaited<ReturnType<typeof hooks.dispatch>>;
     try {
-      dispatched = await hooks.dispatch(settings);
+      // A call a person started is signed as them on Amazon Bedrock.
+      dispatched = await withBedrockCaller(bedrockCallerForGrant(input.grant), () =>
+        hooks.dispatch(settings),
+      );
     } catch (error) {
       // No response, so no reported usage to record for this call.
       await releaseMarker();
@@ -575,7 +581,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         !evaluateWorkspaceModelPolicy(policy, {
           providerId: model.providerId,
           modelId: model.id,
-          chargesCredits: model.billing.metering === "opengeni_credits",
+          chargesCredits:
+            creditBillingActive(settings) && model.billing.metering === "opengeni_credits",
         }).allowed
       )
         throw modelNotFound(modelId);

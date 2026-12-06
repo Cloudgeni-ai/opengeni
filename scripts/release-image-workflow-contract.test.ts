@@ -1043,6 +1043,8 @@ describe("release image workflow contract", () => {
     expect(candidate).not.toContain('map(select(.name == "@opengeni/sdk"))');
     expect(candidate).toContain("Refuse an occupied product release version");
     expect(candidate.match(/bun scripts\/package-release-chart\.ts/g)).toHaveLength(2);
+    expect(candidate.match(/--deployment-revision "\$SOURCE_SHA"/g)).toHaveLength(2);
+    expect(candidate).toContain("packaged chart config.OPENGENI_DEPLOYMENT_REVISION is not");
     expect(candidate).not.toContain("helm push");
     expect(candidate).toContain("release-chart.sha256");
     expect(candidate).toContain("Refuse to rerun a completed immutable candidate");

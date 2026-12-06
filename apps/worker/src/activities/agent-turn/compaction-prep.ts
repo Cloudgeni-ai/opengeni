@@ -29,6 +29,7 @@ import {
   estimateSerializedValueTokens,
   compactionSummaryOutputTokens,
   providerRequestImageLimit,
+  withBedrockCaller,
   type ModelResponseUsage,
 } from "@opengeni/runtime";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
@@ -395,15 +396,17 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ),
           )
       : (s: Settings, m: Array<Record<string, unknown>>) =>
-          observeCompactionRequests(() =>
-            summarizeContextForCompaction(s, m, {
-              model: turnExecutionPolicy.upstreamModelId,
-              maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
-              ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-              onUsage: recordCompactionUsage,
-              ...(systemInstructions ? { systemInstructions } : {}),
-              ...(promptCacheKey ? { promptCacheKey } : {}),
-            }),
+          withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+            observeCompactionRequests(() =>
+              summarizeContextForCompaction(s, m, {
+                model: turnExecutionPolicy.upstreamModelId,
+                maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
+                ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+                onUsage: recordCompactionUsage,
+                ...(systemInstructions ? { systemInstructions } : {}),
+                ...(promptCacheKey ? { promptCacheKey } : {}),
+              }),
+            ),
           );
     const summarize: CompactionSummarizer = async (s, m) => {
       compactionCreditPolicyRevision = await ensureRunAllowedBetweenModelCalls({
