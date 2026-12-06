@@ -2011,9 +2011,12 @@ function helmApplicationDrainCommands(input: {
   // --wait` of the full application waits for API/workers that cannot become
   // ready before that Job runs. The second command is then an upgrade whose
   // pre-upgrade Job migrates before the application starts. Later deploys skip
-  // this: the release already exists.
+  // this: the release already exists. Only a successful, empty release listing
+  // proves that; `helm status` also fails on timeouts and expired credentials,
+  // and draining a live release on such an error would be an outage. A failed
+  // listing stops the plan instead.
   return [
-    `if ! helm status ${input.release} --namespace ${input.namespace} >/dev/null 2>&1; then ${input.drainUpgradeCommand} && ${wait}; fi`,
+    `existing_release="$(helm list --namespace ${input.namespace} --all --short --filter '^${input.release}$')" && if [ -z "$existing_release" ]; then ${input.drainUpgradeCommand} && ${wait}; fi`,
   ];
 }
 

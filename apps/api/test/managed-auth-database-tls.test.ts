@@ -19,10 +19,22 @@ describe("Better Auth database TLS", () => {
     expect(config).toMatchObject({ host: "db.example.internal", database: "opengeni" });
   });
 
+  test("sslmode=prefer also encrypts without verifying", () => {
+    expect(managedAuthConnectionConfig(url("?sslmode=prefer")).ssl).toEqual({
+      rejectUnauthorized: false,
+    });
+  });
+
   test("sslmode=verify-full verifies, and disable turns TLS off", () => {
     expect(managedAuthConnectionConfig(url("?sslmode=verify-full")).ssl).toEqual({});
     expect(managedAuthConnectionConfig(url("?sslmode=disable")).ssl).toBe(false);
     expect(managedAuthConnectionConfig(url("")).ssl).toBeUndefined();
+  });
+
+  test("sslmode=verify-ca without a URL CA still parses and verifies", () => {
+    // Under libpq compatibility this throws without sslrootcert, which would
+    // crash every API pod of an existing verify-ca deployment at startup.
+    expect(managedAuthConnectionConfig(url("?sslmode=verify-ca")).ssl).toEqual({});
   });
 
   test("pg's own readings stay: no-verify and an explicit uselibpqcompat", () => {

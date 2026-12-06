@@ -335,24 +335,21 @@ export const MANAGED_AUTH_DATABASE_POOL_OPTIONS = {
   keepAlive: true,
 } as const satisfies PoolConfig;
 
-const LIBPQ_SSL_MODES = new Set([
-  "disable",
-  "allow",
-  "prefer",
-  "require",
-  "verify-ca",
-  "verify-full",
-]);
+// libpq's encrypt-without-verifying modes, which plain `pg` reads as
+// verify-full. Every other mode keeps `pg`'s reading: `verify-ca` without a URL
+// CA would throw under libpq compatibility, and a URL CA keeps full
+// verification as before.
+const UNVERIFIED_LIBPQ_SSL_MODES = new Set(["prefer", "require"]);
 
 /**
  * The connection fields of OPENGENI_DATABASE_URL for Better Auth's `pg` pool,
- * with libpq's `sslmode` meanings, as the application's own database pools
- * use them: `require` encrypts without verifying the server certificate, and
- * `verify-full` verifies it (trust a private CA, such as Amazon RDS's, with
- * NODE_EXTRA_CA_CERTS). Plain `pg` would verify `require` too, so a URL the
- * rest of Opengeni connects with would fail sign-in. A URL that already sets
- * `uselibpqcompat`, or uses `pg`'s own `sslmode=no-verify`, keeps `pg`'s
- * reading.
+ * reading `sslmode=require` and `prefer` as libpq and the application's own
+ * database pools do: encrypt without verifying the server certificate. Plain
+ * `pg` would verify them, so a URL the rest of Opengeni connects with would
+ * fail sign-in against a private CA such as Amazon RDS's. `verify-ca` and
+ * `verify-full` still verify (trust a private CA with NODE_EXTRA_CA_CERTS). A
+ * URL that sets `uselibpqcompat` or `sslrootcert`, or uses `pg`'s own
+ * `sslmode=no-verify`, keeps `pg`'s reading.
  */
 export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
   let query: URLSearchParams | null = null;
@@ -364,7 +361,8 @@ export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
   const libpq =
     query !== null &&
     !query.has("uselibpqcompat") &&
-    LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
+    !query.has("sslrootcert") &&
+    UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
   return parseConnectionString(
     databaseUrl,
     libpq ? { useLibpqCompat: true } : undefined,

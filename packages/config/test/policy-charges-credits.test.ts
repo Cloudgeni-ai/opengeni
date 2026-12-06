@@ -7,6 +7,7 @@ import {
   policyChargesCreditsForModel,
   withClaudeConnectionCatalog,
   withWorkspaceOpperCatalogProvider,
+  workspaceCreditSwitchAllows,
 } from "../src";
 
 function base(env: Record<string, string> = {}) {
@@ -92,5 +93,18 @@ describe("policyChargesCreditsForModel", () => {
     expect(modelSpendsCredits(settings, bedrock)).toBe(false);
     for (const modelId of [bedrock.id, "gpt-6-sol", "invented-model"])
       expect(policyChargesCreditsForModel(settings, modelId)).toBe(false);
+  });
+});
+
+describe("workspaceCreditSwitchAllows", () => {
+  test("a saved credits-off switch blocks only where credits are billed", () => {
+    const unbilled = { billingMode: "disabled", usageLimitsMode: "none" } as const;
+    expect(workspaceCreditSwitchAllows(unbilled, false)).toBe(true);
+    expect(workspaceCreditSwitchAllows({ ...unbilled, billingMode: "stripe" }, false)).toBe(false);
+    expect(workspaceCreditSwitchAllows({ ...unbilled, usageLimitsMode: "managed" }, false)).toBe(
+      false,
+    );
+    for (const allow of [true, undefined, null])
+      expect(workspaceCreditSwitchAllows({ ...unbilled, billingMode: "stripe" }, allow)).toBe(true);
   });
 });

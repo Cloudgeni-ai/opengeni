@@ -29,6 +29,7 @@ import {
   modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
+  workspaceCreditSwitchAllows,
   type Settings,
 } from "@opengeni/config";
 import { projectReasoningConfigurations, supportsReasoningConfiguration } from "@opengeni/codex";
@@ -637,7 +638,10 @@ export async function prepareGovernanceAndModel(
       workspaceGovernance,
       personalInstructions,
       structuredWorkspacePolicyActive,
-      workspaceCreditModelsAllowed: workspaceModelPolicy?.allowCreditModels !== false,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(
+        capabilitySettings,
+        workspaceModelPolicy?.allowCreditModels,
+      ),
       hostedToolsBillCredits,
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,
