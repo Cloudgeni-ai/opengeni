@@ -215,6 +215,45 @@ describe("useSessionCapabilities", () => {
     await hook.unmount();
   });
 
+  test("unmounting while the attach waits on a starting box aborts the attach", async () => {
+    // The server holds the attach while the box starts; switching chats or
+    // closing the panel must abort it so the server frees that viewer at once.
+    let attachSignal: AbortSignal | undefined;
+    let attachedViewerId: string | undefined;
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_w, _s, request, options) => {
+        attachSignal = options?.signal;
+        attachedViewerId = request?.viewerId;
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_w, _s, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush();
+    expect(attachSignal).toBeDefined();
+    expect(attachSignal!.aborted).toBe(false);
+    await hook.unmount();
+    expect(attachSignal!.aborted).toBe(true);
+    // The client names its viewer before attaching, so it releases that exact
+    // holder even though the attach never answered (the server's release of an
+    // aborted attach stays a backstop).
+    expect(attachedViewerId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(detached).toEqual([attachedViewerId!]);
+    expect(hook.result.current.error).toBeNull();
+  });
+
   test("a successful desktop attach folds the minted live address into the doc", async () => {
     const client = fakeClient({
       getStreamCapabilities: async () =>
@@ -357,6 +396,7 @@ describe("useSessionCapabilities", () => {
       await flush();
       expect(attachCalls).toBe(1);
       expect(attachRequests[0]).toEqual({
+        viewerId: expect.any(String),
         desktop: false,
         terminal: false,
         files: true,
@@ -397,6 +437,7 @@ describe("useSessionCapabilities", () => {
     await flush();
 
     expect(attachRequests[0]).toEqual({
+      viewerId: expect.any(String),
       desktop: false,
       terminal: true,
       files: false,
@@ -545,10 +586,14 @@ describe("useSessionCapabilities", () => {
       resolveAttach = resolve;
     });
     const detached: Array<{ sessionId: string; viewerId: string }> = [];
+    let requestedViewerId: string | undefined;
     const client = fakeClient({
       getStreamCapabilities: async (_workspaceId, sessionId) =>
         sessionId === SESSION_ID ? fakeCapabilities() : fakeHeadlessCapabilities(),
-      attachViewer: async () => await attachResult,
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        requestedViewerId = request?.viewerId;
+        return await attachResult;
+      },
       detachViewer: async (_workspaceId, sessionId, viewerId) => {
         detached.push({ sessionId, viewerId });
       },
@@ -565,6 +610,9 @@ describe("useSessionCapabilities", () => {
     await flush();
 
     expect(detached).toEqual([
+      // Released at the identity switch, before the attach answered.
+      { sessionId: SESSION_ID, viewerId: requestedViewerId! },
+      // And whatever holder the late answer names, against the old session.
       {
         sessionId: SESSION_ID,
         viewerId: "44444444-4444-4444-8444-444444444444",
@@ -572,6 +620,113 @@ describe("useSessionCapabilities", () => {
     ]);
     expect(hook.result.current.viewerId).toBeNull();
     await hook.unmount();
+  });
+
+  test("re-negotiating the same session re-attaches the held viewer instead of releasing it", async () => {
+    // Every turn or provision edge re-negotiates. Releasing the holder there
+    // and acquiring a new one cost a DELETE per edge (the release acceptance
+    // saw 43 of them in one live phase) and let the session's viewer count dip
+    // to zero under the people watching it.
+    const attaches: Array<string | undefined> = [];
+    const detached: Array<{ sessionId: string; viewerId: string }> = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        attaches.push(request?.viewerId);
+        return fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, sessionId, viewerId) => {
+        detached.push({ sessionId, viewerId });
+      },
+    });
+    const hook = await renderHook(
+      (props: { sessionId: string }) =>
+        useSessionCapabilities(props.sessionId, { ...ctx, client, attachDesktop: true }),
+      { sessionId: SESSION_ID },
+    );
+    await flush();
+    const held = hook.result.current.viewerId;
+    expect(held).toMatch(/^[0-9a-f-]{36}$/);
+
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+
+    expect(detached).toEqual([]);
+    expect(attaches).toEqual([held!, held!, held!]);
+    expect(hook.result.current.viewerId).toBe(held);
+    expect(hook.result.current.state).toBe("ready");
+
+    // Leaving the session still releases it, against that session.
+    await hook.rerender({ sessionId: SECOND_SESSION_ID });
+    await flush();
+    expect(detached).toEqual([{ sessionId: SESSION_ID, viewerId: held! }]);
+    await hook.unmount();
+  });
+
+  test("unmounting and closing the plane release a held viewer", async () => {
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) =>
+        fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() }),
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, _sessionId, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      (props: { attachDesktop: boolean }) =>
+        useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: props.attachDesktop }),
+      { attachDesktop: true },
+    );
+    await flush();
+    const first = hook.result.current.viewerId!;
+    // No plane wanted any more: the holder is released, not carried.
+    await hook.rerender({ attachDesktop: false });
+    await flush();
+    expect(detached).toEqual([first]);
+    expect(hook.result.current.viewerId).toBeNull();
+
+    await hook.rerender({ attachDesktop: true });
+    await flush();
+    const second = hook.result.current.viewerId!;
+    expect(second).not.toBe(first);
+    await hook.unmount();
+    await flush();
+    expect(detached).toEqual([first, second]);
+  });
+
+  test("a refused re-attach of a held viewer releases that holder", async () => {
+    let refuse = false;
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        if (refuse) throw new OpenGeniApiError(429, "viewer limit reached");
+        return fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, _sessionId, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush();
+    const held = hook.result.current.viewerId!;
+    refuse = true;
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+    expect(detached).toEqual([held]);
+    expect(hook.result.current.viewerCapReached).toBe(true);
+    await hook.unmount();
+    await flush();
+    expect(detached).toEqual([held]);
   });
 });
 

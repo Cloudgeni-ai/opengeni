@@ -118,6 +118,12 @@ function ScopedCard({
   });
   const reconnecting = Boolean(reconnectConnectionId);
   const { item, personalOnly, busy, waiting, reconciling, connected, ownership, offHere } = flow;
+  // Until this viewer's state is known the card offers nothing: never a
+  // Connect or Reconnect for an account that may already be connected.
+  // A first check that failed says so and offers Retry, not Connect.
+  const checkFailed = flow.checkFailed && !dialogOnly && !flow.expanded;
+  // Retry keeps its (busy) button, so focus stays on it while it rechecks.
+  const pending = !flow.settled && !dialogOnly;
   // Your own login, off here or for a connector not set up here yet: one
   // click uses it here instead of signing in again. It comes first even where
   // others could use a shared connection; connecting one for everyone stays
@@ -256,30 +262,42 @@ function ScopedCard({
       icon={presentation?.icon}
       typeLabel={dialogSubtitle ?? (technical ? t("sessionMcpCapabilityCard.mcpServer") : "")}
       badge={technical ? t("sessionMcpCapabilityCard.mcpServer") : undefined}
-      description={hostDescription || rationale || introduction || item?.description || ""}
+      pending={pending}
+      problem={checkFailed && !pending}
+      description={
+        pending
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : checkFailed
+            ? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")
+            : hostDescription || rationale || introduction || item?.description || ""
+      }
       clampDescription={!hostDescription && Boolean(rationale)}
       skill={false}
       expanded={flow.expanded}
       complete={flow.complete}
       actionLabel={
-        useOwnLoginHere
-          ? t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })
-          : connected
-            ? sessionId
-              ? t("sessionMcpCapabilityCard.useInThisConversation")
-              : t("sessionMcpCapabilityCard.connected")
-            : reconnecting
-              ? t("sessionMcpCapabilityCard.reconnectName", { name: item?.name ?? name })
-              : t("sessionMcpCapabilityCard.connectName", { name: item?.name ?? name })
+        checkFailed
+          ? t("sessionMcpCapabilityCard.retry")
+          : useOwnLoginHere
+            ? t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })
+            : connected
+              ? sessionId
+                ? t("sessionMcpCapabilityCard.useInThisConversation")
+                : t("sessionMcpCapabilityCard.connected")
+              : reconnecting
+                ? t("sessionMcpCapabilityCard.reconnectName", { name: item?.name ?? name })
+                : t("sessionMcpCapabilityCard.connectName", { name: item?.name ?? name })
       }
       note={
-        ownLoginQuestion ??
-        (sessionId
-          ? t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")
-          : t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2"))
+        checkFailed
+          ? ""
+          : (ownLoginQuestion ??
+            (sessionId
+              ? t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn")
+              : t("sessionMcpCapabilityCard.returnHereAfterSigningIn")))
       }
-      onOpen={useOwnLoginHere ? flow.useHere : flow.open}
-      opensDialog={!useOwnLoginHere}
+      onOpen={checkFailed ? flow.recheck : useOwnLoginHere ? flow.useHere : flow.open}
+      opensDialog={!useOwnLoginHere && !checkFailed}
       details={
         // Your own login comes first; a new connection for everyone stays a choice.
         useOwnLoginHere && canShare && !flow.expanded ? (
@@ -297,7 +315,7 @@ function ScopedCard({
           </div>
         ) : undefined
       }
-      busy={useOwnLoginHere && busy}
+      busy={(useOwnLoginHere || checkFailed) && busy}
       onClose={flow.close}
       dialogOnly={dialogOnly}
     >

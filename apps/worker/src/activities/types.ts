@@ -207,7 +207,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: "codex" | "xai" | "claude" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;
@@ -229,7 +229,7 @@ export type ReconcileCodexCapacityWaitInput = {
   generation: number;
   cause: "timer" | "signal" | "queue" | "recovery";
   /** Absent only for Codex waits and pre-provider-tagged workflow histories. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: CodexCapacityWaitRef["provider"];
 };
 
 export type ReconcileCodexCapacityWaitResult =
@@ -579,6 +579,7 @@ export type DispatchScheduledTaskRunResult =
       /** Present when the occurrence was refused as a visible run receipt. */
       refusal?: import("@opengeni/contracts").ScheduledTaskAdmissionRefusal;
       reason:
+        | "account_denied"
         | "insufficient_credits"
         | "allowance_exhausted"
         | "monthly_model_cost_limit"

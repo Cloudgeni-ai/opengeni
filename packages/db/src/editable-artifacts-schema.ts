@@ -739,6 +739,8 @@ export const editableArtifactMaterializationJobs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** Set only on a PDF job: the same artifact's DOCX/PPTX job it converts. */
+    sourceJobId: text("source_job_id"),
   },
   (table) => ({
     pk: primaryKey({

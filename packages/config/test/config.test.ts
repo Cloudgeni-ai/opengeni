@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
@@ -7,6 +8,8 @@ import {
 } from "@opengeni/contracts";
 import {
   DEFAULT_MODAL_IMAGE_REF,
+  personalGitHubOAuthScopes,
+  personalGitHubOffersWorkflowScope,
   DEFAULT_SANDBOX_PLAN_LIMITS,
   modalSandboxResourceBounds,
   paidSandboxPlanLimit,
@@ -30,6 +33,7 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  retiredDeploymentSwitchNames,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
   defaultVoiceInputPricing,
@@ -520,28 +524,6 @@ describe("browser analytics configuration", () => {
     ).toBe(true);
   });
 
-  test("work discovery rollout stages have safe independent defaults", () => {
-    const defaults = withEnv({}, () => getSettings());
-    expect(defaults.workDiscoveryEnabled).toBe(true);
-    expect(defaults.workClaimMutationsEnabled).toBe(true);
-    expect(defaults.workDiscoveryHumanAdvisoriesEnabled).toBe(true);
-    expect(defaults.workDiscoveryAutomaticNudgesEnabled).toBe(false);
-
-    const disabled = withEnv(
-      {
-        OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-        OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
-      },
-      () => getSettings(),
-    );
-    expect(disabled.workDiscoveryEnabled).toBe(false);
-    expect(disabled.workClaimMutationsEnabled).toBe(false);
-    expect(disabled.workDiscoveryHumanAdvisoriesEnabled).toBe(false);
-    expect(disabled.workDiscoveryAutomaticNudgesEnabled).toBe(true);
-  });
-
   test("parses public provider identifiers without treating them as credentials", () => {
     const settings = withEnv(
       {
@@ -893,6 +875,45 @@ describe("managed auth social providers", () => {
     ).toThrow(/MANAGED_AUTH_APPLE_.*must be configured together/);
     expect(() => withEnv(apple, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft takes a certificate or a client secret, in managed mode", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    const certificate = {
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY: "fixture-private-key",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
+    };
+    expect(withEnv({ ...managed, ...certificate }, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftClientId: "microsoft-client",
+      managedAuthMicrosoftPrivateKey: "fixture-private-key",
+      managedAuthMicrosoftCertificateThumbprint: "ab".repeat(32),
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({ managedAuthMicrosoftClientSecret: "microsoft-secret" });
+    for (const broken of [
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: undefined },
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "both" },
+      { OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client" },
+    ]) {
+      expect(() => withEnv({ ...managed, ...broken }, () => getSettings())).toThrow(
+        /MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either/,
+      );
+    }
+    expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(
@@ -1004,6 +1025,33 @@ describe("personal GitHub OAuth settings", () => {
     expect(() =>
       withEnv({ OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID: "personal-client" }, () => getSettings()),
     ).toThrow(/must be configured together/);
+  });
+
+  test("asks Your GitHub for repo and workflow by default, and allows only those", () => {
+    const defaults = withEnv(enabled, () => getSettings());
+    expect(defaults.githubPersonalOauthScopes).toBe("repo workflow");
+    expect(personalGitHubOAuthScopes(defaults)).toEqual(["repo", "workflow"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "repo" }, () => getSettings()),
+      ),
+    ).toEqual(["repo"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo" }, () =>
+          getSettings(),
+        ),
+      ),
+    ).toEqual(["repo", "workflow"]);
+    expect(personalGitHubOffersWorkflowScope(defaults)).toBe(true);
+    // An invalid value doesn't stop the deployment; it asks for repo alone.
+    for (const scopes of ["workflow", "repo admin:org", "public_repo"]) {
+      const settings = withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () =>
+        getSettings(),
+      );
+      expect(personalGitHubOAuthScopes(settings)).toBeNull();
+      expect(personalGitHubOffersWorkflowScope(settings)).toBe(false);
+    }
   });
 
   test("supports local mode and requires integrations, signing, encryption, and a distinct client", () => {
@@ -1158,6 +1206,20 @@ describe("retired deployment switches", () => {
       "organizationTenancyCanonicalActivationEnabled",
     ],
     ["OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED", "integrationsOauthShortStateEnabled"],
+    ["OPENGENI_AGENT_OP_STREAM_ENABLED", "agentOpStreamEnabled"],
+    ["OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED", "voiceInputResumableEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_ENABLED", "workDiscoveryEnabled"],
+    ["OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED", "workClaimMutationsEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED", "workDiscoveryHumanAdvisoriesEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED", "workDiscoveryAutomaticNudgesEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED", "subscriptionCoreShadowEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS", "subscriptionCoreShadowTimeoutMs"],
+    ["OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED", "codexFleetPolicyShadowEnabled"],
+    ["OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL", "voiceInputCodexExperimentalEnabled"],
+    ["OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT", "experimentSystemPromptCacheSplit"],
+    ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
+    ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
+    ["OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE", "experimentKnowledgeRetrievalGuidance"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1167,6 +1229,60 @@ describe("retired deployment switches", () => {
       }
     },
   );
+
+  test("each retired name warns exactly once across repeated getSettings calls", () => {
+    // A fresh process: the one-time warning state is per module instance.
+    const names = retiredDeploymentSwitchNames();
+    const script = [
+      `const { getSettings } = await import(${JSON.stringify(fileURLToPath(new URL("../src/index.ts", import.meta.url)))});`,
+      "const warnings = [];",
+      "console.warn = (...args) => warnings.push(args.join(' '));",
+      "getSettings();",
+      "getSettings();",
+      "process.stdout.write(JSON.stringify(warnings));",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["-e", script], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...Object.fromEntries(names.map((name) => [name, "true"])),
+      },
+    });
+    expect(result.status).toBe(0);
+    const warnings = (JSON.parse(result.stdout) as string[]).filter((line) =>
+      line.includes("is retired and ignored"),
+    );
+    for (const name of names) {
+      expect(warnings.filter((line) => line.includes(`${name} is retired`))).toHaveLength(1);
+    }
+    expect(warnings).toHaveLength(names.length);
+  });
+
+  test("no retired name is still used in app, package or script source", () => {
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
+    const names = retiredDeploymentSwitchNames();
+    expect(new Set(names).size).toBe(names.length);
+    const patterns = names.map((name) => ({ name, pattern: new RegExp(`\\b${name}\\b`) }));
+    const found: string[] = [];
+    const sourceDirectories = ["apps", "packages"].flatMap((group) =>
+      readdirSync(`${root}${group}`).map((project) => `${group}/${project}/src/`),
+    );
+    for (const directory of [...sourceDirectories, "scripts/"]) {
+      const sourceDirectory = `${root}${directory}`;
+      if (!existsSync(sourceDirectory)) continue;
+      for (const file of readdirSync(sourceDirectory, { recursive: true })) {
+        const path = String(file);
+        if (!/\.(?:[cm]?[jt]sx?)$/.test(path) || path.includes("node_modules")) continue;
+        let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
+        const start = text.indexOf(listStart);
+        if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
+        for (const { name, pattern } of patterns)
+          if (pattern.test(text)) found.push(`${directory}${path}: ${name}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
 });
 
 describe("Temporal connection security", () => {
@@ -1643,14 +1759,6 @@ describe("sandbox preparation profiles", () => {
     ).toBe(true);
   });
 
-  test("agent op-stream transport defaults on and can be explicitly disabled", () => {
-    expect(withEnv({}, () => getSettings()).agentOpStreamEnabled).toBe(true);
-    expect(
-      withEnv({ OPENGENI_AGENT_OP_STREAM_ENABLED: "false" }, () => getSettings())
-        .agentOpStreamEnabled,
-    ).toBe(false);
-  });
-
   test("embedded app-action changes stay off unless a deployment turns them on", () => {
     expect(withEnv({}, () => getSettings()).delegatedSignInAppActionChangesEnabled).toBe(false);
     expect(
@@ -2035,6 +2143,14 @@ describe("sandbox preparation profiles", () => {
       default: ["session_get", "goal_update"],
       allowed: ["session_get", "goal_update", "goal_pause"],
     });
+  });
+
+  test("reports the PDF conversion step only when the deployment says it runs", () => {
+    expect(withEnv({}, () => getSettings()).artifactPdfConversionDeployed).toBe(false);
+    expect(
+      withEnv({ OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: "true" }, () => getSettings())
+        .artifactPdfConversionDeployed,
+    ).toBe(true);
   });
 
   test("offers editable-artifact export only when the materializer is deployed", async () => {

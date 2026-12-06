@@ -49,6 +49,7 @@ import { managedAuthSelectedProofHeaders } from "../auth/managed-auth-session-ad
 import {
   consumeManagedPasskeyCeremony,
   listManagedPasskeyCredentials,
+  MANAGED_PASSKEY_LIMIT,
   ManagedPasskeyError,
   managedPasskeyRelyingParty,
   startManagedPasskeyRegistration,
@@ -156,7 +157,7 @@ export async function admitManagedSignInMutation(context: Context, deps: ApiRout
 }
 
 type MethodProvider = "credential" | ManagedSignInProvider | "passkey";
-const ACCOUNT_METHODS = ["credential", "google", "github", "apple"] as const;
+const ACCOUNT_METHODS = ["credential", "google", "github", "apple", "microsoft"] as const;
 const ALL_METHODS = [...ACCOUNT_METHODS, "passkey"] as const;
 
 /**
@@ -252,7 +253,10 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
         identityRevision: projection.activeIdentity.identityRevision,
         freshAuthenticationRequired: !user.fresh,
         methods: ACCOUNT_METHODS.filter(
-          (provider) => provider !== "apple" || configured(deps, provider) || connected(provider),
+          (provider) =>
+            (provider !== "apple" && provider !== "microsoft") ||
+            configured(deps, provider) ||
+            connected(provider),
         ).map((provider) => ({
           provider,
           connected: connected(provider),
@@ -315,6 +319,17 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
           403,
         );
       const label = isPasskeyOnlyAccountEmail(user.email) ? user.name : user.email;
+      const existing = await listManagedPasskeyCredentials(deps.db, actor.authUserId);
+      // Refuse before the browser makes a passkey this account can't hold;
+      // saving it is refused at the same limit.
+      if (existing.length >= MANAGED_PASSKEY_LIMIT)
+        return context.json(
+          {
+            code: "SIGN_IN_METHOD_PASSKEY_LIMIT",
+            message: `An account can have at most ${MANAGED_PASSKEY_LIMIT} passkeys`,
+          },
+          403,
+        );
       return context.json(
         ManagedPasskeyCeremony.parse(
           await startManagedPasskeyRegistration(deps.managedAuth!, {
@@ -323,7 +338,7 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
             userId: actor.authUserId,
             userName: label,
             displayName: user.name || label,
-            exclude: await listManagedPasskeyCredentials(deps.db, actor.authUserId),
+            exclude: existing,
           }),
         ),
       );

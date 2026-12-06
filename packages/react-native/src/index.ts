@@ -32,6 +32,11 @@ export {
   type OpenGeniNativeSessionController,
 } from "./use-native-session";
 export {
+  useUnavailableModelReplacement,
+  type UnavailableModelComposer,
+  type UnavailableModelReplacement,
+} from "./unavailable-model";
+export {
   appendDictation,
   isRetryableTranscriptionError,
   NativeTranscriptionError,

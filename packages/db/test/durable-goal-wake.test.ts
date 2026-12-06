@@ -25,6 +25,8 @@ import {
   getSessionGoalWithContinuation,
   getSession,
   listSessionsForSubject,
+  listSessionDiscoverySummaries,
+  getSessionMcpMonitoringSummary,
   getScheduledTargetSessionExecution,
   getScheduledTaskPersonalResourceAuthoritySubject,
   getScheduledTaskRevisionAuthority,
@@ -45,9 +47,11 @@ import {
   recoverSessionDispatch,
   recordSessionGoalProgressWithEvent,
   recordSkippedContextCompaction,
+  reconcileSubscriptionCoreCodexCapacityWait,
   sendAgentMessageInTransaction,
   settleScheduledTaskRunInTransaction,
   setSessionGoalStatusWithEvent,
+  GoalStoppedWithFailedChatError,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
   updateSessionGoalWithEvent,
@@ -333,7 +337,11 @@ describe("durable active-goal wake", () => {
       status: "paused",
       rationale: "Selected model unavailable",
       pausedReason: "model_unavailable",
-      event: { type: "goal.paused", actor: "api", reason: "model_unavailable" },
+      event: {
+        type: "goal.paused",
+        actor: "api",
+        reason: "model_unavailable",
+      },
     });
     const before = await getSessionGoalWithContinuation(
       client.db,
@@ -350,7 +358,10 @@ describe("durable active-goal wake", () => {
     const validate = async (
       _tx: unknown,
       session: { model: string; latencyMode: string },
-      causalTurn: { id: string; initiatingHumanSubjectId: string | null } | null,
+      causalTurn: {
+        id: string;
+        initiatingHumanSubjectId: string | null;
+      } | null,
     ) => {
       validations += 1;
       expect(session.model).toBe("scripted-model");
@@ -448,7 +459,10 @@ describe("durable active-goal wake", () => {
     await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
       status: "completed",
       evidence: "The original objective is done",
-      event: { type: "goal.completed", evidence: "The original objective is done" },
+      event: {
+        type: "goal.completed",
+        evidence: "The original objective is done",
+      },
     });
     const replacement = await upsertSessionGoalWithEvent(client.db, {
       accountId: ctx.grant.accountId,
@@ -780,6 +794,98 @@ describe("durable active-goal wake", () => {
       "goal text exceeds 8192 UTF-8 bytes",
     );
   });
+
+  test("the message that resumes a paused goal freezes it as active; intent pauses stay paused", async () => {
+    // `running`: Steer into the live turn. `requires_action`: Steer into a
+    // turn waiting on an approval, which this transaction settles as
+    // superseded after it locked the goal row.
+    const cases: Array<{
+      pausedReason: string;
+      delivery: "send" | "steer";
+      current?: "running" | "requires_action";
+    }> = [
+      ...["max_auto_continuations", "continuation_failed", "continuation_failure_limit"].flatMap(
+        (pausedReason) => [
+          { pausedReason, delivery: "send" as const },
+          { pausedReason, delivery: "steer" as const, current: "running" as const },
+          { pausedReason, delivery: "steer" as const, current: "requires_action" as const },
+        ],
+      ),
+      { pausedReason: "user_pause", delivery: "send" },
+      { pausedReason: "api", delivery: "send" },
+      { pausedReason: "agent", delivery: "send" },
+    ];
+    for (const { pausedReason, delivery, current } of cases) {
+      const ctx = await runningGoalFixture();
+      if (delivery === "send") await settleIdle(ctx);
+      if (current === "requires_action") {
+        await shared.admin.begin(async (tx) => {
+          await tx`update session_turn_attempts set state = 'closed', outcome = 'requires_action',
+            closed_at = now(), quiesced_at = now() where id = ${ctx.attemptId}`;
+          await tx`update session_turns set status = 'requires_action', active_attempt_id = null
+            where id = ${ctx.turn.id}`;
+          await tx`update sessions set status = 'requires_action' where id = ${ctx.session.id}`;
+        });
+      }
+      await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status: "paused",
+        rationale: `paused: ${pausedReason}`,
+        pausedReason,
+        event: { type: "goal.paused", actor: "api", reason: pausedReason },
+      });
+      const submitted = await withWorkspaceSubjectRls(
+        client.db,
+        ctx.grant.workspaceId!,
+        ctx.grant.subjectId,
+        (db) =>
+          db.transaction((tx) =>
+            submitHumanPromptInTransaction(tx as unknown as typeof db, {
+              accountId: ctx.grant.accountId,
+              workspaceId: ctx.grant.workspaceId!,
+              sessionId: ctx.session.id,
+              subjectId: ctx.grant.subjectId,
+              actor: { type: "human", subjectId: ctx.grant.subjectId },
+              operationKey: crypto.randomUUID(),
+              delivery,
+              text: "is it done yet?",
+              resources: [],
+              reasoningEffortFallback: "low",
+              source: "user",
+            }),
+          ),
+      );
+      const resumes = !["user_pause", "api", "agent"].includes(pausedReason);
+      const state = resumes ? "active" : "paused";
+      const [turn] = await shared.admin<Array<{ goal_snapshot: Record<string, unknown> }>>`
+        select goal_snapshot from session_turns where id = ${submitted.turnId}`;
+      expect({ pausedReason, delivery, current, snapshot: turn?.goal_snapshot?.state }).toEqual({
+        pausedReason,
+        delivery,
+        current,
+        snapshot: state,
+      });
+      if (current === "requires_action") {
+        const [previous] = await shared.admin<Array<{ status: string }>>`
+          select status from session_turns where id = ${ctx.turn.id}`;
+        expect(previous?.status).toBe("superseded");
+        expect(submitted.events.map((event) => event.type)).toContain("turn.superseded");
+      }
+      const [goal] = await shared.admin<Array<{ status: string }>>`
+        select status from session_goals where session_id = ${ctx.session.id}`;
+      expect(goal?.status).toBe(state);
+      const types = submitted.events.map((event) => event.type);
+      expect(types.filter((type) => type === "goal.resumed")).toHaveLength(resumes ? 1 : 0);
+      if (resumes) {
+        expect(types.indexOf("goal.resumed")).toBeGreaterThan(types.indexOf("turn.queued"));
+        expect(
+          submitted.events.find((event) => event.type === "goal.resumed")?.payload,
+        ).toMatchObject({
+          reason: "external_input",
+          cause: { kind: "human_prompt", turnId: submitted.turnId },
+        });
+      }
+    }
+  }, 120_000);
 
   test("API redirect wakes an idle goal while policy-controlled agent changes remain fenced", async () => {
     const ctx = await runningGoalFixture();
@@ -1458,7 +1564,9 @@ describe("durable active-goal wake", () => {
   });
 
   test("a recovered attempt reconciles an ambiguously committed goal update without overwriting newer truth", async () => {
-    const ctx = await runningGoalFixture({ mutationPolicy: "autonomous_adaptation" });
+    const ctx = await runningGoalFixture({
+      mutationPolicy: "autonomous_adaptation",
+    });
     const firstKey = crypto.randomUUID();
     const secondKey = crypto.randomUUID();
 
@@ -1703,7 +1811,10 @@ describe("durable active-goal wake", () => {
         and session_id = ${ctx.session.id}
         and turn_id = ${claimed.turn.id}
       order by position`;
-    expect(continuationHistory[0]?.item).toMatchObject({ type: "message", role: "user" });
+    expect(continuationHistory[0]?.item).toMatchObject({
+      type: "message",
+      role: "user",
+    });
     const continuationModelInput = JSON.stringify(continuationHistory[0]?.item);
     expect(continuationModelInput).toContain(SESSION_GOAL_CONTEXT_LABEL);
     expect(continuationModelInput).toContain("continue Finish the durable wake proof (1)");
@@ -1955,7 +2066,10 @@ describe("durable active-goal wake", () => {
 
     // The resumed workflow evaluates the goal first; the waiting message wins.
     expect((await materialize(ctx)).action).toBe("queue");
-    expect(await counts(ctx)).toMatchObject({ autoContinuations: 0, updates: 0 });
+    expect(await counts(ctx)).toMatchObject({
+      autoContinuations: 0,
+      updates: 0,
+    });
     const next = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
       sessionId: ctx.session.id,
       workflowId: `session-${ctx.session.id}`,
@@ -2032,7 +2146,11 @@ describe("durable active-goal wake", () => {
       update sessions set status = 'failed'
       where workspace_id = ${failed.grant.workspaceId!} and id = ${failed.session.id}`;
     expect((await materialize(failed)).action).toBe("none");
-    expect(await counts(failed)).toMatchObject({ updates: 0, usage: 0, events: 0 });
+    expect(await counts(failed)).toMatchObject({
+      updates: 0,
+      usage: 0,
+      events: 0,
+    });
 
     const cancelled = await runningGoalFixture();
     await settleIdle(cancelled);
@@ -2223,7 +2341,10 @@ describe("durable active-goal wake", () => {
       select state, delivered_turn_id
       from session_system_updates
       where id = ${pending.id}`;
-    expect(superseded).toEqual({ state: "superseded", delivered_turn_id: null });
+    expect(superseded).toEqual({
+      state: "superseded",
+      delivered_turn_id: null,
+    });
     const [cancelled] = await shared.admin<
       Array<{ turn_id: string | null; turn_attempt_id: string | null }>
     >`
@@ -2235,7 +2356,10 @@ describe("durable active-goal wake", () => {
         and payload ->> 'reason' = 'superseded_by_authoritative_input'
       order by sequence desc
       limit 1`;
-    expect(cancelled).toEqual({ turn_id: next.turn.id, turn_attempt_id: nextAttemptId });
+    expect(cancelled).toEqual({
+      turn_id: next.turn.id,
+      turn_attempt_id: nextAttemptId,
+    });
     expect(await counts(ctx)).toMatchObject({ autoContinuations: 0 });
     expect(
       await listSessionSystemUpdatesForTurn(
@@ -2316,7 +2440,10 @@ describe("durable active-goal wake", () => {
       dispatchId: `dispatch-${crypto.randomUUID()}`,
       trigger: { kind: "next" },
     });
-    expect(claimed).toMatchObject({ action: "claimed", turn: { id: submitted.turn.id } });
+    expect(claimed).toMatchObject({
+      action: "claimed",
+      turn: { id: submitted.turn.id },
+    });
     const updates = await shared.admin<Array<{ id: string; state: string }>>`
       select id, state from session_system_updates
       where id in (${pendingGoal.id}, ${other.update.id})
@@ -2770,7 +2897,10 @@ describe("session-level wait_for_input", () => {
   // answer turn ends without waiting again.
   async function answerQuestionAfterWait(ctx: GoalFixture, source: "user" | "api") {
     const question = await submitPrompt(ctx, source, "how's it going?");
-    const waiting = await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child count" });
+    const waiting = await wait(ctx, {
+      timeoutSeconds: 600,
+      reason: "Waiting for the child count",
+    });
     await settleIdle(ctx);
     const answer = await claimNext(ctx);
     expect(answer.claimed.turn.id).toBe(question.turn.id);
@@ -2793,7 +2923,10 @@ describe("session-level wait_for_input", () => {
       });
       expect(
         (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
-      ).toEqual({ deadlineAt: waiting.deadlineAt, reason: "Waiting for the child count" });
+      ).toEqual({
+        deadlineAt: waiting.deadlineAt,
+        reason: "Waiting for the child count",
+      });
       expect(
         (
           await listSessionsForSubject(client.db, ctx.grant.workspaceId!, {
@@ -2810,7 +2943,10 @@ describe("session-level wait_for_input", () => {
           disposition,
         });
       // A worker that still believes the person's turn retired the wait is refused.
-      expect(await settle("superseded")).toEqual({ action: "stale", events: [] });
+      expect(await settle("superseded")).toEqual({
+        action: "stale",
+        events: [],
+      });
       expect((await waitColumns(ctx)).input_wait_turn_id).toBe(ctx.turn.id);
       expect((await settle("held")).action).toBe("held");
       expect(await waitFinishedEvents(ctx)).toHaveLength(0);
@@ -2819,7 +2955,11 @@ describe("session-level wait_for_input", () => {
         where id = ${ctx.session.id}`;
       expect(
         await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id),
-      ).toMatchObject({ kind: "input-wait", disposition: "timeout", waitTurnId: ctx.turn.id });
+      ).toMatchObject({
+        kind: "input-wait",
+        disposition: "timeout",
+        waitTurnId: ctx.turn.id,
+      });
       expect((await settle("timeout")).action).toBe("timeout");
       expect((await waitFinishedEvents(ctx)).map((event) => event.payload.outcome)).toEqual([
         "timeout",
@@ -2850,8 +2990,16 @@ describe("session-level wait_for_input", () => {
       sourceId: childSessionId,
       dedupeKey: `child-completion:${childSessionId}:1`,
       summary: "A worker session you spawned has finished its work and gone idle.",
-      payload: { type: "child_terminal_result", childSessionId, status: "idle" },
-      lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+      payload: {
+        type: "child_terminal_result",
+        childSessionId,
+        status: "idle",
+      },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
     });
     if (!childResult.added) throw new Error("child result was not inserted");
     const wake = (await outboxRow(ctx))!;
@@ -2864,7 +3012,10 @@ describe("session-level wait_for_input", () => {
         temporalWorkflowId: `session-${ctx.session.id}`,
         wakeRevision: Number(wake.wake_revision),
       }),
-    ).toEqual({ action: "pending_admission", blocker: "pending_machine_input" });
+    ).toEqual({
+      action: "pending_admission",
+      blocker: "pending_machine_input",
+    });
     expect(await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toEqual({
       kind: "runnable",
     });
@@ -2916,8 +3067,16 @@ describe("session-level wait_for_input", () => {
       sourceId: childSessionId,
       dedupeKey: `child-completion:${childSessionId}:1`,
       summary: "A worker session you spawned has finished its work and gone idle.",
-      payload: { type: "child_terminal_result", childSessionId, status: "idle" },
-      lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+      payload: {
+        type: "child_terminal_result",
+        childSessionId,
+        status: "idle",
+      },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
     });
     if (!childResult.added) throw new Error("child result was not inserted");
     const wake = (await outboxRow(ctx))!;
@@ -2946,7 +3105,11 @@ describe("session-level wait_for_input", () => {
       sessionId: ctx.session.id,
       sourceId: childSessionId,
       dedupeKey: `${kind}:${childSessionId}:1`,
-      lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
     };
     const added =
       kind === "child_terminal_result"
@@ -3168,7 +3331,10 @@ describe("session-level wait_for_input", () => {
     );
     expect(
       (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
-    ).toEqual({ deadlineAt: rewait.deadlineAt, reason: "Still waiting for the child" });
+    ).toEqual({
+      deadlineAt: rewait.deadlineAt,
+      reason: "Still waiting for the child",
+    });
   });
 
   // The parent's model read a child's complete answer, as `recordConsumedChildAnswers`
@@ -3204,9 +3370,18 @@ describe("session-level wait_for_input", () => {
         type: "child_terminal_result",
         childSessionId,
         status: "idle",
-        finalAnswer: { sequence, text: "42 new users", truncated: false, totalBytes: 12 },
+        finalAnswer: {
+          sequence,
+          text: "42 new users",
+          truncated: false,
+          totalBytes: 12,
+        },
       },
-      lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
     });
     if (!added.added) throw new Error("child result was not inserted");
   }
@@ -3256,7 +3431,10 @@ describe("session-level wait_for_input", () => {
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
     const childSessionId = crypto.randomUUID();
     await submitPrompt(ctx, "user", "how's it going?");
-    const waiting = await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child count" });
+    const waiting = await wait(ctx, {
+      timeoutSeconds: 600,
+      reason: "Waiting for the child count",
+    });
     await settleIdle(ctx);
     const answer = await claimNext(ctx);
     await recordAnswerRead(answer.claimed.turn.id, answer.attemptId, childSessionId, 7);
@@ -3277,7 +3455,10 @@ describe("session-level wait_for_input", () => {
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
     const childSessionId = crypto.randomUUID();
     await submitPrompt(ctx, "user", "how's it going?");
-    const waiting = await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child count" });
+    const waiting = await wait(ctx, {
+      timeoutSeconds: 600,
+      reason: "Waiting for the child count",
+    });
     await settleIdle(ctx);
     const answer = await claimNext(ctx);
     await addAnsweredChildResult(ctx, childSessionId, 7);
@@ -3312,7 +3493,11 @@ describe("session-level wait_for_input", () => {
           goalContinuations: [{ sequence: 9, text: "Confirmed 45 users, goal complete." }],
         },
       },
-      lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
     });
     if (!added.added) throw new Error("child result was not inserted");
   }
@@ -3328,7 +3513,10 @@ describe("session-level wait_for_input", () => {
         await recordAnswerRead(ctx.turn.id, ctx.attemptId, childSessionId, sequence);
       }
       await submitPrompt(ctx, "user", "how's it going?");
-      const waiting = await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child" });
+      const waiting = await wait(ctx, {
+        timeoutSeconds: 600,
+        reason: "Waiting for the child",
+      });
       await settleIdle(ctx);
       const answer = await claimNext(ctx);
       await recordAnswerRead(answer.claimed.turn.id, answer.attemptId, childSessionId, 7);
@@ -3374,7 +3562,10 @@ describe("session-level wait_for_input", () => {
     });
     expect(
       (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
-    ).toEqual({ deadlineAt: waiting.deadlineAt, reason: "Waiting for the second child" });
+    ).toEqual({
+      deadlineAt: waiting.deadlineAt,
+      reason: "Waiting for the second child",
+    });
   });
 
   test("active child goal suppresses idle completion until goal completion, then replays once", async () => {
@@ -3455,7 +3646,11 @@ describe("session-level wait_for_input", () => {
       sourceId: "test-source",
       dedupeKey: crypto.randomUUID(),
       summary: "fresh input",
-      payload: { type: "agent_message", text: "fresh input", operationId: crypto.randomUUID() },
+      payload: {
+        type: "agent_message",
+        text: "fresh input",
+        operationId: crypto.randomUUID(),
+      },
     });
     const attemptId = crypto.randomUUID();
     const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
@@ -3542,12 +3737,19 @@ describe("session-level wait_for_input", () => {
   test("fresh same-turn wait operations retain the original deadline and start receipt", async () => {
     const ctx = await runningGoalFixture();
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
-    const first = await wait(ctx, { timeoutSeconds: 600, reason: "Original wait" });
+    const first = await wait(ctx, {
+      timeoutSeconds: 600,
+      reason: "Original wait",
+    });
     const originalColumns = await waitColumns(ctx);
     const originalWake = await outboxRow(ctx);
     const operationKey = crypto.randomUUID();
     const duplicates = await Promise.all([
-      wait(ctx, { timeoutSeconds: 1800, reason: "Changed reason", operationKey }),
+      wait(ctx, {
+        timeoutSeconds: 1800,
+        reason: "Changed reason",
+        operationKey,
+      }),
       wait(ctx, { timeoutSeconds: 3600, reason: "Concurrent wait" }),
     ]);
     for (const duplicate of duplicates) {
@@ -3754,7 +3956,10 @@ describe("session-level wait_for_input", () => {
   test("public waits and descendant counts follow the exact declaring turn", async () => {
     const ctx = await runningGoalFixture({ withAncestor: true });
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
-    const waiting = await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for CI" });
+    const waiting = await wait(ctx, {
+      timeoutSeconds: 600,
+      reason: "Waiting for CI",
+    });
     expect(
       (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
     ).toBeNull();
@@ -3942,8 +4147,16 @@ describe("session-level wait_for_input", () => {
         sourceId: childSessionId,
         dedupeKey: crypto.randomUUID(),
         summary: "Child finished",
-        payload: { type: "child_terminal_result", childSessionId, status: "idle" },
-        lineage: { parentSessionId: ctx.session.id, parentTurnId: ctx.turn.id, childSessionId },
+        payload: {
+          type: "child_terminal_result",
+          childSessionId,
+          status: "idle",
+        },
+        lineage: {
+          parentSessionId: ctx.session.id,
+          parentTurnId: ctx.turn.id,
+          childSessionId,
+        },
       });
       const wake = (await outboxRow(ctx))!;
       const receipt = {
@@ -3991,6 +4204,48 @@ describe("session-level wait_for_input", () => {
     expect((await waitColumns(ctx)).input_wait_turn_id).toBeNull();
   });
 });
+
+/** A live peer agent attempt in the same workspace (the production caller shape). */
+async function agentCallerIn(ctx: GoalFixture) {
+  const session = await createSession(client.db, {
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.grant.workspaceId!,
+    initialMessage: "caller",
+    resources: [],
+    tools: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: ctx.grant.subjectId },
+    model: "scripted-model",
+    reasoningEffort: "medium" as const,
+    latencyMode: "standard" as const,
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.grant.workspaceId!,
+    sessionId: session.id,
+    clientEventId: `initial:${session.id}`,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("caller turn was not claimed");
+  return {
+    type: "agent_attempt" as const,
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+  };
+}
 
 describe("input-aware continuation cap and idle backoff", () => {
   function materializeWith(
@@ -4123,7 +4378,9 @@ describe("input-aware continuation cap and idle backoff", () => {
       "continue",
     );
     await claimAndSettle(ctx);
-    const paused = await materializeWith(ctx, { defaultMaxAutoContinuations: 1 });
+    const paused = await materializeWith(ctx, {
+      defaultMaxAutoContinuations: 1,
+    });
     expect(paused.action).toBe("paused");
     expect(paused.events.map((event) => event.type)).toEqual(["goal.paused"]);
     expect(await goalRow(ctx)).toMatchObject({
@@ -4302,7 +4559,12 @@ describe("input-aware continuation cap and idle backoff", () => {
     const first = await claimAndSettle(ctx);
     expect(first.turn.source).toBe("goal");
     const armed = await counts(ctx);
-    expect(armed).toMatchObject({ autoContinuations: 1, updates: 1, usage: 1, events: 1 });
+    expect(armed).toMatchObject({
+      autoContinuations: 1,
+      updates: 1,
+      usage: 1,
+      events: 1,
+    });
     expect(armed.wakeRevision).toBeGreaterThan(armed.observedRevision);
 
     // Second consecutive no-input continuation: deferred 60 s after the first finished.
@@ -4422,51 +4684,13 @@ describe("input-aware continuation cap and idle backoff", () => {
     expect(await goalRow(ctx)).toMatchObject({ auto_continuations: 1 });
   });
 
-  /** A live peer agent attempt in the same workspace (the production caller shape). */
-  async function agentCallerIn(ctx: GoalFixture) {
-    const session = await createSession(client.db, {
-      accountId: ctx.grant.accountId,
-      workspaceId: ctx.grant.workspaceId!,
-      initialMessage: "caller",
-      resources: [],
-      tools: [],
-      metadata: {},
-      createdBy: { kind: "subject", subjectId: ctx.grant.subjectId },
-      model: "scripted-model",
-      reasoningEffort: "medium" as const,
-      latencyMode: "standard" as const,
-      sandboxBackend: "none",
-    });
-    await initializeSessionStartAtomically(client.db, {
-      accountId: ctx.grant.accountId,
-      workspaceId: ctx.grant.workspaceId!,
-      sessionId: session.id,
-      clientEventId: `initial:${session.id}`,
-      reasoningEffortFallback: "low",
-      createdEventPayload: {},
-    });
-    const attemptId = crypto.randomUUID();
-    const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
-      sessionId: session.id,
-      workflowId: `session-${session.id}`,
-      workflowRunId: crypto.randomUUID(),
-      attemptId,
-      dispatchId: `dispatch-${crypto.randomUUID()}`,
-      trigger: { kind: "next" },
-    });
-    if (claimed.action !== "claimed") throw new Error("caller turn was not claimed");
-    return {
-      type: "agent_attempt" as const,
-      sessionId: session.id,
-      turnId: claimed.turn.id,
-      attemptId,
-      executionGeneration: claimed.turn.executionGeneration,
-    };
-  }
-
   async function eventsById(ctx: GoalFixture, ids: string[]) {
     const rows = await shared.admin<
-      Array<{ type: string; payload: Record<string, unknown>; sequence: number | string }>
+      Array<{
+        type: string;
+        payload: Record<string, unknown>;
+        sequence: number | string;
+      }>
     >`
       select type, payload, sequence from session_events
       where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
@@ -4562,5 +4786,756 @@ describe("input-aware continuation cap and idle backoff", () => {
     expect(Number(session!.last_sequence)).toBe(events[events.length - 1]!.sequence);
     // The Steer is the authoritative next direction; no continuation is synthesized beside it.
     expect((await materializeWith(ctx, { defaultMaxAutoContinuations: 1 })).action).toBe("queue");
+  });
+});
+
+describe("a failed automatic goal continuation", () => {
+  // The copy the worker's plan-blocked placement failure carries (#8488's loop).
+  const REFUSAL =
+    "None of the Codex subscriptions available to this turn can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it.";
+  const PAUSED_SUFFIX = " The goal is paused until you send a message or resume it.";
+  const PLAN_BLOCKED = {
+    error: REFUSAL,
+    code: "subscription_account_refused",
+    retryable: false,
+    refusal: "entitlement",
+    model: "codex/gpt-6-astra",
+    recovery: "user_message",
+  };
+  // A failure with no recovery marker at all: it may recover by itself.
+  const UNHINTED = {
+    error: "The provider is overloaded.",
+    code: "provider_overloaded",
+  };
+  const SESSION_FAILED_RATIONALE =
+    "The goal's last automatic turn failed and stopped the chat. Send a message to continue.";
+  // What reads show for an active goal whose chat any failure stopped.
+  const STOPPED_CHAT_RATIONALE =
+    "The chat stopped after a failed turn. Send a message to continue.";
+  const LIMIT_RATIONALE =
+    "The goal's last 5 automatic turns failed. Send a message or resume the goal to continue.";
+
+  async function claimNext(ctx: GoalFixture) {
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
+      sessionId: ctx.session.id,
+      workflowId: `session-${ctx.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: `dispatch-${crypto.randomUUID()}`,
+      trigger: { kind: "next" },
+    });
+    expect(claimed.action).toBe("claimed");
+    if (claimed.action !== "claimed") throw new Error("turn was not claimed");
+    return { turn: claimed.turn, attemptId };
+  }
+
+  /** Exactly what the worker settles for a failure that keeps the session usable. */
+  function settleFailed(
+    ctx: GoalFixture,
+    claimed: { turn: GoalFixture["turn"]; attemptId: string },
+    payload: Record<string, unknown> = PLAN_BLOCKED,
+    sessionStatus: "idle" | "failed" = "idle",
+  ) {
+    return applySessionTurnSettlement(client.db, ctx.grant.workspaceId!, {
+      sessionId: ctx.session.id,
+      turnId: claimed.turn.id,
+      triggerEventId: claimed.turn.triggerEventId,
+      attemptId: claimed.attemptId,
+      turnStatus: "failed",
+      sessionStatus,
+      activeTurnId: null,
+      events: [
+        { type: "turn.failed", payload },
+        { type: "session.status.changed", payload: { status: sessionStatus } },
+      ],
+    });
+  }
+
+  function settleCompleted(
+    ctx: GoalFixture,
+    claimed: { turn: GoalFixture["turn"]; attemptId: string },
+  ) {
+    return applySessionTurnSettlement(client.db, ctx.grant.workspaceId!, {
+      sessionId: ctx.session.id,
+      turnId: claimed.turn.id,
+      triggerEventId: claimed.turn.triggerEventId,
+      attemptId: claimed.attemptId,
+      turnStatus: "completed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+      events: [{ type: "turn.completed", payload: { reason: "test" } }],
+    });
+  }
+
+  /** Materialize, claim and fail one automatic continuation; return its settlement. */
+  async function failContinuation(
+    ctx: GoalFixture,
+    payload: Record<string, unknown> = PLAN_BLOCKED,
+    sessionStatus: "idle" | "failed" = "idle",
+  ) {
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect(continuation.turn.source).toBe("goal");
+    const settled = await settleFailed(ctx, continuation, payload, sessionStatus);
+    expect(settled.action).toBe("settled");
+    if (settled.action !== "settled") throw new Error("failed continuation did not settle");
+    return { settled, continuation };
+  }
+
+  function materializeBackoff(ctx: GoalFixture) {
+    return materializeGoalContinuation(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.grant.workspaceId!,
+      sessionId: ctx.session.id,
+      workflowId: `session-${ctx.session.id}`,
+      defaultMaxAutoContinuations: null,
+      budgetBlocked: null,
+      // Production's default pacing: 3 s, 30 s, 2 min, then 5 min.
+      idleBackoff: {
+        scheduleMs: [3_000, 30_000, 120_000, 300_000],
+        maxMs: 600_000,
+      },
+      policy: {
+        model: "scripted-model",
+        reasoningEffort: "low",
+        latencyMode: "standard" as const,
+        tools: [],
+        sandboxBackend: "none",
+      },
+      prompt: (goal, count) => `continue ${goal.text} (${count})`,
+    });
+  }
+
+  async function goalRow(ctx: GoalFixture) {
+    const [row] = await shared.admin<
+      Array<{
+        status: string;
+        paused_reason: string | null;
+        rationale: string | null;
+        version: number;
+        continuation_wake_revision: number | string;
+        continuation_observed_revision: number | string;
+      }>
+    >`
+      select status, paused_reason, rationale, version,
+             continuation_wake_revision, continuation_observed_revision
+      from session_goals
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}`;
+    return {
+      ...row!,
+      continuation_wake_revision: Number(row!.continuation_wake_revision),
+      continuation_observed_revision: Number(row!.continuation_observed_revision),
+    };
+  }
+
+  async function goalPausedEvents(ctx: GoalFixture) {
+    return await shared.admin<Array<{ payload: Record<string, unknown> }>>`
+      select payload from session_events
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
+        and type = 'goal.paused'
+      order by sequence`;
+  }
+
+  async function failedPayloads(ctx: GoalFixture) {
+    const rows = await shared.admin<Array<{ payload: Record<string, unknown> }>>`
+      select payload from session_events
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
+        and type = 'turn.failed'
+      order by sequence`;
+    return rows.map((row) => row.payload);
+  }
+
+  async function send(ctx: GoalFixture, text: string) {
+    await withWorkspaceSubjectRls(client.db, ctx.grant.workspaceId!, ctx.grant.subjectId, (db) =>
+      db.transaction((tx) =>
+        submitHumanPromptInTransaction(tx as unknown as typeof db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          sessionId: ctx.session.id,
+          subjectId: ctx.grant.subjectId,
+          actor: { type: "human", subjectId: ctx.grant.subjectId },
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text,
+          resources: [],
+          reasoningEffortFallback: "low",
+          source: "user",
+        }),
+      ),
+    );
+  }
+
+  function readGoal(ctx: GoalFixture) {
+    return getSessionGoalWithContinuation(client.db, ctx.grant.workspaceId!, ctx.session.id);
+  }
+
+  test("a continuation whose failure needs a person pauses its goal once with the failure's copy", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const { settled } = await failContinuation(ctx);
+    // Before this fix the failed continuation armed the next one, which failed
+    // the same way, every few minutes, for days.
+    const before = await counts(ctx);
+    expect(before.wakeRevision).toBe(before.observedRevision);
+    expect((await materialize(ctx)).action).toBe("none");
+    expect((await materialize(ctx)).action).toBe("none");
+    expect(await counts(ctx)).toEqual(before);
+    // One notice in the same commit as the failure, with the failure's own copy.
+    expect(settled.events.map((event) => event.type)).toEqual([
+      "system.update.settled",
+      "turn.failed",
+      "session.status.changed",
+      "goal.paused",
+    ]);
+    expect(settled.events[1]!.payload).toMatchObject({ recoveryHint: "user" });
+    expect(settled.events[3]!.payload).toMatchObject({
+      actor: "system",
+      reason: "continuation_failed",
+      rationale: `${REFUSAL}${PAUSED_SUFFIX}`,
+    });
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failed",
+      rationale: `${REFUSAL}${PAUSED_SUFFIX}`,
+    });
+    expect((await readGoal(ctx))?.continuation).toMatchObject({
+      state: "inactive",
+      reason: "goal_inactive",
+    });
+  });
+
+  test("any failure marked recovery user_message pauses, not only the plan block", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const copy = "Context compaction failed: the provider rejected the request.";
+    await failContinuation(ctx, {
+      error: copy,
+      code: "context_compaction_failed",
+      retryable: false,
+      recovery: "user_message",
+      compacted: false,
+    });
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failed",
+      rationale: `${copy}${PAUSED_SUFFIX}`,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+    expect((await materialize(ctx)).action).toBe("none");
+  });
+
+  test("a person's next message runs and continues the paused goal", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    await failContinuation(ctx);
+    const paused = await goalRow(ctx);
+
+    await send(ctx, "Switched the model, try again");
+    // The message resumes the goal in the same commit.
+    const resumed = await goalRow(ctx);
+    expect(resumed).toMatchObject({
+      status: "active",
+      paused_reason: null,
+      rationale: null,
+    });
+    expect(resumed.version).toBe(paused.version + 1);
+    const [resumedEvent] = await shared.admin<Array<{ payload: Record<string, unknown> }>>`
+      select payload from session_events
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
+        and type = 'goal.resumed'`;
+    expect(resumedEvent!.payload).toMatchObject({
+      actor: "system",
+      reason: "external_input",
+      cause: { kind: "human_prompt" },
+    });
+    // The person's own turn runs; even when it fails the same way, it never pauses the goal.
+    const human = await claimNext(ctx);
+    expect(human.turn.source).toBe("user");
+    expect((await settleFailed(ctx, human)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+    // The goal continues after the person's turn.
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("resume continues a goal a failure paused", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    await failContinuation(ctx);
+    const resumed = await setSessionGoalStatusWithEvent(
+      client.db,
+      ctx.grant.workspaceId!,
+      ctx.session.id,
+      { status: "active", event: { type: "goal.resumed", actor: "api" } },
+    );
+    expect(resumed.goal.status).toBe("active");
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("automated input such as a child result does not resume a failure pause", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    await failContinuation(ctx);
+    const childSessionId = crypto.randomUUID();
+    await addSessionSystemUpdate(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.grant.workspaceId!,
+      sessionId: ctx.session.id,
+      kind: "child_terminal_result",
+      classification: "info",
+      sourceId: crypto.randomUUID(),
+      dedupeKey: `child-terminal-${crypto.randomUUID()}`,
+      summary: "Child finished",
+      payload: {
+        type: "child_terminal_result",
+        childSessionId,
+        status: "idle",
+      },
+      lineage: {
+        parentSessionId: ctx.session.id,
+        parentTurnId: ctx.turn.id,
+        childSessionId,
+      },
+    });
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failed",
+    });
+  });
+
+  test("a person's own failed message leaves an active goal continuing as before", async () => {
+    const ctx = await runningGoalFixture();
+    expect(ctx.turn.source).toBe("user");
+    expect((await settleFailed(ctx, ctx)).action).toBe("settled");
+    const goal = await goalRow(ctx);
+    expect(goal).toMatchObject({ status: "active", paused_reason: null });
+    expect(goal.continuation_wake_revision).toBeGreaterThan(goal.continuation_observed_revision);
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+    // The hint is still recorded for analytics.
+    expect((await failedPayloads(ctx))[0]).toMatchObject({
+      recoveryHint: "user",
+    });
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("a goal the person set while the failed continuation ran stays active", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+    const replacement = await upsertSessionGoalWithEvent(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.grant.workspaceId!,
+      sessionId: ctx.session.id,
+      text: "A different objective",
+      createdBy: "api",
+      actor: "api",
+    });
+    expect(replacement.goal.status).toBe("active");
+    expect((await settleFailed(ctx, continuation)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+  });
+
+  test("a goal the person paused and resumed while the failed continuation ran stays active", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    for (const status of ["paused", "active"] as const) {
+      await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status,
+        event:
+          status === "paused"
+            ? { type: "goal.paused", actor: "api", reason: "api" }
+            : { type: "goal.resumed", actor: "api" },
+      });
+    }
+    expect((await settleFailed(ctx, continuation)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect((await goalPausedEvents(ctx)).map((event) => event.payload.actor)).toEqual(["api"]);
+  });
+
+  test("replaying a failed continuation's settlement pauses nothing more", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const { continuation } = await failContinuation(ctx);
+    const paused = await goalRow(ctx);
+    expect((await settleFailed(ctx, continuation)).action).not.toBe("settled");
+    expect(await goalRow(ctx)).toEqual(paused);
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+  });
+
+  test("five failed continuations in a row pause the goal, whatever the code", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    for (let index = 1; index < 5; index += 1) {
+      await failContinuation(ctx, UNHINTED);
+      expect(await goalRow(ctx)).toMatchObject({
+        status: "active",
+        paused_reason: null,
+      });
+    }
+    const { settled } = await failContinuation(ctx, UNHINTED);
+    expect(settled.events.at(-1)).toMatchObject({
+      type: "goal.paused",
+      payload: {
+        actor: "system",
+        reason: "continuation_failure_limit",
+        rationale: LIMIT_RATIONALE,
+      },
+    });
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failure_limit",
+      rationale: LIMIT_RATIONALE,
+    });
+    expect((await failedPayloads(ctx)).map((payload) => payload.recoveryHint)).toEqual(
+      Array(5).fill("automatic"),
+    );
+    expect((await materialize(ctx)).action).toBe("none");
+
+    // Resuming starts a fresh run: one more failure does not pause it again.
+    await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+      status: "active",
+      event: { type: "goal.resumed", actor: "api" },
+    });
+    await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+  });
+
+  test("a successful turn resets the failure count", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    for (let index = 0; index < 4; index += 1) await failContinuation(ctx, UNHINTED);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const success = await claimNext(ctx);
+    expect((await settleCompleted(ctx, success)).action).toBe("settled");
+    for (let index = 0; index < 4; index += 1) await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+  });
+
+  test("turns that only waited for capacity or a lease neither count nor break the run", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const WAITED = [
+      {
+        error: "A previous attempt of this turn kept holding its Codex account.",
+        code: "subscription_lease_busy",
+        retryable: false,
+        recovery: "user_message",
+        recoveryHint: "wait",
+      },
+      {
+        error: "No Codex subscription has capacity for this turn right now.",
+        code: "subscription_capacity_unavailable",
+        retryable: false,
+        recovery: "user_message",
+        recoveryHint: "wait",
+      },
+    ];
+    // Six waits in a row never pause the goal.
+    for (let index = 0; index < 6; index += 1) {
+      await failContinuation(ctx, WAITED[index % 2]!);
+    }
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+    // Four failures with waits between them, then a fifth, pause it.
+    for (let index = 0; index < 4; index += 1) {
+      await failContinuation(ctx, UNHINTED);
+      await failContinuation(ctx, WAITED[index % 2]!);
+      expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    }
+    await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failure_limit",
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+  });
+
+  test("after a resume, waits from the new run do not complete an older failure run", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    for (let index = 0; index < 5; index += 1) await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({ paused_reason: "continuation_failure_limit" });
+    await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+      status: "active",
+      event: { type: "goal.resumed", actor: "api" },
+    });
+    const WAITED = {
+      error: "No Codex subscription has capacity for this turn right now.",
+      code: "subscription_capacity_unavailable",
+      retryable: false,
+      recovery: "user_message",
+      recoveryHint: "wait",
+    };
+    for (let index = 0; index < 4; index += 1) await failContinuation(ctx, WAITED);
+    await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+  });
+
+  test("a message sent while the failing continuation runs keeps the goal going", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect(continuation.turn.source).toBe("goal");
+    await send(ctx, "Switch the model and keep going");
+    expect((await settleFailed(ctx, continuation, PLAN_BLOCKED)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+    const human = await claimNext(ctx);
+    expect(human.turn.source).toBe("user");
+    expect((await settleCompleted(ctx, human)).action).toBe("settled");
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("an Agent message waiting when the continuation fails keeps the goal going", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    const caller = await agentCallerIn(ctx);
+    await withWorkspaceRls(client.db, ctx.grant.workspaceId!, (db) =>
+      db.transaction((tx) =>
+        sendAgentMessageInTransaction(tx as unknown as typeof db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          targetSessionId: ctx.session.id,
+          actor: caller,
+          operationKey: crypto.randomUUID(),
+          text: "Use the other model",
+        }),
+      ),
+    );
+    expect((await settleFailed(ctx, continuation, PLAN_BLOCKED)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+  });
+
+  test("a failure that resets later wakes the goal at its reset time instead of polling", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const resetsAt = new Date(Date.now() + 2 * 60 * 60_000);
+    expect((await materializeBackoff(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    const settled = await settleFailed(ctx, continuation, {
+      error: "Your ChatGPT/Codex subscription usage limit has been reached.",
+      code: "codex_usage_limit_reached",
+      retryable: false,
+      recovery: "user_message",
+      resetsAt: resetsAt.toISOString(),
+    });
+    expect(settled.action).toBe("settled");
+    // Not paused: it recovers by itself.
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect((await failedPayloads(ctx))[0]).toMatchObject({
+      recoveryHint: "reset",
+    });
+    // Before this fix the next wake came after the 3 s backoff, then every 5 minutes.
+    const deferred = await materializeBackoff(ctx);
+    expect(deferred.action).toBe("deferred");
+    if (deferred.action !== "deferred") return;
+    expect(deferred.notBefore.toISOString()).toBe(resetsAt.toISOString());
+    await shared.admin`
+      update session_workflow_wake_outbox set delivered_revision = wake_revision
+      where session_id = ${ctx.session.id}`;
+    expect((await materializeBackoff(ctx)).action).toBe("deferred");
+    const [wake] = await shared.admin<Array<{ reason: string; next_attempt_at: Date }>>`
+      select reason, next_attempt_at from session_workflow_wake_outbox
+      where session_id = ${ctx.session.id}`;
+    expect(wake).toMatchObject({ reason: "goal_idle_backoff" });
+    expect(wake!.next_attempt_at.toISOString()).toBe(resetsAt.toISOString());
+    expect((await readGoal(ctx))?.continuation).toMatchObject({
+      state: "scheduled",
+      reason: "backoff_pending",
+      nextAttemptAt: resetsAt.toISOString(),
+    });
+  });
+
+  test("a continuation that stops the chat pauses its goal; the next message continues it", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    const { settled } = await failContinuation(
+      ctx,
+      {
+        error: "Agent activity failed before it could report a terminal state.",
+      },
+      "failed",
+    );
+    expect(settled.events.at(-1)).toMatchObject({
+      type: "goal.paused",
+      payload: {
+        reason: "continuation_failed",
+        rationale: SESSION_FAILED_RATIONALE,
+      },
+    });
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "paused",
+      paused_reason: "continuation_failed",
+      rationale: SESSION_FAILED_RATIONALE,
+    });
+    await send(ctx, "Carry on");
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    const human = await claimNext(ctx);
+    expect(human.turn.source).toBe("user");
+    expect((await settleCompleted(ctx, human)).action).toBe("settled");
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("Resume is refused under the lock for a goal whose chat a failure stopped", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    await failContinuation(ctx, { error: "boom" }, "failed");
+    const before = await goalRow(ctx);
+    expect(before).toMatchObject({ status: "paused", paused_reason: "continuation_failed" });
+    // The route's own check ran before the failure settled; the locked
+    // transition still refuses.
+    await expect(
+      setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status: "active",
+        beforeResume: async () => {},
+        event: { type: "goal.resumed", actor: "api" },
+      }),
+    ).rejects.toBeInstanceOf(GoalStoppedWithFailedChatError);
+    expect(await goalRow(ctx)).toEqual(before);
+    const [resumed] = await shared.admin<Array<{ count: number | string }>>`
+      select count(*) as count from session_events
+      where workspace_id = ${ctx.grant.workspaceId!} and session_id = ${ctx.session.id}
+        and type = 'goal.resumed'`;
+    expect(Number(resumed!.count)).toBe(0);
+  });
+
+  test("an active goal in a chat a failure stopped reads as paused until the next message", async () => {
+    const ctx = await runningGoalFixture();
+    // A person's own turn fails the chat (as goals that stopped before this
+    // release did): the stored goal stays active.
+    expect((await settleFailed(ctx, ctx, { error: "boom" }, "failed")).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active" });
+    const read = await readGoal(ctx);
+    expect(read).toMatchObject({
+      status: "paused",
+      pausedReason: "continuation_failed",
+      rationale: STOPPED_CHAT_RATIONALE,
+      continuation: { state: "inactive", reason: "goal_inactive" },
+    });
+    const listed = await listSessionDiscoverySummaries(client.db, ctx.grant.workspaceId!, {
+      subjectId: ctx.grant.subjectId,
+      limit: 10,
+    });
+    expect(listed.sessions.find((row) => row.id === ctx.session.id)?.goal?.status).toBe("paused");
+    expect(
+      (await getSessionMcpMonitoringSummary(client.db, ctx.grant.workspaceId!, ctx.session.id))
+        .goal,
+    ).toMatchObject({ status: "paused", pausedReason: "continuation_failed" });
+    expect((await materialize(ctx)).action).toBe("none");
+    await send(ctx, "Carry on");
+    expect((await readGoal(ctx))?.status).toBe("active");
+    const human = await claimNext(ctx);
+    expect((await settleCompleted(ctx, human)).action).toBe("settled");
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("a capacity wait on a goal continuation keeps the goal active and resumes the same turn", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect(continuation.turn.source).toBe("goal");
+    const goal = await readGoal(ctx);
+    const armed = await armSubscriptionCoreCodexCapacityWait(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.grant.workspaceId!,
+      sessionId: ctx.session.id,
+      turnId: continuation.turn.id,
+      attemptId: continuation.attemptId,
+      goalId: goal!.id,
+      goalVersion: goal!.version,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: new Date(Date.now() + 5 * 60_000),
+      failurePayload: {
+        error: "No Codex subscription has capacity for this turn right now.",
+        code: "subscription_capacity_unavailable",
+      },
+    });
+    expect(armed.action).toBe("waiting");
+    if (armed.action !== "waiting") throw new Error("capacity wait was not armed");
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+    expect((await materialize(ctx)).action).toBe("none");
+
+    const resumed = await reconcileSubscriptionCoreCodexCapacityWait(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.grant.workspaceId!,
+      sessionId: ctx.session.id,
+      waiterId: armed.waiter.waiterId,
+      generation: armed.waiter.generation,
+      evaluatedWakeRevision: armed.waiter.wakeRevision,
+      evaluation: { kind: "run" },
+    });
+    expect(resumed.action).toBe("resumed");
+    // The same goal turn continues once capacity returns; the goal never paused.
+    const again = await claimNext(ctx);
+    expect(again.turn.id).toBe(continuation.turn.id);
+    expect(await goalRow(ctx)).toMatchObject({
+      status: "active",
+      paused_reason: null,
+    });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+  });
+
+  test("failures that recover on another account keep the goal continuing", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    for (const payload of [
+      { ...PLAN_BLOCKED, refusal: "sign_in", recoveryHint: "automatic" },
+      {
+        error: "refused",
+        code: "subscription_failover_exhausted",
+        recovery: "user_message",
+        recoveryHint: "automatic",
+      },
+      {
+        error: "busy",
+        code: "subscription_lease_busy",
+        recovery: "user_message",
+        recoveryHint: "automatic",
+      },
+    ]) {
+      await failContinuation(ctx, payload);
+      expect(await goalRow(ctx)).toMatchObject({
+        status: "active",
+        paused_reason: null,
+      });
+    }
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
   });
 });

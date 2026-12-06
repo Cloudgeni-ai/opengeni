@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { parse } from "yaml";
 import {
@@ -26,11 +27,14 @@ import {
 import {
   admitController,
   admitFailedPublisher,
+  COMPATIBLE_HISTORICAL_PRODUCERS,
+  historicalCohort,
   holdReconciliation,
   reconcileAcknowledgedCanaries,
   RecoveryGets,
   RecoveryStore,
   RECOVERY_LIMITS,
+  PUBLISHER_JOB_NAMES,
   signatureArguments,
 } from "./reconcile-canary-publication";
 
@@ -414,6 +418,42 @@ describe("protected recovery admission", () => {
     f.jobs.jobs.pop();
     f.jobs.total_count = 1;
     expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+  });
+  test("admits the skipped speaker models job of a failed publish, and nothing else extra", () => {
+    const f = providerFixture();
+    const speakerModels = {
+      ...structuredClone(f.jobs.jobs[1]!),
+      name: "Publish speaker models artifact",
+    };
+    f.jobs.jobs.push(speakerModels);
+    f.jobs.total_count = 3;
+    expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+    speakerModels.conclusion = "failure";
+    expect(() => admitFailedPublisher(f.run, f.jobs, f.artifacts, origin)).toThrow(
+      "Publisher job inventory differs",
+    );
+    speakerModels.conclusion = "skipped";
+    f.jobs.jobs.push({ ...structuredClone(speakerModels) });
+    f.jobs.total_count = 4;
+    expect(() => admitFailedPublisher(f.run, f.jobs, f.artifacts, origin)).toThrow(
+      "Publisher job inventory differs",
+    );
+    f.jobs.jobs.splice(1, 1);
+    f.jobs.jobs.pop();
+    f.jobs.total_count = 2;
+    expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+  });
+  test("admits exactly the publisher workflow's jobs, and every job after publish needs it", () => {
+    const workflow = parse(readFileSync(join(import.meta.dir, "..", PUBLISHER_PATH), "utf8")) as {
+      jobs: Record<string, { name?: string; needs?: string | string[] }>;
+    };
+    const jobs = Object.entries(workflow.jobs);
+    expect(jobs.map(([, job]) => job.name).sort()).toEqual([...PUBLISHER_JOB_NAMES].sort());
+    for (const [id, job] of jobs) {
+      if (id === "publish") continue;
+      // Skipped, never run, when publish fails: the recovery relies on it.
+      expect([job.needs].flat(), id).toContain("publish");
+    }
   });
   test("selects the exact attempt's receipts when a re-run retained another attempt's", () => {
     const f = providerFixture();
@@ -1157,5 +1197,143 @@ describe("recovery workflow authority", () => {
     expect(String(pins.with?.name)).toStartWith("reconciled-site-package-versions-");
     expect(pins.with?.path).toBe(".release/canary-reconciliation/*.pins");
     expect(receipts.with?.["include-hidden-files"]).toBe(true);
+  });
+});
+
+describe("historical producer protocol", () => {
+  const repository = join(import.meta.dir, "..");
+  const admission = "scripts/canary-source-admission.ts";
+  const protocol = [
+    PUBLISHER_PATH,
+    "scripts/publish-canary.ts",
+    "scripts/publish-canary-node.ts",
+    "scripts/canary-publication-receipts.ts",
+    "scripts/publishable-workspaces.ts",
+    "scripts/release/lockstep-version.ts",
+    admission,
+    "scripts/canary-source-provenance.ts",
+  ];
+  function run(root: string, args: string[], input?: string) {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      input,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(result.status).toBe(0);
+    return result.stdout.toString().trim();
+  }
+  // A source commit with the given admission script, and a controller after it
+  // with today's protocol files.
+  function history(sourceAdmission: string) {
+    const root = directory();
+    run(root, ["init", "-q", "-b", "main"]);
+    const manifests = readdirSync(join(repository, "packages"))
+      .map((name) => `packages/${name}/package.json`)
+      .concat(readdirSync(join(repository, "apps")).map((name) => `apps/${name}/package.json`))
+      .filter((path) => {
+        try {
+          return Boolean(readFileSync(join(repository, path)));
+        } catch {
+          return false;
+        }
+      });
+    const write = (path: string, body: string | Buffer) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), body);
+    };
+    for (const path of ["package.json", ".changeset/config.json", ...manifests, ...protocol]) {
+      write(path, readFileSync(join(repository, path)));
+    }
+    write(admission, sourceAdmission);
+    const commit = (message: string) => {
+      run(root, ["add", "-A"]);
+      run(root, ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", message]);
+      return run(root, ["rev-parse", "HEAD"]);
+    };
+    const source = commit("source");
+    write(admission, readFileSync(join(repository, admission)));
+    write("README.md", "later\n");
+    return { root, source, controller: commit("controller") };
+  }
+  function blob(root: string, body: string) {
+    return run(root, ["hash-object", "--stdin"], body);
+  }
+
+  test("a listed earlier admission script is reconciled only against its paired controller", () => {
+    const earlier = "// an earlier, compatible admission script\n";
+    const { root, source, controller: later } = history(earlier);
+    const current = blob(root, readFileSync(join(repository, admission), "utf8"));
+    const pair = { source: blob(root, earlier), controller: current };
+    expect(
+      historicalCohort(root, source, later, { [admission]: [pair] }).packages.length,
+    ).toBeGreaterThan(0);
+    // Once the controller's admission script changes again, the pair no longer applies.
+    expect(() =>
+      historicalCohort(root, source, later, {
+        [admission]: [{ ...pair, controller: "0".repeat(40) }],
+      }),
+    ).toThrow("Historical publisher protocol unsupported");
+    expect(() => historicalCohort(root, source, later, {})).toThrow(
+      "Historical publisher protocol unsupported",
+    );
+  });
+
+  test("the listed pair is this admission script and the one before its GitHub reads retried", () => {
+    const [pair] = COMPATIBLE_HISTORICAL_PRODUCERS[admission]!;
+    const root = directory();
+    run(root, ["init", "-q"]);
+    const current = readFileSync(join(repository, admission), "utf8");
+    // Fails when the admission script changes: re-judge the pair then.
+    expect(blob(root, current)).toBe(pair!.controller);
+    // The earlier script, rebuilt without git history by undoing the retry wiring.
+    const header = {
+      accept: "application/vnd.github+json",
+      authorization: "Bearer ${env.GH_TOKEN}",
+    };
+    const headers = `headers: { accept: "${header.accept}", authorization: \`${header.authorization}\` },`;
+    const earlier = current
+      .replace('import { fetchGitHubRead } from "./github-read-retry";\n', "")
+      .replace(
+        `    const response = await fetchGitHubRead(
+      \`https://api.github.com/repos/\${repository}/\${path}\`,
+      {
+        ${headers}
+        redirect: "error",
+      },
+      { timeoutMs: 30_000 },
+    );`,
+        `    const response = await fetch(\`https://api.github.com/repos/\${repository}/\${path}\`, {
+      ${headers}
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });`,
+      )
+      .replace(
+        `    const response = await fetchGitHubRead(
+      \`https://api.github.com/repos/\${repository}/actions/runs/`,
+        `    const response = await fetch(
+      \`https://api.github.com/repos/\${repository}/actions/runs/`,
+      )
+      .replace(
+        `        redirect: "error",
+      },
+      { timeoutMs: 30_000 },
+    );
+    requireThat(response.ok, \`Canary CI jobs read failed`,
+        `        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    requireThat(response.ok, \`Canary CI jobs read failed`,
+      );
+    expect(earlier).not.toContain("fetchGitHubRead");
+    expect(blob(root, earlier)).toBe(pair!.source);
+  });
+
+  test("any other changed producer file is refused", () => {
+    const { root, source, controller: later } = history("export const changed = true;\n");
+    expect(() => historicalCohort(root, source, later)).toThrow(
+      "Historical publisher protocol unsupported",
+    );
   });
 });

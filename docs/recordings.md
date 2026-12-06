@@ -164,6 +164,15 @@ the server has them, and resumes on the next start of the app, or when a
 page creates the uploader again. A failure retrying can't fix stays in its
 status as `failed`, with the chunks kept; `retry(recordingId)` tries it again,
 and the React recorder offers that as **Try again** on the meeting's page.
+Storage refusing the upload (an HTTP error from the presigned `PUT`, or a
+cross-origin refusal, which reaches the page as a failed fetch) is retried
+the same way and never drops a chunk. While it retries, the status's
+`retryingWhileOnline` says whether anything answered: true for an HTTP error,
+or for storage that couldn't be reached right after the API answered; false
+when nothing did. `uploadWait` in `@opengeni/react/recordings` turns that and
+the browser's `navigator.onLine` into `offline` or `blocked`, so the recorder
+says Offline only when the device is, and "Can't upload right now" (the audio
+is kept on this device and keeps retrying) otherwise.
 
 Chunk start times are milliseconds from the recording's start. A new capture
 session on the same track (after a reload, say) simply continues the chunk
@@ -313,7 +322,10 @@ the console uses:
   even when a live model is connected; `recordingOff` to show why this person
   can't record here instead of the recorder, such as a setting an
   administrator has to turn on, while the meetings stay listed; and
-  `header={false}` when the list sits inside a page of your own.
+  `header={false}` when the list sits inside a page of your own. To make the
+  list's empty and error states match your other lists, pass
+  `renderEmpty({ query, recordingOff })` and
+  `renderError({ error, retry })`; without them the page shows its own.
 - `MeetingDetailPage`: one meeting, with its player, speaker naming,
   versions and sharing, and Summary · Transcript · Notepad tabs under the
   title. It opens on Summary when the meeting has written `notes`, otherwise
@@ -475,8 +487,11 @@ Native screens:
   even when `workspaceId` changes. A host without an `OpenGeniProvider` above
   its screens passes its SDK `client`, and `workspaceId={null}` until it
   knows the workspace.
-- `MeetingsList`: the recorder plus the list. `useMeetingView`: one
-  meeting's transcript, player and actions, for a screen of your own.
+- `MeetingsList`: the recorder plus the list. Like `MeetingsListPage` it
+  takes `renderEmpty({ recordingOff })` and `renderError({ error, retry })`
+  for your own empty and error states; `retry` reloads the list and calls
+  `onRefresh`, as pulling the list does. `useMeetingView`: one meeting's
+  transcript, player and actions, for a screen of your own.
 - Meetings from audio recorded elsewhere. A phone app can't record the other
   side of a phone call, but the phone's own call recording can be brought in:
   on iPhone the Phone app's record button saves the call to Notes, and on
@@ -744,9 +759,38 @@ Each transcript has a time budget, counted from when it was asked for and
 including waiting and retries: half an hour plus three times the audio's
 length, at most twelve hours. Past it the version fails as `timed_out`
 rather than staying in progress, and can be transcribed again.
+The recording's owner, or whoever asked for the version, can transcribe again
+while it is still being made, for example with a faster model: the pending
+version fails as `superseded` at once and its worker stops at its next lease
+check (every 15 seconds), saving and charging nothing. Anyone else gets
+`409 transcript_pending`, as does a replace that lands while the version is
+being charged and saved (the worker marks the version `finishing_at` right
+before it charges, so a charged version is always kept).
 A transcript that is already made and being charged and saved when the
 budget runs out is still saved, and a brief database error while saving it
 is retried at once.
+
+A track whose speakers don't come from the model (our diarizer finds them,
+or the model doesn't diarize) is sent in pieces of at most 20 minutes, four
+at a time, even when the model takes hours in one request: a long request is
+one long wait, and lost whole when it fails. Each cut falls in the middle of
+the longest pause (half a second of quiet or more) in the last quarter of its
+window, found in the same pass that finds the track's quiet stretches; with
+no pause there, the window is cut at its full length. Pieces overlap by ten
+seconds and each word is kept from the one piece it starts in. A track whose
+speakers come from the model is still sent whole, since its speakers don't
+carry across pieces.
+
+Provider requests are sent again on the provider's own schedule (Azure
+Speech: five more times after 2 to 32 seconds). When a piece still times
+out after that, the version fails as `provider_timeout` at once, since the
+same audio times out the same way; other transient failures (no connection,
+server errors, rate limits) are retried by the job a few more times. Each
+provider request is bounded by its own timeout only: on Bun, the runtime's
+own idle timeout (about five minutes, reported as
+`TimeoutError: The operation timed out.`) is turned off with
+`timeout: false`, so a slow answer isn't cut off early and misreported as a
+network failure.
 
 A retry never pays the provider twice for the same audio. Each piece of a
 track is kept with its version the moment the provider answers, before a
@@ -794,6 +838,29 @@ in `/opt/opengeni/speakers` with both models and their licenses, pinned by
 checksum. Elsewhere, set `OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
+
+The release workflows also publish the same pinned files as one OCI artifact,
+`ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<manifest digest>`
+(`OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`, defaulting to the pinned
+digest; the files are listed in `apps/worker/src/speaker-models/artifact.ts`).
+A control worker whose models directory lacks them fetches that digest in the
+background at startup, rejects any file whose sha256 or size differs from its
+pin, and moves the complete copy into
+`OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` in one rename. Until then, and
+while a failed fetch retries with growing, jittered delays, recordings run
+without our speaker models; the worker logs each failure and counts it in
+`opengeni_recording_speaker_models_fetches_total`, and
+`opengeni_recording_speaker_models_available` says whether the models are
+baked, fetched or missing. A baked copy always wins, and turn workers never
+fetch.
+
+Workers pull anonymously, so the ghcr package `opengeni-speaker-models` must
+be public (the publish job warns while it is not). For a cluster without
+internet access, copy the artifact into your own registry with
+`oras copy ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<digest> <registry>/<repository>`
+and point the setting at `<registry>/<repository>@sha256:<digest>`: the
+digest does not change, and the files are still checked against their pins.
+A copy found in the cache directory at startup is hashed again before use.
 
 It runs alongside transcription and only replaces the speakers on the words.
 If it fails, the transcript keeps the model's speakers and the worker logs a
@@ -926,6 +993,27 @@ leaves the crosstalk out; their low `score` marks them. Alignment takes
 about 0.6 CPU-seconds per second of sounding audio on 8 threads and 0.3 on
 one (about 70 or 36 CPU-minutes for two hours with no quiet stretches), and
 about 0.95 GB of memory whatever the length.
+
+Alignment runs on the control worker with one thread for each CPU its limit
+allows but one, which stays free for the worker's own workflow tasks, and
+the aligner and speaker detection run at a lower CPU priority (`nice` 10) so
+those tasks get the CPU first. Its time falls almost in step with the
+threads. On a 2.8 GHz Xeon, 16 minutes of read speech took 632 s on one
+thread, 326 s on two and
+about 200 s on four, for 630 to 800 CPU-seconds either way, with the same
+word timings and about 815 MB of memory each time. The chart therefore lets
+the control worker use up to 4 CPUs (`worker.control.resources.limits.cpu`)
+while requesting only 250m, so the aligner gets 3 threads; with a limit of
+one CPU an hour-long text-only meeting would take about 40 minutes to align
+(extrapolated from the 16 minutes). Speaker detection on that worker gets
+its default 4 threads under the same limit. A namespace `ResourceQuota` or
+`LimitRange` must allow 4 CPUs (`limits.cpu`) and 2Gi (`limits.memory`) per
+control worker pod, and the control worker's optional CPU autoscaler counts
+a long alignment as high use of its 250m request.
+The control worker's memory limit is 2Gi in the default and small profiles:
+the worker keeps about 640 MiB for itself and the loaded aligner peaks near
+900 MiB, so a 1Gi limit would stop the worker for running out of memory
+during an alignment.
 
 `opengeni-speakers align --words FILE` reads a JSON array of words and 16
 kHz mono f32 audio on stdin or from `--input`, and prints each word's
@@ -1095,13 +1183,34 @@ saves as people type, is not.
 
 Agents read a meeting with the `meeting_read` tool. Its details give each
 speaker's `label` (and `personId` for a person from the workspace's
-directory), the `notepad` and the `notes` with their `revision`. The
+directory), who recorded it (`recordedBy`, a person's or a product end user's
+name, and `recordedByYou`, true when it is the person the agent acts for), the
+`notepad` and the `notes` with their `revision`. The
 `meeting_notes_save` tool saves the `notes` through the same path as the
 `PUT` above, for the person the agent acts for, with `expectedRevision`; a
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+Both `meetings_search` and `meeting_read` name who recorded each meeting as
+`recordedBy`, the way the conversation's workspace names that person
+(`readWorkspacePeople`): the name on their account, or for a product's
+end user (`external_user:`) the `displayName` the product sent with them
+(`asUser(id, { displayName, email })`, see `docs/opengeni-console.md`), else
+their member name in that workspace, else that email. With none of these the
+name is left out. Next to it, `recordedById` is the recorder's stable person
+id (`workspacePersonId`): an account's user id, or for a product's end user
+the id the product knows them by (the `id` passed to `asUser`, prefixed with
+`<source>/` when the product registered a non-default source). Tools that take
+a person, such as `notify_user`'s `recipient` and `set_waiting_on`'s `person`,
+accept that same id, and their results return it as `recipientId` or
+`personId`. No tool shows the model a raw `user:` or `external_user:` subject.
+`personLabel` (notification and call labels) uses the same names.
+
 Every meeting `meetings_search` and `meeting_read` return carries
+`named` right after its `title`: true only when a person or a calendar event
+named the meeting, false while its title is a guess (the default
+"Recording <date> UTC", an app's title, or one the conversation's notes gave
+it; `recordingTitleSourceIsChosen`). It also carries
 `link: "meeting:<id>"`, and agents link a meeting for the person as
 `[its title](meeting:<id>)`. The link names no workspace: it opens in the
 conversation's workspace, whose meeting page shows the same meetings the
@@ -1121,8 +1230,13 @@ paths as `PATCH …/recordings/:recordingId` and `PATCH …/speakers`: a `title`
 `visibility` of `workspace` or `only_me`, and `speakers` named by their
 `meeting_read` labels with a plain `name` or a directory `personId`. Naming a
 suggested speaker with its suggested person (by id, or by the same name)
-confirms the suggestion. Anyone who can see the meeting may rename it and
-name its speakers; only its owner shares it or makes it Only me. `workspace`
+confirms the suggestion, and a plain `name` that matches exactly one person in
+the meeting workspace's people directory (ignoring case and spacing) links
+that person; with no match or several, it stays a plain name. Anyone who can
+see the meeting may rename it and name its speakers; only its owner passes
+`visibility`, even the one it already has (`not_owner`). A call is all or
+nothing. What is already so is not written again (who named a speaker and
+when stay as they were), and `updated` is `false` when everything was. `workspace`
 shares it with the conversation's workspace, the way the page's share menu
 there does: a meeting stored there is shared there; one stored in the owner's
 Personal workspace is shared with this team workspace; one another team
@@ -1199,6 +1313,21 @@ is imported, so nothing transcribes it: the import starts a small workflow,
 one per transcript version (`recording-imported-summary:<versionId>`), that
 starts this same summary under the same settings and conditions.
 
+The meeting page shows where the notes are while there are none. `GET
+…/recordings/{id}/notes` also returns `summary`: `automatic` (the workspace
+writes notes once a transcript is ready, `autoSummary` not off) and `chat`,
+the newest summary chat of this meeting the reader can see, with `sessionId`,
+`startedAt` and `state` (`writing` while its session is queued, running,
+recovering or waiting for capacity; `failed` when it failed or was
+cancelled; else `finished`, which may have saved nothing). While the
+transcript is on its way the Summary tab says notes are written once it's
+ready; while the chat writes, the tab shows a spinner and links the chat; a
+chat that failed or finished without notes says so beside Write notes. Every
+state ends: just after the transcript, before its chat shows, the notes read
+as being written for up to 90 seconds, then as not started. The field is for
+the page only; the agent meeting tools don't return it. "Ask about this
+meeting" shows once a transcript with speech is ready.
+
 - **Whose chat.** The meeting owner's: an Only me chat owned by them for an
   Only me meeting, or a workspace chat for a meeting shared with the
   workspace. Opengeni starts it ("Opengeni meeting notes"); the owner never
@@ -1218,16 +1347,19 @@ starts this same summary under the same settings and conditions.
 - **Who it runs for.** An Only me summary's turn runs for the meeting's
   owner, like their own Only me automation: it learns into their personal
   layer under their learning settings, and its use counts toward their
-  allowance. It never uses their personal subscription accounts or
-  connections (see below). A workspace summary runs for no one person and
-  learns into the workspace.
-- **How it is paid for.** Like any background chat, on the workspace's
-  shared Codex or Claude subscription accounts, never a person's own. It
-  uses the model a new chat would get when a subscription account serves
-  it, else the first model one serves. When no subscription account can
-  serve a model, it does not start, so it never spends Opengeni credits or
-  an API key. Its turns are placed like any other subscription turn
-  ([subscription accounts](subscription-accounts.md)).
+  allowance. A workspace summary runs for no one person and learns into the
+  workspace.
+- **How it is paid for.** On Codex or Claude subscription accounts only. A
+  workspace summary uses the workspace's shared accounts, never a person's
+  own. An Only me summary may also use its owner's own connected
+  accounts, exactly as the owner's own message in that chat could (their
+  Personal workspace, or where personal accounts serve their own turns), so
+  their notes do not wait when the shared accounts are used up; it never
+  uses anyone else's. It uses the model a new chat would get when a
+  subscription account serves it, else the first model one serves. When no
+  subscription account can serve a model, it does not start, so it never
+  spends Opengeni credits or an API key. Its turns are placed like any other
+  subscription turn ([subscription accounts](subscription-accounts.md)).
 - **Notes come first.** It writes nothing over saved notes: it does not start
   when the meeting has notes, even cleared ones, and its
   `meeting_notes_save` writes only the first notes or revises the notes
@@ -1313,7 +1445,9 @@ Recording events go out through the existing signed
 `recording.transcript.failed`, `recording.transcript.current_changed`,
 `recording.speakers.updated`, `recording.notes.updated` and
 `recording.deleted`. The payload carries ids and states (plus the product's
-own `externalRef`), never a title, audio, transcript or note text:
+own `externalRef`), never a title, audio, transcript or note text. A
+`recording.transcript.failed` whose `errorCode` is `superseded` is a version
+someone replaced on purpose, not a failure to retry:
 
 ```json
 { "id": "…", "type": "recording.transcript.ready", "lane": "workspace", "workspaceId": "…",

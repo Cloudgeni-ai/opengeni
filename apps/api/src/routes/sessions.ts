@@ -18,6 +18,7 @@ import { UnsupportedLatencyModeError } from "@opengeni/config";
 import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
+import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -27,7 +28,12 @@ import {
   ModelPolicyRefusedError,
   ModelUnavailableError,
 } from "@opengeni/contracts";
-import { ContinueAfterCapabilitySetupRequest, connectionCardNoticeKey } from "@opengeni/contracts";
+import {
+  ContinueAfterCapabilitySetupRequest,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
+  connectionCardNoticeKey,
+} from "@opengeni/contracts";
 import {
   connectionCardWithdrawals,
   type ConnectionCardWithdrawalKey,
@@ -281,6 +287,7 @@ import {
   SessionArchiveRestoreRootError,
   SessionPinVersionConflictError,
   SessionArchivedPinError,
+  SessionArchivePersonalWorkspaceError,
   SessionPinAccessError,
   SessionListAccessError,
   SessionListCursorError,
@@ -406,7 +413,7 @@ import { reauthorizeSiteSessionRequest } from "../site-publishing/session-reques
 import {
   attachViewer,
   detachViewer,
-  heartbeatViewer,
+  heartbeatSessionViewer,
   mintDesktopStream,
   mintTerminalStream,
   readGroupLease,
@@ -494,6 +501,7 @@ import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discov
 import { recordAcceptedApiAdmission } from "../admission-trace";
 import { parseRequestBody, parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { allSettledInOrder } from "../http/settled-in-order";
+import { declareRejectionReason } from "../http/rejection-telemetry";
 import { liveStreamSignal } from "../http/server-drain";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { measureSessionCreatePhase } from "../session-create-observability";
@@ -1208,7 +1216,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionListAccessError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       if (error instanceof SessionMessageSearchCursorError)
         throw new HTTPException(400, { message: error.message });
       // Clients are told to cancel superseded searches, so an abort here is a
@@ -1257,7 +1265,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         );
       } catch (error) {
         if (error instanceof SessionListAccessError)
-          throw new HTTPException(403, { message: error.message });
+          throw new HTTPException(403, { message: error.message, cause: error });
         throw error;
       }
     }
@@ -1317,7 +1325,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           );
     } catch (error) {
       if (error instanceof SessionListAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionListCursorExpiredError) {
         // The caller's short-lived snapshot is no longer usable. Keep this
@@ -1420,22 +1428,6 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const startedAtMs = performance.now();
     const mode = query.subject ? "subject" : query.query ? "query" : "browse";
     const metricAuthorizationScope = authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
-    if ((query.query || query.subject) && !settings.workDiscoveryEnabled) {
-      observeWorkDiscovery(deps.observability, {
-        surface: "agent_topology",
-        mode,
-        outcome: "disabled",
-        authorizationScope: metricAuthorizationScope,
-        durationMs: performance.now() - startedAtMs,
-        responseBytes: 0,
-        resultCount: 0,
-        overlapCount: 0,
-        matchCounts: {},
-      });
-      throw new HTTPException(503, {
-        message: "Agent work discovery is disabled by the operator.",
-      });
-    }
     try {
       const orderBy: SessionDiscoveryOrderBy =
         query.query || query.subject ? "relevance" : "updatedAt";
@@ -1452,7 +1444,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ...(query.recentHours !== undefined ? { recentHours: query.recentHours } : {}),
         ...(query.subject ? { subject: query.subject } : {}),
         ...(query.claimLimit !== undefined ? { claimLimit: query.claimLimit } : {}),
-        includeWorkDiscovery: settings.workDiscoveryEnabled,
+        includeWorkDiscovery: true,
         ...(authorizationScope ? { authorizationScope } : {}),
       });
       const ancestorPaths =
@@ -1515,8 +1507,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessions,
         total: page.total,
         hasMore: page.hasMore,
-        humanAdvisoriesEnabled:
-          settings.workDiscoveryEnabled && settings.workDiscoveryHumanAdvisoriesEnabled,
+        humanAdvisoriesEnabled: true,
         nextCursor: page.nextCursor
           ? encodeAgentTopologyCursor({
               cursor: page.nextCursor,
@@ -2506,6 +2497,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             code: `${provider?.errorCodePrefix ?? "REALTIME"}_${error.code.toUpperCase()}`,
             message: error.message,
             retryable: error.code === "provider_error",
+            // The provider-neutral reason, which clients word in their own language.
+            details: { reason: error.code },
           },
         },
         status,
@@ -2681,7 +2674,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionPinVersionConflictError) {
         return c.json(
@@ -2741,7 +2734,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionAttentionVersionConflictError) {
         return c.json(
@@ -2813,16 +2806,19 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ),
       );
     } catch (error) {
-      if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+      if (error instanceof SessionArchivePersonalWorkspaceError) {
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionArchiveBlockedError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json({ code: error.code, message: error.message, blockers: error.blockers }, 409);
       }
       if (error instanceof SessionArchiveFinalError || error instanceof SessionArchiveBusyError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json({ code: error.code, message: error.message }, 409);
       }
       if (error instanceof SessionArchiveRestoreRootError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json(
           { code: error.code, message: error.message, rootSessionId: error.rootSessionId },
           409,
@@ -4088,6 +4084,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json((await getSessionGoalWithContinuation(db, workspaceId, sessionId)) ?? goal);
     }
     // Resume: only valid from paused; resets counters and re-arms the loop.
+    // A goal whose chat a failure stopped (an active one reads as paused)
+    // continues only when a message revives the chat.
+    if (
+      goalStoppedWithFailedChat(existing, (await getSession(db, workspaceId, sessionId))?.status)
+    ) {
+      throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
+    }
     if (existing.status !== "paused") {
       throw new HTTPException(409, {
         message: `session goal is ${existing.status}; only paused goals can be resumed`,
@@ -4110,7 +4113,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ),
         event: { type: "goal.resumed", actor: "api" },
       },
-    );
+    ).catch((error: unknown) => {
+      // A failure stopped the chat after the check above: same answer.
+      if (error instanceof GoalStoppedWithFailedChatError) {
+        throw new HTTPException(409, { message: error.message, cause: error });
+      }
+      throw error;
+    });
     // `changed` guards the racing-PATCH case: both requests can pass the
     // status pre-check, but only the transition winner emits and wakes.
     if (changed) {
@@ -5716,6 +5725,25 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         throw error;
       }
 
+      // A caller that went away after its holder was created (it cold-started
+      // the box, or closed the tab during the mint) never learns the viewer id,
+      // so it cannot detach: release that holder here, as a client detach
+      // would, so the box can stop instead of staying warm until the reaper.
+      const attachedViewerId = result.viewerId;
+      const releaseAbandonedViewer = async (): Promise<Response> => {
+        await detachViewer(
+          { db, settings },
+          {
+            accountId: grant.accountId,
+            workspaceId,
+            sandboxGroupId: session.sandboxGroupId,
+            viewerId: attachedViewerId,
+          },
+        ).catch(() => undefined);
+        return new Response(null, { status: 499 });
+      };
+      if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
+
       // P4.2 — the viewer now holds a WARM box; mint the real pixel cell IN-PROCESS
       // (resume by id → ensureDisplayStack → exposeStreamPort) scoped to THIS
       // viewer holder, record data_plane_url, and fold the live address into the
@@ -5723,43 +5751,49 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       // failure) leaves dataPlaneUrl null — the client falls back to Channel-A. The
       // box is warm here (attachViewer spun it up or attached), so the handshake's
       // never-spin-up rule does not apply.
-      if (
-        ((wantDesktop && settings.sandboxDesktopEnabled) ||
-          (wantTerminal && settings.sandboxTerminalEnabled)) &&
-        !streamTokenDegraded(settings)
-      ) {
-        const lease = await readGroupLease(
-          { db, settings },
-          { workspaceId, sandboxGroupId: session.sandboxGroupId },
-        );
-        if (lease) {
-          // Mint only explicitly authorized plane credentials. The shared holder
-          // supplies liveness; it is not itself authority for another plane.
-          if (wantDesktop && settings.sandboxDesktopEnabled) {
-            stream = await mintDesktopStream(viewerServices, {
-              accountId: grant.accountId,
-              workspaceId,
-              resourceSubjectId: grant.subjectId,
-              resourceSubjectDelegated: grant.metadata?.delegated === true,
-              session,
-              viewerId: result.viewerId,
-              lease,
-            });
-          }
-          if (wantTerminal && settings.sandboxTerminalEnabled) {
-            terminal = await mintTerminalStream(viewerServices, {
-              accountId: grant.accountId,
-              workspaceId,
-              resourceSubjectId: grant.subjectId,
-              resourceSubjectDelegated: grant.metadata?.delegated === true,
-              session,
-              viewerId: result.viewerId,
-              terminalInput: hasPermission(grant.permissions, "terminal:attach"),
-              lease,
-            });
+      try {
+        if (
+          ((wantDesktop && settings.sandboxDesktopEnabled) ||
+            (wantTerminal && settings.sandboxTerminalEnabled)) &&
+          !streamTokenDegraded(settings)
+        ) {
+          const lease = await readGroupLease(
+            { db, settings },
+            { workspaceId, sandboxGroupId: session.sandboxGroupId },
+          );
+          if (lease) {
+            // Mint only explicitly authorized plane credentials. The shared holder
+            // supplies liveness; it is not itself authority for another plane.
+            if (wantDesktop && settings.sandboxDesktopEnabled) {
+              stream = await mintDesktopStream(viewerServices, {
+                accountId: grant.accountId,
+                workspaceId,
+                resourceSubjectId: grant.subjectId,
+                resourceSubjectDelegated: grant.metadata?.delegated === true,
+                session,
+                viewerId: result.viewerId,
+                lease,
+              });
+            }
+            if (wantTerminal && settings.sandboxTerminalEnabled) {
+              terminal = await mintTerminalStream(viewerServices, {
+                accountId: grant.accountId,
+                workspaceId,
+                resourceSubjectId: grant.subjectId,
+                resourceSubjectDelegated: grant.metadata?.delegated === true,
+                session,
+                viewerId: result.viewerId,
+                terminalInput: hasPermission(grant.permissions, "terminal:attach"),
+                lease,
+              });
+            }
           }
         }
+      } catch (error) {
+        if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
+        throw error;
       }
+      if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
     }
     const response = {
       ...result,
@@ -5799,26 +5833,31 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       requireViewerLifecyclePermission(grant);
       assertOwnershipEnabled();
       const sessionId = c.req.param("sessionId");
-      const session = await getSession(db, workspaceId, sessionId);
-      if (!session) {
-        throw new HTTPException(404, { message: "session not found" });
+      const sessionNotFound = () => new HTTPException(404, { message: "session not found" });
+      let parsed: z.output<typeof ViewerHeartbeatRequest>;
+      try {
+        parsed = parseRequestBody(ViewerHeartbeatRequest, await c.req.json().catch(() => ({})), {
+          status: 400,
+          message: "viewer heartbeat requires { leaseEpoch }",
+        });
+      } catch (error) {
+        // A missing session still answers 404 before a malformed body's 400.
+        if (!(await getSession(db, workspaceId, sessionId))) throw sessionNotFound();
+        throw error;
       }
-      const parsed = parseRequestBody(
-        ViewerHeartbeatRequest,
-        await c.req.json().catch(() => ({})),
-        { status: 400, message: "viewer heartbeat requires { leaseEpoch }" },
-      );
-      const alive = await heartbeatViewer(
+      // The session lookup and the heartbeat share one transaction.
+      const alive = await heartbeatSessionViewer(
         { db, settings },
         {
           accountId: grant.accountId,
           workspaceId,
-          sandboxGroupId: session.sandboxGroupId,
+          sessionId,
           viewerId: c.req.param("viewerId"),
           expectedEpoch: parsed.leaseEpoch,
           ...viewerInteractionAgeFor(c.req.raw, grant, parsed.lastInteractionAgeMs),
         },
       );
+      if (alive === null) throw sessionNotFound();
       return c.json({ alive });
     },
   );
@@ -6484,7 +6523,10 @@ function codexRealtimeHttpFailure(error: CodexRealtimeBrokerError): {
   }
 }
 
-/** Conflicts a person can hit by starting voice; the browser shows these verbatim. */
+/**
+ * Conflicts a person can hit by starting voice, in plain words. Clients word
+ * them from `details.reason` (the lowercased conflict code).
+ */
 const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
   REALTIME_ACTIVE:
     "Voice is already on for this session in another tab or window. End it there, or try again in a minute.",
@@ -6495,9 +6537,12 @@ const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
 export function sessionRealtimeHttpError(error: unknown): HTTPException {
   if (error instanceof HTTPException) return error;
   if (error instanceof SessionRealtimeConflictError) {
-    return new HTTPException(error.code === "REALTIME_NOT_FOUND" ? 404 : 409, {
+    const missing = error.code === "REALTIME_NOT_FOUND";
+    return new ApiHttpError(missing ? 404 : 409, {
+      code: missing ? "not_found" : "conflict",
       message: SESSION_REALTIME_USER_MESSAGES[error.code] ?? error.message,
-      cause: error,
+      retryable: false,
+      details: { reason: error.code.toLowerCase() },
     });
   }
   throw error;

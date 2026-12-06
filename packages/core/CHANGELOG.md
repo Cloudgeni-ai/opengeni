@@ -1,5 +1,149 @@
 # @opengeni/core
 
+## 6.45.1
+
+### Patch Changes
+
+- a4005ea: Turns in Rig sessions with a ready Modal image start faster. Choosing that image needs the Modal workspace behind the configured credential, which every such turn looked up again with a new Modal client before its session settings could load. Each worker and API process now looks it up once per credential and environment, within 3 seconds, and remembers a failed or timed-out lookup for 30 seconds (turns then use the plain image and setup, as before), as the compute backend already does. Snapshot deletion, adoption and lease checks still ask Modal every time.
+- Updated dependencies [a4005ea]
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/runtime@6.45.1
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/capabilities@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/db@6.45.1
+  - @opengeni/documents@6.45.1
+  - @opengeni/events@6.45.1
+  - @opengeni/observability@6.45.1
+  - @opengeni/storage@6.45.1
+  - @opengeni/tool-gateway@6.45.1
+  - @opengeni/vaults@6.45.1
+  - @opengeni/network@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- 19ffd5f: Models that use the deployment's own identity, Amazon Bedrock (AWS IAM) and Azure OpenAI with an AD token, workload identity or managed identity, are now ready and selectable in the workspace model catalog and the model picker. Before, nothing ever marked their credential ready, so the catalog reported `credential_not_ready` and the composer showed "Connect a model". The credential is still acquired for each request, so a broken identity fails the turn with the provider's error instead of hiding the models.
+
+  A deployment whose only models are on Amazon Bedrock can now run turns: the worker no longer needs an `OPENAI_API_KEY` to set up a Bedrock model, and the Bedrock provider's SDK client never sends a credential of its own. When Opengeni cannot get AWS credentials, the turn fails with "Amazon Bedrock could not get AWS credentials for this deployment (<AWS error name>)" instead of the AWS SDK's raw message; the full error stays in the logs.
+
+  `@opengeni/core` and `@opengeni/api-router` no longer export `ModelCredentialReadinessObservation`, and `MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS` is renamed `MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS`. The workspace model selection input drops `credentialReadinessObservations` (nothing supplied it) and renames `credentialReadinessMaxAgeMs` to `observationMaxAgeMs`, which governs provider-health observations. These are server-internal; the public API and SDK are unchanged.
+
+- 1809c7c: A model server on the same computer works with locally run Opengeni without other setup. The single-machine and local Kubernetes profiles accept `http` and private, LAN and localhost OpenAI-compatible model endpoints, through the new `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers model endpoints only (other integrations keep their own setting) and keeps link-local and cloud metadata addresses refused. When Opengeni runs in a container, a loopback model URL (`localhost`, `127.0.0.1`, `::1`) is tried in the container first and, when nothing answers there, dialed at the computer it runs on, keeping its URL and `Host` header: at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` (a hostname or IP; the single-machine profile sets the node's IP), or at `host.docker.internal` (Podman: `host.containers.internal`) where it resolves. Opengeni's own ports go straight to the computer, so a model server on 8000 is not shadowed by the API. A model server inside the container or sharing its network keeps working as before. If nothing answers on the computer either, connecting says to check the server runs and listens on more than the computer's own localhost. `@opengeni/network` adds `modelEndpointFetch`, `modelEndpointPrivateNetworkAllowed`, `modelEndpointLocalhostReroute` and `LocalhostRerouteUnreachableError`. Hosted deployments are unchanged and stay public-HTTPS-only.
+- 46ff2f1: The **PR reviewer** template lays its review summary out in short, spaced parts instead of a block of prose: a verdict heading with the counts that are above zero, at most two sentences on the change, a **Before merge** checklist of what only a person can do, a table of open findings, and a collapsed **What I checked** block. A clean diff that waits on a person now reads "Needs a decision" rather than "Changes needed" with zero findings. Agents already created from the template keep their instructions.
+- Updated dependencies [e98213e]
+- Updated dependencies [d0a2a24]
+- Updated dependencies [d57265a]
+- Updated dependencies [9995fdc]
+- Updated dependencies [b507368]
+- Updated dependencies [19ffd5f]
+- Updated dependencies [031606f]
+- Updated dependencies [88756d7]
+- Updated dependencies [1aa2a72]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+- Updated dependencies [465f69d]
+- Updated dependencies [462f8fb]
+- Updated dependencies [37cfd0b]
+  - @opengeni/config@6.45.0
+  - @opengeni/runtime@6.45.0
+  - @opengeni/db@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/documents@6.45.0
+  - @opengeni/storage@6.45.0
+  - @opengeni/events@6.45.0
+  - @opengeni/capabilities@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+  - @opengeni/observability@6.45.0
+  - @opengeni/tool-gateway@6.45.0
+  - @opengeni/vaults@6.45.0
+
+## 6.44.0
+
+### Minor Changes
+
+- b2df3ed: OpenAI-compatible model endpoints can be connected without an API key, for servers such as Ollama, LM Studio, vLLM and llama.cpp that need none: `apiKey` is optional on `createOrganizationCompatibleEndpoint`, a workspace endpoint accepts an empty key, and such an endpoint's setup check, model listing reads and model calls carry no `Authorization` header. A key can be added later, or removed with an empty key, through `replaceOrganizationCompatibleEndpointKey`. Deployments that allow private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, usually self-hosted) also accept `http` and private, LAN and localhost base URLs, through the same DNS-pinned transport (new `requireHttpsUnlessPrivateNetworkAllowed` option and `allowsPrivateNetworkTargets` in `@opengeni/network`). Hosted deployments stay public-HTTPS-only and now explain that Opengeni's servers call the URL, so `localhost` and private addresses mean Opengeni's network, not the person's. The server decides which addresses it accepts (`compatibleModelBaseUrlRefusal` in `@opengeni/core`); `CompatibleModelBaseUrl` checks only the URL's shape.
+
+### Patch Changes
+
+- 65a7088: API refusals that used to be logged and counted as `rejectionReason=unclassified` now name the rule that refused them, without changing any response a client receives. Workspace-access refusals carry a typed reason (`workspace_grant_missing`, `organization_key_workspace_out_of_scope`, `external_workspace_grant_missing` and others), a non-member archiving or pinning a session reads `workspace_membership_required`, and routes that rethrow a domain refusal as an `HTTPException` pass it as `cause` so the domain error names the reason. Bodies without a reason fall back to the error the route threw, its class name for a 4xx, a status that explains itself (405, 413, 415, 429), and only then `unclassified`. The `HTTP request completed` log line for a refusal also carries `rejectionTargetKey` and `rejectionWorkspaceKey`, one-way keys of the request path and workspace, so a bulk script can be told from a retry loop; `bun run scripts/rejection-target-key.ts` computes them for a known target.
+
+  Archiving and restoring a chat now needs only session control. A workspace or organization API key with `sessions:control` can archive and unarchive any chat in its workspace, as it can already message, pause or cancel one; before, archive also required a workspace membership, so service keys were always refused with 403 and service-only workspaces could not archive anything before the idle archive. A Personal workspace still takes its owner's verified proof, and pins and read state keep their membership check.
+
+- c17019a: Removed unused code and dependencies. `@opengeni/core` no longer depends on `@modelcontextprotocol/sdk`, which it never imported, and the repository drops the unused `streamdown` and `@pierre/trees` packages: 116 fewer packages in the lockfile (including mermaid, cytoscape and d3) and about 150 MB less on install. The web server's `/demo-api` proxy, which only served the React demo that the web image no longer ships, is gone with its Helm values `web.demoApiBaseUrl` and `web.demoApiCredentialsSecret`; `/demo-api` now answers 404 to GET and HEAD (and 405 to other methods, like every console path), and the chart ignores those values if set. If you created a Secret for `web.demoApiCredentialsSecret`, it is no longer mounted: delete it and revoke the key it held. The React demo's own dev server still provides `/demo-api` locally. Agent bakes also remove standalone helper binaries left in the bake directory by older bakes.
+
+  The meeting word aligner no longer competes with the control worker's own work: it uses every CPU the worker may use but one (3 of the chart's 4), and it and speaker detection run at a lower CPU priority, so workflow tasks and heartbeats get the CPU first. The chart's control worker memory limit rises from 1Gi to 2Gi (requests unchanged, in both the default and small profiles), since the loaded aligner peaks near 900 MiB beside the worker's own ~640 MiB.
+
+- 67df924: Long meetings finish transcribing. A meeting track whose speakers don't come from the model is now sent in pieces of at most 20 minutes, cut in the middle of a pause near each limit, so a two-hour microphone track is no longer one request near the model's two-hour maximum. Speech provider requests (meetings and voice input) pass Bun's `timeout: false`, so Bun's own five-minute idle timeout no longer cuts a slow answer off and reports it as a network failure; the request's own timeout decides and reports `timeout`. A piece that still times out after its provider's retries fails the version as `provider_timeout` at once instead of being retried by the job for hours.
+- 0a255a8: Event triggers read as what happened instead of raw event types: "Meeting transcript ready" for `recording.transcript.ready`, "Pull request opened", "Email received", "Device key expired". The automation event picker, its picked events, automation rows and summaries, a chat's "waiting on" words, template and agent trigger hints, and an event source's event and delivery logs all use the names, and the picker finds events by their names, so searching "meeting" finds the transcript. The raw type stays on hover and in an event's details, and the picker shows it beside each name where a source has no names (MCP, hand-written webhooks). A chat's wait quotes the names ("Waiting for “Check finished” from GitHub"), acronyms keep their case mid-sentence, `recording.*` reads "Every meeting event", and This workspace's event summaries open with the same names ("Meeting transcript ready: Weekly sync"). Names come per source, so a hand-written webhook's `push` doesn't read as GitHub's; types no source names read as their words ("deployment_status.created" is "Deployment status created").
+
+  `@opengeni/contracts/event-triggers` exports `EVENT_TYPE_NAMES`, `eventTypeName`, `eventTypePrefixName`, `eventTypeFamily` and `humanizeEventType`. `eventTypeLabel`, `eventTypesLabel` and `deliveryTitle` take an optional source, and `InboundEventRow` and `EventDeliveryRow` an optional `source` prop, whose kind picks the names. `eventTypesLabel` takes `{ quoted }`. `automationEventsPatch` gives the change a new event list makes, and `AutomationForm` takes `startsBlank`: in a blank new automation, picking the first event replaces the default schedule nobody touched, so "when a transcript is ready" doesn't also run every weekday, and removing it brings the schedule back; saved, duplicated and template automations keep theirs. An automation with events that keeps failing says when it runs again: at its next event, or its next scheduled time or event.
+
+  This workspace's event source is described as chats, meetings, apps and usage, its meeting events say "meeting", and the picker offers a typed type for This workspace or Gmail, which send only what they list, only as a wildcard that covers a listed type. The event-triggers skill now says it covers events in this workspace (meetings, chats).
+
+  An event source no longer shows "active" while every automation on it is blocked by a problem with the source (needs reconnecting, not answering, permission missing): reads, updates and agent tools show it blocked with that reason, and mark it `triggersBlocked: true` (a new optional field on `EventSource`), so pickers and templates still offer it, since fixing the source brings its automations back ("Send test event" stays hidden until it is active again). While an app isn't answering, its blocked source is checked less often the longer that lasts (up to 6 hours apart) instead of every 15 minutes forever; a block a person fixes, such as reconnecting, is still checked every 15 minutes, and saving the automation checks at once. This workspace's event summaries now open with the same plain names; an automation condition on `summary` that matched the older words ("Transcript ready") would need the new ones (none exist on staging or production).
+
+  `event_sources_list` and `event_source_get` give an agent each shared payload field description once instead of repeating it on every event type, so This workspace's event types go from 18,594 to 9,411 characters with nothing lost.
+
+- e2ede0b: The meeting's owner, or whoever asked for the transcript in progress, can transcribe it again with another model, for example a faster one. The version in progress fails as "superseded" (a `recording.transcript.failed` event with that code), its worker stops within seconds, aborting its provider requests and word alignment, and it can no longer save or be charged. Other members still get `transcript_pending`, as does a replace once the version is being charged and saved (marked in the new `finishing_at` column, migration 1705), so a charged transcript is always kept. When nobody chose a meeting model and the deployment's default can't run, a usable model that times its own words now comes before a text-only one such as a ChatGPT subscription when both are paid the same way (by the deployment, or by the workspace), so nobody moves onto credits; a workspace with both a ChatGPT subscription and its own ElevenLabs key now uses the key, billed by ElevenLabs. Opengeni places a text-only model's words on the worker's CPU, at about half the audio's length.
+- 7b12b21: Retire thirteen runtime settings whose feature is fully rolled out or whose code is gone. Default behaviour does not change. A deployment that still sets one keeps booting: the value is ignored and a one-time warning asks the operator to remove it.
+
+  - Always on now: `OPENGENI_AGENT_OP_STREAM_ENABLED` (Connected Machine exec already required op-stream), `OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED` (still offered only when object storage and ffmpeg are available), `OPENGENI_WORK_DISCOVERY_ENABLED`, `OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED` and `OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED`.
+  - Former experiments, now always on: `OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT`, `OPENGENI_EXPERIMENT_CUT_POLLING` and `OPENGENI_EXPERIMENT_OUTPUT_COST` (the lean `exec_command` schema).
+  - Read by nothing: `OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED`, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED`, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS`, `OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED` and `OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL`.
+
+  The matching `Settings` fields are gone from `@opengeni/config`, and `createComputeAgentPlane` and `installComputeAgentPlane` in `@opengeni/core` no longer take `settings`.
+
+- e2ede0b: Starting a voice conversation from the new-chat composer works again when a Your GitHub repository is selected. A realtime session create now accepts the person's connection-account picks instead of failing with "connectionAccounts failed schema validation". They are checked exactly as on a typed create, kept on the session, and used by the creator's first voice call before the chat's first turn, so the repository mounts with that person's GitHub identity. A pick that can no longer be used is left out with its connector, as on a follow-up turn, and never stops the call. A personal-resource attachment still needs a typed first turn.
+- d76584c: "This workspace" automations start right after a meeting transcript, chat or app fact is written instead of waiting for the next 15-second read. Migration 1706 sends a commit-time hint (`opengeni_workspace_facts`) per workspace when recording events or activity facts are inserted; the API hears it on its existing session-list LISTEN connection, wakes that workspace's listening feeds and reads them at once. While the hints are heard, feeds read on a 5-minute safety timer instead of every 15 seconds; without a LISTEN connection they keep the 15-second timer. A claimed feed's next read is its lease's end, so a fact written while the feed is being read moves it earlier and the feed is read again at once; a failing feed keeps its retry wait. `SessionListChangeSource` gains an optional `subscribeWorkspaceFacts`.
+- Updated dependencies [639ec54]
+- Updated dependencies [32b770d]
+- Updated dependencies [65a7088]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [14ae944]
+- Updated dependencies [c033fa6]
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [16258de]
+- Updated dependencies [da4e39d]
+- Updated dependencies [939617c]
+- Updated dependencies [e4ddb8a]
+- Updated dependencies [0a255a8]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [e54635a]
+- Updated dependencies [7b12b21]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [5fb2505]
+- Updated dependencies [ec3a005]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [d76584c]
+- Updated dependencies [a390ce0]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/runtime@6.44.0
+  - @opengeni/db@6.44.0
+  - @opengeni/observability@6.44.0
+  - @opengeni/capabilities@6.44.0
+  - @opengeni/network@6.44.0
+  - @opengeni/config@6.44.0
+  - @opengeni/xai-subscription@6.44.0
+  - @opengeni/codex@6.44.0
+  - @opengeni/documents@6.44.0
+  - @opengeni/events@6.44.0
+  - @opengeni/storage@6.44.0
+  - @opengeni/tool-gateway@6.44.0
+  - @opengeni/vaults@6.44.0
+
 ## 6.43.0
 
 ### Minor Changes

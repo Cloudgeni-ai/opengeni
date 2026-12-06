@@ -15,7 +15,6 @@ import {
   appendWorkspaceMemory,
   agentInstructionsLayerContent,
   agentPromptResourcesFor,
-  agentPromptExperimentsFor,
   composeAgentInstructions,
   inspectPersistentAgentInstructions,
   requestRemoteCompactionV2,
@@ -30,6 +29,7 @@ import {
   estimateSerializedValueTokens,
   compactionSummaryOutputTokens,
   providerRequestImageLimit,
+  withBedrockCaller,
   type ModelResponseUsage,
 } from "@opengeni/runtime";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
@@ -255,7 +255,6 @@ export function standaloneCompactionInstructions(input: {
       : (input.workspaceAgentInstructions ?? input.settings.agentInstructionsTemplate),
     undefined,
     input.rig,
-    agentPromptExperimentsFor(input.settings).experiments,
     unattended ? { unattended: true } : undefined,
   );
   // As in the turn, the agent layer follows the persona as its own section,
@@ -397,15 +396,17 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ),
           )
       : (s: Settings, m: Array<Record<string, unknown>>) =>
-          observeCompactionRequests(() =>
-            summarizeContextForCompaction(s, m, {
-              model: turnExecutionPolicy.upstreamModelId,
-              maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
-              ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-              onUsage: recordCompactionUsage,
-              ...(systemInstructions ? { systemInstructions } : {}),
-              ...(promptCacheKey ? { promptCacheKey } : {}),
-            }),
+          withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+            observeCompactionRequests(() =>
+              summarizeContextForCompaction(s, m, {
+                model: turnExecutionPolicy.upstreamModelId,
+                maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
+                ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+                onUsage: recordCompactionUsage,
+                ...(systemInstructions ? { systemInstructions } : {}),
+                ...(promptCacheKey ? { promptCacheKey } : {}),
+              }),
+            ),
           );
     const summarize: CompactionSummarizer = async (s, m) => {
       compactionCreditPolicyRevision = await ensureRunAllowedBetweenModelCalls({

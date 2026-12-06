@@ -1,5 +1,45 @@
 # @opengeni/browserd
 
+## 0.4.69
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/interaction@6.45.1
+
+## 0.4.68
+
+### Patch Changes
+
+- ec7ba6a: On macOS, the first reading of a Chromium-based app's window (Chrome, Edge, Electron apps) is now read again until two readings agree, for up to 5 seconds, before it is returned. Chromium builds its page accessibility only once something first reads the app and keeps rebuilding it for a few seconds; a page element pressed in that time reported the press delivered while the page never acted on it. Each app process pays this once; other apps and later readings are read once, as before.
+- 25f7924: Typing into a Tart virtual machine window now reaches the guest as the typed text. The CUA driver sent each character as a Unicode payload on the A key, which Tart passes to the guest as the key itself, so text arrived as a row of "a" while the receipt counted every character as sent. The pinned driver now types into Tart as physical US-keyboard keys, as it already did for Screen Sharing, the iOS Simulator and UTM, and every forwarded modifier carries its left key's device bit, which Tart reads instead of the general Shift or Control flag.
+- e425750: Typing with mode "keys" now sends key events at least 15 ms apart, Shift included. Remote-desktop viewers forward each key at once, and a remote side such as QEMU's VNC server takes one key event per 10 ms and drops events past its queue limit, so long typed lines arrived late and with characters missing.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/interaction@6.45.0
+
+## 0.4.67
+
+### Patch Changes
+
+- b7e880b: A browser fill replaces the field text in one edit, as typing over a selection does, so a field that refills itself when empty (a quantity that falls back to 1) ends up with the requested value instead of the old digit in front of it. An empty fill still clears the field.
+- 1a8b5c1: A click on an element its own container draws a transparent layer over (a shop's variant swatch whose `::after` selection ring covers its image) now lands, as a person's click does, instead of being refused as "only its own container is at its center, where it is clipped or hidden". The container's `::before` or `::after` must be on top with the element showing under it at that point; a layer fixed over the whole window, such as a loading mask, is still refused.
+- 5c2be2e: Clicking a login field in a person's own Chrome while a password manager shows its inline menu works reliably again: browserd now reads the extension's recorded events before dropping a tab whose debugging Chrome ended, so the click is finished on the new attachment instead of coming back as an unknown outcome. A page read whose attachment changes mid-read now reads again instead of failing with "Browser tab attachment changed"; an action that already sent input in that case reports an unknown outcome rather than `target_stale`. A background tab's first draw before input gets up to 10 s in total, so a slow answer on a busy machine no longer fails as a tab that "has not drawn its page".
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/interaction@6.44.0
+
 ## 0.4.66
 
 ### Patch Changes

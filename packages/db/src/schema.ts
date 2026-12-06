@@ -3,7 +3,6 @@ import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
-  commentaryInclusiveMeaningfulSessionEventSql,
   meaningfulAttentionIndexPredicateSql,
 } from "./session-meaningful-events";
 import type {
@@ -96,6 +95,7 @@ export * from "./secret-approvals-schema";
 export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
+export * from "./scheduled-task-start-pacing-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -394,6 +394,8 @@ export const siteSidebarStates = pgTable(
     siteId: uuid("site_id").notNull(),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** This person muted the app's sidebar badge (migration 1728). */
+    badgeMutedAt: timestamp("badge_muted_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -501,6 +503,63 @@ export const workspaceMemberExecutionDefaults = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// Personal instructions (1723): one person's own instruction text per
+// workspace. RLS: own subject only.
+export const personalInstructionRevisions = pgTable(
+  "personal_instruction_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    content: text("content").notNull(),
+    source: text("source").$type<"human" | "agent" | "undo">().notNull(),
+    status: text("status").$type<"applied" | "pending" | "dismissed">().notNull(),
+    baseRevisionId: uuid("base_revision_id"),
+    sessionId: uuid("session_id"),
+    operationId: uuid("operation_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("personal_instruction_revisions_subject_idx").on(
+      table.workspaceId,
+      table.subjectId,
+      table.createdAt.desc(),
+    ),
+    uniqueIndex("personal_instruction_revisions_operation_idx")
+      .on(table.workspaceId, table.subjectId, table.operationId)
+      .where(sql`${table.operationId} is not null`),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const personalInstructionHeads = pgTable(
+  "personal_instruction_heads",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => personalInstructionRevisions.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    index("personal_instruction_heads_revision_idx").on(table.revisionId),
     foreignKey({
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
@@ -5358,9 +5417,15 @@ export const sessions = pgTable(
       .notNull()
       .default([]),
     // `skills` (the Skill folders the session carries itself) is deliberately
-    // not part of this row model; see `sessionSkillSets` below.
+    // not part of this row model; see `sessionSkillColumns` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // The workspace persona this chat's system prompt is built from, pinned by
+    // its first turn (session-prompt-persona.ts); null until then.
+    promptWorkspacePersona: jsonb("prompt_workspace_persona").$type<{
+      identity: string | null;
+      template: string | null;
+    } | null>(),
     // Frozen creator fact. This is used for creation attribution and for the
     // idempotent first-turn repair only; later turns capture their own actor.
     createdByKind: text("created_by_kind").notNull().default("service"),
@@ -5807,22 +5872,56 @@ export const sessions = pgTable(
 );
 
 /**
- * The `sessions.skills` column: the complete Skill folders a session carries
- * itself (every file's content), often hundreds of kilobytes per session and
- * copied to every child. It lives in the sessions table but is not part of the
- * `sessions` row model above, so ordinary row reads, `RETURNING` clauses and
- * the per-event session row locks never select it: selecting it makes
- * PostgreSQL fetch and decompress the whole TOASTed value and ship it to the
- * process on every hot path. Read it only where the Skill content is actually
- * used (see `sessionRowWithSkillsColumns` and `readSessionSkills`), and write
- * it only through this table.
+ * The Skill columns of `sessions`: the Skill folders a session carries itself
+ * (every file's content, often hundreds of kilobytes) are stored once per
+ * workspace in `session_skill_sets`, and `skill_set_digest` names the set a
+ * session carries (NULL: none, or a row written before migration 1860 whose
+ * folders are still inline in `skills`). Children and repeated chats with the
+ * same folders share one set. See `session-skill-sets.ts` and
+ * docs/session-storage-lifecycle.md, "Session Skill sets".
+ *
+ * These columns are not part of the `sessions` row model above, so ordinary
+ * row reads, `RETURNING` clauses and the per-event session row locks never
+ * select them. Read the folders only where they are used (see
+ * `sessionRowWithSkillsColumns` and `readSessionSkills`), and write them only
+ * through `storeSessionSkills`.
  */
-export const sessionSkillSets = pgTable("sessions", {
+export const sessionSkillColumns = pgTable("sessions", {
   id: uuid("id").primaryKey(),
   accountId: uuid("account_id").notNull(),
   workspaceId: uuid("workspace_id").notNull(),
   skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+  skillSetDigest: text("skill_set_digest"),
 });
+
+/**
+ * One workspace's distinct session Skill folders, keyed by the SHA-256 of the
+ * array's jsonb text (migration 1860). Rows are immutable; a set leaves when
+ * the last session naming it is deleted or moves to other folders, or with
+ * its workspace.
+ */
+export const sessionSkillSets = pgTable(
+  "session_skill_sets",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    digest: text("digest").notNull(),
+    skills: jsonb("skills").$type<unknown[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_skill_sets_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_skill_sets_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    digestValid: check("session_skill_sets_digest_check", sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+  }),
+);
 
 export const organizationUserResourceGrants = pgTable(
   "organization_user_resource_grants",
@@ -9858,7 +9957,7 @@ export const sessionGoals = pgTable(
     rootConstraints: jsonb("root_constraints").$type<string[]>().notNull().default([]),
     evidence: text("evidence"), // set by goal_complete
     rationale: text("rationale"), // set by goal_pause
-    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits
+    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits | GoalAdmissionPausedReason | model_plan (open text)
     createdBy: text("created_by").notNull().default("api"), // api | agent | scheduled_task
     version: integer("version").notNull().default(1), // bumped on every set/update; progress signal
     // Semantic objective changes use a separate fence. `version` remains the
@@ -10208,11 +10307,6 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} in ('agent.toolCall.created', 'agent.toolCall.output') and (${table.toolCallId} is null or octet_length(${table.toolCallId}) > 2048)`,
       ),
-    // Pre-0527 attention probes (which still counted commentary) during a rolling
-    // deploy. Drop it in a later rolling migration once no pre-0527 API can run.
-    meaningfulAttention: index("session_events_meaningful_attention_idx")
-      .on(table.workspaceId, table.sessionId, table.sequence)
-      .where(commentaryInclusiveMeaningfulSessionEventSql("session_events")),
     // Pre-0774 attention probes (task usage-limit stops not yet meaningful)
     // during a rolling deploy. Drop it in a later rolling migration once no
     // pre-0774 API can run.
@@ -15678,7 +15772,7 @@ export const organizationModelProviderConnections = pgTable(
     credentialEncrypted: text("credential_encrypted").notNull(),
     /**
      * Non-secret base URL: Azure OpenAI's `https://<resource>.openai.azure.com/openai/v1`,
-     * or an OpenAI-compatible endpoint's public HTTPS base URL; null for every other kind.
+     * or an OpenAI-compatible endpoint's base URL; null for every other kind.
      */
     endpoint: text("endpoint"),
     /** OpenAI-compatible endpoints only: the API format they follow. */
@@ -15744,7 +15838,7 @@ export const organizationModelProviderConnections = pgTable(
     ),
     endpointCheck: check(
       "organization_model_provider_connections_endpoint_chk",
-      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 9 and 2048 and ${table.endpoint} ~ '^https://[!-~]+$'))`,
+      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 8 and 2048 and ${table.endpoint} ~ '^https?://[!-~]+$'))`,
     ),
     compatibleApiCheck: check(
       "organization_model_provider_connections_compatible_api_chk",

@@ -26,7 +26,7 @@ import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
 import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
 import { getAppServerManifest } from "@opengeni/db";
-import { appServerObjectKey } from "@opengeni/contracts";
+import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
 import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
 import {
   registerSessionCoordinationTools,
@@ -126,6 +126,8 @@ import {
   FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY,
   TOOL_DISCOVERY_CARD_META_KEY,
   firstPartyMcpToolAliasTarget,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
 } from "@opengeni/contracts";
 import {
   SessionCreateConnectionSelectionUnavailableError,
@@ -138,6 +140,7 @@ import {
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
+  getSessionTurnSurfaces,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -200,6 +203,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -687,7 +691,6 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { registerCompanyProfileAgentAdminTools } from "./company-profile-agent-admin";
 import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -1819,26 +1822,7 @@ export function buildOpenGeniMcpServer(
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
-    if (deps.settings.workClaimMutationsEnabled) {
-      registerWorkClaimTools(server, deps, grant, sessionId, json);
-    }
-    const attempt = exactAgentAttemptClaims(grant)!;
-
-    registerCompanyProfileAgentAdminTools({
-      server,
-      db: deps.db,
-      attempt: {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        ...attempt,
-        agentSubjectId: grant.subjectId,
-      },
-      authorize: async () => {
-        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
-      },
-
-      json,
-    });
+    registerWorkClaimTools(server, deps, grant, sessionId, json);
   }
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerWorkspaceArtifactTools(server, deps, grant, sessionId, json);
@@ -4472,10 +4456,15 @@ function registerGoalTools(
     },
     async () => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
-      await requireSession(deps.db, grant.workspaceId, sessionId);
+      const goalSession = await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
         throw new Error("this session has no goal; use goal_set first");
+      }
+      // A goal whose chat a failure stopped continues only when a message
+      // revives the chat, as the REST resume answers.
+      if (goalStoppedWithFailedChat(existing, goalSession.status)) {
+        throw new Error(GOAL_SESSION_FAILED_RATIONALE);
       }
       const { goal, events, workflowWakeRevision } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -5526,13 +5515,26 @@ function registerFleetTools(
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
+      // Someone reading this chat where the card shows (for example inside a
+      // host app, also for a scheduled run there) needs no link, and may not
+      // be able to open one.
+      const surfaces = await getSessionTurnSurfaces(
+        deps.db,
+        grant.workspaceId,
+        claims.callerTurnId,
+      ).catch(() => null);
+      const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
-        chatUrl: sessionChatUrl(
-          deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
-          grant.workspaceId,
-          sessionId,
-        ),
+        reader,
+        chatUrl:
+          reader === "here"
+            ? null
+            : sessionChatUrl(
+                deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
+                grant.workspaceId,
+                sessionId,
+              ),
       };
     };
 
@@ -6645,6 +6647,14 @@ function registerWorkspaceOrchestrationTools(
           grant,
           "first_party_mcp",
         );
+        // Mine is the person the agent's turn acts for. The worker signs every
+        // agent call under its own subject, which starts and prompts nothing;
+        // a turn that acts for no person keeps it, so its Mine stays empty.
+        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+        const mineSubjectId = attempt
+          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+              .initiatingHumanSubjectId ?? grant.subjectId)
+          : grant.subjectId;
         const startedAtMs = performance.now();
         const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
         const metricAuthorizationScope =
@@ -6657,20 +6667,6 @@ function registerWorkspaceOrchestrationTools(
           query,
           subject,
         });
-        if (relevanceRequested && !deps.settings.workDiscoveryEnabled) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "disabled",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw new Error("sessions_list work discovery is disabled by the operator");
-        }
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
@@ -6707,8 +6703,9 @@ function registerWorkspaceOrchestrationTools(
             ...(parentSessionId !== undefined ? { parentSessionId } : {}),
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: deps.settings.workDiscoveryEnabled && relatedWorkRequested,
+            includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
+            ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
           const result =
@@ -9567,6 +9564,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,

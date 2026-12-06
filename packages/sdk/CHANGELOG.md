@@ -1,5 +1,60 @@
 # @opengeni/sdk
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/connect@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e2a6007: `allowAgentsOnComputer` from `@opengeni/sdk/this-computer` now throws the exported `ComputerNotListedError` (`code: "computer_not_listed"`, same message) when the workspace doesn't list the computer's connection as the person's own, so hosts can tell this expected answer from a real failure with `isComputerNotListedError` instead of matching text. `@opengeni/agent-host` sets the computer up as new in another workspace only on that error; any other failure to let agents in is reported instead of enrolling the computer a second time. Both packages export the error, its code and the check.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/connect@6.45.0
+
+## 6.44.0
+
+### Minor Changes
+
+- eb6c41f: An organization's OpenAI-compatible endpoint now reports `hasKey`, false when it was connected without an API key. Its page offers Add key instead of Replace key for such an endpoint, and Remove key to stop sending a key (an empty `replaceOrganizationCompatibleEndpointKey`).
+- b2df3ed: OpenAI-compatible model endpoints can be connected without an API key, for servers such as Ollama, LM Studio, vLLM and llama.cpp that need none: `apiKey` is optional on `createOrganizationCompatibleEndpoint`, a workspace endpoint accepts an empty key, and such an endpoint's setup check, model listing reads and model calls carry no `Authorization` header. A key can be added later, or removed with an empty key, through `replaceOrganizationCompatibleEndpointKey`. Deployments that allow private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, usually self-hosted) also accept `http` and private, LAN and localhost base URLs, through the same DNS-pinned transport (new `requireHttpsUnlessPrivateNetworkAllowed` option and `allowsPrivateNetworkTargets` in `@opengeni/network`). Hosted deployments stay public-HTTPS-only and now explain that Opengeni's servers call the URL, so `localhost` and private addresses mean Opengeni's network, not the person's. The server decides which addresses it accepts (`compatibleModelBaseUrlRefusal` in `@opengeni/core`); `CompatibleModelBaseUrl` checks only the URL's shape.
+
+### Patch Changes
+
+- da4e39d: Sign in with Microsoft, and Microsoft Entra ID single sign-on for organizations. "Continue with Microsoft" works for work, school and personal Microsoft accounts. In Organization settings > Security & data, an owner or admin connects the organization's Entra tenant (admin consent, no DNS step: domains come from Entra), picks the covered domains and turns single sign-on on; people at those domains then join as members when they sign in with Microsoft. Owners can turn on Require SSO, which ends other sign-ins for those domains and keeps the owner's password and passkey for emergencies. Microsoft re-checks each SSO person about daily; a person disabled in Entra is signed out, their MCP agents disconnected and their API keys paused. `ManagedSignInProvider` gains `"microsoft"`, and managed auth errors gain `sso_required`. See docs/entra-sso.md.
+- e0a40f3: A voice call that can't start for a reason other than the microphone now reads in the host's words instead of the server's raw text (for example "API 422: Connected Codex subscription is not compatible with realtime V3 Reference: …"). The API gives these failures a stable `details.reason` (WebSocket-provider failures and session-state conflicts gained one; status, code, message and retryable are unchanged), the SDK exposes it as `failureCode` on the realtime snapshot and through `codexRealtimeFailureCode(error)` for a rejected start (codes: `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `realtime_voice_unavailable`, `region_restricted`, `incompatible`, `entitlement_denied`, `subscription_disabled`, `reconnect_required`, `credential_unavailable`, `model_unavailable`, `voice_unavailable`, `rate_limited`, `timeout`, `cancelled`, `network_error`, `provider_error`, `invalid_provider_response`, `invalid_request`, `realtime_active`, `control_not_active`, `session_cancelled`), and `realtimeErrorText`, `realtimeStartFailureText` and the new `realtimeFailureText` word them from `realtime.startFailure.*` keys, falling back to `realtime.startFailure.generic` for an uncoded failure; the server's text stays in `error` for logs. The web voice control words refusals the same way. `NativeSessionScreen` now draws a built-in "Start a conversation" empty state when the host passes no `emptyState` (pass `null` for none), so a chat with nothing in it, such as one whose only call ended before anyone spoke, is never blank.
+- 14e743f: The meeting recorder no longer says Offline when the device is online but the upload is refused. `RecordingUploadStatus` gains an optional `retryingWhileOnline`: true when the last retried failure came with an answer (an HTTP error from the API or storage, or storage unreachable right after the API answered, as with a cross-origin refusal), false when nothing answered. `uploadWait` in `@opengeni/react/recordings` combines it with the browser's online state, and the web recorder, the meeting page and the phone recorder now say "Can't upload right now. The audio is kept on this device and keeps retrying." for a refused upload, keeping "Offline" for a device that is offline. Audio is kept and retried in both cases, as before.
+- 93ab3bf: A viewer attach whose caller went away by the time its holder exists (it cold-started the box, or the tab closed during stream setup) now releases that holder and answers 499, so the box can stop instead of staying warm until the viewer timeout.
+
+  A viewer heartbeat now reads the chat's sandbox group, touches its holder and renews the lease in one database transaction, and takes the renewed lease from that write instead of reading it again (before: a full chat read, the heartbeat and a lease reread). A viewer attach that waits for a box another holder is still starting reads the lease every 100 ms for the first 10 seconds, where most starts finish, then once a second, and stops as soon as its request goes away, releasing its holder; requests that join a starting box through file and terminal operations read every 250 ms for the first 10 seconds, then once a second. `attachViewer` in the SDK takes an optional `signal`, and the session capabilities hook passes it, so switching chats or closing the panel frees a viewer still waiting on a starting box. Viewer refusals a wait can lift (a computer limit) are now retryable and name when to retry in `details.retryAfterSeconds` and `Retry-After`, as the sandbox route's compute refusals do; an exhausted monthly warm allowance names no retry time.
+
+- c59e09a: A voice call whose microphone can't start now says why in the host's language.
+
+  - **SDK:** a denied microphone permission on React Native is now `permission_denied`. React Native WebRTC rejects with a plain `MediaStreamError` object (`SecurityError`), which was read as `acquisition_failed`.
+  - **SDK:** the controller snapshot keeps the failed capture's code in `microphone` after the call ends, beside its English `error`.
+  - **Clients:** `@opengeni/react` and `@opengeni/react-native` word `permission_denied`, `device_not_found`, `device_unavailable`, `track_ended` and `acquisition_failed` from `realtime.microphoneFailure.*` message keys. The native call's start failure and its call screen use the app wording; the web voice control uses the browser wording.
+  - **Helpers:** `realtimeErrorText`, `realtimeStartFailureText`, `realtimeMicrophoneFailureText` and `realtimeMicrophoneFailureCode` are exported from `@opengeni/react/session-realtime`.
+  - **Fallback:** other failures keep the SDK text.
+
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/connect@6.44.0
+
 ## 6.43.0
 
 ### Minor Changes

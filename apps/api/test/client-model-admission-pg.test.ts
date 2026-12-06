@@ -574,27 +574,66 @@ test("PG: database catalog changes and retired Codex definitions apply to both l
 }, 180_000);
 
 test.each([
-  { name: "Azure AD", azureOpenaiAdToken: "fixture-bearer-never-executed" },
-  { name: "managed identity", azureOpenaiAdToken: undefined },
-])(
-  "PG: $name with no resolver observation remains listed and creatable",
-  async (scenario) => {
-    if (!client) return;
-    const f = await fixture({
-      openaiProvider: "azure",
+  {
+    name: "Azure AD",
+    settings: {
+      openaiProvider: "azure" as const,
       azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
       azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: scenario.azureOpenaiAdToken,
-    });
+      azureOpenaiAdToken: "fixture-bearer-never-executed",
+    },
+  },
+  {
+    name: "managed identity",
+    settings: {
+      openaiProvider: "azure" as const,
+      azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
+      azureOpenaiApiKey: undefined,
+      azureOpenaiAdToken: undefined,
+      azureOpenaiAuthMode: "managed_identity" as const,
+    },
+  },
+  {
+    // #7698: Bedrock as the only provider, AWS identity from the pod.
+    name: "Amazon Bedrock IAM",
+    settings: {
+      openaiApiKey: undefined,
+      bedrockRegion: "eu-west-1",
+      bedrockModelDiscovery: false,
+      bedrockModels: "eu.anthropic.claude-sonnet-5-5,eu.anthropic.claude-opus-5-5",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
+      openaiAllowedModels:
+        "bedrock/eu.anthropic.claude-sonnet-5-5,bedrock/eu.anthropic.claude-opus-5-5",
+    },
+  },
+])(
+  "PG: $name deployment identity models are listed, selectable and creatable",
+  async (scenario) => {
+    if (!client) return;
+    const f = await fixture(scenario.settings);
     const result = await f.parity(["codex/gpt-6-sol"]);
     expect(result.allowedModels.length).toBeGreaterThan(0);
+    const response = await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-catalog`);
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as {
+      models: { id: string; credentialReadiness: unknown; availability: unknown }[];
+    };
     for (const model of result.models) {
-      expect(model.availability).toMatchObject({
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
+      expect(model.availability).toMatchObject({ selectable: true, reason: null });
+      const row = catalog.models.find((entry) => entry.id === model.id)!;
+      expect(row.credentialReadiness).toEqual({
+        status: "ready",
+        reason: null,
+        basis: "configuration",
+        checkedAt: null,
       });
+      expect(row.availability).toMatchObject({ selectable: true, reason: null });
     }
+    if (scenario.name === "Amazon Bedrock IAM")
+      expect(result.models.map((model) => model.id)).toEqual([
+        "bedrock/eu.anthropic.claude-sonnet-5-5",
+        "bedrock/eu.anthropic.claude-opus-5-5",
+      ]);
   },
   180_000,
 );
@@ -623,7 +662,8 @@ test("PG: provider_unhealthy xAI model remains listed and creatable with unavail
 
 test("PG: turning Opengeni credits off blocks every credit model but keeps subscriptions and workspace keys", async () => {
   if (!client || !shared) return;
-  const f = await fixture();
+  // The switch only governs where credits are billed (Stripe or managed usage limits).
+  const f = await fixture({ usageLimitsMode: "managed" });
   await connectCoreCodex(f.grant);
   await createConnection(client.db, {
     accountId: f.grant.accountId,
@@ -663,6 +703,7 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
     source: "none",
     organization: null,
     allowCreditModels: false,
+    creditBilling: true,
   });
 
   // Every credit model is gone from the list and refused at create (422, with
@@ -727,4 +768,35 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
   expect(on.status).toBe(200);
   expect((await (await f.request(policyPath)).json()).allowCreditModels).toBe(true);
   expect((await f.config()).allowedModels).toEqual(expect.arrayContaining(creditModels));
+}, 180_000);
+
+test("PG: without credit billing a saved credits-off switch blocks nothing", async () => {
+  if (!client || !shared) return;
+  // OPENGENI_BILLING_MODE=disabled with no managed usage limits: nothing bills
+  // credits, so deployment-identity models stay selectable and creatable.
+  const f = await fixture();
+  const before = await f.config();
+  const creditModels = before.models
+    .filter((model) => model.cost === "credits")
+    .map((model) => model.id);
+  expect(creditModels.length).toBeGreaterThan(0);
+
+  const settingsPath = `/v1/workspaces/${f.grant.workspaceId}/settings`;
+  const off = await f.request(settingsPath, { allowCreditModels: false }, f.grant, "PATCH");
+  expect(off.status).toBe(200);
+  expect((await off.json()).settings.allowCreditModels).toBe(false);
+  // The saved value is kept, and the response tells the settings page to hide the switch.
+  expect(
+    await (await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-policy`)).json(),
+  ).toMatchObject({ allowCreditModels: false, creditBilling: false });
+
+  const after = await f.parity();
+  expect(after.allowedModels).toEqual(expect.arrayContaining(creditModels));
+  const created = await f.request(`/v1/workspaces/${f.grant.workspaceId}/sessions`, {
+    model: creditModels[0],
+    initialMessage: "Use the deployment model",
+    visibility: "workspace",
+    tools: [],
+  });
+  expect(created.status).toBe(202);
 }, 180_000);

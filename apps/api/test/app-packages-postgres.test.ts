@@ -1015,6 +1015,27 @@ test("an upgrade publishes the package's version and runs only what is new, keep
   expect(replayed.json.upgraded).toMatchObject({ version: false, migrations: [], queries: [] });
   expect(replayed.json.app.currentVersion.id).toBe(applied.json.app.currentVersion.id);
 
+  // A badge rule compares as it is stored: another spelling of it plans no change.
+  const withBadge = (badge: unknown): AppPackage => {
+    const badged = structuredClone(next);
+    badged.data.collections = badged.data.collections.map((c) =>
+      c.name === "tasks" ? ({ ...c, badge } as typeof c) : c,
+    );
+    return badged;
+  };
+  const badged = await upgrade(f, appId, {
+    package: withBadge({ count: { where: [] } }),
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(badged.status, badged.text).toBe(200);
+  expect(badged.json.upgraded.collections).toEqual(["tasks"]);
+  const respelled = await upgrade(f, appId, {
+    package: withBadge({ count: {}, dot: false }),
+    dryRun: true,
+  });
+  expect(respelled.status, respelled.text).toBe(200);
+  expect(respelled.json.plan.collections.changed).toEqual([]);
+
   // Managers only.
   const outsider = await f.call(
     f.installer,

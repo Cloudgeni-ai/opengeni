@@ -156,7 +156,8 @@ import {
   teamsPlainPreview,
   teamsAccountReply,
   teamsNotLinkedReply,
-  teamsWelcome,
+  teamsWelcomeCard,
+  teamsWelcomeLinks,
   type TeamsCommand,
   type TeamsExperienceReply,
   type TeamsExperienceState,
@@ -400,6 +401,33 @@ export async function sendTeamsReply(
 }
 /** The most buttons one switch card shows; every row is still numbered in its text. */
 const TEAMS_CARD_CHOICES = 25;
+/**
+ * The welcome card (see teamsWelcomeCard) for someone who added the bot for
+ * themselves; only ever sent to their 1:1 chat. `connectUrl` carries an
+ * identity proof, so it is minted only when the card shows the button.
+ */
+async function sendTeamsWelcome(
+  deps: ApiRouteDeps,
+  app: App,
+  m: Pick<TeamsMessage, "serviceUrl" | "conversationId">,
+  state: TeamsExperienceState,
+  connectUrl?: () => string,
+): Promise<string | null> {
+  const { summary, card } = teamsWelcomeCard(
+    state,
+    teamsWelcomeLinks(configuredBase(deps)),
+    connectUrl,
+  );
+  // The SDK's input type omits the Bot Framework `summary` field.
+  const notification: { summary?: string } = { summary };
+  const client = app.api.fromServiceUrl({ serviceUrl: teamsServiceUrl(m.serviceUrl) });
+  const response = await client.conversations.createActivity(m.conversationId, {
+    type: "message",
+    ...notification,
+    attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }],
+  });
+  return teamsReceipt(response);
+}
 const ONBOARDING_TEXT = {
   setup: () => "Connect Teams to Opengeni.",
   link: () => "Link your Opengeni account to use this bot.",
@@ -566,33 +594,48 @@ export async function replyToUnconnectedTeamsTenant(
   }
   const personal = { ...m, threadId: null };
   const budget = source === "install" ? budgets.installWelcome : budgets.connect;
+  // Installing the app gets the full welcome card in every state, with the
+  // way forward, from the install budget and then the reminders'.
+  const installWelcome = (connect: boolean) =>
+    sendTeamsWelcome(
+      deps,
+      app,
+      personal,
+      experienceState(true, null, null, false, { deps, tenantId: m.tenantId }),
+      connect ? () => proofLink(deps, m, null) : undefined,
+    );
   if (teamsWorkAccountRequired(deps.settings, m.tenantId)) {
-    // Short text either way, so a used-up budget falls back to the reminders'.
+    // A used-up install budget falls back to the reminders' for the same welcome.
     const granted =
       (await budget.reserve(m.tenantId, m.actorId)) ??
       (await budgets.reminder.reserve(m.tenantId, m.actorId));
     if (!granted) return "onboarding_reply_limited";
-    await sendReserved(granted, () => send(app, personal, TEAMS_WORK_ACCOUNT_TEXT));
+    await sendReserved(granted, () =>
+      source === "install" ? installWelcome(false) : send(app, personal, TEAMS_WORK_ACCOUNT_TEXT),
+    );
     return "work_account_notice_sent";
   }
   if (!teamsSelfServeSetupAvailable(deps.settings, m.tenantId)) return "setup_not_permitted";
   const card = await budget.reserve(m.tenantId, m.actorId);
   if (card) {
     await sendReserved(card, () =>
-      sendTeamsOnboarding(app, m, "connect", proofLink(deps, m, null), deps.settings.teamsAppName),
+      source === "install"
+        ? installWelcome(true)
+        : sendTeamsOnboarding(
+            app,
+            m,
+            "connect",
+            proofLink(deps, m, null),
+            deps.settings.teamsAppName,
+          ),
     );
     return "connect_link_sent";
   }
   const reminder = await budgets.reminder.reserve(m.tenantId, m.actorId);
   if (!reminder) return "onboarding_reply_limited";
   await sendReserved(reminder, () =>
-    send(
-      app,
-      personal,
-      source === "install"
-        ? `Welcome to ${deps.settings.teamsAppName}. ${TEAMS_CONNECT_REMINDER_TEXT}`
-        : TEAMS_CONNECT_REMINDER_TEXT,
-    ),
+    // A reinstall still gets the whole welcome, with a fresh Connect button.
+    source === "install" ? installWelcome(true) : send(app, personal, TEAMS_CONNECT_REMINDER_TEXT),
   );
   return "connect_reminder_sent";
 }
@@ -879,7 +922,12 @@ function experienceState(
     sharedConversations,
     ...(setup ? { setup } : {}),
     ...(supportEmail ? { supportEmail } : {}),
-    ...(unconnected ? { appName: unconnected.deps.settings.teamsAppName } : {}),
+    ...(unconnected
+      ? {
+          appName: unconnected.deps.settings.teamsAppName,
+          workspaceRouting: unconnected.deps.settings.teamsWorkspaceRoutingEnabled,
+        }
+      : {}),
   };
 }
 /**
@@ -923,8 +971,8 @@ function teamsSharedConversationsEnabled(deps: ApiRouteDeps, tenantId: string): 
  * way to connect it when they may (see replyToUnconnectedTeamsTenant).
  *
  * Teams may deliver one install several times, to any API replica, so the
- * chat's welcome is claimed in the database first and sent at most once per
- * claim window. The install never fails once a welcome may have arrived:
+ * install's welcome is claimed in the database first and sent at most once;
+ * a reinstall is a new install and is welcomed again. The install never fails once a welcome may have arrived:
  * Teams is asked to redeliver it (503) only when nothing reached the person
  * and a retry can help, and then the claim is given back first. When the send
  * may have arrived (a timeout, a reset, a Teams 5xx), the claim is kept, so a
@@ -1132,20 +1180,23 @@ async function sendTeamsInstallWelcome(
   // command answers from the sender's own authenticated message either way.
   const grant =
     active && install.actorId ? await teamsIdentity(deps, active, install.actorId) : null;
+  const state = {
+    ...experienceState(
+      true,
+      active,
+      grant,
+      Boolean(active) && teamsSharedConversationsEnabled(deps, install.tenantId),
+      { deps, tenantId: install.tenantId },
+    ),
+    ...(active && grant && install.actorId
+      ? await teamsRoutingState(deps, active, {
+          actorId: install.actorId,
+          subjectId: grant.subjectId,
+        })
+      : {}),
+  };
   attempt.sending = true;
-  await sendTeamsReply(
-    app,
-    { ...install, threadId: null, personal: true },
-    teamsWelcome({
-      ...experienceState(true, active, grant, false, { deps, tenantId: install.tenantId }),
-      ...(active && grant && install.actorId
-        ? await teamsRoutingState(deps, active, {
-            actorId: install.actorId,
-            subjectId: grant.subjectId,
-          })
-        : {}),
-    }),
-  );
+  await sendTeamsWelcome(deps, app, install, state);
   return { outcome: "welcome_sent", delivered: true };
 }
 /**

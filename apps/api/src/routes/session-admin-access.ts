@@ -242,7 +242,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
         error instanceof SessionAdminAccessNotOwnSessionError ||
         error instanceof SessionAdminAccessNotWorkspaceMemberError
       ) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       throw error;
     }

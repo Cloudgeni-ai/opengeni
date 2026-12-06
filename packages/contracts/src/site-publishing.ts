@@ -207,6 +207,8 @@ export function normalizeSitesDomain(domain: string): string {
   return normalized;
 }
 
+export { isClusterLocalServiceHostname } from "./cluster-local";
+
 /** `<label>.<domain>` for a valid label and configured domain. */
 export function siteHostname(label: string, sitesDomain: string): string {
   return `${label}.${normalizeSitesDomain(sitesDomain)}`;

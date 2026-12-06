@@ -15,7 +15,11 @@ import type {
 
 let ThisComputerAgentSettings: typeof import("./this-computer-settings").ThisComputerAgentSettings;
 let ThisComputerMicrophoneSettings: typeof import("./this-computer-settings").ThisComputerMicrophoneSettings;
+let AppShotsSettings: typeof import("./app-shots-settings").AppShotsSettings;
+let ThisComputerPermissions: typeof import("./this-computer-permissions").ThisComputerPermissions;
 let createRoot: typeof import("react-dom/client").createRoot;
+/** What App-shots says macOS allows. */
+let appShotPermissions: { id: "screenRecording" | "accessibility"; granted: boolean }[] = [];
 
 const permissions = (granted: Partial<Record<ThisComputerPermissionId, boolean>>) =>
   (["screenRecording", "accessibility", "inputMonitoring", "files"] as const).map((id) => ({
@@ -89,6 +93,7 @@ beforeAll(async () => {
       "openExternal",
       "computerCapabilities",
       "meetingDetection",
+      "appShots",
     ],
     openExternal: async () => {},
     thisComputer: {
@@ -107,6 +112,21 @@ beforeAll(async () => {
         return capabilities;
       },
       requestMicrophone: async () => capabilities,
+      onChange: () => () => {},
+    },
+    appShots: {
+      status: async () => ({
+        settings: { enabled: true, shortcut: { kind: "modifierPair", modifier: "shift" } },
+        supported: true,
+        modifierPairs: ["shift"],
+        permissions: appShotPermissions,
+        shortcutError: null,
+      }),
+      update: async () => {
+        throw new Error("not in this fixture");
+      },
+      requestPermission: async () => {},
+      onCapture: () => () => {},
       onChange: () => () => {},
     },
     meetingDetection: {
@@ -144,6 +164,8 @@ beforeAll(async () => {
   ({ createRoot } = await import("react-dom/client"));
   ({ ThisComputerAgentSettings, ThisComputerMicrophoneSettings } =
     await import("./this-computer-settings"));
+  ({ AppShotsSettings } = await import("./app-shots-settings"));
+  ({ ThisComputerPermissions } = await import("./this-computer-permissions"));
 });
 afterAll(() => GlobalRegistrator.unregister());
 
@@ -164,6 +186,7 @@ afterEach(() => {
   allowPermissions.mockClear();
   requestPermission.mockClear();
   connect.mockClear();
+  appShotPermissions = [];
 });
 
 function settings(
@@ -371,5 +394,60 @@ describe("Settings > Voice: recording calls", () => {
     detection = { enabled: true, available: true };
     await render(base, settings(), voice);
     expect(container.textContent).not.toContain("Record without asking");
+  });
+});
+
+describe("This computer lists each macOS permission once", () => {
+  const allGranted = permissions({
+    screenRecording: true,
+    accessibility: true,
+    inputMonitoring: true,
+    files: true,
+  });
+
+  test("granted, Control the screen and App-shots don't repeat them", async () => {
+    appShotPermissions = [
+      { id: "screenRecording", granted: true },
+      { id: "accessibility", granted: true },
+    ];
+    await render({ ...base, permissions: allGranted });
+    for (const permission of ["Screen Recording", "Accessibility", "Input Monitoring"]) {
+      expect(container.textContent).not.toContain(permission);
+    }
+    act(() => root?.unmount());
+    container.remove();
+    await render({ ...base, permissions: allGranted }, settings(), () => <AppShotsSettings />);
+    expect(container.textContent).toContain("App-shot shortcut");
+    expect(container.textContent).not.toContain("Screen Recording");
+    expect(container.textContent).not.toContain("Allowed");
+  });
+
+  test("App-shots shows only the permission still missing, with its Allow", async () => {
+    appShotPermissions = [
+      { id: "screenRecording", granted: true },
+      { id: "accessibility", granted: false },
+    ];
+    await render(base, settings(), () => <AppShotsSettings />);
+    expect(container.textContent).not.toContain("Screen Recording");
+    expect(container.textContent).toContain("Accessibility");
+    expect(actions("Allow")).toHaveLength(1);
+  });
+
+  test("the permissions list names every feature once per permission", async () => {
+    appShotPermissions = [
+      { id: "screenRecording", granted: true },
+      { id: "accessibility", granted: false },
+    ];
+    await render({ ...base, permissions: allGranted }, settings(), () => (
+      <ThisComputerPermissions />
+    ));
+    const rows = [...container.querySelectorAll("[data-slot=setting-row]")].map((row) =>
+      row.textContent?.trim(),
+    );
+    expect(rows.filter((row) => row?.startsWith("Screen Recording"))).toHaveLength(1);
+    expect(rows.filter((row) => row?.startsWith("Accessibility"))).toHaveLength(1);
+    expect(container.textContent).toContain("For computer use and App-shots.");
+    // Allowed for computer use but not App-shots: still one Allow, for App-shots.
+    expect(actions("Allow")).toHaveLength(1);
   });
 });

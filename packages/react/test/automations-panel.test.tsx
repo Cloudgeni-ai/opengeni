@@ -28,20 +28,24 @@ const selectMenu = await import("../src/ui/select-menu");
 // Popover menus need layout the test DOM lacks; plain option lists stand in,
 // and `pick` chooses by the menu's label, or its placeholder when unlabelled.
 const menus = new Map<string, (value: string) => void>();
+const searches = new Map<string, (query: string) => void>();
 mock.module("../src/ui/select-menu", () => {
   const OptionList = ({
     options,
     onValueChange,
+    onSearchChange,
     placeholder,
     "aria-label": ariaLabel,
   }: {
     options: ReadonlyArray<{ value: string; label: string }>;
     onValueChange?: (value: string) => void;
+    onSearchChange?: (query: string) => void;
     placeholder?: unknown;
     "aria-label"?: string;
   }) => {
     const name = ariaLabel ?? (typeof placeholder === "string" ? placeholder : undefined);
     if (name && onValueChange) menus.set(name, onValueChange);
+    if (name && onSearchChange) searches.set(name, onSearchChange);
     return (
       <ul aria-label={ariaLabel}>
         {options.map((option) => (
@@ -624,6 +628,67 @@ test("Meeting notes starts from its template on this workspace's events, adding 
       ],
     },
   });
+});
+
+test("events read as what happened, and a meeting's transcript is found by searching meeting", async () => {
+  const client = fakeClient({ sources: [workspaceSource] });
+  const container = await render(client, { sessionId: SESSION_ID, workspaceEvents: true });
+  await click(button(container, "New automation"));
+  await click(button(container, "Add an event"));
+  await flush();
+  const option = container.querySelector(
+    '[aria-label="Choose an event"] [data-value="recording.transcript.ready"]',
+  );
+  expect(option?.textContent).toBe("Meeting transcript ready");
+  // Searching the person's word finds it; This workspace sends only what it lists.
+  await actRun(() => searches.get("Choose an event")!("meeting"));
+  const menu = container.querySelector('[aria-label="Choose an event"]');
+  expect([...menu!.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+    "Meeting transcript ready",
+  ]);
+  await pick("Choose an event", "recording.transcript.ready");
+  const picked = container.querySelector('[aria-label="Picked events"]');
+  expect(picked?.textContent).toBe("Meeting transcript ready");
+  expect(container.textContent).not.toContain("recording.transcript.ready");
+});
+
+test("a template's schedule stays when an event is added to it", async () => {
+  const client = fakeClient({ sources: [workspaceSource] });
+  const container = await render(client, {
+    sessionId: SESSION_ID,
+    templates: [morningBrief],
+    workspaceEvents: true,
+  });
+  await click(button(container, "New automation"));
+  await click(row(container, morningBrief.name));
+  await click(button(container, "Add an event"));
+  await flush();
+  await pick("Choose an event", "recording.transcript.ready");
+  await click(button(container, "Create automation"));
+  const [, request] = client.createScheduledTask.mock.calls[0] as unknown as [
+    string,
+    Record<string, unknown>,
+  ];
+  expect(request).toMatchObject({
+    schedule: { type: "calendar" },
+    events: { triggers: [{ eventTypes: ["recording.transcript.ready"] }] },
+  });
+});
+
+test("This workspace takes a typed wildcard only when it covers a listed event", async () => {
+  const client = fakeClient({ sources: [workspaceSource] });
+  const container = await render(client, { sessionId: SESSION_ID, workspaceEvents: true });
+  await click(button(container, "New automation"));
+  await click(button(container, "Add an event"));
+  await flush();
+  const offered = () =>
+    [...container.querySelectorAll('[aria-label="Choose an event"] li')].map(
+      (item) => item.textContent,
+    );
+  await actRun(() => searches.get("Choose an event")!("recording.*"));
+  expect(offered().some((text) => text?.startsWith("Use “recording.*”"))).toBe(true);
+  await actRun(() => searches.get("Choose an event")!("deploy.*"));
+  expect(offered().some((text) => text?.startsWith("Use"))).toBe(false);
 });
 
 test("a template on this workspace's events isn't offered where those aren't", async () => {

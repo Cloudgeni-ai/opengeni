@@ -151,7 +151,7 @@ export function SessionPluginCapabilityCard({
       skill={false}
       expanded={expanded}
       complete={complete}
-      completeLabel="Installed in this workspace."
+      completeLabel="Installed"
       actionLabel="Review plugin"
       note="Installing adds its Skills and MCP servers to this workspace for everyone. You can remove it in Capabilities."
       actionUnavailable={

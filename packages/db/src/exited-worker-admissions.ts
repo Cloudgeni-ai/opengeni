@@ -48,9 +48,9 @@ const OWNED_BOX_SETUP_OPERATIONS = sql`('lazyOwnedSandboxSetup', 'eagerOwnedSand
  * gate. A late settlement by the old owner is fenced by `settled_at`.
  *
  * Returns how many requests were settled. The caller wakes the session when
- * any were: a worker-death closure needs no quiescence receipt, so its
- * reconciliation reports `stale`, and only the wake makes the workflow look at
- * the session again.
+ * any were: the reconciliation then writes the attempt's quiescence receipt,
+ * but its workflow run may already be closing, and only the wake makes the
+ * workflow look at the session again.
  */
 export async function settleExitedWorkerAdmissions(
   db: Database,

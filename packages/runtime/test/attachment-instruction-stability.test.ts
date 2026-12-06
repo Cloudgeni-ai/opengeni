@@ -3,7 +3,7 @@
 // still delivered: only the rendered instructions omit it.
 import { describe, expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
-import { Manifest, dir } from "@openai/agents/sandbox";
+import { Manifest, dir, inContainerMountStrategy, s3Mount } from "@openai/agents/sandbox";
 import {
   allAgentCapabilities,
   type ResolvedAgentConfig,
@@ -13,7 +13,6 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   agentPromptResourcesFor,
   buildOpenGeniAgent,
-  buildManifest,
   workspaceFilesystemLayout,
 } from "../src/index";
 
@@ -67,8 +66,22 @@ async function sentInstructions(
   placement: { activeSandboxBackend?: "selfhosted"; sandboxWorkspaceRoot?: string } = {},
   kind: "configured agent" | "plain chat" = "configured agent",
 ): Promise<{ text: string; runtimeManifest: Manifest }> {
+  // Files reach the box as the turn's verified downloads, as the worker passes them.
+  const fileResourceDownloads = resources.flatMap((resource) =>
+    resource.kind === "file"
+      ? [
+          {
+            fileId: resource.fileId,
+            mountPath: `.opengeni/files/${resource.fileId}`,
+            filename: "report.pdf",
+            url: `https://storage.example.test/files/${resource.fileId}?signature=fixture`,
+          },
+        ]
+      : [],
+  );
   const agent = buildOpenGeniAgent(settings, resources, {
     ...(kind === "configured agent" ? { agentConfig } : {}),
+    fileResourceDownloads,
     ...placement,
   }) as unknown as {
     defaultManifest: Manifest;
@@ -183,6 +196,47 @@ describe("file attachments and the cached instruction prefix", () => {
         sandboxWorkspaceRoot: "/home/user",
       }),
     ).toBe("/home/user");
+    // A chat created on a Connected Machine keeps that system prompt; on the
+    // deployment's managed sandbox (the route rewrote the settings' backend)
+    // the layout says what working there means, and back on its machine the
+    // layout is the root alone.
+    const homeOnMachine = { homeSandboxBackend: "selfhosted" } as const;
+    const movedToManaged = workspaceFilesystemLayout(settings, [REPOSITORY], {
+      ...homeOnMachine,
+      activeSandboxBackend: settings.sandboxBackend,
+    });
+    expect(movedToManaged).toStartWith(`${managed}\n\nThis chat runs in a managed sandbox`);
+    expect(movedToManaged).toContain("never link to `/tmp`");
+    expect(movedToManaged).not.toContain("OPENGENI_GIT_BINDING");
+    // Several bindings for one provider: the managed-sandbox system prompt
+    // would say how to pick one, so the moved chat's layout says it instead.
+    const binding = (credentialBindingId: string) => ({
+      credentialBindingId,
+      provider: "github" as const,
+      token: "unused",
+    });
+    const twoBindings = [binding("app"), binding("personal")];
+    expect(
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: settings.sandboxBackend,
+        gitCredentialBindings: twoBindings,
+      }),
+    ).toContain("$HOME/.opengeni/git-bindings.json and set OPENGENI_GIT_BINDING");
+    expect(
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: settings.sandboxBackend,
+        gitCredentialBindings: [binding("app")],
+      }),
+    ).toBe(movedToManaged);
+    expect(
+      workspaceFilesystemLayout({ ...settings, sandboxBackend: "selfhosted" }, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: "selfhosted",
+        sandboxWorkspaceRoot: "/home/user",
+      }),
+    ).toBe("/home/user");
     // A Connected Machine that reported no root has no workspace to describe;
     // the agent build refuses it the same way.
     expect(() =>
@@ -211,11 +265,15 @@ describe("file attachments and the cached instruction prefix", () => {
     const agent = buildOpenGeniAgent(settings, [REPOSITORY], { agentConfig }) as unknown as {
       defaultManifest: Manifest;
     };
-    // A file mounted from object storage at its own path on an earlier turn.
-    const earlierMount = buildManifest(settings, [
-      { kind: "file", fileId: EARLIER_FILE_ID, mountPath: "inputs/report" },
-    ]).entries["inputs/report"];
-    expect((earlierMount as { type: string }).type).toMatch(/_mount$/);
+    // A file an older release mounted from object storage at its own path on an
+    // earlier turn: a box created then may still carry the mount entry.
+    const earlierMount = s3Mount({
+      bucket: "opengeni-files",
+      prefix: `files/${EARLIER_FILE_ID}/original`,
+      endpointUrl: "http://host.docker.internal:9000",
+      readOnly: true,
+      mountStrategy: inContainerMountStrategy({ pattern: { type: "rclone", mode: "fuse" } }),
+    });
     const resumed = new Manifest({
       ...agent.defaultManifest,
       entries: {

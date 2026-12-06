@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { EyeIcon, LockIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { MessageTimeline, type MessageTimelineProps } from "@opengeni/react/session-ui";
+import type { MessageTimelineProps } from "@opengeni/react/session-ui";
 import { Button } from "@opengeni/react/ui/button";
 import {
   DetailAside,
@@ -16,8 +16,10 @@ import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 import { returnToList } from "@opengeni/react/app/lib/list-search";
 
+import { moduleLoader, useLoadedModule } from "@/lib/use-loaded-module";
 import {
   ConsoleLoadError,
   EndUserName,
@@ -33,6 +35,9 @@ import { answerCosts } from "./answer-costs";
 import { consoleSessionsListKey, sessionStatus, sessionTitle } from "./sessions";
 
 const EVENTS_PAGE = 500;
+
+/** The transcript's timeline code, fetched beside the transcript's events. */
+const transcriptView = moduleLoader(() => import("./session-transcript"));
 
 /** Every event of a transcript, oldest first, page by page. */
 export async function loadConsoleTranscript(
@@ -97,6 +102,10 @@ export function ConsoleSessionRoute() {
   const current = detail?.key === key ? detail.value : null;
   const failure = error?.key === key ? error.error : null;
   const full = current?.reviewLevel === "full";
+  // Only full review shows the transcript: its code downloads then, beside
+  // the transcript's events. Metadata-only review never downloads it.
+  const view = useLoadedModule(transcriptView, full);
+  const MessageTimeline = view.module?.MessageTimeline ?? null;
 
   const [transcript, setTranscript] = useState<{
     key: string;
@@ -177,11 +186,13 @@ export function ConsoleSessionRoute() {
   if (!current) {
     return (
       <DetailPage back={back} className="px-0 pt-0 max-sm:px-0">
-        <div className="flex flex-col gap-3" aria-busy="true">
-          <Skeleton className="h-7 w-80" />
-          <Skeleton className="h-4 w-56" />
-          <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
-        </div>
+        <DelayedSkeleton>
+          <div className="flex flex-col gap-3" aria-busy="true">
+            <Skeleton className="h-7 w-80" />
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </div>
+        </DelayedSkeleton>
       </DetailPage>
     );
   }
@@ -272,12 +283,15 @@ export function ConsoleSessionRoute() {
       >
         <div className="flex flex-col gap-3 pt-6">
           {full ? (
-            transcriptError ? (
+            transcriptError || view.error ? (
               <ConsoleLoadError
-                error={transcriptError}
-                onRetry={() => setTranscriptAttempt((value) => value + 1)}
+                error={transcriptError ?? view.error}
+                onRetry={() => {
+                  if (view.error) view.retry();
+                  if (transcriptError) setTranscriptAttempt((value) => value + 1);
+                }}
               />
-            ) : events ? (
+            ) : events && MessageTimeline ? (
               <div className="h-[600px] overflow-hidden rounded-[12px] border border-border">
                 <MessageTimeline
                   events={events}
@@ -288,7 +302,9 @@ export function ConsoleSessionRoute() {
                 />
               </div>
             ) : (
-              <Skeleton className="h-[600px] w-full rounded-[12px]" />
+              <DelayedSkeleton>
+                <Skeleton className="h-[600px] w-full rounded-[12px]" />
+              </DelayedSkeleton>
             )
           ) : (
             <Notice tone="muted" icon={<LockIcon />}>

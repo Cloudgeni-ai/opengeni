@@ -30,6 +30,11 @@ export type RealtimeAudioFlowWatchOptions = {
 export type RealtimeAudioFlowWatch = {
   /** The assistant finished a spoken reply (its transcript is final). */
   assistantReplied(): void;
+  /**
+   * When received reply audio last carried sound (on the watch's clock), or
+   * null if it never has or the platform reports no audio energy.
+   */
+  lastOutputAudioAt(): number | null;
   stop(): void;
 };
 
@@ -107,6 +112,7 @@ export function watchRealtimeAudioFlow(
   let outputEnergyAtLastReply: number | null = null;
   let replyDueAt: number | null = null;
   let outputSilent = false;
+  let lastOutputAudioAt: number | null = null;
 
   const report = (): void => {
     const next: RealtimeAudioFlowIssue | null = outputSilent
@@ -143,6 +149,7 @@ export function watchRealtimeAudioFlow(
     const previous = outputEnergy;
     outputEnergy = energy;
     outputEnergyAtLastReply ??= 0;
+    if (previous !== null && energy - previous > OUTPUT_ENERGY_EPSILON) lastOutputAudioAt = at;
     if (outputSilent && previous !== null && energy - previous > OUTPUT_ENERGY_EPSILON) {
       outputSilent = false;
     }
@@ -180,6 +187,7 @@ export function watchRealtimeAudioFlow(
       if (stopped) return;
       replyDueAt ??= now() + replyGraceMs;
     },
+    lastOutputAudioAt: () => lastOutputAudioAt,
     stop() {
       if (stopped) return;
       stopped = true;

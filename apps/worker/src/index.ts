@@ -55,6 +55,7 @@ import type { createControlActivities } from "./activities-control";
 import type { createTurnActivities } from "./activities-turn";
 import type { ActivityDependencies } from "./activities/types";
 import { closeNativeExternalVaultProviders } from "./external-vault-providers";
+import { observeDatabasePool, workerDatabaseWarmConnections } from "./database-pool";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -129,6 +130,14 @@ import {
 } from "./memory-pressure-guard";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import { createActivityMemoryTelemetry } from "./activity-memory-telemetry";
+import {
+  type SpeakerModelsProvisioner,
+  startSpeakerModelsProvisioner,
+} from "./speaker-models/provision";
+import {
+  startEditableArtifactPdfConverter,
+  type EditableArtifactPdfConverterHandle,
+} from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -905,6 +914,8 @@ export async function createOpenGeniWorkerService(
   const schedules: Array<{ close: () => Promise<void> }> = [];
   let httpServer: ReturnType<typeof startWorkerHttpServer> | undefined;
   let memoryPressureGuard: TurnWorkerMemoryPressureGuard | undefined;
+  let speakerModels: SpeakerModelsProvisioner | null = null;
+  let pdfConverter: EditableArtifactPdfConverterHandle | null = null;
 
   try {
     const resolvedCatalog = await retryStartupDependency(
@@ -1011,6 +1022,16 @@ export async function createOpenGeniWorkerService(
         identity,
       });
     } else {
+      // Without a baked copy, fetch the speaker models in the background;
+      // recordings run without them until the copy is ready.
+      speakerModels = startSpeakerModelsProvisioner({
+        role: options.role,
+        settings,
+        observability,
+      });
+      // PDF export: converts the materializer's DOCX/PPTX with this image's
+      // LibreOffice. Off unless the deployment offers PDF export.
+      pdfConverter = startEditableArtifactPdfConverter({ settings, observability });
       sessionRecoveryMonitor = startSessionRecoveryMonitor({
         observability,
         read: async () => await summarizeSessionRecoveryBacklog(options.activityDependencies.db),
@@ -1076,6 +1097,8 @@ export async function createOpenGeniWorkerService(
       });
     }
   } catch (error) {
+    await speakerModels?.close();
+    await pdfConverter?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1128,6 +1151,9 @@ export async function createOpenGeniWorkerService(
     observability,
     closeOwnedResources: async () => {
       memoryPressureGuard?.close();
+      // Let an interrupted download remove its staging directory first.
+      await speakerModels?.close();
+      await pdfConverter?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );
@@ -1302,6 +1328,10 @@ export async function startWorker() {
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
+    poolObserver: observeDatabasePool(observability, "worker"),
+    // Turns arrive less often than the idle timeout, so without warm
+    // connections each claim's parallel reads open new, cold backends.
+    warmConnections: workerDatabaseWarmConnections(role, settings),
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when

@@ -266,17 +266,6 @@ export const SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED",
 ];
 
-/** Independent advisory-work rollout switches. These are optional valueEnv
- * passthroughs: config defaults keep read/mutation/human stages on and
- * automatic nudges off, while an operator can stop any stage without removing
- * durable evidence or rolling back migrations. */
-export const WORK_DISCOVERY_PASSTHROUGH_ENV: readonly string[] = [
-  "OPENGENI_WORK_DISCOVERY_ENABLED",
-  "OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED",
-  "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED",
-  "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED",
-];
-
 /** Optional remote-browser authorities and launch policy. These remain API
  * runtime secrets/settings; browserd receives only a per-session private
  * transport envelope over its placement-local control channel. */
@@ -1716,6 +1705,9 @@ export function requiredRuntimeEnvVars(
       if (env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED !== undefined) {
         vars.push("OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED");
       }
+      if (env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES !== undefined) {
+        vars.push("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES");
+      }
     }
     for (const key of [
       "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID",
@@ -1723,6 +1715,7 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
       ...MANAGED_AUTH_APPLE_ENV,
+      ...MANAGED_AUTH_MICROSOFT_ENV,
     ] as const) {
       if (env[key]) vars.push(key);
     }
@@ -2012,14 +2005,18 @@ function helmApplicationDrainCommands(input: {
   env: Record<string, string | undefined>;
 }): string[] {
   const wait = helmApplicationDrainWaitCommand(input.namespace, input.release);
-  const needsBootstrapRevision =
-    input.contract.database.mode === "inCluster" ||
-    input.contract.temporal.mode === "inCluster" ||
-    input.contract.nats.mode === "inCluster" ||
-    input.contract.objectStorage.mode === "inCluster";
-  if (!needsBootstrapRevision) return [];
+  // Every first install gets a revision without the application. The schema
+  // Job is post-install (it needs the chart's ServiceAccount and, with
+  // in-cluster dependencies, a running Postgres), so a first `helm install
+  // --wait` of the full application waits for API/workers that cannot become
+  // ready before that Job runs. The second command is then an upgrade whose
+  // pre-upgrade Job migrates before the application starts. Later deploys skip
+  // this: the release already exists. Only a successful, empty release listing
+  // proves that; `helm status` also fails on timeouts and expired credentials,
+  // and draining a live release on such an error would be an outage. A failed
+  // listing stops the plan instead.
   return [
-    `if ! helm status ${input.release} --namespace ${input.namespace} >/dev/null 2>&1; then ${input.drainUpgradeCommand} && ${wait}; fi`,
+    `existing_release="$(helm list --namespace ${input.namespace} --all --short --filter '^${input.release}$')" && if [ -z "$existing_release" ]; then ${input.drainUpgradeCommand} && ${wait}; fi`,
   ];
 }
 
@@ -2039,9 +2036,16 @@ function deployCommands(
     const release = contract.runtime.releaseName;
     const values = helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml";
     const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
-    const sandboxSecretArgs = opensandbox
-      ? ' --from-literal=OPENGENI_OPENSANDBOX_API_KEY="$OPENGENI_OPENSANDBOX_API_KEY" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="$OPENGENI_OPENSANDBOX_IMAGE"'
-      : "";
+    // kubectl refuses to mix --from-env-file with --from-file or
+    // --from-literal, so the generated kustomization builds the Secrets and
+    // OpenSandbox's keys are merged into the runtime Secret afterwards
+    // (kubectl encodes them, so any character in a value is safe); an unset
+    // variable stops the command instead of saving an empty key.
+    const sandboxSecretCommands = opensandbox
+      ? [
+          `kubectl -n ${namespace} create secret generic opengeni-runtime --from-literal=OPENGENI_OPENSANDBOX_API_KEY="\${OPENGENI_OPENSANDBOX_API_KEY:?}" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="\${OPENGENI_OPENSANDBOX_IMAGE:?}" --dry-run=client -o yaml | kubectl -n ${namespace} patch secret opengeni-runtime --type merge --patch-file /dev/stdin`,
+        ]
+      : [];
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
@@ -2051,10 +2055,8 @@ function deployCommands(
     return [
       `kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
       "bun run deployment:single-node-secrets -- --out-dir .agent/generated/single-node/secrets",
-      `kubectl -n ${namespace} create secret generic opengeni-postgres --from-env-file=.agent/generated/single-node/secrets/postgres.env --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-garage --from-env-file=.agent/generated/single-node/secrets/garage.env --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-runtime --from-env-file=.agent/generated/single-node/secrets/runtime.env${sandboxSecretArgs} --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-migrations --from-env-file=.agent/generated/single-node/secrets/migrations.env --dry-run=client -o yaml | kubectl apply -f -`,
+      `kubectl -n ${namespace} apply -k .agent/generated/single-node/secrets`,
+      ...sandboxSecretCommands,
       ...platformDependencies.flatMap((dependency) => dependency.installCommands),
       ...helmApplicationDrainCommands({
         contract,
@@ -2731,6 +2733,7 @@ function runtimeEnvValues(
             env.OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET,
           ),
           ...MANAGED_AUTH_APPLE_ENV.map((key) => valueEnv(key, env[key])),
+          ...MANAGED_AUTH_MICROSOFT_ENV.map((key) => valueEnv(key, env[key])),
           requiredEnv(
             "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
             env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY,
@@ -2773,6 +2776,10 @@ function runtimeEnvValues(
           valueEnv(
             "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET",
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES",
+            env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES,
           ),
         ]
       : []),
@@ -3047,9 +3054,6 @@ function runtimeEnvValues(
   for (const key of SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
-  for (const key of WORK_DISCOVERY_PASSTHROUGH_ENV) {
-    entries.push(valueEnv(key, env[key]));
-  }
   for (const key of EXTERNAL_BROWSER_PROVIDER_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
@@ -3112,6 +3116,13 @@ const MANAGED_AUTH_APPLE_ENV = [
   "OPENGENI_MANAGED_AUTH_APPLE_KEY_ID",
   "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY",
   "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
+] as const;
+
+const MANAGED_AUTH_MICROSOFT_ENV = [
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET",
 ] as const;
 
 function valueEnv(key: string, value: string | undefined): RuntimeEnvEntry {

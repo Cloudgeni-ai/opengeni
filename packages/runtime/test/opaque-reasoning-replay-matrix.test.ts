@@ -115,6 +115,7 @@ type Sent = { body: any; betas: string[]; refused: boolean };
 /** Simulated Claude platforms behind every endpoint above. */
 function claudePlatform(options: {
   streamed: boolean;
+  /** Defaults to what production shows: Claude's own API honors it, a gateway strips it. */
   honorsDropBlock?: boolean;
   /** Refuse every replayed thinking block, valid or not. */
   refusesAllThinking?: boolean;
@@ -137,22 +138,12 @@ function claudePlatform(options: {
       .join("\n\n");
     const expected = signature(issuer, body.model, system);
     const dropsMismatched =
-      options.honorsDropBlock === true &&
+      (options.honorsDropBlock ?? new URL(String(url)).host === "api.anthropic.com") &&
       body.thinking?.block_binding?.prefix_mismatch_behavior === "drop_block" &&
       betas.includes("thinking-binding-controls-2026-08-01");
-    // The reply in progress (after the last message the person wrote, not a
-    // tool result) is checked only for platform, account and model: a new
-    // chat's first request carries a one-shot system addition, and Claude
-    // accepts that turn's thinking on its later requests.
-    let lastUser = -1;
-    body.messages.forEach((message: any, m: number) => {
-      if (
-        message.role === "user" &&
-        message.content.some((block: any) => block.type !== "tool_result")
-      )
-        lastUser = m;
-    });
-    const inProgress = signature(issuer, body.model, INPUT_INDEPENDENT);
+    // With drop_block, a block of this platform, account and model under
+    // another system prompt is dropped by Claude; any other is refused.
+    const sameAccount = signature(issuer, body.model, INPUT_INDEPENDENT).slice(0, 12);
     let at: string | undefined;
     body.messages.forEach((message: any, m: number) =>
       message.content.forEach((block: any, c: number) => {
@@ -163,10 +154,7 @@ function claudePlatform(options: {
               ? block.data
               : undefined;
         if (secret === undefined || (at && !options.namesLastRefused)) return;
-        const valid =
-          secret === expected ||
-          (m > lastUser && secret.startsWith(inProgress.slice(0, 12))) ||
-          dropsMismatched;
+        const valid = secret === expected || (dropsMismatched && secret.startsWith(sameAccount));
         if (options.refusesAllThinking || !valid) at = `messages.${m}.content.${c}`;
       }),
     );
@@ -264,19 +252,22 @@ describe("Claude to Claude: every switch a chat can make", () => {
   const rows: Array<[string, Leg, Leg, "native" | "omitted"]> = [];
   for (const [name, endpoint] of Object.entries(ENDPOINTS)) {
     const same = { endpoint, model: "claude-opus-5-5", system: BASE_SYSTEM };
+    // Claude's own API drops a block whose system prompt changed (drop_block),
+    // so it goes back as sent; a gateway may strip drop_block, so it is left out.
+    const systemChange = endpoint === GATEWAY ? "omitted" : "native";
     rows.push(
       [`${name}: an unchanged binding keeps thinking native`, same, same, "native"],
       [
         `${name}: a repository Skill added mid-chat changes the system prompt (ae0245f3)`,
         same,
         { ...same, system: WITH_NEW_SKILL },
-        "omitted",
+        systemChange,
       ],
       [
         `${name}: a restored sandbox changes the Repository skills section`,
         { ...same, system: WORKSPACE_UNREACHABLE },
         same,
-        "omitted",
+        systemChange,
       ],
       [`${name}: a model switch`, { ...same, model: "claude-sonnet-5-5" }, same, "omitted"],
     );
@@ -373,7 +364,8 @@ describe("history stored before bindings were recorded (the exact ae0245f3 state
   for (const streamed of [false, true])
     for (const [name, endpoint] of Object.entries(ENDPOINTS))
       test(`${name}: one refusal, one retry without the stale thinking, then straight through (stream=${streamed})`, async () => {
-        const platform = claudePlatform({ streamed });
+        // Before drop_block: Claude refused the stale block.
+        const platform = claudePlatform({ streamed, honorsDropBlock: false });
         const provider = claudeProvider(endpoint);
         const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", platform.fetch);
         // Signed under the earlier system prompt by build 6327db2c: no binding recorded.
@@ -564,7 +556,8 @@ describe("the fallback chain always ends in a successful request", () => {
 
   test("an earlier reply that held only thinking leaves no empty message behind", async () => {
     const platform = claudePlatform({ streamed: false });
-    const provider = claudeProvider(API);
+    // A gateway: thinking under another system prompt is left out.
+    const provider = claudeProvider(GATEWAY);
     const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", platform.fetch);
     // Issued under the earlier system prompt; the next turn lists a new Skill.
     const earlierScope = claudeReplayScope(
@@ -654,68 +647,103 @@ describe("the fallback chain always ends in a successful request", () => {
       expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([fresh.providerData.anthropic.block]);
     });
 
-  for (const streamed of [false, true])
-    test(`a one-shot system addition on a turn's first request keeps that turn's thinking native (stream=${streamed})`, async () => {
-      const platform = claudePlatform({ streamed });
-      const model = new AnthropicMessagesModel(
-        claudeProvider(API),
-        "claude-opus-5-5",
-        platform.fetch,
-      );
-      const withTitleDirective = `${BASE_SYSTEM} Also give this chat a title.`;
-      const tools = [lookupTool] as ModelRequest["tools"];
-      const first = await run(
-        model,
-        { ...request([user("New chat.")], withTitleDirective), tools },
-        streamed,
-      );
-      const loop = [
-        user("New chat."),
-        ...persisted(first),
-        { type: "function_call", callId: "call_1", name: "lookup", arguments: "{}" },
-        { type: "function_call_result", callId: "call_1", output: "found" },
-      ];
-      const second = await run(model, { ...request(loop, BASE_SYSTEM), tools }, streamed);
-      expect(platform.sent.map(({ refused }) => refused)).toEqual([false, false]);
-      expect(thinkingBlocks(platform.sent[1]!.body)).toEqual([reasoningBlock(first)]);
-
-      // On the next turn it is earlier history and follows the binding check:
-      // the first block was issued under the title directive, and the turn's
-      // later thinking was signed with it native before it, so both go back
-      // left out rather than under a prefix Claude never signed.
-      const next = [...loop, ...persisted(second), user("Next.")];
-      await run(model, { ...request(next, BASE_SYSTEM), tools }, streamed);
-      expect(platform.sent.map(({ refused }) => refused)).toEqual([false, false, false]);
-      expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([]);
-      for (const thought of ["Reasoning 1.", "Reasoning 2."])
-        expectOmitted(platform.sent[2]!.body.messages, `${thought}`);
-    });
+  /** A request's messages as Claude caches them: without the breakpoints, which move. */
+  const cached = (body: any) =>
+    JSON.parse(
+      JSON.stringify(body.messages, (key, value) => (key === "cache_control" ? undefined : value)),
+    );
+  /** Whether `later` sends every message of `earlier` unchanged, as one cached prefix. */
+  const extends_ = (earlier: any, later: any) => {
+    const [before, after] = [cached(earlier), cached(later)];
+    const last = before.length - 1;
+    expect(after.slice(0, last)).toEqual(before.slice(0, last));
+    expect(after[last].content.slice(0, before[last].content.length)).toEqual(before[last].content);
+  };
 
   for (const streamed of [false, true])
-    test(`machine-input turns start a turn too, as Claude sees them (stream=${streamed})`, async () => {
-      const platform = claudePlatform({ streamed });
-      const model = new AnthropicMessagesModel(
-        claudeProvider(API),
-        "claude-opus-5-5",
-        platform.fetch,
-      );
-      const machineInput = (content: string) => ({ type: "message", role: "system", content });
-      const first = await run(model, request([user("Start the work.")], BASE_SYSTEM), streamed);
-      const history: Item[] = [
-        user("Start the work."),
-        ...persisted(first),
-        machineInput("Goal continuation."),
-      ];
-      const second = await run(model, request(history, BASE_SYSTEM), streamed);
-      history.push(...persisted(second), machineInput("Goal continuation."));
-      // A repository Skill is added before the next continuation turn.
-      await run(model, request(history, WITH_NEW_SKILL), streamed);
-      expect(platform.sent.map(({ refused }) => refused)).toEqual([false, false, false]);
-      expect(thinkingBlocks(platform.sent[1]!.body)).toEqual([reasoningBlock(first)]);
-      expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([]);
-      for (const thought of ["Reasoning 1.", "Reasoning 2."])
-        expectOmitted(platform.sent[2]!.body.messages, `${thought}`);
-    });
+    for (const [name, endpoint] of [
+      ["API", API],
+      ["GATEWAY", GATEWAY],
+    ] as const)
+      test(`${name}: a one-shot system addition on a turn's first request; the next turn extends the turn's last request (stream=${streamed})`, async () => {
+        const platform = claudePlatform({ streamed });
+        const model = new AnthropicMessagesModel(
+          claudeProvider(endpoint),
+          "claude-opus-5-5",
+          platform.fetch,
+        );
+        const withTitleDirective = `${BASE_SYSTEM} Also give this chat a title.`;
+        const tools = [lookupTool] as ModelRequest["tools"];
+        const first = await run(
+          model,
+          { ...request([user("New chat.")], withTitleDirective), tools },
+          streamed,
+        );
+        const loop = [
+          user("New chat."),
+          ...persisted(first),
+          { type: "function_call", callId: "call_1", name: "lookup", arguments: "{}" },
+          { type: "function_call_result", callId: "call_1", output: "found" },
+        ];
+        const second = await run(model, { ...request(loop, BASE_SYSTEM), tools }, streamed);
+        const next = [...loop, ...persisted(second), user("Next.")];
+        await run(model, { ...request(next, BASE_SYSTEM), tools }, streamed);
+        expect(platform.sent.map(({ refused }) => refused)).toEqual([false, false, false]);
+        // A new turn never changes how the turn before it was sent.
+        extends_(platform.sent[1]!.body, platform.sent[2]!.body);
+        if (endpoint === API) {
+          // Claude drops the first block itself (drop_block); it goes back as sent.
+          expect(thinkingBlocks(platform.sent[1]!.body)).toEqual([reasoningBlock(first)]);
+          expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([
+            reasoningBlock(first),
+            reasoningBlock(second),
+          ]);
+        } else {
+          // Without drop_block the first block is left out from the start, and
+          // the turn's later thinking, signed with it native before it, too.
+          expect(thinkingBlocks(platform.sent[1]!.body)).toEqual([]);
+          expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([]);
+          for (const thought of ["Reasoning 1.", "Reasoning 2."])
+            expectOmitted(platform.sent[2]!.body.messages, `${thought}`);
+        }
+      });
+
+  for (const streamed of [false, true])
+    for (const [name, endpoint] of [
+      ["API", API],
+      ["GATEWAY", GATEWAY],
+    ] as const)
+      test(`${name}: machine-input turns start a turn too, as Claude sees them (stream=${streamed})`, async () => {
+        const platform = claudePlatform({ streamed });
+        const model = new AnthropicMessagesModel(
+          claudeProvider(endpoint),
+          "claude-opus-5-5",
+          platform.fetch,
+        );
+        const machineInput = (content: string) => ({ type: "message", role: "system", content });
+        const first = await run(model, request([user("Start the work.")], BASE_SYSTEM), streamed);
+        const history: Item[] = [
+          user("Start the work."),
+          ...persisted(first),
+          machineInput("Goal continuation."),
+        ];
+        const second = await run(model, request(history, BASE_SYSTEM), streamed);
+        history.push(...persisted(second), machineInput("Goal continuation."));
+        // A repository Skill is added before the next continuation turn.
+        await run(model, request(history, WITH_NEW_SKILL), streamed);
+        expect(platform.sent.map(({ refused }) => refused)).toEqual([false, false, false]);
+        expect(thinkingBlocks(platform.sent[1]!.body)).toEqual([reasoningBlock(first)]);
+        if (endpoint === API)
+          expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([
+            reasoningBlock(first),
+            reasoningBlock(second),
+          ]);
+        else {
+          expect(thinkingBlocks(platform.sent[2]!.body)).toEqual([]);
+          for (const thought of ["Reasoning 1.", "Reasoning 2."])
+            expectOmitted(platform.sent[2]!.body.messages, `${thought}`);
+        }
+      });
 
   test("redacted thinking stored before bindings follows the same chain", async () => {
     const platform = claudePlatform({ streamed: false });

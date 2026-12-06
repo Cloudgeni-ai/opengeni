@@ -479,6 +479,7 @@
   --tw-rotate-z: initial;
   --tw-skew-x: initial;
   --tw-skew-y: initial;
+  --tw-scroll-snap-strictness: proximity;
   --tw-space-y-reverse: 0;
   --tw-space-x-reverse: 0;
   --tw-divide-y-reverse: 0;
@@ -933,8 +934,14 @@
 :where(.og-root).inset-x-0,:where(.og-root) .inset-x-0 {
     inset-inline: calc(var(--spacing) * 0);
   }
+:where(.og-root).inset-x-2\.5,:where(.og-root) .inset-x-2\.5 {
+    inset-inline: calc(var(--spacing) * 2.5);
+  }
 :where(.og-root).inset-x-3,:where(.og-root) .inset-x-3 {
     inset-inline: calc(var(--spacing) * 3);
+  }
+:where(.og-root).inset-x-5,:where(.og-root) .inset-x-5 {
+    inset-inline: calc(var(--spacing) * 5);
   }
 :where(.og-root).inset-y-0,:where(.og-root) .inset-y-0 {
     inset-block: calc(var(--spacing) * 0);
@@ -1073,6 +1080,9 @@
   }
 :where(.og-root).bottom-4,:where(.og-root) .bottom-4 {
     bottom: calc(var(--spacing) * 4);
+  }
+:where(.og-root).bottom-6,:where(.og-root) .bottom-6 {
+    bottom: calc(var(--spacing) * 6);
   }
 :where(.og-root).bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\],:where(.og-root) .bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\] {
     bottom: calc(-1 * var(--og-form-footer-scroll-padding,0px));
@@ -1662,9 +1672,6 @@
     width: 1px;
     height: 1px;
   }
-:where(.og-root).\!h-auto,:where(.og-root) .\!h-auto {
-    height: auto !important;
-  }
 :where(.og-root).h-0,:where(.og-root) .h-0 {
     height: calc(var(--spacing) * 0);
   }
@@ -2087,6 +2094,9 @@
   }
 :where(.og-root).w-11,:where(.og-root) .w-11 {
     width: calc(var(--spacing) * 11);
+  }
+:where(.og-root).w-11\/12,:where(.og-root) .w-11\/12 {
+    width: calc(11 / 12 * 100%);
   }
 :where(.og-root).w-12,:where(.og-root) .w-12 {
     width: calc(var(--spacing) * 12);
@@ -2550,9 +2560,6 @@
 :where(.og-root).min-w-\[9rem\],:where(.og-root) .min-w-\[9rem\] {
     min-width: 9rem;
   }
-:where(.og-root).min-w-\[10rem\],:where(.og-root) .min-w-\[10rem\] {
-    min-width: 10rem;
-  }
 :where(.og-root).min-w-\[11rem\],:where(.og-root) .min-w-\[11rem\] {
     min-width: 11rem;
   }
@@ -2564,9 +2571,6 @@
   }
 :where(.og-root).min-w-full,:where(.og-root) .min-w-full {
     min-width: 100%;
-  }
-:where(.og-root).min-w-max,:where(.og-root) .min-w-max {
-    min-width: max-content;
   }
 :where(.og-root).flex-1,:where(.og-root) .flex-1 {
     flex: 1;
@@ -2582,9 +2586,6 @@
   }
 :where(.og-root).flex-\[3\],:where(.og-root) .flex-\[3\] {
     flex: 3;
-  }
-:where(.og-root).flex-none,:where(.og-root) .flex-none {
-    flex: none;
   }
 :where(.og-root).shrink,:where(.og-root) .shrink {
     flex-shrink: 1;
@@ -2750,6 +2751,10 @@
 :where(.og-root).animate-og-settle-chip,:where(.og-root) .animate-og-settle-chip {
     animation: og-settle-chip var(--_og-duration-slow) var(--og-ease-out) both;
   }
+:where(.og-root).animate-og-skeleton,:where(.og-root) .animate-og-skeleton {
+    animation: og-skeleton-reveal 160ms var(--og-ease-out) 250ms backwards,
+    og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 410ms infinite;
+  }
 :where(.og-root).animate-og-spin,:where(.og-root) .animate-og-spin {
     animation: og-spin 0.9s linear infinite;
   }
@@ -2816,6 +2821,18 @@
 :where(.og-root).resize-y,:where(.og-root) .resize-y {
     resize: vertical;
   }
+:where(.og-root).snap-x,:where(.og-root) .snap-x {
+    scroll-snap-type: x var(--tw-scroll-snap-strictness);
+  }
+:where(.og-root).snap-mandatory,:where(.og-root) .snap-mandatory {
+    --tw-scroll-snap-strictness: mandatory;
+  }
+:where(.og-root).snap-center,:where(.og-root) .snap-center {
+    scroll-snap-align: center;
+  }
+:where(.og-root).snap-always,:where(.og-root) .snap-always {
+    scroll-snap-stop: always;
+  }
 :where(.og-root).scroll-mt-4,:where(.og-root) .scroll-mt-4 {
     scroll-margin-top: calc(var(--spacing) * 4);
   }
@@ -2830,6 +2847,12 @@
   }
 :where(.og-root).appearance-none,:where(.og-root) .appearance-none {
     appearance: none;
+  }
+:where(.og-root).auto-cols-fr,:where(.og-root) .auto-cols-fr {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+:where(.og-root).grid-flow-col,:where(.og-root) .grid-flow-col {
+    grid-auto-flow: column;
   }
 :where(.og-root).auto-rows-fr,:where(.og-root) .auto-rows-fr {
     grid-auto-rows: minmax(0, 1fr);
@@ -4219,12 +4242,6 @@
       background-color: color-mix(in oklab, var(--og-color-fg) 5%, transparent);
     }
   }
-:where(.og-root).bg-og-fg\/8,:where(.og-root) .bg-og-fg\/8 {
-    background-color: var(--og-color-fg);
-    @supports (color: color-mix(in lab, red, red)) {
-      background-color: color-mix(in oklab, var(--og-color-fg) 8%, transparent);
-    }
-  }
 :where(.og-root).bg-og-fg\/40,:where(.og-root) .bg-og-fg\/40 {
     background-color: var(--og-color-fg);
     @supports (color: color-mix(in lab, red, red)) {
@@ -4612,6 +4629,12 @@
       background-color: color-mix(in oklab, var(--color-status-waiting) 12%, transparent);
     }
   }
+:where(.og-root).bg-status-waiting\/15,:where(.og-root) .bg-status-waiting\/15 {
+    background-color: var(--color-status-waiting);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-status-waiting) 15%, transparent);
+    }
+  }
 :where(.og-root).bg-status-waiting\/60,:where(.og-root) .bg-status-waiting\/60 {
     background-color: var(--color-status-waiting);
     @supports (color: color-mix(in lab, red, red)) {
@@ -4962,6 +4985,9 @@
   }
 :where(.og-root).pt-3,:where(.og-root) .pt-3 {
     padding-top: calc(var(--spacing) * 3);
+  }
+:where(.og-root).pt-3\.5,:where(.og-root) .pt-3\.5 {
+    padding-top: calc(var(--spacing) * 3.5);
   }
 :where(.og-root).pt-4,:where(.og-root) .pt-4 {
     padding-top: calc(var(--spacing) * 4);
@@ -5758,6 +5784,9 @@
 :where(.og-root).decoration-og-border-strong,:where(.og-root) .decoration-og-border-strong {
     text-decoration-color: var(--og-color-border-strong);
   }
+:where(.og-root).decoration-og-fg-subtle,:where(.og-root) .decoration-og-fg-subtle {
+    text-decoration-color: var(--og-color-fg-subtle);
+  }
 :where(.og-root).decoration-og-status-failed\/50,:where(.og-root) .decoration-og-status-failed\/50 {
     text-decoration-color: var(--og-color-status-failed);
     @supports (color: color-mix(in lab, red, red)) {
@@ -5778,6 +5807,9 @@
   }
 :where(.og-root).accent-current,:where(.og-root) .accent-current {
     accent-color: currentcolor;
+  }
+:where(.og-root).accent-fg,:where(.og-root) .accent-fg {
+    accent-color: var(--color-fg);
   }
 :where(.og-root).accent-og-accent,:where(.og-root) .accent-og-accent {
     accent-color: var(--og-color-accent);
@@ -5983,6 +6015,9 @@
   }
 :where(.og-root).ring-background,:where(.og-root) .ring-background {
     --tw-ring-color: var(--color-background);
+  }
+:where(.og-root).ring-border,:where(.og-root) .ring-border {
+    --tw-ring-color: var(--color-border);
   }
 :where(.og-root).ring-border-strong,:where(.og-root) .ring-border-strong {
     --tw-ring-color: var(--color-border-strong);
@@ -7129,12 +7164,6 @@
       z-index: calc(0 * -1);
     }
   }
-:where(.og-root).before\:inline-block,:where(.og-root) .before\:inline-block {
-    &::before {
-      content: var(--tw-content);
-      display: inline-block;
-    }
-  }
 :where(.og-root).before\:h-0\.5,:where(.og-root) .before\:h-0\.5 {
     &::before {
       content: var(--tw-content);
@@ -7151,12 +7180,6 @@
     &::before {
       content: var(--tw-content);
       width: calc(var(--spacing) * 0.5);
-    }
-  }
-:where(.og-root).before\:w-3,:where(.og-root) .before\:w-3 {
-    &::before {
-      content: var(--tw-content);
-      width: calc(var(--spacing) * 3);
     }
   }
 :where(.og-root).before\:-translate-y-1\/2,:where(.og-root) .before\:-translate-y-1\/2 {
@@ -7194,18 +7217,6 @@
     &::before {
       content: var(--tw-content);
       background-color: transparent;
-    }
-  }
-:where(.og-root).before\:text-center,:where(.og-root) .before\:text-center {
-    &::before {
-      content: var(--tw-content);
-      text-align: center;
-    }
-  }
-:where(.og-root).before\:text-og-fg-muted,:where(.og-root) .before\:text-og-fg-muted {
-    &::before {
-      content: var(--tw-content);
-      color: var(--og-color-fg-muted);
     }
   }
 :where(.og-root).before\:shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_6\%\,transparent\)\],:where(.og-root) .before\:shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_6\%\,transparent\)\] {
@@ -7259,12 +7270,6 @@
 :where(.og-root).before\:content-\[\'\'\],:where(.og-root) .before\:content-\[\'\'\] {
     &::before {
       --tw-content: '';
-      content: var(--tw-content);
-    }
-  }
-:where(.og-root).before\:content-\[\'·\'_\/_\'\'\],:where(.og-root) .before\:content-\[\'·\'_\/_\'\'\] {
-    &::before {
-      --tw-content: '·' / '';
       content: var(--tw-content);
     }
   }
@@ -8979,6 +8984,11 @@
       border-color: var(--color-border);
     }
   }
+:where(.og-root).disabled\:border-transparent,:where(.og-root) .disabled\:border-transparent {
+    &:disabled {
+      border-color: transparent;
+    }
+  }
 :where(.og-root).disabled\:bg-surface,:where(.og-root) .disabled\:bg-surface {
     &:disabled {
       background-color: var(--color-surface);
@@ -9131,17 +9141,6 @@
       @supports (color: color-mix(in lab, red, red)) {
         --tw-ring-color: color-mix(in oklab, var(--og-color-accent) 40%, transparent);
       }
-    }
-  }
-:where(.og-root).has-\[\:focus-visible\]\:outline-2,:where(.og-root) .has-\[\:focus-visible\]\:outline-2 {
-    &:has(*:is(:focus-visible)) {
-      outline-style: var(--tw-outline-style);
-      outline-width: 2px;
-    }
-  }
-:where(.og-root).has-\[\:focus-visible\]\:outline-og-accent,:where(.og-root) .has-\[\:focus-visible\]\:outline-og-accent {
-    &:has(*:is(:focus-visible)) {
-      outline-color: var(--og-color-accent);
     }
   }
 :where(.og-root).has-\[\[data-card-action\]\:focus-visible\]\:outline-2,:where(.og-root) .has-\[\[data-card-action\]\:focus-visible\]\:outline-2 {
@@ -11510,6 +11509,11 @@
       margin-right: auto;
     }
   }
+:where(.og-root).\@md\/decision\:ml-auto,:where(.og-root) .\@md\/decision\:ml-auto {
+    @container decision (width >= 28rem) {
+      margin-left: auto;
+    }
+  }
 :where(.og-root).\@md\/access\:block,:where(.og-root) .\@md\/access\:block {
     @container access (width >= 28rem) {
       display: block;
@@ -11533,6 +11537,11 @@
 :where(.og-root).\@md\/answer\:inline-flex,:where(.og-root) .\@md\/answer\:inline-flex {
     @container answer (width >= 28rem) {
       display: inline-flex;
+    }
+  }
+:where(.og-root).\@md\/decision\:flex,:where(.og-root) .\@md\/decision\:flex {
+    @container decision (width >= 28rem) {
+      display: flex;
     }
   }
 :where(.og-root).\@md\/answer\:h-3\.5,:where(.og-root) .\@md\/answer\:h-3\.5 {
@@ -11641,28 +11650,6 @@
       line-height: calc(var(--spacing) * 6);
     }
   }
-:where(.og-root).\@\[30rem\]\/decision\:grid-cols-\[minmax\(0\,7\.5rem\)_minmax\(0\,1fr\)\],:where(.og-root) .\@\[30rem\]\/decision\:grid-cols-\[minmax\(0\,7\.5rem\)_minmax\(0\,1fr\)\] {
-    @container decision (width >= 30rem) {
-      grid-template-columns: minmax(0,7.5rem) minmax(0,1fr);
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:pt-px,:where(.og-root) .\@\[30rem\]\/decision\:pt-px {
-    @container decision (width >= 30rem) {
-      padding-top: 1px;
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:text-og-sm,:where(.og-root) .\@\[30rem\]\/decision\:text-og-sm {
-    @container decision (width >= 30rem) {
-      font-size: var(--og-font-size-sm);
-      line-height: var(--tw-leading, var(--og-line-height-sm));
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:text-og-sm,:where(.og-root) .\@\[30rem\]\/decision\:text-og-sm {
-    @container decision (width >= 30rem) {
-      --og-component-font-size: var(--og-font-size-sm);
-      --og-component-line-height: var(--og-line-height-sm);
-    }
-  }
 :where(.og-root).\@lg\/diff\:shrink-0,:where(.og-root) .\@lg\/diff\:shrink-0 {
     @container diff (width >= 32rem) {
       flex-shrink: 0;
@@ -11706,6 +11693,11 @@
 :where(.og-root).\@xl\/computer-viewer\:w-64,:where(.og-root) .\@xl\/computer-viewer\:w-64 {
     @container computer-viewer (width >= 36rem) {
       width: calc(var(--spacing) * 64);
+    }
+  }
+:where(.og-root).\@xl\/toolbar\:max-w-80,:where(.og-root) .\@xl\/toolbar\:max-w-80 {
+    @container toolbar (width >= 36rem) {
+      max-width: calc(var(--spacing) * 80);
     }
   }
 :where(.og-root).\@xl\/toolbar\:basis-0,:where(.og-root) .\@xl\/toolbar\:basis-0 {
@@ -11833,6 +11825,11 @@
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--color-input) 30%, transparent);
       }
+    }
+  }
+:where(.og-root).dark\:bg-surface-3,:where(.og-root) .dark\:bg-surface-3 {
+    &:where(.dark, .dark *) {
+      background-color: var(--color-surface-3);
     }
   }
 :where(.og-root).dark\:bg-transparent,:where(.og-root) .dark\:bg-transparent {
@@ -12024,6 +12021,11 @@
 :where(.og-root).pointer-coarse\:-my-2,:where(.og-root) .pointer-coarse\:-my-2 {
     @media (pointer: coarse) {
       margin-block: calc(var(--spacing) * -2);
+    }
+  }
+:where(.og-root).pointer-coarse\:-my-3,:where(.og-root) .pointer-coarse\:-my-3 {
+    @media (pointer: coarse) {
+      margin-block: calc(var(--spacing) * -3);
     }
   }
 :where(.og-root).pointer-coarse\:-mr-3\.5,:where(.og-root) .pointer-coarse\:-mr-3\.5 {
@@ -12268,6 +12270,11 @@
 :where(.og-root).pointer-coarse\:py-2\.5,:where(.og-root) .pointer-coarse\:py-2\.5 {
     @media (pointer: coarse) {
       padding-block: calc(var(--spacing) * 2.5);
+    }
+  }
+:where(.og-root).pointer-coarse\:py-3,:where(.og-root) .pointer-coarse\:py-3 {
+    @media (pointer: coarse) {
+      padding-block: calc(var(--spacing) * 3);
     }
   }
 :where(.og-root).pointer-coarse\:pr-0\.5,:where(.og-root) .pointer-coarse\:pr-0\.5 {
@@ -12978,6 +12985,11 @@
       display: flex;
     }
   }
+:where(.og-root).\[\&\>button\]\:min-h-11,:where(.og-root) .\[\&\>button\]\:min-h-11 {
+    &>button {
+      min-height: calc(var(--spacing) * 11);
+    }
+  }
 :where(.og-root).\[\&\>button\]\:w-6,:where(.og-root) .\[\&\>button\]\:w-6 {
     &>button {
       width: calc(var(--spacing) * 6);
@@ -12986,6 +12998,28 @@
 :where(.og-root).\[\&\>button\]\:w-auto,:where(.og-root) .\[\&\>button\]\:w-auto {
     &>button {
       width: auto;
+    }
+  }
+:where(.og-root).\[\&\>button\]\:min-w-0,:where(.og-root) .\[\&\>button\]\:min-w-0 {
+    &>button {
+      min-width: calc(var(--spacing) * 0);
+    }
+  }
+:where(.og-root).\[\&\>button\]\:text-center,:where(.og-root) .\[\&\>button\]\:text-center {
+    &>button {
+      text-align: center;
+    }
+  }
+:where(.og-root).\[\&\>button\]\:whitespace-normal,:where(.og-root) .\[\&\>button\]\:whitespace-normal {
+    &>button {
+      white-space: normal;
+    }
+  }
+:where(.og-root).\@md\/decision\:\[\&\>button\]\:min-w-28,:where(.og-root) .\@md\/decision\:\[\&\>button\]\:min-w-28 {
+    @container decision (width >= 28rem) {
+      &>button {
+        min-width: calc(var(--spacing) * 28);
+      }
     }
   }
 :where(.og-root).\[\&\>button\:last-child\]\:w-10,:where(.og-root) .\[\&\>button\:last-child\]\:w-10 {
@@ -13480,20 +13514,6 @@
   line-height: 1.4;
   color: var(--og-color-fg-muted);
 }
-:where(.og-root).og-session-capability-header > svg,:where(.og-root) .og-session-capability-header > svg {
-  flex-shrink: 0;
-}
-:where(.og-root).og-session-capability-type,:where(.og-root) .og-session-capability-type {
-  flex-shrink: 0;
-  align-self: flex-start;
-  padding: 3px 7px;
-  border: 1px solid var(--og-color-border);
-  border-radius: 999px;
-  color: var(--og-color-fg-muted);
-  font-size: 11px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
 :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
   margin: 0;
   padding: 12px 16px 0;
@@ -13501,6 +13521,15 @@
   line-height: 1.55;
   color: var(--og-color-fg);
   overflow-wrap: anywhere;
+}
+:where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+:where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;
@@ -13734,7 +13763,7 @@
 :where(.og-root).og-session-capability-shell[data-state="complete"],:where(.og-root) .og-session-capability-shell[data-state="complete"] {
   box-shadow: none;
 }
-:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root)  .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
+:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
   color: var(--og-color-status-idle);
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
@@ -14056,6 +14085,22 @@
 }
 :where(.og-root).animate-og-row-enter,:where(.og-root) .animate-og-row-enter {
   animation: var(--animate-og-row-enter);
+}
+@keyframes og-skeleton-reveal {
+  from {
+    opacity: 0;
+  }
+}
+:where(.og-root)[data-og-delayed-skeleton] .animate-og-skeleton,:where(.og-root) [data-og-delayed-skeleton] .animate-og-skeleton {
+  animation-delay: 0ms, 160ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(.og-root).animate-og-skeleton.animate-og-skeleton,:where(.og-root) .animate-og-skeleton.animate-og-skeleton {
+    animation: og-skeleton-reveal 1ms linear 250ms backwards;
+  }
+  :where(.og-root)[data-og-delayed-skeleton] .animate-og-skeleton,:where(.og-root) [data-og-delayed-skeleton] .animate-og-skeleton {
+    animation: none;
+  }
 }
 @keyframes og-pulse {
   0%, 100% {
@@ -15035,20 +15080,6 @@
   line-height: 1.4;
   color: var(--og-color-fg-muted);
 }
-:where(.og-root).og-session-capability-header > svg,:where(.og-root) .og-session-capability-header > svg {
-  flex-shrink: 0;
-}
-:where(.og-root).og-session-capability-type,:where(.og-root) .og-session-capability-type {
-  flex-shrink: 0;
-  align-self: flex-start;
-  padding: 3px 7px;
-  border: 1px solid var(--og-color-border);
-  border-radius: 999px;
-  color: var(--og-color-fg-muted);
-  font-size: 11px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
 :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
   margin: 0;
   padding: 12px 16px 0;
@@ -15056,6 +15087,15 @@
   line-height: 1.55;
   color: var(--og-color-fg);
   overflow-wrap: anywhere;
+}
+:where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+:where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;
@@ -15289,7 +15329,7 @@
 :where(.og-root).og-session-capability-shell[data-state="complete"],:where(.og-root) .og-session-capability-shell[data-state="complete"] {
   box-shadow: none;
 }
-:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root)  .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
+:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
   color: var(--og-color-status-idle);
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {

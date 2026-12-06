@@ -690,7 +690,7 @@ export async function startApi(options: StartApiOptions = {}) {
     throw new Error("Opengeni API startup dependencies were not initialized");
   }
   // Compute sandboxes reach their agent over this process's bus and database.
-  installComputeAgentPlane({ db: dbClient.db, bus, settings });
+  installComputeAgentPlane({ db: dbClient.db, bus });
   // Calls made while serving a request become child spans of its request span.
   const createdObjectStorage = createObjectStorage(settings);
   const objectStorage = createdObjectStorage
@@ -703,6 +703,7 @@ export async function startApi(options: StartApiOptions = {}) {
         db: dbClient.db,
         bus,
         objectStorage,
+        pdfConversion: settings.artifactPdfConversionDeployed,
       });
     } catch (error) {
       await Promise.allSettled([bus.close(), workflowClient.close(), dbClient.close()]);
@@ -833,9 +834,10 @@ export async function startApi(options: StartApiOptions = {}) {
       close: (socket) => socket.data.transportClosed(),
       ping: (socket) => socket.data.heard?.(),
       pong: (socket) => socket.data.heard?.(),
+      drain: (socket) => socket.data.drain?.(),
     }),
   });
-  const metricsServer = startApiMetricsListener(settings, observability, httpDrain);
+  const metricsServer = startApiMetricsListener(settings, observability, httpDrain, dbClient.db);
   const billingAppUrl = settings.webBaseUrl ?? settings.publicBaseUrl;
   const stopBillingCreditNotificationDelivery =
     routeDeps.managedAuth && billingAppUrl

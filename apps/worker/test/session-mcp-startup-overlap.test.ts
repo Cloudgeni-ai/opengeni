@@ -340,14 +340,36 @@ test("the bounded timing child wraps only the existing MCP settings call", () =>
     exported.declaration?.type !== "FunctionDeclaration"
   )
     throw new Error("Missing production governance function");
-  const declaration = exported.declaration.body?.body
-    .flatMap((node) => (node.type === "VariableDeclaration" ? node.declarations : []))
-    .find((node) => node.id.type === "Identifier" && node.id.name === "runSettings");
-  const init = declaration?.init;
-  if (init?.type !== "AwaitExpression" || init.argument.type !== "CallExpression") {
+  const declarations = exported.declaration.body?.body.flatMap((node) =>
+    node.type === "VariableDeclaration" ? node.declarations : [],
+  );
+  const named = (name: string) =>
+    declarations?.find((node) => node.id.type === "Identifier" && node.id.name === name)?.init;
+  // The settings read starts early, once the provider image it builds on is
+  // known, and is joined as one awaited dependency.
+  const joined = named("runSettings");
+  if (
+    joined?.type !== "AwaitExpression" ||
+    joined.argument.type !== "Identifier" ||
+    joined.argument.name !== "runSettingsRead"
+  ) {
     throw new Error("MCP settings must remain one awaited dependency");
   }
-  const call = init.argument;
+  const started = named("runSettingsRead");
+  const then = started?.type === "CallExpression" ? started.arguments[0] : undefined;
+  const after = then?.type === "CallExpression" ? then.arguments[0] : undefined;
+  if (
+    started?.type !== "CallExpression" ||
+    governanceSource.slice(started.callee.start, started.callee.end) !== "startedEarly" ||
+    then?.type !== "CallExpression" ||
+    governanceSource.slice(then.callee.start, then.callee.end) !==
+      "providerImageSelectionRead.then" ||
+    after?.type !== "ArrowFunctionExpression" ||
+    after.body.type !== "CallExpression"
+  ) {
+    throw new Error("MCP settings must start after the provider image selection");
+  }
+  const call = after.body;
   expect(call.callee).toMatchObject({ type: "Identifier", name: "measureTurnStartupPhase" });
   expect(call.arguments[0]).toMatchObject({ type: "Identifier", name: "observability" });
   const labels = call.arguments[1];
@@ -369,5 +391,11 @@ test("the bounded timing child wraps only the existing MCP settings call", () =>
   });
   expect(
     work.body.arguments.map((argument) => governanceSource.slice(argument.start, argument.end)),
-  ).toEqual(["db", "input.workspaceId", "input.sessionId", "input.attemptId", "baseRunSettings"]);
+  ).toEqual([
+    "db",
+    "input.workspaceId",
+    "input.sessionId",
+    "input.attemptId",
+    "baseRunSettingsFor(selection.settings)",
+  ]);
 });

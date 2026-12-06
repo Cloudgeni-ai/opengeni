@@ -20,6 +20,10 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
     reason: "fade mask on the clipped plugin excerpt",
   },
   "packages/react/src/ui/line-tabs.tsx": { count: 1, reason: "edge fade mask on overflowing tabs" },
+  "packages/react/src/ui/color-picker.tsx": {
+    count: 3,
+    reason: "colour picker saturation/brightness plane and hue track",
+  },
   "packages/react/src/ui/stat-tile.tsx": { count: 1, reason: "chart area fill" },
   "packages/react/src/components/machines/metric-history-chart.tsx": {
     count: 1,

@@ -56,6 +56,7 @@ import {
 } from "@opengeni/react/app/lib/permissions";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import type { MachineView } from "@opengeni/react/machines";
+import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
 
 /** While the connect dialog waits for the new machine, look for it sooner. */
 const CONNECT_WATCH_POLL_MS = 3_000;
@@ -73,6 +74,8 @@ export async function copyToClipboard(text: string, successMessage: string) {
 
 export function MachinesRoute({ workspaceId }: { workspaceId: string }) {
   const { client, workspaces, accessContext, clientConfig, managedSelfContext } = useAppContext();
+  // In settings, Sandbox environments is a tab beside Machines.
+  const placeTabs = useSettingsPlaceTabs();
   const [enrollOpen, setEnrollOpen] = useState(false);
   const machines = useWorkspaceMachines({
     pollIntervalMs: enrollOpen ? CONNECT_WATCH_POLL_MS : MACHINES_DASHBOARD_POLL_MS,
@@ -270,6 +273,7 @@ export function MachinesRoute({ workspaceId }: { workspaceId: string }) {
         icon={<LaptopIcon className="size-4" />}
         title="Machines"
         description="Computers connected so agents can work on them. Agents can see and use a computer's screen only when it is shared."
+        tabs={placeTabs}
       />
 
       <div className="pt-6">
@@ -569,7 +573,7 @@ export function MachinesRoute({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-/** Inside the desktop app: where screen control, App-shots and the rest moved. */
+/** Inside the desktop app: where screen control, App-shots and the rest are. */
 function ThisComputerPointer({ workspaceId }: { workspaceId: string }) {
   if (!thisComputerSettingsAvailable()) return null;
   return (
@@ -578,13 +582,13 @@ function ThisComputerPointer({ workspaceId }: { workspaceId: string }) {
       className="mb-6"
       action={
         <Button size="sm" variant="outline" asChild>
-          <Link to="/workspaces/$workspaceId/computer-use" params={{ workspaceId }}>
+          <Link to="/workspaces/$workspaceId/this-computer" params={{ workspaceId }}>
             Open
           </Link>
         </Button>
       }
     >
-      Screen control, App-shots and the other permissions on this computer are in Computer use.
+      Screen control, App-shots and the other permissions on this computer are in This computer.
     </Notice>
   );
 }

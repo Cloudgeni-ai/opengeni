@@ -4,6 +4,7 @@
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import { dequal } from "dequal";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
@@ -23,6 +24,31 @@ const SELECTION_PATHS = new Set([
 ]);
 /** Long argument lists stay readable; the full set is one tap away in details. */
 export const VISIBLE_REVIEW_FIELDS = 6;
+/** A card names at most this many of the records an action acts on. */
+export const VISIBLE_REVIEW_SAMPLES = 3;
+/** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
+export const REVIEW_CLAMP_LINES = 6;
+
+/** The small icon beside each named record: chosen by what kind of records they are. */
+export type ReviewSampleIcon = "mail" | "conversation" | "record";
+/** The icon of the consequence line: a warning for some kinds, otherwise a plain note. */
+export type ReviewConsequenceIcon = "irreversible" | "external" | "note";
+
+export function reviewSampleIcon(
+  review: Pick<ToolActionReview, "selectionKind">,
+): ReviewSampleIcon {
+  return review.selectionKind === "messages"
+    ? "mail"
+    : review.selectionKind === "threads"
+      ? "conversation"
+      : "record";
+}
+
+export function reviewConsequenceIcon(
+  review: Pick<ToolActionReview, "consequenceKind">,
+): ReviewConsequenceIcon {
+  return review.consequenceKind ?? "note";
+}
 
 /**
  * The full arguments behind a card's details, indented for reading. Arguments
@@ -37,9 +63,11 @@ export function approvalArgumentsText(approval: PendingApproval): string {
 }
 
 /**
- * The facts a review card lists: its selection field (when it acts on a
- * counted selection), the fields shown, how many more sit in details, and the
- * effects the title does not already name.
+ * The facts a review card lists, in the card's order: the records it acts on
+ * (`samples`, with how many more the selection holds), the effects the title
+ * does not already name, the fields shown and how many more sit in details.
+ * `selection` is the field behind a counted selection, which the card opens
+ * as "View all"; the fields that only identify it are left out.
  */
 export function reviewFacts(review: ToolActionReview) {
   const selection =
@@ -52,8 +80,14 @@ export function reviewFacts(review: ToolActionReview) {
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
   const shown = fields.slice(0, VISIBLE_REVIEW_FIELDS);
+  const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
     selection,
+    samples,
+    /** Records the selection holds beyond the named ones ("and 12 more"). */
+    moreSamples:
+      samples.length > 0 ? Math.max(0, (review.selectionCount ?? 0) - samples.length) : 0,
+    sampleIcon: reviewSampleIcon(review),
     shown,
     hiddenFields: fields.length - shown.length + review.moreFields,
     // The title already names the main effect; list only the remaining ones.
@@ -61,6 +95,91 @@ export function reviewFacts(review: ToolActionReview) {
       (effect) => effect !== review.approveLabel && !review.title.startsWith(effect),
     ),
   };
+}
+
+/** What one read of an approval's review settled to, as its card shows it. */
+export type ApprovalReviewOutcome =
+  | { kind: "review"; review: ToolActionReview }
+  | { kind: "legacy" }
+  | { kind: "denied" }
+  | { kind: "failed" };
+
+/** Access an action's account lacks, which approving asks its provider for first. */
+export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;
+
+/**
+ * Whether access a review asked for was since allowed on the same account. A
+ * review is read once, so after the first consent the other waiting actions
+ * on that account no longer ask the provider again.
+ */
+export function accessAlreadyAllowed(
+  access: ApprovalAccessNeeded,
+  allowed: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  const scopes = allowed[access.connectionId];
+  return scopes !== undefined && access.scopes.every((scope) => scopes.includes(scope));
+}
+
+/**
+ * Which bulk decisions include an approval: exactly the buttons its own card
+ * offers without asking for anything more. `outcome` is undefined while its
+ * review is still being read, which includes it in neither.
+ */
+export function bulkApprovalDecisions(
+  approval: PendingApproval,
+  review: { loader: boolean; outcome?: ApprovalReviewOutcome | undefined },
+  /** Access the person already allowed here since the review was read. */
+  accessAllowed: (access: ApprovalAccessNeeded) => boolean = () => false,
+): { approve: boolean; reject: boolean } {
+  // A server's question is answered on its own card; it can only be declined in bulk.
+  if (approval.elicitation) return { approve: false, reject: true };
+  const recoverable = approval.arguments !== undefined;
+  if (!review.loader) return { approve: recoverable, reject: true };
+  const outcome = review.outcome;
+  if (!outcome || outcome.kind === "denied") return { approve: false, reject: false };
+  if (outcome.kind === "legacy") return { approve: recoverable, reject: true };
+  if (outcome.kind === "failed") return { approve: false, reject: true };
+  const saved = outcome.review;
+  if (saved.status !== "pending") return { approve: false, reject: false };
+  return {
+    // Access its account lacks is asked for on the action's own card.
+    approve:
+      saved.availableActions.includes("approve") &&
+      (!saved.accessNeeded || accessAllowed(saved.accessNeeded)),
+    reject: saved.availableActions.includes("reject"),
+  };
+}
+
+/**
+ * Whether a stack of waiting actions offers Approve all. Never while any of
+ * their reviews says its action can't be undone or reaches outside
+ * (`consequenceKind`): each of those is approved on its own card. A host's
+ * `allowApproveAll` can only hide it further (`false` hides it always).
+ * Decline all is unaffected.
+ */
+export function approveAllOffered(
+  outcomes: Iterable<ApprovalReviewOutcome | undefined>,
+  allowApproveAll = true,
+): boolean {
+  if (!allowApproveAll) return false;
+  for (const outcome of outcomes) {
+    if (outcome?.kind === "review" && outcome.review.consequenceKind !== undefined) return false;
+  }
+  return true;
+}
+
+/**
+ * The action a bulk run decides next, as the person saw it when they pressed
+ * Approve all or Decline all: `undefined` once it has gone from `waiting` or
+ * changed in any way since (its arguments, its question), so a run never
+ * decides something nobody reviewed.
+ */
+export function unchangedApproval(
+  seen: PendingApproval,
+  waiting: readonly PendingApproval[],
+): PendingApproval | undefined {
+  const current = waiting.find((approval) => approval.id === seen.id);
+  return current && dequal(current, seen) ? current : undefined;
 }
 
 /** A tool's readable name: "batch_modify_messages" → "Modify messages". */

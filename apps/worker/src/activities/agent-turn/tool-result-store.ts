@@ -31,6 +31,7 @@ import {
 import type { Settings } from "@opengeni/config";
 import { type ObjectStorage } from "@opengeni/storage";
 import { objectStorageForSandboxDownloads } from "./file-resources";
+import { resolveShellPlacement } from "./shell-placement";
 import type { ResumedTurnSandbox } from "../../sandbox-resume";
 
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;
@@ -67,11 +68,12 @@ export type ToolResultStoreDeps = {
  * idempotent across retries of the same call), readable by byte offset with
  * `tool_result_read` whether or not the session has a sandbox. When a
  * sandbox is already running, a copy is also written there so the shell can
- * search it; the store never starts a sandbox for that.
+ * search it (where the shell runs now, also after a mid-turn swap); the store
+ * never starts a sandbox for that.
  */
 export class ToolResultStore implements ModelToolResultStore {
   private currentReaders: StoredToolResultReaders = { reader: "none", shell: false };
-  private materializationCache: { instanceId: string; fileIds: Set<string> } | null = null;
+  private materializationCache: { key: string; fileIds: Set<string> } | null = null;
   private readonly readCache = new Map<string, Buffer>();
 
   constructor(private readonly deps: ToolResultStoreDeps) {}
@@ -127,11 +129,11 @@ export class ToolResultStore implements ModelToolResultStore {
       file = await completeFileUpload(this.deps.db, this.deps.workspaceId, identity.uploadId);
     }
     this.remember(file.id, bytes);
-    const copied = await this.copyIntoLiveSandbox(file);
+    const copiedTo = await this.copyIntoLiveSandbox(file);
     return {
       resultId: file.id,
       byteSize: file.sizeBytes,
-      sandboxPath: copied ? this.placedShellPath(filename) : null,
+      sandboxPath: copiedTo ? placedShellPath(copiedTo, filename) : null,
     };
   };
 
@@ -166,22 +168,10 @@ export class ToolResultStore implements ModelToolResultStore {
     }
   }
 
-  /** The copy's absolute path in the placement it was just written to, so the
-   * shell opens it from any working directory. A placement whose root is not
-   * an absolute POSIX path keeps the cwd-relative form. */
-  private placedShellPath(filename: string): string {
-    const setupBoxSession = this.deps.getResolvedSandbox() ? this.deps.getSetupBoxSession() : null;
-    const session = setupBoxSession ?? this.deps.getSdkOwnedSandboxSession();
-    const root = (session as { state?: { manifest?: { root?: unknown } } } | null)?.state?.manifest
-      ?.root;
-    return typeof root === "string" && posixPath.isAbsolute(root)
-      ? posixPath.join(root, TOOL_RESULT_SPILL_MOUNT_PATH, filename)
-      : sandboxShellPath(toolResultSpillSandboxPath(filename));
-  }
-
-  /** Copy into a sandbox that is already running; false when none is or the copy failed. */
-  private async copyIntoLiveSandbox(file: FileAsset): Promise<boolean> {
-    if (this.deps.getSandboxFileDownloadBackend() === "none") return false;
+  /** Copy into a sandbox that is already running. Returns the session the copy
+   * was written to, or null when none is running or the copy failed. */
+  private async copyIntoLiveSandbox(file: FileAsset): Promise<unknown> {
+    if (this.deps.getSandboxFileDownloadBackend() === "none") return null;
     try {
       const sandbox = this.deps.getResolvedSandbox();
       const setupBoxSession = this.deps.getSetupBoxSession();
@@ -189,26 +179,29 @@ export class ToolResultStore implements ModelToolResultStore {
         return await this.materializeInSandbox(file, sandbox, setupBoxSession);
       }
       const sdkOwned = this.deps.getSdkOwnedSandboxSession();
-      if (sdkOwned) return await this.writeDownload(sdkOwned, await this.prepareDownload(file));
-      return false;
+      if (sdkOwned && (await this.writeDownload(sdkOwned, await this.prepareDownload(file)))) {
+        return sdkOwned;
+      }
+      return null;
     } catch (error) {
       this.deps.observability.warn("Stored tool result sandbox copy failed", {
         errorClass: error instanceof Error ? error.name : "UnknownError",
         errorCode: "worker_operation_failed",
         origin: "worker",
       });
-      return false;
+      return null;
     }
   }
 
   private async materializeInSandbox(
     file: FileAsset,
     sandbox: ResumedTurnSandbox,
-    session: unknown,
-  ): Promise<boolean> {
+    setupBoxSession: unknown,
+  ): Promise<unknown> {
     const download = await this.prepareDownload(file);
-    if (this.materializationCache?.instanceId !== sandbox.established.instanceId) {
-      const sandboxGroupId = this.deps.getSandboxGroupId();
+    const placement = await resolveShellPlacement(sandbox, setupBoxSession);
+    const sandboxGroupId = placement.establishedBox ? this.deps.getSandboxGroupId() : null;
+    if (this.materializationCache?.key !== placement.key) {
       const fileIds = sandboxGroupId
         ? await getMaterializedSandboxFileResources(this.deps.db, {
             accountId: this.deps.accountId,
@@ -218,18 +211,14 @@ export class ToolResultStore implements ModelToolResultStore {
             instanceId: sandbox.established.instanceId,
           })
         : new Set<string>();
-      this.materializationCache = {
-        instanceId: sandbox.established.instanceId,
-        fileIds,
-      };
+      this.materializationCache = { key: placement.key, fileIds };
     }
-    if (this.materializationCache.fileIds.has(file.id)) return true;
+    if (this.materializationCache.fileIds.has(file.id)) return placement.session;
     await this.deps.runWorkspaceMutation(sandbox, "toolResultStoreMaterialization", async () => {
-      const ok = await this.writeDownload(session, download);
+      const ok = await this.writeDownload(placement.session, download);
       if (!ok) throw new Error("Stored tool result sandbox copy failed");
     });
     this.materializationCache.fileIds.add(file.id);
-    const sandboxGroupId = this.deps.getSandboxGroupId();
     if (sandboxGroupId) {
       await markSandboxFileResourcesMaterialized(this.deps.db, {
         accountId: this.deps.accountId,
@@ -240,7 +229,7 @@ export class ToolResultStore implements ModelToolResultStore {
         fileIds: [file.id],
       });
     }
-    return true;
+    return placement.session;
   }
 
   private async prepareDownload(file: FileAsset): Promise<SandboxFileDownload> {
@@ -282,6 +271,17 @@ export class ToolResultStore implements ModelToolResultStore {
     );
     return materialized.failures.length === 0;
   }
+}
+
+/** The copy's absolute path in the placement it was just written to, so the
+ * shell opens it from any working directory. A placement whose root is not an
+ * absolute POSIX path keeps the cwd-relative form. */
+function placedShellPath(session: unknown, filename: string): string {
+  const root = (session as { state?: { manifest?: { root?: unknown } } } | null)?.state?.manifest
+    ?.root;
+  return typeof root === "string" && posixPath.isAbsolute(root)
+    ? posixPath.join(root, TOOL_RESULT_SPILL_MOUNT_PATH, filename)
+    : sandboxShellPath(toolResultSpillSandboxPath(filename));
 }
 
 /**

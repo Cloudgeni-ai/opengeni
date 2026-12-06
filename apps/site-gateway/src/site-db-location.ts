@@ -85,9 +85,14 @@ export function primarySiteDbNamespace(
   return primary;
 }
 
-/** Whether a Worker's `ENVIRONMENT` allows emulating the jurisdiction (local runs only). */
+/**
+ * Whether a Worker's `ENVIRONMENT` allows emulating the jurisdiction: local
+ * runs, and a self-hosted gateway on workerd, whose databases live on the
+ * customer's own disk (docs/self-hosted-app-runtime.md), so the
+ * Cloudflare jurisdiction does not apply.
+ */
 export function canEmulateJurisdiction(environment: unknown): boolean {
-  return environment === "development" || environment === "test";
+  return environment === "development" || environment === "test" || environment === "self-hosted";
 }
 
 /** The stub of a Site's object in `namespace`. */

@@ -1,7 +1,9 @@
 import {
+  ListOrganizationProductUsersResponse,
   OrganizationAdministrationOverview,
   OrganizationWorkspaceAccess,
   ORGANIZATION_WORKSPACE_PAGE_MAX,
+  type ListOrganizationProductUsersResponse as ListOrganizationProductUsersResponseType,
   type OrganizationAdministrationOverview as OrganizationAdministrationOverviewType,
   type OrganizationWorkspaceAccess as OrganizationWorkspaceAccessType,
 } from "@opengeni/contracts";
@@ -213,6 +215,73 @@ export async function listAllOrganizationAdministrationWorkspaces(
         cursor = page.nextCursor ?? undefined;
       } while (cursor !== undefined);
       return workspaces;
+    },
+  );
+}
+
+/**
+ * `list_organization_administration_members` answers people only; a request in
+ * this transaction-local setting asks it for one page of product users
+ * instead (migration 1716). It is read and cleared first, like PAGE_SETTING.
+ */
+const MEMBERS_SETTING = "opengeni.organization_administration_members";
+
+const ProductUserPosition = z
+  .object({ source: z.string().max(1024), key: z.string().max(4096), id: z.string().uuid() })
+  .strict();
+const RawProductUsers = z
+  .object({
+    productUsers: z.array(z.unknown()),
+    next: ProductUserPosition.nullable(),
+    total: z.number(),
+  })
+  .strict();
+
+/**
+ * One page of the organization's product users (`external_user:` members that
+ * are not removed), by source and then name, for an active owner or admin.
+ * Raises 42501 for anyone else and 22023 for an invalid request; a cursor this
+ * directory did not issue raises InvalidOrganizationDirectoryCursorError.
+ */
+export async function listOrganizationProductUsers(
+  db: Database,
+  input: {
+    organizationId: string;
+    actorSubjectId: string;
+    query?: string;
+    cursor?: string;
+    limit?: number;
+  },
+): Promise<ListOrganizationProductUsersResponseType> {
+  const request = JSON.stringify({
+    kind: "product_users",
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.cursor === undefined
+      ? {}
+      : { after: decodeCursor(ProductUserPosition, input.cursor) }),
+    ...(input.query?.trim() ? { query: input.query.trim() } : {}),
+  });
+  return await withRlsContext(
+    db,
+    { accountId: input.organizationId, workspaceId: null },
+    async (scopedDb) => {
+      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
+      await scopedDb.execute(
+        sql`select pg_catalog.set_config(${MEMBERS_SETTING}, ${request}, true)`,
+      );
+      const [row] = await rawRows<{ result: unknown }>(
+        scopedDb,
+        sql`select list_organization_administration_members(
+          ${input.organizationId}::uuid,
+          ${input.actorSubjectId}
+        ) as result`,
+      );
+      const raw = RawProductUsers.parse(row?.result);
+      return ListOrganizationProductUsersResponse.parse({
+        productUsers: raw.productUsers,
+        nextCursor: raw.next ? encodeCursor(raw.next) : null,
+        total: raw.total,
+      });
     },
   );
 }

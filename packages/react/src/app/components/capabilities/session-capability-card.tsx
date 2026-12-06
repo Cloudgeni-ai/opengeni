@@ -192,6 +192,11 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
+  // Until the chat's catalog has loaded, which card this is isn't known yet:
+  // a quiet card with no action, rather than a card that reads everything
+  // again on its own and may offer a step that isn't needed.
+  if (capability && context.workspaceMcpCatalogReady === false)
+    return <CheckingCapabilityCard name={capability.name} connection={capability.kind === "mcp"} />;
   const resolved = context.workspaceCapabilityCatalog.find((entry) => entry.id === capability?.id);
   const grant = context.accessContext?.workspaceGrants.find(
     (entry) => entry.workspaceId === props.workspaceId,
@@ -266,6 +271,33 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       restoreFocus={registered?.restoreFocus ?? false}
       openSetup={registered?.open ?? false}
       onOpenedSetup={openedSetup}
+    />
+  );
+}
+
+const ignore = () => undefined;
+
+/** A card whose state isn't known yet: its name and a quiet line, no action. */
+function CheckingCapabilityCard({ name, connection }: { name: string; connection: boolean }) {
+  return (
+    <SessionCapabilityFrame
+      name={name}
+      subtitle=""
+      logo={null}
+      typeLabel=""
+      description={
+        connection
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : t("sessionCapabilityFrame.checking")
+      }
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel=""
+      note=""
+      onOpen={ignore}
+      onClose={ignore}
+      pending
     />
   );
 }
@@ -380,7 +412,8 @@ function ScopedSessionCapabilityCard({
             ? "Skill content is reviewed separately from permission to use any integration."
             : apiKey
               ? "Add credentials in the protected form, not in a chat message."
-              : "Review access before signing in. You'll return to this conversation after authorization."
+              : // The card already says "You choose what to authorize"; say only what's next.
+                "You'll return to this conversation after signing in."
       }
       onOpen={() => setExpanded(true)}
       onClose={close}

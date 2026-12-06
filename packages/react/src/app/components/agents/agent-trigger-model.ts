@@ -359,9 +359,11 @@ export function agentTriggerOptions(
   if (!input.eventTriggers) return [schedule];
   const sources = input.sources ?? [];
   const have = new Set(sources.map((source) => eventSourceChoiceOf(source)));
-  // Active sources first; an inactive one still stands for its kind.
+  // Usable sources first; an inactive one still stands for its kind.
+  const usable = (source: (typeof sources)[number]) =>
+    source.status === "active" || Boolean(source.triggersBlocked);
   const existing = [...sources]
-    .sort((a, b) => Number(a.status !== "active") - Number(b.status !== "active"))
+    .sort((a, b) => Number(!usable(a)) - Number(!usable(b)))
     .map((source): AgentTriggerOption => {
       const option: AgentTriggerOption = {
         key: agentTriggerPickKey({ kind: "source", sourceId: source.id }),
@@ -370,8 +372,14 @@ export function agentTriggerOptions(
         subject: source,
       };
       // A webhook waiting for its app's secret can be picked by whoever may
-      // set it: the secret is pasted here.
-      if (source.status === "active" || agentTriggerCanPasteSecret(source)) return option;
+      // set it: the secret is pasted here. A source blocked only through its
+      // automations is fixed in place (reconnecting), so it stays pickable.
+      if (
+        source.status === "active" ||
+        source.triggersBlocked ||
+        agentTriggerCanPasteSecret(source)
+      )
+        return option;
       const badge = eventSourceStatusBadge(t, source);
       if (agentTriggerAwaitsSecret(source) && source.viewerAccess === "use")
         return { ...option, unavailable: "Its owner pastes the secret." };

@@ -20,6 +20,7 @@ import {
   CAPACITY_WAITING_TURN_PROVIDERS,
   QUEUED_TURN_HOLDS,
   type ActiveUserWindow,
+  type AutomationInventoryCount,
   type CapacityWaitingTurnProvider,
   type CapacityWaitingTurnSummary,
   type CreditGrantTotals,
@@ -36,6 +37,7 @@ import {
 } from "@opengeni/events";
 import type { Attributes, AttributeValue, Observability } from "@opengeni/observability";
 import type { PromptCacheDiagnostics } from "@opengeni/contracts";
+import type { InsightsUsageSource } from "@opengeni/contracts/insights-usage";
 import type { CompanyBrainContributionReceipt } from "./model-context-contributions";
 import {
   createTelemetryClock,
@@ -958,6 +960,25 @@ export function recordQueuedTurnHoldGauges(
       help: "Age in seconds of the oldest durable queued session turn in each hold class; 0 when the class is empty.",
       labels: { hold },
       value: nonnegativeFinite(entry?.oldestAgeSeconds ?? 0),
+    });
+  }
+}
+
+/**
+ * Automations that exist right now, deployment-wide, by trigger kind and
+ * status (deleted ones are not counted). The summary always carries every
+ * kind and status, so an emptied class drops to 0.
+ */
+export function recordAutomationInventoryGauges(
+  observability: Observability,
+  counts: readonly AutomationInventoryCount[],
+): void {
+  for (const entry of counts) {
+    observability.setGauge({
+      name: "opengeni_automations",
+      help: "Automations (scheduled tasks) that exist right now across the deployment, by trigger kind (clock, event, manual, once) and status (active, paused). Deleted automations are not counted.",
+      labels: { trigger_kind: entry.triggerKind, status: entry.status },
+      value: nonnegativeFinite(entry.count),
     });
   }
 }
@@ -2237,6 +2258,46 @@ function safeSandboxBackend(backend: string): string {
   return SandboxBackend.safeParse(backend).success ? backend : "unknown";
 }
 
+/** Closed reasons a drain pass left its box running. A drain is retried every
+ * reaper period, so a box that keeps skipping must say why on each pass
+ * instead of looking idle until its provider deadline. */
+export const SANDBOX_DRAIN_SKIP_REASONS = [
+  // The lease is gone, warm again, held again or on a newer epoch.
+  "lease_gone",
+  "lease_changed",
+  // The capture claim's own refusals (claimWorkspaceArchiveCapture).
+  "lease_fenced",
+  "attempt_fenced",
+  "reaper_held",
+  "holder_in_progress",
+  "throttled",
+  "clean",
+  // An open request or supervised command still owns writes on a live box.
+  "mutation_in_progress",
+  // The capture preflight, termination or cold commit was fenced.
+  "capture_preflight_fenced",
+  "not_terminated",
+  "cold_commit_fenced",
+] as const;
+export type SandboxDrainSkipReason = (typeof SANDBOX_DRAIN_SKIP_REASONS)[number];
+
+/** One drain pass that left its box running, by fixed reason. */
+export function recordSandboxDrainSkipped(
+  observability: Observability,
+  input: { backend: string; reason: SandboxDrainSkipReason },
+): void {
+  const reason = (SANDBOX_DRAIN_SKIP_REASONS as readonly string[]).includes(input.reason)
+    ? input.reason
+    : "unknown";
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_skipped_total",
+      help: "Drain passes that left an idle sandbox running, by backend and fixed reason. A box whose drain keeps skipping for the same reason is waiting on that blocker.",
+      labels: { backend: safeSandboxBackend(input.backend), reason },
+    }),
+  );
+}
+
 /** Drain metrics are diagnostics: a sink that lacks a method or throws must
  * never change a drain's outcome. */
 function bestEffortDrainMetric(record: () => void): void {
@@ -2429,11 +2490,11 @@ function nonnegativeSafeInteger(value: unknown): number {
  * so a duplicate or late response is not counted twice.
  *   - `opengeni_model_responses_total{provider,model,priced}` — responses with
  *     reported usage; `priced="false"` means no provider cost estimate exists.
- *   - `opengeni_model_tokens_total{provider,model,type}` — `input` (all prompt
+ *   - `opengeni_model_tokens_total{provider,model,type,source}` — `input` (all prompt
  *     tokens, including cached and cache-write), `cached_input` and
  *     `cache_write` (subsets of `input`), `output`, and `reasoning` (a subset
  *     of `output`).
- *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source}`
+ *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source,source}`
  *     — estimated upstream cost in USD micros: configured list price, or the
  *     gateway-reported cost. `payer="external"` is a customer-paid subscription
  *     or key, so that cost is a list-price equivalent Opengeni does not pay.
@@ -2444,6 +2505,7 @@ export function recordModelResponseUsage(
     provider: string;
     model: string;
     payer: ModelUsagePayer;
+    source?: InsightsUsageSource;
     tokens: {
       inputTokens: number | null;
       cachedTokens: number | null;
@@ -2478,7 +2540,7 @@ export function recordModelResponseUsage(
       name: "opengeni_model_tokens_total",
       help: "Tokens of authoritative model responses by provider, catalog model and token type (cached_input and cache_write are subsets of input; reasoning is a subset of output).",
       provider: input.provider,
-      labels: { ...base, type },
+      labels: { ...base, type, source: input.source ?? "other" },
       amount,
     });
   }
@@ -2495,7 +2557,12 @@ export function recordModelResponseUsage(
     observability.incrementCounter({
       name: "opengeni_model_provider_cost_micros_total",
       help: "Estimated upstream provider cost in USD micros by provider, catalog model, payer and pricing source.",
-      labels: { ...base, payer: input.payer, pricing_source: input.pricingSource },
+      labels: {
+        ...base,
+        payer: input.payer,
+        pricing_source: input.pricingSource,
+        source: input.source ?? "other",
+      },
       amount: cost,
     });
   }
@@ -2754,6 +2821,8 @@ export type TurnStartupPhase =
   | "tool_server_construction"
   | "tool_required_connect"
   | "tool_optional_connect"
+  | "tool_eager_tool_list"
+  | "tool_list_join"
   | "tool_attempt_catalog_build"
   | "tool_attempt_catalog_persist"
   | "tool_workspace_gateway_catalog_build"

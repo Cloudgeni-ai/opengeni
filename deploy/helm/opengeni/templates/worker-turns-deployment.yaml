@@ -108,6 +108,10 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
+          {{- if (((.Values.worker).probes).startup).enabled }}
+          startupProbe:
+            {{- include "opengeni.httpProbe" (dict "probe" ((.Values.worker).probes).startup) | nindent 12 }}
+          {{- end }}
           {{- if (((.Values.worker).probes).readiness).enabled }}
           readinessProbe:
             {{- include "opengeni.httpProbe" (dict "probe" ((.Values.worker).probes).readiness) | nindent 12 }}

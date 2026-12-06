@@ -1249,7 +1249,7 @@ describe("event-ordering invariant canonical session-event lock order", () => {
     `;
     expect(posture).toEqual({
       prosecdef: true,
-      proconfig: ["search_path=pg_catalog"],
+      proconfig: ["search_path=pg_catalog, pg_temp"],
       result:
         "TABLE(account_id uuid, workspace_id uuid, session_id uuid, temporal_workflow_id text, wake_revision bigint, interruption_requested boolean)",
       app_execute: true,

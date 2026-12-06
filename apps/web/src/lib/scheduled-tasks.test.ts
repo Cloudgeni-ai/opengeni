@@ -5,13 +5,9 @@ import {
   scheduledTaskAwaitingHumanText,
   applyScheduledTaskCadence,
   formStateFromScheduledTask,
-  groupScheduledTasksForList,
   newScheduledTaskFormState,
-  nextScheduledRunAt,
-  notableLastRunSummary,
   recurringSessionTaskFormState,
   scheduleFromFormState,
-  scheduleLabel,
   scheduledTaskCadence,
   loadSessionSchedules,
   namedList,
@@ -22,7 +18,6 @@ import {
   scheduledTaskPolicyDriftLines,
   scheduledTaskUnavailableAccountsText,
   visibleScheduledTaskPolicyDrift,
-  scheduledTaskRunLabel,
   scheduledTaskRunSessionAccess,
   scheduledTaskRunTriggerIsRedundant,
   scheduledTaskRunTriggerLabel,
@@ -111,20 +106,6 @@ describe("scheduled task form projection", () => {
     const saved = agentConfigFromFormState(form, fixed);
     expect(saved.toolPolicy).toBeUndefined();
     expect(saved.tools.map((tool) => tool.id)).toEqual(["linear"]);
-  });
-
-  test("labels on-demand cadence", () => {
-    expect(scheduleLabel({ type: "manual" })).toBe("On demand");
-  });
-
-  test("keeps successful run text out of collapsed-card summaries", () => {
-    expect(notableLastRunSummary([scheduledTaskRun({ status: "succeeded" })])).toBeNull();
-    expect(
-      notableLastRunSummary([scheduledTaskRun({ status: "failed", error: "Timed out" })]),
-    ).toMatchObject({ tone: "failed", label: "last run failed: Timed out" });
-    expect(notableLastRunSummary([scheduledTaskRun({ status: "queued" })])).toMatchObject({
-      tone: "pending",
-    });
   });
 
   test("keeps user pause distinct from active", () => {
@@ -482,162 +463,8 @@ function scheduledTaskRun(overrides: Partial<ScheduledTaskRun> = {}): ScheduledT
   };
 }
 
-describe("scheduleLabel", () => {
-  test("names every schedule variant", () => {
-    expect(scheduleLabel({ type: "manual" })).toBe("On demand");
-    expect(scheduleLabel({ type: "interval", everySeconds: 60 })).toBe("Every 1 minute");
-    expect(scheduleLabel({ type: "interval", everySeconds: 21_600 })).toBe("Every 6 hours");
-    expect(scheduleLabel({ type: "interval", everySeconds: 172_800 })).toBe("Every 2 days");
-    expect(
-      scheduleLabel({
-        type: "calendar",
-        timeZone: "Europe/Oslo",
-        hour: 9,
-        minute: 0,
-      }),
-    ).toBe("Daily 09:00 Europe/Oslo");
-  });
-
-  test("computes truthful next interval and zoned calendar boundaries", () => {
-    const now = new Date("2026-08-20T10:14:30.000Z");
-    expect(
-      nextScheduledRunAt({ type: "interval", everySeconds: 6 * 60 * 60 }, now)?.toISOString(),
-    ).toBe("2026-08-20T12:00:00.000Z");
-    expect(
-      nextScheduledRunAt(
-        {
-          type: "calendar",
-          timeZone: "Europe/Oslo",
-          hour: 9,
-          minute: 0,
-          daysOfWeek: ["FRIDAY"],
-        },
-        now,
-      )?.toISOString(),
-    ).toBe("2026-08-21T07:00:00.000Z");
-  });
-
-  test("states the actual days of a weekly calendar schedule", () => {
-    const base = {
-      type: "calendar",
-      timeZone: "Europe/Oslo",
-      hour: 9,
-      minute: 5,
-    } as const;
-
-    // The bug this covers: daysOfWeek was ignored outright, so a Monday-only
-    // schedule advertised itself as firing every day.
-    expect(scheduleLabel({ ...base, daysOfWeek: ["MONDAY"] })).toBe("Mon 09:05 Europe/Oslo");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["FRIDAY", "MONDAY", "WEDNESDAY"] })).toBe(
-      "Mon, Wed, Fri 09:05 Europe/Oslo",
-    );
-    expect(
-      scheduleLabel({
-        ...base,
-        daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
-      }),
-    ).toBe("Weekdays 09:05 Europe/Oslo");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["SATURDAY", "SUNDAY"] })).toBe(
-      "Weekends 09:05 Europe/Oslo",
-    );
-  });
-
-  test("reads a full or duplicated week as plain daily", () => {
-    const base = {
-      type: "calendar",
-      timeZone: "UTC",
-      hour: 0,
-      minute: 0,
-    } as const;
-    expect(
-      scheduleLabel({
-        ...base,
-        daysOfWeek: ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
-      }),
-    ).toBe("Daily 00:00 UTC");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["MONDAY", "MONDAY"] })).toBe("Mon 00:00 UTC");
-  });
-
-  test("never claims the time zone a once schedule does not honor", () => {
-    // temporalScheduleSpec materializes `once` from the absolute instant into
-    // UTC calendar fields and pins the Temporal spec to UTC, so the spec's own
-    // timeZone is inert. The label must not promise it.
-    const label = scheduleLabel({
-      type: "once",
-      runAt: "2024-05-01T09:00:00.000Z",
-      timeZone: "Pacific/Kiritimati",
-    });
-    expect(label.startsWith("Once ")).toBe(true);
-    expect(label).not.toContain("Pacific/Kiritimati");
-  });
-});
-
-describe("groupScheduledTasksForList", () => {
-  test("orders active tasks by most recent run, then newest first", () => {
-    const ran = {
-      ...scheduledTask(),
-      id: "task-ran",
-      createdAt: "2024-01-01T00:00:00.000Z",
-    };
-    const ranLater = {
-      ...scheduledTask(),
-      id: "task-ran-later",
-      createdAt: "2024-03-01T00:00:00.000Z",
-    };
-    const neverRan = {
-      ...scheduledTask(),
-      id: "task-never-ran",
-      createdAt: "2024-02-01T00:00:00.000Z",
-    };
-    const runUnknown = {
-      ...scheduledTask(),
-      id: "task-run-unknown",
-      createdAt: "2024-04-01T00:00:00.000Z",
-    };
-
-    const groups = groupScheduledTasksForList([neverRan, ran, runUnknown, ranLater], {
-      [ran.id]: "2024-05-01T00:00:00.000Z",
-      [ranLater.id]: "2024-06-01T00:00:00.000Z",
-      [neverRan.id]: null,
-      // runUnknown is deliberately absent: a failed probe is not evidence that
-      // the task has never run, and it must still sort deterministically.
-    });
-
-    expect(groups.active.map((task) => task.id)).toEqual([
-      "task-ran-later",
-      "task-ran",
-      "task-run-unknown",
-      "task-never-ran",
-    ]);
-    expect(groups.paused).toEqual([]);
-  });
-
-  test("separates every schedule that will not fire", () => {
-    const active = { ...scheduledTask(), id: "task-active" };
-    const userPaused = {
-      ...scheduledTask(),
-      id: "task-user-paused",
-      status: "paused" as const,
-    };
-    const groups = groupScheduledTasksForList([userPaused, active], {
-      [userPaused.id]: "2024-07-01T00:00:00.000Z",
-    });
-
-    expect(groups.active.map((task) => task.id)).toEqual(["task-active"]);
-    // The user-paused row ran most recently, so it leads its own section.
-    expect(groups.paused.map((task) => task.id)).toEqual(["task-user-paused"]);
-  });
-});
-
 describe("scheduled task run rows", () => {
-  test("identifies a run by outcome and fired-at, never by id", () => {
-    const run = scheduledTaskRun({
-      status: "failed",
-      firedAt: "2024-05-01T09:00:00.000Z",
-    });
-    const label = scheduledTaskRunLabel(run);
-    expect(label.startsWith("Failed · ")).toBe(true);
-    expect(label).not.toContain(run.id);
+  test("names what started a run, leaving out the usual schedule", () => {
     expect(scheduledTaskRunTriggerLabel("manual")).toBe("Run now");
     expect(scheduledTaskRunTriggerLabel("provider_event")).toBe("Provider event");
     expect(scheduledTaskRunTriggerIsRedundant("scheduled")).toBe(true);
@@ -680,9 +507,6 @@ describe("malformed scheduled tasks degrade instead of throwing", () => {
       label: "Active",
       active: true,
     });
-    expect(groupScheduledTasksForList([partial], {}).active.map((task) => task.id)).toEqual([
-      partial.id,
-    ]);
   });
 });
 

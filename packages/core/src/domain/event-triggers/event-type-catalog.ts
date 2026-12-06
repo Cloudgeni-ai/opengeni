@@ -154,6 +154,9 @@ const PRESET_CATALOG: Record<string, CatalogEntry[]> = {
   tailscale: TAILSCALE_TYPES,
 };
 
+/** The presets whose types are documented: each needs plain names for its types. */
+export const DOCUMENTED_WEBHOOK_PRESETS: readonly string[] = Object.keys(PRESET_CATALOG);
+
 function descriptor(entry: CatalogEntry): EventTypeDescriptor {
   return {
     type: entry.type,

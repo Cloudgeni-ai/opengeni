@@ -95,6 +95,12 @@ export type CodexRealtimeWebrtcSession = {
   retryAudibleOutput(): Promise<boolean>;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
+  /**
+   * Whether reply audio the transport buffered itself is still playing. Only
+   * transports that play buffered audio after the provider finished a turn
+   * implement it; a planned rotation waits until it is false.
+   */
+  outputPlaying?(): boolean;
   /** Idempotently close media, data channel, and peer transport. */
   stop(): void;
 };
@@ -391,8 +397,8 @@ function microphoneAcquisitionError(error: unknown, signal: AbortSignal | undefi
       ? signal.reason
       : new DOMException("Aborted", "AbortError");
   }
-  const name = error instanceof Error ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
+  const name = mediaErrorName(error);
+  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
     return new CodexRealtimeMicrophoneError(
       "permission_denied",
       "Microphone permission was denied",
@@ -411,6 +417,18 @@ function microphoneAcquisitionError(error: unknown, signal: AbortSignal | undefi
     "acquisition_failed",
     "Microphone capture could not be started",
   );
+}
+
+/**
+ * The capture error's name. Browsers reject with a DOMException; React Native
+ * WebRTC rejects with a plain `MediaStreamError` object (`{ name, message }`,
+ * not an Error), for example `SecurityError` when microphone permission is
+ * denied, so the name is read from any object.
+ */
+function mediaErrorName(error: unknown): string {
+  if (error === null || typeof error !== "object") return "";
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : "";
 }
 
 function defaultPeerConnection(): RTCPeerConnection {

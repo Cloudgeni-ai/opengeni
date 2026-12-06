@@ -17,6 +17,7 @@ import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni
 import { Notice } from "@opengeni/react/ui/notice";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { Toolbar, ToolbarGroup, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -25,9 +26,9 @@ import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 
 type SortBy = "archivedAt" | "updatedAt" | "createdAt" | "name";
 const SORT_OPTIONS: Array<{ value: SortBy; label: string }> = [
-  { value: "archivedAt", label: "Archived date" },
-  { value: "updatedAt", label: "Last activity" },
-  { value: "createdAt", label: "Created date" },
+  { value: "archivedAt", label: "Archived" },
+  { value: "updatedAt", label: "Active" },
+  { value: "createdAt", label: "Created" },
   { value: "name", label: "Name" },
 ];
 const ALL_PROJECTS = "all";
@@ -257,10 +258,8 @@ export function ReadOnlyChatsRoute({ workspaceId }: { workspaceId: string }) {
                 onValueChange={setProject}
                 options={projectOptions}
               />
-              <SelectMenu
+              <SegmentedControl<SortBy>
                 aria-label="Sort by"
-                size="md"
-                className="w-40"
                 value={sortBy}
                 onValueChange={setSortBy}
                 options={SORT_OPTIONS}

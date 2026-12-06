@@ -91,15 +91,16 @@ export function parseConsoleAgentSearch(search: Record<string, unknown>): Consol
 }
 
 /**
- * The social sign-in buttons a host offers. A GitHub OAuth app has one
- * callback host, the app's, so the Console host does not offer GitHub.
+ * The social sign-in buttons a host offers. The GitHub OAuth app and the
+ * Microsoft sign-in app register one callback host, the app's, so the
+ * Console host offers neither.
  */
 export function socialProvidersForHost<T extends string>(
   hostname: string,
   providers: readonly T[],
 ): T[] {
   return isConsoleHostname(hostname)
-    ? providers.filter((provider) => provider !== "github")
+    ? providers.filter((provider) => provider !== "github" && provider !== "microsoft")
     : [...providers];
 }
 

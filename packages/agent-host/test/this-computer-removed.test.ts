@@ -11,6 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ComputerNotListedError } from "@opengeni/sdk/this-computer";
+
 import { ThisComputer, ThisComputerError, machineReadFailure } from "../src/this-computer";
 import type { ThisComputerDeps } from "../src/this-computer";
 
@@ -124,7 +126,7 @@ function computer(options: {
       // A new enrollment is the person's as soon as it exists.
       const reading = readings[enrollmentId];
       if (reading === null || reading instanceof Error || (reading && "status" in reading))
-        throw new Error("This computer isn't listed as yours yet. Try again.");
+        throw new ComputerNotListedError();
       allowed.push(enrollmentId);
       grants.push(`${workspaceId}:${enrollmentId}`);
     },

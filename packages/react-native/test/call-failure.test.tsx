@@ -1,0 +1,189 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { act, createElement, useState, type ReactNode } from "react";
+import type { OpenGeniClient } from "@opengeni/sdk";
+import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
+import type { NativeCallAdapter } from "../src/realtime/native-call";
+import { registerDom, renderComponent } from "../../react/test/render-hook";
+
+/*
+ * A call whose microphone is refused once voice has begun: the SDK ends it
+ * with an `error` status rather than rejecting the start. The call screen must
+ * then show the failure as its state (not "Connecting…") with a way out.
+ */
+registerDom();
+
+const openedSettings: string[] = [];
+const host = (props: { children?: ReactNode; testID?: string }) =>
+  createElement("div", { "data-testid": props.testID }, props.children);
+mock.module("react-native", () => ({
+  View: host,
+  ScrollView: host,
+  Text: (props: { children?: ReactNode }) => createElement("span", null, props.children),
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    onPress?(): void;
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+  }) =>
+    createElement(
+      "button",
+      { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    ),
+  Modal: (props: { visible: boolean; children?: ReactNode }) =>
+    props.visible ? host(props) : null,
+  Alert: { alert() {} },
+  Linking: { openSettings: async () => void openedSettings.push("settings") },
+  StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
+  Platform: { OS: "ios" },
+  useWindowDimensions: () => ({ width: 375, height: 667, fontScale: 1 }),
+  Keyboard: { dismiss() {} },
+  Animated: {
+    Value: class {
+      interpolate() {
+        return this;
+      }
+    },
+    View: host,
+    timing: () => ({
+      start(finish: (result: { finished: boolean }) => void) {
+        finish({ finished: true });
+      },
+      stop() {},
+    }),
+  },
+}));
+mock.module("react-native-screens", () => ({ FullWindowOverlay: host }));
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}));
+mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+mock.module("../src/timeline/thinking-orb", () => ({ ThinkingOrb: () => null }));
+mock.module("@opengeni/react/session", () => ({
+  useSessionEvents: () => ({ events: [], initialLoading: false }),
+  useSession: () => ({ session: { title: "Test session", status: "idle" } }),
+  useTurnQueue: () => ({ effectiveControl: { state: "active", settlement: null } }),
+}));
+type Voice = Pick<SessionRealtimeControllerSnapshot, "status" | "error" | "microphone">;
+let setVoice: (voice: Voice) => void = () => {};
+mock.module("../src/realtime/use-native-session-realtime", () => ({
+  useNativeSessionRealtime: () => {
+    // Voice starts connecting and stays there until a test fails it.
+    const [voice, set] = useState<Voice>({ status: "idle", error: null, microphone: "inactive" });
+    setVoice = set;
+    return {
+      canStart: true,
+      admissionBlocker: null,
+      prepare: async () => {},
+      prepareIncoming: async () => {},
+      start: async () => set({ status: "starting", error: null, microphone: "acquiring" }),
+      stop: async () => set({ status: "idle", error: null, microphone: "inactive" }),
+      setInputMuted() {},
+      snapshot: { ...voice, inputMuted: false, diagnostic: null },
+    };
+  },
+}));
+const { NativeAgentCallProvider, useNativeAgentCall } = await import("../src/realtime/agent-call");
+
+const client = {
+  getWorkspaceRealtimeModelCatalog: async () => ({
+    models: [{ id: "gpt-live-1-boulder-alpha", label: "Live", available: true }],
+  }),
+} as unknown as OpenGeniClient;
+const ended: string[] = [];
+const adapter: NativeCallAdapter = {
+  subscribe: () => () => {},
+  takePendingStartRequest: async () => null,
+  startCall: async () => {},
+  reportConnected() {},
+  endCall: async (_id, reason) => void ended.push(reason ?? "ended"),
+  setMuted: async () => {},
+  setSpeaker: async () => {},
+};
+const text = () => document.body.textContent ?? "";
+const press = async (label: string) => {
+  const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!button) throw new Error(`No button "${label}"`);
+  await act(async () => button.click());
+};
+const labels = () =>
+  [...document.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+async function startCall() {
+  let calls!: ReturnType<typeof useNativeAgentCall>;
+  function Child() {
+    calls = useNativeAgentCall();
+    return null;
+  }
+  const rendered = await renderComponent(
+    createElement(
+      NativeAgentCallProvider,
+      {
+        client,
+        workspaceId: "w",
+        codexConnected: true,
+        callAdapter: adapter,
+        webrtc: {
+          createPeerConnection: () => {
+            throw Error("mocked");
+          },
+          getUserMedia: async () => {
+            throw Error("mocked");
+          },
+        },
+      },
+      createElement(Child),
+    ),
+  );
+  await act(async () => calls.callSession("s"));
+  return rendered;
+}
+
+describe("a call whose microphone fails", () => {
+  afterEach(() => {
+    openedSettings.length = 0;
+    ended.length = 0;
+  });
+
+  test("shows the failure as its state with Open settings and Close", async () => {
+    const rendered = await startCall();
+    expect(text()).toContain("Connecting…");
+    await act(async () =>
+      setVoice({
+        status: "error",
+        error: "Microphone access is blocked. Allow it in site settings, then try again.",
+        microphone: "permission_denied",
+      }),
+    );
+    expect(ended).toEqual(["failed"]);
+    expect(text()).toContain("Call failed");
+    expect(text()).not.toContain("Connecting…");
+    expect(text()).toContain(
+      "Microphone access is off for this app. Allow it in Settings, then try again.",
+    );
+    expect(labels()).toEqual(["Back to chat", "Open settings", "Close"]);
+    await press("Open settings");
+    expect(openedSettings).toEqual(["settings"]);
+    // Still there after visiting settings; Close then ends it.
+    expect(text()).toContain("Call failed");
+    await press("Close");
+    expect(document.querySelector('[data-testid="opengeni-call"]')).toBeNull();
+    expect(text()).not.toContain("Call failed");
+    await rendered.unmount();
+  });
+
+  test("a failure while minimized shows on the pill", async () => {
+    const rendered = await startCall();
+    await press("Back to chat");
+    expect(text()).toContain("Connecting…");
+    await act(async () =>
+      setVoice({
+        status: "error",
+        error: "The microphone was disconnected.",
+        microphone: "track_ended",
+      }),
+    );
+    expect(text()).toContain("Call failed · Test session");
+    expect(text()).not.toContain("Connecting…");
+    await rendered.unmount();
+  });
+});

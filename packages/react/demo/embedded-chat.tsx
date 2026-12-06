@@ -481,7 +481,12 @@ if (scenario === "approval") {
         options: [],
         required: true,
         allowOther: false,
-        secret: { item: "Example service", saveTo: "workspace" },
+        secret: {
+          item: "Example service",
+          saveTo: "workspace",
+          website: "https://www.example.com/login",
+          username: { prompt: "Username" },
+        },
       },
     ],
   });

@@ -17,6 +17,9 @@
 {{- $sessionEventMinSamples := int (default 100 ((.Values.observability).prometheusRule).sessionEventMinSamples) }}
 {{- $apiEventLoopBlockedSeconds := float64 (default 5 ((.Values.observability).prometheusRule).apiEventLoopBlockedSeconds) }}
 {{- $apiEventLoopBlockedMinBlocks := int (default 2 ((.Values.observability).prometheusRule).apiEventLoopBlockedMinBlocks) }}
+{{- $automationRampRatio := float64 (default 3 ((.Values.observability).prometheusRule).automationRampRatio) }}
+{{- $automationRunsRampMinPerHour := int (default 20 ((.Values.observability).prometheusRule).automationRunsRampMinPerHour) }}
+{{- $automationCostRampMinUsdPerHour := float64 (default 5 ((.Values.observability).prometheusRule).automationCostRampMinUsdPerHour) }}
 {{- $scrapeInterval := ((.Values.observability).serviceMonitor).interval | default "30s" }}
 {{- $reaperPeriodMs := int (default "30000" (index .Values.config "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS")) }}
 {{- $fullName := include "opengeni.fullname" . }}
@@ -36,6 +39,9 @@
 {{- end }}
 {{- if or (le $apiEventLoopBlockedSeconds 0.0) (le $apiEventLoopBlockedMinBlocks 0) }}
 {{- fail "observability.prometheusRule.apiEventLoopBlockedSeconds and apiEventLoopBlockedMinBlocks must be positive" }}
+{{- end }}
+{{- if or (le $automationRampRatio 1.0) (le $automationRunsRampMinPerHour 0) (le $automationCostRampMinUsdPerHour 0.0) }}
+{{- fail "observability.prometheusRule automation ramp alerts: the ratio must exceed 1 and the run and cost floors must be positive" }}
 {{- end }}
 {{- if lt (mul $inventoryFreshnessSeconds 1000) (mul $reaperPeriodMs 3) }}
 {{- fail "observability.prometheusRule.inventoryFreshnessSeconds must cover at least three sandbox reaper periods" }}
@@ -67,6 +73,81 @@ spec:
         environment: {{ $environment | quote }}
         release: {{ .Release.Name | quote }}
       rules:
+        # Alert on deployment-specific thresholds against these recordings.
+        # The run counter is DB-backed and identical across API replicas, and
+        # its database total never goes down. Each replica reads it at its own
+        # time, so when the replica with the newest reading leaves (a rollout
+        # or scale-down), the max falls back to an older reading a few runs
+        # lower. increase() would read that small drop as a counter reset and
+        # add the whole total, so the windows take delta() of the
+        # deduplicated total: a replica switch moves it by a few runs at most.
+        # An increase per replica would instead lose the runs counted before
+        # the replica started, shrinking the 24h baseline after rollouts.
+        - record: opengeni:automation_runs:deployment_total
+          expr: |
+            max by (trigger_kind, outcome) (
+              opengeni_automation_runs_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            )
+        - record: opengeni:automation_runs:increase1h
+          expr: |
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[1h]), 0)
+        - record: opengeni:automation_runs:increase24h
+          expr: |
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h]), 0)
+        - record: opengeni:automation_provider_cost_usd:increase1h
+          expr: |
+            sum by (payer) (
+              increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[1h])
+            ) / 1e6
+        # Automations ramping up: the last hour against this deployment's own
+        # trailing 24h hourly average, above an absolute floor. Never pages.
+        # Each ramp also needs its baseline series to have existed 23h ago:
+        # a series that is new (a first install, a renamed or newly labelled
+        # metric, a new recording rule) has only minutes of history, so its
+        # "trailing day" is nearly zero and any normal hour would look like a
+        # ramp for the whole first day.
+        - alert: OpenGeniAutomationRunsRamp
+          expr: |
+            sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
+              > {{ $automationRampRatio }} * (sum(opengeni:automation_runs:increase24h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) / 24)
+            and
+            sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationRunsRampMinPerHour }}
+            and on ()
+            count(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} offset 23h) > 0
+          for: 15m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: 'Automations ran more than {{ $automationRampRatio }}x their usual hourly number of runs in the last hour.'
+            headline: 'Automations: many more runs than usual'
+            value: '{{ "{{ $value | humanize }}" }} runs in the last hour'
+            user_impact: 'More automation runs than usual spend model credits and worker time, and can crowd out interactive chats.'
+            next_step: 'Open the Automations dashboard to see which trigger kind ramped, then list the organization automation inventory in Insights to find the automations behind it.'
+            description: The last hour of terminal automation runs (any outcome) against the trailing 24h hourly average from opengeni_automation_runs_total, which every API replica reads from the database. It fires only above {{ $automationRunsRampMinPerHour }} runs an hour, so a quiet deployment's first few runs do not alert, and only once the run series has a day of history. Event-triggered automations reacting to a burst of events, a schedule set too often, or retries of a failing automation are the usual causes.
+            action: Break the runs down by trigger kind and outcome on the Automations dashboard. Find the automation behind the ramp in the organization automation inventory (Insights over the last day, or the organization Insights usage API, which returns each automation's runs and cost for the last 24 hours, 7 days and 30 days), then pause or fix it.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniAutomationCostRamp
+          expr: |
+            sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
+              > {{ $automationRampRatio }} * (sum(increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[24h])) / 1e6 / 24)
+            and
+            sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationCostRampMinUsdPerHour }}
+            and on ()
+            count(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source!=""} offset 23h) > 0
+          for: 15m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: 'Automations spent more than {{ $automationRampRatio }}x their usual hourly model cost in the last hour.'
+            headline: 'Automations: model spend well above usual'
+            value: '{{ "{{ $value | humanize }}" }} USD in the last hour'
+            user_impact: 'Automation runs are spending provider budget or customer credits much faster than usual.'
+            next_step: 'Open the Automations dashboard to see the spend by payer, then find the automations with the highest cost in the organization automation inventory in Insights.'
+            description: Estimated provider cost of model calls made by scheduled and event-triggered runs (opengeni_model_provider_cost_micros_total with source="schedule") over the last hour, against its trailing 24h hourly average. It fires only above {{ $automationCostRampMinUsdPerHour }} USD an hour, and only once the source-labelled cost series has a day of history. A new expensive automation, a larger model chosen for an existing one, or more runs than usual are the usual causes.
+            action: Check whether the run count ramped too (OpenGeniAutomationRunsRamp). Compare each automation's cost in the organization automation inventory (the organization Insights usage API returns it for the last 24 hours, 7 days and 30 days), then pause or change the automation behind the spend.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # These recording rules admit only a complete inventory projection whose
         # matching domain refreshed on the same scrape target within the configured
         # window. A global reaper activity can hop between control replicas, so
@@ -769,30 +850,34 @@ spec:
         # organization MCP endpoint) is benign; its route is matched as a
         # character class so the unscoped-route source guard does not read it
         # as a client default.
+        # Email sign-in refusals (401/403 on POST /v1/auth/sign-in/email) are
+        # wrong passwords and blocked sign-in bots, which are expected, not a
+        # product failure. Every rejection selector leaves that route out;
+        # other auth routes stay in.
         - alert: OpenGeniApiRouteRejectionsAbnormal
           expr: |
             (
-              (sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m])) >= 20)
+              (sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m])) >= 20)
               and on (method, route, status)
               (
-                sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m]))
-                > 3 * sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[1d] offset 30m))
+                sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m]))
+                > 3 * sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1d] offset 30m))
                 or on (method, route, status)
                 (
-                  sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m]))
+                  sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m]))
                   unless on (method, route, status)
-                  (sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[1d] offset 30m)) > 0)
+                  (sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1d] offset 30m)) > 0)
                 )
               )
               or on (method, route, status)
               (
                 (
-                  sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale"}[1h]))
+                  sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1h]))
                   / on (method, route) group_left
                   clamp_min(sum by (method, route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api"}[1h])), 1)
                 ) > 0.5
                 and on (method, route, status)
-                sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale"}[1h])) >= 10
+                sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1h])) >= 10
               )
             )
             unless on (method, route)
@@ -805,8 +890,8 @@ spec:
             summary: 'Requests to {{ "{{ $labels.method }} {{ $labels.route }}" }} are being refused with HTTP {{ "{{ $labels.status }}" }} far more than usual.'
             headline: 'An API route is suddenly refusing users'
             user_impact: 'People using this part of the product are being told they cannot do it (permission, conflict or validation refusal), usually with an unhelpful error or a silent failure.'
-            next_step: 'Open "Capabilities, browser & handoffs" in Grafana for the route, then read the API logs for that route: rejectionReason names the missing permission or domain code and rejectionFingerprint groups identical refusals.'
-            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends and unauthenticated organization MCP endpoint discovery; all other reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
+            next_step: 'Open "Capabilities, browser & handoffs" in Grafana for the route, then read the API logs for that route: rejectionReason names the missing permission or the rule that refused, rejectionFingerprint groups identical refusals, and rejectionTargetKey tells many targets (a bulk script) from one (a retry loop).'
+            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends, unauthenticated organization MCP endpoint discovery and email sign-in refusals (POST /v1/auth/sign-in/email: wrong passwords and blocked sign-in bots, which are expected); all other routes and reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
             action: 'Decide whether the refusal is a product bug (missing grant, UI offering an action the user cannot take, client retry loop) or abuse; fix the grant or the client rather than muting the alert.'
         # Browser/Computer sign-in handoff: the human could not join the live
         # session the agent handed them. This is the 2026-10-05 Personal
@@ -1577,13 +1662,18 @@ spec:
             next_step: 'Connect or re-enable a second Codex subscription account for that workspace.'
             description: Workspace pool {{ "{{ $labels.workspace_key }}" }} observed exactly one eligible subscription credential. Add or restore a second allocator-enabled credential to remove the single-account failure domain.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/codex-subscription-rotation.md#same-turn-capacity-recovery
+        # Down means no scrape target of the service answers. A Service also
+        # lists pods that are not ready yet, such as a rollout pod still pulling
+        # its image; one of those failing beside a serving pod is a rollout
+        # problem (kube-prometheus KubePodNotReady/KubeContainerWaiting), not
+        # an outage.
         - alert: OpenGeniServiceDown
-          expr: up{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},job=~".*opengeni.*"} == 0
+          expr: max by (namespace, release, job) (up{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},job=~".*opengeni.*"}) == 0
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: 'Monitoring cannot reach the {{ "{{ $labels.job }}" }} service ({{ "{{ $labels.instance }}" }}) for 5 minutes.'
+            summary: 'Monitoring has not reached any {{ "{{ $labels.job }}" }} pod for 5 minutes.'
             headline: '{{ "{{ $labels.job }}" }}: service down'
             user_impact: 'If this is the API or web service, users may be unable to use the app; if it is a worker, agent turns may stall.'
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
@@ -2069,7 +2159,7 @@ spec:
               clamp_min(sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])), 1)
             ) > 0.02
             and
-            sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])) >= 10000000
+            sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])) >= 1000000
           for: 1h
           labels:
             severity: warning
@@ -2079,7 +2169,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of cached tokens'
             user_impact: 'Affected turns re-send part of their history uncached: slower replies and higher model cost.'
             next_step: 'Group the affected calls by warmMiss class and divergedWithinItems in prompt_cache_diagnostics to find which projection rewrites earlier items.'
-            description: Over 6h, prompt tokens lost to history_rewritten and thinking_dropped warm misses exceed 2% of the tokens the provider served from cache, with at least 10M cached tokens. An earlier request's items are being sent differently on a later request.
+            description: Over 6h, prompt tokens lost to history_rewritten and thinking_dropped warm misses exceed 2% of the tokens the provider served from cache, with at least 1M cached tokens. An earlier request's items are being sent differently on a later request.
         - alert: OpenGeniPromptCacheDiagnosticsBlind
           # A warm miss with no request fingerprint on either call cannot be
           # explained, so a defect that rewrites prefixes would go unseen.
@@ -2365,19 +2455,33 @@ spec:
             description: The worker holds the full in-turn history in memory; sustained >90% of the limit precedes an OOM kill mid-turn.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniHpaAtMaxReplicas
+          # At max alone is not saturation: after a burst the autoscaler holds
+          # max through its scale-down stabilization while load is already gone.
+          # Fire only while a scaling metric is at or above its target, i.e. the
+          # autoscaler would add pods if maxReplicas allowed it.
           expr: |
-            kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-            >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+            (
+              kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+            )
+            and on (namespace, horizontalpodautoscaler)
+            (
+              max by (namespace, horizontalpodautoscaler) (
+                kube_horizontalpodautoscaler_status_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+                / on (namespace, horizontalpodautoscaler, metric_name, metric_target_type)
+                (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
+              ) >= 1
+            )
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: 'Autoscaler {{ "{{ $labels.horizontalpodautoscaler }}" }} has been at its maximum replicas for 15 minutes.'
-            headline: '{{ "{{ $labels.horizontalpodautoscaler }}" }} at maximum scale'
+            summary: 'Autoscaler {{ "{{ $labels.horizontalpodautoscaler }}" }} has been at its maximum replicas with load at or above its scaling target for 15 minutes.'
+            headline: '{{ "{{ $labels.horizontalpodautoscaler }}" }} saturated at maximum scale'
             value: '{{ "{{ printf `%.0f` $value }}" }} replicas (the max)'
-            user_impact: 'If load keeps rising, requests or turns slow down because no more pods can be added.'
-            next_step: 'Check whether the load is expected; raise maxReplicas only if node and database budget allow.'
-            description: The autoscaler cannot add more pods; sustained saturation means turns queue. Raise maxReplicas or investigate the load source.
+            user_impact: 'Work handled by these pods runs slower than it would with more pods; if load keeps rising it queues.'
+            next_step: 'Find the load source (a bulk API caller, a backfill, a schedule); raise maxReplicas only if it is expected and node and database budget allow.'
+            description: The autoscaler would add pods but is at maxReplicas, and at least one of its scaling metrics (CPU, memory or a custom metric) has stayed at or above its target. Time at max after load ends, while scale-down stabilization holds the replicas, does not count. Raise maxReplicas or investigate the load source.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         {{- with ((.Values.observability).prometheusRule).rules }}
         {{- toYaml . | nindent 8 }}

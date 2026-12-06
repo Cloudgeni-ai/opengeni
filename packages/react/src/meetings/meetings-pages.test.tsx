@@ -392,6 +392,92 @@ describe("Meetings list", () => {
     }
   });
 
+  test("a host's renderEmpty replaces the empty state and knows the search and recorder", async () => {
+    const fixture = createMeetingsFixture({ state: "empty" });
+    const seen: { query: string | null; recordingOff: boolean }[] = [];
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={fixture.client}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderEmpty={(state) => {
+          seen.push(state);
+          return <p>Host empty state</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host empty state");
+      expect(view.container.textContent).not.toContain("No meetings yet");
+      expect(seen.at(-1)).toEqual({ query: null, recordingOff: false });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a failed list shows the page's own error with Try again", async () => {
+    const fixture = createMeetingsFixture();
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async () => {
+            throw new Error("The network is offline");
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Couldn't load meetings");
+      expect(view.container.textContent).toContain("The network is offline");
+      expect(view.container.textContent).toContain("Try again");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a host's renderError gets the error and a retry that loads the list again", async () => {
+    const fixture = createMeetingsFixture();
+    let fail = true;
+    let retry: (() => Promise<void>) | null = null;
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async (...args: Parameters<typeof fixture.client.listRecordings>) => {
+            if (fail) throw new Error("The network is offline");
+            return await fixture.client.listRecordings(...args);
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderError={(state) => {
+          retry = state.retry;
+          return <p>{`Host error: ${state.error.message}`}</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host error: The network is offline");
+      expect(view.container.textContent).not.toContain("Couldn't load meetings");
+      fail = false;
+      await act(async () => {
+        await retry?.();
+      });
+      await waitFor(() => !(view.container.textContent ?? "").includes("Host error"));
+      expect(
+        view.container.querySelectorAll("[data-slot='row-list'] a, a[href^='/meetings/']").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("an EU-only workspace without an EU route says Not supported in EU instead of recording", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
@@ -2381,15 +2467,65 @@ describe("Live transcript", () => {
       await act(async () =>
         view.store.set({
           ...recorder,
-          upload: { ...recorder.upload!, retryingAfterError: "Failed to fetch" },
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Failed to fetch",
+            retryingWhileOnline: false,
+          },
         }),
       );
       text = view.container.textContent ?? "";
       expect(text).toContain("Offline");
       expect(text).not.toContain("Transcribing.");
+      // Storage refusing it while online is not called offline.
+      await act(async () =>
+        view.store.set({
+          ...recorder,
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+            retryingWhileOnline: true,
+          },
+        }),
+      );
+      text = view.container.textContent ?? "";
+      expect(text).toContain(
+        "Can't upload right now. The audio is kept on this device and keeps retrying.",
+      );
+      expect(text).not.toContain("Offline");
     } finally {
       await view.unmount();
     }
+  });
+
+  test("the recorder says Offline only when offline, and Can't upload when refused while online", async () => {
+    const { uploadLine } = await import("./recorder-panel");
+    const { recorder } = await fakeRecorder("recording");
+    const retrying = (retryingAfterError: string, retryingWhileOnline?: boolean) => ({
+      ...recorder,
+      upload: {
+        ...recorder.upload!,
+        retryingAfterError,
+        ...(retryingWhileOnline === undefined ? {} : { retryingWhileOnline }),
+      },
+    });
+    // The browser says it's offline.
+    expect(uploadLine(recorder, false)).toStartWith("Offline. Recording continues");
+    // Online, with a retry error where nothing answered.
+    expect(uploadLine(retrying("Failed to fetch", false), true)).toStartWith("Offline.");
+    // Online, with a retry error the browser can't tell apart from offline,
+    // which the browser's online decides.
+    expect(uploadLine(retrying("Failed to fetch"), true)).toBe(
+      "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+    );
+    // Online, with an HTTP error from storage, while recording and after Stop.
+    const refused = retrying("Storage refused a chunk upload (HTTP 403).", true);
+    expect(uploadLine(refused, true)).toStartWith("Can't upload right now. Recording continues");
+    expect(uploadLine({ ...refused, state: "stopped" }, true)).toBe(
+      "Can't upload right now. The audio is kept on this device and keeps retrying.",
+    );
+    // Offline still wins when the browser says so.
+    expect(uploadLine(refused, false)).toStartWith("Offline.");
   });
 
   test("the list says Transcribing for a meeting just stopped here", async () => {
@@ -2848,4 +2984,119 @@ describe("Live transcript", () => {
     // A microphone alone is a room: nothing is an echo.
     expect(withoutLiveMicrophoneEchoes(lines, [tracks[0]!])).toHaveLength(lines.length);
   });
+});
+
+describe("meeting notes progress on the page", () => {
+  const TRANSCRIBING_ID = "0c1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5";
+  const CHAT_ID = "6f1e2d3c-4b5a-4968-8776-655443322110";
+
+  /** The fixture with the ready meeting's notes not written yet, and its notes chat in `state`. */
+  function writingFixture(state: "writing" | "failed" | "finished") {
+    const fixture = createMeetingsFixture();
+    const listRecordingNotes: typeof fixture.client.listRecordingNotes = async (
+      workspaceId,
+      id,
+    ) => {
+      const listed = await fixture.client.listRecordingNotes(workspaceId, id);
+      if (id !== fixture.readyId) return listed;
+      return {
+        notes: listed.notes.filter((note) => note.kind !== "notes"),
+        summary: {
+          automatic: true,
+          chat: { sessionId: CHAT_ID, state, startedAt: new Date().toISOString() },
+        },
+      };
+    };
+    return { ...fixture, client: { ...fixture.client, listRecordingNotes } };
+  }
+
+  test("while transcribing, Summary says notes come after the transcript, and Ask waits for it", async () => {
+    const fixture = createMeetingsFixture();
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={TRANSCRIBING_ID}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+        onAsk={async () => {}}
+      />,
+    );
+    try {
+      await waitFor(() => checkedTab(view.container) !== null);
+      // Its live text, if any, is on the Transcript.
+      expect(checkedTab(view.container)).toBe("Transcript");
+      await openTab(view.container, "Summary");
+      await waitForText(view.container, "Notes are written from the transcript once it's ready.");
+      expect(view.container.textContent).not.toContain("No notes yet.");
+      expect(
+        view.container.querySelector('input[placeholder="Ask about this meeting"]'),
+      ).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("while the notes chat writes, Summary says so and links the chat", async () => {
+    const fixture = writingFixture("writing");
+    const opened: string[] = [];
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+        onOpenChat={(sessionId) => opened.push(sessionId)}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Writing notes from the transcript…");
+      expect(checkedTab(view.container)).toBe("Summary");
+      expect(
+        view.container
+          .querySelector('[data-slot="segmented-control-item"] [aria-label]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Writing notes from the transcript…");
+      const open = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Open the chat",
+      );
+      await act(async () => open!.click());
+      expect(opened).toEqual([CHAT_ID]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  for (const [state, title] of [
+    ["failed", "Couldn't write the notes"],
+    ["finished", "No notes were written"],
+  ] as const) {
+    test(`a notes chat that ${state} without notes ends in "${title}" with Write notes`, async () => {
+      const fixture = writingFixture(state);
+      const view = await render(
+        <MeetingDetailPage
+          workspaceId={fixture.workspaceId}
+          recordingId={fixture.readyId}
+          viewerSubjectId={fixture.viewerSubjectId}
+          recordings={fixture.client}
+          onBack={() => {}}
+          onOpenChat={() => {}}
+        />,
+      );
+      try {
+        await waitFor(() => checkedTab(view.container) !== null);
+        expect(checkedTab(view.container)).toBe("Transcript");
+        await openTab(view.container, "Summary");
+        await waitForText(view.container, title);
+        expect(view.container.textContent).not.toContain("Writing notes");
+        const write = [...view.container.querySelectorAll("button")].find(
+          (button) => button.textContent?.trim() === "Write notes",
+        );
+        expect(write).toBeDefined();
+      } finally {
+        await view.unmount();
+      }
+    });
+  }
 });

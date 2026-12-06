@@ -39,6 +39,37 @@ export type SidebarMenuRow =
       avatar: Extract<ResolvedSidebarChild, { type: "agent" }>["avatar"];
     };
 
+/** What an app row shows of its sidebar badge: a count, a dot, or nothing (none or muted). */
+export function appRowBadge(badge: { count: number; dot: boolean; muted: boolean } | undefined): {
+  count: string | null;
+  dot: boolean;
+} {
+  if (!badge || badge.muted) return { count: null, dot: false };
+  if (badge.count > 0) return { count: badge.count > 99 ? "99+" : String(badge.count), dot: false };
+  return { count: null, dot: badge.dot };
+}
+
+/** A person's app badges by app; older clients and servers have none. */
+export type AppBadgesClient = {
+  listAppBadges?: (
+    workspaceId: string,
+  ) => Promise<{ badges: Array<{ appId: string; count: number; dot: boolean; muted: boolean }> }>;
+};
+
+export async function loadAppBadges(
+  client: AppBadgesClient | null | undefined,
+  workspaceId: string,
+): Promise<Map<string, { count: number; dot: boolean; muted: boolean }>> {
+  const list = client?.listAppBadges;
+  if (typeof list !== "function") return new Map();
+  try {
+    const { badges } = await list.call(client, workspaceId);
+    return new Map(Array.isArray(badges) ? badges.map((badge) => [badge.appId, badge]) : []);
+  } catch {
+    return new Map();
+  }
+}
+
 export type SidebarMenuSection = {
   key: string;
   /** A group's or live list's name; null for top-level links. */

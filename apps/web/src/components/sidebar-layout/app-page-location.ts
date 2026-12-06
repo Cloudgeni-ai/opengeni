@@ -14,13 +14,6 @@ export function appPageLocation(href: string | null | undefined): AppPageLocatio
   return { splat: pathname.replace(/^\/+/u, ""), at: rest || undefined };
 }
 
-/** The app's own address from the page URL's parts. */
-export function appPageSiteHref(splat: string | undefined, at: string | undefined): string {
-  const pathname = `/${(splat ?? "").replace(/^\/+/u, "")}`;
-  const rest = at && /^[?#]/u.test(at) ? at : "";
-  return `${pathname}${rest}`;
-}
-
 /** The page path for the app, for active-state checks. */
 export function appPagePathname(workspaceId: string, appId: string, splat = ""): string {
   return `/workspaces/${workspaceId}/apps/${appId}${splat ? `/${splat}` : ""}`;

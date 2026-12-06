@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
 import {
+  BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
@@ -36,6 +37,7 @@ import {
   chatRouteHoistsSystemMessages,
   projectHistoryForProvider,
   responsesRouteDeclaresAdditionalTools,
+  responsesRouteHoistsSystemMessages,
   withArtifactOrigin,
   withToolCallArtifactOrigin,
 } from "./provider-history-adapter";
@@ -194,12 +196,38 @@ function withOpperReportedCost<T extends { providerData?: Record<string, any> | 
 }
 
 function chatInputTokenDetails(usage: unknown): Record<string, unknown> | undefined {
-  const details = (usage as { prompt_tokens_details?: unknown } | undefined)?.prompt_tokens_details;
+  const raw = usage as
+    | {
+        prompt_tokens_details?: unknown;
+        cache_read_input_tokens?: unknown;
+        cache_creation_input_tokens?: unknown;
+        prompt_cache_hit_tokens?: unknown;
+      }
+    | undefined;
+  const reported =
+    raw?.prompt_tokens_details &&
+    typeof raw.prompt_tokens_details === "object" &&
+    !Array.isArray(raw.prompt_tokens_details)
+      ? (raw.prompt_tokens_details as Record<string, unknown>)
+      : undefined;
+  // Compatible servers that front Claude or DeepSeek can report cache reads
+  // only in their native top-level fields (both counted inside prompt_tokens).
+  const cacheRead = modelUsageTokenCountOrNull(
+    raw?.cache_read_input_tokens ?? raw?.prompt_cache_hit_tokens,
+  );
+  const cacheWrite = modelUsageTokenCountOrNull(raw?.cache_creation_input_tokens);
+  if (cacheRead === null && cacheWrite === null) return reported;
+  const details: Record<string, unknown> = { ...reported };
+  // A server that zero-fills the OpenAI field keeps its native count.
+  const larger = (native: number | null, current: unknown) => {
+    const known = modelUsageTokenCountOrNull(current);
+    return native !== null && (known === null || native > known);
+  };
+  if (larger(cacheRead, details.cached_tokens)) details.cached_tokens = cacheRead;
+  if (larger(cacheWrite, details.cache_write_tokens)) details.cache_write_tokens = cacheWrite;
   // The SDK projects only cached_tokens, dropping cache writes and other input
   // details. Keep the provider evidence separate from the SDK's numeric schema.
-  return details && typeof details === "object" && !Array.isArray(details)
-    ? (details as Record<string, unknown>)
-    : undefined;
+  return Object.keys(details).length > 0 ? details : reported;
 }
 
 function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<string, number> {
@@ -256,8 +284,16 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
       throw new UnknownModelFinishReasonError();
     }
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
-    if (inputTokensDetails)
+    if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
+      // Telemetry reads this evidence; keep a native cache count the
+      // provider reported outside prompt_tokens_details.
+      if (response.providerData?.usage)
+        response.providerData = {
+          ...response.providerData,
+          usage: { ...response.providerData.usage, prompt_tokens_details: inputTokensDetails },
+        };
+    }
     return withOpperReportedCost(
       {
         ...response,
@@ -380,6 +416,8 @@ function hasNativeOpaqueReasoning(item: unknown): item is Record<string, unknown
 export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   /** Opaque reasoning the last built request sent natively to this provider. */
   private lastNativeOpaqueArtifacts: Record<string, unknown>[] = [];
+  /** See responsesRouteHoistsSystemMessages. */
+  private readonly hoistsSystemMessages: boolean;
 
   constructor(
     client: OpenAI,
@@ -388,6 +426,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     private readonly declaredReasoning?: DeclaredModelReasoning,
   ) {
     super(client, model);
+    this.hoistsSystemMessages = responsesRouteHoistsSystemMessages(provider.kind, model);
   }
 
   /**
@@ -587,6 +626,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           ? request.input
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
+              ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);
@@ -629,13 +669,17 @@ export function buildModelInstance(
     : new OpenGeniResponsesModel(client, modelId, provider, declaredReasoning);
 }
 
-/** A workspace's or organization's own OpenAI-compatible endpoint sends only the reasoning its model declares. */
+/**
+ * A workspace's or organization's own OpenAI-compatible endpoint, and Bedrock's
+ * Chat Completions route, send only the reasoning their model declares.
+ */
 function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
   return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization"
+    provider.kind === "direct-compatible-organization" ||
+    (provider.bedrock && provider.api === "chat")
     ? configured.capabilities.reasoning
     : undefined;
 }
@@ -726,7 +770,9 @@ export class MultiProviderModelProvider implements ModelProvider {
    * this to call the provider directly instead of the runner-facing
    * `Model.getResponse()`, which requires an active trace.
    */
-  resolveBinding(modelName?: string): ModelProviderBinding {
+  resolveBinding(requestedModel?: string): ModelProviderBinding {
+    // An omitted name is the deployment default, routed and guarded like any other.
+    const modelName = requestedModel || this.settings.openaiModel;
     if (modelName) {
       const resolved = resolveTurnModel(
         settingsForRunScopedModelResolution(this.settings, modelName),
@@ -753,6 +799,10 @@ export class MultiProviderModelProvider implements ModelProvider {
         ) {
           throw new XaiSubscriptionUnavailableError(modelName);
         }
+        // A `bedrock/` model never runs on the built-in OpenAI or Azure client.
+        if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX) && resolved.provider.builtin) {
+          throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+        }
         return {
           provider: resolved.provider,
           client: resolved.client,
@@ -778,6 +828,11 @@ export class MultiProviderModelProvider implements ModelProvider {
       if (modelName.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) {
         throw new XaiSubscriptionUnavailableError(modelName);
       }
+      // Bedrock is off or no longer offers the model: never fall back to the
+      // default provider, which would send the prompt to another host.
+      if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
+        throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+      }
     }
     if (
       modelName &&
@@ -791,7 +846,7 @@ export class MultiProviderModelProvider implements ModelProvider {
     // JSON parse/stringify transport wrapper on the fallback path.
     const builtin = configuredProviders(this.settings)[0];
     if (!builtin) throw new Error("Built-in model provider is unavailable");
-    const modelId = modelName ?? this.settings.openaiModel;
+    const modelId = modelName;
     const residency = builtinModelResidency(this.settings, modelId);
     if (!modelRouteMeetsResidencyRequirement(this.settings, residency)) {
       throw new InferenceRegionRestrictedError(modelId);

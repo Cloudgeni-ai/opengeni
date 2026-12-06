@@ -8,7 +8,7 @@ import {
   endsText,
   type AdminAccessDuration,
 } from "@opengeni/react/session-admin-access-model";
-import { useOpenGeniNativeSession } from "@opengeni/react-native";
+import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
   Icon,
@@ -278,7 +278,7 @@ function LiveSession(props: {
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openResolvedLink = (target: OpenGeniLinkTarget) => {
+    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
       // Another chat opens here in the app, in the workspace the link names (or this one).
       if (target.kind === "session") {
         router.push(
@@ -295,15 +295,16 @@ function LiveSession(props: {
         else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
         return;
       }
-      // Artifacts, Sites and files open in the app's viewer.
+      // Artifacts, Sites and files open in the app's viewer, titled by the
+      // card's name (a retained file's record has none).
       const viewer = viewerParamsForLink(target, props.workspaceId);
-      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId }));
+      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
     };
-    const openLink = (target: OpenGeniLinkTarget) => {
+    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
       void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
         sessionId: props.sessionId,
       })
-        .then(openResolvedLink)
+        .then((resolved) => openResolvedLink(resolved, title))
         .catch((error: unknown) =>
           Alert.alert(
             t("markdown.openArtifact"),
@@ -318,7 +319,7 @@ function LiveSession(props: {
         return false;
       },
       onCopy: (text) => void copyText(text),
-      onOpenGeniLink: openLink,
+      onOpenGeniLink: (target) => openLink(target),
       // An artifact linked on its own line is a card that opens it.
       renderOpenGeniLink: ({ target, children }) =>
         viewerParamsForLink(target, props.workspaceId) ? (
@@ -326,7 +327,7 @@ function LiveSession(props: {
             client={props.client}
             workspaceId={props.workspaceId}
             target={target}
-            onOpen={() => openLink(target)}
+            onOpen={(title) => openLink(target, title)}
           >
             {children}
           </ArtifactLinkCard>
@@ -334,7 +335,7 @@ function LiveSession(props: {
       ...createNativePreviewRenderers(t, {
         client: props.client,
         workspaceId: props.workspaceId,
-        onOpenLink: openLink,
+        onOpenLink: (target) => openLink(target),
       }),
     });
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
@@ -348,6 +349,17 @@ function LiveSession(props: {
     value: composer.value,
     setValue: composer.setValue,
     scope: props.sessionId,
+  });
+  // A chat on a model this workspace no longer offers moves its next message
+  // to the model a new turn would run on, as on web. A failed chat keeps its
+  // model until the person chooses: Retry re-runs it with the composer's.
+  useUnavailableModelReplacement({
+    composer,
+    models: catalog.models,
+    rows: catalog.rows,
+    defaultSelection: catalog.defaultSelection,
+    error: catalog.error,
+    enabled: controller.sessionStatus !== "failed",
   });
   const policy = composer.policy ?? null;
   const model = policy?.model ?? session?.model ?? null;

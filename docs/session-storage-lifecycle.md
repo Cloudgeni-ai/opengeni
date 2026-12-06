@@ -7,6 +7,56 @@ and streamed text is stored as one row per fragment next to the completed
 message. This document owns how session data is stored compactly while a
 session is live, and how idle sessions leave PostgreSQL.
 
+## Session Skill sets
+
+The Skill folders a session carries itself (every file's content, often
+about a megabyte when a host attaches its own) are stored once per workspace
+in `session_skill_sets` (migration 1860), keyed by the SHA-256 of the
+folders' jsonb text. `sessions.skill_set_digest` names the set a session
+carries; NULL means it carries none. Every session, child and repeated chat
+with the same folders in the same order names one row, so a chat costs a
+digest instead of a copy, and an archived or finished chat keeps only that
+digest.
+
+- The set holds exactly the jsonb the session would hold inline, and every
+  reader returns it unchanged: the model sees the same folders, in the same
+  order, byte for byte. PostgreSQL computes the digest, and a CHECK
+  constraint proves it matches the folders on every insert.
+- Sets are shared across the workspace, under the workspace's row-level
+  security, and never across workspaces. A private chat's set holds nothing
+  more than other chats in the workspace with the same folders already hold;
+  readers reach a set only through a session they can read.
+- A set leaves when the last session naming it does: deleting a chat (a
+  tree, or an uninitialised shell) and replacing a session's folders collect
+  the sets they stopped naming, in the same transaction, and deleting the
+  workspace deletes its sets. Writers hold the set's advisory lock shared
+  until the transaction that names it commits, and the collector deletes a
+  set only when it gets that lock exclusively, so it never removes a set a
+  writer is about to name. The foreign key from `sessions` is the backstop:
+  deleting a set some session still names fails, and the set stays.
+
+### Rolling out
+
+Sets are introduced expand/contract, because binaries that predate migration
+1860 read only the inline `sessions.skills`:
+
+1. The release with 1860 writes every session's folders both to its set and
+   inline, and reads the set first, falling back to the inline value for rows
+   that have no set. A binary that predates 1860 (in the rolling window, or
+   after a rollback) changes a session's folders by writing the inline value
+   alone; a trigger then forgets the row's set, so readers return the new
+   inline folders rather than the old set. Storage does not shrink yet.
+2. Once that release is the previous production release, the next one stops
+   writing the inline copy and moves existing rows to sets with a batched
+   backfill, one session per transaction. Clearing an inline value logs the
+   deletion of its TOAST chunks, not their content: about 15 KB of
+   write-ahead log per session with a 0.5 MB stored value, spread over the
+   backfill rather than in one transaction (see
+   [the measurements](benchmarks/session-skill-sets.md)).
+3. The freed space is reusable inside PostgreSQL at once. To return it to
+   the operating system, rewrite `sessions` afterwards (see "Returning disk
+   space" below).
+
 ## Content-addressed session content
 
 `session_content_blobs` stores large JSON values once per session, keyed by
@@ -149,7 +199,15 @@ The chat Archive action is the same archive, started at once instead of after
 the idle period. `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/archive`
 with `{ "archived": true }` (session control; `updateSessionArchive` in the SDK)
 sets `sessions.archived_at` and `archive_requested_by` on the root chat and its
-sub-chats. From then on the chat is listed as archived for everyone
+sub-chats. In a shared workspace, session control is the only authority it needs: Archive is a
+session-control action for the whole workspace, so a workspace or organization
+API key with `sessions:control` archives and restores any chat there, as it can
+message, pause or cancel it, without a workspace membership. `archive_requested_by`
+records that key's subject, and the stop step after the Undo window cancels
+work as it. A Personal workspace still takes its owner's verified proof, as every session
+surface there does (403, `rejectionReason=personal_workspace_owner_required`).
+Pins and read state stay personal and keep their membership check.
+From then on the chat is listed as archived for everyone
 (`archiveStatus=archived`), and new messages, steers and agent sends to it are
 refused. `{ "archived": false }` within ten seconds (a few seconds' grace for
 the request itself) undoes it exactly; after that it restores the chat (see

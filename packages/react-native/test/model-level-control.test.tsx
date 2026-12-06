@@ -80,17 +80,20 @@ const { ModelLevelControl } = await import("../src/timeline/model-level-control"
 const models = LEVEL_MODELS;
 const levels = LEVELS;
 
-async function render(state: {
-  model: string;
-  effort: "low" | "medium" | "high";
-  latencyMode: "standard" | "ultrafast";
-}) {
+async function render(
+  state: {
+    model: string;
+    effort: "low" | "medium" | "high";
+    latencyMode: "standard" | "ultrafast";
+  },
+  levelList: typeof levels = levels,
+) {
   const changes: string[] = [];
   const feedback: string[] = [];
   root = null;
   const rendered = await renderComponent(
     createElement(ModelLevelControl, {
-      levels,
+      levels: levelList,
       models,
       ...state,
       onModelChange: (id: string) => changes.push(`model:${id}`),
@@ -221,4 +224,26 @@ test("with no runnable level the host's fallback shows", async () => {
   expect(root).toBeNull();
   expect(document.body.textContent).toContain("Full picker");
   await rendered.unmount();
+});
+
+test('an "always" level runs Ultrafast and looks like a plain level', async () => {
+  const always = [LEVELS[0]!, { ...LEVELS[1]!, ultrafast: "always" as const }];
+  const view = await render(
+    { model: "codex/everyday", effort: "high", latencyMode: "standard" },
+    always,
+  );
+  await view.action("increment");
+  expect(view.changes).toEqual(["model:codex/deep", "speed:ultrafast"]);
+  await view.rendered.unmount();
+  // On it, at Ultrafast: no Ultrafast action, hint or label.
+  const on = await render(
+    { model: "codex/deep", effort: "high", latencyMode: "ultrafast" },
+    always,
+  );
+  expect(on.root().accessibilityValue?.text).toBe("Thorough");
+  expect(on.root().accessibilityActions?.map((a) => a.name)).toEqual(["increment", "decrement"]);
+  expect(on.root().accessibilityHint ?? "").not.toContain("Ultrafast");
+  await on.action("decrement");
+  expect(on.changes).toEqual(["model:codex/everyday", "speed:standard"]);
+  await on.rendered.unmount();
 });

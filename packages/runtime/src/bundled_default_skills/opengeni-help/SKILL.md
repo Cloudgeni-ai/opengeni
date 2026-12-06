@@ -73,6 +73,8 @@ pages are available by adding `.md`, for example:
 - Product integration: https://docs.opengeni.ai/embed-manually.md
 - Authentication: https://docs.opengeni.ai/reference/authentication.md
 - SDK: https://docs.opengeni.ai/reference/sdk.md
+- Microsoft sign-in and Entra ID single sign-on (connecting a tenant, Require
+  SSO, emergency owner): https://docs.opengeni.ai/guides/microsoft-entra-sso.md
 
 Docs describe supported behavior; they do not prove that a particular deployment
 or installed package includes a feature. Check `/v1/config/client`, installed

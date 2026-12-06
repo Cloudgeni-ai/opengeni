@@ -56,7 +56,16 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
 const OUTBOUND_SYNC_INTERVAL_MS = 1_000;
 export const CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS = 20_000;
 // Opengeni policy: rotate conservatively without asserting an upstream lifetime.
+// The shortest documented provider session lifetime is Azure OpenAI Realtime's
+// 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
+// without publishing a figure), so rotation is due at 15 minutes and is forced
+// at the latest 5 minutes later, still 10 minutes inside that limit.
 const DEFAULT_CONNECTION_ROTATION_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS = 5 * 60_000;
+// A due rotation waits for this much silence in both directions, so it never
+// cuts the voice off mid-sentence or lands between a question and its answer.
+const ROTATION_QUIET_SETTLE_MS = 3_000;
+const ROTATION_QUIET_POLL_MS = 500;
 const DEFAULT_RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 5_000] as const;
 const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
 const OWNER_RECORD_VERSION = 1;
@@ -149,9 +158,74 @@ export type CodexRealtimeControllerSnapshot = {
    * voice model not EU). Cleared on the next start.
    */
   refusal?: CodexRealtimeRefusal | null;
+  /**
+   * Why the call failed, as a stable code a host words in its own language,
+   * when Opengeni or the provider said: a refusal's code, the provider or
+   * subscription reason, or the session state that kept voice from starting.
+   * `error` keeps the server's own text for logs. Null for an uncoded failure
+   * (and for a microphone failure, which `microphone` records). Cleared on the
+   * next start. A custom controller that leaves this out words its own `error`.
+   */
+  failureCode?: CodexRealtimeFailureCode | null;
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
+
+/**
+ * Stable reasons a voice call could not start or keep going, other than the
+ * microphone. New codes may be added; word an unknown one generically.
+ */
+export type CodexRealtimeFailureCode =
+  // Opengeni refused deployment-funded voice (see `refusal`).
+  | "insufficient_credits"
+  | "allowance_exhausted"
+  | "monthly_model_cost_limit"
+  | "realtime_voice_unavailable"
+  | "region_restricted"
+  // The connected subscription or the voice provider.
+  | "incompatible"
+  | "entitlement_denied"
+  | "subscription_disabled"
+  | "reconnect_required"
+  | "credential_unavailable"
+  | "model_unavailable"
+  | "voice_unavailable"
+  | "rate_limited"
+  | "timeout"
+  | "cancelled"
+  | "network_error"
+  | "provider_error"
+  | "invalid_provider_response"
+  | "invalid_request"
+  // The session's state.
+  | "realtime_active"
+  | "control_not_active"
+  | "session_cancelled";
+
+const REALTIME_FAILURE_CODES: ReadonlySet<string> = new Set<CodexRealtimeFailureCode>([
+  "insufficient_credits",
+  "allowance_exhausted",
+  "monthly_model_cost_limit",
+  "realtime_voice_unavailable",
+  "region_restricted",
+  "incompatible",
+  "entitlement_denied",
+  "subscription_disabled",
+  "reconnect_required",
+  "credential_unavailable",
+  "model_unavailable",
+  "voice_unavailable",
+  "rate_limited",
+  "timeout",
+  "cancelled",
+  "network_error",
+  "provider_error",
+  "invalid_provider_response",
+  "invalid_request",
+  "realtime_active",
+  "control_not_active",
+  "session_cancelled",
+]);
 
 const REALTIME_REFUSAL_CODES = new Set([
   "insufficient_credits",
@@ -174,6 +248,24 @@ export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | nul
         ? "Live voice needs credits. Add credits to continue."
         : "Live voice is unavailable right now."),
   };
+}
+
+/**
+ * The coded reason of a failed voice request: an Opengeni refusal's `code`,
+ * otherwise the error's `details.reason` (the provider, subscription or
+ * session-state reason). Null when the failure carries no known code.
+ */
+export function codexRealtimeFailureCode(error: unknown): CodexRealtimeFailureCode | null {
+  // By name too, so an error from another copy of this package still reads.
+  if (!(error instanceof Error) || error.name !== "OpenGeniApiError") return null;
+  const { code, details } = error as { code?: unknown; details?: Record<string, unknown> };
+  if (typeof code === "string" && REALTIME_REFUSAL_CODES.has(code)) {
+    return code as CodexRealtimeFailureCode;
+  }
+  const reason = details?.reason;
+  return typeof reason === "string" && REALTIME_FAILURE_CODES.has(reason)
+    ? (reason as CodexRealtimeFailureCode)
+    : null;
 }
 
 export type CodexRealtimeControllerClient = {
@@ -299,6 +391,12 @@ export type CreateCodexRealtimeControllerOptions = {
   clearTimeout?: ((handle: unknown) => void) | undefined;
   negotiationTimeoutMs?: number | undefined;
   connectionRotationIntervalMs?: number | undefined;
+  /**
+   * How long a due rotation may wait for a quiet moment (the voice not
+   * speaking, nothing just said or sent) before it rotates anyway. Defaults to
+   * five minutes.
+   */
+  connectionRotationMaxDeferralMs?: number | undefined;
   reconnectBackoffMs?: readonly number[] | undefined;
   /** Defaults to connected Codex; alternate transports opt in explicitly. */
   model?: SessionRealtimeModel | undefined;
@@ -434,6 +532,11 @@ export function createCodexRealtimeController(
     options.connectionRotationIntervalMs ?? DEFAULT_CONNECTION_ROTATION_INTERVAL_MS,
     "connection rotation interval",
   );
+  const rotationMaxDeferral =
+    options.connectionRotationMaxDeferralMs ?? DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS;
+  if (!Number.isSafeInteger(rotationMaxDeferral) || rotationMaxDeferral < 0) {
+    throw new Error("Codex realtime connection rotation max deferral is invalid");
+  }
   const negotiationTimeout = positiveDuration(
     options.negotiationTimeoutMs ?? CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
     "negotiation timeout",
@@ -457,6 +560,7 @@ export function createCodexRealtimeController(
     diagnostic: null,
     error: null,
     refusal: null,
+    failureCode: null,
   };
   let active: ConnectionRuntime | null = null;
   let pendingAbort: AbortController | null = null;
@@ -694,6 +798,7 @@ export function createCodexRealtimeController(
       reconnectAttempt: 0,
       diagnostic: diagnostic("terminal_stop", message, false),
       error: null,
+      failureCode: null,
     });
   };
 
@@ -932,7 +1037,7 @@ export function createCodexRealtimeController(
       if (error.code !== "track_ended" && !connectedInMode) {
         // No conversation exists yet: end the call and say how to fix the
         // microphone instead of holding an empty "reconnecting" call open.
-        await endAfterFailure(microphoneFailureMessage(error), null);
+        await endAfterFailure(microphoneFailureMessage(error), { microphone: error.code });
         return;
       }
       if (error.code === "track_ended" && state.mode?.state === "active") {
@@ -974,12 +1079,13 @@ export function createCodexRealtimeController(
             status: "error",
             diagnostic: diagnostic("negotiation_failure", safeError(reconcileError), false),
             error: safeError(reconcileError),
+            failureCode: codexRealtimeFailureCode(reconcileError),
           });
           return;
         }
       }
     } else if (error instanceof OpenGeniApiError && !error.retryable && !connectedInMode) {
-      await endAfterFailure(message, null);
+      await endAfterFailure(message, { failureCode: codexRealtimeFailureCode(error) });
       return;
     } else if (error instanceof OpenGeniApiError && !error.retryable) {
       stopTimers();
@@ -989,6 +1095,7 @@ export function createCodexRealtimeController(
         status: "error",
         diagnostic: diagnostic("negotiation_failure", message, false),
         error: message,
+        failureCode: codexRealtimeFailureCode(error),
       });
       return;
     }
@@ -998,6 +1105,7 @@ export function createCodexRealtimeController(
       reconnectAttempt,
       diagnostic: diagnostic("negotiation_failure", message, true),
       error: message,
+      failureCode: codexRealtimeFailureCode(error),
     });
     scheduleRecovery(cause === "rotation" ? "reconnect" : cause, replaceMicrophone);
   };
@@ -1060,8 +1168,46 @@ export function createCodexRealtimeController(
     startActiveIntervals();
     rotationTimer = scheduleTimeout(() => {
       rotationTimer = null;
-      scheduleRecovery("rotation", false, true);
+      rotateWhenQuiet(now().getTime() + rotationMaxDeferral);
     }, rotationInterval);
+  };
+
+  // Whether the live connection is at a quiet moment: the voice is not speaking
+  // or playing, every outbound update sent to it is confirmed delivered, and
+  // neither side has said anything, nor has reply audio sounded, for the
+  // settle window.
+  const connectionQuiet = (runtime: ConnectionRuntime): boolean => {
+    try {
+      if (runtime.transport.outputPlaying?.() === true) return false;
+    } catch {
+      // A failing playback probe must not hold the rotation; the bridge still
+      // knows whether the voice is speaking.
+    }
+    const lastOutputAudioAt = runtime.audioFlow?.lastOutputAudioAt() ?? null;
+    if (
+      lastOutputAudioAt !== null &&
+      now().getTime() - lastOutputAudioAt < ROTATION_QUIET_SETTLE_MS
+    ) {
+      return false;
+    }
+    const quietFor = runtime.bridge.quietForMs();
+    return quietFor !== null && quietFor >= ROTATION_QUIET_SETTLE_MS;
+  };
+
+  // A due rotation waits for a quiet moment rather than cutting the voice off,
+  // and rotates anyway at the deadline so the provider's own session limit is
+  // never reached.
+  const rotateWhenQuiet = (deadline: number): void => {
+    if (closed || stopping) return;
+    const current = active;
+    if (!current || now().getTime() >= deadline || connectionQuiet(current)) {
+      scheduleRecovery("rotation", false, true);
+      return;
+    }
+    rotationTimer = scheduleTimeout(() => {
+      rotationTimer = null;
+      rotateWhenQuiet(deadline);
+    }, ROTATION_QUIET_POLL_MS);
   };
 
   const establish = async (
@@ -1127,12 +1273,20 @@ export function createCodexRealtimeController(
       error: null,
     });
     let connected: CodexRealtimeWebrtcSession;
+    // Updates sent to this connection only count as delivered while its
+    // transport reports a healthy path.
+    let transportHealth: CodexRealtimeConnectionHealth = "connected";
     try {
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
       if (active?.transport.drain) {
         await active.transport.drain();
         await active.bridge.flush();
+      } else if (active && cause === "rotation") {
+        // Record what the old connection delivered before the replacement
+        // reads its startup state, so the new provider conversation is not
+        // sent it again. Best effort: anything unrecorded is sent once more.
+        await active.bridge.flush().catch(() => undefined);
       }
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
         throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -1172,8 +1326,10 @@ export function createCodexRealtimeController(
         onAudibleOutputState: (next: CodexRealtimeAudibleOutputState) =>
           onAudibleOutput(targetGeneration, next),
         onMicrophoneEnded: () => onMicrophoneEnded(targetGeneration),
-        onConnectionHealth: (health: CodexRealtimeConnectionHealth) =>
-          onConnectionHealth(targetGeneration, health),
+        onConnectionHealth: (health: CodexRealtimeConnectionHealth) => {
+          transportHealth = health;
+          onConnectionHealth(targetGeneration, health);
+        },
       };
       connected = options.startTransport
         ? await options.startTransport(commonTransportInput)
@@ -1319,6 +1475,9 @@ export function createCodexRealtimeController(
         sync: async (request) =>
           await syncForGeneration(targetGeneration, activated.mode.id, request),
         randomUUID,
+        now: () => now().getTime(),
+        deliveryHealthy: () =>
+          transportHealth === "connected" && active?.generation === targetGeneration,
         ...(options.getModelContext ? { getModelContext: options.getModelContext } : {}),
         acceptedDelegationItemIds,
         pendingDelegations,
@@ -1345,6 +1504,7 @@ export function createCodexRealtimeController(
         realtimeId: activated.mode.id,
         mode: activated.mode,
         microphone: "active",
+        failureCode: null,
         audibleOutput: connected.audibleOutputState(),
         bridge: bridge.snapshot(),
         connectionGeneration: targetGeneration,
@@ -1484,11 +1644,20 @@ export function createCodexRealtimeController(
    * terminal, non-retrying state that explains why.
    */
   const endForRefusal = async (refusal: CodexRealtimeRefusal): Promise<void> =>
-    await endAfterFailure(refusal.message, refusal);
+    await endAfterFailure(refusal.message, {
+      refusal,
+      failureCode: REALTIME_FAILURE_CODES.has(refusal.code)
+        ? (refusal.code as CodexRealtimeFailureCode)
+        : null,
+    });
 
   const endAfterFailure = async (
     message: string,
-    refusal: CodexRealtimeRefusal | null,
+    cause: {
+      refusal?: CodexRealtimeRefusal;
+      microphone?: CodexRealtimeMicrophoneErrorCode;
+      failureCode?: CodexRealtimeFailureCode | null;
+    },
   ): Promise<void> => {
     try {
       await controller.stop();
@@ -1506,7 +1675,11 @@ export function createCodexRealtimeController(
       bridge: null,
       diagnostic: diagnostic("terminal_stop", message, false),
       error: message,
-      refusal,
+      refusal: cause.refusal ?? null,
+      failureCode: cause.failureCode ?? null,
+      // Stopping released the microphone; keep why it failed, so a host can
+      // word the failure from its code rather than show `error`.
+      ...(cause.microphone ? { microphone: cause.microphone } : {}),
     });
   };
 
@@ -1567,7 +1740,13 @@ export function createCodexRealtimeController(
     owner = record;
     undelegatedTranscript.length = 0;
     storage?.setItem(storageKey, JSON.stringify(record));
-    publish({ status: "starting", error: null, diagnostic: null, refusal: null });
+    publish({
+      status: "starting",
+      error: null,
+      diagnostic: null,
+      refusal: null,
+      failureCode: null,
+    });
     const microphoneWarmup = new AbortController();
     // Offer creation overlaps admission and microphone permission/capture.
     void prepare().catch(() => undefined);
@@ -1590,11 +1769,17 @@ export function createCodexRealtimeController(
         releaseMicrophone();
         incoming = null;
         clearOwner();
+        const microphoneFailure = error instanceof CodexRealtimeMicrophoneError ? error : null;
         publish({
           status: "error",
           realtimeId: null,
           mode: null,
-          error: refusal?.message ?? safeError(error),
+          error:
+            refusal?.message ??
+            (microphoneFailure ? microphoneFailureMessage(microphoneFailure) : safeError(error)),
+          // The failed capture's code, which a host words in its own language.
+          ...(microphoneFailure ? { microphone: microphoneFailure.code } : {}),
+          failureCode: codexRealtimeFailureCode(error),
           ...(refusal
             ? { refusal, diagnostic: diagnostic("terminal_stop", refusal.message, false) }
             : {}),

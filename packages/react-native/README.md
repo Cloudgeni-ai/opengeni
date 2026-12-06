@@ -97,8 +97,9 @@ screen readers. The default is no mark.
 To give people two or three named levels instead of every model, put
 `ModelLevelControl` in the composer's `options`, where you would put the model
 pill. Each level is one catalog model at one reasoning effort and may offer
-Ultrafast; the levels are the same `ModelLevel` objects as on web
-(`@opengeni/react` `modelPickerProps.levels`).
+Ultrafast behind a hold (`ultrafast: true`) or always run it where its model
+can (`ultrafast: "always"`, which looks like a plain level); the levels are the
+same `ModelLevel` objects as on web (`@opengeni/react` `modelPickerProps.levels`).
 
 ```tsx
 import { ModelLevelControl } from "@opengeni/react-native/timeline";
@@ -180,6 +181,19 @@ Approve (Reject still works). Resolving `null`, or rejecting with a 404
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
 approve. A question from the tool's MCP server is never read as a review.
+
+The card is the same standard card as the web's: a quiet status line, the
+heading, up to three named records (`samples`, which your own review may supply
+with `provenance: "host"`), one consequence line whose icon follows
+`consequenceKind`, then the fields as label over value, with Decline and
+Approve side by side and long text clamped at six lines with "Show all".
+Several waiting actions show one card at a time with "N waiting", a ‹ 1 of N ›
+pager and two card edges peeking out above it; a decided card leaves at once and
+the next one takes its place. Approve all is left out while any waiting action
+has a `consequenceKind`. `ApprovalStrip` and `NativeSessionScreen` take
+`allowApproveAll={false}` to leave it out always (it can only hide it; Decline
+all stays), and `messages.status` words
+the status line of a single waiting action ("Approval needed" by default).
 
 ### Labels and languages
 

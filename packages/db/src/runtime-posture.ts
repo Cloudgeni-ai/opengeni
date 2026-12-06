@@ -18,6 +18,8 @@ const ARTIFACT_OUTBOX_CAPABILITY_ROUTINES = [
 
 const ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES = [
   "claim_editable_artifact_materializations(text, integer, integer, name)",
+  // Migration 1858: the control worker's PDF conversion claim.
+  "claim_editable_artifact_conversions(text, integer, integer, name)",
   "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
   "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
   "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -78,7 +80,11 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the inbox notice sync for a blocked automation with no chat (1562), and
  * the admins' inbox notice when a member asks for a connection (1599), and
  * the deployment-wide checks for connections sharing one provider OAuth
- * grant (1611, granted with the Google family pinned by 1694).
+ * grant (1611, granted with the Google family pinned by 1694), and the
+ * Slack answer pump's check whether any thread waits for an answer (1711),
+ * and the idle pumps' read of when their work next comes due (1714), and
+ * the control worker's content-free count of automations by trigger kind
+ * and status (1746).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -130,6 +136,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
   "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+  "slack_interaction_delivery_open_v1()",
+  "queue_earliest_due_v1(text)",
+  "summarize_automation_inventory_v1()",
 ] as const;
 
 /**
@@ -184,6 +193,11 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * is granted, a Slack callback keeps 1538's per-workspace probe.
  * 1599 withheld the admins' notice for a member's connection request and 1679
  * granted it.
+ * 1711 withheld the check whether any Slack thread waits for its chat's
+ * answer and 1714 the idle pumps' read of when their work next comes due;
+ * 1715 granted both.
+ * 1746 withholds the automation inventory summary; until it is granted, the
+ * control worker does not export the opengeni_automations gauge.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -196,6 +210,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+  "summarize_automation_inventory_v1()",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -331,7 +346,23 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
   ],
   "nango_connections_in_use_v1(text[])": ["connections"],
+  "slack_interaction_delivery_open_v1()": [
+    "slack_interactions",
+    "sessions",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
+  "queue_earliest_due_v1(text)": [
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "opengeni_private.usage_maintenance_due",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "account_deletion_requests",
+    "scheduled_task_schedule_outbox",
+  ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
+  "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
@@ -486,10 +517,15 @@ export const MAINTENANCE_PROBE_TABLES = MAINTENANCE_PROBE_SOURCES.map(
 export const MAINTENANCE_PRIVATE_TABLES = [
   ...MAINTENANCE_PROBE_TABLES,
   "maintenance_claim_capabilities",
+  // Migration 1800: what each maintenance operation's claim grants.
+  "maintenance_claim_grants",
 ];
 export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   ...MAINTENANCE_PROBE_TABLES.map((name) => `${name}_sync()`),
   "maintenance_probe_output_runner_eligible_v1(uuid, uuid, text)",
+  // Migration 1800: opens an operation's claim only where row security
+  // applies to the owner (an invoker routine the owner's definers call).
+  "maintenance_claim_open(text)",
   "maintenance_claim_wakes_inner(integer)",
   "maintenance_claim_snapshots_inner(integer)",
   "maintenance_claim_titles_inner(integer)",
@@ -729,6 +765,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0782: the owner-run trigger that leaves a release hold when a
   // published Site's hostname row is deleted (the app cannot write holds).
   "hold_deleted_site_hostname()",
+  // Migration 1858: keeps a materialization job's PDF source fixed; triggers
+  // fire without the writing role holding EXECUTE.
+  "guard_editable_artifact_materialization_source()",
   ...ARTIFACT_OUTBOX_CAPABILITY_ROUTINES,
   ...ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES,
   ...ARTIFACT_LIVE_TICKET_INTERNAL_ROUTINES,
@@ -2125,7 +2164,9 @@ export const FORCE_RLS_TABLES = [
   "attached_browser_inventories",
   "audit_events",
   "auth_runs",
+  "automation_run_counters",
   "automation_run_event_links",
+  "automation_run_outcome_events",
   "automation_runs",
   "automation_sources",
   "automation_templates",
@@ -2235,6 +2276,9 @@ export const FORCE_RLS_TABLES = [
   "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_source_feeds",
   "event_sources",
@@ -2404,6 +2448,9 @@ export const FORCE_RLS_TABLES = [
   "personal_github_repository_selection_heads",
   "personal_github_repository_selection_operations",
   "personal_github_repository_selections",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "personal_resource_once_consumption_receipts",
   "plan_credit_periods",
   "pr_review_app_registrations",
@@ -2464,6 +2511,7 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_run_personal_resource_snapshots",
   "scheduled_task_runs",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "scheduled_tasks",
   "secret_approval_rules",
   "secret_use_approvals",
@@ -2499,6 +2547,7 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  "session_skill_sets",
   "session_spawn_denials",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
@@ -2526,6 +2575,8 @@ export const FORCE_RLS_TABLES = [
   "site_abuse_reports",
   "site_auth_codes",
   "site_auth_connections",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
   "site_data_changes",
   "site_data_collections",
   "site_data_files",
@@ -2642,6 +2693,7 @@ export const FORCE_RLS_TABLES = [
   "turn_personal_resource_snapshots",
   "turn_timing_profiles",
   "usage_events",
+  "user_appearance_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -2758,6 +2810,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "auth_users",
   "auth_verifications",
   "automation_run_event_links",
+  "automation_run_outcome_events",
   "automation_runs",
   "automation_sources",
   "automation_templates",
@@ -2800,6 +2853,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  // 1703_microsoft_sign_in_entra_sso: an organization's Entra SSO connection, domains and users.
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_ingress_routes",
   "event_source_feeds",
@@ -2868,6 +2925,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_tool_servers",
   "organization_webhook_deliveries",
   "organization_webhooks",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "pr_review_app_registrations",
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
@@ -2905,6 +2965,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "secret_approval_rules",
   "secret_use_approvals",
   "session_admin_access",
@@ -2926,6 +2987,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  // 1860_session_skill_sets: the Skill folders sessions share.
+  "session_skill_sets",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
   "session_system_updates",
@@ -2944,6 +3007,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "sidebar_layouts",
   "site_abuse_reports",
   "site_auth_codes",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
   "site_data_changes",
   "site_data_collections",
   "site_data_files",
@@ -3226,6 +3291,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "attached_browser_devices",
   "attached_browser_inventories",
   "auth_runs",
+  "automation_run_counters",
   "billing_auto_top_up_operations",
   "billing_auto_top_up_settings",
   "billing_card_verifications",
@@ -3269,6 +3335,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   // 1557_sticky_tool_data_marks: when a manager last reset a target.
   "site_tool_data_resets",
   "slack_user_link_access_requests",
+  // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
+  "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
 
@@ -3578,12 +3646,13 @@ export type RuntimeDatabasePostureOptions = {
    * Only for checking a database migrated to an earlier point of the migration ledger, such as a
    * migration test's predecessor state. Contract tables named here may be absent because a later
    * migration creates them; when one is present it is checked like every other contract table.
+   * Target-schema tables are named alone, `opengeni_private` ones as `opengeni_private.<name>`.
    */
   tablesCreatedByLaterMigrations?: readonly string[];
   /**
-   * The same, for runtime definers (named without their argument list): a definer a later
-   * migration creates may be absent even though every table it works on already exists. When
-   * one is present it is checked like every other definer.
+   * The same, for runtime definers and artifact materializer capabilities (named without their
+   * argument list): one a later migration creates may be absent even though every table it works
+   * on already exists. When one is present it is checked like every other definer.
    */
   routinesCreatedByLaterMigrations?: readonly string[];
   /**
@@ -4824,6 +4893,7 @@ export function evaluateRuntimeDatabasePosture(
   }
   const catalogTables = new Set(tableByName.keys());
   const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const missingRuntimeTables = difference(directRuntimeTables, catalogTables).filter(
     (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
@@ -5763,8 +5833,15 @@ export function evaluateRuntimeDatabasePosture(
         violations.push(`table ${tableName} lacks its owner materializer RLS policy`);
       }
     }
+    const notYetCreatedCapabilities = new Set(options.routinesCreatedByLaterMigrations ?? []);
     for (const expectedRoutine of ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES) {
       const matches = posture.privateRoutines.filter((routine) => routine.name === expectedRoutine);
+      if (
+        matches.length === 0 &&
+        notYetCreatedCapabilities.has(expectedRoutine.slice(0, expectedRoutine.indexOf("(")))
+      ) {
+        continue;
+      }
       if (matches.length !== 1) {
         violations.push(
           `artifact materializer capability ${expectedRoutine} is missing or ambiguous`,
@@ -6837,7 +6914,7 @@ export function evaluateRuntimeDatabasePosture(
       !inventory.securityDefiner ||
       inventory.publicExecute ||
       inventory.owner !== capability.owner ||
-      !inventory.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(inventory.configuration)
     ) {
       violations.push("Modal inventory capability has unsafe owner, ACL or runtime privileges");
     }
@@ -6850,7 +6927,7 @@ export function evaluateRuntimeDatabasePosture(
         createInventory.publicExecute ||
         !createInventory.securityDefiner ||
         createInventory.owner !== capability.owner ||
-        !createInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(createInventory.configuration))
     ) {
       violations.push("Modal create inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -6863,7 +6940,7 @@ export function evaluateRuntimeDatabasePosture(
         enrollmentInventory.publicExecute ||
         !enrollmentInventory.securityDefiner ||
         enrollmentInventory.owner !== capability.owner ||
-        !enrollmentInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(enrollmentInventory.configuration))
     ) {
       violations.push("Compute enrollment inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -6934,7 +7011,7 @@ export function evaluateRuntimeDatabasePosture(
       !predicate.execute ||
       !predicate.publicExecute ||
       predicate.owner !== siteCancellation?.owner ||
-      !predicate.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(predicate.configuration)
     )
       violations.push("Site cancellation policy predicate is missing or unsafe");
     for (const name of SITE_CANCELLATION_PRIVATE_ROUTINES) {
@@ -6947,7 +7024,7 @@ export function evaluateRuntimeDatabasePosture(
         routine.publicExecute ||
         routine.owner !== siteCancellation?.owner ||
         !(name.startsWith("end_")
-          ? routine.configuration?.includes("search_path=pg_catalog")
+          ? pinsCatalogSearchPath(routine.configuration)
           : safeSearchPath(routine))
       )
         violations.push(`Site cancellation routine ${name} is missing or unsafe`);
@@ -7031,7 +7108,7 @@ export function evaluateRuntimeDatabasePosture(
       !routine.securityDefiner ||
       routine.publicExecute ||
       !routine.execute ||
-      !routine.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(routine.configuration)
     ) {
       violations.push(`maintenance work check ${name} is missing or has unsafe posture`);
     }
@@ -7043,6 +7120,7 @@ export function evaluateRuntimeDatabasePosture(
     const owner = tableByName.get("workspaces")?.owner;
     for (const name of MAINTENANCE_PRIVATE_TABLES) {
       const table = posture.privateTables.find((candidate) => candidate.name === name);
+      if (!table && notYetCreatedTables.has(`opengeni_private.${name}`)) continue;
       if (
         !table ||
         table.owner !== owner ||
@@ -7060,13 +7138,14 @@ export function evaluateRuntimeDatabasePosture(
     }
     for (const name of MAINTENANCE_PROBE_OWNER_ROUTINES) {
       const routine = posture.privateRoutines.find((candidate) => candidate.name === name);
+      if (!routine && notYetCreatedRoutines.has(name.slice(0, name.indexOf("(")))) continue;
       if (
         !routine ||
         routine.owner !== owner ||
         routine.execute ||
         routine.publicExecute ||
         !routine.configuration?.some(
-          (value) => value === "search_path=pg_catalog" || integrationSearchPaths.includes(value),
+          (value) => CATALOG_SEARCH_PATHS.has(value) || integrationSearchPaths.includes(value),
         )
       ) {
         violations.push(`maintenance probe helper ${name} is missing or unsafe`);
@@ -7083,7 +7162,7 @@ export function evaluateRuntimeDatabasePosture(
         !capability.securityDefiner ||
         !capability.execute ||
         capability.publicExecute ||
-        !capability.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(capability.configuration)
       ) {
         violations.push(`maintenance claim predicate ${name} is missing or unsafe`);
       }
@@ -7113,7 +7192,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.execute ||
         routine.publicExecute ||
         !routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         [
           "managed_accounts",
           "organization_plans",
@@ -7129,7 +7208,7 @@ export function evaluateRuntimeDatabasePosture(
       (!routine.execute ||
         routine.publicExecute ||
         routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         routine.owner !== tableByName.get("managed_accounts")?.owner)
     ) {
       violations.push("subscription plan Free anniversary helper has unsafe capability posture");
@@ -7149,7 +7228,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.securityDefiner ||
         routine.publicExecute ||
         !routine.execute ||
-        !routine.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(routine.configuration)
       ) {
         violations.push(
           `wake repair inventory ${routine.name} has unsafe dispatcher capability posture`,
@@ -7256,7 +7335,6 @@ export function evaluateRuntimeDatabasePosture(
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
-  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   for (const name of RUNTIME_DEFINER_ROUTINES) {
     if (
       RUNTIME_DEFINER_ROUTINE_TABLES[name].every((table) => definerTableByName.has(table)) &&
@@ -7271,6 +7349,25 @@ export function evaluateRuntimeDatabasePosture(
   }
 
   return violations;
+}
+
+/**
+ * The catalog-only path that maintenance probes, due checks, capability
+ * predicates and their helpers pin. Owner routines must also list pg_temp
+ * last, so a caller's temporary table, view or type can never stand in for a
+ * name they resolve; both forms are accepted until every install has run the
+ * migration that appends it, because readiness in older releases still
+ * requires the first exactly.
+ */
+const CATALOG_SEARCH_PATHS: ReadonlySet<string> = new Set([
+  "search_path=pg_catalog",
+  "search_path=pg_catalog, pg_temp",
+]);
+
+export function pinsCatalogSearchPath(
+  configuration: readonly string[] | null | undefined,
+): boolean {
+  return configuration?.some((value) => CATALOG_SEARCH_PATHS.has(value)) ?? false;
 }
 
 /**

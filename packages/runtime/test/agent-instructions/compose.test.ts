@@ -119,11 +119,12 @@ describe("modular composer: module selection (AC12)", () => {
       secretReferences: true,
       unattended: true,
     });
-    expect(moduleIds(result)).toEqual(
-      AGENT_PROMPT_MODULE_IDS.filter(
-        (id) => id !== "renderer_markdown" && !RETIRED_MODULE_IDS.includes(id),
-      ),
+    // The rig module is workspace-specific, so it renders after the
+    // session-independent modules.
+    const expected = AGENT_PROMPT_MODULE_IDS.filter(
+      (id) => id !== "renderer_markdown" && !RETIRED_MODULE_IDS.includes(id),
     );
+    expect(moduleIds(result)).toEqual([...expected.filter((id) => id !== "rig"), "rig"]);
     for (const marker of Object.values(MARKERS)) expect(result.composed).toMatch(marker);
   });
 
@@ -261,11 +262,7 @@ describe("modular composer: module selection (AC12)", () => {
       agentPromptResourcesFor(testSettings({ sandboxBackend: "docker" }), [], {}),
     ).toHaveProperty("commandCompletionDelivery", true);
     expect(
-      agentPromptResourcesFor(
-        testSettings({ sandboxBackend: "docker", experimentCutPolling: false }),
-        [],
-        {},
-      ),
+      agentPromptResourcesFor(testSettings({ sandboxBackend: "none" }), [], {}),
     ).not.toHaveProperty("commandCompletionDelivery");
   });
 
@@ -739,6 +736,20 @@ describe("modular composer: prompt-cache stability", () => {
       gitCredentials: false,
       commandCompletionDelivery: true,
     });
+    // A chat created on a Connected Machine keeps those facts on the managed
+    // sandbox the worker routes it to (the route rewrote the settings' backend).
+    expect(
+      agentPromptResourcesFor(settings, [{ kind: "repository", uri: "x" }] as never, {
+        activeSandboxBackend: "docker",
+        homeSandboxBackend: "selfhosted",
+      }),
+    ).toEqual(
+      agentPromptResourcesFor(
+        testSettings({ sandboxBackend: "selfhosted" }),
+        [{ kind: "repository", uri: "x" }] as never,
+        { activeSandboxBackend: "selfhosted" },
+      ),
+    );
     // Compute itself still follows the turn.
     expect(
       agentPromptResourcesFor(settings, [], { activeSandboxBackend: "none" }).managedSandbox,

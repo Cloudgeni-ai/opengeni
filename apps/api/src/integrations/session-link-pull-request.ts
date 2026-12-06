@@ -132,13 +132,6 @@ function allowFresh(caller: string | undefined): boolean {
   return true;
 }
 
-/** For tests: start with an empty cache. */
-export function resetSessionPullRequestCache(): void {
-  detailCache.clear();
-  freshByCaller.clear();
-  cacheBytes = 0;
-}
-
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)

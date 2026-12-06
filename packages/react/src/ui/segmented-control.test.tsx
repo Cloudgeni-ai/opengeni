@@ -114,6 +114,25 @@ describe("SegmentedControl", () => {
     }
   });
 
+  test("value null checks no option, and any option is one click away", async () => {
+    const changes: Mode[] = [];
+    const view = await render(
+      <SegmentedControl<Mode>
+        aria-label="Knowledge"
+        options={MODES}
+        value={null}
+        onValueChange={(value) => changes.push(value)}
+      />,
+    );
+    try {
+      expect(checkedLabels(view.container)).toEqual([]);
+      await act(async () => radios(view.container)[0]!.click());
+      expect(changes).toEqual(["automatic"]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("an option with a reason stays focusable, is described and can't be picked", async () => {
     const changes: string[] = [];
     const reason = "Acme Robotics hasn't assigned a Codex account to this workspace.";

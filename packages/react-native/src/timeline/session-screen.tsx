@@ -93,7 +93,12 @@ import {
   InteractiveAnswerProvider,
   type InteractiveAnswerStore,
 } from "@opengeni/react/interactive-answer-model";
-import { touchTargetSlop, TEXT_CONTROL_SLOP } from "./touch-target";
+import {
+  platformTouchGap,
+  platformTouchTarget,
+  touchTargetSlop,
+  TEXT_CONTROL_SLOP,
+} from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -146,6 +151,11 @@ export interface NativeSessionScreenProps extends Omit<
    * saved review. See `ApprovalStrip`'s `loadReview`.
    */
   loadReview?: ApprovalStripProps["loadReview"];
+  /**
+   * Whether several waiting actions offer Approve all (Decline all always
+   * shows). See `ApprovalStrip`'s `allowApproveAll`.
+   */
+  allowApproveAll?: ApprovalStripProps["allowApproveAll"];
   /** Reads the commands panel (the full client; omit to hide command details). */
   client?: ChatClient<OpenGeniClient> | undefined;
   /**
@@ -198,6 +208,7 @@ export function NativeSessionScreen({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  allowApproveAll,
   client,
   inChatConnect,
   models,
@@ -234,6 +245,7 @@ export function NativeSessionScreen({
               humanInputMessages={humanInputMessages}
               approvalMessages={approvalMessages}
               loadReview={loadReview}
+              allowApproveAll={allowApproveAll}
               client={client}
               inChatConnect={inChatConnect}
               models={models}
@@ -303,6 +315,7 @@ function SessionScreenBody({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  allowApproveAll,
   client,
   inChatConnect,
   models,
@@ -510,8 +523,12 @@ function SessionScreenBody({
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
                 <ActivityIndicator color={theme.colors["fg-muted"]} />
               </View>
-            ) : (
+            ) : timelineProps.emptyState !== undefined ? (
               timelineProps.emptyState
+            ) : (
+              // Never blank: a chat with nothing said yet (one whose only call ended
+              // before anyone spoke, say) reads as an empty conversation, as on the web.
+              <EmptyConversation />
             )
           }
           trailing={
@@ -693,6 +710,7 @@ function SessionScreenBody({
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
+                  allowApproveAll={allowApproveAll}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"
                       ? control.approve(id, undefined, answer)
@@ -761,6 +779,42 @@ function loadFailureMessage(error: Error | null, connectionFailed: string): stri
     return connectionFailed;
   }
   return error.message;
+}
+
+/** The built-in empty state; a host replaces it by passing its own `emptyState`. */
+function EmptyConversation() {
+  const theme = useNativeTimelineTheme();
+  const m = useNativeTimelineMessages();
+  return (
+    <View
+      accessible
+      accessibilityRole="summary"
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8, padding: 24 }}
+    >
+      <Icon scaleWithText name="messages-square" size={20} color={theme.colors["fg-muted"]} />
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: 15,
+          color: theme.colors.fg,
+          textAlign: "center",
+        }}
+      >
+        {m.emptyTitle}
+      </Text>
+      <Text
+        style={{
+          ...fontStyle(theme),
+          fontSize: 13,
+          lineHeight: 18,
+          color: theme.colors["fg-muted"],
+          textAlign: "center",
+        }}
+      >
+        {m.emptyBody}
+      </Text>
+    </View>
+  );
 }
 
 function LoadFailure({ message, onRetry }: { message?: string | undefined; onRetry: () => void }) {
@@ -1056,12 +1110,15 @@ export function AttachmentChips({
       ? attachments.remove(item.id)
       : onRemoveRestoredResource?.(item.restoredIndex);
   if (items.length === 0) return null;
+  // On Android a ✕'s 48 dp frame reaches 10 dp past its tile's corner; the
+  // next tile starts 8 dp beyond that (Material's spacing between targets).
+  const spaced = platformTouchGap() > 0;
   return (
     <View
       style={{
         flexDirection: "row",
         flexWrap: "wrap",
-        gap: 6,
+        gap: spaced ? REMOVE_FRAME_OVERHANG + platformTouchGap() : 6,
         paddingHorizontal: 12,
         paddingTop: 10,
       }}
@@ -1178,29 +1235,13 @@ export function AttachmentChips({
                   </View>
                 ) : null}
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
+              <RemoveAttachmentButton
+                placement="corner"
                 accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                   name: item.name,
                 })}
                 onPress={() => remove(item)}
-                hitSlop={touchTargetSlop(20)}
-                style={{
-                  position: "absolute",
-                  top: -6,
-                  right: -6,
-                  width: 20,
-                  height: 20,
-                  borderRadius: 10,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: c.fg,
-                  borderWidth: 1.5,
-                  borderColor: c["surface-1"],
-                }}
-              >
-                <Icon name="x" size={10} color={c.bg} />
-              </Pressable>
+              />
             </View>
           );
         }
@@ -1255,21 +1296,83 @@ export function AttachmentChips({
                 </Text>
               ) : null}
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            <RemoveAttachmentButton
+              placement="inline"
               accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                 name: item.name,
               })}
               onPress={() => remove(item)}
-              hitSlop={touchTargetSlop(28)}
-              style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
-            >
-              <Icon name="x" size={12} color={c["fg-subtle"]} />
-            </Pressable>
+            />
           </View>
         );
       })}
     </View>
+  );
+}
+
+/** The remove control's round mark, the same on a picture's corner and in a file's chip. */
+const REMOVE_MARK = 20;
+/** Where a picture's remove mark sits on Android: just inside its corner. */
+const REMOVE_CORNER_INSET = 4;
+/**
+ * How far a picture's 48 dp remove frame reaches past its tile on Android:
+ * half the frame, less the mark's half and its inset.
+ */
+const REMOVE_FRAME_OVERHANG = 48 / 2 - REMOVE_MARK / 2 - REMOVE_CORNER_INSET;
+
+/**
+ * Removes one draft attachment. One look for every kind: a small round mark
+ * on the surface colour with the border and a muted ×, sitting on a picture's
+ * corner or at the end of a file's chip, with a whole touch target centred on
+ * the mark (44 pt on iOS, 48 dp on Android). On iOS a picture's mark sits on
+ * its corner; on Android just inside it, so the larger frame stays clear of
+ * the next tile.
+ */
+function RemoveAttachmentButton({
+  placement,
+  accessibilityLabel,
+  onPress,
+}: {
+  placement: "corner" | "inline";
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const frame = placement === "corner" ? REMOVE_MARK : 28;
+  const spaced = platformTouchGap() > 0;
+  const corner = spaced ? REMOVE_CORNER_INSET : -6;
+  return (
+    <Pressable
+      testID="remove-attachment"
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      hitSlop={touchTargetSlop(frame, frame, platformTouchTarget())}
+      style={{
+        width: frame,
+        height: frame,
+        alignItems: "center",
+        justifyContent: "center",
+        ...(placement === "corner" ? { position: "absolute", top: corner, right: corner } : {}),
+      }}
+    >
+      <View
+        testID="remove-attachment-mark"
+        style={{
+          width: REMOVE_MARK,
+          height: REMOVE_MARK,
+          borderRadius: REMOVE_MARK / 2,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: c["surface-1"],
+          borderWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        <Icon name="x" size={12} color={c["fg-muted"]} />
+      </View>
+    </Pressable>
   );
 }
 

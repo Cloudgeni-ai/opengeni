@@ -49,10 +49,11 @@ const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
      class, created_ms, version, whole_epoch, lost";
 
 /// A host's row as read, with when the leader drained it while it does
-/// ([`HostRow::leader_drained_ms`]).
+/// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
+/// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
 const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
      changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
-     as leader_drained";
+     as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
 
 /// Whether the owner a sandbox write names, its parameter `param`, is
 /// lost: given up on, or not a host the store has (one given up on and
@@ -215,6 +216,7 @@ fn host_row(row: &Row) -> Result<HostRow> {
         restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
         changed: small(row.try_get("changed").map_err(corrupt)?)?,
         leader_drained_ms: optional(row, "leader_drained")?,
+        taken_back_ms: optional(row, "taken_back")?,
     })
 }
 
@@ -715,6 +717,10 @@ impl Store for PostgresStore {
 
     async fn drain_to_remove(&self, host: HostId, at_ms: u64) -> Result<bool> {
         self.drain_to_remove_now(host, at_ms).await
+    }
+
+    async fn take_back_slow(&self, host: HostId, at_ms: u64) -> Result<bool> {
+        self.take_back_slow_now(host, at_ms).await
     }
 
     async fn try_lead(&self) -> Result<Option<PostgresLead>> {

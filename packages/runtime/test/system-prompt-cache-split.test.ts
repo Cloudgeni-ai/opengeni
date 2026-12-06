@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
-import { allAgentCapabilities, type ResolvedAgentConfig } from "@opengeni/contracts";
+import {
+  allAgentCapabilities,
+  skillCatalogContextItem,
+  type ResolvedAgentConfig,
+} from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { inspectPersistentAgentInstructions } from "../src";
 import { buildAnthropicRequest } from "../src/anthropic-messages";
@@ -23,20 +27,13 @@ const agentConfig: ResolvedAgentConfig = {
 const provider = { anthropic: { cacheTtl: "5m" as const } } as never;
 const cache = { type: "ephemeral", ttl: "5m" };
 
-function instructions(
-  experiment: boolean,
-  governance: string,
-  extra: Record<string, unknown> = {},
-): string {
-  return inspectPersistentAgentInstructions(
-    testSettings({ sandboxBackend: "docker", experimentSystemPromptCacheSplit: experiment }),
-    {
-      agentConfig,
-      workspaceGovernance: `# Accepted Agent learning settings\n\nKnowledge: Review first.\n\n${governance}`,
-      codemodeAvailable: true,
-      ...extra,
-    },
-  ).composed;
+function instructions(governance: string, extra: Record<string, unknown> = {}): string {
+  return inspectPersistentAgentInstructions(testSettings({ sandboxBackend: "docker" }), {
+    agentConfig,
+    workspaceGovernance: `# Accepted Agent learning settings\n\nKnowledge: Review first.\n\n${governance}`,
+    codemodeAvailable: true,
+    ...extra,
+  }).composed;
 }
 
 function body(systemInstructions: string, input: ModelRequest["input"]) {
@@ -88,18 +85,18 @@ function breakpoints(request: any): any[] {
 
 afterEach(() => clearStableSystemPromptPrefixes());
 
-describe("system prompt cache split experiment", () => {
-  test("off: one system block with one breakpoint, as before", () => {
-    const prompt = instructions(false, "Workspace global policy: Answer in Norwegian.");
+describe("system prompt cache split", () => {
+  test("a prompt without a recorded prefix: one system block with one breakpoint", () => {
+    const prompt = "Unrecorded system prompt.";
     const request = body(prompt, firstTurn);
     expect(request.system).toEqual([{ type: "text", text: prompt, cache_control: cache }]);
     expect(request.tools[0].cache_control).toEqual(cache);
     expect(breakpoints(request)).toHaveLength(3);
   });
 
-  test("on: workspaces share a byte-identical stable block that ends with a breakpoint", () => {
-    const a = instructions(true, "Workspace global policy: Answer in Norwegian.");
-    const b = instructions(true, "Workspace global policy: Use metric units.");
+  test("workspaces share a byte-identical stable block that ends with a breakpoint", () => {
+    const a = instructions("Workspace global policy: Answer in Norwegian.");
+    const b = instructions("Workspace global policy: Use metric units.");
     const requestA = body(a, firstTurn);
     const requestB = body(b, firstTurn);
     expect(requestA.system).toHaveLength(2);
@@ -116,8 +113,8 @@ describe("system prompt cache split experiment", () => {
     expect(breakpoints(requestA)).toHaveLength(4);
   });
 
-  test("on: a later request stays within four breakpoints by dropping the tools one", () => {
-    const prompt = instructions(true, "Workspace global policy: Answer in Norwegian.");
+  test("a later request stays within four breakpoints by dropping the tools one", () => {
+    const prompt = instructions("Workspace global policy: Answer in Norwegian.");
     const request = body(prompt, laterTurn);
     expect(request.system[0].cache_control).toEqual(cache);
     expect(request.system[1].cache_control).toEqual(cache);
@@ -125,10 +122,10 @@ describe("system prompt cache split experiment", () => {
     expect(breakpoints(request)).toHaveLength(4);
   });
 
-  test("on: leading developer messages and the title directive stay in the tail", () => {
-    const prompt = instructions(true, "Workspace global policy: Answer in Norwegian.");
+  test("leading context channels and the title directive stay in the tail", () => {
+    const prompt = instructions("Workspace global policy: Answer in Norwegian.");
     const request = body(`${prompt} Title directive for the first call.`, [
-      { type: "message", role: "developer", content: "Skill index for this workspace." } as never,
+      skillCatalogContextItem("Skill index for this workspace.") as never,
       ...(firstTurn as never[]),
     ]);
     expect(request.system).toHaveLength(3);
@@ -139,9 +136,9 @@ describe("system prompt cache split experiment", () => {
     expect(breakpoints(request)).toHaveLength(4);
   });
 
-  test("on: the sandbox environment and turn attachments move after the stable prefix", () => {
-    const plain = instructions(true, "Policy.");
-    const withEnvironment = instructions(true, "Policy.", {
+  test("the sandbox environment and turn attachments move after the stable prefix", () => {
+    const plain = instructions("Policy.");
+    const withEnvironment = instructions("Policy.", {
       rig: { name: "prod-env-42", version: 3 },
       fileResourceDownloads: [{}],
     });
@@ -152,8 +149,8 @@ describe("system prompt cache split experiment", () => {
     expect(splitStableSystemPromptPrefix(plain)![0].startsWith(stable)).toBe(true);
   });
 
-  test("on: a sandbox-wrapped prompt splits after the deterministic SDK preamble", () => {
-    const prompt = instructions(true, "Policy.");
+  test("a sandbox-wrapped prompt splits after the deterministic SDK preamble", () => {
+    const prompt = instructions("Policy.");
     const wrapped = `Sandbox base.\n\n# Agent instructions\n\n${prompt}\n\n# Filesystem\n/workspace`;
     const [stable, tail] = splitStableSystemPromptPrefix(wrapped)!;
     expect(stable.startsWith("Sandbox base.\n\n# Agent instructions\n\n")).toBe(true);
@@ -161,10 +158,9 @@ describe("system prompt cache split experiment", () => {
     expect(tail).toEndWith("/workspace");
   });
 
-  test("on: legacy (no agent configuration) prompts split after the shared persona", () => {
+  test("legacy (no agent configuration) prompts split after the shared persona", () => {
     const settings = testSettings({
       sandboxBackend: "none",
-      experimentSystemPromptCacheSplit: true,
     });
     const legacy = (governance: string) =>
       inspectPersistentAgentInstructions(settings, { workspaceGovernance: governance }).composed;
@@ -174,13 +170,13 @@ describe("system prompt cache split experiment", () => {
     expect(a[1]).toContain("Policy A.");
   });
 
-  test("on: every chat of one agent shares a stable prefix through its instructions", () => {
+  test("every chat of one agent shares a stable prefix through its instructions", () => {
     const agent = "Answer every question as a pirate.";
-    const a = instructions(true, "Workspace global policy: Answer in Norwegian.", {
+    const a = instructions("Workspace global policy: Answer in Norwegian.", {
       agentInstructions: agent,
       sessionInstructions: "Session A",
     });
-    const b = instructions(true, "Workspace global policy: Use metric units.", {
+    const b = instructions("Workspace global policy: Use metric units.", {
       agentInstructions: agent,
       sessionInstructions: "Session B",
     });
@@ -191,7 +187,7 @@ describe("system prompt cache split experiment", () => {
     expect(tailA).toContain("Norwegian");
     expect(tailA).not.toContain(agent);
     // Another agent's chats share the platform prefix, not this agent's block.
-    const other = instructions(true, "Policy.", { agentInstructions: "Be terse." });
+    const other = instructions("Policy.", { agentInstructions: "Be terse." });
     const [stableOther] = splitStableSystemPromptPrefix(other)!;
     expect(stableOther).toEndWith("Be terse.");
     expect(
@@ -199,10 +195,9 @@ describe("system prompt cache split experiment", () => {
     ).toBe(true);
   });
 
-  test("on: a legacy agent chat with the shared persona extends the prefix through its instructions", () => {
+  test("a legacy agent chat with the shared persona extends the prefix through its instructions", () => {
     const settings = testSettings({
       sandboxBackend: "none",
-      experimentSystemPromptCacheSplit: true,
     });
     const legacy = (session: string) =>
       inspectPersistentAgentInstructions(settings, {
@@ -217,8 +212,8 @@ describe("system prompt cache split experiment", () => {
     expect(tailA).toContain("Session A");
   });
 
-  test("on: the Claude subscription billing block adds no breakpoint", () => {
-    const prompt = instructions(true, "Policy.");
+  test("the Claude subscription billing block adds no breakpoint", () => {
+    const prompt = instructions("Policy.");
     const request = body(prompt, laterTurn);
     applyClaudeCodeIdentity(
       request,
@@ -233,13 +228,8 @@ describe("system prompt cache split experiment", () => {
     expect(breakpoints(request)).toHaveLength(4);
   });
 
-  test("off: composing records nothing", () => {
-    const prompt = instructions(false, "Policy.");
-    expect(splitStableSystemPromptPrefix(prompt)).toBeUndefined();
-  });
-
-  test("on: caching off or a whitespace-only tail sends one block", () => {
-    const prompt = instructions(true, "Policy.");
+  test("caching off or a whitespace-only tail sends one block", () => {
+    const prompt = instructions("Policy.");
     const uncached = buildAnthropicRequest(
       {
         input: firstTurn,
@@ -260,7 +250,7 @@ describe("system prompt cache split experiment", () => {
   });
 
   test("a used prefix is refreshed and survives later records", () => {
-    const prompt = instructions(true, "Policy.");
+    const prompt = instructions("Policy.");
     const stable = splitStableSystemPromptPrefix(prompt)![0];
     for (let index = 0; index < 300; index += 1) {
       if (index % 50 === 0) expect(splitStableSystemPromptPrefix(prompt)![0]).toBe(stable);

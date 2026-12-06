@@ -72,6 +72,7 @@ import {
   claimSlackInteractionDelivery,
   claimSlackInteractionProgressDelivery,
   claimSlackInteractionInbox,
+  slackInteractionDeliveryOpen,
   closeSlackInteractionDelivery,
   completeSlackUserLinkAccessIfGranted,
   decodeSessionListCursor,
@@ -168,7 +169,9 @@ import {
   type SlackInteractionInboxEntry,
   type SlackInteractionTriggerKind,
   type SlackThreadContextMessage,
+  sessionListChangesFor,
 } from "@opengeni/db";
+import { startWakeablePump } from "../queue-wake-pump";
 import {
   acceptSessionUserMessage,
   agentMemoryAccess,
@@ -1807,6 +1810,14 @@ async function publishSlackAppHomeAccessView(
 }
 
 export async function drainSlackInteractionsOnce(deps: ApiRouteDeps): Promise<boolean> {
+  return (await drainSlackInboxOnce(deps)) || (await drainSlackDeliveryOnce(deps));
+}
+
+/** Claim and process one App Home refresh or inbox entry; false when none is due. */
+export async function drainSlackInboxOnce(
+  deps: ApiRouteDeps,
+  onRetryAt?: (at: Date) => void,
+): Promise<boolean> {
   const appHomeHolder = crypto.randomUUID();
   const refresh = await claimSlackAppHomeRefresh(deps.db, appHomeHolder, APP_HOME_LEASE_MS);
   if (refresh) {
@@ -1865,12 +1876,14 @@ export async function drainSlackInteractionsOnce(deps: ApiRouteDeps): Promise<bo
           errorCode: code,
         });
       } else {
+        const retryAt = new Date(Date.now() + slackDeliveryRetryMs(error, refresh.attemptCount));
         await releaseSlackAppHomeRefresh(deps.db, {
           refresh,
           claimHolderId: appHomeHolder,
           errorCode: code,
-          retryAt: new Date(Date.now() + slackDeliveryRetryMs(error, refresh.attemptCount)),
+          retryAt,
         });
+        onRetryAt?.(retryAt);
       }
     }
     return true;
@@ -1908,17 +1921,26 @@ export async function drainSlackInteractionsOnce(deps: ApiRouteDeps): Promise<bo
           errorCode: code,
         });
       } else {
+        const retryAt = new Date(Date.now() + slackDeliveryRetryMs(error, entry.attemptCount));
         await releaseSlackInteractionInbox(deps.db, {
           entry,
           claimHolderId: holder,
           errorCode: code,
-          retryAt: new Date(Date.now() + slackDeliveryRetryMs(error, entry.attemptCount)),
+          retryAt,
         });
+        onRetryAt?.(retryAt);
       }
     }
     return true;
   }
+  return false;
+}
 
+/** Claim one Slack thread with a chat answer to post and post it; false when none is due. */
+export async function drainSlackDeliveryOnce(
+  deps: ApiRouteDeps,
+  onRetryAt?: (at: Date) => void,
+): Promise<boolean> {
   const deliveryHolder = crypto.randomUUID();
   const interaction = await claimSlackInteractionDelivery(
     deps.db,
@@ -1942,57 +1964,103 @@ export async function drainSlackInteractionsOnce(deps: ApiRouteDeps): Promise<bo
         errorCode,
       }).catch(() => undefined);
     } else {
+      const retryAt = new Date(
+        Date.now() + slackDeliveryRetryMs(error, interaction.deliveryAttemptCount),
+      );
       await deferSlackInteractionDelivery(deps.db, {
         ...interaction,
         claimHolderId: deliveryHolder,
-        retryAt: new Date(
-          Date.now() + slackDeliveryRetryMs(error, interaction.deliveryAttemptCount),
-        ),
+        retryAt,
         errorCode,
       }).catch(() => undefined);
+      onRetryAt?.(retryAt);
     }
   }
   return true;
 }
 
+/** How long the answer pump waits before asking again for an unavailable open-thread check. */
+const OPEN_CHECK_RETRY_MS = 10 * 60_000;
+
 export function startSlackInteractionPump(
   deps: ApiRouteDeps,
   options: { intervalMs?: number; maxPerTick?: number } = {},
 ): () => void {
-  let stopped = false;
-  let running = false;
-  const intervalMs = Math.max(250, options.intervalMs ?? 1_000);
   const maxPerTick = Math.max(1, Math.min(50, options.maxPerTick ?? 10));
-  const tick = async () => {
-    if (stopped || running) return;
-    running = true;
-    try {
-      for (let index = 0; index < maxPerTick; index += 1) {
-        if (!(await drainSlackInteractionsOnce(deps))) break;
-      }
-    } catch (error) {
-      // A failed claim (for example a database connection terminated during a
-      // deploy drain) leaves every durable interaction pending; the next tick
-      // retries it. It must never escape as an unhandled rejection, which the
-      // API fatal boundary turns into a process exit.
-      try {
-        deps.observability?.error("Slack interaction delivery claim failed", {
-          errorClass: error instanceof Error ? error.name : "SlackInteractionPumpError",
-          errorCode: safeErrorCode(error),
-          origin: "api",
-        });
-      } catch {
-        // An observer failure must not turn a recovered tick into a crash.
-      }
-    } finally {
-      running = false;
-    }
+  const intervalMs = Math.max(250, options.intervalMs ?? 1_000);
+  const source = sessionListChangesFor(deps.db);
+  // Until the open-thread check is granted (see migration 1711) the answer
+  // pump claims every second; it asks again now and then.
+  let openCheckUnavailableUntil = 0;
+  const threadOpen = async (): Promise<boolean> => {
+    if (Date.now() < openCheckUnavailableUntil) return true;
+    const open = await slackInteractionDeliveryOpen(deps.db);
+    if (open === null) openCheckUnavailableUntil = Date.now() + OPEN_CHECK_RETRY_MS;
+    return open ?? true;
   };
-  const timer = setInterval(() => void tick(), intervalMs);
-  void tick();
+  const claimFailed = (error: unknown) => {
+    // A failed claim (for example a database connection terminated during a
+    // deploy drain) leaves every durable interaction pending; the next tick
+    // retries it. It must never escape as an unhandled rejection, which the
+    // API fatal boundary turns into a process exit.
+    try {
+      deps.observability?.error("Slack interaction delivery claim failed", {
+        errorClass: error instanceof Error ? error.name : "SlackInteractionPumpError",
+        errorCode: safeErrorCode(error),
+        origin: "api",
+      });
+    } catch {
+      // An observer failure must not turn a recovered tick into a crash.
+    }
+    return true;
+  };
+  // Inbox entries and App Home refreshes: when idle it waits for the
+  // database's hint that one was queued (see `startWakeablePump`).
+  const stopInbox = startWakeablePump({
+    queues: ["slack_interaction", "slack_app_home"],
+    source,
+    intervalMs,
+    pass: async (context) => {
+      let drained = 0;
+      try {
+        while (
+          drained < maxPerTick &&
+          (await drainSlackInboxOnce(deps, (at) => context.retryAt(at)))
+        ) {
+          drained += 1;
+        }
+        return drained > 0;
+      } catch (error) {
+        return claimFailed(error);
+      }
+    },
+  });
+  // Chat answers to post in Slack threads. An answer becomes due when the
+  // chat writes an event, which sends no hint, so while any thread is open
+  // this claims every interval, as before; it waits for a hint (a thread
+  // opening) only when no thread is open.
+  const stopDelivery = startWakeablePump({
+    queues: ["slack_delivery"],
+    source,
+    intervalMs,
+    pass: async (context) => {
+      let drained = 0;
+      try {
+        while (
+          drained < maxPerTick &&
+          (await drainSlackDeliveryOnce(deps, (at) => context.retryAt(at)))
+        ) {
+          drained += 1;
+        }
+        return drained > 0 || (await threadOpen());
+      } catch (error) {
+        return claimFailed(error);
+      }
+    },
+  });
   return () => {
-    stopped = true;
-    clearInterval(timer);
+    void stopInbox();
+    void stopDelivery();
   };
 }
 

@@ -34,6 +34,7 @@ import {
   transcriptNeedsCredits,
   transcriptUnrecordedMarks,
   unrecordedMarkText,
+  uploadWait,
 } from "../src/recordings-model";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -219,6 +220,36 @@ describe("meeting status", () => {
     expect(here("failed", { finalized: true, pendingChunks: 0 })).toBe("transcribing");
   });
 
+  test("audio waiting here is offline only when it is, and otherwise online but refused for now", () => {
+    // The browser says it is offline.
+    expect(uploadWait(upload(), false)).toBe("offline");
+    // Online, but nothing answered the last attempt (the API couldn't be reached).
+    expect(
+      uploadWait(upload({ retryingAfterError: "Failed to fetch", retryingWhileOnline: false })),
+    ).toBe("offline");
+    // Online and storage refused it, with an HTTP answer or by turning this page away.
+    expect(
+      uploadWait(
+        upload({
+          retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+          retryingWhileOnline: true,
+        }),
+      ),
+    ).toBe("blocked");
+    expect(
+      uploadWait(upload({ retryingAfterError: "Failed to fetch", retryingWhileOnline: true })),
+    ).toBe("blocked");
+    // Without word on what answered, the browser's online is believed.
+    expect(uploadWait(upload({ retryingAfterError: "Failed to fetch" }))).toBe("blocked");
+    // Uploading normally, or done.
+    expect(uploadWait(upload())).toBeNull();
+    expect(uploadWait(upload({ finalized: true }), false)).toBeNull();
+    expect(
+      uploadWait(upload({ failed: { code: "not_found", message: "Not found" } }), false),
+    ).toBeNull();
+    expect(uploadWait(null)).toBeNull();
+  });
+
   test("another meeting, or no recorder, is left to the server's state", () => {
     expect(meetingHereStatus(null, "r1")).toBeNull();
     expect(
@@ -354,6 +385,9 @@ describe("fixing a failed transcript", () => {
     expect(transcriptErrorText("allowance_exhausted")).toContain("allowance");
     expect(transcriptErrorText("monthly_model_cost_limit")).toContain("monthly spending limit");
     expect(transcriptErrorText("timed_out")).toContain("took too long");
+    expect(transcriptErrorText("superseded")).toBe(
+      "Replaced by a newer transcript before it finished.",
+    );
     expect(transcriptErrorText("policy_blocked")).toContain("policy");
   });
 });

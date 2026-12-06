@@ -11,6 +11,7 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
 
@@ -38,6 +39,8 @@ let client: DbClient | null = null;
 let app: Hono | null = null;
 /** The model id the fake provider answers with, as Azure reports a deployment's base model. */
 let reportedModel: string | undefined;
+/** The setup requests the API sent: URL and Authorization header. */
+const checks: { url: string; authorization: string | null }[] = [];
 const signedIn = new Map<string, { authSessionId: string; userId: string; email: string }>();
 
 function fullApp(): Hono {
@@ -60,13 +63,18 @@ function fullApp(): Hono {
     objectStorage: null,
     documentIndexer: { indexDocument: noop },
     getDocumentServices: () => ({}) as never,
-    directModelFetch: (async () =>
-      Response.json({
+    directModelFetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      checks.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      return Response.json({
         status: "completed",
         output: [],
         choices: [{ message: { role: "assistant", content: "OK" } }],
         ...(reportedModel === undefined ? {} : { model: reportedModel }),
-      })) as unknown as typeof fetch,
+      });
+    }) as unknown as typeof fetch,
     managedAuth: {
       api: {
         getSession: async ({ headers }: { headers: Headers }) => {
@@ -126,6 +134,7 @@ async function call(
       "content-type": "application/json",
       origin: ORIGIN,
       "sec-fetch-site": "same-origin",
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -271,5 +280,66 @@ describe.skipIf(!realDb)("workspace model key prices", () => {
     expect(bases.status).toBe(200);
     expect(bases.json.priceBasisModelIds).toEqual(connectedModelPriceBasisModelIds(settings));
     expect(bases.json.priceBasisModelIds).toContain("gpt-6-astra");
+  });
+
+  test("an OpenAI-compatible key is optional; a hosted deployment refuses a localhost URL", async () => {
+    const keyless = (baseUrl: string, credential: Record<string, unknown>) =>
+      call(owner, "POST", `/v1/workspaces/${owner.workspaceId}/connections`, {
+        providerDomain: new URL(baseUrl).hostname,
+        kind: "api_key",
+        subjectId: null,
+        credential,
+        grantedScopes: [],
+        metadata: {
+          credentialRole: "direct_openai_compatible",
+          credentialLabel: "Local",
+          directModelProvider: { provider: "openai_compatible", model: "llama3.2", baseUrl },
+        },
+        operationId: crypto.randomUUID(),
+        verifyModelAccess: true,
+      });
+    checks.length = 0;
+    const created = await keyless("https://open-models.example.com/v1", {});
+    expect(created.status).toBe(201);
+    const empty = await keyless("https://open-models.example.com/v1", { apiKey: "" });
+    expect(empty.status).toBe(201);
+    // The reserved no-key marker is not a key.
+    const marker = await keyless("https://open-models.example.com/v1", {
+      apiKey: " opengeni:no-api-key ",
+    });
+    expect(marker.status).toBe(422);
+    // The setup checks and model listing reads carry no Authorization header.
+    expect(checks.filter((check) => check.url.endsWith("/chat/completions"))).toHaveLength(2);
+    expect(checks.every((check) => check.authorization === null)).toBe(true);
+    const sent = checks.length;
+
+    const saved = { ...settings };
+    Object.assign(settings, {
+      environment: "production",
+      integrationsAllowPrivateNetworkTargets: false,
+    });
+    try {
+      const refused = await keyless("http://localhost:11434/v1", {});
+      expect(refused.status).toBe(422);
+      expect(JSON.stringify(refused.json)).toContain(
+        "localhost and private addresses mean our network, not yours",
+      );
+      Object.assign(settings, { integrationsAllowPrivateNetworkTargets: true });
+      const selfHosted = await keyless("http://localhost:11434/v1", {});
+      expect(selfHosted.status).toBe(201);
+    } finally {
+      Object.assign(settings, {
+        environment: saved.environment,
+        integrationsAllowPrivateNetworkTargets: saved.integrationsAllowPrivateNetworkTargets,
+      });
+    }
+    // Only the self-hosted request reached the endpoint.
+    expect(checks[sent]).toEqual({
+      url: "http://localhost:11434/v1/chat/completions",
+      authorization: null,
+    });
+    expect(
+      checks.slice(sent).every((check) => check.url.startsWith("http://localhost:11434/")),
+    ).toBe(true);
   });
 });

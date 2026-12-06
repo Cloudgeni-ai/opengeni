@@ -275,15 +275,17 @@ command it started may have finished or, on a provider that keeps a
 disconnected command running, may still run untracked, like any process the
 agent started in the background; the replacement attempt is told its previous
 execution stopped before it finished and reads the workspace as it is. Setup
-runs again on the box before any model work. A worker-shutdown attempt then
-quiesces through the ordinary receipt transaction in the same call; a
-worker-death attempt needs no receipt, so that call reports `stale`. Either
+runs again on the box before any model work. The attempt then quiesces
+through the ordinary receipt transaction in the same call, a worker-death
+(`lease_lost_recoverable`) attempt as well as a worker-shutdown one (a
+paused session parks idle there). Either
 way the settlement enqueues a session workflow wake
 (`exited_worker_admissions_settled`), so the workflow run that is about to
 close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
 the quiescence-receipt wake repair wakes a recovering session whose attempt
-closed more than two minutes ago and that had no wake for ten minutes.
+closed more than two minutes ago and that had no wake for two minutes,
+including a worker death (migration 1724).
 
 Everything else keeps today's gate: Pause and Steer closures and cancellation,
 whose replacement attempt resumes the same box; a closure still inside the
@@ -659,6 +661,14 @@ peer events inert. Failed preparation leaves the old healthy peer active;
 recovery uses bounded backoff and terminal conflicts permanently stop its retry
 loop. Stop, reload without owner proof, and concurrent timer/network failure
 all abort pending negotiation and release peers, timers, media, and playback.
+A due proactive rotation waits for a quiet moment instead of cutting the voice
+off: the voice is not speaking, no reply audio is playing (transport-buffered
+playback, or received WebRTC audio energy), every update sent to the connection
+is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
+minutes after it fell due (twenty minutes into the connection by default),
+which stays well inside the shortest documented provider session lifetime
+(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
+peer is never deferred.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -759,11 +769,21 @@ that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
 Opengeni. Pinned V3 exposes no provider receipt for either append event, so
-provider sends remain at-least-once: a live
-bridge suppresses repeat sends only within that generation after a full local
-send, while a browser crash or connection rotation replays the same durable row
-and may repeat an ambiguous provider append. Stale connection identities cannot
-advance even the client-delivery ACK. No child session, fork, handoff framework,
+the bridge records provider delivery (`providerAckedAt`) itself: a row fully
+handed to an open event channel counts as delivered once that connection
+stayed healthy (channel open, nothing buffered, transport reporting connected)
+for five seconds after the send. The record rides the next ledger sync with the
+receipt ACK, and a planned rotation flushes it before the replacement is
+claimed. Connection claims and later syncs select only rows without that
+record, so a replacement provider conversation is never sent what an earlier
+connection of the mode delivered; its startup context (session history and the
+recent voice transcript) already carries that. A row sent into a connection
+that fails within the confirmation window, a partially sent row, or a delivery
+the browser could not record before the connection ended stays unrecorded and
+reaches the next connection once, so delivery remains at-least-once across
+connection loss. A live bridge also suppresses repeat sends within its own
+generation. Stale connection identities cannot advance either ACK. No child
+session, fork, handoff framework,
 or after-commit admission loop exists.
 
 Every accepted turn also carries one immutable `TurnInitiator`. Human/API
@@ -1135,8 +1155,8 @@ unchanged.
   The legacy composer places it after those directives, or right after the
   persona when governance is rendered in the prompt. The layer ends the
   stable system-prompt prefix when only the shared persona and directives
-  precede it, so with `experimentSystemPromptCacheSplit` on and the
-  deployment persona every chat of one agent shares a cached prefix.
+  precede it, so with the deployment persona every chat of one agent shares a
+  cached prefix.
 - **Edits.** Before building the agent, the worker compares the agent's
   current revision with what the model already reads: the newest
   `<opengeni_agent_instructions>` developer item, or without one the system
@@ -1601,7 +1621,8 @@ hints remain a lower bound. Subscription capacity waits retain their separate
 workflow jitter. Worker-owned main, compaction and title clients disable hidden
 OpenAI SDK retries before client resolution; the durable worker recovery budget
 owns retries. Standalone runtime clients retain `openaiMaxRetries`.
-An exhausted API-key provider quota is not a rate limit and is never retried:
+An exhausted API-key provider quota is not a rate limit and never spends the
+ordinary provider-recovery retry budget:
 a daily or monthly allowance (OpenRouter `free-models-per-day`, requests or
 tokens per day), a used-up quota (`insufficient_quota`, "exceeded your current
 quota", a reached usage limit), an account out of credits (HTTP 402,
@@ -1609,7 +1630,18 @@ quota", a reached usage limit), an account out of credits (HTTP 402,
 provider retry hint exceeds 15 minutes fails the turn at once with
 `provider_quota_exhausted`, `retryable: false`, a `quotaScope` of `daily`,
 `monthly`, `credits` or `quota`, plain-language copy, and the provider text as
-`detail`. Ordinary short limits stay `provider_rate_limited` and retryable: an
+`detail`. An ordinary chat's definitive `credits` refusal instead parks its
+exact accepted turn on the same durable, named capacity waiter as a pinned
+subscription. It notifies the owner (or the parent of a worker) once, holds new
+inputs in the queue and keeps the input the turn already owns attached to that
+nonterminal turn. Changing the chat's model releases the waiter. An API-key
+route with no common balance probe uses the waiter's existing timer and
+false-resumption backoff to try the blocked request itself, without making a
+separate paid probe, changing models or purchasing credit. Daily and monthly
+quotas and ambiguous transport failures do not enter this wait.
+During a rolling deploy an older worker cannot claim a parked API-credit turn
+or its exact recheck; the claim transaction rolls back before it can take input.
+Ordinary short limits stay `provider_rate_limited` and retryable: an
 explicit per-minute window (including snake_case metric ids such as Vertex
 `requests_per_minute_per_project`), quota wording whose provider retry hint is at
 most 60 s (Gemini reports per-minute limits with the same "exceeded your current
@@ -1743,6 +1775,46 @@ clears, and the state-derived predicate rediscovers the session as soon as it
 does. A paused turn whose projection still says `recovering` stays
 discoverable; its repair wake (`cancellation-wait` peek) runs the DB-only
 projection settlement that parks it idle, after which it leaves the inventory.
+Migration 1724 extends the inventory and its scoped recheck to worker deaths:
+attempts closed `lease_lost_recoverable` after the heartbeat timeout. Their
+dead worker writes no receipt, and when it left a sandbox request open the
+reconciliation right after the closure answers `pending` (the request can be
+settled only after the worker's process-exit deadline), so the workflow
+closed and nothing woke the session again: it showed `recovering` forever,
+also after Pause. Now the repair wakes it after the close grace; the
+reconciliation settles the request, writes the attempt's receipt like a
+worker-shutdown one, and then admits the same turn again, or under Pause
+parks the session idle (`paused_recovery_settled`) for Resume. The inventory
+applies a quiesced turn's pause and blocker filters to a worker death even
+before its receipt, and the scoped repair wakes it only when the peek routes
+it to that reconciliation or to admission; one waiting on its own blocker is
+woken by that blocker's clearing. A late worker whose fenced activity drains after
+the heartbeat timeout may also write its own attempt's receipt, the same
+drain-backed receipt an interrupted attempt writes. A worker death the
+repair finds is resumed only while recent: within
+`workerLossResumeWindowMs` of its close, which is the turn worker's
+process-exit deadline (the same one the reconciliation applies) plus
+`WORKER_LOSS_RESUME_WINDOW_MS`, 15 minutes (the longest backoff any recovery
+may request). After that deadline a normal worker death resumes within the
+close grace and the wake quiet window. `closed_at` is written when the
+heartbeat-timeout recovery runs, so an outage of the workers that detect the
+loss does not count. A turn-worker backlog longer than the window does: a
+resume still waiting for a turn worker then stops like any other expired
+loss, by design of the rule. Only the
+repair applies the window, to an unpaused loss that nothing else resumed:
+Pause, Resume and blocker waits resume through their own wakes and never
+count against it, and a paused one still parks idle for Resume. An expired
+loss is not run again. With nothing left to settle, the repair stops it
+directly (`stopExpiredWorkerLoss`, failed with code `worker_lost` and the
+person-facing reason "Stopped: this reply was cut off too long ago to
+resume…"), without a wake that a worker of the previous release could claim.
+One whose dead worker's requests are still open gets the
+`workerLossResumeExpired` turn marker and its wake; the reconciliation
+settles the requests and the claim then stops the turn the same way. The
+person continues by sending a message, and a parent gets the ordinary
+failed-child notice. This stops chats stranded before the repair shipped
+instead of rerunning them. The backlog gauges above still count only
+`interrupted_recoverable` closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private
@@ -3150,7 +3222,7 @@ original tool call, while an explicitly short yield or a command still running
 after the requested window returns the retained session id. Empty internal
 polls use the exact process-control route and never create another model turn or
 workspace mutation admission. The requested window is honored up to 4 minutes
-(10 seconds when omitted; settings.experimentCutPolling, on by default)
+(10 seconds when omitted)
 so a build or test run the model asked to wait for returns its terminal result
 in one tool call instead of repeated empty `write_stdin` polls. The ceiling stays
 under the 5-minute Claude prompt-cache TTL. So a dev server, watcher, tail or
@@ -3158,8 +3230,7 @@ REPL does not hold the turn for minutes, the call still returns once output it
 produced has been quiet for 5 seconds after the ordinary 30-second window, or
 after 2 seconds when that output ends in an input prompt
 (`looksLikeInputPrompt`). A call that produced no output waits for exit or its
-requested window. While cut polling and the lean schema
-(settings.experimentOutputCost) are both on, an `exec_command` without a TTY
+requested window. An `exec_command` without a TTY
 that the model did not mark `background: true` waits at least 60 seconds
 (`COMMAND_FINISH_FLOOR_MS`) however short a wait it asked for, still returning
 the moment the command exits; when the requested wait is that short, its
@@ -3170,12 +3241,11 @@ a second or less and then poll the handle with `command_read`, although most
 such commands finish within a minute. Servers, watchers and deliberate parallel
 runs pass `background: true` (or use a TTY) to keep the requested short wait;
 the turn-cancellation layer removes the flag before the SDK and providers see
-the arguments. The floor applies only where the schema offers `background`
-(`finishFloor`), so `OPENGENI_EXPERIMENT_OUTPUT_COST=false` or
-`OPENGENI_EXPERIMENT_CUT_POLLING=false` keeps the requested wait, and the
-latter also restores the 30-second cap. Connected Machine (op-stream) commands
-are sent the effective wait as their requested yield (the floor, or the
-30-second cap when cut polling is off) and cap it at 60 seconds
+the arguments. The floor applies wherever the turn-cancellation layer is
+installed. Connected Machine (op-stream) commands
+are sent the effective wait as their requested yield (for a non-TTY foreground
+call, the larger of the requested wait and the 60-second floor; otherwise the
+requested wait) and cap it at 60 seconds
 (`SELFHOSTED_BACKGROUND_MAX_YIELD_MS`, equal to the floor), so a command that
 ends within a minute returns in the same call there too. The machine waits that
 window in one block; when a Steer is waiting, the turn ends the block early
@@ -3192,8 +3262,7 @@ operations have no early yield yet.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
-`max_output_tokens` (settings.experimentOutputCost, on by default;
-`OPENGENI_EXPERIMENT_OUTPUT_COST=false` restores the strict SDK schema). An
+`max_output_tokens`. An
 omitted `login`, `tty` or `yield_time_ms` is filled with `false`, `false` and
 `10000` before every inner layer, so execution matches the values models chose
 under the strict schema; `shell` and `workdir` keep their absent meaning.
@@ -4228,8 +4297,7 @@ may still arrive once; delivered history and earlier running tool receipts remai
 unchanged. Observation happens while serving the read, without a separate
 worker-history delivery handshake; a crash between observation and receipt
 preservation is an accepted tradeoff.
-A running turn also delivers results itself (`settings.experimentCutPolling`,
-on by default). After each function tool or hosted `apply_patch` edit the
+A running turn also delivers results itself. After each function tool or hosted `apply_patch` edit the
 worker takes the session's still-pending command results, oldest first, each
 that fits the room the tool's own output leaves in the model's tool-output
 budget (at most 16 KiB; nothing below 1 KiB, so a large tool output never has

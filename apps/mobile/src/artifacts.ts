@@ -2,12 +2,14 @@ import type { OpenGeniText } from "@opengeni/react/messages";
 import { relativeTimeLabel } from "@opengeni/react/session-list-model";
 import {
   openGeniConsolePath,
+  parseOpenGeniLink,
   type AccessContext,
   type ArtifactCatalogItem,
   type ArtifactCatalogKind,
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
+import { parseAppLink, workspacePagePath } from "@opengeni/sdk/app-links";
 import type { SFSymbol } from "sf-symbols-typescript";
 
 /*
@@ -114,13 +116,14 @@ export function viewerMode(kind: ArtifactCatalogKind): ArtifactViewerMode {
 }
 
 /**
- * The web app's chromeless page the viewer shows a Site or an editable
- * artifact in (the app draws the header). Images and files are drawn natively.
- * `page` opens a Site at one of its own pages (a sidebar link's path).
+ * The web app's chromeless page the viewer shows a Site, an editable artifact
+ * or an HTML file in (the app draws the header). An HTML file shows as its
+ * page, in the web app's sandboxed frame. Images and other files are drawn
+ * natively. `page` opens a Site at one of its own pages (a sidebar link's path).
  */
 export function nativeViewPath(
   workspaceId: string,
-  item: Pick<ArtifactCatalogItem, "kind" | "id">,
+  item: Pick<ArtifactCatalogItem, "kind" | "id" | "contentType" | "filename">,
   page?: string | undefined,
 ): string | null {
   const ws = encodeURIComponent(workspaceId);
@@ -130,7 +133,43 @@ export function nativeViewPath(
     return `/native-view/workspaces/${ws}/sites/${id}${at ? `?page=${encodeURIComponent(at)}` : ""}`;
   }
   if (isEditableKind(item.kind)) return `/native-view/workspaces/${ws}/artifacts/editable/${id}`;
+  if (item.kind === "file" && isHtmlFile(item.contentType, item.filename))
+    return `/native-view/workspaces/${ws}/artifacts/files/${id}`;
   return null;
+}
+
+/**
+ * What the web app's file view posts to the web view once it has mounted
+ * (`NATIVE_FILE_VIEW_READY` in @opengeni/react's retained-artifact route). A
+ * server from before that page shows its not-found page and never posts it.
+ */
+export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
+
+/**
+ * Whether a web view message is the file view's readiness, from the console
+ * page itself (a sandboxed page in its frame reports another origin).
+ */
+export function isNativeFileViewReady(
+  baseUrl: string,
+  message: { url: string; data: string },
+): boolean {
+  try {
+    if (new URL(message.url).origin !== new URL(baseUrl).origin) return false;
+    return (JSON.parse(message.data) as { type?: unknown } | null)?.type === NATIVE_FILE_VIEW_READY;
+  } catch {
+    return false;
+  }
+}
+
+/** An HTML page, by its type or, for an untyped file, its name. */
+export function isHtmlFile(
+  contentType: string | null | undefined,
+  filename: string | null | undefined,
+): boolean {
+  const essence = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  if (essence === "text/html") return true;
+  // As the web viewer classifies it (retainedPreviewKind).
+  return essence === "application/octet-stream" && /\.html?$/iu.test(filename ?? "");
 }
 
 /** Inside the viewer's web page: same-origin pages stay; other addresses open outside. */
@@ -146,6 +185,29 @@ export function viewerKeepsNavigation(
   } catch {
     return false;
   }
+}
+
+/**
+ * Where the app shows a workspace page the viewer's page navigates to (an
+ * app's "Open chat", a link to another Site or a file), so the web app never
+ * loads inside the viewer: chats and workspaces on the app's own screens,
+ * Sites and files in the viewer, any other workspace page on the web. These
+ * are the pages the web and desktop apps open in place (`workspacePagePath`).
+ * Null for anything else, which the viewer handles as before. `from` is the
+ * chat the viewer was opened from, kept for the viewer this opens.
+ */
+export function viewerLinkDestination(
+  baseUrl: string,
+  request: { url: string; isTopFrame?: boolean | undefined },
+  from?: string | undefined,
+): { kind: "app" } | { kind: "viewer"; path: string } | { kind: "web" } | null {
+  if (request.isTopFrame === false) return null;
+  const path = workspacePagePath(request.url, baseUrl);
+  if (!path) return null;
+  if (parseAppLink(request.url)) return { kind: "app" };
+  const target = parseOpenGeniLink(new URL(request.url).pathname);
+  const params = target ? viewerParamsForLink(target, "") : null;
+  return params ? { kind: "viewer", path: viewerPath({ ...params, from }) } : { kind: "web" };
 }
 
 /**
@@ -196,19 +258,62 @@ export function viewerPath(params: {
   return `/artifact/${encodeURIComponent(params.id)}?${query.toString()}`;
 }
 
-/** Original-format download, by kind. Documents and presentations have no exporter yet. */
-export function downloadFormat(item: Pick<ArtifactCatalogItem, "kind" | "versionId">) {
+/**
+ * The Office files to offer when the server doesn't say (`exportFormats` is
+ * absent, an older server): spreadsheets as XLSX only, as before. A server
+ * that reports `exportFormats` decides per artifact.
+ */
+export const SERVED_EXPORT_FORMAT: Partial<Record<EditableKind, "xlsx" | "docx" | "pptx">> = {
+  spreadsheet: "xlsx",
+};
+
+const OFFICE_FORMAT: Record<EditableKind, "xlsx" | "docx" | "pptx"> = {
+  document: "docx",
+  spreadsheet: "xlsx",
+  presentation: "pptx",
+};
+
+export type DownloadFormat = "html" | "original" | "xlsx" | "docx" | "pptx";
+
+/**
+ * Download format, by kind: a Site's page as HTML, an image or file as itself,
+ * an editable artifact as its Office file. Office export needs the
+ * deployment's exporter (`canExport`, the client configuration's
+ * `artifactExport`), as the web's Download does, and only offers what the
+ * server reports it can make for this artifact (`exportFormats`).
+ */
+export function downloadFormat(
+  item: Pick<ArtifactCatalogItem, "kind" | "versionId" | "exportFormats">,
+  canExport = true,
+): DownloadFormat | null {
   switch (item.kind) {
     case "site":
-      return item.versionId ? ("html" as const) : null;
+      return item.versionId ? "html" : null;
     case "image":
     case "file":
-      return "original" as const;
+      return "original";
+    case "document":
     case "spreadsheet":
-      return "xlsx" as const;
-    default:
-      return null;
+    case "presentation": {
+      if (!canExport) return null;
+      if (!item.exportFormats) return SERVED_EXPORT_FORMAT[item.kind] ?? null;
+      const office = OFFICE_FORMAT[item.kind];
+      return item.exportFormats.includes(office) ? office : null;
+    }
   }
+}
+
+/** A file name from a title: no path characters, a sensible length, the extension once. */
+export function downloadFilename(title: string, extension: string): string {
+  const base = title
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, " ")
+    .replace(/^[\s.]+/u, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 80);
+  const ext = extension.replace(/^\./u, "").toLowerCase();
+  if (!ext) return base || "download";
+  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base || "download"}.${ext}`;
 }
 
 /**
@@ -256,6 +361,8 @@ export function artifactMenu(
     fromSessionId?: string | null | undefined;
     /** Pin state is known (it comes from the list, not every link). */
     pinKnown: boolean;
+    /** The deployment exports Office files (its client configuration's `artifactExport`). */
+    canExport?: boolean | undefined;
   },
 ): ArtifactMenuItem[] {
   const can = (permission: string) => {
@@ -287,7 +394,7 @@ export function artifactMenu(
       section: "open",
     });
   menu.push({ id: "copy-link", title: "Copy link", symbol: "link", section: "share" });
-  if (downloadFormat(item))
+  if (downloadFormat(item, options.canExport !== false))
     menu.push({
       id: "download",
       title: "Download",

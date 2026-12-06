@@ -444,6 +444,130 @@ describe("published HTML artifacts", () => {
     }
   });
 
+  it("gives a frame the browser re-created (moved in the DOM) its page again, never an empty frame host", async () => {
+    jest.useFakeTimers();
+    configureContentHosting({ htmlFrameHost: "http://127.0.0.1:9" });
+    const preview = await mountInlinePreview();
+    try {
+      const frame = () => preview.container.querySelector("iframe")!;
+      const rendered: unknown[] = [];
+      const hostWindow = () => {
+        const win = { postMessage: (data: unknown) => rendered.push({ win, data }) };
+        Object.defineProperty(frame(), "contentWindow", { configurable: true, value: win });
+        return win;
+      };
+      let host = hostWindow();
+      const fromFrame = async (type: string) =>
+        act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: { type, version: HTML_FRAME_HOST_VERSION },
+              origin: "null",
+              source: host as unknown as Window,
+            }),
+          );
+        });
+      const renders = () =>
+        rendered.filter(
+          (entry) =>
+            (entry as { data: { type?: string } }).data.type === HTML_FRAME_HOST_MESSAGE.render,
+        );
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.ready);
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.loaded);
+      expect(renders()).toHaveLength(1);
+      expect(preview.loading() === null).toBe(true);
+
+      // The timeline moves the message: same iframe element, new window, the
+      // frame host loading again.
+      host = hostWindow();
+      await act(async () => preview.fireLoad(frame()));
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.ready);
+      expect(renders()).toHaveLength(2);
+      expect((renders()[1] as { win: unknown }).win).toBe(host);
+      expect(
+        (renders()[1] as { data: { html: string } }).data.html.includes("<div>chart</div>"),
+      ).toBe(true);
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.loaded);
+      await act(async () => jest.advanceTimersByTime(HTML_FRAME_HOST_READY_GRACE_MS * 2));
+      expect(preview.failure() === null).toBe(true);
+      // Still the same frame: nothing remounted it.
+      expect(preview.container.querySelectorAll("iframe")).toHaveLength(1);
+
+      // Moved again, and this time the frame host does not answer: Retry,
+      // not a blank frame.
+      host = hostWindow();
+      await act(async () => preview.fireLoad(frame()));
+      await act(async () => jest.advanceTimersByTime(HTML_FRAME_HOST_READY_GRACE_MS * 2));
+      expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
+      // It answers after all: the page shows, and Retry goes away.
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.ready);
+      await fromFrame(HTML_FRAME_HOST_MESSAGE.loaded);
+      expect(renders()).toHaveLength(3);
+      expect(preview.failure() === null).toBe(true);
+    } finally {
+      jest.useRealTimers();
+      await preview.cleanup();
+      configureContentHosting({});
+    }
+  });
+
+  it("shows Retry instead of an empty frame when the visual's own document failed and shows nothing", async () => {
+    const preview = await mountInlinePreview();
+    try {
+      const iframe = preview.container.querySelector("iframe")!;
+      const report = async (data: unknown, source: unknown = iframe.contentWindow) =>
+        act(async () => {
+          window.dispatchEvent(new MessageEvent("message", { data, source: source as Window }));
+        });
+      await report({ type: "opengeni.preview.height", height: 32 });
+      expect(preview.loading() === null).toBe(true);
+      expect(preview.failure() === null).toBe(true);
+      const chromeActions = () =>
+        ["Reload app", "Open app full screen"].filter((label) =>
+          preview.container.querySelector(`button[aria-label="${label}"]`),
+        );
+      expect(chromeActions()).toEqual(["Reload app", "Open app full screen"]);
+      // Another window cannot claim the visual failed.
+      await report({ type: "opengeni.preview.failed", failed: true }, window);
+      expect(preview.failure() === null).toBe(true);
+      // A script error or failed resource left the page blank.
+      await report({ type: "opengeni.preview.failed", failed: true });
+      expect(preview.failure()?.textContent).toContain("Couldn’t load this preview.");
+      // Retry is the one action, and the failed page keeps room for it.
+      expect(chromeActions()).toEqual([]);
+      expect(preview.container.querySelector<HTMLElement>("[data-artifact-toolbar]")!.hidden).toBe(
+        true,
+      );
+      expect(
+        preview.container
+          .querySelector("[data-artifact-frame-slot]")!
+          .classList.contains("min-h-32"),
+      ).toBe(true);
+      // It drew something after all (a slow library arrived).
+      await report({ type: "opengeni.preview.failed", failed: false });
+      expect(preview.failure() === null).toBe(true);
+      expect(chromeActions()).toEqual(["Reload app", "Open app full screen"]);
+      expect(preview.container.querySelector<HTMLElement>("[data-artifact-toolbar]")!.hidden).toBe(
+        false,
+      );
+      // A failure before the first paint keeps the loading surface (a slow
+      // library may still arrive) until the page has drawn or is revealed.
+      await report({ type: "opengeni.preview.failed", failed: true });
+      await act(async () => preview.failure()!.querySelector<HTMLButtonElement>("button")!.click());
+      expect(preview.failure() === null).toBe(true);
+      expect(preview.loading() !== null).toBe(true);
+      const retried = preview.container.querySelector("iframe")!;
+      await report({ type: "opengeni.preview.failed", failed: true }, retried.contentWindow);
+      expect(preview.loading() !== null).toBe(true);
+      expect(preview.failure() === null).toBe(true);
+      await report({ type: "opengeni.preview.height", height: 32 }, retried.contentWindow);
+      expect(preview.loading() === null).toBe(true);
+      expect(preview.failure() !== null).toBe(true);
+    } finally {
+      await preview.cleanup();
+    }
+  });
+
   it("accepts a tool port only through the parent-issued document bootstrap", () => {
     const port = {} as MessagePort;
     const connect = {

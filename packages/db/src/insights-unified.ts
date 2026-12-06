@@ -10,7 +10,13 @@ import {
   type InsightsUsageResponse,
 } from "@opengeni/contracts/insights-usage";
 import { sql, type SQL } from "drizzle-orm";
-import { withDatabaseStatementTimeout, withRlsContext, type Database } from "./database";
+import {
+  currentSessionRlsActorContext,
+  withDatabaseStatementTimeout,
+  withRlsContext,
+  type Database,
+} from "./database";
+import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
 
 type Scope = {
   accountId: string;
@@ -20,7 +26,23 @@ type Scope = {
   detailsWorkspaceIds?: readonly string[];
   /** Only the existing account-scoped API-key authority proof may establish this. */
   detailsSharedWorkspaces?: boolean;
+  automationWorkspaceIds?: readonly string[];
+  automationSharedWorkspaces?: boolean;
 };
+
+async function personalAutomationWorkspaceId(
+  db: Database,
+  scope: Pick<Scope, "accountId" | "automationWorkspaceIds">,
+) {
+  const subject = currentSessionRlsActorContext()?.subjectId;
+  if (!subject?.startsWith("user:") || !scope.automationWorkspaceIds?.length) return null;
+  const memberships = await listSelfOrganizationMemberships(db, subject);
+  const membership = memberships.find(
+    (item) => item.organizationId === scope.accountId && item.status === "active",
+  );
+  const id = membership?.personalWorkspaceId;
+  return id && scope.automationWorkspaceIds.includes(id) ? id : null;
+}
 
 /** Read-only cache invalidation through committed session activity.
  * Every session write stamps sessions.activity_xid with its writer's xid, so the
@@ -33,9 +55,11 @@ type Scope = {
  */
 export async function readInsightsResponseCacheFence(
   db: Database,
-  scope: Pick<Scope, "accountId" | "workspaceId">,
+  scope: Pick<Scope, "accountId" | "workspaceId" | "automationWorkspaceIds">,
 ): Promise<string | null> {
   try {
+    const personal =
+      scope.workspaceId === null ? await personalAutomationWorkspaceId(db, scope) : null;
     const inventory = await withRlsContext(db, scope, async (scoped) => {
       return await cacheMetadataRead(scoped, async (bounded) =>
         rows<{ id: string; name: string }>(
@@ -43,7 +67,7 @@ export async function readInsightsResponseCacheFence(
         select w.id::text,w.name from workspaces w where w.account_id=${scope.accountId}::uuid
         and ${
           scope.workspaceId === null
-            ? sql`w.id in(select workspace_id from list_organization_workspace_ids(${scope.accountId}::uuid))`
+            ? sql`(w.id in(select workspace_id from list_organization_workspace_ids(${scope.accountId}::uuid)) or w.id=${personal}::uuid)`
             : sql`w.id=${scope.workspaceId}::uuid`
         } order by w.id`),
         ),
@@ -67,7 +91,7 @@ export async function readInsightsResponseCacheFence(
             ) as revision,
             (select coalesce(jsonb_agg(jsonb_build_array(c.id,c.name) order by c.id),'[]')
               from channels c where c.account_id=${scope.accountId}::uuid and c.workspace_id=${workspace.id}::uuid) projects,
-            (select coalesce(jsonb_agg(jsonb_build_array(t.id,t.name,t.deleted_at) order by t.id),'[]')
+            (select coalesce(jsonb_agg(jsonb_build_array(t.id,t.name,t.deleted_at,t.visibility,t.owner_subject_id) order by t.id),'[]')
               from scheduled_tasks t where t.account_id=${scope.accountId}::uuid and t.workspace_id=${workspace.id}::uuid) schedules,
             (select coalesce(jsonb_agg(jsonb_build_array(g.id,g.name,g.visibility,g.owner_subject_id) order by g.id),'[]')
               from agents g where g.account_id=${scope.accountId}::uuid and g.workspace_id=${workspace.id}::uuid) agents
@@ -279,6 +303,8 @@ export async function readInsightsUsage(
     throw new Error("Workspace Insights does not accept organization grouping or filters");
   }
   const window = insightsUsageWindow(query, input.now);
+  const personal =
+    input.workspaceId === null ? await personalAutomationWorkspaceId(db, input) : null;
   const group = grouping(query.groupBy);
   const queryJson = JSON.stringify(query);
   // The capability already masks hidden identities. Do not call a SQL function
@@ -403,6 +429,9 @@ export async function readInsightsUsage(
       return {
         ...rows<{ payload: Record<string, unknown> }>(result)[0]!.payload,
         prior: prior!.prior,
+        ...(input.workspaceId === null
+          ? await readOrganizationAutomationInventory(scoped, input, window, personal)
+          : {}),
       };
     },
   );
@@ -427,6 +456,163 @@ export async function readInsightsUsage(
     dataThrough:
       payload.dataThrough === null ? null : new Date(payload.dataThrough as string).toISOString(),
   } as InsightsUsageResponse;
+}
+
+type AutomationInventoryRow = {
+  id: string;
+  name: string;
+  status: string;
+  owner_subject_id: string | null;
+  created_by_kind: string;
+  chat_id: string | null;
+  trigger_kind: string;
+  fires: number;
+  last_run_at: Date | string | null;
+  runs_24h: number;
+  failures_24h: number;
+  runs_7d: number;
+  failures_7d: number;
+  runs_30d: number;
+  failures_30d: number;
+  cost_24h: string;
+  cost_7d: string;
+  cost_30d: string;
+};
+
+type AutomationInventoryEntry = NonNullable<InsightsUsageResponse["automations"]>[number];
+
+function automationInventoryEntry(
+  row: AutomationInventoryRow,
+  workspace: { id: string; name: string },
+): AutomationInventoryEntry {
+  const lastRunAt = row.last_run_at === null ? null : new Date(row.last_run_at).toISOString();
+  return {
+    id: row.id,
+    name: row.name,
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    fires: row.fires,
+    triggerKind: row.trigger_kind as AutomationInventoryEntry["triggerKind"],
+    status: row.status as AutomationInventoryEntry["status"],
+    ownerSubjectId: row.owner_subject_id,
+    createdByKind: row.created_by_kind,
+    chatId: row.chat_id,
+    lastRunAt,
+    recent: {
+      "24h": {
+        runs: row.runs_24h,
+        failures: row.failures_24h,
+        providerCostMicros: Number(row.cost_24h),
+      },
+      "7d": {
+        runs: row.runs_7d,
+        failures: row.failures_7d,
+        providerCostMicros: Number(row.cost_7d),
+      },
+      "30d": {
+        runs: row.runs_30d,
+        failures: row.failures_30d,
+        providerCostMicros: Number(row.cost_30d),
+      },
+    },
+  };
+}
+
+async function readOrganizationAutomationInventory(
+  db: Database,
+  input: Scope & { query: InsightsUsageQuery },
+  window: { since: Date; until: Date },
+  personal: string | null,
+): Promise<Pick<InsightsUsageResponse, "automations" | "automationNextCursor">> {
+  const subject = currentSessionRlsActorContext()?.subjectId;
+  const inventory: NonNullable<InsightsUsageResponse["automations"]> = [];
+  const allowed = new Set(input.automationWorkspaceIds ?? []);
+  if (!subject || (allowed.size === 0 && !input.automationSharedWorkspaces))
+    return { automations: inventory, automationNextCursor: null };
+  const [afterWorkspace, afterTask] = input.query.automationCursor?.split(".") ?? [];
+  const pageSize = Math.min(50, input.query.limit);
+  // The rolling 24 h / 7 d / 30 d windows end at the request's clock.
+  const now = input.now.toISOString();
+  const selected = input.query.workspaceId && new Set(input.query.workspaceId);
+  const workspaces = rows<{ id: string; name: string }>(
+    await db.execute(sql`
+    select w.id::text,w.name from workspaces w where w.account_id=${input.accountId}::uuid
+      ${afterWorkspace ? sql`and w.id>=${afterWorkspace}::uuid` : sql``}
+      and (w.id in(select workspace_id from list_organization_workspace_ids(${input.accountId}::uuid))
+        or w.id=${personal}::uuid) order by w.id`),
+  );
+  for (const workspace of workspaces) {
+    if (
+      (!input.automationSharedWorkspaces && !allowed.has(workspace.id)) ||
+      (selected && !selected.has(workspace.id))
+    )
+      continue;
+    const tasks = await withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: workspace.id },
+      async (scoped) =>
+        rows<AutomationInventoryRow>(
+          await scoped.execute(sql`
+        with page as materialized (
+          select id,name,workspace_id,status,schedule,owner_subject_id,created_by_kind,reusable_session_id
+          from scheduled_tasks t where t.account_id=${input.accountId}::uuid
+            and t.workspace_id=${workspace.id}::uuid and t.deleted_at is null
+            and (t.visibility='workspace_shared' or t.owner_subject_id=${subject})
+            ${afterTask && workspace.id === afterWorkspace ? sql`and t.id>${afterTask}::uuid` : sql``}
+          order by t.id limit ${pageSize + 1 - inventory.length}
+        )
+        select t.id::text,t.name,t.status,t.owner_subject_id,t.created_by_kind,
+          t.reusable_session_id::text as chat_id,
+          case when exists(select 1 from scheduled_task_event_settings e
+              where e.workspace_id=t.workspace_id and e.task_id=t.id) then 'event'
+            when t.schedule->>'type' in ('once','manual') then t.schedule->>'type'
+            else 'clock' end as trigger_kind,
+          (select count(*)::int from scheduled_task_runs r
+            where r.workspace_id=t.workspace_id and r.task_id=t.id
+              and r.created_at>=${window.since.toISOString()}::timestamptz
+              and r.created_at<${window.until.toISOString()}::timestamptz) as fires,
+          runs.last_run_at,runs.runs_24h,runs.failures_24h,runs.runs_7d,runs.failures_7d,
+          runs.runs_30d,runs.failures_30d,
+          cost.cost_24h::text,cost.cost_7d::text,cost.cost_30d::text
+        from page t
+        cross join lateral (
+          select max(r.created_at) as last_run_at,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours')::int as runs_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours'
+              and r.status='failed')::int as failures_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days')::int as runs_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days'
+              and r.status='failed')::int as failures_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '30 days')::int as runs_30d,
+            count(*) filter (where r.status='failed')::int as failures_30d
+          from scheduled_task_runs r
+          where r.workspace_id=t.workspace_id and r.task_id=t.id
+            and r.created_at>=${now}::timestamptz-interval '30 days'
+        ) runs
+        cross join lateral (
+          select
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '24 hours'),0) as cost_24h,
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '7 days'),0) as cost_7d,
+            coalesce(sum(f.estimated_provider_cost_micros),0) as cost_30d
+          from model_call_facts f
+          where f.workspace_id=t.workspace_id and f.scheduled_task_id=t.id
+            and f.occurred_at>=${now}::timestamptz-interval '30 days'
+        ) cost
+        order by t.id`),
+        ),
+    );
+    for (const task of tasks) inventory.push(automationInventoryEntry(task, workspace));
+    if (inventory.length > pageSize) break;
+  }
+  const hasMore = inventory.length > pageSize;
+  if (hasMore) inventory.pop();
+  const last = inventory.at(-1);
+  return {
+    automations: inventory,
+    automationNextCursor: hasMore && last ? `${last.workspaceId}.${last.id}` : null,
+  };
 }
 
 function cursorScope(input: Scope & { query: InsightsCallsQuery }): string {

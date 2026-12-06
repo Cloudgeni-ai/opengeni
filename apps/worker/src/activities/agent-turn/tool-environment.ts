@@ -1773,6 +1773,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           ? {
               deferNonEagerUntilToolDemand: true,
               deferredPreparationStart: "provider-dispatch" as const,
+              // Eager tool lists overlap the post-tool work; buildTurnAgent
+              // joins them before the Agent is built.
+              eagerToolListing: "host-joins" as const,
             }
           : {}),
         onPreparationPhase: (measurement) => {
@@ -1813,18 +1816,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       durationSeconds: toolPreparationDurationMs / 1_000,
       count: githubRestMcp.tools.length,
     });
-    await publishStartupProgress(eventing, [
-      {
-        type:
-          toolPreparationOutcome === "completed"
-            ? "turn.startup.phase.completed"
-            : "turn.startup.phase.failed",
-        payload: {
-          phase: "tools",
-          durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+    // While the eager tool lists are still in flight, buildTurnAgent settles
+    // this step when it joins them.
+    if (toolPreparationOutcome === "failed" || !eventing.preparedTools?.eagerToolsListed) {
+      await publishStartupProgress(eventing, [
+        {
+          type:
+            toolPreparationOutcome === "completed"
+              ? "turn.startup.phase.completed"
+              : "turn.startup.phase.failed",
+          payload: {
+            phase: "tools",
+            durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+          },
         },
-      },
-    ]);
+      ]);
+    }
   }
   const postToolPreparationStartedAt = performance.now();
   const activatePreparedToolEnvironment = (
@@ -1880,6 +1887,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     mcpAvailabilityNote,
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
+    // Set when buildTurnAgent reports the "tools" step at the eager list join.
+    toolsStepStartedAt: eventing.preparedTools.eagerToolsListed ? toolPreparationStartedAt : null,
     preparationIndependentToolNames: [
       ...titleToolPlan.preparationIndependentToolNames,
       "skill_read",

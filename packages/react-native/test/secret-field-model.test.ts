@@ -8,6 +8,7 @@ import {
   secretInputMode,
   secretInputTraits,
   secretPatternMismatch,
+  secretSaveToChoice,
   secretSavedLabel,
   secretSubmission,
   secretUsernameTraits,
@@ -48,13 +49,14 @@ describe("secret input traits", () => {
     }
   });
 
-  test("a login password is the current password (iOS password, Android password hint)", () => {
+  test("an existing login password never asks the OS for the app's own saved login", () => {
     expect(secretInputTraits({ item: "GitHub" })).toMatchObject({
       mode: "current-password",
-      textContentType: "password",
-      autoComplete: "password",
-      importantForAutofill: "yes",
+      textContentType: "none",
+      autoComplete: "off",
+      importantForAutofill: "no",
       keyboardType: "default",
+      secureTextEntry: true,
     });
     expect(secretInputMode({ item: "GitHub", autocomplete: "current-password" })).toBe(
       "current-password",
@@ -112,11 +114,11 @@ describe("secret input traits", () => {
     expect(secretInputMode({ item: "2FA", fieldKind: "totp" })).toBe("setup-key");
   });
 
-  test("the username field pairs with the password for autofill", () => {
+  test("the username field is typed or pasted, never filled with the app's own login", () => {
     expect(secretUsernameTraits).toMatchObject({
-      textContentType: "username",
-      autoComplete: "username",
-      importantForAutofill: "yes",
+      textContentType: "none",
+      autoComplete: "off",
+      importantForAutofill: "no",
       autoCorrect: false,
       autoCapitalize: "none",
     });
@@ -182,6 +184,25 @@ describe("secret submission", () => {
     expect(initialSecretDraft({ item: "A", username: { prompt: "U", value: "me" } }).username).toBe(
       "me",
     );
+  });
+
+  test("Save to keeps to the targets this person may write, the request preselected", () => {
+    expect(initialSecretDraft({ item: "A", saveTo: "task" }, ["user", "task"]).saveTo).toBe("task");
+    // A request the person may not write falls back to the most private allowed target.
+    expect(initialSecretDraft({ item: "A", saveTo: "workspace" }, ["task"]).saveTo).toBe("task");
+    expect(secretSaveToChoice({ item: "A", saveTo: "workspace" }, ["user", "task"])).toEqual({
+      requested: "workspace",
+      initial: "user",
+      downgraded: true,
+      options: ["user", "task"],
+    });
+    // No server list (older servers): all three, as before.
+    expect(secretSaveToChoice({ item: "A" }, undefined).options).toEqual([
+      "user",
+      "task",
+      "workspace",
+    ]);
+    expect(secretSaveToChoice({ item: "A" }, []).options).toEqual(["user", "task", "workspace"]);
   });
 
   test("a required empty secret is an error; an optional one is left out", () => {

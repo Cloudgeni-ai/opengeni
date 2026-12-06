@@ -8,6 +8,7 @@ import { Slider } from "radix-ui";
 import { useId, useMemo, useState, type ReactNode } from "react";
 
 import { cn } from "../lib/cn";
+import { SegmentedControl } from "../ui/segmented-control";
 import { usagePercentLabel } from "../usage/summary";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 
@@ -628,33 +629,15 @@ function MemberLimitEditor({
     >
       <fieldset className="flex min-w-0 flex-col gap-3" disabled={saving}>
         <legend className="sr-only">{labels.editorTitle(name)}</legend>
-        <div
-          role="radiogroup"
+        <SegmentedControl<Mode>
           aria-label={labels.limit}
-          className="inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-og-sm bg-og-surface-3/60 p-0.5"
-        >
-          {modes.map((option) => (
-            <label
-              key={option.value}
-              className={cn(
-                "relative inline-flex h-7 cursor-pointer items-center rounded-[5px] px-2.5 text-og-control transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-og-accent pointer-coarse:h-9",
-                mode === option.value
-                  ? "bg-og-bg font-medium text-og-fg shadow-sm"
-                  : "text-og-fg-muted hover:text-og-fg",
-              )}
-            >
-              <input
-                type="radio"
-                name={`${id}-mode`}
-                value={option.value}
-                checked={mode === option.value}
-                onChange={() => setMode(option.value)}
-                className="sr-only"
-              />
-              {option.label}
-            </label>
-          ))}
-        </div>
+          size="sm"
+          options={modes}
+          value={mode}
+          onValueChange={setMode}
+          disabled={saving}
+          className="w-fit"
+        />
 
         {mode === "share" ? (
           <div className="flex min-w-0 flex-col gap-2">

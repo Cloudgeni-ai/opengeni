@@ -67,10 +67,12 @@ import {
   type DictationModelOption,
 } from "@opengeni/contracts";
 import {
+  declaredRejectionReason,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
   rejectedCallerLogAttributes,
+  rejectedTargetLogAttributes,
   type HttpRejectionFacts,
 } from "./http/rejection-telemetry";
 import {
@@ -318,6 +320,8 @@ import {
 import { createManagedEmailTransport } from "./auth/managed-email";
 import { startManagedSignInNotificationDelivery } from "./auth/managed-sign-in-notifications";
 import { startBillingAutoTopUpMaintenance } from "./billing-auto-top-up-maintenance";
+import { startEntraSsoChecks } from "./auth/entra-sso-recheck";
+import { registerEntraSsoRoutes } from "./routes/entra-sso";
 import {
   assertManagedEmailTransportMetadata,
   assertOrganizationUserSetupQueryTransportConfigured,
@@ -377,6 +381,7 @@ import { requireAccessKey } from "./http/auth";
 import {
   publicListenerServesMetrics,
   registerPrometheusMetricsRoute,
+  automationRunMetrics,
 } from "./http/metrics-listener";
 import { allowedCorsOrigin } from "./http/cors";
 import {
@@ -472,6 +477,7 @@ import {
 } from "./routes/session-history-imports";
 import { registerSocialRoutes } from "./routes/social";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { registerPersonalInstructionRoutes } from "./routes/personal-instructions";
 import { registerUsageAllowanceRoutes } from "./routes/usage-allowances";
 import { registerWorkspaceInstructionPolicyRoutes } from "./routes/workspace-instruction-policies";
 import { registerWorkspaceLearningRoutes } from "./routes/workspace-learning";
@@ -537,6 +543,7 @@ import {
   requireAiProcessingConsent,
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
+import { registerAppearanceRoutes } from "./routes/appearance";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -641,7 +648,8 @@ export function createAppComposition(
   deps: AppDependencies,
   lifecycle: {
     /** A router alone cannot own a background charge loop. Only opt in when
-     * the host will call stopBillingAutoTopUps before closing its database. */
+     * the host will call stopBillingAutoTopUps before closing its database.
+     * The daily Entra SSO check runs with it. */
     startBillingAutoTopUps?: boolean;
   } = {},
 ): {
@@ -650,8 +658,9 @@ export function createAppComposition(
   /** One pass renewing the holds of the browsers agent sessions hold; the
    * server runs it on a timer (see `startBrowserHoldRenewalPump`). */
   renewBrowserHolds: () => Promise<BrowserHoldRenewal>;
-  /** Stop admission synchronously, then drain the current top-up pass before
-   * closing the database. Embedded composition owners must call this too. */
+  /** Stop admission synchronously, then drain the current top-up pass (and
+   * Entra SSO check) before closing the database. Embedded composition owners
+   * must call this too. */
   stopBillingAutoTopUps: () => Promise<void>;
 } {
   assertOrganizationUserSetupQueryTransportConfigured(deps.settings);
@@ -1217,6 +1226,11 @@ export function createAppComposition(
               ? httpRejectionFactsFromEnvelope(
                   await readRejectionEnvelope(c.res),
                   errorCodeForStatus(status),
+                  {
+                    status,
+                    declared: declaredRejectionReason(c.req.raw),
+                    thrown: c.error,
+                  },
                 )
               : null;
           observeInteractionRouteOutcome(observability, {
@@ -1253,6 +1267,7 @@ export function createAppComposition(
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
+            ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
@@ -1270,7 +1285,7 @@ export function createAppComposition(
             status,
             durationSeconds,
           });
-          const rejection = httpRejectionFactsFromError(error, errorCode);
+          const rejection = httpRejectionFactsFromError(error, errorCode, status);
           observeInteractionRouteOutcome(observability, {
             method: c.req.method,
             route,
@@ -1442,6 +1457,7 @@ export function createAppComposition(
   registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
+  registerAppearanceRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
@@ -1764,7 +1780,9 @@ export function createAppComposition(
   });
 
   if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability);
+    registerPrometheusMetricsRoute(app, observability, () =>
+      automationRunMetrics(deps.db, deps.settings),
+    );
   }
 
   registerMcpOAuthRoutes(app, routeDeps);
@@ -2045,8 +2063,7 @@ export function createAppComposition(
           maxDurationSeconds: deps.settings.voiceInputMaxDurationSeconds,
           maxSizeBytes: deps.settings.voiceInputMaxSizeBytes,
           acceptedMimeTypes: [...VOICE_INPUT_ACCEPTED_MIME_TYPES],
-          ...(deps.settings.voiceInputResumableEnabled &&
-          objectStorage &&
+          ...(objectStorage &&
           transcription &&
           transcriptionSegmenter &&
           voiceInputAvailable &&
@@ -2985,6 +3002,7 @@ export function createAppComposition(
   registerDesktopDistributionRoutes(app, routeDeps);
   registerInteractionResourceRoutes(app, routeDeps);
   registerWorkspaceRoutes(app, routeDeps);
+  registerPersonalInstructionRoutes(app, routeDeps);
   registerUsageAllowanceRoutes(app, routeDeps);
   registerOfficeWorkbookRoutes(app, routeDeps);
   registerInsightsRoutes(app, routeDeps);
@@ -3055,6 +3073,7 @@ export function createAppComposition(
   registerAgentCallRoutes(app, routeDeps);
   registerWorkspaceIntegrationRoutes(app, routeDeps);
   registerOrganizationIntegrationRoutes(app, routeDeps);
+  registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
@@ -3219,11 +3238,15 @@ export function createAppComposition(
   const billingAutoTopUps = lifecycle.startBillingAutoTopUps
     ? startBillingAutoTopUpMaintenance(routeDeps)
     : null;
+  // The daily Entra SSO check runs where the Microsoft credentials are: the API process.
+  const entraSsoChecks = lifecycle.startBillingAutoTopUps ? startEntraSsoChecks(routeDeps) : null;
   return {
     app,
     routeDeps,
     renewBrowserHolds: browserSessionRoutes.renewBrowserHolds,
-    stopBillingAutoTopUps: () => billingAutoTopUps?.stop() ?? Promise.resolve(),
+    stopBillingAutoTopUps: async () => {
+      await Promise.all([billingAutoTopUps?.stop(), entraSsoChecks?.stop()]);
+    },
   };
 }
 
@@ -3557,7 +3580,6 @@ export function assertConfiguredCodemodeSessionProxyPath(
         memory: "knowledge_search",
         "instruction-policy": "instruction_policy_get",
         preferences: "preference_registry_get",
-        "company-profile": "company_profile_propose",
         artifacts: "artifacts_list",
         "scheduled-tasks": "scheduled_tasks_list",
         automations: "scheduled_tasks_list",
@@ -4894,9 +4916,10 @@ export function isApiContractProtectedMutation(method: string, pathname: string)
     pathname === "/v1/enrollments/device/start" ||
     pathname === "/v1/enrollments/device/poll" ||
     pathname === "/v1/enrollments/token/exchange" ||
-    // The runner authenticates this protocol with its install-key proof, not
-    // a browser cookie or the product-client revision header.
+    // The runner authenticates these with its install-key proof, not a
+    // browser cookie or the product-client revision header.
     pathname === "/v1/enrollments/renew" ||
+    pathname === "/v1/enrollments/remove" ||
     // The Site gateway's signed protocol carries its own signature version (v1).
     pathname.startsWith("/v1/site-runtime/")
   ) {

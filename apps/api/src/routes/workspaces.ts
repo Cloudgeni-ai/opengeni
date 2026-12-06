@@ -13,7 +13,11 @@ import {
   resolveMemberExecutionDefault,
   MissingPermissionRefusal,
 } from "@opengeni/core";
-import { withDirectModelProviders, workspaceModelCompactionPolicy } from "@opengeni/config";
+import {
+  creditBillingActive,
+  withDirectModelProviders,
+  workspaceModelCompactionPolicy,
+} from "@opengeni/config";
 import {
   getWorkspaceSettings,
   listConnectionsMetadata,
@@ -178,7 +182,7 @@ import {
   resolveDefaultSessionModelForSelections,
   resolveWorkspaceModelSelection,
 } from "@opengeni/core";
-import { requireLimit } from "@opengeni/core";
+import { ClassifiedRefusal, requireLimit } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   assertWorkspaceMemberRemovable,
@@ -455,7 +459,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         }
         const authority = accountScopedApiKeyWorkspaceAuthority(context);
         if (authority && !organizationWorkspaceInScope(authority.workspaceScope, existing.id))
-          throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+          throw new ClassifiedRefusal(
+            403,
+            "workspace is outside organization key scope",
+            "organization_key_workspace_out_of_scope",
+          );
         return c.json(
           EnsureWorkspaceResponse.parse({
             workspace: existing,
@@ -491,7 +499,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         authority &&
         !organizationWorkspaceInScope(authority.workspaceScope, result.workspace.id)
       )
-        throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+        throw new ClassifiedRefusal(
+          403,
+          "workspace is outside organization key scope",
+          "organization_key_workspace_out_of_scope",
+        );
       return result.created ? c.json(response, 201) : c.json(response);
     } catch (error) {
       if (error instanceof WorkspaceExternalIdentityConflictError) {
@@ -2008,6 +2020,7 @@ async function workspaceModelPolicyResponse(
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
+    creditBilling: creditBillingActive(deps.settings),
   });
 }
 

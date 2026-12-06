@@ -271,7 +271,7 @@ export function registerSkillRoutes(
         });
       }
       if (error instanceof SkillSourceRemovalAuthorityError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       throw error;
     }
   });

@@ -25,6 +25,8 @@ import {
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersQuery,
+  ListOrganizationProductUsersResponse,
   OrganizationAdministrationOverview,
   OrganizationAdministrationOverviewQuery,
   OrganizationInferenceResidency,
@@ -65,6 +67,7 @@ import {
   updateExternalIdentityMembershipForRequest,
   releaseAdmissionBlocksAfterAccessChange,
   releaseMembershipBlocksInOrganization,
+  ClassifiedRefusal,
   type AdmissionReleaseDependencies,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -94,6 +97,7 @@ import {
   listOrganizationAdministrationMembers,
   listOrganizationInvitations,
   listOrganizationMemberNames,
+  listOrganizationProductUsers,
   listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
   nestedPostgresDetail,
@@ -218,7 +222,11 @@ async function requireOrganizationKeyWorkspaceDeletion(
     });
   }
   if (!organizationWorkspaceInScope(key.workspaceScope, workspaceId))
-    throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
 }
 
 async function requireManagedHuman(context: Context, deps: ApiRouteDeps) {
@@ -1398,6 +1406,36 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
             actorSubjectId: subjectId,
           }),
         }),
+      );
+    } catch (error) {
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+  });
+
+  // An embedding product's end users, which the member list leaves out: one
+  // page by source and then name, for owners and admins (migration 1716).
+  app.get("/v1/organizations/:organizationId/product-users", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const query = parseRequestQuery(ListOrganizationProductUsersQuery, context.req.query(), {
+      status: 422,
+      message: "invalid product users page",
+    });
+    try {
+      return context.json(
+        ListOrganizationProductUsersResponse.parse(
+          await listOrganizationProductUsers(deps.db, {
+            organizationId,
+            actorSubjectId: subjectId,
+            limit: query.limit,
+            ...(query.q ? { query: query.q } : {}),
+            ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+          }),
+        ),
       );
     } catch (error) {
       return await rethrowMembershipErrorWithPlans(context, deps, error);

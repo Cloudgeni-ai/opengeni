@@ -308,6 +308,15 @@ describe("providerDataPolicyFamily", () => {
       "amazon_bedrock",
     ],
     [
+      "Amazon Ergo on Bedrock's Chat Completions route",
+      route({
+        api: "chat",
+        baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+        upstreamModelId: "global.amazon.ergo-1.0",
+      }),
+      "amazon_bedrock",
+    ],
+    [
       "a Bedrock-looking model id on a self-hosted server is not Bedrock",
       route({ baseUrl: "http://vllm.internal:8000/v1", upstreamModelId: "qwen.qwen3-32b" }),
       "unknown",

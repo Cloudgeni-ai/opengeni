@@ -19,7 +19,8 @@ import {
   projectWorkspaceModelCatalog,
 } from "../src/model-catalog";
 import { modelPickerBillingClassFor } from "@opengeni/contracts/model-picker-order";
-import { resolveWorkspaceModelSelection } from "@opengeni/core";
+import { WorkspaceModelCatalogResponse } from "@opengeni/contracts";
+import { isWorkspaceModelAdmissible, resolveWorkspaceModelSelection } from "@opengeni/core";
 
 test("client catalog retains configured model logos", () => {
   const model = configuredModels(testSettings())[0]!;
@@ -419,7 +420,7 @@ describe("workspace model catalog availability", () => {
   });
 
   test("credits turned off reports credits_disabled only when credits are the sole blocker", () => {
-    const settings = testSettings({ codexSubscriptionEnabled: false });
+    const settings = testSettings({ codexSubscriptionEnabled: false, usageLimitsMode: "managed" });
     const find = (policy: Parameters<typeof buildWorkspaceModelCatalog>[0]["policy"]) =>
       buildWorkspaceModelCatalog({ settings, policy, codexSubscriptionActive: false }).models;
     const creditModel = find(null).find((candidate) => candidate.cost === "credits")!;
@@ -449,6 +450,16 @@ describe("workspace model catalog availability", () => {
       allowCreditModels: false,
     }).find((candidate) => candidate.id === creditModel.id)!;
     expect(alsoBlocked.availability.reason).toBe("policy_blocked");
+
+    // A deployment that bills no credits ignores the switch.
+    const unbilled = buildWorkspaceModelCatalog({
+      settings: { ...settings, usageLimitsMode: "none", billingMode: "disabled" },
+      policy: { allowedProviders: null, allowedModels: null, allowCreditModels: false },
+      codexSubscriptionActive: false,
+    }).models.find((candidate) => candidate.id === creditModel.id)!;
+    expect(unbilled.cost).toBe("credits");
+    expect(unbilled.policyAllowed).toBe(true);
+    expect(unbilled.availability.reason).not.toBe("credits_disabled");
   });
 
   test("XAI Grok availability requires fresh successful health evidence", () => {
@@ -633,215 +644,110 @@ describe("workspace model catalog availability", () => {
     });
   });
 
-  test("Azure AD bearer readiness requires a fresh successful resolver observation", () => {
+  test("Amazon Bedrock IAM models are ready and selectable from deployment configuration", () => {
+    // The #7698 setup: Bedrock as the only provider, IAM identity from the
+    // pod (IRSA), models listed with discovery off.
     const settings = testSettings({
       codexSubscriptionEnabled: false,
-      openaiProvider: "azure",
-      azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
-      azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: "static-ad-token-never-project",
+      openaiApiKey: undefined,
+      bedrockRegion: "eu-west-1",
+      bedrockModelDiscovery: false,
+      bedrockModels: "eu.anthropic.claude-sonnet-5-5,eu.anthropic.claude-opus-5-5",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
     });
-    const now = new Date("2026-07-25T12:00:00.000Z");
-    const unresolved = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(unresolved).toMatchObject({
-      provider: "opengeni",
-      providerLabel: "Opengeni",
-      source: "opengeni",
-      credentialReadiness: {
-        status: "not_ready",
-        reason: "prerequisites_missing",
-        basis: "resolver",
-        checkedAt: null,
-      },
-      availability: {
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
-        checkedAt: null,
-      },
-    });
-    expect(unresolved.credentialSource).toBeUndefined();
-    expect(JSON.stringify(unresolved)).not.toContain("static-ad-token-never-project");
-
-    const ready = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-      credentialReadinessObservations: {
-        [unresolved.definitionVersion!]: {
+    const ids = ["bedrock/eu.anthropic.claude-sonnet-5-5", "bedrock/eu.anthropic.claude-opus-5-5"];
+    const input = { settings, policy: null, codexSubscriptionActive: false };
+    const catalog = WorkspaceModelCatalogResponse.parse(buildWorkspaceModelCatalog(input));
+    for (const id of ids) {
+      const model = catalog.models.find((candidate) => candidate.id === id)!;
+      expect(model).toMatchObject({
+        credentialReadiness: {
           status: "ready",
-          checkedAt: now.toISOString(),
+          reason: null,
+          basis: "configuration",
+          checkedAt: null,
         },
-      },
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(ready.credentialReadiness).toEqual({
-      status: "ready",
-      reason: null,
-      basis: "resolver",
-      checkedAt: now.toISOString(),
-    });
-    expect(ready.availability).toEqual({
-      status: "unknown",
-      selectable: true,
-      reason: null,
-      checkedAt: null,
-    });
+        availability: { status: "unknown", selectable: true, reason: null, checkedAt: null },
+      });
+    }
+    const selections = resolveWorkspaceModelSelection(input);
+    for (const id of ids) {
+      const selection = selections.find((candidate) => candidate.model.id === id)!;
+      expect(selection.model.credentialSource).toEqual({
+        kind: "deployment",
+        mechanism: "aws_iam",
+      });
+      expect(isWorkspaceModelAdmissible(selection)).toBe(true);
+    }
   });
 
-  test("resolver errors and stale observations fail closed without identity material", () => {
-    const settings = testSettings({
+  test("Azure AD bearer and managed-identity models are ready without exposing identity", () => {
+    const azure = {
       codexSubscriptionEnabled: false,
-      openaiProvider: "azure",
+      openaiProvider: "azure" as const,
       azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
       azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: "ad-token-do-not-reflect",
-    });
-    const now = new Date("2026-07-25T12:00:00.000Z");
-    const baseline = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    const definitionVersion = baseline.definitionVersion!;
-    const identityMarkers = [
-      "token-do-not-reflect",
-      "client-id-do-not-reflect",
-      "tenant-id-do-not-reflect",
-      "account-id-do-not-reflect",
-      "credential-row-do-not-reflect",
-      "federation-subject-do-not-reflect",
-      "assertion-do-not-reflect",
-      "provider-error-do-not-reflect",
+    };
+    for (const settings of [
+      testSettings({ ...azure, azureOpenaiAdToken: "static-ad-token-never-project" }),
+      testSettings({
+        ...azure,
+        azureOpenaiAdToken: undefined,
+        azureOpenaiAuthMode: "managed_identity",
+      }),
+    ]) {
+      const model = buildWorkspaceModelCatalog({
+        settings,
+        policy: null,
+        codexSubscriptionActive: false,
+      }).models.find((candidate) => candidate.id === settings.openaiModel)!;
+      expect(model.credentialReadiness).toEqual({
+        status: "ready",
+        reason: null,
+        basis: "configuration",
+        checkedAt: null,
+      });
+      expect(model.availability).toEqual({
+        status: "unknown",
+        selectable: true,
+        reason: null,
+        checkedAt: null,
+      });
+      expect(model.credentialSource).toBeUndefined();
+      expect(JSON.stringify(model)).not.toContain("static-ad-token-never-project");
+    }
+  });
+
+  test("catalog selectability and fresh-selection admission agree for every deployment credential", () => {
+    const cases = [
+      testSettings({ codexSubscriptionEnabled: false }),
+      testSettings({ codexSubscriptionEnabled: false, openaiApiKey: undefined }),
+      testSettings({
+        codexSubscriptionEnabled: false,
+        bedrockRegion: "eu-west-1",
+        bedrockModels: "eu.anthropic.claude-opus-5-5",
+      }),
+      testSettings({
+        codexSubscriptionEnabled: false,
+        openaiProvider: "azure",
+        azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
+        azureOpenaiApiKey: undefined,
+        azureOpenaiAuthMode: "managed_identity",
+      }),
     ];
-    const unsafeErrorObservation = {
-      status: "error",
-      reason: "resolver_error",
-      checkedAt: now.toISOString(),
-      token: identityMarkers[0],
-      clientId: identityMarkers[1],
-      tenantId: identityMarkers[2],
-      accountId: identityMarkers[3],
-      credentialId: identityMarkers[4],
-      federationSubject: identityMarkers[5],
-      assertion: identityMarkers[6],
-      providerError: { message: identityMarkers[7] },
-    } as const;
-    const resolverError = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-      credentialReadinessObservations: {
-        [definitionVersion]: unsafeErrorObservation,
-      },
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(resolverError).toMatchObject({
-      credentialReadiness: {
-        status: "error",
-        reason: "resolver_error",
-        basis: "resolver",
-        checkedAt: now.toISOString(),
-      },
-      availability: {
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
-      },
-    });
-
-    const invalidTimestamp = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-      credentialReadinessObservations: {
-        [definitionVersion]: {
-          status: "ready",
-          checkedAt: "not-a-timestamp",
-        },
-      },
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(invalidTimestamp).toMatchObject({
-      credentialReadiness: {
-        status: "error",
-        reason: "resolver_error",
-        basis: "resolver",
-        checkedAt: null,
-      },
-      availability: {
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
-        checkedAt: null,
-      },
-    });
-
-    const staleAt = new Date(now.getTime() - 10 * 60_000).toISOString();
-    const stale = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now,
-      credentialReadinessObservations: {
-        [definitionVersion]: { status: "ready", checkedAt: staleAt },
-      },
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(stale).toMatchObject({
-      credentialReadiness: {
-        status: "not_ready",
-        reason: "observation_stale",
-        basis: "resolver",
-        checkedAt: staleAt,
-      },
-      availability: {
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
-        checkedAt: staleAt,
-      },
-    });
-
-    const serialized = JSON.stringify({ resolverError, invalidTimestamp, stale });
-    expect(serialized).not.toContain("ad-token-do-not-reflect");
-    for (const marker of identityMarkers) expect(serialized).not.toContain(marker);
-  });
-
-  test("an invalid catalog clock safely falls back when evaluating resolver freshness", () => {
-    const settings = testSettings({
-      codexSubscriptionEnabled: false,
-      openaiProvider: "azure",
-      azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
-      azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: "ad-token-do-not-reflect",
-    });
-    const baseline = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    const checkedAt = new Date().toISOString();
-    const projected = buildWorkspaceModelCatalog({
-      settings,
-      policy: null,
-      codexSubscriptionActive: false,
-      now: new Date(Number.NaN),
-      credentialReadinessObservations: {
-        [baseline.definitionVersion!]: { status: "ready", checkedAt },
-      },
-    }).models.find((candidate) => candidate.id === settings.openaiModel)!;
-    expect(projected.credentialReadiness).toEqual({
-      status: "ready",
-      reason: null,
-      basis: "resolver",
-      checkedAt,
-    });
+    for (const settings of cases) {
+      for (const selection of resolveWorkspaceModelSelection({
+        settings,
+        policy: null,
+        codexSubscriptionActive: false,
+      })) {
+        if (selection.model.credentialSource.kind !== "deployment") continue;
+        expect([selection.model.id, isWorkspaceModelAdmissible(selection)]).toEqual([
+          selection.model.id,
+          selection.availability.selectable,
+        ]);
+      }
+    }
   });
 
   test("credential, policy, and provider-health blockers have deterministic precedence", () => {

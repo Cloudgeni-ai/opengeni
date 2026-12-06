@@ -382,7 +382,7 @@ function Line({
   lines,
 }: {
   children: ReactNode;
-  tone?: "body" | "muted" | "small" | "error" | "waiting";
+  tone?: "body" | "muted" | "small" | "error" | "waiting" | "done";
   icon?: NativeIconName | undefined;
   /**
    * `status` is announced politely (progress, outcomes); `alert` only for a
@@ -398,8 +398,11 @@ function Line({
       ? text.c["status-failed"]
       : tone === "waiting"
         ? text.c["status-waiting"]
-        : undefined;
-  const base = tone === "body" ? text.body : tone === "small" ? text.small : text.muted;
+        : tone === "done"
+          ? text.c["status-idle"]
+          : undefined;
+  const base =
+    tone === "body" || tone === "done" ? text.body : tone === "small" ? text.small : text.muted;
   const line = (
     <Text
       accessibilityRole={role === "alert" ? "alert" : undefined}
@@ -474,11 +477,10 @@ function CapabilityFrame({
             </LabelText>
             {subtitle ? <LabelText style={text.small}>{subtitle}</LabelText> : null}
           </View>
-          {complete ? <Icon scaleWithText name="check" size={18} color={c["status-idle"]} /> : null}
         </View>
         {complete ? (
-          <Line tone="body" role="status">
-            {completeLabel ?? t("sessionCapabilityFrame.connectedAvailableInThisConversation")}
+          <Line tone="done" role="status" icon="check">
+            {completeLabel ?? t("sessionCapabilityFrame.connected")}
           </Line>
         ) : description ? (
           <Line tone="body" lines={clampDescription ? 2 : undefined}>
@@ -1238,12 +1240,37 @@ export function NativeMcpCapabilityCard({
       name={title}
       subtitle={item?.providerDomain ?? ""}
       typeLabel={showsMcpServerLabel(item) ? t("sessionMcpCapabilityCard.mcpServer") : ""}
-      description={rationale || item?.description || undefined}
+      // While checking, the checking line stands in for the description, as on the web.
+      description={
+        !flow.settled && !flow.expanded ? undefined : rationale || item?.description || undefined
+      }
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
-      note={ownLoginQuestion ?? t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")}
+      note={
+        !flow.settled || (flow.checkFailed && !flow.expanded)
+          ? undefined
+          : (ownLoginQuestion ??
+            t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn"))
+      }
     >
-      {flow.complete ? null : !flow.expanded && useOwnLoginHere ? (
+      {flow.complete ? null : !flow.settled && !flow.expanded ? (
+        // Until this person's state is known, no Connect or Reconnect.
+        // Not announced: a chat opening with several cards would say it once each.
+        <Line>{t("sessionMcpCapabilityCard.checkingConnection")}</Line>
+      ) : !flow.expanded && flow.checkFailed ? (
+        // The first check failed: say so and retry it, never Connect or Reconnect.
+        <View style={{ gap: 12 }}>
+          <Line role="status" icon="circle-alert">
+            {t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")}
+          </Line>
+          <PrimaryAction
+            label={t("sessionMcpCapabilityCard.retry")}
+            busy={busy}
+            onPress={() => void flow.recheck()}
+            lead={null}
+          />
+        </View>
+      ) : !flow.expanded && useOwnLoginHere ? (
         <PrimaryAction
           label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}
           busy={busy}

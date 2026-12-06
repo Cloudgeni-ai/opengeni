@@ -1109,6 +1109,29 @@ describe("Codex rows", () => {
 });
 
 describe("Models list", () => {
+  test("the Voice section says voice models are only used in voice chat", async () => {
+    const voiceDescription = (container: HTMLElement) =>
+      [...container.querySelectorAll("h2")].find((h) => h.textContent === "Voice")?.parentElement
+        ?.parentElement?.textContent ?? "";
+    const shared = await render();
+    try {
+      expect(voiceDescription(shared.container)).toContain(
+        "Voice models are only used in voice chat. Choose how each one sounds and listens",
+      );
+    } finally {
+      await cleanup(shared);
+    }
+    personalWorkspace = true;
+    const personal = await render();
+    try {
+      expect(voiceDescription(personal.container)).toContain(
+        "Voice models are only used in voice chat.",
+      );
+    } finally {
+      await cleanup(personal);
+    }
+  });
+
   test("no summary line under the title: the Default model row says who pays, first", async () => {
     const view = await render();
     try {
@@ -2863,6 +2886,38 @@ describe("One Models page for the organization and the workspace", () => {
               provider: "openai_compatible",
               baseUrl: "https://models.example.com/v1",
               model: "acme/coder-1",
+            }),
+          }),
+        }),
+      );
+
+      // A key is optional: a local model server often needs none, and the
+      // server decides whether this deployment can reach a local address.
+      await act(async () => navigateTo({ view: "connect:openai_compatible" }));
+      await flush();
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="https://api.example.com/v1"]',
+        )!,
+        "http://localhost:11434/v1",
+      );
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "llama3.2",
+      );
+      expect(view.container.textContent).toContain("Leave it empty if your endpoint needs no key.");
+      await act(async () => button(view.container, "Connect endpoint")!.click());
+      await flush();
+      await flush();
+      expect(client.createConnection).toHaveBeenLastCalledWith(
+        "workspace-a",
+        expect.objectContaining({
+          providerDomain: "localhost",
+          credential: { apiKey: "" },
+          metadata: expect.objectContaining({
+            directModelProvider: expect.objectContaining({
+              baseUrl: "http://localhost:11434/v1",
+              model: "llama3.2",
             }),
           }),
         }),

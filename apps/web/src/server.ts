@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
 
 import {
@@ -41,11 +40,10 @@ const SHUTDOWN_GRACE_MS = 10_000;
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const REVALIDATE_CACHE_CONTROL = "no-cache";
 const SHORT_CACHE_CONTROL = "public, max-age=3600";
-const DEMO_API_PREFIX = "/demo-api";
 // Content-hashed build output. A tab opened on another web build (an older
 // one after a deploy, or a newer one mid-rollout) still requests these names,
 // so a local miss under one of them may be answered from a previous build.
-const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets", "react-demo/assets"] as const;
+const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets"] as const;
 const PREVIOUS_ASSET_ROOTS_ENV = "OPENGENI_WEB_PREVIOUS_ASSET_ROOTS";
 const NOINDEX_ENV = "OPENGENI_WEB_NOINDEX";
 const NOINDEX_ROBOTS_TAG = "noindex, nofollow";
@@ -70,27 +68,7 @@ const OFFICE_FRAMING_HEADERS = {
   "content-security-policy": `frame-ancestors ${OFFICE_FRAME_ANCESTORS.join(" ")}`,
 } as const;
 const OFFICE_PAGE_PATH = /^\/office(?:\/|$)/u;
-const HOP_BY_HOP_HEADERS = [
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-] as const;
-const HTTP_FIELD_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-
-export type DemoApiProxyOptions = {
-  targetBaseUrl: string;
-  /** Server-owned authority headers; never serialized into the demo bundle. */
-  credentialHeaders?: HeadersInit | undefined;
-  fetch?: ((input: string | URL | Request, init?: RequestInit) => Promise<Response>) | undefined;
-};
-
 export type WebHandlerOptions = {
-  demoApiProxy?: DemoApiProxyOptions | undefined;
   /**
    * Public browser origin of this console. Link-preview crawlers require an
    * absolute og:image URL, and a static shell cannot know where it is served,
@@ -176,9 +154,6 @@ export function createWebHandler(
 
   async function routeRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === DEMO_API_PREFIX || url.pathname.startsWith(`${DEMO_API_PREFIX}/`)) {
-      return proxyDemoApi(request, url, options.demoApiProxy);
-    }
     // The first page waits for the deployment's sources (bounded by the
     // loader's own timeout), so it gets the deployment's policy.
     if (contentSecurity?.ready) await contentSecurity.ready;
@@ -227,8 +202,11 @@ export function createWebHandler(
         },
       });
     }
-    if (pathname === "/react-demo") {
-      return Response.redirect(new URL("/react-demo/", url), 308);
+    // The public React demo is no longer part of the console image (it was
+    // 33 MB of it); its old addresses, and those of the API proxy it used,
+    // answer 404 rather than the app shell.
+    if (pathname === "/react-demo" || pathname === "/demo-api") {
+      return new Response("Not Found", { status: 404 });
     }
     const staticPath = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
     const requestedPath = safePath(distRoot, staticPath);
@@ -253,6 +231,7 @@ export function createWebHandler(
     if (
       pathname.startsWith("/assets/") ||
       pathname.startsWith("/react-demo/") ||
+      pathname.startsWith("/demo-api/") ||
       pathname.startsWith("/office/") ||
       // Discovery documents (OAuth, OpenID, security.txt...) are machine-read:
       // the SPA shell with 200 makes MCP clients such as Claude give up on
@@ -425,8 +404,7 @@ export function noindexFromEnvironment(
 /**
  * Where the web server reads the policy's external origins: the deployment's
  * own API (the Helm chart sets OPENGENI_WEB_CONTENT_SECURITY_API_URL to the
- * API service), or the public API origin. Never the demo proxy's upstream,
- * which may be another deployment.
+ * API service), or the public API origin.
  */
 export function contentSecurityApiUrlFromEnvironment(
   env: Record<string, string | undefined> = process.env,
@@ -446,143 +424,6 @@ function withShellSecurityHeaders(pathname: string, response: Response): Respons
     if (!response.headers.has(name)) response.headers.set(name, value);
   }
   return response;
-}
-
-async function proxyDemoApi(
-  request: Request,
-  incomingUrl: URL,
-  options: DemoApiProxyOptions | undefined,
-): Promise<Response> {
-  if (!options) return new Response("Demo API proxy is not configured", { status: 404 });
-  const suffix = incomingUrl.pathname.slice(DEMO_API_PREFIX.length);
-  if (suffix !== "/healthz" && !suffix.startsWith("/v1/")) {
-    return new Response("Not Found", { status: 404 });
-  }
-  // Opengeni API route segments never require percent encoding. Reject it so
-  // a second URL parser cannot turn a double-encoded dot segment into a path
-  // outside the admitted /v1 or /healthz surface.
-  if (suffix.includes("%")) {
-    return new Response("Bad Request", { status: 400 });
-  }
-  const origin = request.headers.get("origin");
-  if (origin && origin !== incomingUrl.origin) {
-    return new Response("Forbidden", { status: 403 });
-  }
-
-  const target = new URL(
-    `${suffix}${incomingUrl.search}`,
-    normalizedBaseUrl(options.targetBaseUrl),
-  );
-  const headers = new Headers(request.headers);
-  stripHopByHopHeaders(headers);
-  for (const name of [
-    "authorization",
-    "content-length",
-    "forwarded",
-    "host",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-port",
-    "x-forwarded-proto",
-    "x-opengeni-access-key",
-    "x-real-ip",
-  ]) {
-    headers.delete(name);
-  }
-  for (const [name, value] of new Headers(options.credentialHeaders)) {
-    headers.set(name, value);
-  }
-  // Bun's fetch transparently decodes compressed upstream responses. Ask for
-  // the identity representation so the streamed body and response metadata
-  // agree even before the defensive response-header normalization below.
-  headers.set("accept-encoding", "identity");
-  headers.set("x-forwarded-host", incomingUrl.host);
-  headers.set("x-forwarded-proto", incomingUrl.protocol.slice(0, -1));
-
-  const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
-  try {
-    const upstream = await (options.fetch ?? fetch)(target, {
-      method: request.method,
-      headers,
-      ...(body ? { body } : {}),
-      redirect: "manual",
-      signal: request.signal,
-    });
-    const responseHeaders = new Headers(upstream.headers);
-    stripHopByHopHeaders(responseHeaders);
-    // A fetch implementation may retain the upstream representation headers
-    // after transparently decoding its body. Forwarding those stale headers
-    // makes browsers attempt a second decompression and fail before the SDK can
-    // read even an ordinary JSON error response.
-    if (request.method !== "HEAD") {
-      responseHeaders.delete("content-encoding");
-      responseHeaders.delete("content-length");
-    }
-    responseHeaders.set("cache-control", "no-store");
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: responseHeaders,
-    });
-  } catch {
-    return new Response("Demo API upstream unavailable", { status: 502 });
-  }
-}
-
-function stripHopByHopHeaders(headers: Headers): void {
-  for (const name of headers.get("connection")?.split(",") ?? []) {
-    const normalized = name.trim();
-    if (HTTP_FIELD_NAME_PATTERN.test(normalized)) headers.delete(normalized);
-  }
-  for (const name of HOP_BY_HOP_HEADERS) headers.delete(name);
-}
-
-function normalizedBaseUrl(value: string): string {
-  const normalized = value.endsWith("/") ? value : `${value}/`;
-  const url = new URL(normalized);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("OPENGENI_DEMO_API_URL must use http or https");
-  }
-  return url.toString();
-}
-
-export function demoApiProxyFromEnvironment(
-  env: Record<string, string | undefined> = process.env,
-  readCredentialFile: (path: string) => string | undefined = readDemoCredentialFile,
-): DemoApiProxyOptions | undefined {
-  const targetBaseUrl = env.OPENGENI_DEMO_API_URL?.trim();
-  if (!targetBaseUrl) return undefined;
-  // Validate eagerly so a malformed deployment value fails at process startup
-  // instead of turning each demo request into an unhandled URL exception.
-  normalizedBaseUrl(targetBaseUrl);
-  const credentialHeaders = new Headers();
-  const apiKeyName = ["OPENGENI", "DEMO", "API", "KEY"].join("_");
-  const accessKeyName = ["OPENGENI", "DEMO", "ACCESS", "KEY"].join("_");
-  const credentialsDirectory = env.OPENGENI_DEMO_CREDENTIALS_DIR?.trim();
-  const bearerValue =
-    env[apiKeyName]?.trim() ||
-    (credentialsDirectory
-      ? readCredentialFile(resolve(credentialsDirectory, "api-key"))
-      : undefined);
-  const accessValue =
-    env[accessKeyName]?.trim() ||
-    (credentialsDirectory
-      ? readCredentialFile(resolve(credentialsDirectory, "access-key"))
-      : undefined);
-  if (bearerValue) credentialHeaders.set("authorization", ["Bearer", bearerValue].join(" "));
-  if (accessValue) credentialHeaders.set("x-opengeni-access-key", accessValue);
-  return {
-    targetBaseUrl,
-    ...(bearerValue || accessValue ? { credentialHeaders } : {}),
-  };
-}
-
-function readDemoCredentialFile(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8").trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function safePath(root: string, pathname: string): string | null {
@@ -648,7 +489,6 @@ if (import.meta.main) {
     hostname,
     port,
     fetch: createWebHandler(undefined, {
-      demoApiProxy: demoApiProxyFromEnvironment(),
       publicOrigin: publicWebOriginFromEnvironment(),
       officePublisher: officeManifestPublisherFromEnvironment(),
       previousAssetRoots: previousAssetRootsFromEnvironment(),

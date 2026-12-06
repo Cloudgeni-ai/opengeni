@@ -79,6 +79,8 @@ export function AcmeProduct({
     <div
       className="og-root og-playground-product"
       data-og-theme={style.theme}
+      // A sample of another product: the person's own palette stays out.
+      data-og-appearance="none"
       style={chatTokens(style)}
       data-playground-product=""
     >

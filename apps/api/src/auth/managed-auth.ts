@@ -32,6 +32,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
+  isEntraSsoDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -61,6 +62,12 @@ import {
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAppleProviderOptions } from "./apple-sign-in";
+import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
+import {
+  admitEntraSsoSession,
+  admitMicrosoftLink,
+  completeEntraSsoSignIn,
+} from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
@@ -220,6 +227,22 @@ export function managedAuthOAuthCallbackRefusal(error: unknown, path: string | u
   return new APIError(error.status, { code: message.split(" ").join("_"), message });
 }
 
+/**
+ * The Microsoft OAuth callback itself, where Microsoft has just signed the
+ * person in. Console and app handoffs run under the original session's
+ * provider but never on this path.
+ */
+export function isMicrosoftOAuthCallback(
+  context: { path?: string | undefined; params?: unknown } | null | undefined,
+): boolean {
+  const params = context?.params as { id?: unknown } | undefined;
+  return (
+    currentManagedAuthProviderId() === "microsoft" &&
+    Boolean(context?.path?.startsWith("/callback/")) &&
+    params?.id === "microsoft"
+  );
+}
+
 export function managedAuthUserCreateAdmission(
   settings: Pick<Settings, "environment" | "allowedUserEmails"> &
     Partial<Pick<Settings, "managedAuthNewSignupsEnabled" | "managedAuthRequireEmailVerification">>,
@@ -312,6 +335,40 @@ export const MANAGED_AUTH_DATABASE_POOL_OPTIONS = {
   keepAlive: true,
 } as const satisfies PoolConfig;
 
+// libpq's encrypt-without-verifying modes, which plain `pg` reads as
+// verify-full. Every other mode keeps `pg`'s reading: `verify-ca` without a URL
+// CA would throw under libpq compatibility, and a URL CA keeps full
+// verification as before.
+const UNVERIFIED_LIBPQ_SSL_MODES = new Set(["prefer", "require"]);
+
+/**
+ * The connection fields of OPENGENI_DATABASE_URL for Better Auth's `pg` pool,
+ * reading `sslmode=require` and `prefer` as libpq and the application's own
+ * database pools do: encrypt without verifying the server certificate. Plain
+ * `pg` would verify them, so a URL the rest of Opengeni connects with would
+ * fail sign-in against a private CA such as Amazon RDS's. `verify-ca` and
+ * `verify-full` still verify (trust a private CA with NODE_EXTRA_CA_CERTS). A
+ * URL that sets `uselibpqcompat` or `sslrootcert`, or uses `pg`'s own
+ * `sslmode=no-verify`, keeps `pg`'s reading.
+ */
+export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
+  let query: URLSearchParams | null = null;
+  try {
+    query = new URL(databaseUrl).searchParams;
+  } catch {
+    // Not a URL `pg-connection-string` reads with query parameters.
+  }
+  const libpq =
+    query !== null &&
+    !query.has("uselibpqcompat") &&
+    !query.has("sslrootcert") &&
+    UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
+  return parseConnectionString(
+    databaseUrl,
+    libpq ? { useLibpqCompat: true } : undefined,
+  ) as unknown as PoolConfig;
+}
+
 /**
  * Better Auth's `pg` pool. When the server closes a connection (a restart,
  * failover, or maintenance window) `pg` emits `error`: on the pool for an idle
@@ -342,11 +399,11 @@ export function createManagedAuthDatabasePool(
           // function, so pass the parsed fields instead, merged the way `pg`
           // merges them, with the file-backed password read on every new
           // connection.
-          ...(parseConnectionString(databaseUrl) as unknown as PoolConfig),
+          ...managedAuthConnectionConfig(databaseUrl),
           password: () => credential.password(),
           Client: rotatingPasswordClient(credential) as unknown as PoolConfig["Client"],
         }
-      : { connectionString: databaseUrl, ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
+      : { ...managedAuthConnectionConfig(databaseUrl), ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
   );
   if (credential) retryConnectAfterAuthenticationFailure(pool, credential);
   const checkedOut = new WeakSet<object>();
@@ -492,6 +549,9 @@ export function createManagedAuth(
   // switch is checked per user create in the hook below.
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
+  const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
+    ssoDomain: (email) => isEntraSsoDomain(db, email),
+  });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
@@ -676,6 +736,13 @@ export function createManagedAuth(
           input: false,
           returned: false,
         },
+        microsoftTenantId: {
+          type: "string",
+          fieldName: "microsoft_tenant_id",
+          input: false,
+          returned: false,
+          required: false,
+        },
       },
     },
     account: {
@@ -711,6 +778,7 @@ export function createManagedAuth(
     },
     socialProviders: {
       ...(apple ? { apple } : {}),
+      ...(microsoft ? { microsoft } : {}),
       ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
         ? {
             google: {
@@ -844,14 +912,26 @@ export function createManagedAuth(
     databaseHooks: {
       account: {
         create: {
-          before: async (account) => ({
-            data: {
-              ...account,
-              ...(currentManagedSignInConnectIntent()
-                ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
-                : {}),
-            },
-          }),
+          before: async (account, context) => {
+            if (account.providerId === "microsoft" && typeof account.userId === "string") {
+              try {
+                await admitMicrosoftLink(db, {
+                  authUserId: account.userId,
+                  microsoftAccountId: String(account.accountId),
+                });
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
+            return {
+              data: {
+                ...account,
+                ...(currentManagedSignInConnectIntent()
+                  ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
+                  : {}),
+              },
+            };
+          },
           after: async (account) => {
             if (
               !ManagedSignInProvider.safeParse(account.providerId).success ||
@@ -882,6 +962,23 @@ export function createManagedAuth(
               if (!user?.email_verified) return false;
             }
             const providerId = currentManagedAuthProviderId();
+            // Entra SSO: Require SSO and a paused person (docs/entra-sso.md).
+            // A discarded provider session never becomes a sign-in.
+            let sso: { microsoftTenantId?: string } = {};
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              try {
+                const admitted = await admitEntraSsoSession(db, {
+                  authUserId: session.userId,
+                  providerId,
+                  freshMicrosoftSignIn: isMicrosoftOAuthCallback(context),
+                });
+                if (admitted.microsoftTenantId) {
+                  sso = { microsoftTenantId: admitted.microsoftTenantId };
+                }
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
             await ensureCanonicalHumanIdentityForAuthUser(db, session.userId);
             const preflightProjection = await getCanonicalHumanIdentityProjection(
               db,
@@ -927,6 +1024,7 @@ export function createManagedAuth(
                   loginBindingId: recoveryBinding!.id,
                   loginBindingRevision: recoveryBinding!.revision,
                   managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                  ...sso,
                 },
               };
             }
@@ -967,13 +1065,23 @@ export function createManagedAuth(
                 loginBindingId: exactBinding.id,
                 loginBindingRevision: exactBinding.revision,
                 managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                ...sso,
               },
             };
           },
-          after: async (session) => {
+          after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
-            if (!shouldDiscardCurrentManagedAuthProviderSession()) return;
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              if (isMicrosoftOAuthCallback(context)) {
+                await completeEntraSsoSignIn(
+                  db,
+                  { authUserId: session.userId, name: null },
+                  (message, attributes) => options.observability?.warn(message, attributes),
+                );
+              }
+              return;
+            }
             await db.execute(sql`delete from auth_sessions where id = ${session.id}`);
           },
         },

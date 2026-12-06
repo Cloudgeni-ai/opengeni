@@ -1718,8 +1718,8 @@ function opStreamDepsFor(
   outputReleaseSupported = false,
   connectionGeneration?: number,
 ): SelfhostedOpStreamDeps | undefined {
-  const { settings, bus, opJournal } = services;
-  if (!machineAdvertisesOpStream || settings.agentOpStreamEnabled !== true || !bus) {
+  const { bus, opJournal } = services;
+  if (!machineAdvertisesOpStream || !bus) {
     return undefined;
   }
   return {

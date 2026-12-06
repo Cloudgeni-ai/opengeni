@@ -1701,7 +1701,8 @@ describe("ordinary session Codex realtime control", () => {
     const failed: SessionRealtimeControllerSnapshot = {
       ...idle,
       status: "error",
-      error: "Voice is temporarily unavailable. Try another voice model.",
+      error: "Managed voice is not configured",
+      failureCode: "credential_unavailable",
     };
     const render = async (snapshot: SessionRealtimeControllerSnapshot) =>
       await act(async () => {
@@ -1728,7 +1729,7 @@ describe("ordinary session Codex realtime control", () => {
       container.querySelector<HTMLButtonElement>('[data-testid="realtime-failure-reason"]');
     // Visible text, not only a tooltip or the model menu.
     expect(reason()?.textContent).toBe(
-      "Voice is temporarily unavailable. Try another voice model.",
+      "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
     );
     const start = container.querySelector<HTMLButtonElement>(
       '[data-testid="realtime-primary-action"]',
@@ -1746,6 +1747,82 @@ describe("ordinary session Codex realtime control", () => {
     expect(reason()).not.toBeNull();
     await render(idle);
     expect(reason()).toBeNull();
+
+    // An uncoded failure reads generically; the server's text stays out of view.
+    await render({
+      ...idle,
+      status: "error",
+      error: "API 422: Something new. Reference: r.",
+      failureCode: null,
+    });
+    expect(reason()?.textContent).toBe("The call couldn't start. Try again.");
+    expect(container.textContent).not.toContain("Something new");
+  });
+
+  test("a microphone start failure reads in the host's words, not the SDK's", async () => {
+    const render = async (messages?: Record<string, string>) =>
+      await act(async () => {
+        root.render(
+          <OpenGeniMessagesProvider messages={messages}>
+            <RealtimeVoiceControl
+              snapshot={{
+                ...idle,
+                status: "error",
+                microphone: "acquisition_failed",
+                error: "Microphone capture could not be started",
+              }}
+              canStart={true}
+              modelAvailable={true}
+              audioRef={createRef<HTMLAudioElement>()}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </OpenGeniMessagesProvider>,
+        );
+      });
+    const reason = () =>
+      container.querySelector('[data-testid="realtime-failure-reason"]')?.textContent ?? "";
+    await render();
+    expect(reason()).toBe("The microphone could not start. Try again.");
+    expect(container.textContent).not.toContain("Microphone capture could not be started");
+    await render({
+      "realtime.microphoneFailure.acquisitionFailed": "Mikrofonen kunne ikke starte.",
+    });
+    expect(reason()).toBe("Mikrofonen kunne ikke starte.");
+  });
+
+  test("a coded refusal reads in the host's words, not the server's", async () => {
+    await act(async () => {
+      root.render(
+        <RealtimeVoiceControl
+          snapshot={{
+            ...idle,
+            status: "error",
+            error: "Server says the monthly cap was hit.",
+            refusal: {
+              code: "monthly_model_cost_limit",
+              message: "Server says the monthly cap was hit.",
+            },
+            failureCode: "monthly_model_cost_limit",
+          }}
+          canStart={true}
+          modelAvailable={true}
+          audioRef={createRef<HTMLAudioElement>()}
+          onStart={async () => undefined}
+          onStop={async () => undefined}
+          onRetry={async () => undefined}
+          onRetryAudibleOutput={async () => undefined}
+          onSetInputMuted={() => undefined}
+          onSetOutputMuted={() => undefined}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("You've reached the usage limit for voice calls.");
+    expect(container.textContent).not.toContain("Server says");
   });
 
   test("starting dictation in the same composer retires a stale start failure", async () => {

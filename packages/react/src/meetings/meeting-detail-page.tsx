@@ -58,6 +58,7 @@ import {
   transcriptErrorText,
   transcriptFixModel,
   transcriptNeedsCredits,
+  uploadWait,
   useRecording,
   useRecordingModels,
   useRecordingNotes,
@@ -127,7 +128,13 @@ import { MeetingAsk, type MeetingAskRequest, type MeetingAskResult } from "./mee
 import { meetingMentionResolver } from "./meeting-mentions";
 import { useAnnounceMeetingOnScreen } from "./meeting-on-screen";
 import { useUiEventTarget } from "../app/lib/ui-events";
-import { MeetingNotepad, MeetingNotesSection, MeetingSummary } from "./meeting-notes";
+import {
+  MeetingNotepad,
+  MeetingNotesSection,
+  MeetingSummary,
+  meetingNotesComing,
+  type MeetingNotesTranscript,
+} from "./meeting-notes";
 import { useMeetingRecorder, type MeetingRecorder } from "./recorder-context";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import { StickyBarEdge, useStuckToTop } from "./sticky-bar-edge";
@@ -407,6 +414,7 @@ function TranscribeAgainDialog({
   recording,
   models,
   defaultModel,
+  replacesPending,
   onClose,
   onRun,
 }: {
@@ -414,6 +422,8 @@ function TranscribeAgainDialog({
   recording: Recording;
   models: ReturnType<typeof useRecordingModels>["models"];
   defaultModel: ReturnType<typeof useRecordingModels>["defaultModel"];
+  /** A transcript is still being made; this one replaces it. */
+  replacesPending: boolean;
   onClose: () => void;
   onRun: (options: {
     providerId: string;
@@ -464,7 +474,11 @@ function TranscribeAgainDialog({
         if (!next) onClose();
       }}
       title={msg("meetings.detailPage.transcribeAgain")}
-      description={msg("meetings.detailPage.makesANewTranscriptNotesToo")}
+      description={
+        replacesPending
+          ? msg("meetings.detailPage.replacesTheTranscriptBeingMade")
+          : msg("meetings.detailPage.makesANewTranscriptNotesToo")
+      }
       submitLabel={msg("meetings.detailPage.transcribe")}
       pendingLabel={msg("meetings.detailPage.starting")}
       submitDisabled={!selected || !selected.available || speakersInvalid}
@@ -766,14 +780,19 @@ function PhaseNotice({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
     return <RecordingBar recorder={recorder} />;
   }
   if (phase.kind === "uploading" && here === "waiting_for_connection") {
+    const upload =
+      recorder?.recordingId === recording.id ? recorder.upload : recorder?.uploads?.[recording.id];
     return (
       <Notice tone="waiting" live="polite">
-        {msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
+        {uploadWait(upload, online) === "blocked"
+          ? msg("meetings.recorderPanel.cantUploadRightNowThe")
+          : msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
       </Notice>
     );
   }
@@ -881,7 +900,7 @@ function versionLine(
     parts.push(msg("meetings.detailPage.transcribing"));
   if (version.state === "failed") parts.push(msg("meetings.detailPage.failed"));
   if (version.state === "complete" && version.languages.length > 0) {
-    parts.push(version.languages.map((code) => languageName(code, msg.locale)).join(", "));
+    parts.push(version.languages.map((code) => languageName(code, msg.locale, msg)).join(", "));
   }
   return parts.join(" · ");
 }
@@ -956,8 +975,25 @@ function RerunNotice({
 type MeetingTab = "summary" | "transcript" | "notepad";
 
 /** Summary when there are written notes to read, else Transcript. */
-export function openingMeetingTab(notes: RecordingNote | null): MeetingTab {
-  return notes?.body.trim() ? "summary" : "transcript";
+/**
+ * Summary when the meeting has written notes, or its notes chat is writing
+ * them now, so the reader waits where they will appear. Else Transcript, where
+ * a meeting still being recorded or transcribed shows its live text.
+ */
+export function openingMeetingTab(notes: RecordingNote | null, notesComing = false): MeetingTab {
+  return notes?.body.trim() || notesComing ? "summary" : "transcript";
+}
+
+/** The transcript a meeting's notes are written from: on its way, ready with lines, or neither. */
+function notesTranscriptOf(recording: Recording): MeetingNotesTranscript {
+  const phase = meetingPhase(recording);
+  if (phase.kind === "uploading" || phase.kind === "transcribing") return "pending";
+  return phase.kind === "ready" && phase.version.segmentCount > 0 ? "ready" : "none";
+}
+
+function transcriptReadyAtOf(recording: Recording): string | null {
+  const phase = meetingPhase(recording);
+  return phase.kind === "ready" ? phase.version.completedAt : null;
 }
 
 /** One of the host's own lines about a meeting, such as its project. */
@@ -1110,12 +1146,20 @@ function MeetingDetailPageForRecording({
     const again = window.setTimeout(() => void refreshMeeting(), 3_000);
     return () => window.clearTimeout(again);
   }, [notes.loading, notesRevision, awaitingName, refreshMeeting]);
-  // Summary when the meeting has written notes, else Transcript: decided once
-  // the notes load, so notes written later don't move the reader.
+  // Summary when the meeting has written notes or they are being written, else
+  // Transcript: decided once the meeting and its notes load, so notes written
+  // later don't move the reader.
   const [openingTab, setOpeningTab] = useState<MeetingTab | null>(null);
   const [chosenTab, setChosenTab] = useState<MeetingTab | null>(null);
-  if (openingTab === null && !notes.loading) {
-    setOpeningTab(openingMeetingTab(notes.notes));
+  const notesTranscript = recording ? notesTranscriptOf(recording) : "none";
+  const transcriptReadyAt = recording ? transcriptReadyAtOf(recording) : null;
+  const notesComing = meetingNotesComing({
+    transcript: notesTranscript,
+    transcriptReadyAt,
+    summary: notes.summary,
+  });
+  if (openingTab === null && !notes.loading && recording) {
+    setOpeningTab(openingMeetingTab(notes.notes, notesComing && notesTranscript === "ready"));
   }
   const tab = chosenTab ?? openingTab;
   // The ⌘K menu's "Ask about this meeting": the Ask field shows on Summary and
@@ -1509,7 +1553,8 @@ function MeetingDetailPageForRecording({
   // preview. Once it stops (and everywhere else), Summary · Transcript · Notepad,
   // with this recorder's live text in Transcript until the transcript is ready.
   const tabbed = !capturingHere;
-  const askable = Boolean(onAsk);
+  // Asking needs something said to ask about.
+  const askable = Boolean(onAsk) && notesTranscript === "ready";
   const segments = transcript.segments;
   const speakerLabels = [...slots.keys()];
   const activeSegment = sources.length > 0 ? activeSegmentIndex(segments, position) : null;
@@ -1531,8 +1576,23 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
+  // A meeting transcript still being made can be replaced, for example by a
+  // faster model, by the meeting's owner or whoever asked for it. A dictation
+  // is charged piece by piece as it is made, so it is never replaced.
+  const anyPending = meeting.versions.some(
+    (entry) => entry.state === "queued" || entry.state === "processing",
+  );
+  const mayReplacePending =
+    recording.purpose === "dictation"
+      ? !anyPending
+      : owner ||
+        meeting.versions.every(
+          (entry) =>
+            (entry.state !== "queued" && entry.state !== "processing") ||
+            entry.requestedBySubjectId === viewerSubjectId,
+        );
   const canRerun =
-    !readOnly && !imported && recording.state !== "capturing" && !audioGone && !rerunPending;
+    !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1703,7 +1763,22 @@ function MeetingDetailPageForRecording({
             value={tab}
             onValueChange={setChosenTab}
             options={[
-              { value: "summary", label: msg("meetings.detailPage.summary") },
+              {
+                value: "summary",
+                label:
+                  notesComing && notesTranscript === "ready" && !notes.notes?.body.trim() ? (
+                    // The notes chat is writing them: the tab says so from any tab.
+                    <span className="inline-flex items-center gap-1.5">
+                      {msg("meetings.detailPage.summary")}
+                      <LoaderCircleIcon
+                        aria-label={msg("meetings.notes.writing")}
+                        className="size-3.5 animate-spin text-fg-muted motion-reduce:animate-none"
+                      />
+                    </span>
+                  ) : (
+                    msg("meetings.detailPage.summary")
+                  ),
+              },
               { value: "transcript", label: msg("meetings.detailPage.transcript") },
               { value: "notepad", label: msg("meetings.notes.notepad") },
             ]}
@@ -1754,7 +1829,7 @@ function MeetingDetailPageForRecording({
               {recording.state !== "capturing" && !imported ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
-                  {rerunPending && !firstPending
+                  {rerunPending && !firstPending && !canRerun
                     ? msg("meetings.detailPage.transcribingAgain")
                     : msg("meetings.detailPage.transcribeAgain")}
                 </DropdownMenuItem>
@@ -1788,7 +1863,7 @@ function MeetingDetailPageForRecording({
           <DetailAsideItem label={msg("meetings.detailPage.speakers")}>
             <div className="grid w-full min-w-0 gap-1">
               <ul className="grid w-full min-w-0 gap-1">{speakerButtons("list")}</ul>
-              {canRerun ? (
+              {canRerun && !rerunPending ? (
                 <Button
                   type="button"
                   variant="link"
@@ -1838,7 +1913,7 @@ function MeetingDetailPageForRecording({
                   size="sm"
                   variant="outline"
                   onClick={() => setRerunning(true)}
-                  disabled={!canRerun}
+                  disabled={!canRerun || rerunPending}
                   className="w-fit rounded-[10px] pointer-coarse:h-11"
                 >
                   {rerunPending ? SPINNER : <RefreshCwIcon aria-hidden="true" />}
@@ -2068,6 +2143,8 @@ function MeetingDetailPageForRecording({
                       onOpenChat={readOnly ? undefined : onOpenChat}
                       mentions={mentions}
                       readOnly={readOnly}
+                      transcript={notesTranscript}
+                      transcriptReadyAt={transcriptReadyAt}
                     />
                   </DetailSection>
                 </div>
@@ -2138,6 +2215,7 @@ function MeetingDetailPageForRecording({
         recording={recording}
         models={models.models}
         defaultModel={models.defaultModel}
+        replacesPending={rerunPending}
         onClose={() => setRerunning(false)}
         onRun={async (options) => {
           await meeting.rerun(options);

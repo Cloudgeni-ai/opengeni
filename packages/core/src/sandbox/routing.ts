@@ -328,9 +328,7 @@ export function channelAConnectionBinding(
 ): SelfhostedConnectionBinding | null {
   if (!enrollment?.connectionInstanceId) return null;
   const opStream: SelfhostedOpStreamDeps | undefined =
-    services.settings.agentOpStreamEnabled === true &&
-    services.bus?.getOpStreamConnection &&
-    enrollment.opStream === true
+    services.bus?.getOpStreamConnection && enrollment.opStream === true
       ? {
           transport: new NatsOpStreamTransport(
             async () => services.bus?.getOpStreamConnection?.() ?? null,
