@@ -27,7 +27,7 @@ import {
   sideFeatureRouteUnavailableReason,
   type ApiRouteDeps,
 } from "@opengeni/core";
-import type { SideFeatureResidencySettings } from "@opengeni/config";
+import { creditBillingActive, type SideFeatureResidencySettings } from "@opengeni/config";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { parseRequestJson } from "../http/request-body";
@@ -55,7 +55,9 @@ export function registerVideoGenerationRoutes(app: Hono, deps: ApiRouteDeps): vo
       ]);
     const fundingOptions = videoGenerationFundingOptions({
       managedConfigured: managedVideoGenerationConfigured(deps),
-      creditsDisabled: modelPolicy?.allowCreditModels === false,
+      // The switch blocks nothing where credits are not billed.
+      creditsDisabled:
+        creditBillingActive(deps.settings) && modelPolicy?.allowCreditModels === false,
       workspaceGatewayConfigured: connection !== null,
       supergrokConfigured,
       residencySettings,
@@ -100,7 +102,8 @@ export function registerVideoGenerationRoutes(app: Hono, deps: ApiRouteDeps): vo
     ]);
     const fundingOptions = videoGenerationFundingOptions({
       managedConfigured: managedVideoGenerationConfigured(deps),
-      creditsDisabled: modelPolicy?.allowCreditModels === false,
+      creditsDisabled:
+        creditBillingActive(deps.settings) && modelPolicy?.allowCreditModels === false,
       workspaceGatewayConfigured: connection !== null,
       supergrokConfigured,
       residencySettings,

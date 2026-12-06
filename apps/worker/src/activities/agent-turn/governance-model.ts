@@ -26,6 +26,7 @@ import {
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
   type Settings,
@@ -578,7 +579,7 @@ export async function prepareGovernanceAndModel(
         // The same cost class the claim bills (`chargesOpenGeniCredits`):
         // the resolved definition when present, else the frozen product id.
         chargesCredits: resolvedModel
-          ? resolvedModel.configured.cost === "credits"
+          ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
