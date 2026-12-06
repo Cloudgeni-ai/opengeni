@@ -8382,7 +8382,9 @@ function registerCapabilityDiscoveryTools(
         : {}),
     });
   // Indexed marketplace plugins: a person installs one from its card.
-  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId);
+  // Without public Skill sources, a plugin that imports Skills is offered only
+  // once installed: its install would be refused.
+  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId, deps.settings);
   // Connections that exist but stopped working: the workspace's shared ones
   // and those of the person this agent acts for. Read only for MCP entries and
   // never used to select credentials; a failed read just names none.
@@ -8766,7 +8768,12 @@ function registerCapabilityDiscoveryTools(
       const listed = [...current.items, ...recommendations()];
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
-        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+        (await marketplacePluginCapabilityItem(
+          deps.db,
+          grant.workspaceId,
+          capabilityId,
+          deps.settings,
+        ));
       if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
         throw new ToolArgumentError("Unknown or untrusted capability; search the catalog again.");
       }

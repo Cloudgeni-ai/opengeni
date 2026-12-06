@@ -98,7 +98,9 @@ describe("built-in integration marks", () => {
       new URL("../packages/react/src/capability-logo-fallback.ts", import.meta.url),
       "utf8",
     );
-    expect(fallback).toContain("if (!contentHosting().imageProxy) return null;");
+    // No proxy, or one the deployment turned off: no site icon is returned.
+    expect(fallback).toContain("const proxy = contentHosting().imageProxy;");
+    expect(fallback).toContain("if (!proxy || proxy.unavailable) return null;");
     const siteIconReaders: string[] = [];
     const offenders: string[] = [];
     for (const root of ["../apps/web/src/", "../packages/react/src/"]) {

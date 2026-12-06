@@ -3627,7 +3627,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
                 payload.capabilityId,
               )
             : plugin
-              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId)
+              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId, settings)
               : buildCapabilityCatalog({
                   db,
                   workspaceId,

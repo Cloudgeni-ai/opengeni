@@ -43,6 +43,7 @@ export function BundlesSection({
   onShowCategory,
   overviewSkills,
   discoveryEnabled = true,
+  publicSkillSources = true,
   refreshRevision = 0,
   section = "plugins",
   client,
@@ -61,6 +62,12 @@ export function BundlesSection({
 }: {
   query: string;
   discoveryEnabled?: boolean;
+  /**
+   * False where the deployment turned public Skill search and import off
+   * (`clientConfig.publicSkillSources`): the skills.sh catalog is not shown or
+   * searched, and the overview lists only the workspace's own Skills.
+   */
+  publicSkillSources?: boolean;
   refreshRevision?: number;
   importSkillRef?: RefObject<(() => void) | null>;
   overviewSkills?: readonly {
@@ -102,6 +109,7 @@ export function BundlesSection({
     connections,
     canManage,
     canManagePlugins: canInstallPlugins,
+    publicSkillSources,
     onChanged,
     restoreFocusRef: openerRef,
     restoreFocusFallbackRef: removalFallbackRef,
@@ -261,8 +269,9 @@ export function BundlesSection({
       className="space-y-3"
       aria-label={section === "plugins" ? "Plugins" : "Skills and plugins"}
     >
-      {discoveryEnabled && section !== "plugins" ? (
+      {discoveryEnabled && section !== "plugins" && (publicSkillSources || onShowCategory) ? (
         <SkillDiscovery
+          publicSearch={publicSkillSources}
           {...(onShowCategory
             ? {
                 resultLimit: 6,
