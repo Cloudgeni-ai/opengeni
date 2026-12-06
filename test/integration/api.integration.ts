@@ -1,4 +1,5 @@
 import { loadDirectModelProviderConnection } from "@opengeni/db";
+import { ServiceError } from "@temporalio/client";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -4579,14 +4580,22 @@ describe("API component integration", () => {
     ).rejects.toThrow("Choose an existing chat");
     expect(await listScheduledTasks(dbClient.db, grant.workspaceId)).toEqual(beforeMissingIntent);
     expect(workflow.synced).toHaveLength(0);
-    await expect(
-      callMcpTool(mcp, "scheduled_tasks_create", {
+    expect(
+      await callMcpTool(mcp, "scheduled_tasks_create", {
         name: failedCreateName,
         schedule: { type: "interval", everySeconds: 3600 },
         runMode: "new_session_per_run",
         agentConfig: { prompt: "inspect" },
       }),
-    ).rejects.toThrow("temporal unavailable");
+    ).toEqual({
+      error: {
+        code: "scheduled_tasks_create_scheduler_failed",
+        message:
+          "The scheduler could not set up this schedule: temporal unavailable. Nothing was saved. Repeating the same call is not expected to help.",
+        saved: false,
+        retryable: false,
+      },
+    });
     expect(
       (await listScheduledTasks(dbClient.db, grant.workspaceId)).some(
         (task) => task.name === failedCreateName,
@@ -4612,38 +4621,82 @@ describe("API component integration", () => {
     });
 
     workflow.syncError = new Error("temporal unavailable");
-    await expect(
-      callMcpTool(mcp, "scheduled_tasks_update", {
+    expect(
+      await callMcpTool(mcp, "scheduled_tasks_update", {
         id: taskId,
         name: "must not persist",
         schedule: { type: "interval", everySeconds: 7200 },
         agentConfigPatch: { prompt: "must not persist" },
       }),
-    ).rejects.toThrow("temporal unavailable");
+    ).toEqual({
+      error: {
+        code: "scheduled_tasks_update_scheduler_failed",
+        message:
+          "The scheduler could not set up this schedule: temporal unavailable. The scheduled task was left as it was. Repeating the same call is not expected to help.",
+        saved: false,
+        retryable: false,
+      },
+    });
     expect(await getScheduledTask(dbClient.db, grant.workspaceId, taskId)).toMatchObject({
       name: original.name,
       schedule: original.schedule,
       agentConfig: original.agentConfig,
       status: "active",
     });
-    await expect(callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId })).rejects.toThrow(
-      "temporal unavailable",
-    );
+    expect(await callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId })).toMatchObject({
+      error: { code: "scheduled_tasks_pause_scheduler_failed", saved: false, retryable: false },
+    });
     expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.status).toBe("active");
     expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(original);
     workflow.syncError = null;
     await callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId });
     const paused = workflow.temporalSchedules.get(original.temporalScheduleId)!;
     workflow.syncError = new Error("temporal unavailable");
-    await expect(callMcpTool(mcp, "scheduled_tasks_resume", { id: taskId })).rejects.toThrow(
-      "temporal unavailable",
-    );
+    expect(await callMcpTool(mcp, "scheduled_tasks_resume", { id: taskId })).toMatchObject({
+      error: { code: "scheduled_tasks_resume_scheduler_failed", saved: false, retryable: false },
+    });
     expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.status).toBe("paused");
     expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(paused);
     expect(workflow.triggers).toHaveLength(0);
     await expect(
       callMcpTool(mcp, "scheduled_tasks_resume", { id: crypto.randomUUID() }),
     ).rejects.toThrow("Scheduled task not found");
+
+    // An unreachable scheduler keeps the saved task and says it takes effect later.
+    workflow.syncError = new ServiceError("Failed to describe schedule", {
+      cause: Object.assign(new Error("14 UNAVAILABLE: synthetic"), {
+        code: 14,
+        details: "synthetic",
+        metadata: {},
+      }),
+    });
+    const pendingName = `mcp-sync-pending-${crypto.randomUUID()}`;
+    const pendingReceipt = await callMcpTool<McpMutationReceiptType>(
+      mcp,
+      "scheduled_tasks_create",
+      {
+        name: pendingName,
+        schedule: { type: "interval", everySeconds: 3600 },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "inspect" },
+      },
+    );
+    expect(pendingReceipt).toMatchObject({
+      operation: "scheduled_tasks_create",
+      outcome: "created",
+      committed: true,
+      warnings: [
+        "Saved. The scheduler was briefly unreachable, so this schedule takes effect automatically as soon as it answers again. Do not repeat this call.",
+      ],
+    });
+    const pendingTask = await getScheduledTask(
+      dbClient.db,
+      grant.workspaceId,
+      pendingReceipt.resource.id,
+    );
+    expect(pendingTask?.name).toBe(pendingName);
+    expect(workflow.temporalSchedules.has(pendingTask!.temporalScheduleId)).toBe(false);
+    workflow.syncError = null;
   });
 
   test.each(["REST", "MCP"] as const)(
