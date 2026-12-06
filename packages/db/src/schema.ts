@@ -5924,9 +5924,9 @@ export const sessionSkillSets = pgTable(
 );
 
 /**
- * Sessions a workspace deleted: ids and root only, no content. A model call
- * that settles after its chat was deleted still records its usage against
- * the deleted session (1871_deleted_session_usage_identity).
+ * Sessions a workspace deleted: ids, root and audience, no content. A model
+ * call that settles after its chat was deleted still records its usage
+ * against the deleted session (1871_deleted_session_usage_identity).
  */
 export const deletedSessions = pgTable(
   "deleted_sessions",
@@ -5938,6 +5938,10 @@ export const deletedSessions = pgTable(
     visibility: text("visibility").notNull(),
     ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
     ownerSubjectId: text("owner_subject_id"),
+    siteId: uuid("site_id"),
+    siteAccessRootId: uuid("site_access_root_id"),
+    siteViewerPrincipal: text("site_viewer_principal"),
+    siteOwnerSubjectId: text("site_owner_subject_id"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -5950,6 +5954,35 @@ export const deletedSessions = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
+  }),
+);
+
+/**
+ * Turns of deleted sessions, with the funding origin and initiating person
+ * they were admitted with, so a late charge is billed as the live turn would
+ * have been (1871_deleted_session_usage_identity).
+ */
+export const deletedSessionTurns = pgTable(
+  "deleted_session_turns",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    turnId: uuid("turn_id").notNull(),
+    billingOrigin: text("billing_origin"),
+    initiatingHumanSubjectId: text("initiating_human_subject_id"),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "deleted_session_turns_pkey",
+      columns: [table.workspaceId, table.turnId],
+    }),
+    session: foreignKey({
+      name: "deleted_session_turns_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [deletedSessions.workspaceId, deletedSessions.sessionId],
+    }).onDelete("cascade"),
+    sessionIdx: index("deleted_session_turns_session_idx").on(table.workspaceId, table.sessionId),
   }),
 );
 

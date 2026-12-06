@@ -15,11 +15,14 @@ import {
   initializeSessionStartAtomically,
   listUsageEvents,
   recordUsageEvent,
+  SessionIdConflictError,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
+  withRlsContext,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import { normalizeModelCallUsage } from "@opengeni/runtime";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -27,6 +30,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { settleModelUsage } from "../src/billing/model-usage-settlement";
+import { settleHostedWebSearchUsage } from "../src/domain/web-search-billing";
 
 // A chat can be deleted while one of its model calls is still finishing:
 // deletion waits only for attempts still claimed or running, and a fenced
@@ -204,6 +208,8 @@ function settle(scope: Scope, chat: Awaited<ReturnType<typeof finishedChat>>, so
     sessionId: chat.sessionId,
     turnId: chat.turnId,
     turnAttemptId: chat.attemptId,
+    // As the worker passes it.
+    debitMetadata: { sessionId: chat.sessionId, turnId: chat.turnId, sourceKey },
   });
 }
 
@@ -305,7 +311,7 @@ test("usage still refuses a session its workspace never had", async () => {
   await deleteChat(other, deletedElsewhere.sessionId);
   const ownDeleted = await finishedChat(scope);
   await deleteChat(scope, ownDeleted.sessionId);
-  const record = (sessionId: string) =>
+  const record = (sessionId: string, turnId?: string) =>
     recordUsageEvent(client!.db, {
       accountId: scope.accountId,
       workspaceId: scope.workspaceId,
@@ -313,13 +319,30 @@ test("usage still refuses a session its workspace never had", async () => {
       quantity: 1,
       unit: "tokens",
       sessionId,
+      ...(turnId ? { turnId } : {}),
       idempotencyKey: `wrong-session:${crypto.randomUUID()}`,
     });
   expect(await refusal(record(crypto.randomUUID()))).toBe("23514");
   expect(await refusal(record(live.sessionId))).toBe("23514");
   expect(await refusal(record(deletedElsewhere.sessionId))).toBe("23514");
   expect(await refusal(record(ownDeleted.sessionId))).toBe("accepted");
+  // A deleted session's turns were recorded with it; no other turn passes.
+  expect(await refusal(record(ownDeleted.sessionId, ownDeleted.turnId))).toBe("accepted");
+  expect(await refusal(record(ownDeleted.sessionId, crypto.randomUUID()))).toBe("23514");
+  expect(await refusal(record(ownDeleted.sessionId, live.turnId))).toBe("23514");
 }, 180_000);
+
+/** The event types of one response's usage rows a subject can read. */
+async function usageVisibleTo(scope: Scope, sourceResourceId: string, subjectId: string) {
+  return (
+    await withSessionRlsActorContext({ subjectId }, () =>
+      listUsageEvents(client!.db, { accountId: scope.accountId, workspaceId: scope.workspaceId }),
+    )
+  )
+    .filter((event) => event.sourceResourceId === sourceResourceId)
+    .map((event) => event.eventType)
+    .sort();
+}
 
 test("a deleted Only-me chat's late usage settles in the turn's actor scope and stays visible only to its owner", async () => {
   if (!client || !shared) return;
@@ -335,19 +358,127 @@ test("a deleted Only-me chat's late usage settles in the turn's actor scope and 
   );
   expect(billing.billingPath).toBe("opengeni_credits");
 
-  const visibleTo = async (subjectId: string) =>
-    (
-      await withSessionRlsActorContext({ subjectId }, () =>
-        listUsageEvents(client!.db, { accountId: scope.accountId, workspaceId: scope.workspaceId }),
-      )
-    )
-      .filter((event) => event.sourceResourceId === `${chat.turnId}:late-private-response`)
-      .map((event) => event.eventType)
-      .sort();
-  expect(await visibleTo(scope.subjectId)).toEqual(
+  const source = `${chat.turnId}:late-private-response`;
+  expect(await usageVisibleTo(scope, source, scope.subjectId)).toEqual(
     expect.arrayContaining(["model.cost", "model.tokens"]),
   );
-  expect(await visibleTo(`user:someone-else-${crypto.randomUUID()}`)).toEqual([]);
+  expect(
+    await usageVisibleTo(scope, source, `user:someone-else-${crypto.randomUUID()}`),
+  ).toEqual([]);
+}, 180_000);
+
+test("a deleted Site conversation's late usage keeps the conversation's viewer audience", async () => {
+  if (!client || !shared) return;
+  const scope = await workspace();
+  const chat = await finishedChat(scope);
+  // Freeze a Site audience owned by this person, as a Site conversation has.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set site_access_root_id = id, site_owner_subject_id = ${scope.subjectId}
+      where id = ${chat.sessionId}::uuid`;
+  });
+  const outsider = `user:outsider-${crypto.randomUUID()}`;
+  await settle(scope, chat, "live-site-response");
+  const live = `${chat.turnId}:live-site-response`;
+  expect(await usageVisibleTo(scope, live, scope.subjectId)).toEqual(["model.cost", "model.tokens"]);
+  expect(await usageVisibleTo(scope, live, outsider)).toEqual([]);
+
+  await deleteChat(scope, chat.sessionId);
+  await withSessionRlsActorContext(
+    { subjectId: "service:agent-turn", initiatingHumanSubjectId: scope.subjectId },
+    () => settle(scope, chat, "late-site-response"),
+  );
+  for (const source of [live, `${chat.turnId}:late-site-response`]) {
+    expect(await usageVisibleTo(scope, source, scope.subjectId)).toEqual([
+      "model.cost",
+      "model.tokens",
+    ]);
+    expect(await usageVisibleTo(scope, source, outsider)).toEqual([]);
+  }
+}, 180_000);
+
+test("a late charge keeps its turn's funding origin, for the response and its hosted searches", async () => {
+  if (!client || !shared) return;
+  const scope = await workspace();
+  await applyCreditLedgerEntry(client.db, {
+    accountId: scope.accountId,
+    type: "credit_topup",
+    amountMicros: 10 * M,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const chat = await finishedChat(scope);
+  // A turn started through the API: its work never spends plan credit.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_turns set billing_origin = 'api' where id = ${chat.turnId}::uuid`;
+  });
+  await deleteChat(scope, chat.sessionId);
+
+  const billing = await settle(scope, chat, "late-api-response");
+  const searches = await settleHostedWebSearchUsage(client.db, settings, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    sessionId: chat.sessionId,
+    turnId: chat.turnId,
+    turnAttemptId: chat.attemptId,
+    sourceId: `${chat.turnId}:late-api-response`,
+    model: "priced-model",
+    requests: 2,
+    charge: { providerMicros: 20_000, creditMicros: 25_000, marginBps: 2_500 },
+  });
+  expect(searches.creditMicros).toBe(25_000);
+  const debits = await shared.admin<{ usage_origin: string | null; turn_id: string | null }[]>`
+    select usage_origin, metadata->>'turnId' as turn_id from credit_ledger_entries
+    where account_id = ${scope.accountId}::uuid and type <> 'credit_topup'`;
+  expect(debits).toHaveLength(2);
+  for (const debit of debits) expect(debit).toEqual({ usage_origin: "api", turn_id: chat.turnId });
+  expect((await getBillingBalance(client.db, scope.accountId)).balanceMicros).toBe(
+    10 * M - billing.pricedCostMicros - 25_000,
+  );
+}, 180_000);
+
+test("a deleted chat's id cannot be taken by a new session, even by someone who cannot see it", async () => {
+  if (!client || !shared) return;
+  const scope = await privateChatWorkspace();
+  const chat = await finishedChat(scope, "user_private");
+  await deleteChat(scope, chat.sessionId);
+  const recreate = (subjectId: string) =>
+    withSessionRlsActorContext({ subjectId }, () =>
+      createSession(client!.db, {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        requestedSessionId: chat.sessionId,
+        initialMessage: "Reuse a deleted chat's id",
+        createdBy: { kind: "subject", subjectId },
+        resources: [],
+        metadata: {},
+        model: "priced-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      }),
+    );
+  const visibleRecords = async (subjectId: string) =>
+    (
+      await withSessionRlsActorContext({ subjectId }, () =>
+        withRlsContext(
+          client!.db,
+          { accountId: scope.accountId, workspaceId: scope.workspaceId },
+          async (tx) =>
+            await tx.execute(
+              sql`select 1 from deleted_sessions where session_id = ${chat.sessionId}::uuid`,
+            ),
+        ),
+      )
+    ).length;
+  const someoneElse = `user:someone-else-${crypto.randomUUID()}`;
+  expect(await visibleRecords(scope.subjectId)).toBe(1);
+  expect(await visibleRecords(someoneElse)).toBe(0);
+  await expect(recreate(scope.subjectId)).rejects.toBeInstanceOf(SessionIdConflictError);
+  await expect(recreate(someoneElse)).rejects.toBeInstanceOf(SessionIdConflictError);
+  const [{ count }] = await shared.admin<{ count: string }[]>`
+    select count(*)::text as count from sessions where id = ${chat.sessionId}::uuid`;
+  expect(count).toBe("0");
 }, 180_000);
 
 test("the deletion record leaves with its workspace", async () => {
@@ -356,14 +487,15 @@ test("the deletion record leaves with its workspace", async () => {
   const chat = await finishedChat(scope);
   await deleteChat(scope, chat.sessionId);
   const count = async () =>
-    Number(
-      (
-        await shared!.admin<{ count: string }[]>`
-          select count(*)::text as count from deleted_sessions
-          where workspace_id = ${scope.workspaceId}::uuid`
-      )[0]!.count,
-    );
-  expect(await count()).toBe(1);
+    (
+      await shared!.admin<{ sessions: number; turns: number }[]>`
+        select
+          (select count(*)::int from deleted_sessions where workspace_id = ${scope.workspaceId}::uuid)
+            as sessions,
+          (select count(*)::int from deleted_session_turns
+            where workspace_id = ${scope.workspaceId}::uuid) as turns`
+    )[0]!;
+  expect(await count()).toEqual({ sessions: 1, turns: 1 });
   // An account keeps at least one workspace.
   await createWorkspace(client.db, { accountId: scope.accountId, name: "Surviving workspace" });
   expect(
@@ -372,5 +504,5 @@ test("the deletion record leaves with its workspace", async () => {
       workspaceId: scope.workspaceId,
     }),
   ).toMatchObject({ status: "deleted" });
-  expect(await count()).toBe(0);
+  expect(await count()).toEqual({ sessions: 0, turns: 0 });
 }, 180_000);

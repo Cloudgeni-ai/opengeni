@@ -485,6 +485,7 @@ import {
   CreditDebitAttribution,
   creditDebitAttributionMetadata,
   currentCreditDebitAttribution,
+  turnBillingFacts,
 } from "./credit-debit-attribution";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
@@ -7641,12 +7642,11 @@ async function resolveUsageOrigin(
         ? attribution.turnId
         : null;
   if (turnId && input.workspaceId && USAGE_ORIGIN_TURN_ID.test(turnId)) {
-    const [turn] = await rawRows<{ billingOrigin: string | null }>(
-      scopedDb,
-      sql`SELECT billing_origin AS "billingOrigin" FROM session_turns
-        WHERE account_id=${input.accountId}::uuid AND workspace_id=${input.workspaceId}::uuid
-          AND id=${turnId}::uuid`,
-    );
+    const turn = await turnBillingFacts(scopedDb, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      turnId,
+    });
     if (turn) return storedBillingOrigin(turn.billingOrigin);
   }
   return ambientBillingOrigin() ?? "app";
@@ -34267,6 +34267,40 @@ async function sessionAgentBinding(
   return { agentId: row.id, revision: Number(row.current_revision) };
 }
 
+const RETIRED_SESSION_ID_PROBE = Symbol("retired session id probe");
+
+/**
+ * Whether this workspace deleted a session with this id. A deletion record is
+ * visible only to the deleted chat's audience, so reading it would miss
+ * another person's Only-me chat. Its primary key sees every record: the probe
+ * inserts a placeholder in a savepoint, a conflict means the id is retired,
+ * and the savepoint is always rolled back.
+ */
+async function sessionIdRetiredInTransaction(
+  tx: SessionActivityDatabase,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<boolean> {
+  let retired = false;
+  try {
+    await withSessionActivitySavepoint(tx, async (probe) => {
+      const placed = await rawRows<{ sessionId: string }>(
+        probe as unknown as Database,
+        sql`insert into deleted_sessions (account_id, workspace_id, session_id, root_session_id,
+            visibility)
+          values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
+            ${input.sessionId}::uuid, 'workspace_shared')
+          on conflict (workspace_id, session_id) do nothing
+          returning session_id as "sessionId"`,
+      );
+      retired = placed.length === 0;
+      throw RETIRED_SESSION_ID_PROBE;
+    });
+  } catch (error) {
+    if (error !== RETIRED_SESSION_ID_PROBE) throw error;
+  }
+  return retired;
+}
+
 async function createSessionInTransaction(
   tx: SessionActivityDatabase,
   input: SessionCreateInput,
@@ -34788,6 +34822,21 @@ async function createSessionInTransaction(
     throw error;
   }
   const [inserted] = insertedRows;
+  // A requested id this workspace deleted stays retired: its deletion record
+  // keeps the deleted chat's audience for that chat's usage, so a new session
+  // under the same id would share it. Probed after the insert, which waits
+  // for a deletion of the same id still committing.
+  if (
+    inserted &&
+    input.requestedSessionId &&
+    (await sessionIdRetiredInTransaction(tx, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: inserted.id,
+    }))
+  ) {
+    throw new SessionIdConflictError(input.requestedSessionId);
+  }
   if (inserted && !input.archivedImport) {
     await copySubscriptionAuthorityCompatInTransaction(tx, [
       { kind: "session_initial", workspaceId: input.workspaceId, id: inserted.id },
@@ -35801,20 +35850,36 @@ export async function deleteSessionTreeIfQuiescent(
                 inArray(schema.sessionSkillColumns.id, sessionIds),
               ),
             );
-          // Record which sessions leave, with their audience. A model call of
+          // Record which sessions leave, with their audience, and their turns,
+          // with the origin and person each was admitted for. A model call of
           // this tree that is still finishing (a fenced attempt, or one that
           // outlived its stopped turn) settles after this commit; its usage
-          // and charge still name these sessions, and the usage ledger admits
-          // them only through this record (1871, 1872).
+          // and charge still name these sessions, the usage ledger admits
+          // them only through this record (1871, 1872), and the charge is
+          // billed by the recorded turn. Deleted ids are never reused, so a
+          // record never exists yet.
           await tx.execute(sql`
             insert into deleted_sessions (account_id, workspace_id, session_id, root_session_id,
-              visibility, owner_organization_membership_id, owner_subject_id)
+              visibility, owner_organization_membership_id, owner_subject_id, site_id,
+              site_access_root_id, site_viewer_principal, site_owner_subject_id)
             select s.account_id, s.workspace_id, s.id, s.root_session_id,
-              s.visibility, s.owner_organization_membership_id, s.owner_subject_id
+              s.visibility, s.owner_organization_membership_id, s.owner_subject_id, s.site_id,
+              s.site_access_root_id, s.site_viewer_principal, s.site_owner_subject_id
             from sessions s
             where s.workspace_id = ${input.workspaceId}
               and s.root_session_id = ${input.sessionId}
-            on conflict (workspace_id, session_id) do nothing
+          `);
+          await tx.execute(sql`
+            insert into deleted_session_turns (account_id, workspace_id, session_id, turn_id,
+              billing_origin, initiating_human_subject_id)
+            select t.account_id, t.workspace_id, t.session_id, t.id,
+              t.billing_origin, t.initiating_human_subject_id
+            from session_turns t
+            where t.workspace_id = ${input.workspaceId}
+              and t.session_id in (${sql.join(
+                sessionIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})
           `);
           const deleted = await tx
             .delete(schema.sessions)

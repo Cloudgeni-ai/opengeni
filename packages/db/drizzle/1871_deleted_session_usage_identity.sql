@@ -13,23 +13,36 @@
 -- it again. The provider had charged for a response nobody was billed for.
 --
 -- Deleting a chat now records which sessions it removed, in
--- deleted_sessions: ids, root, audience and time, no content. A usage row
--- may name a session that is live in its workspace or that this workspace
--- deleted; any other session id is refused as before. A deleted chat's turns
--- and attempts left with it, so their ids are kept as given, as for every
--- older row of that chat. Host export takes the root recorded at deletion
--- when the session is gone. The rows leave with their workspace.
+-- deleted_sessions (ids, root, audience and time, no content), and which
+-- turns, in deleted_session_turns (the funding origin and initiating person
+-- each turn was admitted with). A usage row may name a session that is live
+-- in its workspace or that this workspace deleted, and a turn of that
+-- session, live or recorded at its deletion; any other id is refused as
+-- before. Attempts are not recorded, so a deleted chat's attempt id is kept
+-- as given, as on every older row of that chat. A late debit is charged under
+-- the turn's recorded origin and initiator, as it would have been while the
+-- turn was live (API work never spends plan credit). Host export takes the
+-- root recorded at deletion when the session is gone. The rows leave with
+-- their workspace.
 --
 -- Each record keeps the chat's audience (visibility and private owner) and
 -- is visible to whoever could see the chat, by the same rules as sessions'
--- session_visibility_isolation (the owner-run fence, site and maintenance
--- branches are left out: none of them writes usage). 1872 lets usage rows of
--- a deleted chat through usage_events' session visibility policies through
--- this record, so they stay visible to exactly that audience.
+-- session_visibility_isolation and site_viewer_isolation (a Site
+-- conversation keeps its Site, access root, viewer and owner). The
+-- owner-run fence, Site cancellation and maintenance branches are left out:
+-- none of them deletes a chat or writes its usage. 1872 lets usage rows of a
+-- deleted chat through usage_events' session visibility policies through
+-- this record, so they stay visible to exactly that audience. A turn record
+-- is visible exactly when its session's record is.
 --
--- Rolling: a new FORCE-RLS table the previous release never reads or writes,
--- and two replaced routines whose behaviour is unchanged for every live
--- session. A chat deleted by the previous release has no record, and its
+-- A deleted session's id is retired: creating a session with a requested id
+-- that this workspace deleted is refused like an id in use (the application
+-- probes the primary key, which sees every record whatever its audience).
+-- A record therefore always describes the one session that held its id.
+--
+-- Rolling: two new FORCE-RLS tables the previous release never reads or
+-- writes, and two replaced routines whose behaviour is unchanged for every
+-- live session. A chat deleted by the previous release has no record, and its
 -- late usage is refused as before. No rows are read or written.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -42,6 +55,10 @@ CREATE TABLE deleted_sessions (
   visibility text NOT NULL,
   owner_organization_membership_id uuid,
   owner_subject_id text,
+  site_id uuid,
+  site_access_root_id uuid,
+  site_viewer_principal text,
+  site_owner_subject_id text,
   deleted_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT deleted_sessions_pkey PRIMARY KEY (workspace_id, session_id),
   CONSTRAINT deleted_sessions_visibility_check
@@ -73,8 +90,41 @@ CREATE POLICY session_visibility_isolation ON deleted_sessions AS RESTRICTIVE
         NULLIF(current_setting('opengeni.initiating_human_subject_id', true), '')])
       AND session_private_actor_visible(
         account_id, workspace_id, owner_organization_membership_id, owner_subject_id)));
+CREATE POLICY site_viewer_isolation ON deleted_sessions AS RESTRICTIVE
+  USING (
+    site_access_root_id IS NULL
+    OR session_site_actor_visible(
+      site_id, site_access_root_id, root_session_id, site_viewer_principal, site_owner_subject_id));
+
+CREATE TABLE deleted_session_turns (
+  account_id uuid NOT NULL,
+  workspace_id uuid NOT NULL,
+  session_id uuid NOT NULL,
+  turn_id uuid NOT NULL,
+  billing_origin text,
+  initiating_human_subject_id text,
+  CONSTRAINT deleted_session_turns_pkey PRIMARY KEY (workspace_id, turn_id),
+  CONSTRAINT deleted_session_turns_session_fk FOREIGN KEY (workspace_id, session_id)
+    REFERENCES deleted_sessions(workspace_id, session_id) ON DELETE CASCADE
+);
+CREATE INDEX deleted_session_turns_session_idx
+  ON deleted_session_turns (workspace_id, session_id);
+COMMENT ON TABLE deleted_session_turns IS 'Turns of deleted sessions with the funding origin and initiating person they were admitted with, so a late charge is billed as the live turn would have been.';
+
+ALTER TABLE deleted_session_turns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE deleted_session_turns FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON deleted_session_turns
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+-- The session's record applies its own audience.
+CREATE POLICY session_visibility_isolation ON deleted_session_turns AS RESTRICTIVE
+  USING (EXISTS (
+    SELECT 1 FROM deleted_sessions deleted_session
+    WHERE deleted_session.workspace_id = deleted_session_turns.workspace_id
+      AND deleted_session.session_id = deleted_session_turns.session_id));
 
 REVOKE ALL ON TABLE deleted_sessions FROM PUBLIC;
+REVOKE ALL ON TABLE deleted_session_turns FROM PUBLIC;
 DO $$
 DECLARE application_role text;
 BEGIN
@@ -89,6 +139,8 @@ BEGIN
     -- Older databases can still have default grants for newly created tables.
     EXECUTE format('REVOKE ALL ON TABLE deleted_sessions FROM %I', application_role);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE deleted_sessions TO %I', application_role);
+    EXECUTE format('REVOKE ALL ON TABLE deleted_session_turns FROM %I', application_role);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE deleted_session_turns TO %I', application_role);
   END LOOP;
 END $$;
 
@@ -132,8 +184,9 @@ AS $body$
           FOR KEY SHARE;
           IF NOT FOUND THEN
             -- A chat this workspace deleted while one of its model calls was
-            -- still settling: its usage is still owed. Its turns and attempts
-            -- left with it, so their ids are kept as given.
+            -- still settling: its usage is still owed. Its turns were
+            -- recorded with it; its attempts were not, so their ids are kept
+            -- as given.
             PERFORM 1 FROM {{schema}}.deleted_sessions d
             WHERE d.workspace_id = NEW.workspace_id AND d.session_id = NEW.session_id;
             IF NOT FOUND THEN
@@ -143,7 +196,16 @@ AS $body$
             v_session_deleted := true;
           END IF;
         END IF;
-        IF NEW.turn_id IS NOT NULL AND NOT v_session_deleted THEN
+        IF NEW.turn_id IS NOT NULL AND v_session_deleted THEN
+          PERFORM 1 FROM {{schema}}.deleted_session_turns t
+          WHERE t.workspace_id = NEW.workspace_id
+            AND t.session_id = NEW.session_id
+            AND t.turn_id = NEW.turn_id;
+          IF NOT FOUND THEN
+            RAISE EXCEPTION 'usage event turn does not belong to its session'
+              USING ERRCODE = '23514';
+          END IF;
+        ELSIF NEW.turn_id IS NOT NULL THEN
           PERFORM 1 FROM {{schema}}.session_turns t
           WHERE t.workspace_id = NEW.workspace_id
             AND t.session_id = NEW.session_id

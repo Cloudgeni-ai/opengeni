@@ -2251,6 +2251,8 @@ export const FORCE_RLS_TABLES = [
   "credit_ledger_entries",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
   "deleted_sessions",
+  // 1871_deleted_session_usage_identity: those sessions' turns.
+  "deleted_session_turns",
   "device_enrollment_requests",
   "document_authority_reclassifications",
   "document_bases",
@@ -3224,6 +3226,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "credit_debit_allocations",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
   "deleted_sessions",
+  // 1871_deleted_session_usage_identity: those sessions' turns.
+  "deleted_session_turns",
   "editable_artifact_blob_refs",
   "editable_artifact_idempotency_receipts",
   "editable_artifact_live_outbox",
