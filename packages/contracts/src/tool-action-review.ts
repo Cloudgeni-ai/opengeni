@@ -15,6 +15,22 @@ const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
     })
     .strict(),
 );
+/**
+ * One record a review names as what the action acts on. The server's
+ * reviews name them from trusted provider metadata (`provider_metadata`); a
+ * host that builds its own review (`loadReview`) names them from its own
+ * records (`host`). Never from the call's arguments.
+ */
+const ToolReviewSample = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: z.string().max(256),
+      title: z.string().max(256),
+      subtitle: z.string().max(256).optional(),
+      provenance: z.enum(["provider_metadata", "host"]),
+    })
+    .strict(),
+);
 
 /**
  * Access the connected account still lacks for the action, read from the
@@ -354,10 +370,20 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       toolName: z.string().max(256).optional(),
       accountLabel: z.string().optional(),
       consequence: z.string().optional(),
+      /**
+       * What kind of consequence `consequence` states, so a card can mark it:
+       * `irreversible` (it can't be undone) or `external` (it reaches people
+       * or systems outside, such as sending a message). Absent: a plain note.
+       */
+      consequenceKind: z.enum(["irreversible", "external"]).optional(),
       effects: z.array(primitives.string),
       selectionCount: z.number().int().nonnegative().optional(),
       selectionKind: z.enum(["messages", "threads"]).optional(),
-      samples: ToolReviewContext.shape.samples,
+      /**
+       * Up to three of the records the action acts on, by name; with
+       * `selectionCount`, the card adds "and N more".
+       */
+      samples: z.array(ToolReviewSample).max(3).optional(),
       fields: z.array(ToolReviewField),
       moreFields: primitives.nonnegativeInteger,
       reason: primitives.string,

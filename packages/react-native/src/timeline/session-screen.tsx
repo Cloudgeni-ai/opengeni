@@ -151,6 +151,11 @@ export interface NativeSessionScreenProps extends Omit<
    * saved review. See `ApprovalStrip`'s `loadReview`.
    */
   loadReview?: ApprovalStripProps["loadReview"];
+  /**
+   * Whether several waiting actions offer Approve all (Decline all always
+   * shows). See `ApprovalStrip`'s `allowApproveAll`.
+   */
+  allowApproveAll?: ApprovalStripProps["allowApproveAll"];
   /** Reads the commands panel (the full client; omit to hide command details). */
   client?: ChatClient<OpenGeniClient> | undefined;
   /**
@@ -203,6 +208,7 @@ export function NativeSessionScreen({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  allowApproveAll,
   client,
   inChatConnect,
   models,
@@ -239,6 +245,7 @@ export function NativeSessionScreen({
               humanInputMessages={humanInputMessages}
               approvalMessages={approvalMessages}
               loadReview={loadReview}
+              allowApproveAll={allowApproveAll}
               client={client}
               inChatConnect={inChatConnect}
               models={models}
@@ -308,6 +315,7 @@ function SessionScreenBody({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  allowApproveAll,
   client,
   inChatConnect,
   models,
@@ -702,6 +710,7 @@ function SessionScreenBody({
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
+                  allowApproveAll={allowApproveAll}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"
                       ? control.approve(id, undefined, answer)

@@ -34930,6 +34930,7 @@
         "$.changes": "array?",
         "$.changes[]": "ref(ToolReviewChange)",
         "$.consequence": "string?",
+        "$.consequenceKind": "enum?=[\"\\\"external\\\"\",\"\\\"irreversible\\\"\"]",
         "$.createdAt": "string!",
         "$.detailsAvailable": "boolean!",
         "$.effects": "array!",
@@ -34946,7 +34947,7 @@
         "$.samples": "array?",
         "$.samples[]": "object",
         "$.samples[].id": "string!",
-        "$.samples[].provenance": "const!=[\"\\\"provider_metadata\\\"\"]",
+        "$.samples[].provenance": "enum!=[\"\\\"host\\\"\",\"\\\"provider_metadata\\\"\"]",
         "$.samples[].subtitle": "string?",
         "$.samples[].title": "string!",
         "$.selectionCount": "integer?",
@@ -44361,14 +44362,24 @@
       "uiFontFamily": "value"
     },
     "@opengeni/react/approval-review-model": {
+      "accessAlreadyAllowed": "value",
       "APP_ACTION_TOOL_NAME": "value",
+      "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
+      "ApprovalReviewOutcome": "type",
       "approvalToolName": "value",
+      "bulkApprovalDecisions": "value",
       "formatApprovalToolName": "value",
       "pendingApprovalReview": "value",
+      "REVIEW_CLAMP_LINES": "value",
+      "reviewConsequenceIcon": "value",
+      "ReviewConsequenceIcon": "type",
       "reviewFacts": "value",
-      "VISIBLE_REVIEW_FIELDS": "value"
+      "reviewSampleIcon": "value",
+      "ReviewSampleIcon": "type",
+      "VISIBLE_REVIEW_FIELDS": "value",
+      "VISIBLE_REVIEW_SAMPLES": "value"
     },
     "@opengeni/react/artifacts": {
       "ArtifactBadge": "value",

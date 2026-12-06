@@ -411,7 +411,7 @@ async function layOut(
   const titleText = reviews.get(approvals[0]!.id)?.title ?? "Send this message?";
   const body = card?.querySelector('[data-kind="scroll"]');
   const buttons = [...(card?.querySelectorAll('[data-kind="button"]') ?? [])].filter((button) =>
-    ["Send", "Reject"].includes(button.textContent?.trim() ?? ""),
+    ["Send", "Decline"].includes(button.textContent?.trim() ?? ""),
   );
   const title = [...(card?.querySelectorAll('[data-kind="text"]') ?? [])].find(
     (text) => text.textContent === titleText,

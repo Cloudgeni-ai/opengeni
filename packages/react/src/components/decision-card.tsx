@@ -1,5 +1,12 @@
 import { LoaderCircleIcon } from "lucide-react";
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+  forwardRef,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from "react";
 import { cn } from "../lib/cn";
 
 /*
@@ -49,16 +56,42 @@ export function DecisionMark({
  * Actions row. Narrow cards stack full-width buttons with the primary on top
  * (it is the last child); wider cards put them on one line at the end.
  * A `lead` (details link, hint) sits at the start on wide cards and last on narrow ones.
+ *
+ * `pair` (an approval's Decline and Approve) keeps the buttons side by side
+ * at every width, equal and 44 px tall, the primary (last child) on the
+ * trailing side; its `lead` sits on its own line above them while the card
+ * is narrow.
  */
 export function DecisionActions({
   lead,
   children,
   className,
+  pair = false,
 }: {
   lead?: ReactNode;
   children: ReactNode;
   className?: string | undefined;
+  pair?: boolean | undefined;
 }) {
+  if (pair)
+    return (
+      <div
+        className={cn(
+          "flex min-w-0 flex-col gap-2 @md/decision:flex-row @md/decision:items-center",
+          className,
+        )}
+        data-og-decision-pair=""
+      >
+        {lead ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @md/decision:mr-auto">
+            {lead}
+          </div>
+        ) : null}
+        <div className="grid min-w-0 auto-cols-fr grid-flow-col gap-2 @md/decision:ml-auto @md/decision:flex @md/decision:justify-end [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:text-center @md/decision:[&>button]:min-w-28">
+          {children}
+        </div>
+      </div>
+    );
   return (
     <div
       className={cn(
@@ -127,3 +160,68 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
     );
   },
 );
+
+/**
+ * Text cut to `lines` lines with a "Show all" toggle, shown only when the
+ * text is longer than that. Measured from the rendered text, so it follows
+ * the card's width and the host's font.
+ */
+export function ClampedText({
+  children,
+  lines,
+  showAll,
+  showLess,
+  className,
+}: {
+  children: ReactNode;
+  lines: number;
+  showAll: string;
+  showLess: string;
+  className?: string | undefined;
+}) {
+  const text = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  useLayoutEffect(() => {
+    const node = text.current;
+    if (!node || open) return;
+    const measure = () => setOverflows(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [children, open, lines]);
+  return (
+    <>
+      <span
+        ref={text}
+        className={cn("block min-w-0", className)}
+        style={
+          open
+            ? undefined
+            : {
+                display: "-webkit-box",
+                WebkitBoxOrient: "vertical",
+                WebkitLineClamp: lines,
+                overflow: "hidden",
+              }
+        }
+        data-og-clamped={open ? undefined : ""}
+      >
+        {children}
+      </span>
+      {overflows || open ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="mt-0.5 inline-flex min-h-8 items-center rounded-og-sm text-og-xs font-medium text-og-fg-muted underline decoration-og-border-strong underline-offset-4 hover:text-og-fg hover:decoration-current [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+          data-og-clamp-toggle=""
+        >
+          {open ? showLess : showAll}
+        </button>
+      ) : null}
+    </>
+  );
+}
