@@ -469,7 +469,8 @@ describe("approval strip layout", () => {
     expectPinned(screen);
   });
 
-  test("on a small phone a five-row card takes the whole room before it scrolls", async () => {
+  test("on a small phone a seven-row card takes the whole room before it scrolls", async () => {
+    reviews.set("call-1", review("call-1", 7));
     const screen = await layOut(screens.small, [approval("call-1")]);
     // The old cap was 134 points on this screen.
     expect(screen.body.height).toBeGreaterThan(134 + 60);

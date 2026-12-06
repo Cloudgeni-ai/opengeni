@@ -375,36 +375,41 @@ function ReviewFacts({
       {samples.length > 0 || (selection && canOpen && count > 0) ? (
         <div className="min-w-0" data-og-review-samples="">
           {samples.length > 0 ? (
-            <ul
-              className="m-0 list-none space-y-0.5 p-0"
-              aria-label={t("toolActionReview.includes")}
-            >
-              {samples.map((sample) => (
-                <li key={sample.id} className="flex min-w-0 items-start gap-2.5 py-1">
-                  <SampleIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-og-fg-subtle"
-                    data-og-sample-icon={sampleIcon}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-og-sm font-medium text-og-fg">
-                      {sample.title}
+            <>
+              {/* The named records sit together in one quiet box, one row each,
+                  each led by a small icon tile. */}
+              <ul
+                className="m-0 list-none divide-y divide-og-border overflow-hidden rounded-og-md bg-og-fg/[0.035] p-0"
+                aria-label={t("toolActionReview.includes")}
+              >
+                {samples.map((sample) => (
+                  <li key={sample.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5">
+                    <span
+                      aria-hidden="true"
+                      className="grid size-9 shrink-0 place-items-center rounded-og-sm border border-og-border bg-og-surface-1 text-og-fg-muted"
+                    >
+                      <SampleIcon className="size-4" data-og-sample-icon={sampleIcon} />
                     </span>
-                    {sample.subtitle ? (
-                      <span className="block truncate text-og-xs text-og-fg-muted">
-                        {sample.subtitle}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-og-sm font-medium text-og-fg">
+                        {sample.title}
                       </span>
-                    ) : null}
-                  </span>
-                </li>
-              ))}
+                      {sample.subtitle ? (
+                        <span className="block truncate text-og-xs text-og-fg-muted">
+                          {sample.subtitle}
+                        </span>
+                      ) : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
               {moreSamples > 0 ? (
-                <li className="py-0.5 pl-[1.625rem] text-og-xs text-og-fg-muted">
+                <p className="m-0 mt-1.5 text-og-xs text-og-fg-muted" data-og-review-more="">
                   {t("toolActionReview.and")} {moreSamples.toLocaleString(t.locale)}{" "}
                   {t("toolActionReview.more")}
-                </li>
+                </p>
               ) : null}
-            </ul>
+            </>
           ) : null}
           {selection && canOpen && count > 0 ? (
             <button
@@ -439,7 +444,7 @@ function ReviewFacts({
         </ul>
       ) : null}
       {shown.length > 0 ? (
-        <dl className="m-0 min-w-0 space-y-2.5 rounded-og-md bg-og-fg/[0.035] px-3.5 py-3">
+        <dl className="m-0 min-w-0 space-y-3">
           {shown.map((field) => (
             <div key={field.path} className="min-w-0" data-og-review-field="">
               <dt className="m-0 break-words text-og-xs text-og-fg-muted">{field.label}</dt>

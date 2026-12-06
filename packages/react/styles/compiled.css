@@ -997,9 +997,6 @@
 :where(.og-root).top-5,:where(.og-root) .top-5 {
     top: calc(var(--spacing) * 5);
   }
-:where(.og-root).top-6,:where(.og-root) .top-6 {
-    top: calc(var(--spacing) * 6);
-  }
 :where(.og-root).top-8,:where(.og-root) .top-8 {
     top: calc(var(--spacing) * 8);
   }
@@ -1083,6 +1080,9 @@
   }
 :where(.og-root).bottom-4,:where(.og-root) .bottom-4 {
     bottom: calc(var(--spacing) * 4);
+  }
+:where(.og-root).bottom-6,:where(.og-root) .bottom-6 {
+    bottom: calc(var(--spacing) * 6);
   }
 :where(.og-root).bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\],:where(.og-root) .bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\] {
     bottom: calc(-1 * var(--og-form-footer-scroll-padding,0px));
@@ -5159,9 +5159,6 @@
   }
 :where(.og-root).pl-20,:where(.og-root) .pl-20 {
     padding-left: calc(var(--spacing) * 20);
-  }
-:where(.og-root).pl-\[1\.625rem\],:where(.og-root) .pl-\[1\.625rem\] {
-    padding-left: 1.625rem;
   }
 :where(.og-root).pl-\[18px\],:where(.og-root) .pl-\[18px\] {
     padding-left: 18px;

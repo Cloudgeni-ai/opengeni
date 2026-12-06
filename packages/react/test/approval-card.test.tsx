@@ -95,7 +95,8 @@ describe("the standard approval card", () => {
     expect(precedes(samples, consequence)).toBe(true);
     expect(precedes(consequence, field)).toBe(true);
     // Up to three named records, each with the icon its kind takes, and the rest counted.
-    expect(samples?.querySelectorAll("li")).toHaveLength(4);
+    expect(samples?.querySelectorAll("li")).toHaveLength(3);
+    expect(samples?.querySelector("[data-og-review-more]")?.textContent).toBe("and 2 more");
     expect(samples?.textContent).toContain("Update the pricing table");
     expect(samples?.textContent).toContain("Marketing");
     expect(samples?.textContent).toContain("and 2 more");
@@ -200,7 +201,8 @@ describe("the standard approval card", () => {
     mounted = await renderComponent(
       createElement(ApprovalSurface, {
         approvals: [item("a"), item("b"), item("c")],
-        loadReview: async (approval: PendingApproval) => hostReview(approval.id),
+        loadReview: async (approval: PendingApproval) =>
+          hostReview(approval.id, { consequenceKind: undefined }),
         onApprove: noDecision,
         onReject: noDecision,
       }),
@@ -224,11 +226,33 @@ describe("the standard approval card", () => {
     );
   });
 
+  test("Approve all hides itself while any waiting action can't be undone or reaches outside", async () => {
+    for (const kind of ["irreversible", "external"] as const) {
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a"), item("b"), item("c")],
+          loadReview: async (approval: PendingApproval) =>
+            hostReview(approval.id, {
+              consequenceKind: approval.id === "b" ? kind : undefined,
+            }),
+          onApprove: noDecision,
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      expect(buttons().some((button) => button.textContent?.startsWith("Approve all"))).toBe(false);
+      expect(buttonNamed("Decline all")).toBeDefined();
+      await mounted.unmount();
+      mounted = null;
+    }
+  });
+
   test("the host can turn off Approve all; Decline all stays", async () => {
     mounted = await renderComponent(
       createElement(ApprovalSurface, {
         approvals: [item("a"), item("b")],
-        loadReview: async (approval: PendingApproval) => hostReview(approval.id),
+        loadReview: async (approval: PendingApproval) =>
+          hostReview(approval.id, { consequenceKind: undefined }),
         allowApproveAll: false,
         onApprove: noDecision,
         onReject: noDecision,

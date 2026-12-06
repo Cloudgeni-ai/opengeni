@@ -18,6 +18,7 @@ import {
   accessAlreadyAllowed,
   approvalAnswerLabels,
   approvalToolName,
+  approveAllOffered,
   bulkApprovalDecisions,
   formatApprovalToolName,
   pendingApprovalReview,
@@ -473,6 +474,7 @@ export function ApprovalSurface({
     approve: [] as PendingApproval[],
     reject: [] as PendingApproval[],
   };
+  const waitingOutcomes: (ApprovalReviewOutcome | undefined)[] = [];
   for (const approval of approvals) {
     if (decidedBy(approval)) continue;
     const read = outcomes[approval.id];
@@ -480,6 +482,7 @@ export function ApprovalSurface({
       read && read.loader === loadReview && dequal(read.approval, approval)
         ? read.outcome
         : undefined;
+    waitingOutcomes.push(outcome);
     const decisions = bulkApprovalDecisions(
       approval,
       { loader: Boolean(loadReview), outcome },
@@ -575,7 +578,8 @@ export function ApprovalSurface({
   const statusLabel = stacked
     ? t("approvalSurface.countWaiting", { count: approvals.length })
     : messages.title;
-  const showApproveAll = allowApproveAll && bulkEligible.approve.length > 1;
+  const showApproveAll =
+    approveAllOffered(waitingOutcomes, allowApproveAll) && bulkEligible.approve.length > 1;
   const showDeclineAll = bulkEligible.reject.length > 1;
   // Each action's card is its own, so paging draws a new one: keep focus on
   // the pager button pressed, or its partner at either end.
@@ -711,9 +715,9 @@ export function ApprovalSurface({
           padding keeps the card's shadow; it overlaps the section's own
           padding exactly, so the stack around it never overflows. */}
       <div className="-mb-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-2">
-        {/* Several waiting: two card edges show behind the one on top. */}
+        {/* Several waiting: two card edges peek out above the one on top. */}
         <div
-          className={cn("relative flex min-h-0 flex-col", stacked && "pb-2")}
+          className={cn("relative flex min-h-0 flex-col", stacked && "pt-2")}
           role={stacked ? "group" : undefined}
           aria-label={
             stacked
@@ -726,12 +730,12 @@ export function ApprovalSurface({
             <>
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-5 bottom-0 top-6 rounded-og-lg border border-og-border bg-og-surface-1"
+                className="pointer-events-none absolute inset-x-5 bottom-6 top-0 rounded-og-lg border border-og-border bg-og-surface-1"
                 data-og-approval-stack-edge=""
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-2.5 bottom-1 top-3 rounded-og-lg border border-og-border bg-og-surface-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)]"
+                className="pointer-events-none absolute inset-x-2.5 bottom-3 top-1 rounded-og-lg border border-og-border bg-og-surface-1 shadow-[0_1px_2px_rgb(0_0_0/0.04)]"
                 data-og-approval-stack-edge=""
               />
             </>

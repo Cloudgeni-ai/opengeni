@@ -13,6 +13,7 @@ import {
   approvalAnswerLabels,
   approvalArgumentsText,
   approvalToolName,
+  approveAllOffered,
   bulkApprovalDecisions,
   formatApprovalToolName,
   pendingApprovalReview,
@@ -1266,12 +1267,12 @@ function StackEdges() {
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={{ ...edge, left: 20, right: 20, top: 24, bottom: 0 }}
+        style={{ ...edge, left: 20, right: 20, top: 0, bottom: 24 }}
       />
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={{ ...edge, left: 10, right: 10, top: 12, bottom: 4 }}
+        style={{ ...edge, left: 10, right: 10, top: 4, bottom: 12 }}
       />
     </>
   );
@@ -1403,16 +1404,20 @@ export function ApprovalStrip({
   // Each bulk decision includes exactly the actions whose own card would
   // offer it without asking anything more, as on the web.
   const eligible = { approve: [] as string[], reject: [] as string[] };
+  const waitingOutcomes: (ApprovalReviewOutcome | undefined)[] = [];
   for (const approval of approvals) {
     const key = keyOf(approval);
     if (pending[key] || settled[key]) continue;
-    const decisions = bulkApprovalDecisions(approval, {
-      loader: Boolean(loadReview),
-      outcome: bulkOutcome(reviews.state(approval)),
-    });
+    const outcome = bulkOutcome(reviews.state(approval));
+    waitingOutcomes.push(outcome);
+    const decisions = bulkApprovalDecisions(approval, { loader: Boolean(loadReview), outcome });
     if (decisions.approve) eligible.approve.push(approval.id);
     if (decisions.reject) eligible.reject.push(approval.id);
   }
+  // Never for a stack holding an action that can't be undone or reaches
+  // outside; the host's `allowApproveAll` can only hide it further.
+  const offerApproveAll =
+    approveAllOffered(waitingOutcomes, allowApproveAll) && eligible.approve.length > 1;
   const decideAll = async (decision: "approve" | "reject") => {
     if (bulkRef.current || inFlight.current.size > 0) return;
     // The actions the person saw; one that arrives meanwhile waits for its own decision.
@@ -1628,8 +1633,7 @@ export function ApprovalStrip({
         )}
       </Text>
     </View>
-  ) : stacked &&
-    (eligible.reject.length > 1 || (allowApproveAll && eligible.approve.length > 1)) ? (
+  ) : stacked && (eligible.reject.length > 1 || offerApproveAll) ? (
     <View
       style={{
         flexDirection: "row",
@@ -1645,7 +1649,7 @@ export function ApprovalStrip({
           onPress={() => void decideAll("reject")}
         />
       ) : null}
-      {allowApproveAll && eligible.approve.length > 1 ? (
+      {offerApproveAll ? (
         <StackAction
           label={t("approvalSurface.approveAll", { length: eligible.approve.length })}
           disabled={busy}
@@ -1698,53 +1702,71 @@ export function ApprovalStrip({
             <Text style={{ ...body, color: c.fg }}>{t("toolActionReview.onlyYouCanApprove")}</Text>
           ) : null}
           {facts.samples.length > 0 && !answering ? (
-            <View accessibilityLabel={t("toolActionReview.includes")} style={{ gap: 6 }}>
-              {facts.samples.map((sample) => (
-                <View
-                  key={sample.id}
-                  style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}
-                >
-                  <View style={{ paddingTop: 2 }}>
-                    <Icon
-                      scaleWithText
-                      name={SAMPLE_ICONS[facts.sampleIcon]}
-                      size={16}
-                      color={c["fg-subtle"]}
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <LabelText style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
-                      {sample.title}
-                    </LabelText>
-                    {sample.subtitle ? (
-                      <LabelText style={{ ...small, color: c["fg-muted"] }}>
-                        {sample.subtitle}
-                      </LabelText>
-                    ) : null}
-                  </View>
-                </View>
-              ))}
-              {facts.moreSamples > 0 ? (
-                // Lined up with the titles above, at every text size: an
-                // unseen icon holds the icon's room.
-                <View style={{ flexDirection: "row", gap: 10 }}>
+            <View style={{ gap: 6 }}>
+              {/* The named records sit together in one quiet box, one row
+                  each, each led by a small icon tile. */}
+              <View
+                accessibilityLabel={t("toolActionReview.includes")}
+                testID="og-review-samples"
+                style={{
+                  overflow: "hidden",
+                  borderRadius: theme.radius.md,
+                  backgroundColor: withAlpha(c.fg, 0.035),
+                }}
+              >
+                {facts.samples.map((sample, index) => (
                   <View
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    style={{ opacity: 0, height: 0 }}
+                    key={sample.id}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      borderTopWidth: index === 0 ? 0 : 1,
+                      borderTopColor: c.border,
+                    }}
                   >
-                    <Icon
-                      scaleWithText
-                      name={SAMPLE_ICONS[facts.sampleIcon]}
-                      size={16}
-                      color={c["fg-subtle"]}
-                    />
+                    <View
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                      style={{
+                        minWidth: 36,
+                        minHeight: 36,
+                        padding: 9,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: theme.radius.sm,
+                        borderWidth: 1,
+                        borderColor: c.border,
+                        backgroundColor: c["surface-1"],
+                      }}
+                    >
+                      <Icon
+                        scaleWithText
+                        name={SAMPLE_ICONS[facts.sampleIcon]}
+                        size={16}
+                        color={c["fg-muted"]}
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <LabelText style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
+                        {sample.title}
+                      </LabelText>
+                      {sample.subtitle ? (
+                        <LabelText style={{ ...small, color: c["fg-muted"] }}>
+                          {sample.subtitle}
+                        </LabelText>
+                      ) : null}
+                    </View>
                   </View>
-                  <Text style={{ ...small, color: c["fg-muted"], flex: 1 }}>
-                    {t("toolActionReview.and")} {facts.moreSamples.toLocaleString(t.locale)}{" "}
-                    {t("toolActionReview.more")}
-                  </Text>
-                </View>
+                ))}
+              </View>
+              {facts.moreSamples > 0 ? (
+                <Text style={{ ...small, color: c["fg-muted"] }}>
+                  {t("toolActionReview.and")} {facts.moreSamples.toLocaleString(t.locale)}{" "}
+                  {t("toolActionReview.more")}
+                </Text>
               ) : null}
             </View>
           ) : null}
@@ -1774,14 +1796,7 @@ export function ApprovalStrip({
             </View>
           ) : null}
           {facts.shown.length > 0 && !answering ? (
-            <View
-              style={{
-                gap: 10,
-                padding: 12,
-                borderRadius: theme.radius.md,
-                backgroundColor: withAlpha(c.fg, 0.035),
-              }}
-            >
+            <View style={{ gap: 12 }}>
               {facts.shown.map((field) => (
                 <View key={field.path} style={{ gap: 1 }}>
                   <Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>
@@ -1930,8 +1945,8 @@ export function ApprovalStrip({
   return (
     <StripFrame>
       {stacked ? (
-        // Several waiting: two card edges show behind the one on top.
-        <View style={{ ...SHRINK, paddingBottom: 8 }}>
+        // Several waiting: two card edges peek out above the one on top.
+        <View style={{ ...SHRINK, paddingTop: 8 }}>
           <StackEdges />
           {card}
         </View>

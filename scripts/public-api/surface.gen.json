@@ -44369,6 +44369,7 @@
       "approvalArgumentsText": "value",
       "ApprovalReviewOutcome": "type",
       "approvalToolName": "value",
+      "approveAllOffered": "value",
       "bulkApprovalDecisions": "value",
       "formatApprovalToolName": "value",
       "pendingApprovalReview": "value",

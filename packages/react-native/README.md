@@ -188,9 +188,11 @@ with `provenance: "host"`), one consequence line whose icon follows
 `consequenceKind`, then the fields as label over value, with Decline and
 Approve side by side and long text clamped at six lines with "Show all".
 Several waiting actions show one card at a time with "N waiting", a ‹ 1 of N ›
-pager and two card edges behind it; a decided card leaves at once and the next
-one takes its place. `ApprovalStrip` and `NativeSessionScreen` take `allowApproveAll={false}` to leave
-Approve all out of the stack (Decline all stays), and `messages.status` words
+pager and two card edges peeking out above it; a decided card leaves at once and
+the next one takes its place. Approve all is left out while any waiting action
+has a `consequenceKind`. `ApprovalStrip` and `NativeSessionScreen` take
+`allowApproveAll={false}` to leave it out always (it can only hide it; Decline
+all stays), and `messages.status` words
 the status line of a single waiting action ("Approval needed" by default).
 
 ### Labels and languages

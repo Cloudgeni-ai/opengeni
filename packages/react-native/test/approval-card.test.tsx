@@ -267,7 +267,9 @@ describe("the standard approval card on React Native", () => {
   });
 
   test("several waiting read as one stack: N waiting, a pager, and the bulk decisions", async () => {
-    mounted = await renderComponent(strip([item("a"), item("b"), item("c")]));
+    mounted = await renderComponent(
+      strip([item("a"), item("b"), item("c")], { overrides: { consequenceKind: undefined } }),
+    );
     await flush();
     expect(text()).toMatch(/3\swaiting/u);
     expect(text()).toMatch(/1\sof\s3/u);
@@ -289,8 +291,31 @@ describe("the standard approval card on React Native", () => {
     expect(button("Decline all")).toBeDefined();
   });
 
+  test("Approve all hides itself while any waiting action can't be undone or reaches outside", async () => {
+    for (const kind of ["irreversible", "external"] as const) {
+      mounted = await renderComponent(
+        createElement(ApprovalStrip, {
+          approvals: [item("a"), item("b"), item("c")],
+          loadReview: async (approval: PendingApproval) =>
+            review(approval.id, { consequenceKind: approval.id === "b" ? kind : undefined }),
+          onDecide: async () => {},
+        }),
+      );
+      await flush();
+      expect(buttons().some((entry) => entry.textContent?.startsWith("Approve all"))).toBe(false);
+      expect(button("Decline all")).toBeDefined();
+      await mounted.unmount();
+      mounted = null;
+    }
+  });
+
   test("the host can turn off Approve all; Decline all stays", async () => {
-    mounted = await renderComponent(strip([item("a"), item("b")], { allowApproveAll: false }));
+    mounted = await renderComponent(
+      strip([item("a"), item("b")], {
+        allowApproveAll: false,
+        overrides: { consequenceKind: undefined },
+      }),
+    );
     await flush();
     expect(buttons().some((entry) => entry.textContent?.startsWith("Approve all"))).toBe(false);
     expect(button("Decline all")).toBeDefined();

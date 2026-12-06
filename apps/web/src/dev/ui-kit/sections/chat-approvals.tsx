@@ -659,8 +659,8 @@ export default function ChatApprovalsSection() {
             <StateCell label="Reaches outside, with a long message" align="stretch">
               <Surface scenes={[SEND_RELEASE_NOTE]} />
             </StateCell>
-            <StateCell label="Three waiting, Approve all turned off" align="stretch">
-              <Surface scenes={HOST_SCENES} allowApproveAll={false} />
+            <StateCell label="Three waiting, one can't be undone: no Approve all" align="stretch">
+              <Surface scenes={HOST_SCENES} />
             </StateCell>
             <StateCell label="While its review loads" align="stretch">
               <Surface scenes={[MOVE_CARD]} loading />

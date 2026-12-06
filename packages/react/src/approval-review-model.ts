@@ -149,6 +149,24 @@ export function bulkApprovalDecisions(
   };
 }
 
+/**
+ * Whether a stack of waiting actions offers Approve all. Never while any of
+ * their reviews says its action can't be undone or reaches outside
+ * (`consequenceKind`): each of those is approved on its own card. A host's
+ * `allowApproveAll` can only hide it further (`false` hides it always).
+ * Decline all is unaffected.
+ */
+export function approveAllOffered(
+  outcomes: Iterable<ApprovalReviewOutcome | undefined>,
+  allowApproveAll = true,
+): boolean {
+  if (!allowApproveAll) return false;
+  for (const outcome of outcomes) {
+    if (outcome?.kind === "review" && outcome.review.consequenceKind !== undefined) return false;
+  }
+  return true;
+}
+
 /** A tool's readable name: "batch_modify_messages" → "Modify messages". */
 export function formatApprovalToolName(t: OpenGeniText, name: string): string {
   return name.includes("__") || /^[a-f0-9]{64}$/.test(name) || builtInToolStep(name)
