@@ -24,6 +24,7 @@ type HostProps = {
   children?: ReactNode;
   accessibilityLabel?: string;
   accessibilityRole?: string;
+  accessibilityElementsHidden?: boolean;
   numberOfLines?: number;
   onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void;
 };
@@ -57,6 +58,7 @@ function HostText(props: HostProps) {
     {
       "aria-label": props.accessibilityLabel,
       "data-role": props.accessibilityRole,
+      "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
       "data-lines": props.numberOfLines,
     },
     children,
@@ -253,7 +255,9 @@ describe("the standard approval card on React Native", () => {
     mounted = await renderComponent(strip([item("a")], { overrides: { consequence: long } }));
     await flush();
     const consequence = () =>
-      [...mounted!.container.querySelectorAll("span")].find((entry) => entry.textContent === long)!;
+      [...mounted!.container.querySelectorAll("span:not([aria-hidden])")].find(
+        (entry) => entry.textContent === long,
+      )!;
     expect(consequence().getAttribute("data-lines")).toBe("6");
     await act(async () => button("Show all")!.click());
     expect(consequence().getAttribute("data-lines")).toBeNull();

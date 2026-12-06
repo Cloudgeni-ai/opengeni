@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
-import { fontStyle, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
+import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
@@ -364,8 +364,14 @@ export function DecisionLink({
 
 /**
  * Text cut to `lines` lines with a "Show all" toggle, shown only when the
- * text is longer than that. It is laid out whole once (for its width and
- * text size) to count its lines, then clamped.
+ * text is longer than that.
+ *
+ * The visible text is always clamped until opened (text that fits is
+ * unchanged by the clamp), and a hidden, unclamped copy at the same width
+ * counts the lines. iOS reports a text's lines only when it lays the text
+ * out again, so the count comes from that copy's own layout passes: every
+ * change of width (rotation, resize), text size or text lays it out again
+ * and reports, with no measurement to keep in step with `onLayout`.
  */
 export function ClampedText({
   text,
@@ -380,26 +386,23 @@ export function ClampedText({
   showAll: string;
   showLess: string;
 }) {
-  const layoutKey = useTextLayoutKey();
-  const [width, setWidth] = useState(0);
   const [open, setOpen] = useState(false);
-  const key = `${layoutKey}|${width}|${text}`;
-  const [measured, setMeasured] = useState<{ key: string; overflows: boolean } | null>(null);
-  const settled = measured?.key === key ? measured : null;
-  const overflows = settled?.overflows ?? false;
+  const [overflows, setOverflows] = useState(false);
   return (
-    <View
-      style={{ alignItems: "flex-start" }}
-      onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
-    >
+    <View style={{ alignItems: "flex-start" }}>
+      <Text
+        style={[style, { position: "absolute", top: 0, left: 0, right: 0, opacity: 0 }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        aria-hidden
+        pointerEvents="none"
+        onTextLayout={(event) => setOverflows(event.nativeEvent.lines.length > lines)}
+      >
+        {text}
+      </Text>
       <Text
         style={[style, { alignSelf: "stretch" }]}
-        numberOfLines={settled && overflows && !open ? lines : undefined}
-        onTextLayout={
-          settled
-            ? undefined
-            : (event) => setMeasured({ key, overflows: event.nativeEvent.lines.length > lines })
-        }
+        numberOfLines={open && overflows ? undefined : lines}
       >
         {text}
       </Text>
