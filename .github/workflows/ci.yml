@@ -1833,6 +1833,11 @@ jobs:
   # its push, provenance and attestation all stay in the approved api-image
   # job, which accepts a bake only if its digest matches the one this leg
   # reported in its job outputs.
+  # A leg whose agent inputs are unchanged since an earlier signed bake stages
+  # that bake's exact bytes instead of compiling (scripts/bake-agent.sh,
+  # OGE_BAKE_REUSE_DIR), so the API image's agent layer stays the same. The
+  # cache only offers it: bake-agent.sh accepts it only if the pinned release
+  # key signed it and it carries this leg's input digest.
   api-agent-bake:
     name: Bake unsigned canary agent (${{ matrix.arch }})
     needs: [automation-admission, plan]
@@ -1849,6 +1854,8 @@ jobs:
     outputs:
       bake_sha256_x86_64: ${{ steps.pack.outputs.bake_sha256_x86_64 }}
       bake_sha256_aarch64: ${{ steps.pack.outputs.bake_sha256_aarch64 }}
+      bake_inputs_x86_64: ${{ steps.inputs.outputs.bake_inputs_x86_64 }}
+      bake_inputs_aarch64: ${{ steps.inputs.outputs.bake_inputs_aarch64 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1872,6 +1879,23 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      - name: Fingerprint canary agent inputs
+        id: inputs
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          digest="$(scripts/bake-agent.sh inputs)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "bake_inputs_$ARCH=$digest" >> "$GITHUB_OUTPUT"
+          echo "Agent input digest: $digest"
+
+      - name: Restore a signed canary agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/${{ matrix.arch }}-unknown-linux-musl
+          key: opengeni-agent-bake-${{ matrix.arch }}-unknown-linux-musl-${{ steps.inputs.outputs.digest }}
+
       - name: Install canary interaction dependencies
         run: bun install --frozen-lockfile
 
@@ -1880,8 +1904,8 @@ jobs:
 
       - name: Bake exact-SHA canary agent
         env:
-          OPENGENI_RUNTIME_BUILD_ID: ${{ github.sha }}
           OGE_BAKE_TARGETS: ${{ matrix.arch }}-unknown-linux-musl
+          OGE_BAKE_REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
         run: scripts/bake-agent.sh build
 
       - name: Package unsigned canary agent bake
@@ -2057,6 +2081,35 @@ jobs:
             test -s "$asset.sha256"
             test -s "$asset.minisig"
           done
+
+      # Offer each signed bake to later builds of the same agent inputs. A
+      # key that already exists keeps its first, equally valid, bake.
+      - name: Collect signed canary agent bakes for reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            asset="opengeni-agent-$target"
+            mkdir -p "$REUSE_DIR/$target"
+            cp "agent/install/baked/$asset" "agent/install/baked/$asset.sha256" \
+              "agent/install/baked/$asset.minisig" "$REUSE_DIR/$target/"
+          done
+
+      - name: Save the signed x86_64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_x86_64 != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ needs.api-agent-bake.outputs.bake_inputs_x86_64 }}
+
+      - name: Save the signed aarch64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_aarch64 != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ needs.api-agent-bake.outputs.bake_inputs_aarch64 }}
 
       # The signed binaries are staged under agent/install/baked. Any cargo
       # build output (the signer's install) and SDKs this job never uses would

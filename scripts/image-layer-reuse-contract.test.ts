@@ -45,6 +45,14 @@ test("server images set the per-release version only after their heavy, stable l
   expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeLessThan(
     worker.indexOf("ARG OPENGENI_SERVER_VERSION"),
   );
+  // The baked agents travel in a layer of their own, so a bake reused for
+  // unchanged agent inputs (scripts/bake-agent.sh) is the same blob.
+  const api = stage(dockerfile, "api");
+  const agents = "COPY --link --from=api-build --chown=1000:1000 /app/.release/agent-bake/ /app/\n";
+  expect(api.indexOf(agents)).toBeGreaterThan(api.indexOf("/app/.release/server-runtime/api/"));
+  expect(api.indexOf(agents)).toBeLessThan(api.indexOf("ARG OPENGENI_SERVER_VERSION"));
+  const assembly = await read("scripts/assemble-server-runtime.ts");
+  expect(assembly).toContain("await separateBakedAgents(root, destination);");
   // Every builder's dependency install is reused across versions too.
   const source = stage(dockerfile, "source-base");
   expect(source.indexOf("bun install --frozen-lockfile")).toBeGreaterThan(0);

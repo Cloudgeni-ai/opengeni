@@ -14,7 +14,6 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 
 const root = resolve(import.meta.dir, "..");
-const sourceId = "1111111111111111111111111111111111111111";
 const signingKey = "synthetic-signing-key";
 const targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 // Only the agent is baked: it embeds browserd and computer-native.
@@ -45,12 +44,41 @@ type ToolCall = {
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "agent-bake-fixture-"));
-  for (const path of ["scripts", "agent", "tools", "tmp", "packages/browserd/dist"]) {
+  for (const path of ["scripts", "agent", "tools", "tmp", "packages/browserd/src", "apps/api"]) {
     await mkdir(join(directory, path), { recursive: true });
   }
   for (const script of ["bake-agent.sh", "install-agent-build-tools.sh"]) {
     await copyFile(join(root, "scripts", script), join(directory, "scripts", script));
   }
+  // A committed source tree: the bake's identity is the digest of its inputs.
+  await writeFile(join(directory, "agent/Cargo.toml"), "[workspace]\n");
+  await writeFile(join(directory, "packages/browserd/src/main.ts"), "export {};\n");
+  await writeFile(join(directory, "apps/api/index.ts"), "export {};\n");
+  await writeFile(join(directory, "bun.lock"), "{}\n");
+  await writeFile(
+    join(directory, ".gitignore"),
+    [
+      "/tools/",
+      "/tmp/",
+      "/calls.jsonl",
+      "/crates",
+      "/zig",
+      "/reuse/",
+      "target/",
+      "/agent/install/baked/",
+    ].join("\n") + "\n",
+  );
+  const git = async (...args: string[]) => {
+    const child = Bun.spawn(
+      ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args],
+      { cwd: directory, stdout: "pipe", stderr: "pipe" },
+    );
+    const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    if (exit !== 0) throw new Error(`git ${args.join(" ")}: ${stderr}`);
+  };
+  await git("init", "-q");
+  await git("add", "-A");
+  await git("commit", "-q", "-m", "fixture");
   const program = String.raw`
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -70,8 +98,11 @@ async function output(path, bytes) {
 }
 const installed = join(process.env.BAKE_FIXTURE_STATE, "crates");
 const zig = join(process.env.BAKE_FIXTURE_STATE, "zig");
-if (tool === "git") {
-  console.log(process.env.BAKE_FIXTURE_SOURCE_ID);
+if (tool === "rustc") {
+  if (args[0] !== "-Vv") throw Error("unexpected rustc command");
+  console.log("rustc " + (process.env.BAKE_FIXTURE_RUSTC ?? "1.0.0") + "\nhost: fixture");
+} else if (tool === "cargo" && args[0] === "-V") {
+  console.log("cargo 1.0.0");
 } else if (tool === "cargo" && args[0] === "install") {
   if (args[1] === "--list") {
     process.stdout.write(await readFile(installed, "utf8").catch(() => ""));
@@ -105,8 +136,22 @@ if (tool === "git") {
     await writeFile(zig, version);
   } else throw Error("unexpected Python command");
 } else if (tool === "bun") {
-  if (args[0] === "build") {
+  if (args[0] === "--revision") {
+    console.log(process.env.BAKE_FIXTURE_BUN ?? "1.0.0+fixture");
+  } else if (args[0] === "build") {
     if (process.env.BAKE_FIXTURE_SKIP !== "browserd") await output(args[args.indexOf("--outfile") + 1], "browserd " + process.env.OPENGENI_RUNTIME_BUILD_ID);
+  } else if (args[0] === "scripts/verify-baked-agent.ts") {
+    // Stands in for the release-key check (scripts/verify-baked-agent.test.ts
+    // covers the real one): the fixture signer's signature, a matching
+    // checksum, and the input digest inside the binary.
+    const [directory, asset, digest] = args.slice(1);
+    const read = (name) => readFile(join(directory, name), "utf8").catch(() => "");
+    const bytes = await read(asset);
+    const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const valid = (await read(asset + ".minisig")).includes("synthetic fixture") &&
+      (await read(asset + ".sha256")) === sha256 + "  " + asset + "\n" &&
+      bytes.includes(digest);
+    if (!valid) process.exit(1);
   } else if (args[0] === "scripts/fetch-shell-tools.ts") {
     // The pinned rg/jq fetch is covered by scripts/fetch-shell-tools.test.ts.
     await output(join(args[args.indexOf("--out") + 1], "THIRD-PARTY-NOTICES.txt"), "Third-party notices for the shell tools Opengeni ships\n");
@@ -124,10 +169,10 @@ if (tool === "git") {
     "cargo",
     "cargo-zigbuild",
     "python3",
+    "rustc",
     "rustup",
     "rsign",
     "readelf",
-    "git",
   ]) {
     const path = join(directory, "tools", tool);
     await writeFile(
@@ -141,6 +186,7 @@ if (tool === "git") {
   return {
     directory,
     baked,
+    git,
     async run(command: string[], overrides: Record<string, string | undefined> = {}) {
       await writeFile(log, "");
       const child = Bun.spawn(
@@ -152,8 +198,8 @@ if (tool === "git") {
             PATH: join(directory, "tools") + ":" + process.env.PATH,
             TMPDIR: join(directory, "tmp"),
             OGE_BAKE_TARGETS: targets.join(" "),
-            OPENGENI_RUNTIME_BUILD_ID: sourceId,
-            BAKE_FIXTURE_SOURCE_ID: sourceId,
+            OPENGENI_RUNTIME_BUILD_ID: undefined,
+            OGE_BAKE_REUSE_DIR: undefined,
             BAKE_FIXTURE_LOG: log,
             BAKE_FIXTURE_STATE: directory,
             BAKE_FIXTURE_KEY: signingKey,
@@ -173,6 +219,23 @@ if (tool === "git") {
         .filter(Boolean)
         .map((line) => JSON.parse(line) as ToolCall);
       return { exit, stdout, stderr, calls };
+    },
+    /** The digest `bake-agent.sh inputs` reports for the committed tree. */
+    async inputs(overrides: Record<string, string | undefined> = {}) {
+      const result = await this.run(["scripts/bake-agent.sh", "inputs"], overrides);
+      expect(result.exit, result.stderr).toBe(0);
+      expect(result.stdout).toMatch(/^[0-9a-f]{64}\n$/u);
+      return result.stdout.trim();
+    },
+    /** Offers the signed cohort in agent/install/baked as an earlier bake. */
+    async offer(target: string) {
+      const asset = "opengeni-agent-" + target;
+      const reuse = join(directory, "reuse", target);
+      await mkdir(reuse, { recursive: true });
+      for (const suffix of ["", ".sha256", ".minisig"]) {
+        await copyFile(join(baked, asset + suffix), join(reuse, asset + suffix));
+      }
+      return join(directory, "reuse");
     },
     /** The release steps in order: install the pinned tools, build, sign. */
     async release(overrides: Record<string, string | undefined> = {}) {
@@ -196,9 +259,10 @@ if (tool === "git") {
 }
 
 describe("exact-source canary interaction bundle", () => {
-  test("builds the complete embedded runtime with one explicit source identity, then signs it", async () => {
+  test("builds the complete embedded runtime with its input digest as identity, then signs it", async () => {
     const value = await fixture();
     try {
+      const sourceId = await value.inputs();
       const { install, build, sign } = await value.release();
       expect(install.exit).toBe(0);
       expect(build.exit).toBe(0);
@@ -415,8 +479,8 @@ describe("exact-source canary interaction bundle", () => {
     }
   });
 
-  test.each([undefined, "development", "2222222222222222222222222222222222222222"])(
-    "refuses missing or non-source build identity %s before building",
+  test.each(["development", "2222222222222222222222222222222222222222", "3".repeat(64)])(
+    "refuses a preset build identity %s that is not the input digest, before building",
     async (buildId) => {
       const value = await fixture();
       try {
@@ -424,12 +488,191 @@ describe("exact-source canary interaction bundle", () => {
           OPENGENI_RUNTIME_BUILD_ID: buildId,
         });
         expect(result.exit).not.toBe(0);
-        expect(result.calls.every((call) => call.tool === "git")).toBe(true);
+        expect(result.stderr).toContain("derived from the agent's inputs");
+        expect(
+          result.calls.every(
+            (call) => ["rustc", "cargo", "bun"].includes(call.tool) && call.args.length === 1,
+          ),
+        ).toBe(true);
       } finally {
         await value.close();
       }
     },
   );
+
+  test("a preset build identity equal to the input digest is accepted", async () => {
+    const value = await fixture();
+    try {
+      const digest = await value.inputs();
+      const result = await value.run(["scripts/bake-agent.sh", "build"], {
+        OPENGENI_RUNTIME_BUILD_ID: digest,
+      });
+      expect(result.exit, result.stderr).toBe(0);
+    } finally {
+      await value.close();
+    }
+  });
+
+  test("the input digest covers every input and nothing else", async () => {
+    const value = await fixture();
+    try {
+      const base = await value.inputs();
+      // Stable, and independent of the targets (each cache key adds its own).
+      expect(await value.inputs()).toBe(base);
+      expect(await value.inputs({ OGE_BAKE_TARGETS: "x86_64-unknown-linux-musl" })).toBe(base);
+      // A commit outside the inputs keeps the digest.
+      await writeFile(join(value.directory, "apps/api/index.ts"), "export const changed = 1;\n");
+      await value.git("commit", "-qam", "outside");
+      expect(await value.inputs()).toBe(base);
+      // The toolchain and compile-affecting environment are inputs.
+      const toolchain = new Set([
+        base,
+        await value.inputs({ BAKE_FIXTURE_RUSTC: "1.0.1" }),
+        await value.inputs({ BAKE_FIXTURE_BUN: "1.0.1+fixture" }),
+        await value.inputs({ RUSTFLAGS: "-C opt-level=1" }),
+        await value.inputs({ CARGO_PROFILE_RELEASE_LTO: "false" }),
+        await value.inputs({ CC_aarch64_unknown_linux_musl: "cc" }),
+      ]);
+      expect(toolchain.size).toBe(6);
+      // Every committed input path changes it.
+      const seen = new Set([base]);
+      for (const [path, body] of [
+        ["agent/Cargo.toml", "[workspace]\nmembers = []\n"],
+        ["packages/browserd/src/main.ts", "export const changed = 1;\n"],
+        ["packages/contracts/src/index.ts", "export {};\n"],
+        ["bun.lock", "{ }\n"],
+        ["patches/fixture.patch", "patch\n"],
+        ["docker/distrusted-roots.pem", "pem\n"],
+      ] as const) {
+        await mkdir(join(value.directory, path, ".."), { recursive: true });
+        await writeFile(join(value.directory, path), body);
+        await value.git("add", "-A");
+        await value.git("commit", "-qm", path);
+        const digest = await value.inputs();
+        expect(seen.has(digest), path).toBe(false);
+        seen.add(digest);
+      }
+    } finally {
+      await value.close();
+    }
+  });
+
+  test("uncommitted or untracked input changes are refused before anything compiles", async () => {
+    const value = await fixture();
+    try {
+      await writeFile(join(value.directory, "agent/Cargo.toml"), "[workspace]\n# edited\n");
+      const edited = await value.run(["scripts/bake-agent.sh", "build"]);
+      expect(edited.exit).not.toBe(0);
+      expect(edited.stderr).toContain("uncommitted changes");
+      expect((await value.run(["scripts/bake-agent.sh", "inputs"])).exit).not.toBe(0);
+      await value.git("checkout", "--", "agent/Cargo.toml");
+      await writeFile(join(value.directory, "packages/browserd/src/new.ts"), "export {};\n");
+      const untracked = await value.run(["scripts/bake-agent.sh", "build"]);
+      expect(untracked.exit).not.toBe(0);
+      for (const result of [edited, untracked]) {
+        expect(
+          result.calls.some((call) => call.tool === "cargo" && call.args[0] === "zigbuild"),
+        ).toBe(false);
+      }
+      expect(await value.bakedAssets()).toEqual([]);
+    } finally {
+      await value.close();
+    }
+  });
+
+  test("a signed bake of the same inputs is staged byte-for-byte instead of compiled", async () => {
+    const value = await fixture();
+    try {
+      expect((await value.release()).sign.exit).toBe(0);
+      const before = await Promise.all(
+        assets
+          .flatMap((asset) => [asset, asset + ".sha256"])
+          .map((name) => readFile(join(value.baked, name))),
+      );
+      let reuse = "";
+      for (const target of targets) reuse = await value.offer(target);
+      await rm(value.baked, { recursive: true, force: true });
+      const build = await value.run(["scripts/bake-agent.sh", "build"], {
+        OGE_BAKE_REUSE_DIR: reuse,
+      });
+      expect(build.exit, build.stderr).toBe(0);
+      // Nothing compiled, fetched or installed: each target was proven and reused.
+      expect(
+        build.calls.filter(
+          (call) =>
+            (call.tool === "cargo" && call.args[0] !== "-V") ||
+            call.tool === "python3" ||
+            (call.tool === "bun" &&
+              !["--revision", "scripts/verify-baked-agent.ts"].includes(call.args[0]!)),
+        ),
+      ).toEqual([]);
+      expect(
+        build.calls.filter(
+          (call) => call.tool === "bun" && call.args[0] === "scripts/verify-baked-agent.ts",
+        ),
+      ).toHaveLength(targets.length);
+      const after = await Promise.all(
+        assets
+          .flatMap((asset) => [asset, asset + ".sha256"])
+          .map((name) => readFile(join(value.baked, name))),
+      );
+      expect(after).toEqual(before);
+      // The signature is the signing step's to write, as for a compiled bake.
+      expect((await value.bakedAssets()).some((name) => name.endsWith(".minisig"))).toBe(false);
+      const sign = await value.run(["scripts/bake-agent.sh", "sign"], {
+        OPENGENI_AGENT_MINISIGN_KEY: signingKey,
+      });
+      expect(sign.exit).toBe(0);
+      expect(await value.bakedAssets()).toEqual([...files].sort());
+    } finally {
+      await value.close();
+    }
+  });
+
+  test("an offered bake that does not prove itself is compiled again", async () => {
+    const value = await fixture();
+    try {
+      expect((await value.release()).sign.exit).toBe(0);
+      const [first, second] = targets as [string, string];
+      const reuse = await value.offer(first);
+      await value.offer(second);
+      // Unsigned by the release key: the first target compiles, the second is reused.
+      await writeFile(
+        join(reuse, first, `opengeni-agent-${first}.minisig`),
+        "untrusted comment: other key\nSIG\n",
+      );
+      const unsigned = await value.run(["scripts/bake-agent.sh", "build"], {
+        OGE_BAKE_REUSE_DIR: reuse,
+      });
+      expect(unsigned.exit, unsigned.stderr).toBe(0);
+      const compiled = (result: typeof unsigned) =>
+        result.calls
+          .filter((call) => call.tool === "cargo" && call.args.at(-1) === "opengeni-agent")
+          .map((call) => call.args[call.args.indexOf("--target") + 1]);
+      expect(compiled(unsigned)).toEqual([first]);
+      const fetch = unsigned.calls.find(
+        (call) => call.tool === "bun" && call.args[0] === "scripts/fetch-shell-tools.ts",
+      );
+      expect(fetch?.args.slice(3)).toEqual(["--target", first]);
+      // A bake of other inputs never stands in, even when signed.
+      await writeFile(join(value.directory, "agent/Cargo.toml"), "[workspace]\n# next\n");
+      await value.git("commit", "-qam", "next");
+      const stale = await value.run(["scripts/bake-agent.sh", "build"], {
+        OGE_BAKE_REUSE_DIR: reuse,
+      });
+      expect(stale.exit, stale.stderr).toBe(0);
+      expect(compiled(stale)).toEqual(targets);
+      const digest = await value.inputs();
+      for (const target of targets) {
+        const agent = JSON.parse(
+          await readFile(join(value.baked, "opengeni-agent-" + target), "utf8"),
+        );
+        expect(agent.buildId).toBe(digest);
+      }
+    } finally {
+      await value.close();
+    }
+  });
 
   test("a missing helper cannot publish a thin or partial agent cohort", async () => {
     const value = await fixture();
