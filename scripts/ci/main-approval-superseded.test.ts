@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   cadenceApi,
   inspectParkedRun,
@@ -231,23 +231,37 @@ test("a run whose state stays unreadable is kept, and the pass goes on", async (
     run_started_at: hoursAgo(10),
     head_commit: { message: "fix: x" },
   });
+  // Run 1's deployments read works but its job list fails: a partial read must
+  // not mix fresh deployments with a default job count.
   const api = async (path: string) => {
-    if (path.startsWith("actions/runs/1/")) throw new Error(`GET ${path}: 502`);
+    if (path.startsWith("actions/runs/1/jobs")) throw new Error(`GET ${path}: 502`);
     if (path.endsWith("/pending_deployments")) return [{ environment: { name: "public-release" } }];
     return { total_count: 1, jobs: [{ status: "waiting", conclusion: null }] };
   };
+  const log = spyOn(console, "log").mockImplementation(() => {});
 
   const unreadableParked = await inspectParkedRun(api, listed(1));
   const readableParked = await inspectParkedRun(api, listed(2));
-  expect(unreadableParked.activeJobs).toBe(1);
-  expect(unreadableParked.pendingEnvironments).toEqual([]);
+  const unreadableQueued = await inspectQueuedRun(api, listed(1));
+  const readableQueued = await inspectQueuedRun(api, listed(2));
+  const lines = log.mock.calls.map((c) => c.join(" "));
+  log.mockRestore();
+
+  expect(lines).toEqual([
+    "::warning::parked run 1 unreadable, kept: GET actions/runs/1/jobs?filter=latest&per_page=100: 502",
+    "::warning::queued run 1 unreadable, kept: GET actions/runs/1/jobs?filter=latest&per_page=100: 502",
+  ]);
+  expect(unreadableParked).toMatchObject({
+    activeJobs: 1,
+    pendingEnvironments: [],
+    unreadable: true,
+  });
   expect(readableParked).toMatchObject({ activeJobs: 0, pendingEnvironments: ["public-release"] });
+  expect(readableParked.unreadable).toBeUndefined();
   const parked = [unreadableParked, readableParked, ...[3, 4, 5, 6, 7].map((id) => run(id, 9))];
   expect(supersededParkedRuns(parked, "f".repeat(40), now)).toEqual([2]);
 
-  const unreadableQueued = await inspectQueuedRun(api, listed(1));
-  const readableQueued = await inspectQueuedRun(api, listed(2));
-  expect(unreadableQueued.startedJobs).toBe(Infinity);
+  expect(unreadableQueued).toMatchObject({ startedJobs: Infinity, unreadable: true });
   expect(readableQueued.startedJobs).toBe(0);
   expect(
     supersededQueuedRuns([unreadableQueued, readableQueued], hoursAgo(0), "f".repeat(40), now),

@@ -14,6 +14,8 @@ export type ParkedRun = {
   pendingEnvironments: string[];
   /** Jobs that are not completed and not waiting for review. */
   activeJobs: number;
+  /** Its state stayed unreadable, so it counts as active and is kept. */
+  unreadable?: boolean;
 };
 
 export const KEEP_NEWEST = 5;
@@ -50,10 +52,12 @@ export type QueuedRun = {
   runAttempt: number;
   /** When this attempt was requested; later than createdAt for a re-run. */
   runStartedAt: string;
-  /** Jobs past queued/waiting; Infinity when the job page is incomplete. */
+  /** Jobs past queued/waiting; Infinity when the job page is incomplete or unreadable. */
   startedJobs: number;
   /** A Version PR merge: releases may need its exact-SHA receipt. */
   versionMerge: boolean;
+  /** Its job list stayed unreadable, so it counts as started and is kept. */
+  unreadable?: boolean;
 };
 
 export const KEEP_RERUN_YOUNGER_THAN_MS = 6 * 60 * 60 * 1000;
@@ -215,19 +219,24 @@ type ListedRun = {
  * Reads one run's state, or null when GitHub still fails after the read's
  * retries. A heavy re-run's job list can 502 or reset for hours; one such run
  * must not end the pass (and its main CI cadence) for every other run.
+ * The warning annotation keeps a pass where many runs are unreadable visible.
  */
-async function readRun<T>(id: number, read: () => Promise<T>): Promise<T | null> {
+async function readRun<T>(
+  id: number,
+  kind: "parked" | "queued",
+  read: () => Promise<T>,
+): Promise<T | null> {
   try {
     return await read();
   } catch (error) {
-    console.log(`run ${id} unreadable, kept: ${errorMessage(error)}`);
+    console.log(`::warning::${kind} run ${id} unreadable, kept: ${errorMessage(error)}`);
     return null;
   }
 }
 
 /** A parked run's state; an unreadable run counts as active, so it is never cancelled. */
 export async function inspectParkedRun(api: Api, run: ListedRun): Promise<ParkedRun> {
-  const state = await readRun(run.id, async () => {
+  const state = await readRun(run.id, "parked", async () => {
     const pending = (await api(`actions/runs/${run.id}/pending_deployments`)) as {
       environment: { name: string };
     }[];
@@ -248,6 +257,7 @@ export async function inspectParkedRun(api: Api, run: ListedRun): Promise<Parked
     createdAt: run.created_at,
     pendingEnvironments: state?.pendingEnvironments ?? [],
     activeJobs: state?.activeJobs ?? 1,
+    ...(state ? {} : { unreadable: true }),
   };
 }
 
@@ -255,6 +265,7 @@ export async function inspectParkedRun(api: Api, run: ListedRun): Promise<Parked
 export async function inspectQueuedRun(api: Api, run: ListedRun): Promise<QueuedRun> {
   const jobs = await readRun(
     run.id,
+    "queued",
     async () =>
       (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
         total_count: number;
@@ -269,7 +280,14 @@ export async function inspectQueuedRun(api: Api, run: ListedRun): Promise<Queued
     runStartedAt: run.run_started_at,
     startedJobs: jobs ? startedJobCount(jobs) : Infinity,
     versionMerge: isVersionMerge(run.head_commit?.message),
+    ...(jobs ? {} : { unreadable: true }),
   };
+}
+
+/** "; N unreadable, kept" when some runs' state could not be read. */
+function unreadableNote(runs: { unreadable?: boolean }[]): string {
+  const count = runs.filter((r) => r.unreadable).length;
+  return count ? `; ${count} unreadable, kept` : "";
 }
 
 async function main() {
@@ -303,7 +321,9 @@ async function main() {
     if (data.workflow_runs.length < 100) break;
   }
   const parked = supersededParkedRuns(runs, mainSha, Date.now());
-  console.log(`${runs.length} parked main CI runs; ${parked.length} superseded`);
+  console.log(
+    `${runs.length} parked main CI runs; ${parked.length} superseded${unreadableNote(runs)}`,
+  );
 
   const newest = (await ciRuns("per_page=1")).workflow_runs[0];
   const listed: CiRun[] = [];
@@ -321,7 +341,9 @@ async function main() {
   const notStarted = newest
     ? supersededQueuedRuns(queued, newest.created_at, mainSha, Date.now())
     : [];
-  console.log(`${queued.length} queued main CI runs; ${notStarted.length} superseded`);
+  console.log(
+    `${queued.length} queued main CI runs; ${notStarted.length} superseded${unreadableNote(queued)}`,
+  );
 
   // One failed cancel (already finished, raced) must not stop the rest.
   let failed = 0;
