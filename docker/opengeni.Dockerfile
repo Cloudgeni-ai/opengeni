@@ -433,6 +433,11 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
 COPY --link --from=api-build /out/runtime-packages/ /
 COPY --from=api-build --chown=bun:bun /app/.release/server-runtime/api/ /app/
 COPY --from=api-build --chown=root:root /app/artifact-runtime/ /app/artifact-runtime/
+# The baked agents and their checksums, which the runtime assembly sets apart
+# with fixed modes and timestamps: a bake reused for unchanged agent inputs
+# (scripts/bake-agent.sh) ships as this same layer, which registries and nodes
+# already hold. Their signatures stay in the closure above.
+COPY --link --from=api-build --chown=1000:1000 /app/.release/agent-bake/ /app/
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 USER bun
@@ -444,10 +449,11 @@ RUN bun artifact-runtime-doctor.js doctor --json
 # Load the native image library on the shipped base (see the worker image).
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
-# "The agent ships inside the control-plane": the SIGNED per-SHA opengeni-agent
-# Linux musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by
-# the CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image via
-# the process bundle's assets/agent-install directory. The API serves /agent/* (see
+# "The agent ships inside the control-plane": the SIGNED opengeni-agent Linux
+# musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by the
+# CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image under
+# the process bundle's assets/agent-install directory (binaries and checksums in
+# their own layer, see scripts/assemble-server-runtime.ts). The API serves /agent/* (see
 # apps/api/src/routes/install.ts), so a fresh machine installs an agent that matches
 # THIS control plane exactly. The signing key never enters this build — signing is
 # done in the pre-build CI step. When nothing is baked (a plain `docker build`),
