@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { microsoft } from "better-auth/social-providers";
 import { createLocalJWKSet, exportJWK, SignJWT } from "jose";
 import {
   MICROSOFT_CONSUMER_TENANT_ID,
   managedMicrosoftProviderOptions,
+  microsoftAdminConsentTenant,
   microsoftClientAssertion,
   microsoftCredentials,
   microsoftEmail,
+  microsoftTenantAllowed,
   requestMicrosoftToken,
   verifyMicrosoftIdToken,
 } from "./microsoft-sign-in";
@@ -24,7 +27,9 @@ const settings = {
     .replaceAll("\n", "\\n"),
   managedAuthMicrosoftCertificateThumbprint: thumbprintHex,
   managedAuthMicrosoftClientSecret: undefined,
+  managedAuthMicrosoftTenantId: "common",
 };
+const otherTenant = "9d2f4b8e-1c3a-4f6b-8e7d-2a5c9b1e0f43";
 
 async function keys() {
   const jwk = await exportJWK(issuer.publicKey);
@@ -212,4 +217,76 @@ test("the provider keys people by tenant and object ID and verifies email only w
   ).toBe(false);
   expect(await options.getUserInfo!({ idToken: "not-a-jwt" } as never)).toBeNull();
   expect(await options.getUserInfo!({} as never)).toBeNull();
+});
+
+test("the sign-in tenant setting decides which token tenants are accepted", () => {
+  for (const tid of [tenant, otherTenant, MICROSOFT_CONSUMER_TENANT_ID]) {
+    expect(microsoftTenantAllowed("common", tid)).toBe(true);
+  }
+  expect(microsoftTenantAllowed("organizations", tenant)).toBe(true);
+  expect(microsoftTenantAllowed("organizations", MICROSOFT_CONSUMER_TENANT_ID)).toBe(false);
+  expect(microsoftTenantAllowed(tenant, tenant)).toBe(true);
+  expect(microsoftTenantAllowed(tenant.toUpperCase(), tenant)).toBe(true);
+  expect(microsoftTenantAllowed(tenant, otherTenant)).toBe(false);
+  expect(microsoftTenantAllowed(tenant, MICROSOFT_CONSUMER_TENANT_ID)).toBe(false);
+
+  // Admin consent is for a work or school tenant.
+  expect(microsoftAdminConsentTenant("common")).toBe("organizations");
+  expect(microsoftAdminConsentTenant("organizations")).toBe("organizations");
+  expect(microsoftAdminConsentTenant(tenant)).toBe(tenant);
+});
+
+test("ID tokens from a tenant the sign-in setting excludes are refused", async () => {
+  const jwks = await keys();
+  const verdict = (tid: string, signInTenant: string) =>
+    idToken({ tid })
+      .then((token) => verifyMicrosoftIdToken(token, { clientId, signInTenant, keys: jwks }))
+      .then(
+        (claims) => claims.tid,
+        (error: Error) => error.message,
+      );
+  expect(await verdict(tenant, tenant)).toBe(tenant);
+  expect(await verdict(otherTenant, tenant)).toBe("microsoft_id_token_tenant_not_allowed");
+  expect(await verdict(MICROSOFT_CONSUMER_TENANT_ID, tenant)).toBe(
+    "microsoft_id_token_tenant_not_allowed",
+  );
+  expect(await verdict(otherTenant, "organizations")).toBe(otherTenant);
+  expect(await verdict(MICROSOFT_CONSUMER_TENANT_ID, "organizations")).toBe(
+    "microsoft_id_token_tenant_not_allowed",
+  );
+  expect(await verdict(MICROSOFT_CONSUMER_TENANT_ID, "common")).toBe(MICROSOFT_CONSUMER_TENANT_ID);
+});
+
+test("a restricted deployment signs in only its own tenant, at that tenant's endpoints", async () => {
+  const jwks = await keys();
+  const options = managedMicrosoftProviderOptions(
+    { ...settings, managedAuthMicrosoftTenantId: tenant },
+    {},
+    { keys: jwks },
+  )!;
+  expect(options.tenantId).toBe(tenant);
+  const info = async (claims: Record<string, unknown>) =>
+    options.getUserInfo!({ idToken: await idToken(claims) } as never);
+  expect((await info({ email: "ada@example.com", xms_edov: true }))?.user).toMatchObject({
+    id: `${tenant}:6f1b2c3d-0000-4000-8000-000000000001`,
+    emailVerified: true,
+  });
+  // Correctly signed tokens from another tenant or a personal account sign nobody in.
+  expect(await info({ email: "ada@example.com", xms_edov: true, tid: otherTenant })).toBeNull();
+  expect(await info({ email: "ada@example.com", tid: MICROSOFT_CONSUMER_TENANT_ID })).toBeNull();
+
+  // Better Auth sends the browser to, and redeems the code at, that tenant.
+  const authorizationUrl = async (tenantId: string) =>
+    (
+      await microsoft(
+        managedMicrosoftProviderOptions({ ...settings, managedAuthMicrosoftTenantId: tenantId })!,
+      ).createAuthorizationURL({
+        state: "state",
+        codeVerifier: "verifier".repeat(8),
+        redirectURI: "https://app.example.test/v1/auth/callback/microsoft",
+      })
+    ).pathname;
+  expect(await authorizationUrl(tenant)).toBe(`/${tenant}/oauth2/v2.0/authorize`);
+  expect(await authorizationUrl("organizations")).toBe("/organizations/oauth2/v2.0/authorize");
+  expect(await authorizationUrl("common")).toBe("/common/oauth2/v2.0/authorize");
 });

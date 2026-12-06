@@ -98,6 +98,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     agentAutoUpdate: false,
     productAccessMode: "local",
     managedAuthSessionSetMode: "legacy",
+    managedAuthMicrosoftTenantId: "common",
+    entraSsoAvailability: "enterprise_plan",
     nativeAppSchemes: ["opengeni"],
     nativeAppIds: ["ai.opengeni.app"],
     managedAuthNewSignupsEnabled: true,
