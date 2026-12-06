@@ -2486,7 +2486,7 @@ ${parser}`,
       {
         jobName: "app-runtime-image",
         name: "Build app runtime image",
-        fingerprint: "10b38dbe38bd2b278639981fd9a8deee22767825549f6de8b0f202f22cb35f29",
+        fingerprint: "5dd61ed97d396b6db8309dcaaf28e4ef8619ea7f9dcdca140209ae35db0e45ea",
       },
       {
         jobName: "relay-image",
