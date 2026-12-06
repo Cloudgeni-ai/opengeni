@@ -19,6 +19,7 @@ import {
   approvalAnswerLabels,
   approvalToolName,
   approveAllOffered,
+  unchangedApproval,
   bulkApprovalDecisions,
   formatApprovalToolName,
   pendingApprovalReview,
@@ -520,8 +521,8 @@ export function ApprovalSurface({
     const failures: BulkFailure[] = [];
     for (const [index, { approval, title }] of snapshot.entries()) {
       if (!mountedRef.current) break;
-      const current = approvalsRef.current.find((candidate) => candidate.id === approval.id);
-      if (!current || !dequal(current, approval)) continue;
+      const current = unchangedApproval(approval, approvalsRef.current);
+      if (!current) continue;
       setBulk({ decision, index, length: snapshot.length });
       if (refocus && !focused) {
         focused = true;

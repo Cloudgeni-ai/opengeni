@@ -14,6 +14,7 @@ import {
   approvalArgumentsText,
   approvalToolName,
   approveAllOffered,
+  unchangedApproval,
   bulkApprovalDecisions,
   formatApprovalToolName,
   pendingApprovalReview,
@@ -1364,6 +1365,14 @@ export function ApprovalStrip({
   latest.current = approvals;
   // Taps land before the busy state re-renders: one request per card, however fast.
   const inFlight = useRef(new Set<string>());
+  // A bulk run stops starting decisions once the strip has gone.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   if (approvals.length === 0) return null;
   const keyOf = (approval: PendingApproval) =>
     approval.elicitation ? `${approval.id}:${JSON.stringify(approval.elicitation)}` : approval.id;
@@ -1373,7 +1382,7 @@ export function ApprovalStrip({
     answer?: McpElicitationAnswer,
     key = id,
   ): Promise<boolean> => {
-    if (inFlight.current.has(key)) return false;
+    if (inFlight.current.has(key) || !mounted.current) return false;
     inFlight.current.add(key);
     setPending((current) => ({ ...current, [key]: decision }));
     setFailures((current) => {
@@ -1383,9 +1392,10 @@ export function ApprovalStrip({
     });
     try {
       await (answer ? onDecide(id, decision, answer) : onDecide(id, decision));
-      setSettled((current) => ({ ...current, [key]: decision }));
+      if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
       return true;
     } catch (error) {
+      if (!mounted.current) return false;
       const message = error instanceof Error && error.message ? error.message : String(error);
       setFailures((current) => ({
         ...current,
@@ -1394,16 +1404,17 @@ export function ApprovalStrip({
       return false;
     } finally {
       inFlight.current.delete(key);
-      setPending((current) => {
-        const next = { ...current };
-        delete next[key];
-        return next;
-      });
+      if (mounted.current)
+        setPending((current) => {
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
     }
   };
   // Each bulk decision includes exactly the actions whose own card would
   // offer it without asking anything more, as on the web.
-  const eligible = { approve: [] as string[], reject: [] as string[] };
+  const eligible = { approve: [] as PendingApproval[], reject: [] as PendingApproval[] };
   const waitingOutcomes: (ApprovalReviewOutcome | undefined)[] = [];
   for (const approval of approvals) {
     const key = keyOf(approval);
@@ -1411,8 +1422,8 @@ export function ApprovalStrip({
     const outcome = bulkOutcome(reviews.state(approval));
     waitingOutcomes.push(outcome);
     const decisions = bulkApprovalDecisions(approval, { loader: Boolean(loadReview), outcome });
-    if (decisions.approve) eligible.approve.push(approval.id);
-    if (decisions.reject) eligible.reject.push(approval.id);
+    if (decisions.approve) eligible.approve.push(approval);
+    if (decisions.reject) eligible.reject.push(approval);
   }
   // Never for a stack holding an action that can't be undone or reaches
   // outside; the host's `allowApproveAll` can only hide it further.
@@ -1420,19 +1431,22 @@ export function ApprovalStrip({
     approveAllOffered(waitingOutcomes, allowApproveAll) && eligible.approve.length > 1;
   const decideAll = async (decision: "approve" | "reject") => {
     if (bulkRef.current || inFlight.current.size > 0) return;
-    // The actions the person saw; one that arrives meanwhile waits for its own decision.
+    // The actions the person saw, as they saw them. One that arrives meanwhile
+    // waits for its own decision; one that changes or goes is skipped.
     const snapshot = eligible[decision];
     if (snapshot.length < 2) return;
     bulkRef.current = true;
     const failed: string[] = [];
-    for (const [index, id] of snapshot.entries()) {
-      const current = latest.current.find((approval) => approval.id === id);
+    for (const [index, seen] of snapshot.entries()) {
+      if (!mounted.current) break;
+      const current = unchangedApproval(seen, latest.current);
       if (!current) continue;
       setBulk({ decision, index, length: snapshot.length });
       // Each action is its own decision through the host's ordinary path.
-      if (!(await decide(id, decision, undefined, keyOf(current)))) failed.push(id);
+      if (!(await decide(current.id, decision, undefined, keyOf(current)))) failed.push(current.id);
     }
     bulkRef.current = false;
+    if (!mounted.current) return;
     setBulk(null);
     // A failure stays waiting; show it, with why.
     if (failed.length > 0) setSelectedId(failed[0]!);

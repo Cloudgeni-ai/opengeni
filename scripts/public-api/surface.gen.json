@@ -44379,6 +44379,7 @@
       "reviewFacts": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
+      "unchangedApproval": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
       "VISIBLE_REVIEW_SAMPLES": "value"
     },
