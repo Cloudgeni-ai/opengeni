@@ -54,3 +54,11 @@ sandbox_node_pool = {
   os_disk_size_gb = 128
   os_disk_type    = "Ephemeral"
 }
+
+# Optional private networking (virtual network, private endpoints, private AKS
+# API server). Off by default. See private-networking.tfvars.example and the
+# "Private networking" section of README.md.
+# private_networking = {
+#   enabled = true
+#   aks     = { nodes_in_virtual_network = true }
+# }

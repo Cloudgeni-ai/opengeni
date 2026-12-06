@@ -55,7 +55,7 @@ output "aks_kubelet_object_id" {
 }
 
 output "aks_egress_public_ip" {
-  description = "Static outbound public IP used by AKS and allowed through the managed Postgres firewall."
+  description = "Static outbound public IP used by AKS. It is allowed through the managed Postgres firewall while that server's public endpoint is enabled."
   value       = azurerm_public_ip.aks_egress.ip_address
 }
 
@@ -70,6 +70,26 @@ output "sandbox_node_pool" {
     max_pods   = azurerm_kubernetes_cluster_node_pool.sandbox[0].max_pods
     node_label = "opengeni.ai/sandbox-pool=opensandbox"
     node_taint = "opengeni.ai/sandbox=true:NoSchedule"
+  } : null
+}
+
+output "private_networking" {
+  description = "Private networking layout and the resulting exposure of each service, or null when private_networking.enabled is false."
+  value = local.private_networking_enabled ? {
+    virtual_network_id          = local.private_network_id
+    aks_nodes_subnet_id         = local.aks_nodes_subnet_id
+    private_endpoints_subnet_id = local.private_endpoints_subnet_id
+    private_dns_zone_ids        = local.private_dns_zone_ids
+    private_endpoint_ids        = { for key, endpoint in azurerm_private_endpoint.private_link : key => endpoint.id }
+    public_network_access_enabled = {
+      postgres       = local.postgres_managed ? local.postgres_public_network_access_enabled : null
+      object_storage = local.object_storage_managed ? local.object_storage_public_network_access_enabled : null
+      key_vault      = local.key_vault_public_network_access_enabled
+      registry       = local.registry_public_network_access_enabled
+    }
+    registry_sku                = local.registry_sku
+    aks_private_cluster_enabled = local.aks_private_cluster_enabled
+    aks_private_fqdn            = local.aks_private_cluster_enabled ? azurerm_kubernetes_cluster.this.private_fqdn : null
   } : null
 }
 
