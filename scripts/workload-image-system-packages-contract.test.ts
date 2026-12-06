@@ -16,7 +16,9 @@ function stage(source: string, name: string): string {
 }
 
 function aptTransactions(source: string): number {
-  return source.match(/RUN apt-get update/gmu)?.length ?? 0;
+  // One RUN instruction (with its continuation lines) that runs apt-get update.
+  const runs = source.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? [];
+  return runs.filter((run) => run.includes("apt-get update")).length;
 }
 
 function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
