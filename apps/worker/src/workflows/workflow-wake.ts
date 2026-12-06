@@ -17,6 +17,10 @@ const maintenanceActivity = proxyActivities<
   Pick<typeof activities, "maintainSessionWorkflowWakes">
 >({
   startToCloseTimeout: "5 minutes",
+  // Heartbeats per pause timer and before title fanout: a lost worker's
+  // attempt is retried within a minute instead of holding the fixed-id
+  // maintenance execution, and with it every cadence tick, for five minutes.
+  heartbeatTimeout: "1 minute",
   retry: { initialInterval: "1 second", maximumInterval: "30 seconds" },
 });
 
