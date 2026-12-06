@@ -96,10 +96,11 @@ export function createWorkflowWakeActivities(services: () => Promise<ControlActi
           });
         }
       }
-      progress("title-fanout");
       const titleFanout = await reconcileAutomaticSessionTitleFanout(
         service,
         MAX_TITLE_FANOUT_PER_ACTIVITY,
+        {},
+        progress,
       );
       if (titleFanout.claimed > 0) {
         service.observability.info("automatic-title migration event fanout reconciled", {
