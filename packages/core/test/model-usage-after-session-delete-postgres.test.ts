@@ -362,9 +362,9 @@ test("a deleted Only-me chat's late usage settles in the turn's actor scope and 
   expect(await usageVisibleTo(scope, source, scope.subjectId)).toEqual(
     expect.arrayContaining(["model.cost", "model.tokens"]),
   );
-  expect(
-    await usageVisibleTo(scope, source, `user:someone-else-${crypto.randomUUID()}`),
-  ).toEqual([]);
+  expect(await usageVisibleTo(scope, source, `user:someone-else-${crypto.randomUUID()}`)).toEqual(
+    [],
+  );
 }, 180_000);
 
 test("a deleted Site conversation's late usage keeps the conversation's viewer audience", async () => {
@@ -380,7 +380,10 @@ test("a deleted Site conversation's late usage keeps the conversation's viewer a
   const outsider = `user:outsider-${crypto.randomUUID()}`;
   await settle(scope, chat, "live-site-response");
   const live = `${chat.turnId}:live-site-response`;
-  expect(await usageVisibleTo(scope, live, scope.subjectId)).toEqual(["model.cost", "model.tokens"]);
+  expect(await usageVisibleTo(scope, live, scope.subjectId)).toEqual([
+    "model.cost",
+    "model.tokens",
+  ]);
   expect(await usageVisibleTo(scope, live, outsider)).toEqual([]);
 
   await deleteChat(scope, chat.sessionId);

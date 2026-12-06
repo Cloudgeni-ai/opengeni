@@ -2249,10 +2249,10 @@ export const FORCE_RLS_TABLES = [
   // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
   "credit_ledger_account_totals",
   "credit_ledger_entries",
+  // 1871_deleted_session_usage_identity: turns of deleted sessions.
+  "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
   "deleted_sessions",
-  // 1871_deleted_session_usage_identity: those sessions' turns.
-  "deleted_session_turns",
   "device_enrollment_requests",
   "document_authority_reclassifications",
   "document_bases",
@@ -3224,10 +3224,10 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "browser_revisions",
   "company_profile_revisions",
   "credit_debit_allocations",
+  // 1871_deleted_session_usage_identity: turns of deleted sessions.
+  "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
   "deleted_sessions",
-  // 1871_deleted_session_usage_identity: those sessions' turns.
-  "deleted_session_turns",
   "editable_artifact_blob_refs",
   "editable_artifact_idempotency_receipts",
   "editable_artifact_live_outbox",
