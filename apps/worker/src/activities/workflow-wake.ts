@@ -42,10 +42,14 @@ export function createWorkflowWakeActivities(services: () => Promise<ControlActi
     // A separate execution owns ancillary producers: they must not hold up
     // delivery of committed prompts while discovery or a broker is blocked.
     async maintainSessionWorkflowWakes(): Promise<void> {
+      const progress = workflowWakeProgress();
+      progress("services");
       const service = await services();
       // Timer commits produce ordinary durable wakes for the dispatcher.
+      progress("pause-timers");
       const timers = await listDueWorkspacePauseTimers(service.db, 100);
       for (const timer of timers) {
+        progress("pause-timer");
         try {
           const result = await withWorkspaceSessionActivityRls(
             service.db,
@@ -95,6 +99,8 @@ export function createWorkflowWakeActivities(services: () => Promise<ControlActi
       const titleFanout = await reconcileAutomaticSessionTitleFanout(
         service,
         MAX_TITLE_FANOUT_PER_ACTIVITY,
+        {},
+        progress,
       );
       if (titleFanout.claimed > 0) {
         service.observability.info("automatic-title migration event fanout reconciled", {

@@ -291,6 +291,8 @@ export async function reconcileAutomaticSessionTitleFanout(
   svc: NotifyServices,
   limit = 100,
   overrides: ReconcileAutomaticSessionTitleFanoutOverrides = {},
+  /** Called before each delivery; may throw to stop a cancelled attempt. */
+  progress: (stage: string) => void = () => undefined,
 ): Promise<{ claimed: number; delivered: number; failed: number }> {
   requireSessionEventDurableFanoutCapability(svc.bus);
   const claim = overrides.claimAutomaticSessionTitleFanout ?? claimAutomaticSessionTitleFanout;
@@ -306,6 +308,8 @@ export async function reconcileAutomaticSessionTitleFanout(
     for (;;) {
       const row = queue.shift();
       if (!row) return;
+      // Outside the per-row catch, so a cancelled attempt stops here.
+      progress("title-fanout");
       try {
         if (svc.bus.isConnected?.() === false) {
           throw new Error("session event bus is disconnected");
