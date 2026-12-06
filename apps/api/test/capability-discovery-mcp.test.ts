@@ -10,7 +10,12 @@ import {
   type FirstPartyMcpToolName,
   type SessionToolPolicy,
 } from "@opengeni/contracts";
-import { createCatalogItem, type ApiRouteDeps } from "@opengeni/core";
+import {
+  createCatalogItem,
+  expandMcpAccountRoutes,
+  settingsWithEnabledCapabilityMcpServers,
+  type ApiRouteDeps,
+} from "@opengeni/core";
 import {
   createImportBatch,
   enableCapabilityInstallation,
@@ -26,6 +31,8 @@ import {
   createSession,
   deleteWorkspace,
   finalizeEnrollmentByToken,
+  installApiIntegration,
+  listInstalledApiIntegrations,
   listGitHubInstallationsForWorkspace,
   listSessionEvents,
   type DbClient,
@@ -1901,6 +1908,182 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
       expect(events).toHaveLength(2);
     } finally {
       await Promise.all([mcp.close(), server.close()]);
+    }
+  }, 60_000);
+
+  test("a source a turn names as having no signed-in account gets its sign-in card by that same id, with or without catalog search", async () => {
+    if (!shared) throw new Error("Real PostgreSQL fixture required");
+    const settings = testSettings({
+      environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+      integrationsEnabled: true,
+      integrationsStateSecret: "capability-discovery-integrations-state-secret",
+      integrationsOauthClientsJson: JSON.stringify({
+        "https://login.microsoftonline.com/common/v2.0": {
+          clientId: "microsoft-client",
+          clientSecret: "microsoft-secret",
+          tokenEndpointAuthMethod: "client_secret_post",
+        },
+      }),
+    });
+    const suffix = crypto.randomUUID();
+    const own = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "capability-discovery-test",
+        accountExternalId: `source-account-${suffix}`,
+        accountName: "Source id test",
+        workspaceExternalSource: "capability-discovery-test",
+        workspaceExternalId: `source-workspace-${suffix}`,
+        workspaceName: "Source id test",
+        subjectId: `subject-source-${suffix}`,
+      })
+    ).workspaceGrants[0]!;
+    try {
+      // The person's Outlook Mail, set up for an account they later
+      // disconnected: it stays theirs and needs them to sign in again.
+      const connection = await createConnection(client.db, {
+        accountId: own.accountId,
+        workspaceId: own.workspaceId,
+        subjectId: own.subjectId,
+        providerDomain: "graph.microsoft.com",
+        kind: "oauth2",
+        credentialEncrypted: "unused-test-credential",
+        metadata: {},
+        createdBySubjectId: own.subjectId,
+      });
+      await installApiIntegration(client.db, {
+        accountId: own.accountId,
+        workspaceId: own.workspaceId,
+        subjectId: own.subjectId,
+        capabilityId: "api:openapi:microsoft-outlook-mail-test",
+        pluginKey: "integration/microsoft-outlook-mail",
+        serverId: "api_openapi_microsoft_outlook_mail_test",
+        name: "Outlook Mail",
+        description: "Read mail.",
+        category: "integrations",
+        tags: ["openapi", "microsoft"],
+        definitionId: "microsoft-outlook-mail",
+        definitionProvenance: "curated",
+        providerDomain: "graph.microsoft.com",
+        protocol: "openapi",
+        baseUrl: "https://graph.microsoft.com/v1.0/",
+        sourceUrl: null,
+        authScheme: { kind: "oauth2" },
+        connectionId: connection.id,
+        requiredScopes: [],
+        ownership: "subject",
+        revision: {
+          id: "openapi:333333333333333333333333",
+          protocol: "openapi",
+          definitionId: "microsoft-outlook-mail",
+          contentSha256: "3".repeat(64),
+          source: { url: "https://graph.microsoft.com/v1.0/" },
+          title: "Outlook Mail",
+          tools: [
+            {
+              id: "list_messages",
+              operationKey: "listMessages",
+              name: "List messages",
+              description: "List messages.",
+              inputSchema: { type: "object", properties: {} },
+              safety: "read",
+              approvalMode: "never",
+              deprecated: false,
+            },
+          ],
+          bindings: {
+            list_messages: {
+              method: "get",
+              pathTemplate: "/me/messages",
+              serverUrl: "https://graph.microsoft.com/v1.0/",
+              parameters: [],
+            },
+          },
+        },
+      } as Parameters<typeof installApiIntegration>[1]);
+      await shared.admin`UPDATE connections SET status = 'revoked' WHERE id = ${connection.id}`;
+      const [instance] = await listInstalledApiIntegrations(
+        client.db,
+        own.workspaceId,
+        own.subjectId,
+      );
+      // The id the turn names: its tools are selected, and the turn accepted
+      // no account for it.
+      const routes = expandMcpAccountRoutes({
+        settings: await settingsWithEnabledCapabilityMcpServers(
+          client.db,
+          own.workspaceId,
+          settings,
+          {
+            subjectId: own.subjectId,
+          },
+        ),
+        tools: [{ kind: "mcp", id: instance!.serverId, optional: true }],
+        bindings: [],
+      });
+      expect(routes.unavailable).toEqual([
+        { id: instance!.serverId, name: "Outlook Mail — connected account", reason: "no_account" },
+      ]);
+      const namedSourceId = routes.unavailable[0]!.id;
+
+      for (const firstPartyMcpTools of [
+        ["capability_authorization_request"],
+        ["capability_catalog_search", "capability_authorization_request"],
+      ] satisfies FirstPartyMcpToolName[][]) {
+        const attempt = await seedAttempt(false, firstPartyMcpTools, own.subjectId, undefined, own);
+        const server = buildOpenGeniMcpServer(
+          { settings, db: client.db, bus: new MemoryEventBus() } as ApiRouteDeps,
+          {
+            accountId: own.accountId,
+            workspaceId: own.workspaceId,
+            subjectId: "worker:first-party-mcp",
+            permissions: ["workspace:read"],
+            principalKind: "agent_attempt",
+            metadata: { ...attempt, firstPartyMcpTools },
+          },
+        );
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const mcp = new Client({ name: "card-by-source-id-test", version: "1" });
+        await server.connect(serverTransport);
+        await mcp.connect(clientTransport);
+        try {
+          const request = await mcp.callTool({
+            name: "capability_authorization_request",
+            arguments: {
+              capabilityId: namedSourceId,
+              rationale: "Reading the newest emails needs the person's mailbox.",
+            },
+          });
+          expect(request.isError).not.toBe(true);
+          expect(mcpJson(request)).toEqual({
+            capabilityId: "api:integration:microsoft-outlook-mail",
+            status: "authorization_requested",
+            action: "connect",
+            eventId: expect.any(String),
+            cardShown: true,
+            message:
+              "The Outlook Mail Connect card was posted. It handles the Microsoft sign-in and any admin approval link, so do not repeat its steps; nothing is connected yet. When the person finishes connecting, you get an update and its tools are available then.",
+          });
+          const events = await listSessionEvents(client.db, own.workspaceId, attempt.sessionId);
+          expect(events.find((event) => event.type === "tool.auth_needed")).toMatchObject({
+            payload: {
+              capability: { id: "api:integration:microsoft-outlook-mail", action: "connect" },
+            },
+          });
+          // An id that names nothing here is still refused.
+          const unknown = await mcp.callTool({
+            name: "capability_authorization_request",
+            arguments: {
+              capabilityId: `${namedSourceId}_elsewhere`,
+              rationale: "Read the person's mail.",
+            },
+          });
+          expect(unknown.isError).toBe(true);
+        } finally {
+          await Promise.all([mcp.close(), server.close()]);
+        }
+      }
+    } finally {
+      await deleteWorkspace(client.db, own.workspaceId);
     }
   }, 60_000);
 

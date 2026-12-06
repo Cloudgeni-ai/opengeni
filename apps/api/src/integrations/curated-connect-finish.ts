@@ -276,6 +276,22 @@ export async function installCuratedConnectTools(
   },
 ): Promise<boolean> {
   const { owner, attempt } = input;
+  // A sign-in to an account that already has its own instance of this
+  // integration finishes with that instance, as a later finish of the same
+  // setup does: one account never runs as two sources of the same service.
+  // Only a fresh instance (named after this attempt) is left out; a setup
+  // that names its instance, like a reconnect, still updates that one.
+  const instanceKey = attempt.installationTarget?.instanceKey;
+  if (
+    (!instanceKey || instanceKey === `account-${attempt.id}`) &&
+    (await listInstalledApiIntegrations(tx, owner.workspaceId, owner.subjectId)).some(
+      (instance) =>
+        instance.definitionProvenance === "curated" &&
+        instance.definitionId === attempt.providerId &&
+        instance.connectionRef?.connectionId === input.connectionId,
+    )
+  )
+    return true;
   try {
     await tx.transaction(async (savepoint) => {
       const sp = savepoint as unknown as Database;

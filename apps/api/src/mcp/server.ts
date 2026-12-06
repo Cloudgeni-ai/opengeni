@@ -41,6 +41,7 @@ import {
   chatToolSelectionIncludes,
 } from "./integration-definition-capabilities";
 import { capabilityAccountReadiness } from "./capability-account-readiness";
+import { capabilityForSourceId, sourceConnectorId } from "./capability-source-ids";
 import { sessionChatUrl, withUserSetupCard, type UserSetupCardPost } from "./user-setup-card";
 import {
   prepareWorkspaceArtifactUpload,
@@ -8367,6 +8368,33 @@ function registerCapabilityDiscoveryTools(
   const authorize = async () => {
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
+  // A turn's notice, tool discovery's unavailableSources and tool receipts
+  // name a source by the id it runs under (a connector's server, an account
+  // route, an installed integration's instance), not by its capability id.
+  // The card tool takes either: the source's id finds the entry that sets it
+  // up. Read only when the id is no catalog entry.
+  const sourceCapabilityItem = async (
+    sourceId: string,
+    listed: readonly CapabilityCatalogItem[],
+  ): Promise<CapabilityCatalogItem | undefined> => {
+    const connectorId = await sourceConnectorId(sourceId, () =>
+      getSessionTurnMcpAccountBindings(
+        deps.db,
+        grant.workspaceId,
+        sessionId,
+        exactAgentCommandContext(grant, sessionId).callerTurnId,
+      ),
+    );
+    if (!connectorId) return undefined;
+    return (
+      capabilityForSourceId(connectorId, listed, []) ??
+      capabilityForSourceId(
+        connectorId,
+        listed,
+        (await integrationDefinitionSetupContext(deps, grant, sessionId)).instances,
+      )
+    );
+  };
   // Agent-only setup entries next to the workspace catalog: GitHub, Connected
   // Machine and the reviewed integration definitions this workspace can connect.
   const recommendations = () =>
@@ -8766,7 +8794,8 @@ function registerCapabilityDiscoveryTools(
       const listed = [...current.items, ...recommendations()];
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
-        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId)) ??
+        (await sourceCapabilityItem(capabilityId, listed));
       if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
         throw new ToolArgumentError("Unknown or untrusted capability; search the catalog again.");
       }
