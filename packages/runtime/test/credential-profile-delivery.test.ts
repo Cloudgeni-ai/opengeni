@@ -633,7 +633,9 @@ describe("credential profiles on a managed sandbox (env-file path)", () => {
   }, 60_000);
 
   test("a sandbox that cannot receive the profile runs the command without it, with one note", async () => {
-    // OpenSandbox has no private file writes, so the env file cannot be written.
+    // A session with no secret-file write of its own whose backend cannot take
+    // the bytes over stdin either: the env file cannot be written. (A real
+    // OpenSandbox session has its own write; see opensandbox-secret-delivery.)
     const h = await localHarness(profile([["GH_TOKEN", ref("cloud-auth/GITHUB_TOKEN/value")]]), {
       kind: "opensandbox",
     });

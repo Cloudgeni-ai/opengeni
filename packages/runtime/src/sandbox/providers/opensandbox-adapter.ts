@@ -88,6 +88,14 @@ const WORKSPACE_ROOT = "/workspace";
 const PRIVATE_ROOT = "/tmp/opengeni-private";
 const BROWSERD_ROOT = "/tmp/opengeni-browserd";
 const ALLOWED_PRIVATE_ROOTS = [PRIVATE_ROOT, BROWSERD_ROOT] as const;
+/** execd reads the decimal digits of a permission mode as octal: 700 is
+ * `rwx------`. These are never JavaScript octal literals. */
+const EXECD_PRIVATE_DIRECTORY_MODE = 700;
+const EXECD_PRIVATE_FILE_MODE = 600;
+/** execd keeps an upload in memory up to 32 MiB and spools anything larger to
+ * its temporary directory. A secret file stays well below that. */
+const SECRET_FILE_MAX_BYTES = 16 * 1024 * 1024;
+const DELIVERED_SECRET_FILES_MAX = 1_024;
 const DEFAULT_EXEC_YIELD_TIME_MS = 10_000;
 /** Lifecycle `commands.run` often spends ~10s on the control plane even for
  * `echo`. Channel-A file/git reads use a 10–20s yield and must not be
@@ -341,6 +349,33 @@ function workspacePath(path: string, options: { allowPrivate?: boolean } = {}): 
   return absolute;
 }
 
+/** A secret file lives strictly below the private root, never in the
+ * workspace (which is archived) and never at a path that needs normalizing. */
+function secretFilePath(path: string): string {
+  if (
+    typeof path !== "string" ||
+    path.includes("\0") ||
+    path.includes("\\") ||
+    posix.normalize(path) !== path ||
+    !path.startsWith(`${PRIVATE_ROOT}/`) ||
+    posix.dirname(path) === PRIVATE_ROOT
+  ) {
+    throw new SandboxConfigurationError(
+      `OpenSandbox secret files must be written below a directory of ${PRIVATE_ROOT}`,
+    );
+  }
+  return path;
+}
+
+/** `/tmp/opengeni-private/a`, `/tmp/opengeni-private/a/b`, … down to `directory`. */
+function privateDirectoryLevels(directory: string): string[] {
+  const levels: string[] = [];
+  for (let level = directory; level !== PRIVATE_ROOT; level = posix.dirname(level)) {
+    levels.unshift(level);
+  }
+  return [PRIVATE_ROOT, ...levels];
+}
+
 function logicalWorkspacePath(path: string): string {
   const absolute = workspacePath(path);
   return absolute === WORKSPACE_ROOT ? "" : absolute.slice(WORKSPACE_ROOT.length + 1);
@@ -546,6 +581,12 @@ export class OpenSandboxSession {
   private readonly synchronousResults = new WeakMap<object, SynchronousCommandPage>();
   private readonly commandFailureCauses = new WeakMap<object, unknown>();
   private readonly synchronousBanners = new Map<string, SynchronousCommandPage>();
+  /** Private directories this session created or found, re-checked on use. */
+  private readonly privateDirectories = new Set<string>();
+  /** Digest and size of each secret file this session put in place. Never
+   * the value: it only lets an identical redelivery keep the file. */
+  private readonly deliveredSecretFiles = new Map<string, { digest: string; size: number }>();
+  private readonly secretFileWrites = new Map<string, Promise<void>>();
 
   constructor(args: {
     state: OpenSandboxSessionState;
@@ -1254,6 +1295,125 @@ export class OpenSandboxSession {
     return typeof args.content === "string"
       ? new TextEncoder().encode(args.content).byteLength
       : args.content.byteLength;
+  }
+
+  /**
+   * Write one secret file (docs/secrets.md): a 0600 file in a 0700 directory
+   * below the private root, outside the archived workspace. The bytes travel
+   * in the body of execd's upload request. They are never part of a command,
+   * its arguments or its environment (execd logs command text), and this
+   * method runs no command: a helper command here would take the durable
+   * operation identity of the tool call that is about to be dispatched.
+   *
+   * execd creates an uploaded file with the process umask and applies the
+   * requested mode afterwards, so the directory is made private first and the
+   * bytes land under a temporary name that is then renamed into place.
+   */
+  async writeSecretFile(file: { path: string; content: Uint8Array }): Promise<void> {
+    const target = secretFilePath(file.path);
+    if (!(file.content instanceof Uint8Array)) {
+      throw new SandboxConfigurationError("OpenSandbox secret file content must be bytes");
+    }
+    if (file.content.byteLength > SECRET_FILE_MAX_BYTES) {
+      throw new SandboxConfigurationError(
+        `OpenSandbox secret files are limited to ${SECRET_FILE_MAX_BYTES} bytes`,
+      );
+    }
+    // One write per path at a time: parallel tool calls that use the same
+    // `{{secretfile:…}}` reference must not replace each other's file.
+    const earlier = this.secretFileWrites.get(target) ?? Promise.resolve();
+    const write = earlier
+      .catch(() => undefined)
+      .then(() => this.putSecretFile(target, file.content));
+    this.secretFileWrites.set(target, write);
+    try {
+      await write;
+    } finally {
+      if (this.secretFileWrites.get(target) === write) this.secretFileWrites.delete(target);
+    }
+  }
+
+  private async putSecretFile(target: string, content: Uint8Array): Promise<void> {
+    const provider = await this.ensureStarted();
+    await this.ensurePrivateDirectory(provider, posix.dirname(target));
+    const delivered = {
+      digest: createHash("sha256").update(content).digest("hex"),
+      size: content.byteLength,
+    };
+    if (await this.secretFileStillDelivered(provider, target, delivered)) return;
+    this.deliveredSecretFiles.delete(target);
+    const partial = `${target}.partial-${randomUUID()}`;
+    try {
+      await provider.files.writeFiles([
+        { path: partial, data: content, mode: EXECD_PRIVATE_FILE_MODE },
+      ]);
+      try {
+        await provider.files.moveFiles([{ src: partial, dest: target }]);
+      } catch {
+        // execd refuses to rename over an existing file. The earlier file is
+        // this attempt's own delivery of the same reference with other bytes
+        // (a rotated value, a new one-time code): remove it, then rename.
+        await provider.files.deleteFiles([target]);
+        await provider.files.moveFiles([{ src: partial, dest: target }]);
+      }
+    } catch (error) {
+      await provider.files.deleteFiles([partial]).catch(() => undefined);
+      throw error;
+    }
+    if (this.deliveredSecretFiles.size >= DELIVERED_SECRET_FILES_MAX) {
+      this.deliveredSecretFiles.delete(this.deliveredSecretFiles.keys().next().value!);
+    }
+    this.deliveredSecretFiles.set(target, delivered);
+  }
+
+  /** Create missing levels as 0700 and force the directory itself to 0700.
+   * Each level is its own request: execd applies a mode only to a directory
+   * it creates, and walks the entries of one request in no fixed order. */
+  private async ensurePrivateDirectory(
+    provider: ProviderSandbox,
+    directory: string,
+  ): Promise<void> {
+    const makePrivate = async () =>
+      await provider.files.setPermissions([
+        { path: directory, mode: EXECD_PRIVATE_DIRECTORY_MODE },
+      ]);
+    if (this.privateDirectories.has(directory)) {
+      try {
+        // Also proves the directory still exists before any byte is sent.
+        await makePrivate();
+        return;
+      } catch {
+        this.privateDirectories.delete(directory);
+      }
+    }
+    for (const level of privateDirectoryLevels(directory)) {
+      await provider.files.createDirectories([{ path: level, mode: EXECD_PRIVATE_DIRECTORY_MODE }]);
+    }
+    await makePrivate();
+    this.privateDirectories.add(directory);
+  }
+
+  /** True when this session already put exactly these bytes at `target` and a
+   * regular file of that size is still there. The file is then left in place,
+   * so a command that is reading it never sees it missing or half-written.
+   * A same-size edit by the sandbox's own commands is not detected. */
+  private async secretFileStillDelivered(
+    provider: ProviderSandbox,
+    target: string,
+    delivered: { digest: string; size: number },
+  ): Promise<boolean> {
+    const previous = this.deliveredSecretFiles.get(target);
+    if (!previous || previous.digest !== delivered.digest || previous.size !== delivered.size) {
+      return false;
+    }
+    try {
+      const info = (await provider.files.getFileInfo([target]))[target];
+      if (info?.type !== "file" || info.size !== delivered.size) return false;
+      await provider.files.setPermissions([{ path: target, mode: EXECD_PRIVATE_FILE_MODE }]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async pathExists(path: string, runAs?: string): Promise<boolean> {
