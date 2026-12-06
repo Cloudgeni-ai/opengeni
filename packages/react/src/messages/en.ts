@@ -31,8 +31,13 @@ export const englishMessages = {
   /** One action Approve all could not approve; it stays waiting. Selecting it shows its card. */
   "approvalSurface.couldnTApproveTitle": "Couldn't approve {title}: {error}",
   "approvalSurface.couldnTDeclineTitle": "Couldn't decline {title}: {error}",
+  /** The card's own decision did not reach the server; Try again sends the same decision. */
+  "approvalSurface.couldntSendApproval": "Couldn't approve: {error}",
+  "approvalSurface.couldntSendDecline": "Couldn't decline: {error}",
   "approvalSurface.couldnTLoadThisAction":
     "Couldn't load this action, so it can't be approved yet. You can still decline it.",
+  /** The status line of a stack of waiting actions. */
+  "approvalSurface.countWaiting": "{count} waiting",
   "approvalSurface.decline": "Decline",
   /** Declines every waiting action, one decision each. */
   "approvalSurface.declineAll": "Decline all",
@@ -4007,7 +4012,7 @@ export const englishMessages = {
   "native.timeline.decisions.hideRequest": "Hide request",
   "native.timeline.decisions.otherAnswerForLabel": "Other answer for {label}",
   "native.timeline.decisions.positionOfCurrent": "{position} of {current}",
-  "native.timeline.decisions.reject": "Reject",
+  "native.timeline.decisions.reject": "Decline",
   "native.timeline.decisions.rejected": "Rejected",
   "native.timeline.decisions.showRequest": "Shows the whole request",
   /** A summary of a waiting action failed to load; the standard card and a Try again button follow. */
@@ -6855,6 +6860,9 @@ export const englishMessages = {
   "toolActionReview.reasonItDidNotRun": "{reason} It did not run.",
   "toolActionReview.showSentValues": "Show the values sent",
   "toolActionReview.hideSentValues": "Hide the values sent",
+  /** Opens long text a card cut to a few lines (a value, the consequence). */
+  "toolActionReview.showAll": "Show all",
+  "toolActionReview.showLess": "Show less",
   "toolActionReview.someOfItRanCheck": "Some of it ran. Check the result before continuing.",
   "toolActionReview.theActionRanButReturned": "The action ran but returned an error.",
   "toolActionReview.onlyTheAccountOwnerCanApprove":

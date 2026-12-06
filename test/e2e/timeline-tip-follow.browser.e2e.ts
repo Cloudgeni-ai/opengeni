@@ -673,7 +673,8 @@ describe("timeline tip-follow browser regression", () => {
   test("a reader who scrolled up is never pulled down by approvals or new content", async () => {
     const { context, page } = await openApprovalHarness();
     try {
-      await page.mouse.move(550, 300);
+      // Over the conversation, above the docked approval card.
+      await page.mouse.move(550, 100);
       await page.mouse.wheel(0, -360);
       await page.waitForTimeout(400);
       const parked = await approvalMetrics(page);
