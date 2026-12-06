@@ -29,6 +29,7 @@ import {
   getSessionForSubject,
   listRecordingNotes,
   markRecordingChunksUploaded,
+  meetingSummaryStatus,
   reserveRecordingChunks,
   saveRecordingNote,
   setScheduledTaskEvents,
@@ -476,6 +477,41 @@ describe("built-in meeting summary", () => {
     const run = await freezeFirstTurnLearning(scope, first.sessionId);
     expect(run.human).toBe(scope.owner);
     expect(run.policy).toMatchObject({ defaultScope: "personal", subjectId: scope.owner });
+  }, 180_000);
+
+  test("the meeting page reads the summary chat's progress", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const input = await scope.meeting("private");
+    const status = () =>
+      meetingSummaryStatus(client.db, { ...scope.actor, recordingId: input.recordingId });
+    // Before the transcript's summary starts: automatic, no chat yet.
+    expect(await status()).toEqual({ automatic: true, chat: null });
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const writing = await status();
+    expect(writing.chat).toMatchObject({ sessionId: started.sessionId, state: "writing" });
+    expect(Number.isNaN(Date.parse(writing.chat!.startedAt))).toBe(false);
+    for (const [sessionStatus, state] of [
+      ["running", "writing"],
+      ["waiting_capacity", "writing"],
+      ["idle", "finished"],
+      ["requires_action", "finished"],
+      ["failed", "failed"],
+      ["cancelled", "failed"],
+    ] as const) {
+      await shared!
+        .admin`update sessions set status = ${sessionStatus} where id = ${started.sessionId}::uuid`;
+      expect((await status()).chat?.state).toBe(state);
+    }
+    // An archived chat is no longer reported; the setting turned off is.
+    await shared!
+      .admin`update sessions set archived_at = now() where id = ${started.sessionId}::uuid`;
+    await updateWorkspaceSettings(client.db, scope.workspaceId, {
+      recordings: { autoSummary: false },
+    });
+    expect(await status()).toEqual({ automatic: false, chat: null });
   }, 180_000);
 
   test("a shared meeting gets a workspace chat", async () => {

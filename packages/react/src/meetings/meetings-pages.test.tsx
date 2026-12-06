@@ -2985,3 +2985,118 @@ describe("Live transcript", () => {
     expect(withoutLiveMicrophoneEchoes(lines, [tracks[0]!])).toHaveLength(lines.length);
   });
 });
+
+describe("meeting notes progress on the page", () => {
+  const TRANSCRIBING_ID = "0c1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5";
+  const CHAT_ID = "6f1e2d3c-4b5a-4968-8776-655443322110";
+
+  /** The fixture with the ready meeting's notes not written yet, and its notes chat in `state`. */
+  function writingFixture(state: "writing" | "failed" | "finished") {
+    const fixture = createMeetingsFixture();
+    const listRecordingNotes: typeof fixture.client.listRecordingNotes = async (
+      workspaceId,
+      id,
+    ) => {
+      const listed = await fixture.client.listRecordingNotes(workspaceId, id);
+      if (id !== fixture.readyId) return listed;
+      return {
+        notes: listed.notes.filter((note) => note.kind !== "notes"),
+        summary: {
+          automatic: true,
+          chat: { sessionId: CHAT_ID, state, startedAt: new Date().toISOString() },
+        },
+      };
+    };
+    return { ...fixture, client: { ...fixture.client, listRecordingNotes } };
+  }
+
+  test("while transcribing, Summary says notes come after the transcript, and Ask waits for it", async () => {
+    const fixture = createMeetingsFixture();
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={TRANSCRIBING_ID}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+        onAsk={async () => {}}
+      />,
+    );
+    try {
+      await waitFor(() => checkedTab(view.container) !== null);
+      // Its live text, if any, is on the Transcript.
+      expect(checkedTab(view.container)).toBe("Transcript");
+      await openTab(view.container, "Summary");
+      await waitForText(view.container, "Notes are written from the transcript once it's ready.");
+      expect(view.container.textContent).not.toContain("No notes yet.");
+      expect(
+        view.container.querySelector('input[placeholder="Ask about this meeting"]'),
+      ).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("while the notes chat writes, Summary says so and links the chat", async () => {
+    const fixture = writingFixture("writing");
+    const opened: string[] = [];
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+        onOpenChat={(sessionId) => opened.push(sessionId)}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Writing notes from the transcript…");
+      expect(checkedTab(view.container)).toBe("Summary");
+      expect(
+        view.container
+          .querySelector('[data-slot="segmented-control-item"] [aria-label]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Writing notes from the transcript…");
+      const open = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Open the chat",
+      );
+      await act(async () => open!.click());
+      expect(opened).toEqual([CHAT_ID]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  for (const [state, title] of [
+    ["failed", "Couldn't write the notes"],
+    ["finished", "No notes were written"],
+  ] as const) {
+    test(`a notes chat that ${state} without notes ends in "${title}" with Write notes`, async () => {
+      const fixture = writingFixture(state);
+      const view = await render(
+        <MeetingDetailPage
+          workspaceId={fixture.workspaceId}
+          recordingId={fixture.readyId}
+          viewerSubjectId={fixture.viewerSubjectId}
+          recordings={fixture.client}
+          onBack={() => {}}
+          onOpenChat={() => {}}
+        />,
+      );
+      try {
+        await waitFor(() => checkedTab(view.container) !== null);
+        expect(checkedTab(view.container)).toBe("Transcript");
+        await openTab(view.container, "Summary");
+        await waitForText(view.container, title);
+        expect(view.container.textContent).not.toContain("Writing notes");
+        const write = [...view.container.querySelectorAll("button")].find(
+          (button) => button.textContent?.trim() === "Write notes",
+        );
+        expect(write).toBeDefined();
+      } finally {
+        await view.unmount();
+      }
+    });
+  }
+});

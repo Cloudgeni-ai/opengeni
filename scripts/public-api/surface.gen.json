@@ -24836,7 +24836,8 @@
       "shape": {
         "$": "object",
         "$.notes": "array!",
-        "$.notes[]": "ref(RecordingNote)"
+        "$.notes[]": "ref(RecordingNote)",
+        "$.summary": "ref(RecordingNotesSummary)?"
       }
     },
     "ListRecordingPeopleResponse": {
@@ -29190,6 +29191,19 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"notepad\\\"\",\"\\\"notes\\\"\"]"
+      }
+    },
+    "RecordingNotesSummary": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.automatic": "boolean!",
+        "$.chat": "object! null",
+        "$.chat.sessionId": "string!",
+        "$.chat.startedAt": "string!",
+        "$.chat.state": "enum!=[\"\\\"failed\\\"\",\"\\\"finished\\\"\",\"\\\"writing\\\"\"]"
       }
     },
     "RecordingPerson": {
