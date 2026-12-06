@@ -624,13 +624,18 @@ describe("deployment contract", () => {
       plan.deployCommands.some((command) => command.includes("deployment:runtime-artifacts")),
     ).toBe(true);
     expect(plan.deployCommands.some((command) => command.includes("opengeni-runtime"))).toBe(true);
-    expect(
-      plan.deployCommands.filter(
-        (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
-      ),
-    ).toHaveLength(1);
-    expect(plan.deployCommands.join("\n")).not.toContain("--set migrations.enabled=false");
-    expect(plan.deployCommands.join("\n")).not.toContain("wait --for=delete pod");
+    // Managed dependencies still need the first install without the
+    // application: the schema Job is post-install, so a first full install
+    // with --wait would wait for API/workers that need the schema first.
+    const applicationUpgrades = plan.deployCommands.filter(
+      (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
+    );
+    expect(applicationUpgrades).toHaveLength(2);
+    expect(applicationUpgrades[0]).toStartWith("if ! helm status opengeni --namespace opengeni");
+    expect(applicationUpgrades[0]).toContain("--set migrations.enabled=false");
+    expect(applicationUpgrades[0]).toContain("--set api.enabled=false");
+    expect(applicationUpgrades[1]).toStartWith("helm upgrade --install opengeni");
+    expect(applicationUpgrades[1]).not.toContain("--set migrations.enabled=false");
     expect(
       plan.deployCommands.some((command) =>
         command.includes(".agent/generated/gcp-managed/helm-values.generated.yaml"),
