@@ -182,7 +182,7 @@ test("every published server image trusts the current Debian store, not its base
     "COPY --from=trust-store /out-certs /etc/ssl/opengeni-certs\n" +
     "ENV SSL_CERT_DIR=/etc/ssl/opengeni-certs SSL_CERT_FILE=/etc/ssl/opengeni-certs/ca-certificates.crt\n";
   const upgradesStore = (body: string) =>
-    /RUN apt-get update \\\n\s+&& apt-get install -y --no-install-recommends [^\n]*\bca-certificates\b/u.test(
+    /(?:RUN|&&) apt-get update \\\n\s+&& apt-get install -y --no-install-recommends [^\n]*\bca-certificates\b/u.test(
       body,
     );
   const workflows = await Promise.all(

@@ -497,15 +497,62 @@ jobs:
       - name: Install pinned agent build and signing tools
         run: scripts/install-agent-build-tools.sh zigbuild rsign
 
+      # An earlier bake of the same agent inputs, signed by the release key,
+      # is staged byte-for-byte instead of compiled (scripts/bake-agent.sh,
+      # OGE_BAKE_REUSE_DIR), so the API image's agent layer stays the same.
+      - name: Fingerprint agent inputs
+        id: agent-inputs
+        run: |
+          set -euo pipefail
+          digest="$(scripts/bake-agent.sh inputs)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Agent input digest: $digest"
+
+      - name: Restore a signed x86_64 agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
+      - name: Restore a signed aarch64 agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
       - name: Bake per-SHA agent binaries
         env:
-          OPENGENI_RUNTIME_BUILD_ID: ${{ inputs.source_sha }}
+          OGE_BAKE_REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
         run: scripts/bake-agent.sh build
 
       - name: Sign per-SHA agent binaries
         env:
           OPENGENI_AGENT_MINISIGN_KEY: ${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}
         run: scripts/bake-agent.sh sign
+
+      - name: Collect signed agent bakes for reuse
+        env:
+          REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            asset="opengeni-agent-$target"
+            mkdir -p "$REUSE_DIR/$target"
+            cp "agent/install/baked/$asset" "agent/install/baked/$asset.sha256" \
+              "agent/install/baked/$asset.minisig" "$REUSE_DIR/$target/"
+          done
+
+      - name: Save the signed x86_64 agent bake
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
+      - name: Save the signed aarch64 agent bake
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
 
       # A hotfix rebuilds every image except those it reuses by exact digest
       # from the live candidate's verified receipt: the relay whenever agent/

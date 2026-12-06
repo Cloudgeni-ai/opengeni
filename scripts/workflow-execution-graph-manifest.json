@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "34fca19b132e866e466bc0e6d0f6fd24ea649d9da0c144aee58e492aee0841c6"
+      "sha256": "0d37d7a224044c06ebf2440ef7667c2e93151e2872ab13d4996c2024e210128e"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "3bece4553789be1a2f24d3dc1b48c84c2b370c8ed73df6a8bc783cee6bad6d64"
+      "sha256": "8b2e9d169e7b91fac09312054156824da5bc2a44fbbaa642808ab122410e6380"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -765,7 +765,13 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-agent-bake",
       "step": "Bake exact-SHA canary agent",
-      "sha256": "8993fe9193d99f62700a0ab5b8a50932af3d1a8a807eb21ebbdae4b089090af2"
+      "sha256": "a57cbdd9800119885ba1ea42ef90a5c18dfe93d53e330ca7a1a30c0a04e5fa0c"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-agent-bake",
+      "step": "Fingerprint canary agent inputs",
+      "sha256": "3d9ea713cc657e3f605dae85a7b9a5b89167a8c80abd7696ca8b0bdc7c9067f3"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -790,6 +796,12 @@
       "job": "api-agent-bake",
       "step": "Package unsigned canary agent bake",
       "sha256": "0288a7b74c4bdd39fe36352cf2e2a8ceaacaa4f761c85cde9c6efd01c06a1a1c"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-image",
+      "step": "Collect signed canary agent bakes for reuse",
+      "sha256": "d2dc4a6dd8a40aebb569a3d6f499721a205415b9e7ea6cd677daf980db45fce7"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -2025,13 +2037,25 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Bake per-SHA agent binaries",
-      "sha256": "98a04f7bc7ae59e47c5ba7ac68362a5837c8b4741d2bfe0f0b6c0b7c768f722c"
+      "sha256": "2ad6bfa511fc5c06d3f8df0114fa698b5a41116c376b1c57a679a25e26f1b6a0"
+    },
+    {
+      "workflow": ".github/workflows/release-candidate.yml",
+      "job": "candidate",
+      "step": "Collect signed agent bakes for reuse",
+      "sha256": "77407b67e2b32fd3fe9995571a7f2361c2d6ffac424f143d725f55ada37ea758"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Drop an unattested main CI promotion record",
       "sha256": "c110a5ea3627a2215d4812c373ef87aac28d646d63c8726c3f467515b21878b6"
+    },
+    {
+      "workflow": ".github/workflows/release-candidate.yml",
+      "job": "candidate",
+      "step": "Fingerprint agent inputs",
+      "sha256": "c8b5e6d8ae03de91637e1cef756f472fa5a550b87285abbc71966b0d3a9cc332"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",

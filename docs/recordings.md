@@ -1313,6 +1313,21 @@ is imported, so nothing transcribes it: the import starts a small workflow,
 one per transcript version (`recording-imported-summary:<versionId>`), that
 starts this same summary under the same settings and conditions.
 
+The meeting page shows where the notes are while there are none. `GET
+…/recordings/{id}/notes` also returns `summary`: `automatic` (the workspace
+writes notes once a transcript is ready, `autoSummary` not off) and `chat`,
+the newest summary chat of this meeting the reader can see, with `sessionId`,
+`startedAt` and `state` (`writing` while its session is queued, running,
+recovering or waiting for capacity; `failed` when it failed or was
+cancelled; else `finished`, which may have saved nothing). While the
+transcript is on its way the Summary tab says notes are written once it's
+ready; while the chat writes, the tab shows a spinner and links the chat; a
+chat that failed or finished without notes says so beside Write notes. Every
+state ends: just after the transcript, before its chat shows, the notes read
+as being written for up to 90 seconds, then as not started. The field is for
+the page only; the agent meeting tools don't return it. "Ask about this
+meeting" shows once a transcript with speech is ready.
+
 - **Whose chat.** The meeting owner's: an Only me chat owned by them for an
   Only me meeting, or a workspace chat for a meeting shared with the
   workspace. Opengeni starts it ("Opengeni meeting notes"); the owner never

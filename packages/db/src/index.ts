@@ -35440,15 +35440,7 @@ export async function discardUninitializedSessionShell(
   } catch (error) {
     // A durable reference that deliberately restricts deletion (for example a
     // scheduled run bound to this session) keeps the shell; its owner settles it.
-    const code =
-      typeof error === "object" && error && "code" in error
-        ? (error as { code?: unknown }).code
-        : undefined;
-    const causeCode =
-      typeof error === "object" && error && "cause" in error
-        ? ((error as { cause?: { code?: unknown } }).cause?.code ?? undefined)
-        : undefined;
-    if (code === "23503" || causeCode === "23503") return "referenced";
+    if (nestedPostgresSqlState(error) === "23503") return "referenced";
     throw error;
   }
 }

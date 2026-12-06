@@ -390,11 +390,12 @@ test("inventory tests run whenever their area changes, beyond the cap and broad 
   );
   expect(image.unitTests).toContain("scripts/workload-image-frozen-install.test.ts");
   expect(image.unitTests).toContain("scripts/server-runtime-image.test.ts");
+  expect(image.unitTests).toContain("scripts/image-layer-reuse-contract.test.ts");
   expect(
     image.unitTests.filter(
       (path) => path.startsWith("scripts/") && path !== "scripts/workflow-execution-graph.test.ts",
     ),
-  ).toHaveLength(7);
+  ).toHaveLength(8);
   // Inventory tests need not be in the impact plan's list, only exist; docs
   // plans never run units.
   const web = selectPrFastPlan(

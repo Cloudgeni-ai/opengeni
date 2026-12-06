@@ -265,7 +265,7 @@ describe("release image workflow contract", () => {
     }
   });
 
-  test("both agent bake consumers install source dependencies and bind the checked-out source identity", async () => {
+  test("both agent bake consumers install source dependencies, derive the input identity and reuse only signed bakes", async () => {
     const [ci, candidate] = await Promise.all([
       workflow("ci.yml"),
       workflow("release-candidate.yml"),
@@ -281,7 +281,8 @@ describe("release image workflow contract", () => {
         build: ciJobs["api-agent-bake"]!.steps!,
         sign: ciJobs["api-image"]!.steps!,
         checkout: "${{ github.sha }}",
-        buildId: "${{ github.sha }}",
+        fingerprint: "inputs",
+        reuseTargets: ["${{ matrix.arch }}-unknown-linux-musl"],
         installName: "Install canary interaction dependencies",
         buildTools: "scripts/install-agent-build-tools.sh zigbuild",
         signTools: "scripts/install-agent-build-tools.sh rsign",
@@ -290,7 +291,8 @@ describe("release image workflow contract", () => {
         build: candidateSteps,
         sign: candidateSteps,
         checkout: "${{ inputs.source_sha }}",
-        buildId: "${{ inputs.source_sha }}",
+        fingerprint: "agent-inputs",
+        reuseTargets: ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
         installName: "Install source interaction dependencies",
         buildTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
         signTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
@@ -298,6 +300,45 @@ describe("release image workflow contract", () => {
     ];
     const keyed = (step: WorkflowStep | undefined) =>
       JSON.stringify(step ?? {}).includes("OPENGENI_AGENT_MINISIGN_KEY");
+    const reusePath = (target: string) => `\${{ runner.temp }}/agent-bake-reuse/${target}`;
+    const validReuse = (consumer: (typeof consumers)[number], bake: number, sign: number) => {
+      const steps = consumer.build;
+      const fingerprint = steps.findIndex((step) => step.id === consumer.fingerprint);
+      const setup = steps.findIndex((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+      const rust = steps.findIndex((step) => /rustup toolchain install/.test(step.run ?? ""));
+      const digest = `\${{ steps.${consumer.fingerprint}.outputs.digest }}`;
+      const restores = steps
+        .map((step, index) => ({ step, index }))
+        .filter(({ step }) => step.uses?.startsWith("actions/cache/restore@"));
+      const saves = consumer.sign
+        .map((step, index) => ({ step, index }))
+        .filter(({ step }) => step.uses?.startsWith("actions/cache/save@"));
+      return (
+        fingerprint > setup &&
+        fingerprint > rust &&
+        steps[fingerprint]?.run?.includes('digest="$(scripts/bake-agent.sh inputs)"') === true &&
+        restores.length === consumer.reuseTargets.length &&
+        consumer.reuseTargets.every((target) =>
+          restores.some(
+            ({ step, index }) =>
+              index > fingerprint &&
+              index < bake &&
+              step.with?.path === reusePath(target) &&
+              step.with?.key === `opengeni-agent-bake-${target}-${digest}`,
+          ),
+        ) &&
+        // Only signed bakes are kept, under their own target and digest.
+        saves.length === 2 &&
+        ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"].every((target) =>
+          saves.some(
+            ({ step, index }) =>
+              index > sign &&
+              step.with?.path === reusePath(target) &&
+              String(step.with?.key ?? "").startsWith(`opengeni-agent-bake-${target}-\${{ `),
+          ),
+        )
+      );
+    };
     const validConsumer = (consumer: (typeof consumers)[number]) => {
       const steps = consumer.build;
       const signSteps = consumer.sign;
@@ -325,7 +366,12 @@ describe("release image workflow contract", () => {
         [undefined, "."].includes(steps[install]?.["working-directory"]) &&
         steps[install]?.if === steps[bake]?.if &&
         steps[setup]?.if === steps[bake]?.if &&
-        steps[bake]?.env?.OPENGENI_RUNTIME_BUILD_ID === consumer.buildId &&
+        // The bake's identity is its input digest, which the bake derives
+        // itself; an earlier signed bake of the same digest is offered for
+        // reuse, and each newly signed bake is kept for the next.
+        steps[bake]?.env?.OPENGENI_RUNTIME_BUILD_ID === undefined &&
+        steps[bake]?.env?.OGE_BAKE_REUSE_DIR === "${{ runner.temp }}/agent-bake-reuse" &&
+        validReuse(consumer, bake, sign) &&
         // Pinned tools install and the build runs before, and without, the
         // signing key; the signing step alone receives it.
         tools > install &&
@@ -368,7 +414,24 @@ describe("release image workflow contract", () => {
         },
         ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
-          delete bake.env!.OPENGENI_RUNTIME_BUILD_ID;
+          bake.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ github.sha }}";
+        },
+        ({ build: steps }: (typeof consumers)[number]) => {
+          // Offered only after the bake, a restored bake could never be reused.
+          const restore = steps.findIndex((step) =>
+            step.uses?.startsWith("actions/cache/restore@"),
+          );
+          steps.push(...steps.splice(restore, 1));
+        },
+        ({ sign: steps }: (typeof consumers)[number]) => {
+          // Kept before signing, an unsigned bake would be offered.
+          const save = steps.findIndex((step) => step.uses?.startsWith("actions/cache/save@"));
+          const sign = steps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
+          steps.splice(sign, 0, ...steps.splice(save, 1));
+        },
+        ({ build: steps }: (typeof consumers)[number]) => {
+          const restore = steps.find((step) => step.uses?.startsWith("actions/cache/restore@"))!;
+          restore.with!.key = "opengeni-agent-bake-x86_64-unknown-linux-musl-${{ github.sha }}";
         },
         ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
@@ -412,11 +475,11 @@ describe("release image workflow contract", () => {
     const compilingSigner = structuredClone(consumers[0]!);
     compilingSigner.sign.splice(1, 0, { run: "scripts/bake-agent.sh build" });
     expect(validConsumer(compilingSigner)).toBe(false);
-    const wrongControllerIdentity = structuredClone(consumers[1]!);
-    wrongControllerIdentity.build.find(
+    const sourceIdentity = structuredClone(consumers[1]!);
+    sourceIdentity.build.find(
       (step) => step.run === "scripts/bake-agent.sh build",
-    )!.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ github.sha }}";
-    expect(validConsumer(wrongControllerIdentity)).toBe(false);
+    )!.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ inputs.source_sha }}";
+    expect(validConsumer(sourceIdentity)).toBe(false);
   });
 
   test("runs controller and source phases with their owner-specific Bun pins", async () => {
@@ -1500,14 +1563,19 @@ describe("release image workflow contract", () => {
     expect(bakeJob.outputs).toEqual({
       bake_sha256_x86_64: "${{ steps.pack.outputs.bake_sha256_x86_64 }}",
       bake_sha256_aarch64: "${{ steps.pack.outputs.bake_sha256_aarch64 }}",
+      bake_inputs_x86_64: "${{ steps.inputs.outputs.bake_inputs_x86_64 }}",
+      bake_inputs_aarch64: "${{ steps.inputs.outputs.bake_inputs_aarch64 }}",
     });
     const bakeSteps = bakeJob.steps ?? [];
     expect(bakeSteps.every((step) => step.if === undefined)).toBe(true);
     const bake = bakeSteps.find((step) => step.name === "Bake exact-SHA canary agent");
     expect(bake?.env).toEqual({
-      OPENGENI_RUNTIME_BUILD_ID: "${{ github.sha }}",
       OGE_BAKE_TARGETS: "${{ matrix.arch }}-unknown-linux-musl",
+      OGE_BAKE_REUSE_DIR: "${{ runner.temp }}/agent-bake-reuse",
     });
+    const fingerprint = bakeSteps.find((step) => step.id === "inputs");
+    expect(fingerprint?.env).toEqual({ ARCH: "${{ matrix.arch }}" });
+    expect(fingerprint?.run).toContain('echo "bake_inputs_$ARCH=$digest" >> "$GITHUB_OUTPUT"');
     expect(bake?.run).toBe("scripts/bake-agent.sh build");
     expect(bakeSteps.some((step) => step.run === "scripts/bake-agent.sh sign")).toBe(false);
     const pack = bakeSteps.find((step) => step.id === "pack");
@@ -1576,6 +1644,21 @@ describe("release image workflow contract", () => {
     expect(apiSteps.indexOf(requireBake!)).toBeLessThan(
       apiSteps.findIndex((step) => step.name === "Build API image"),
     );
+    // Only the complete signed cohort is kept for later bakes of the same
+    // inputs, each target under the digest its own bake leg reported.
+    for (const arch of ["x86_64", "aarch64"]) {
+      const save = apiSteps.find(
+        (step) => step.name === `Save the signed ${arch} canary agent bake`,
+      );
+      expect(save?.if).toBe(
+        `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_${arch} != '' }}`,
+      );
+      expect(save?.with).toEqual({
+        path: `\${{ runner.temp }}/agent-bake-reuse/${arch}-unknown-linux-musl`,
+        key: `opengeni-agent-bake-${arch}-unknown-linux-musl-\${{ needs.api-agent-bake.outputs.bake_inputs_${arch} }}`,
+      });
+      expect(apiSteps.indexOf(requireBake!)).toBeLessThan(apiSteps.indexOf(save!));
+    }
     expect(images).toContain("Require every workload image build");
     expect(images).toContain(
       "API_IMAGE_RESULT: ${{ startsWith(github.ref, 'refs/heads/batch/') && needs.batch-api-image.result || needs.api-image.result }}",
@@ -2488,7 +2571,7 @@ ${parser}`,
       {
         jobName: "app-runtime-image",
         name: "Build app runtime image",
-        fingerprint: "10b38dbe38bd2b278639981fd9a8deee22767825549f6de8b0f202f22cb35f29",
+        fingerprint: "5dd61ed97d396b6db8309dcaaf28e4ef8619ea7f9dcdca140209ae35db0e45ea",
       },
       {
         jobName: "relay-image",
