@@ -201,6 +201,77 @@ export function cadenceApi(
   };
 }
 
+type Api = (path: string, init?: RequestInit) => Promise<unknown>;
+type ListedRun = {
+  id: number;
+  head_sha: string;
+  created_at: string;
+  run_attempt: number;
+  run_started_at: string;
+  head_commit?: { message?: string } | null;
+};
+
+/**
+ * Reads one run's state, or null when GitHub still fails after the read's
+ * retries. A heavy re-run's job list can 502 or reset for hours; one such run
+ * must not end the pass (and its main CI cadence) for every other run.
+ */
+async function readRun<T>(id: number, read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    console.log(`run ${id} unreadable, kept: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
+/** A parked run's state; an unreadable run counts as active, so it is never cancelled. */
+export async function inspectParkedRun(api: Api, run: ListedRun): Promise<ParkedRun> {
+  const state = await readRun(run.id, async () => {
+    const pending = (await api(`actions/runs/${run.id}/pending_deployments`)) as {
+      environment: { name: string };
+    }[];
+    const jobs = (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
+      total_count: number;
+      jobs: { status: string }[];
+    };
+    // An incomplete job page could hide a running job: treat it as active.
+    const active =
+      jobs.total_count > jobs.jobs.length
+        ? 1
+        : jobs.jobs.filter((j) => j.status !== "completed" && j.status !== "waiting").length;
+    return { pendingEnvironments: pending.map((p) => p.environment.name), activeJobs: active };
+  });
+  return {
+    id: run.id,
+    headSha: run.head_sha,
+    createdAt: run.created_at,
+    pendingEnvironments: state?.pendingEnvironments ?? [],
+    activeJobs: state?.activeJobs ?? 1,
+  };
+}
+
+/** A queued run's state; an unreadable run counts as started, so it is never cancelled. */
+export async function inspectQueuedRun(api: Api, run: ListedRun): Promise<QueuedRun> {
+  const jobs = await readRun(
+    run.id,
+    async () =>
+      (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
+        total_count: number;
+        jobs: Job[];
+      },
+  );
+  return {
+    id: run.id,
+    headSha: run.head_sha,
+    createdAt: run.created_at,
+    runAttempt: run.run_attempt,
+    runStartedAt: run.run_started_at,
+    startedJobs: jobs ? startedJobCount(jobs) : Infinity,
+    versionMerge: isVersionMerge(run.head_commit?.message),
+  };
+}
+
 async function main() {
   const repo = process.env.GITHUB_REPOSITORY ?? "Cloudgeni-ai/opengeni";
   const token = process.env.GITHUB_TOKEN;
@@ -222,33 +293,12 @@ async function main() {
     api(`actions/workflows/ci.yml/runs?branch=main&event=push&${query}`) as Promise<{
       workflow_runs: CiRun[];
     }>;
-  const inspect = async (run: { id: number; head_sha: string; created_at: string }) => {
-    const pending = (await api(`actions/runs/${run.id}/pending_deployments`)) as {
-      environment: { name: string };
-    }[];
-    const jobs = (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
-      total_count: number;
-      jobs: { status: string }[];
-    };
-    // An incomplete job page could hide a running job: treat it as active.
-    const active =
-      jobs.total_count > jobs.jobs.length
-        ? 1
-        : jobs.jobs.filter((j) => j.status !== "completed" && j.status !== "waiting").length;
-    return {
-      id: run.id,
-      headSha: run.head_sha,
-      createdAt: run.created_at,
-      pendingEnvironments: pending.map((p) => p.environment.name),
-      activeJobs: active,
-    } satisfies ParkedRun;
-  };
   const runs: ParkedRun[] = [];
   for (let page = 1; page <= 10; page++) {
     const data = await ciRuns(`status=waiting&per_page=100&page=${page}`);
     for (let i = 0; i < data.workflow_runs.length; i += 8) {
       const chunk = data.workflow_runs.slice(i, i + 8);
-      runs.push(...(await Promise.all(chunk.map(inspect))));
+      runs.push(...(await Promise.all(chunk.map((r) => inspectParkedRun(api, r)))));
     }
     if (data.workflow_runs.length < 100) break;
   }
@@ -266,24 +316,7 @@ async function main() {
   const queued: QueuedRun[] = [];
   for (let i = 0; i < listed.length; i += 8) {
     const chunk = listed.slice(i, i + 8);
-    queued.push(
-      ...(await Promise.all(
-        chunk.map(async (r) => ({
-          id: r.id,
-          headSha: r.head_sha,
-          createdAt: r.created_at,
-          runAttempt: r.run_attempt,
-          runStartedAt: r.run_started_at,
-          startedJobs: startedJobCount(
-            (await api(`actions/runs/${r.id}/jobs?filter=latest&per_page=100`)) as {
-              total_count: number;
-              jobs: Job[];
-            },
-          ),
-          versionMerge: isVersionMerge(r.head_commit?.message),
-        })),
-      )),
-    );
+    queued.push(...(await Promise.all(chunk.map((r) => inspectQueuedRun(api, r)))));
   }
   const notStarted = newest
     ? supersededQueuedRuns(queued, newest.created_at, mainSha, Date.now())

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   cadenceApi,
+  inspectParkedRun,
+  inspectQueuedRun,
   supersededParkedRuns,
   isVersionMerge,
   startedJobCount,
@@ -216,4 +218,38 @@ test("a read survives one gateway error; a mutation is sent once", async () => {
     "GET /repos/o/r/commits/main",
     "POST /repos/o/r/actions/runs/1/cancel",
   ]);
+});
+
+test("a run whose state stays unreadable is kept, and the pass goes on", async () => {
+  // Passes 47659657428 and 47687888577 ended on exactly this: a heavy re-run's
+  // job list returned 502 (or reset) on every retry.
+  const listed = (id: number) => ({
+    id,
+    head_sha: `${id}`.padStart(40, "a"),
+    created_at: hoursAgo(10),
+    run_attempt: 1,
+    run_started_at: hoursAgo(10),
+    head_commit: { message: "fix: x" },
+  });
+  const api = async (path: string) => {
+    if (path.startsWith("actions/runs/1/")) throw new Error(`GET ${path}: 502`);
+    if (path.endsWith("/pending_deployments")) return [{ environment: { name: "public-release" } }];
+    return { total_count: 1, jobs: [{ status: "waiting", conclusion: null }] };
+  };
+
+  const unreadableParked = await inspectParkedRun(api, listed(1));
+  const readableParked = await inspectParkedRun(api, listed(2));
+  expect(unreadableParked.activeJobs).toBe(1);
+  expect(unreadableParked.pendingEnvironments).toEqual([]);
+  expect(readableParked).toMatchObject({ activeJobs: 0, pendingEnvironments: ["public-release"] });
+  const parked = [unreadableParked, readableParked, ...[3, 4, 5, 6, 7].map((id) => run(id, 9))];
+  expect(supersededParkedRuns(parked, "f".repeat(40), now)).toEqual([2]);
+
+  const unreadableQueued = await inspectQueuedRun(api, listed(1));
+  const readableQueued = await inspectQueuedRun(api, listed(2));
+  expect(unreadableQueued.startedJobs).toBe(Infinity);
+  expect(readableQueued.startedJobs).toBe(0);
+  expect(
+    supersededQueuedRuns([unreadableQueued, readableQueued], hoursAgo(0), "f".repeat(40), now),
+  ).toEqual([2]);
 });
