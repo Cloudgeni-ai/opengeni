@@ -4377,8 +4377,19 @@ stable `desktop-v` tag on the `OPENGENI_AGENT_RELEASES_BASE_URL` repository,
 listed over Git's smart HTTP protocol (not the rate-limited REST API, which is
 only a fallback) and cached for ten minutes; set
 `OPENGENI_DESKTOP_STABLE_VERSION` to pin a version, which a release host other
-than GitHub requires. The API needs outbound HTTPS to `github.com`. Route
-`/desktop` to the `api` service in the ingress.
+than GitHub requires. The lookup needs outbound HTTPS from the API to
+`github.com` (and `api.github.com` for the fallback); a pinned version is
+served without it. Route `/desktop` to the `api` service in the ingress.
+
+Set `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false` (default `true`) and the
+API never asks the release host which release is newest. With
+`OPENGENI_DESKTOP_STABLE_VERSION` set, the routes keep serving that version,
+redirecting to `OPENGENI_AGENT_RELEASES_BASE_URL`, which can be a mirror you
+host. Without a pin there is no release to serve, so every `/desktop` route,
+the installer included, answers 404. `/v1/config/client` then reports
+`desktopDownloads: false`, and the web app stops offering the desktop app: the
+account menu has no download entries, and connecting a computer uses the
+command, as for a server. See [Outbound lookups](#outbound-lookups).
 
 ### Enrolling a machine
 
@@ -4399,6 +4410,45 @@ machine for themselves; a machine for the whole workspace needs
 Client SDKs surface the machine dashboard and enrollment flow through the
 `@opengeni/react/machines` subpath, and target a session at a specific machine
 with `CreateSessionRequest.targetSandboxId` (plus an optional `workingDir`).
+
+## Outbound lookups
+
+Apart from the services you configure (model providers, connectors, the
+sandbox backend, object storage, email, billing, analytics), the API makes
+these lookups to fixed public hosts by default. Each has a switch, so a
+deployment with a closed egress list can turn them off instead of leaving them
+to fail:
+
+| Lookup | Host | When | Turn off with |
+| --- | --- | --- | --- |
+| Public MCP registry search | `registry.modelcontextprotocol.io` | A person searches Capabilities and chooses "Search the whole public registry", or a client calls `GET /v1/workspaces/:workspaceId/capabilities/discovery/mcp-registry` | `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` |
+| Newest desktop release | `github.com`, then `api.github.com` (the repository of `OPENGENI_AGENT_RELEASES_BASE_URL`) | A request to `/desktop/latest` or `/desktop/latest/<file>` with no pinned version, at most every ten minutes | `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false`, or pin `OPENGENI_DESKTOP_STABLE_VERSION` |
+| Breached-password check | `api.pwnedpasswords.com` | A new password is set (managed access mode) | `OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK=false` |
+
+Both new switches default to `true`, are validated at boot, and need no
+migration or restart order: set them in the chart's `config:` map (or the
+deploy environment, which passes them through) and roll the API.
+
+With `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` the registry is never
+contacted. The search route keeps its response shape and answers an empty
+`items` list, the web app stops offering the registry search, and
+`/v1/config/client` reports `mcpRegistryDiscovery: false`. The stored catalog
+(curated connections and the imported snapshot, including its Community
+entries), custom connections and everything already connected are unaffected.
+
+[Desktop app distribution](#desktop-app-distribution) describes the desktop
+switch, and [Breached-password check](#breached-password-check) the password
+one.
+
+Other requests to fixed public hosts happen only when a person or operator
+uses the feature that needs them: searching or importing public Skills
+(`skills.sh`, `api.github.com`), checking that an unpinned Connected Machine
+agent release is published (`OPENGENI_AGENT_RELEASES_BASE_URL`; pin
+`OPENGENI_AGENT_STABLE_VERSION` to skip the check), fetching the icon of a
+link someone adds to the sidebar or an image a chat links to (the console's
+image proxy), and the catalog import job's logo downloads (off by default,
+`catalogImport.skipLogos`). These have no switch of their own; with egress
+closed they fail without affecting anything else.
 
 ## Security Boundary
 

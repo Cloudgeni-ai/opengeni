@@ -27,13 +27,21 @@ import {
 } from "@opengeni/react/app/lib/desktop-download";
 import { currentPhoneAppPlatform } from "@opengeni/react/app/lib/open-in-app";
 
+export type DesktopAppSubmenuProps = {
+  /** False when the deployment serves no desktop release; absent means available. */
+  downloadsAvailable?: boolean | undefined;
+};
+
 /**
  * The account menu's "Desktop app" row: the download for this computer, the
  * install command for Mac and Linux, and the release page with every
  * platform. Hidden inside the desktop app (by its bridge or its user agent,
- * as the layout decides) and on phones and tablets.
+ * as the layout decides), on phones and tablets, and on a deployment that
+ * serves no desktop release (client config `desktopDownloads: false`), where
+ * every one of these links would answer 404.
  */
-export function DesktopAppSubmenu() {
+export function DesktopAppSubmenu({ downloadsAvailable = true }: DesktopAppSubmenuProps = {}) {
+  if (!downloadsAvailable) return null;
   if (desktopPlatform || typeof window === "undefined" || currentPhoneAppPlatform()) return null;
   const origin = apiBaseUrl || window.location.origin;
   const userAgent = navigator.userAgent;
