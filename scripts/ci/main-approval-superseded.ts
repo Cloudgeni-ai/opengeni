@@ -4,7 +4,7 @@
 // older parked runs never finish and pile up, slowing every scan of active
 // runs. Cancel parked runs that are clearly superseded; keep the approval gate.
 import { errorMessage } from "@opengeni/contracts/values";
-import { retryingFetch, type RetryOptions } from "./batch-receipt";
+import { RETRY_DELAYS_MS, retryingFetch, type RetryOptions } from "./batch-receipt";
 
 export type ParkedRun = {
   id: number;
@@ -174,8 +174,9 @@ export function retryableMainRun(runs: MainRun[]): number | null {
 
 /**
  * The pass's GitHub API call. A read retries a network error, a timeout, a 5xx
- * or a 429 like the batch receipt does, so one gateway error does not end the
- * whole pass; a mutation is sent exactly once.
+ * or a 429 like the batch receipt does, and also a reset or timeout while its
+ * body downloads (a heavy run's job list), so one gateway error does not end
+ * the whole pass; a mutation is sent exactly once.
  */
 export function cadenceApi(
   repo: string,
@@ -193,15 +194,24 @@ export function cadenceApi(
         "x-github-api-version": "2022-11-28",
       },
     };
-    const res = await retryingFetch(
-      fetcher,
-      `https://api.github.com/repos/${repo}/${path}`,
-      request,
-      30_000,
-      method === "GET" ? retry : { ...retry, delaysMs: [] },
-    );
-    if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
-    return res.status === 202 || res.status === 204 ? null : res.json();
+    const delaysMs = method === "GET" ? (retry.delaysMs ?? RETRY_DELAYS_MS) : [];
+    for (let attempt = 0; ; attempt++) {
+      const res = await retryingFetch(
+        fetcher,
+        `https://api.github.com/repos/${repo}/${path}`,
+        request,
+        30_000,
+        { ...retry, delaysMs },
+      );
+      if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
+      if (res.status === 202 || res.status === 204) return null;
+      try {
+        return await res.json();
+      } catch (error) {
+        if (attempt >= delaysMs.length) throw error;
+      }
+      await (retry.sleep ?? Bun.sleep)(delaysMs[attempt]!);
+    }
   };
 }
 

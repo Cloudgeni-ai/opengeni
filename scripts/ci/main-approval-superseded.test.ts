@@ -220,6 +220,34 @@ test("a read survives one gateway error; a mutation is sent once", async () => {
   ]);
 });
 
+test("a read whose body resets mid-download is retried; a mutation's is not re-sent", async () => {
+  // A heavy re-run's 67-job list reset while downloading on every pass.
+  const calls: string[] = [];
+  const bodies = [false, true, false];
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+    const ok = bodies.shift() ?? true;
+    const body = new ReadableStream({
+      start(controller) {
+        if (ok) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ total_count: 0 })));
+          controller.close();
+        } else controller.error(new Error("ECONNRESET socket hang up"));
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  const api = cadenceApi("o/r", "t", fetcher, { delaysMs: [0, 0], sleep: async () => {} });
+
+  expect(await api("actions/runs/1/jobs")).toEqual({ total_count: 0 });
+  await expect(api("actions/runs/1/rerun", { method: "POST" })).rejects.toThrow("ECONNRESET");
+  expect(calls).toEqual([
+    "GET /repos/o/r/actions/runs/1/jobs",
+    "GET /repos/o/r/actions/runs/1/jobs",
+    "POST /repos/o/r/actions/runs/1/rerun",
+  ]);
+});
+
 test("a run whose state stays unreadable is kept, and the pass goes on", async () => {
   // Passes 47659657428 and 47687888577 ended on exactly this: a heavy re-run's
   // job list returned 502 (or reset) on every retry.
