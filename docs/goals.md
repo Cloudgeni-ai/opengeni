@@ -483,6 +483,9 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   for a `continuation_failed` pause in a failed chat
   (`goalStoppedWithFailedChat`). This read projection also covers goals that stopped before
   failure pauses existed, so no data migration is needed.
+  The idle-session archive and the Archive action's sub-chat check treat such
+  a goal as paused too, so it does not keep the chat live (migration 1870,
+  [session storage lifecycle](session-storage-lifecycle.md#what-qualifies)).
 - Terminal sessions skip catalog/model validation entirely. An eligible goal
   whose inherited model is missing, retired, disallowed, or no longer supports
   the selected latency mode pauses visibly with

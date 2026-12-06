@@ -275,7 +275,33 @@ archived by a person qualifies when all of these hold for the idle period:
   A finished background command's pending result does not block: without a
   session wait it can only ride along on another turn. The idle archiver
   stores the result unchanged, so it is still pending if the chat is restored;
+- an active goal in a `failed` chat does not block: it cannot continue until a
+  message revives the chat, and every read shows it as paused (see
+  [goals](goals.md#pauses-and-failures)). The goal row is stored unchanged, so
+  after a restore the next message continues it;
+- a child's notice blocks only when it would wake the chat by itself: the
+  chat is not `failed` and either has an active goal, or the notice is a
+  child result or question and the chat has no goal, or it is a question and
+  the chat's goal is completed. Any other notice (a late result after the
+  chat's goal completed or was paused, a deferred progress or pause notice,
+  anything a failed chat's children send) stays pending until new intent
+  arrives and is stored like a passive command result (migration 1870,
+  following `childNoticeMayWake` and
+  [durable agent inputs](durable-agent-inputs.md));
 - no direct child is still active or recently active.
+
+A chat a person archived keeps the stricter rule: its stop step settles every
+pending input first.
+
+Pause is not idleness. A paused chat (or a chat under a paused ancestor or
+workspace) keeps an interrupted turn parked `recovering` with the chat `idle`,
+a capacity wait from before Pause released waits, an expired input wait, or
+an agent's message, as obligations its Resume carries out; age alone is no
+intent to cancel them (see [architecture](architecture.md)), so such a chat
+stays live and keeps its parent live. Archiving it (the chat Archive action)
+is that intent: the stop step cancels the parked work, and the chat is stored.
+A repeating automation that reuses a chat keeps it live even while paused,
+including one another member owns privately on a chat someone archived.
 
 ### What happens
 
