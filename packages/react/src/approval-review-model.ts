@@ -4,6 +4,7 @@
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import { dequal } from "dequal";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
@@ -165,6 +166,20 @@ export function approveAllOffered(
     if (outcome?.kind === "review" && outcome.review.consequenceKind !== undefined) return false;
   }
   return true;
+}
+
+/**
+ * The action a bulk run decides next, as the person saw it when they pressed
+ * Approve all or Decline all: `undefined` once it has gone from `waiting` or
+ * changed in any way since (its arguments, its question), so a run never
+ * decides something nobody reviewed.
+ */
+export function unchangedApproval(
+  seen: PendingApproval,
+  waiting: readonly PendingApproval[],
+): PendingApproval | undefined {
+  const current = waiting.find((approval) => approval.id === seen.id);
+  return current && dequal(current, seen) ? current : undefined;
 }
 
 /** A tool's readable name: "batch_modify_messages" → "Modify messages". */

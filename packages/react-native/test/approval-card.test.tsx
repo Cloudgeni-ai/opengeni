@@ -321,6 +321,55 @@ describe("the standard approval card on React Native", () => {
     expect(button("Decline all")).toBeDefined();
   });
 
+  test("a bulk run skips an action that changed after Approve all was pressed", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | null = null;
+    const onDecide = (id: string, decision: "approve" | "reject") => {
+      sent.push(`${id}:${decision}`);
+      return id === "a"
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve();
+    };
+    const options = { overrides: { consequenceKind: undefined }, onDecide };
+    mounted = await renderComponent(strip([item("a"), item("b"), item("c")], options));
+    await flush();
+    await act(async () => button("Approve all 3")!.click());
+    expect(sent).toEqual(["a:approve"]);
+    // B now acts on something else; nobody has seen that.
+    const changed = { ...item("b"), arguments: { query: "label:receipts" } } as PendingApproval;
+    await mounted.rerender(strip([item("a"), changed, item("c")], options));
+    await act(async () => release!());
+    await flush();
+    expect(sent).toEqual(["a:approve", "c:approve"]);
+  });
+
+  test("a bulk run starts no new decision once the strip has gone", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | null = null;
+    mounted = await renderComponent(
+      strip([item("a"), item("b"), item("c")], {
+        overrides: { consequenceKind: undefined },
+        onDecide: (id, decision) => {
+          sent.push(`${id}:${decision}`);
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Decline all")!.click());
+    expect(sent).toEqual(["a:reject"]);
+    await mounted.unmount();
+    mounted = null;
+    // The request already sent may finish; nothing more is sent.
+    await act(async () => release!());
+    await flush();
+    expect(sent).toEqual(["a:reject"]);
+  });
+
   test("a decided card leaves at once and the next waiting action takes its place", async () => {
     const decided: string[] = [];
     mounted = await renderComponent(
