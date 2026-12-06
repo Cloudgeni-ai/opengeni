@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "34fca19b132e866e466bc0e6d0f6fd24ea649d9da0c144aee58e492aee0841c6"
+      "sha256": "cab8a924e75a98237d30faa03ac78122f2bc279d371d56e8b9066176f2028927"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
