@@ -7,7 +7,10 @@ import { sql, type SQL } from "drizzle-orm";
  * shape:
  *
  * - a turn attempt closed `lease_lost_recoverable` or `failed` (worker death,
- *   redispatch exhaustion, credential-lease loss);
+ *   redispatch exhaustion, credential-lease loss), or closed `completed` with
+ *   a request its finalizer could not settle (for example a credential
+ *   renewal write whose outcome became unknown as the turn ended): a finished
+ *   turn has no replacement attempt that resumes its requests;
  * - an API-direct request (Files, Terminal, Browser and similar surfaces)
  *   whose API process died mid-operation. A live direct request heartbeats its
  *   holder for the whole operation and settles its admission before releasing
@@ -47,7 +50,7 @@ export function crashedWorkerOrphanAdmissionSql(admission: SQL): SQL {
             and orphan_owner.id = ${admission}.actor_id
             and orphan_owner.execution_generation = ${admission}.execution_generation
             and orphan_owner.state = 'closed'
-            and orphan_owner.outcome in ('lease_lost_recoverable', 'failed')
+            and orphan_owner.outcome in ('lease_lost_recoverable', 'failed', 'completed')
         )
       ) or (
         ${admission}.actor_kind = 'direct'
