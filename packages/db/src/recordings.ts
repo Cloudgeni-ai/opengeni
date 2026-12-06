@@ -11,6 +11,7 @@ import {
   type RecordingPerson,
   type RecordingNote,
   type RecordingNoteKind,
+  type RecordingNotesSummary,
   type RecordingSpeaker,
   type RecordingTrack,
   type RecordingTranscriptionOptions,
@@ -4286,6 +4287,64 @@ export const MEETING_SUMMARY_POLICY_ROLE = "meeting_summary";
 /** Session metadata naming the one meeting a summary chat may read and write. */
 export const MEETING_SUMMARY_RECORDING_METADATA_KEY = "meetingSummaryRecordingId";
 export const MEETING_SUMMARY_TOOLS = ["meeting_read", "meeting_notes_save"] as const;
+
+/** Session states in which a summary chat is still on its way to writing the notes. */
+const SUMMARY_WRITING_STATUSES = new Set(["queued", "running", "recovering", "waiting_capacity"]);
+const SUMMARY_FAILED_STATUSES = new Set(["failed", "cancelled"]);
+
+/**
+ * What the built-in summary is doing for a meeting, for its page: whether the
+ * workspace writes notes automatically, and the newest summary chat of this
+ * meeting the reader can see, with whether it is still writing, has finished
+ * or failed. A finished chat may have written nothing (it found nothing worth
+ * noting). Read only for the meeting's page; agents read notes, not this.
+ */
+export async function meetingSummaryStatus(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<RecordingNotesSummary> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [workspace] = await tx
+      .select({ settings: schema.workspaces.settings })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, input.workspaceId));
+    const settings = workspace?.settings as { recordings?: { autoSummary?: unknown } } | undefined;
+    const [session] = await tx
+      .select({
+        id: schema.sessions.id,
+        status: schema.sessions.status,
+        createdAt: schema.sessions.createdAt,
+      })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.createdByKind, "service"),
+          eq(schema.sessions.createdBySubjectId, MEETING_SUMMARY_SUBJECT_ID),
+          eq(schema.sessions.policyRole, MEETING_SUMMARY_POLICY_ROLE),
+          sql`${schema.sessions.metadata} ->> ${MEETING_SUMMARY_RECORDING_METADATA_KEY} = ${input.recordingId}`,
+          isNull(schema.sessions.parentSessionId),
+          isNull(schema.sessions.archivedAt),
+        ),
+      )
+      .orderBy(desc(schema.sessions.createdAt))
+      .limit(1);
+    return {
+      automatic: settings?.recordings?.autoSummary !== false,
+      chat: session
+        ? {
+            sessionId: session.id,
+            state: SUMMARY_WRITING_STATUSES.has(session.status)
+              ? "writing"
+              : SUMMARY_FAILED_STATUSES.has(session.status)
+                ? "failed"
+                : "finished",
+            startedAt: session.createdAt.toISOString(),
+          }
+        : null,
+    };
+  });
+}
 
 /**
  * The built-in summary chats of a meeting that nobody has written in and that
