@@ -2086,6 +2086,9 @@
 :where(.og-root).w-11,:where(.og-root) .w-11 {
     width: calc(var(--spacing) * 11);
   }
+:where(.og-root).w-11\/12,:where(.og-root) .w-11\/12 {
+    width: calc(11 / 12 * 100%);
+  }
 :where(.og-root).w-12,:where(.og-root) .w-12 {
     width: calc(var(--spacing) * 12);
   }
@@ -8999,6 +9002,11 @@
       border-color: var(--color-border);
     }
   }
+:where(.og-root).disabled\:border-transparent,:where(.og-root) .disabled\:border-transparent {
+    &:disabled {
+      border-color: transparent;
+    }
+  }
 :where(.og-root).disabled\:bg-surface,:where(.og-root) .disabled\:bg-surface {
     &:disabled {
       background-color: var(--color-surface);
@@ -12045,6 +12053,11 @@
       margin-block: calc(var(--spacing) * -2);
     }
   }
+:where(.og-root).pointer-coarse\:-my-3,:where(.og-root) .pointer-coarse\:-my-3 {
+    @media (pointer: coarse) {
+      margin-block: calc(var(--spacing) * -3);
+    }
+  }
 :where(.og-root).pointer-coarse\:-mr-3\.5,:where(.og-root) .pointer-coarse\:-mr-3\.5 {
     @media (pointer: coarse) {
       margin-right: calc(var(--spacing) * -3.5);
@@ -12287,6 +12300,11 @@
 :where(.og-root).pointer-coarse\:py-2\.5,:where(.og-root) .pointer-coarse\:py-2\.5 {
     @media (pointer: coarse) {
       padding-block: calc(var(--spacing) * 2.5);
+    }
+  }
+:where(.og-root).pointer-coarse\:py-3,:where(.og-root) .pointer-coarse\:py-3 {
+    @media (pointer: coarse) {
+      padding-block: calc(var(--spacing) * 3);
     }
   }
 :where(.og-root).pointer-coarse\:pr-0\.5,:where(.og-root) .pointer-coarse\:pr-0\.5 {
