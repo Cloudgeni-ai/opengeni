@@ -3928,6 +3928,12 @@ export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
      * including credit models added later.
      */
     allowCreditModels: primitives.boolean,
+    /**
+     * Whether this deployment bills Opengeni credits. When false nothing
+     * spends credits, so the switch blocks nothing and clients hide it.
+     * Omitted by older servers.
+     */
+    creditBilling: primitives.optionalBoolean,
   }),
 );
 export type WorkspaceModelPolicyResponse = z.infer<typeof WorkspaceModelPolicyResponse>;
