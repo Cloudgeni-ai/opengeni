@@ -2436,7 +2436,9 @@ jobs:
           file: docker/app-runtime.Dockerfile
           platforms: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          outputs: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '' || 'type=docker' }}
+          # `cond && '' || x` always yields x ('' is falsy), so a main push asked
+          # the docker exporter for a two-platform manifest list and failed.
+          outputs: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && 'type=docker' || '' }}
           tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-app-runtime:canary-sha-{0}', github.sha) || 'opengeni-app-runtime:ci' }}
           labels: |
             org.opencontainers.image.revision=${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
