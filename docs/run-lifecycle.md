@@ -176,7 +176,10 @@ request whose holder is gone, that was never adopted as a retained process and
 whose provider outcome is still unknown (`crashedWorkerOrphanAdmissionSql`) has
 no owner that can admit more work, and nothing reliably settles it. Two owners
 leave it: a turn attempt closed `lease_lost_recoverable` or `failed` (worker
-death, redispatch exhaustion, credential-lease loss), and an API-direct request
+death, redispatch exhaustion, credential-lease loss) or closed `completed` with
+a request its finalizer could not settle (for example a credential renewal
+write whose outcome became unknown as the turn ended; a finished turn has no
+replacement attempt), and an API-direct request
 (Files, Terminal, Browser and similar surfaces) whose API process died
 mid-operation. A live direct request heartbeats its holder throughout and
 settles before releasing it, so its admission outlives the holder only when the
