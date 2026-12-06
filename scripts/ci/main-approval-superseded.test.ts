@@ -220,19 +220,21 @@ test("a read survives one gateway error; a mutation is sent once", async () => {
   ]);
 });
 
-/** Answers each request with the next reply: a status, or a 200 whose body resets. */
-const scriptedFetcher = (replies: (number | "reset")[], calls: string[]) =>
+/** Answers each request with the next reply: a status, or a 200 or 502 whose body resets. */
+const scriptedFetcher = (replies: (number | "reset" | "502 reset")[], calls: string[]) =>
   (async (url: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
     const reply = replies.shift() ?? 200;
     const body = new ReadableStream({
       start(controller) {
-        if (reply === "reset") return controller.error(new Error("ECONNRESET socket hang up"));
+        if (typeof reply === "string")
+          return controller.error(new Error("ECONNRESET socket hang up"));
         controller.enqueue(new TextEncoder().encode(JSON.stringify({ total_count: 0 })));
         controller.close();
       },
     });
-    return new Response(body, { status: reply === "reset" ? 200 : reply });
+    const status = reply === "reset" ? 200 : reply === "502 reset" ? 502 : reply;
+    return new Response(body, { status });
   }) as typeof fetch;
 
 test("a read whose body resets mid-download is retried; a mutation's is not re-sent", async () => {
@@ -253,7 +255,8 @@ test("a read whose body resets mid-download is retried; a mutation's is not re-s
 test("gateway errors and body resets share one retry budget", async () => {
   const calls: string[] = [];
   const slept: number[] = [];
-  const fetcher = scriptedFetcher([502, "reset", 502, "reset", 200], calls);
+  // A gateway error whose body also reset must still get its retry.
+  const fetcher = scriptedFetcher(["502 reset", "reset", 502, "reset", 200], calls);
   const api = cadenceApi("o/r", "t", fetcher, {
     delaysMs: [1, 2, 3],
     sleep: async (ms) => void slept.push(ms),

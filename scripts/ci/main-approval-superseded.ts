@@ -217,7 +217,7 @@ export function cadenceApi(
         } catch (error) {
           if (last) throw error;
         }
-      } else await res?.body?.cancel();
+      } else await res?.body?.cancel().catch(() => {}); // a reset body still gets its retry
       await sleep(delaysMs[attempt]!);
     }
   };
