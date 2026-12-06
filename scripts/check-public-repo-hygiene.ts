@@ -90,6 +90,17 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     sha256: "59a94eb77fd96ef62a6624e8eb2dfddf812c43ad4eaae12dcdac65f8cd9ecc43",
     offsets: "all",
   },
+  // The pinned Lucide 1.17.0 build inlined into visualizations (its SVG path data, as above).
+  "packages/react/src/components/artifacts/visualization-icons.gen.ts": {
+    bytes: 436_329,
+    sha256: "cf06e72c833dfb8827655fc1b467d200aa2f52595daab7cf994af6cab63ffdf9",
+    offsets: "all",
+  },
+  "packages/runtime/src/bundled_default_skills/visualize/assets/lucide.html": {
+    bytes: 402_375,
+    sha256: "81235640966b2643e6176afff070058c7032313655eb83aa02f3a34cee6a8736",
+    offsets: "all",
+  },
   "agent/vendor/async-nats/tests/configs/digests/digester_test_bytes_010000.txt": {
     bytes: 10_000,
     sha256: "460689f95489b6336f81772e8c2288bda85e897ffa19109c7dd4589c0715cb7f",
@@ -116,9 +127,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 153_969,
-    sha256: "30d9bdbf27f1f06272f2cb8ffe49bfd737c7eecb3ce842b9d442b5b1ea2c5a17",
-    offsets: [84_471, 101_317, 102_203, 124_099, 153_247],
+    bytes: 158_973,
+    sha256: "b76bf8f4144069bbd53da256f910720441ac8c57078c29420f60c81001dc20c5",
+    offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");
