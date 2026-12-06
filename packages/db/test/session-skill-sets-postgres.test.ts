@@ -11,6 +11,7 @@ import {
   getSession,
   getSessionLineage,
   withWorkspaceRls,
+  withWorkspaceSubjectRls,
 } from "../src/index";
 import { collectSessionSkillSets, storeSessionSkillSet } from "../src/session-skill-sets";
 
@@ -322,6 +323,62 @@ test("a set a writer is storing, or a session still names, is never collected", 
       ),
     ),
   ).toBe(1);
+});
+
+test("deleting a chat whose set another member's private chat names keeps the set", async () => {
+  const grant = await workspace();
+  const colleague = `test:${crypto.randomUUID()}`;
+  const personal = crypto.randomUUID();
+  await shared.admin`insert into workspaces (id, account_id, name)
+    values (${personal}, ${grant.accountId}, 'Personal')`;
+  const [membership] = await shared.admin<{ id: string }[]>`
+    insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+    values (${grant.accountId}, ${colleague}, 'member', 'active', ${personal}) returning id`;
+  await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+    values (${grant.accountId}, ${grant.workspaceId}, ${colleague}, 'member',
+      opengeni_private.workspace_member_role_permissions('member'))`;
+  const skills = skillFolders("shared-with-a-colleague");
+  const mine = await createSession(client.db, sessionInput(grant, skills));
+  const theirs = await createSession(client.db, sessionInput(grant, skills));
+  // The colleague's chat is Only me, so the deleter's row security hides it.
+  // Set directly: the visibility transition itself is not under test here.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set owner_subject_id = ${colleague},
+        owner_organization_membership_id = ${membership!.id}, visibility = 'user_private'
+      where id = ${theirs.id}`;
+  });
+  await shared.admin`update sessions set status = 'idle', last_sequence = 1
+    where workspace_id = ${grant.workspaceId}`;
+  const visible = await withWorkspaceSubjectRls(
+    client.db,
+    grant.workspaceId,
+    grant.subjectId,
+    (db) => getSession(db, grant.workspaceId, theirs.id),
+  );
+  expect(visible).toBeNull();
+
+  expect(
+    await deleteSessionTreeIfQuiescent(client.db, {
+      workspaceId: grant.workspaceId,
+      subjectId: grant.subjectId,
+      sessionId: mine.id,
+    }),
+  ).toEqual({ status: "deleted", deletedSessionCount: 1 });
+  const kept = await storedRows(grant.workspaceId);
+  expect(kept.sessions.has(mine.id)).toBe(false);
+  expect(kept.sets.map((set) => set.skills)).toEqual([skills]);
+  expect((await getSession(client.db, grant.workspaceId, theirs.id))?.skills).toEqual(skills);
+
+  // Once the colleague deletes theirs, nothing names the set and it goes.
+  expect(
+    await deleteSessionTreeIfQuiescent(client.db, {
+      workspaceId: grant.workspaceId,
+      subjectId: colleague,
+      sessionId: theirs.id,
+    }),
+  ).toEqual({ status: "deleted", deletedSessionCount: 1 });
+  expect((await storedRows(grant.workspaceId)).sets).toHaveLength(0);
 });
 
 test("deleting a workspace removes its sessions and sets together", async () => {
