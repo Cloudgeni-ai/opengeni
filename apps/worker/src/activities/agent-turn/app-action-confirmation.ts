@@ -2,9 +2,13 @@ import {
   APP_ACTION_CALL_TOOL_NAME,
   appActionCallNeedsConfirmation,
   appActionCallHandlesSecrets,
+  appActionBefore,
   appActionConfirmationTitle,
+  appActionTargetFacts,
+  type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import type { Settings } from "@opengeni/config";
+import type { ToolReviewAfter, ToolReviewBefore } from "@opengeni/contracts";
 import {
   prefixedMcpToolName,
   type ConnectorActionPolicyHooks,
@@ -15,27 +19,67 @@ import { videoPolicyCardPrice } from "../video-generation-availability";
 /** As whom this turn's app actions run; see resolveSessionAppActionAuthority. */
 export type AppActionAuthorityKind = "full_access" | "confirm" | "read_only" | "unavailable";
 
+/** The live check's answer: how changes run, and for whom when a person asks. */
+export type AppActionAuthority = {
+  kind: AppActionAuthorityKind;
+  /** The person the chat acts for, when there is one. */
+  subjectId?: string;
+};
+
+/** The person a card's targets are read as; what they may see is read live. */
+export type AppActionReader = { subjectId: string };
+
 const APP_ACTION_CALL_MODEL_NAME = prefixedMcpToolName("opengeni", APP_ACTION_CALL_TOOL_NAME);
 
 /** The chat asking, and the deployment settings that price what it asks. */
 type AppActionChat = { workspaceId: string; sessionId: string; settings?: Settings };
 
+/** The approval id a paired read's permission check uses: `<approvalId>:current-values`. */
+const CURRENT_VALUES_CHECK_SUFFIX = ":current-values";
+
+/** What one confirmation card shows: its question and the facts under it. */
+export type AppActionApprovalCard = {
+  title: string;
+  targetFacts: Array<{ label: string; value: string }>;
+  /** An update's current values, so its review shows what changes. */
+  before?: ToolReviewBefore | undefined;
+  /** What the computed fields read as after it (see ToolReviewContext.after). */
+  after?: ToolReviewAfter | undefined;
+};
+
 /**
  * The card's question, plus the price when the change starts something paid
  * (turning on video paid with Opengeni credits), so one yes covers the cost.
  */
-function confirmationTitle(args: unknown, chat: AppActionChat): string {
-  const title = appActionConfirmationTitle(args, chat);
+function confirmationTitle(args: unknown, chat: AppActionChat, targets?: AppActionTargets): string {
+  const title = appActionConfirmationTitle(args, chat, targets);
   const price = chat.settings ? videoPolicyCardPrice(chat.settings, args) : null;
-  return price ? `${title} ${price}` : title;
+  const full = price ? `${title} ${price}` : title;
+  // The saved review's title holds at most 256 characters. Cut by code
+  // point, so half an emoji never reaches the saved review's JSON.
+  if (full.length <= TITLE_LIMIT) return full;
+  let cut = "";
+  for (const point of full) {
+    if (cut.length + point.length > TITLE_LIMIT - 1) break;
+    cut += point;
+  }
+  return `${cut.trimEnd()}…`;
 }
+
+const TITLE_LIMIT = 256;
 
 /**
  * Word an app action's pending approval as the same plain question its saved
  * review asks, so every surface that draws the approval from the event alone
- * (embeds, the session-ui components) shows it too. Presentation only.
+ * (embeds, the session-ui components, the chat's history) shows it too:
+ * `cards` holds what this attempt's reviews saved, by call id, and its facts
+ * ride along so history can tell two alike apart; a call without one is
+ * worded from its checked arguments. Presentation only.
  */
-export function withAppActionApprovalTitle(approval: unknown, chat: AppActionChat): unknown {
+export function withAppActionApprovalTitle(
+  approval: unknown,
+  chat: AppActionChat & { cards?: ReadonlyMap<string, AppActionApprovalCard> },
+): unknown {
   if (!approval || typeof approval !== "object" || Array.isArray(approval)) return approval;
   const item = approval as Record<string, unknown>;
   const raw =
@@ -47,57 +91,169 @@ export function withAppActionApprovalTitle(approval: unknown, chat: AppActionCha
     item.display && typeof item.display === "object" && !Array.isArray(item.display)
       ? (item.display as Record<string, unknown>)
       : {};
+  const callId = raw.callId ?? item.callId ?? item.id;
+  const saved = typeof callId === "string" ? chat.cards?.get(callId) : undefined;
   return {
     ...item,
     display: {
       ...display,
       toolName: APP_ACTION_CALL_TOOL_NAME,
-      title: confirmationTitle(item.arguments ?? raw.arguments, chat),
+      title: saved?.title ?? confirmationTitle(item.arguments ?? raw.arguments, chat),
     },
+    // Beside the display, which older clients parse strictly.
+    ...(saved && saved.targetFacts.length > 0 ? { targetFacts: saved.targetFacts } : {}),
   };
 }
 
 /**
  * Decide, per admin_action_call, whether it waits for the person's
  * confirmation in the chat: a change in a session without full access does,
- * with a plain question as the card's title. A read, a full-access session,
+ * with a plain question as the card's title that names what it changes, as
+ * `targets` reads it from Opengeni's own records (never the call's text),
+ * and the facts that tell it apart. A read, a full-access session,
  * and anything the API refuses whatever the answer (an action that handles
  * secrets, a change from a read-only embed, a turn where the route is
  * unavailable) run without a card, so nobody is asked to allow what can't run. The API checks the confirmation again before a
  * change runs. Every other call passes through untouched.
  *
- * One call keeps its first decision within an attempt, so its preparation and
- * execution always agree.
+ * One call keeps its first decision and wording within an attempt, so its
+ * preparation, execution and pending event always agree; `cards` receives
+ * each card by call id for the pending event.
  */
 export function withAppActionConfirmation(
   policy: ConnectorActionPolicyHooks,
-  chat: AppActionChat & { authority: () => Promise<AppActionAuthorityKind> },
+  chat: AppActionChat & {
+    authority: () => Promise<AppActionAuthority>;
+    /** What the call's ids name, read as the person the chat acts for. */
+    targets?: (args: unknown, reader: AppActionReader) => Promise<AppActionTargets>;
+    /**
+     * The card a previous attempt saved for this call, so a resumed attempt
+     * asks with the same words instead of reading its targets again.
+     */
+    saved?: (approvalId: string) => Promise<AppActionApprovalCard | undefined>;
+    cards?: Map<string, AppActionApprovalCard>;
+  },
 ): ConnectorActionPolicyHooks {
-  const decided = new Map<string, boolean>();
+  // In flight too, so parallel hooks for one call share one decision.
+  const decided = new Map<string, Promise<AppActionApprovalCard | null>>();
+  // What a card was worded from, so the current values the runtime reads
+  // before the person is asked (a paired read) can join it.
+  const wordedFrom = new Map<
+    string,
+    { targets: AppActionTargets | undefined; subjectId: string | undefined }
+  >();
   const decide = async (call: ConnectorActionToolCall): Promise<ConnectorActionToolCall> => {
     if (call.serverId !== "opengeni" || call.toolName !== APP_ACTION_CALL_TOOL_NAME) return call;
-    let confirm = decided.get(call.approvalId);
-    if (confirm === undefined) {
-      confirm =
-        appActionCallNeedsConfirmation(call.arguments) &&
-        !appActionCallHandlesSecrets(call.arguments) &&
-        (await chat.authority()) === "confirm";
-      decided.set(call.approvalId, confirm);
+    let pending = decided.get(call.approvalId);
+    if (!pending) {
+      pending = (async () => {
+        const authority =
+          appActionCallNeedsConfirmation(call.arguments) &&
+          !appActionCallHandlesSecrets(call.arguments)
+            ? await chat.authority()
+            : null;
+        if (authority?.kind !== "confirm") return null;
+        const card =
+          (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
+          (await cardFor(call.approvalId, call.arguments, authority));
+        chat.cards?.set(call.approvalId, card);
+        return card;
+      })();
+      decided.set(call.approvalId, pending);
+      // A failed decision is decided again next time.
+      pending.catch(() => decided.delete(call.approvalId));
+      // A paired read's own check is asked once and never again: not kept.
+      if (call.approvalId.endsWith(CURRENT_VALUES_CHECK_SUFFIX))
+        void pending.finally(() => decided.delete(call.approvalId)).catch(() => undefined);
     }
-    if (confirm) {
+    let card = await pending;
+    if (card) {
+      // The card's own facts and values only: none when it has none.
+      const {
+        targetFacts: _earlier,
+        before: read,
+        after: readAfter,
+        ...context
+      } = call.reviewContext ?? {};
+      // Values the runtime read with the action's paired read, for a card
+      // the server's records didn't fill: they join it once, as read.
+      const from = wordedFrom.get(call.approvalId);
+      if (!card.before && read && from) {
+        card = withPairedRead(call.arguments, card, from, read, readAfter);
+        wordedFrom.delete(call.approvalId);
+        decided.set(call.approvalId, Promise.resolve(card));
+        chat.cards?.set(call.approvalId, card);
+      }
       return {
         ...call,
         approvalMode: "session_mcp",
         defaultDecision: "ask",
         reviewContext: {
           kind: "generic",
-          ...call.reviewContext,
-          title: confirmationTitle(call.arguments, chat),
+          ...context,
+          title: card.title,
+          ...(card.targetFacts.length > 0 ? { targetFacts: card.targetFacts } : {}),
+          ...(card.before ? { before: card.before } : {}),
+          ...(card.before && card.after ? { after: card.after } : {}),
         },
       };
     }
-    const { approvalMode: _approvalMode, ...rest } = call;
-    return { ...rest, defaultDecision: "allow" };
+    // No card: nothing the runtime read joins the call unmarked.
+    const { approvalMode: _approvalMode, reviewContext, ...rest } = call;
+    const { before: _before, after: _after, ...plain } = reviewContext ?? {};
+    return {
+      ...rest,
+      ...(reviewContext ? { reviewContext: { kind: "generic", ...plain } } : {}),
+      defaultDecision: "allow",
+    };
+  };
+  const withPairedRead = (
+    args: unknown,
+    card: AppActionApprovalCard,
+    from: { targets: AppActionTargets | undefined; subjectId: string | undefined },
+    read: ToolReviewBefore,
+    after: ToolReviewAfter | undefined,
+  ): AppActionApprovalCard => {
+    // Read as the person the chat acts for, maybe of their own data (a
+    // draft): only they see it again, nobody by their own access.
+    const { subjectId: _claimed, source: _source, ...values } = read;
+    const before: ToolReviewBefore = {
+      ...values,
+      ...(from.subjectId ? { subjectId: from.subjectId } : {}),
+      source: "paired_read",
+    };
+    const facts = appActionTargetFacts(args, chat, from.targets, {
+      before,
+      ...(after ? { after } : {}),
+    });
+    return {
+      ...card,
+      targetFacts: facts,
+      before,
+      ...(after ? { after } : {}),
+    };
+  };
+  const cardFor = async (
+    approvalId: string,
+    args: unknown,
+    authority: AppActionAuthority,
+  ): Promise<AppActionApprovalCard> => {
+    // Targets are read only as the person asked; a lookup that fails keeps
+    // the plain wording, and the card still asks.
+    const targets =
+      chat.targets && authority.subjectId
+        ? await chat.targets(args, { subjectId: authority.subjectId }).catch(() => undefined)
+        : undefined;
+    const read = appActionBefore(args, chat, targets);
+    if (!read) wordedFrom.set(approvalId, { targets, subjectId: authority.subjectId });
+    // Who it was read as sees it again without another read; anyone else
+    // only while they can see the record.
+    const before = read && authority.subjectId ? { ...read, subjectId: authority.subjectId } : read;
+    return {
+      title: confirmationTitle(args, chat, targets),
+      targetFacts: appActionTargetFacts(args, chat, targets),
+      ...(before ? { before } : {}),
+    };
   };
   return {
     ...(policy.preview

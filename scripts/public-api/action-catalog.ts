@@ -27,6 +27,29 @@ import type { ActionCatalogEntry } from "../../packages/contracts/src/app-action
  * in the browser.
  */
 export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/organization-skills\//,
+    reason:
+      "organization backend Skill management; connected agents keep the existing Skill actions",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/configuration$/,
+    reason:
+      "configuration read for compact UI clients; the existing getSession agent action already returns the full configuration",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
+    reason: "product API for session defaults; agents keep using session_set_model",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
+    reason: "stateless product inference API; agents use the internal configured decision model",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/embeddings$/,
+    reason:
+      "stateless product inference API for a product's own embeddings; not an action a person takes",
+  },
   { pattern: /^\/v1\/auth\//, reason: "Opengeni sign-in itself" },
   {
     pattern: /^\/v1\/site-auth\//,
@@ -37,10 +60,30 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "published Site gateway calls, signed by the gateway",
   },
   {
+    pattern: /^\/v1\/app-assets(\/|$)/,
+    reason: "files of multi-file app versions, loaded by the app's frame",
+  },
+  {
     pattern: /^\/v1\/native-app\//,
     reason: "signing the native app in and out, and its push device: the app's own credential",
   },
+  {
+    pattern: /^\/v1\/me\/ai-processing-consent$/,
+    reason: "the person's own cross-organization disclosure and explicit AI processing permission",
+  },
+  {
+    pattern: /^\/v1\/me\/account-deletion$/,
+    reason: "the person must request deletion in their own signed-in browser or native app",
+  },
+  {
+    pattern: /^\/v1\/me\/appearance$/,
+    reason: "the person's own look, changed in their signed-in settings",
+  },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
+  {
+    pattern: /^\/v1\/organizations\/:organizationId\/identity\//,
+    reason: "an organization's public auto-connect issuer documents, read by outside apps",
+  },
   {
     pattern:
       /\/callback$|^\/v1\/integrations\/connect\/finished$|^\/v1\/(pr-review\/)?github\/setup$|\/client-metadata\.json$/,
@@ -51,7 +94,16 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       /^\/v1\/webhooks\/|^\/v1\/integrations\/(slack\/(commands|events|interactions)|teams\/messages)$/,
     reason: "calls from other services, signed by them",
   },
+  {
+    pattern: /^\/v1\/integrations\/nango\/(connect|connect\/complete|webhook)$/,
+    reason:
+      "the Nango Connect page and its completion, bound to a signed state, and Nango's signed webhook",
+  },
   { pattern: /^\/v1\/git\//, reason: "git protocol for sandboxes" },
+  {
+    pattern: /^\/v1\/github\/personal\/gateway\//,
+    reason: "the GitHub gateway gh uses as the person from a sandbox",
+  },
   { pattern: /^\/v1\/enrollments\//, reason: "a machine enrolling itself" },
   {
     pattern: /^\/v1\/office\/workbook-tickets$/,
@@ -65,9 +117,9 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
   },
   {
     pattern:
-      /^\/v1\/workspaces\/:workspaceId\/(recordings|recording-people|recording-models)(\/|$)/,
+      /^\/v1\/workspaces\/:workspaceId\/(recordings|recording-people|recording-models|upcoming-meetings)(\/|$)/,
     reason:
-      "meeting recordings reach agents through the meetings_search, meeting_read and meeting_notes_save tools",
+      "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
 ];
 
@@ -85,10 +137,15 @@ export function isActionCatalogExempt(path: string): boolean {
  * reason instead of a bare 401. Everything else an agent with the person's
  * full access can do as them. Matched against "METHOD /path".
  */
-export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
+  pattern: RegExp;
+  reason: string;
+  /** What an agent uses instead, when the person needn't do it in the browser. */
+  agentAlternative?: string;
+}> = [
   {
     pattern:
-      /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
+      /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
     reason:
       "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
   },
@@ -113,11 +170,28 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{ pattern: RegExp; reaso
     reason:
       "a task's usage limit bounds what agents may spend, so only a person in the Opengeni app or the embedding product's server can change it, never an agent",
   },
+  {
+    pattern: /^POST \/v1\/\w+\/:\w+\/codex\/accounts\/:accountId\/reset-credits\/prepare$/,
+    reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
+    agentAlternative:
+      "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
+  },
+  {
+    pattern:
+      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    reason:
+      "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    agentAlternative:
+      'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
+  },
 ];
 
-export function actionCatalogBrowserOnlyReason(method: string, path: string): string | undefined {
+export function actionCatalogBrowserOnlyRule(
+  method: string,
+  path: string,
+): (typeof ACTION_CATALOG_BROWSER_ONLY)[number] | undefined {
   const key = `${method} ${path}`;
-  return ACTION_CATALOG_BROWSER_ONLY.find((rule) => rule.pattern.test(key))?.reason;
+  return ACTION_CATALOG_BROWSER_ONLY.find((rule) => rule.pattern.test(key));
 }
 
 /** A registered route and the source of its handlers, which name its inputs. */
@@ -342,13 +416,21 @@ export function routeInputs(sources: readonly string[]): RouteInputs {
  * deps, workspaceId, "sessions:read")`). Workspace settings need
  * workspace:admin; only a Personal workspace's own named owner gets in
  * without it, and nobody acting through another product is that owner.
+ * Shared workspace content (instructions and their reviews, a shared
+ * workspace's name, custom model entries) needs
+ * sessions:create from a person acting as themselves.
  */
 const ACCESS_GATES: Readonly<Record<string, string | null>> = {
   requireAccessGrant: null,
   requireAccessGrantAuthorization: null,
   requireFreshAccessGrant: null,
+  requireIntegrationSetupAuthorization: "connections:write",
   requireMachineAccessGrant: null,
+  // An organization check: `await requireAccountPermission(c, deps, accountId, "billing:read")`.
+  requireAccountPermission: null,
+  requireWorkspaceContributorGrant: "sessions:create",
   requireWorkspaceSettingsGrant: "workspace:admin",
+  requireWorkspaceSettingsAuthorization: "workspace:admin",
 };
 
 /**
@@ -368,9 +450,10 @@ export const ACCESS_GATE_WRAPPERS: ReadonlySet<string> = new Set([
  * permission (`await authorize(c, deps, "read")`), with the permission each
  * operation needs a person in the workspace to hold first, or null for none.
  * The usage and allowance routes (apps/api/src/routes/usage-allowances.ts):
- * reading the workspace's usage or budget and setting a member's allowance
- * need workspace:admin, setting the workspace budget needs an organization
- * admin, and reading one's own usage needs nothing. Organization keys have
+ * reading the workspace's usage and setting a member's allowance need
+ * workspace:admin, reading the workspace budget needs sessions:create (a
+ * person who can start chats there), setting the workspace budget needs an
+ * organization admin, and reading one's own usage needs nothing. Organization keys have
  * their own way in; the route's own checks still decide. A test keeps the
  * operations equal to that file's `Operation` type and checks that every
  * route calling the helper gets its operation's permission.
@@ -380,7 +463,7 @@ export const ACCESS_GATE_OPERATIONS: Readonly<
 > = {
   authorize: {
     read: "workspace:admin",
-    "budget-read": "workspace:admin",
+    "budget-read": "sessions:create",
     "member-write": "workspace:admin",
     "workspace-write": "account:admin",
     own: null,
@@ -475,22 +558,59 @@ function gatePermission(sources: readonly string[]): { permission?: string } {
 }
 
 /**
- * Response bodies the public surface manifest can't name because the SDK
- * types them by hand, matched against "METHOD /path". Each names a schema
- * exported by @opengeni/contracts that describes what the route returns, so
- * a secret in it (a sign-in code) marks the action.
+ * What a route returns, matched against "METHOD /path", where the public
+ * surface manifest can't name it: the SDK types it by hand, or one SDK method
+ * serves several routes, so the manifest gives each of them every response
+ * that method can see. Each names a schema exported by @opengeni/contracts
+ * that describes what the route returns, so a secret in it (a sign-in code)
+ * marks the action, and a secret only another route returns (a tool approval
+ * token) doesn't mark a plain read. Takes precedence over the manifest.
  */
 export const ACTION_RESPONSE_SCHEMAS: ReadonlyArray<{ pattern: RegExp; response: string }> = [
   {
     pattern: /^POST \/v1\/\w+\/:\w+\/(codex|supergrok)\/connect\/start$/,
     response: "SubscriptionDeviceSignInStart",
   },
+  {
+    pattern: /^GET \/v1\/workspaces\/:workspaceId\/tools\/catalog$/,
+    response: "ToolGatewayCatalog",
+  },
+  {
+    pattern: /^GET \/v1\/workspaces\/:workspaceId\/tools\/declarations$/,
+    response: "ToolGatewayDeclarationsResponse",
+  },
+  {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/manifest$/,
+    response: "ToolGatewayManifestResponse",
+  },
+  {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/resolve$/,
+    response: "ToolGatewayResolvedTool",
+  },
+  {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/site-consent$/,
+    response: "ToolGatewaySiteConsentResponse",
+  },
 ];
 
-function inlineResponseSchemas(method: string, path: string): string[] {
+/**
+ * The override for a route, checked so it can only narrow: where the manifest
+ * names responses, the override must be one of them, so a typo or a broad
+ * pattern can't silently drop a secret the route really returns.
+ */
+function declaredResponseSchemas(
+  method: string,
+  path: string,
+  manifested: readonly string[],
+): string[] | null {
   const key = `${method} ${path}`;
   const match = ACTION_RESPONSE_SCHEMAS.find((rule) => rule.pattern.test(key));
-  return match ? [match.response] : [];
+  if (!match) return null;
+  if (manifested.length > 0 && !manifested.includes(match.response))
+    throw new Error(
+      `${key}: response override ${match.response} is not one the manifest names (${manifested.join(", ")})`,
+    );
+  return [match.response];
 }
 
 /**
@@ -595,7 +715,7 @@ export function buildActionCatalog(
         request,
         query: inputs.queryParameters,
         permission: inputs.permission,
-        response: response.length > 0 ? response : inlineResponseSchemas(method, path),
+        response: declaredResponseSchemas(method, path, response) ?? response,
       };
     })
     .filter((route) => !isActionCatalogExempt(route.path));
@@ -612,7 +732,7 @@ export function buildActionCatalog(
   return included
     .map((route, index) => {
       const name = preferred[index];
-      const browserOnly = actionCatalogBrowserOnlyReason(route.method, route.path);
+      const browserOnly = actionCatalogBrowserOnlyRule(route.method, route.path);
       const secretFields = actionSecretFields(route);
       return {
         id: name && counts.get(name) === 1 ? name : `${route.method} ${route.path}`,
@@ -621,7 +741,10 @@ export function buildActionCatalog(
         request: [...route.request],
         ...(route.query.length > 0 ? { query: [...route.query] } : {}),
         response: [...route.response],
-        ...(browserOnly ? { browserOnly } : {}),
+        ...(browserOnly ? { browserOnly: browserOnly.reason } : {}),
+        ...(browserOnly?.agentAlternative
+          ? { agentAlternative: browserOnly.agentAlternative }
+          : {}),
         ...(route.permission ? { permission: route.permission } : {}),
         ...(secretFields.length > 0 ? { secretFields } : {}),
       };

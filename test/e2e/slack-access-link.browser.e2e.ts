@@ -270,9 +270,13 @@ describe("Slack access-link browser acceptance", () => {
       await expectVisible(page.getByRole("button", { name: "Cancel" }));
       expect(new URL(page.url()).searchParams.has("slack_link")).toBe(false);
       expect(new URL(page.url()).hash).toBe("");
+      // Signed in, the only stored value is the appearance sync baseline (account id
+      // and look); nothing from the access link.
       expect(
         await page.evaluate(() => ({
-          local: Object.values(localStorage),
+          local: Object.entries(localStorage)
+            .filter(([key]) => key !== "opengeni.appearanceBaseline")
+            .map(([, value]) => value),
           session: Object.values(sessionStorage),
         })),
       ).toEqual({ local: [], session: [] });
@@ -291,8 +295,8 @@ describe("Slack access-link browser acceptance", () => {
       await page.reload({ waitUntil: "networkidle" });
       // A managed principal with no workspace access lands on organization
       // onboarding; the bare "No workspace access" panel is the unmanaged path.
-      await expectText(page.locator("main"), "How do you want to use Opengeni?");
-      await expectVisible(page.getByRole("button", { name: /^Run agents in the cloud/ }));
+      await expectText(page.locator("main"), "What do you do?");
+      await expectVisible(page.getByRole("button", { name: /^Software engineer/ }));
       await expectSingleMainWithoutRail(page);
       expect(state.prepareBodies).toHaveLength(1);
       expect(await page.getByRole("button", { name: "Cancel" }).count()).toBe(0);
@@ -574,7 +578,13 @@ async function installAccessApi(page: Page, state: AccessUiState): Promise<void>
       return json({ integrations: [] });
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/github/app`) {
-      return json({ configured: false, missing: [], installUrl: null });
+      return json({
+        configured: false,
+        status: "disabled",
+        missing: [],
+        installUrl: null,
+        installations: [],
+      });
     }
     if (
       url.pathname === `/v1/workspaces/${workspaceId}/integrations/slack/user-link-intents` &&

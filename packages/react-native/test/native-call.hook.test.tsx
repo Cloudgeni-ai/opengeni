@@ -129,6 +129,54 @@ describe("native realtime call", () => {
     expect(system.log.filter((entry) => entry === "call.connected")).toHaveLength(1);
   });
 
+  test("an adapter that only sets up call audio (Android) is driven like a call without claiming a system call", async () => {
+    const voice = fakeRealtime();
+    const system = fakeCall();
+    system.call.showsSystemCall = false;
+    const hook = await renderHook(
+      (realtime: NativeCallRealtime) =>
+        useNativeRealtimeCall({ realtime, call: system.call, title: "Plan" }),
+      voice.realtime,
+    );
+    await act(async () => await hook.result.current.start());
+    expect(hook.result.current.systemCall).toBe(false);
+    expect(hook.result.current.speaker).toBe(true);
+    await hook.rerender({ ...voice.realtime, snapshot: snapshot("active") });
+    await act(async () => await hook.result.current.end());
+    expect(system.log).toEqual(["call.start:Plan", "call.connected", "call.end:ended"]);
+    await hook.unmount();
+  });
+
+  test("a live call that is silent on one side says why, and stops once audio flows", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    const silent = (kind: "no_input_audio" | "output_silent" | null, inputMuted = false) =>
+      hook.rerender({
+        ...voice.realtime,
+        snapshot: {
+          ...snapshot("active", inputMuted),
+          diagnostic: kind
+            ? { kind, message: kind, recoverable: true, connectionGeneration: 1, attempt: 0 }
+            : null,
+        },
+      });
+    await silent(null);
+    expect(hook.result.current.notice).toBeNull();
+    await silent("no_input_audio");
+    expect(hook.result.current.notice).toBe(
+      "Your microphone isn't picking up any sound. Check that no other app is using it.",
+    );
+    // Muting silences the microphone on purpose.
+    await silent("no_input_audio", true);
+    expect(hook.result.current.notice).toBeNull();
+    await silent("output_silent");
+    expect(hook.result.current.notice).toBe(
+      "A reply arrived but couldn't be played. Check your volume.",
+    );
+    await silent(null);
+    expect(hook.result.current.notice).toBeNull();
+  });
+
   test("hanging up from the lock screen stops voice", async () => {
     const { voice, system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());
@@ -146,13 +194,98 @@ describe("native realtime call", () => {
     expect(system.log.filter((entry) => entry.startsWith("call.end"))).toEqual([]);
   });
 
-  test("voice failing ends the system call as failed and surfaces the error", async () => {
+  test("voice failing ends the system call and leaves a failed call with its error", async () => {
     const { system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());
     await status("error");
     expect(system.log).toContain("call.end:failed");
-    expect(hook.result.current.phase).toBe("idle");
+    // Failed, not idle: the screen must not read as a call still connecting.
+    expect(hook.result.current.phase).toBe("failed");
+    // A controller that reports no codes words its own error.
     expect(hook.result.current.error).toBe("Voice failed");
+    expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("a coded failure reads in the host's words", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        error: "Connected Codex subscription is not compatible with realtime V3.",
+        failureCode: "incompatible",
+      },
+    });
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.error).toBe(
+      "Your connected subscription doesn't include voice calls.",
+    );
+  });
+
+  test("an uncoded server failure reads generically, not as server text", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        error: "Codex realtime request is invalid.",
+        failureCode: null,
+      },
+    });
+    expect(hook.result.current.error).toBe("The call couldn't start. Try again.");
+  });
+
+  test("starting again after a failure clears it", async () => {
+    const { hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("error");
+    expect(hook.result.current.phase).toBe("failed");
+    await status("idle");
+    await act(async () => await hook.result.current.start());
+    expect(hook.result.current.phase).toBe("connecting");
+    expect(hook.result.current.error).toBeNull();
+  });
+
+  test("a start that rejects on the microphone fails the call in the app's words", async () => {
+    const { voice, system, hook } = await setup();
+    const denied = Object.assign(new Error("Microphone access is blocked."), {
+      name: "CodexRealtimeMicrophoneError",
+      code: "permission_denied",
+    });
+    voice.realtime.start = async () => {
+      throw denied;
+    };
+    await hook.rerender({ ...voice.realtime });
+    await act(async () => {
+      await expect(hook.result.current.start()).rejects.toBe(denied);
+    });
+    expect(system.log).toContain("call.end:failed");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.microphoneFailure).toBe("permission_denied");
+    expect(hook.result.current.error).toBe(
+      "Microphone access is off for this app. Allow it in Settings, then try again.",
+    );
+  });
+
+  test("a microphone that can't start reads in the app's words, not the SDK's", async () => {
+    const { voice, system, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        microphone: "permission_denied",
+        error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      },
+    });
+    expect(system.log).toContain("call.end:failed");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.microphoneFailure).toBe("permission_denied");
+    expect(hook.result.current.error).toBe(
+      "Microphone access is off for this app. Allow it in Settings, then try again.",
+    );
   });
 
   test("ending in the app stops voice and hangs up normally", async () => {
@@ -222,6 +355,59 @@ describe("native realtime call", () => {
   });
 });
 
+describe("call audio route", () => {
+  // The call adapter keeps the route stable while voice starts (on iOS, WebRTC
+  // is given the call's own audio configuration), so the hook never moves the
+  // route itself: it shows where audio plays and passes on the person's choice.
+  const speakerCalls = (log: string[]) => log.filter((entry) => entry.startsWith("call.speaker"));
+
+  test("a call starts on the loudspeaker and voice coming up does not touch the route", async () => {
+    const { system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    expect(hook.result.current.speaker).toBe(true);
+    await act(async () => {
+      system.emit({ type: "routeChanged", route: "speaker", reason: "activated" });
+    });
+    await status("active");
+    expect(speakerCalls(system.log)).toEqual([]);
+    expect(hook.result.current.speaker).toBe(true);
+    expect(hook.result.current.route).toBe("speaker");
+  });
+
+  test("the screen follows the route the person picks on the system call screen", async () => {
+    const { system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("active");
+    await act(async () => {
+      system.emit({ type: "routeChanged", route: "receiver", reason: "override" });
+    });
+    expect(hook.result.current.speaker).toBe(false);
+    expect(hook.result.current.route).toBe("receiver");
+    expect(speakerCalls(system.log)).toEqual([]);
+  });
+
+  test("the person's choice in the app goes to the call adapter", async () => {
+    const { system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("active");
+    await act(async () => hook.result.current.setSpeaker(false));
+    expect(speakerCalls(system.log)).toEqual(["call.speaker:false"]);
+    expect(hook.result.current.speaker).toBe(false);
+  });
+
+  test("AirPods and headphones are shown as they are", async () => {
+    const { system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("active");
+    await act(async () => {
+      system.emit({ type: "routeChanged", route: "bluetooth", reason: "newDevice" });
+    });
+    expect(speakerCalls(system.log)).toEqual([]);
+    expect(hook.result.current.route).toBe("bluetooth");
+    expect(hook.result.current.speaker).toBe(false);
+  });
+});
+
 describe("native call events and models", () => {
   test("parses native events and drops unknown ones", () => {
     expect(parseNativeCallEvent({ type: "ended", callId: "a" })).toEqual({
@@ -232,9 +418,26 @@ describe("native call events and models", () => {
       type: "routeChanged",
       route: "other",
     });
+    expect(
+      parseNativeCallEvent({ type: "routeChanged", route: "receiver", reason: "categoryChange" }),
+    ).toEqual({ type: "routeChanged", route: "receiver", reason: "categoryChange" });
+    expect(
+      parseNativeCallEvent({ type: "routeChanged", route: "speaker", reason: "wakeFromSleep" }),
+    ).toEqual({ type: "routeChanged", route: "speaker", reason: "other" });
     expect(parseNativeCallEvent({ type: "startRequested" })).toEqual({
       type: "startRequested",
       target: null,
+      workspaceId: null,
+    });
+    // A voice command names the chat's workspace with its session.
+    expect(
+      parseNativeCallEvent({ type: "startRequested", target: "s1", workspaceId: "w2" }),
+    ).toEqual({ type: "startRequested", target: "s1", workspaceId: "w2" });
+    // A workspace without a session is no target.
+    expect(parseNativeCallEvent({ type: "startRequested", workspaceId: "w2" })).toEqual({
+      type: "startRequested",
+      target: null,
+      workspaceId: null,
     });
     expect(parseNativeCallEvent({ type: "mystery" })).toBeNull();
   });

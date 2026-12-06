@@ -1,6 +1,7 @@
-import type { ClaudeSubscriptionAccount } from "@opengeni/sdk";
+import type { ClaimClaudeLimitResetRequest, ClaudeSubscriptionAccount } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import {
   ConnectionAccessFormPage,
   useConnectionAccess,
@@ -23,9 +24,21 @@ import {
   subscriptionAccountName,
 } from "./use-subscription-account-pool";
 import type { ClaudeSubscriptions } from "./use-claude-subscriptions";
-import { ClaudeUsage, ClaudeUsageReadout, useClaudeUsage } from "./claude-usage";
+import {
+  ClaudeUsage,
+  claudeUsageCreditsChip,
+  ClaudeUsageReadout,
+  useClaudeUsage,
+} from "./claude-usage";
+import {
+  ClaudeLimitResetDialog,
+  ClaudeLimitResetsSection,
+  ClaudeUseResetButton,
+  useClaudeLimitResetClaim,
+} from "./claude-limit-resets";
 import { ClaudeSignInPage } from "./claude-signin";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { subscriptionPlanLabel } from "@opengeni/react/app/lib/subscription-accounts";
 import { invalidateSharedQueries } from "@opengeni/react/app/lib/shared-query";
 import { organizationReachLabel } from "@opengeni/react/app/components/models/models-ui";
 import {
@@ -38,9 +51,7 @@ export type ClaudePlaces = SubscriptionAccountPlaces;
 export type OrganizationClaudePool = OrganizationSubscriptionRows<ClaudeSubscriptionAccount>;
 export const claudeListedCount = subscriptionListedCount<ClaudeSubscriptionAccount>;
 export function claudePlan(account: ClaudeSubscriptionAccount) {
-  if (!account.plan) return "Claude plan";
-  const words = account.plan.replace(/^claude_/, "").replaceAll("_", " ");
-  return "Claude " + words.charAt(0).toUpperCase() + words.slice(1);
+  return subscriptionPlanLabel("claude", account.plan) ?? "Claude plan";
 }
 /** The usage cell of a Claude account row, from the usage its listing carries. */
 export function claudeUsageCell(account: ClaudeSubscriptionAccount): React.ReactNode {
@@ -48,6 +59,7 @@ export function claudeUsageCell(account: ClaudeSubscriptionAccount): React.React
   if (!account.allocatorEnabled) return <StatusBadge status="disabled" variant="dot" />;
   return (
     <ClaudeUsageReadout
+      plan={account.plan}
       state={{
         value: account.usage ?? null,
         loading: false,
@@ -77,7 +89,7 @@ export function ClaudeAccountUsageReadout({
   account,
   canManage,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   scope: "workspace" | "organization";
   scopeId: string;
   account: ClaudeSubscriptionAccount;
@@ -97,7 +109,7 @@ export function ClaudeAccountUsageReadout({
   });
   if (account.status !== "active") return null;
   if (!account.allocatorEnabled) return <StatusBadge status="disabled" variant="dot" />;
-  return <ClaudeUsageReadout state={usage} />;
+  return <ClaudeUsageReadout state={usage} plan={account.plan} saved={account.usage} />;
 }
 export function ClaudeRow({
   claude,
@@ -129,6 +141,7 @@ export function ClaudeRow({
       title={subscriptionAccountName(account)}
       email={account.email}
       primary={claude.accounts.length > 1 && account.id === claude.activeAccountId}
+      addon={claudeUsageCreditsChip(account.usage?.extraUsage)}
       meta={[
         scopeLabel ??
           (claude.organizationId
@@ -208,6 +221,7 @@ function AccountUsage({
   account: ClaudeSubscriptionAccount;
   onReconnect?: (() => void) | undefined;
 }) {
+  const canManage = managesSubscriptionAccount(claude, account);
   const usage = useClaudeUsage({
     client: claude.client,
     scope: claude.organizationId ? "organization" : "workspace",
@@ -216,11 +230,44 @@ function AccountUsage({
     connected: true,
     credentialId: account.id,
     credentialVersion: account.version,
-    canManage: managesSubscriptionAccount(claude, account),
+    canManage,
     onCredentialChanged: () => refreshClaudeAccountMetadata(claude.client),
     accountPool: true,
   });
-  return <ClaudeUsage state={usage} onReconnect={onReconnect} />;
+  const { client, organizationId, workspaceId } = claude;
+  const claim = useCallback(
+    (request: ClaimClaudeLimitResetRequest) =>
+      organizationId
+        ? client.claimOrganizationClaudeSubscriptionAccountLimitReset(
+            organizationId,
+            account.id,
+            request,
+          )
+        : client.claimClaudeSubscriptionAccountLimitReset(workspaceId!, account.id, request),
+    [client, organizationId, workspaceId, account.id],
+  );
+  const claimState = useClaudeLimitResetClaim({ claim, beginRecord: usage.beginRecord });
+  return (
+    <>
+      <ClaudeUsage
+        state={usage}
+        plan={account.plan}
+        onReconnect={onReconnect}
+        saved={account.usage}
+      />
+      <ClaudeLimitResetsSection
+        usage={usage.value}
+        renderAction={
+          canManage
+            ? (grant, blocked) => (
+                <ClaudeUseResetButton grant={grant} blocked={blocked} state={claimState} />
+              )
+            : undefined
+        }
+      />
+      {canManage ? <ClaudeLimitResetDialog state={claimState} /> : null}
+    </>
+  );
 }
 export function ClaudeAccountPage({
   claude,
@@ -268,10 +315,12 @@ export function ClaudeAccountPage({
 export function ClaudeAccessPage({
   claude,
   accountId,
+  organizationName,
   onClose,
 }: {
   claude: ClaudeSubscriptions;
   accountId: string;
+  organizationName?: string | undefined;
   onClose: () => void;
 }) {
   const account = claude.accounts.find((candidate) => candidate.id === accountId);
@@ -286,6 +335,7 @@ export function ClaudeAccessPage({
     <ConnectionAccessFormPage
       access={access}
       organization={!!claude.organizationId}
+      organizationName={organizationName}
       canManage={account ? managesSubscriptionAccount(claude, account) : claude.canManageAccounts}
       name={account ? subscriptionAccountName(account) : "this account"}
       onClose={onClose}
@@ -354,6 +404,7 @@ export function ClaudeConnectPage({
       }
       reconnectAccountId={reconnectAccountId}
       reconnectCredentialVersion={reconnectAccount?.version}
+      reconnectAccountEmail={reconnectAccount?.email}
       onClose={onClose}
       onConnected={onConnected}
       fields={fields}

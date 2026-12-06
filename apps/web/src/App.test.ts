@@ -86,7 +86,6 @@ import {
   agentConfigFromFormState,
   formStateFromScheduledTask,
   scheduleFromFormState,
-  summarizeLastRun,
 } from "./lib/scheduled-tasks";
 import { entitlementEntries, formatEntitlementValue } from "@opengeni/react/app/lib/format";
 import { listViewState } from "./lib/load-state";
@@ -98,7 +97,6 @@ import type {
   GitHubRepository,
   ResourceRef,
   ScheduledTask,
-  ScheduledTaskRun,
   ScheduledTaskScheduleSpec,
   Session,
   SessionEvent,
@@ -914,10 +912,10 @@ describe("rail effective state and deep-path presentation", () => {
   test("does not claim an idle exception is running", () => {
     expect(
       sessionStateLabel(session({ status: "idle", effectiveControl: activeControl(true) })),
-    ).toBe("Idle · Resumed workstream");
+    ).toBe("Done · Resumed workstream");
     expect(
       sessionStateLabel(session({ status: "running", effectiveControl: activeControl(true) })),
-    ).toBe("Running · Resumed workstream");
+    ).toBe("Working · Resumed workstream");
     expect(
       sessionStateLabel(
         session({
@@ -1128,6 +1126,7 @@ describe("api key permission options", () => {
       "Goals",
       "Sandbox Environments",
       "Artifacts",
+      "Console agents",
       "Admin & account",
     ]);
   });
@@ -1937,6 +1936,25 @@ describe("buildTools", () => {
       { id: "api_openapi_google_gmail_account_one", name: "Work Gmail" },
       { id: "api_openapi_inventory_account_one", name: "Inventory API" },
     ]);
+    // The catalog entry and domain travel along, so its logo can be found.
+    expect(
+      installedApiIntegrationMcpServers([
+        {
+          serverId: "api_openapi_google_gmail_account_one",
+          name: "Gmail",
+          displayName: "",
+          capabilityId: "api:gmail",
+          providerDomain: "gmail.com",
+        },
+      ]),
+    ).toEqual([
+      {
+        id: "api_openapi_google_gmail_account_one",
+        name: "Gmail",
+        capabilityId: "api:gmail",
+        providerDomain: "gmail.com",
+      },
+    ]);
   });
 
   test("keeps only mandatory Opengeni infrastructure out of selectable server catalogs", () => {
@@ -2117,8 +2135,7 @@ describe("capability catalog helpers", () => {
     const copy = capabilityErrorToast(refused, "Couldn't remove Skill");
     expect(copy).toEqual({
       title: "Couldn't remove Skill",
-      description:
-        "You don't have permission to do this. Ask an admin for access. Reference: 0f0e0d0c-0b0a-4908-8706-050403020100.",
+      description: "You don't have permission to do this. Ask an admin for access.",
     });
     expect(
       capabilityErrorToast(new Error("This Skill is awaiting review."), "Couldn't enable")
@@ -2273,32 +2290,6 @@ describe("scheduled task form helpers", () => {
       reasoningEffort: "high",
       sandboxBackend: "docker",
     });
-  });
-});
-
-describe("scheduled task run summaries", () => {
-  test("summarizes the most recent run with honest tones", () => {
-    const summary = summarizeLastRun([
-      taskRun({
-        id: "run-1",
-        firedAt: "2026-06-10T08:00:00.000Z",
-        status: "dispatched",
-      }),
-      taskRun({
-        id: "run-2",
-        firedAt: "2026-06-11T08:00:00.000Z",
-        status: "failed",
-        error: "no capacity",
-      }),
-    ]);
-    expect(summary?.run.id).toBe("run-2");
-    expect(summary?.tone).toBe("failed");
-    expect(summary?.label).toContain("no capacity");
-  });
-
-  test("returns null with no runs and pending tone for queued runs", () => {
-    expect(summarizeLastRun([])).toBeNull();
-    expect(summarizeLastRun([taskRun({ status: "queued" })])?.tone).toBe("pending");
   });
 });
 
@@ -2711,14 +2702,7 @@ describe("GitHub repository resources", () => {
       });
     });
 
-    test("custom hosts, unattached drafts and other installations are left alone", () => {
-      const otherInstallation = githubRepository({
-        id: 5,
-        installationId: 999,
-        fullName: "other/lib",
-        name: "lib",
-        cloneUrl: "https://github.com/other/lib.git",
-      });
+    test("custom hosts and unattached drafts are left alone", () => {
       const state = {
         manualRepos: [
           {
@@ -2728,14 +2712,33 @@ describe("GitHub repository resources", () => {
             attached: true,
           },
           { id: 2, url: "https://github.com/Cloudgeni-ai/opengeni", ref: "main", attached: false },
-          { id: 3, url: "https://github.com/other/lib", ref: "main", attached: true },
         ],
+        selectedRepoIds: new Set([opengeni.id]),
+        selectedRepoRefs: { [opengeni.id]: "dev" },
+      };
+      expect(reconcileManualRepositoriesWithCatalog(state, [opengeni], true)).toBeNull();
+    });
+
+    test("a row from another installation joins the selection", () => {
+      const otherInstallation = githubRepository({
+        id: 5,
+        installationId: 999,
+        fullName: "other/lib",
+        name: "lib",
+        cloneUrl: "https://github.com/other/lib.git",
+      });
+      const state = {
+        manualRepos: [{ id: 3, url: "https://github.com/other/lib", ref: "main", attached: true }],
         selectedRepoIds: new Set([opengeni.id]),
         selectedRepoRefs: { [opengeni.id]: "dev" },
       };
       expect(
         reconcileManualRepositoriesWithCatalog(state, [opengeni, otherInstallation], true),
-      ).toBeNull();
+      ).toEqual({
+        manualRepos: [],
+        selectedRepoIds: new Set([opengeni.id, 5]),
+        selectedRepoRefs: { [opengeni.id]: "dev", 5: "main" },
+      });
     });
 
     test("a retained identity the ready catalog no longer contains is dropped", () => {
@@ -3103,31 +3106,6 @@ function scheduledTask(
     ...patch,
     authorityRevision: patch.authorityRevision ?? 1,
     executionDigest: patch.executionDigest ?? "a".repeat(64),
-  };
-}
-
-function taskRun(patch: Partial<ScheduledTaskRun> = {}): ScheduledTaskRun {
-  return {
-    id: "run-1",
-    accountId: "account-1",
-    workspaceId: "workspace-1",
-    taskId: "task-1",
-    status: "dispatched",
-    triggerType: "scheduled",
-    scheduledAt: null,
-    firedAt: "2026-06-11T08:00:00.000Z",
-    sessionId: null,
-    triggerEventId: null,
-    actionKind: "agent_turn",
-    knowledgeSyncRunId: null,
-    knowledgeSummary: null,
-    completedAt: null,
-    error: null,
-    createdAt: "2026-06-11T08:00:00.000Z",
-    updatedAt: "2026-06-11T08:00:00.000Z",
-    ...patch,
-    taskAuthorityRevision: patch.taskAuthorityRevision ?? null,
-    taskExecutionDigest: patch.taskExecutionDigest ?? null,
   };
 }
 

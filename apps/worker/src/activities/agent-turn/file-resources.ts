@@ -12,7 +12,7 @@ import {
 } from "../environment";
 import type { TurnActivityServices as ActivityServices } from "../types";
 import { createObjectStorage, type ObjectStorage } from "@opengeni/storage";
-import { CAPABILITY_DESCRIPTORS, resourceMountPath, type ResourceRef } from "@opengeni/contracts";
+import { resourceMountPath, type ResourceRef } from "@opengeni/contracts";
 
 export function filterUnmaterializedSandboxFileDownloads(
   downloads: SandboxFileDownload[],
@@ -180,32 +180,12 @@ export function requiresSignedFileResourceDownloads(
   settings: Settings,
   activeSandboxBackend: Settings["sandboxBackend"] = settings.sandboxBackend,
 ): boolean {
-  if (activeSandboxBackend === "none") {
-    return false;
-  }
-  // Later messages reuse the local session. The SDK refuses new mount entries
-  // on a live box, so deliver attachments as verified files in ordinary
-  // directories, including for the default local S3-compatible store.
-  if (activeSandboxBackend === "local") {
-    return true;
-  }
-  // A backend that cannot mount object storage at all (a Connected Machine, the
-  // compute fabric) ALWAYS receives file resources as pre-signed downloads.
-  // Otherwise the manifest would carry a mount entry the box never applies and
-  // the file would silently be missing from its mount path.
-  const bucketMount = CAPABILITY_DESCRIPTORS[activeSandboxBackend].bucketMount;
-  if (bucketMount === "none") {
-    return true;
-  }
-  // A native bucket-mount backend (modal) cannot mount Azure Blob entries, so it
-  // needs pre-signed downloads for that store. Keying on the descriptor (not the
-  // "modal" literal) keeps this correct as bucket-mount backends are added.
-  return (
-    (activeSandboxBackend === "docker" && settings.objectStorageBackend === "s3-compatible") ||
-    settings.objectStorageBackend === "aws-s3" ||
-    settings.objectStorageBackend === "gcs" ||
-    (bucketMount === "native" && settings.objectStorageBackend === "azure-blob")
-  );
+  // Every box receives attached files as verified, pre-signed downloads into
+  // ordinary directories, whatever its backend or object store. A file belongs
+  // to one turn while a box outlives turns (later turns resume it or restore it
+  // from its archive), and a mount entry is applied only when a box is created:
+  // a file attached to a later message would be missing from its path.
+  return activeSandboxBackend !== "none";
 }
 
 export function objectStorageForSandboxDownloads(

@@ -54,9 +54,10 @@ once that lookup has finished.
 `/workspaces/<id>/`: `sessions`, `agents`, `secrets`, `rigs`, `machines`,
 `computer-use`, `insights`, `priority`, `plugins`, `capabilities`,
 `schedules`, `automations`, `documents`, `memory`, `state`, `artifacts`,
-`settings`, `organization`, `files`, `playground`, `read-only-chats`, `inbox`,
-`sites`, and `meetings`; a session page also carries `session_id`.
-`capabilities`, `agents` and `priority` are redirects, so they appear only
+`settings`, `organization`, `files`, `playground`, `archived`,
+`read-only-chats`, `inbox`, `sites`, and `meetings`; a session page also
+carries `session_id`. `capabilities`, `agents`, `priority` and
+`read-only-chats` (the Archived page's old path) are redirects, so they appear only
 when an old link or bookmark opens them. Pages outside a workspace are matched by
 exact path and never carry an id: `home` (`/`, including the sign-in panel),
 `session-link`, `identity-link`, `checkout-return` (`/billing`),
@@ -85,6 +86,7 @@ as `action` only when it is one of the closed values in `analytics-actions.ts`:
 | `install_skill` | Install Skill (not Update Skill) |
 | `invite_member` | Send invitation in organization People |
 | `buy_credits` | Buy or add credits buttons and links |
+| `upgrade_plan` | Upgrade to Pro buttons and links on own-key refusals |
 | `connect_model` | Connect a model links |
 | `connect_codex`, `connect_supergrok`, `connect_ai_gateway`, `connect_openrouter`, `connect_opper` | Provider connect controls in settings and onboarding |
 
@@ -171,11 +173,13 @@ recorded failure code and closed markers, never from failure text:
 `provider_access`, `daily_limit`, `monthly_limit`, `provider_quota`,
 `rate_limited`, `provider_error`, `model_unavailable`, `codex_account`,
 `safety_refusal`, `sandbox`, `mcp`, `context_limit`, `connectivity`,
-`pre_start`, `other`. The first next step is reported as
+`pre_start`, `machine_access`, `other`. The first next step is reported as
 `turn_failure_action{failure_class, action}` with `action` one of `retry`,
 `switch_model` (another model chosen in the composer), `buy_credits`,
+`upgrade_plan` (Upgrade to Pro),
 `connect_model`, `new_session` (a labelled New session control),
-`send_message` (a new message sent from the composer), or `left` (best effort:
+`send_message` (a new message sent from the composer), `allow_machine`
+(the chat's machine allowed for it from the banner), or `left` (best effort:
 the banner went away without an action, the page was closed, or the tab stayed
 hidden for five minutes).
 
@@ -389,3 +393,45 @@ document has observed a chunk-load failure, any route failure it shows is
 presented as an update with Reload first, including the brief follow-on failure
 while the recovery reload is in flight. The raw error text is shown only in
 development builds; every build reports it, scrubbed, through the beacon above.
+
+## PostHog exceptions
+
+Where PostHog is configured and collection is allowed (the same consent as the
+events above), browser exceptions also reach PostHog Error Tracking as
+`$exception` events. `posthog-js` autocaptures uncaught errors and unhandled
+promise rejections (`capture_exceptions` in `src/lib/analytics.ts`, which
+overrides the project's autocapture setting; console errors are not captured).
+Errors React error boundaries catch never reach `window`, so the root's
+`onCaughtError` (`src/main.tsx`) hands them to
+`src/lib/caught-exception-analytics.ts`, which reports them with
+`exception_source: "react_boundary"`, at most ten per ten minutes. The SDK's
+exception autocapture code is bundled with the lazy analytics chunk
+(`posthog-js/dist/exception-autocapture`), because the page's script policy
+refuses PostHog's asset host.
+
+Every `$exception` event passes through `before_send`, which applies the
+general URL projection above (to `properties` and to the person properties
+`$set`/`$set_once` the SDK sends beside them, which carry the initial landing
+URLs) and then
+`src/lib/posthog-exception-scrubbing.ts`. What is kept: the exception type (a
+constructor-like name, otherwise `Error`), the mechanism (handled, synthetic,
+the SDK's mechanism name), stack frames as file, function, line and column, the
+severity, the bundle revision as `opengeni_revision`, and the content-free
+`page`/`section`/ID projection of the current route. What is removed: the
+message (`value` becomes `[redacted]`; `$exception_message` and
+`$exception_values` are dropped), source context lines, frame variables,
+exception steps, client fingerprints and any other exception property the SDK
+adds. Chrome puts the whole message into the stack and the SDK parses its
+second and later lines as frames, so a frame is kept only when it looks
+engine-rendered: an identifier-like function name, the SDK's `?` for an
+anonymous function, or none (a name with other spaces drops the frame), a line
+number, and a recognized location. Locations on
+the page's own origin keep the path of a script file, never a query or
+fragment; any other path, such as the page an inline script ran on, becomes
+`<origin>/<page>`. Another web origin becomes `<external>`, `data:` and `blob:`
+URLs keep only their scheme, browser-extension schemes keep their extension ID
+and script path, any other scheme drops the frame, and the only non-URL
+locations kept are `<anonymous>`, `native` and `[native code]`. PostHog groups issues from the
+kept type and frames. A
+projection that fails drops the event. Stale lazy-chunk failures, and every
+exception after one in the same document, are left to the first-party beacon.

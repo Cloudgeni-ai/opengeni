@@ -147,7 +147,7 @@ export const ManagedAuthLoginTransaction = /* @__PURE__ */ defineSchema(() =>
 export type ManagedAuthLoginTransaction = z.infer<typeof ManagedAuthLoginTransaction>;
 
 export const ManagedAuthSocialProvider = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["google", "github"]),
+  z.enum(["google", "github", "apple", "microsoft"]),
 );
 export type ManagedAuthSocialProvider = z.infer<typeof ManagedAuthSocialProvider>;
 
@@ -180,6 +180,8 @@ export const StartManagedAuthSocialTransactionRequest = /* @__PURE__ */ defineSc
     transactionId: primitives.uuid,
     provider: ManagedAuthSocialProvider,
     signupChallengeToken: z.string().max(2048).optional(),
+    /** Heedeo signup scoring token; ignored when not a string within bounds. */
+    heedeoToken: z.string().max(4096).optional().catch(undefined),
     /**
      * Optional untrusted first-touch campaign tokens, used only by the
      * content-free sign-up acquisition counter when this start creates a new
@@ -282,7 +284,11 @@ export const ManagedAuthSessionSetErrorCode = /* @__PURE__ */ defineSchema(() =>
     "api_contract_changed",
     "browser_session_set_required",
     "browser_session_set_unavailable",
+    // Email/password completion: the provider refused this sign-in. These are
+    // answers about the credentials or the account, never a server failure.
+    "email_not_verified",
     "generation_conflict",
+    "invalid_credentials",
     "invalid_browser_session_set_request",
     "invalid_transaction",
     "managed_authentication_required",
@@ -292,9 +298,12 @@ export const ManagedAuthSessionSetErrorCode = /* @__PURE__ */ defineSchema(() =>
     "origin_rejected",
     "login_transaction_rate_limited",
     "provider_route_blocked",
+    "sign_in_email_not_allowed",
+    "sign_in_refused",
     "slot_limit_reached",
     "slot_already_exists",
     "slot_unavailable",
+    "sso_required",
   ]),
 );
 export type ManagedAuthSessionSetErrorCode = z.infer<typeof ManagedAuthSessionSetErrorCode>;

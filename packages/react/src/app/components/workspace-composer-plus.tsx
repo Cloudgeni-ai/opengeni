@@ -10,7 +10,12 @@ import { userErrorText } from "../../ui/api-error";
 import { hasWorkspacePermission, isWorkspacePermissionDenied } from "../lib/permissions";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import { composerConnectorOptions } from "../lib/composer-connectors";
-import { capabilityReconnectPlan, connectionHealth } from "../lib/capabilities";
+import {
+  capabilityReconnectPlan,
+  connectionHealth,
+  loadConnectionHealthAccounts,
+  loadWorkspaceCapabilities,
+} from "../lib/capabilities";
 import { startMcpOAuthWithTimeout } from "../lib/mcp-oauth";
 import { usePage } from "../lib/navigation";
 
@@ -106,119 +111,124 @@ export function WorkspaceComposerPlus(
         : null;
   const deniedMessage =
     "Your workspace access doesn't allow connection discovery. Ask a workspace admin for connection access.";
-  const reload = useCallback(async () => {
-    const request = ++lifecycle.revision;
-    const generation = lifecycle.generation;
-    const liveScope = () =>
-      scope.current.client === client &&
-      scope.current.workspaceId === workspaceId &&
-      lifecycle.generation === generation;
-    const live = () => liveScope() && lifecycle.revision === request;
-    setLoading(true);
-    let denied = false;
-    try {
-      const connectionLoad = (
-        canReadConnections === true
-          ? client.listConnections(workspaceId).then(
-              (connections) => ({ connections, denied: false }),
-              (failure: unknown) => ({
-                connections: null,
-                denied: isWorkspacePermissionDenied(failure),
-              }),
-            )
-          : Promise.resolve({ connections: null, denied: canReadConnections === false })
-      ).then((result) => {
-        if (
-          liveScope() &&
-          result.denied &&
-          request > lifecycle.successfulConnectionsRevision &&
-          request > lifecycle.deniedConnectionsRevision
-        ) {
-          lifecycle.deniedConnectionsRevision = request;
-          denied = true;
-          cacheConnectorCatalog(client, workspaceId, null);
-          // A failed catalog refresh must not leave the prior account rows visible.
-          setCatalog((previous) =>
-            previous?.client === client &&
-            previous.workspaceId === workspaceId &&
-            previous.epoch === generation
-              ? { ...previous, connections: null }
-              : previous,
-          );
-          setError(deniedMessage);
-        } else if (
-          liveScope() &&
-          result.connections !== null &&
-          request > lifecycle.deniedConnectionsRevision &&
-          request > lifecycle.successfulConnectionsRevision
-        ) {
-          lifecycle.successfulConnectionsRevision = request;
-          setCatalog((previous) =>
-            previous?.client === client &&
-            previous.workspaceId === workspaceId &&
-            previous.epoch === generation
-              ? { ...previous, connections: result.connections }
-              : previous,
-          );
-          setError((previous) => (previous === deniedMessage ? null : previous));
-        }
-        return result;
-      });
-      const [result, connectionResult] = await Promise.all([
-        client.listCapabilities(workspaceId),
-        connectionLoad,
-      ]);
-      if (!live()) return;
-      const accessDenied =
-        lifecycle.deniedConnectionsRevision > lifecycle.successfulConnectionsRevision;
-      setCatalog((previous) => {
-        const next = {
-          client,
-          workspaceId,
-          epoch: generation,
-          items: result.items,
-          connections: accessDenied
-            ? null
-            : (connectionResult.connections ??
-              (previous?.client === client &&
+  const reload = useCallback(
+    async (reuseRecent = false) => {
+      const request = ++lifecycle.revision;
+      const generation = lifecycle.generation;
+      const liveScope = () =>
+        scope.current.client === client &&
+        scope.current.workspaceId === workspaceId &&
+        lifecycle.generation === generation;
+      const live = () => liveScope() && lifecycle.revision === request;
+      setLoading(true);
+      let denied = false;
+      try {
+        const connectionLoad = (
+          canReadConnections === true
+            ? // Health reads the account inventory the tool runtime resolves.
+              loadConnectionHealthAccounts(client, workspaceId, { reuseRecent }).then(
+                (connections) => ({ connections, denied: false }),
+                (failure: unknown) => ({
+                  connections: null,
+                  denied: isWorkspacePermissionDenied(failure),
+                }),
+              )
+            : Promise.resolve({ connections: null, denied: canReadConnections === false })
+        ).then((result) => {
+          if (
+            liveScope() &&
+            result.denied &&
+            request > lifecycle.successfulConnectionsRevision &&
+            request > lifecycle.deniedConnectionsRevision
+          ) {
+            lifecycle.deniedConnectionsRevision = request;
+            denied = true;
+            cacheConnectorCatalog(client, workspaceId, null);
+            // A failed catalog refresh must not leave the prior account rows visible.
+            setCatalog((previous) =>
+              previous?.client === client &&
               previous.workspaceId === workspaceId &&
               previous.epoch === generation
-                ? previous.connections
-                : null)),
-        };
-        cacheConnectorCatalog(
-          client,
-          workspaceId,
-          accessDenied || canReadConnections !== true
-            ? null
-            : { items: next.items, connections: next.connections },
-        );
-        return next;
-      });
-      setError(
-        accessDenied
-          ? deniedMessage
-          : canReadConnections === null
-            ? null
-            : connectionResult.connections === null
-              ? "Connection status couldn't be checked. Open Capabilities to check the connection."
-              : null,
-      );
-    } catch (failure) {
-      if (live())
+                ? { ...previous, connections: null }
+                : previous,
+            );
+            setError(deniedMessage);
+          } else if (
+            liveScope() &&
+            result.connections !== null &&
+            request > lifecycle.deniedConnectionsRevision &&
+            request > lifecycle.successfulConnectionsRevision
+          ) {
+            lifecycle.successfulConnectionsRevision = request;
+            setCatalog((previous) =>
+              previous?.client === client &&
+              previous.workspaceId === workspaceId &&
+              previous.epoch === generation
+                ? { ...previous, connections: result.connections }
+                : previous,
+            );
+            setError((previous) => (previous === deniedMessage ? null : previous));
+          }
+          return result;
+        });
+        const [result, connectionResult] = await Promise.all([
+          loadWorkspaceCapabilities(client, workspaceId, { reuseRecent }),
+          connectionLoad,
+        ]);
+        if (!live()) return;
+        const accessDenied =
+          lifecycle.deniedConnectionsRevision > lifecycle.successfulConnectionsRevision;
+        setCatalog((previous) => {
+          const next = {
+            client,
+            workspaceId,
+            epoch: generation,
+            items: result.items,
+            connections: accessDenied
+              ? null
+              : (connectionResult.connections ??
+                (previous?.client === client &&
+                previous.workspaceId === workspaceId &&
+                previous.epoch === generation
+                  ? previous.connections
+                  : null)),
+          };
+          cacheConnectorCatalog(
+            client,
+            workspaceId,
+            accessDenied || canReadConnections !== true
+              ? null
+              : { items: next.items, connections: next.connections },
+          );
+          return next;
+        });
         setError(
-          denied || lifecycle.deniedConnectionsRevision > lifecycle.successfulConnectionsRevision
+          accessDenied
             ? deniedMessage
-            : `Couldn't load connectors. ${userErrorText(failure, "Try again.")}`,
+            : canReadConnections === null
+              ? null
+              : connectionResult.connections === null
+                ? "Connection status couldn't be checked. Open Capabilities to check the connection."
+                : null,
         );
-    } finally {
-      if (live()) setLoading(false);
-    }
-  }, [client, workspaceId, lifecycle, canReadConnections]);
+      } catch (failure) {
+        if (live())
+          setError(
+            denied || lifecycle.deniedConnectionsRevision > lifecycle.successfulConnectionsRevision
+              ? deniedMessage
+              : `Couldn't load connectors. ${userErrorText(failure, "Try again.")}`,
+          );
+      } finally {
+        if (live()) setLoading(false);
+      }
+    },
+    [client, workspaceId, lifecycle, canReadConnections],
+  );
   useEffect(() => {
     setError(null);
     setBusyId(null);
-    void reload();
+    // On mount, the workspace tool list's catalog read a moment ago will do.
+    void reload(true);
     const onFocus = () => {
       void reload();
       void refreshRuntime.current(workspaceId);
@@ -242,6 +252,7 @@ export function WorkspaceComposerPlus(
       "connectionId",
       "providerDomain",
       "ownership",
+      "capability",
       "stage",
       "reason",
     ])
@@ -266,12 +277,15 @@ export function WorkspaceComposerPlus(
       `/workspaces/${encodeURIComponent(workspaceId)}/plugins${item ? `?suggested_capability=${encodeURIComponent(item.id)}` : ""}`,
     );
   };
-  const reconnect = async (serverId: string) => {
+  const reconnect = async (serverId: string, account?: ConnectionMetadata) => {
     const generation = lifecycle.generation;
     const deniedRevision = lifecycle.deniedConnectionsRevision;
     const item = current?.items.find((candidate) => candidate.runtime.mcpServerId === serverId);
+    // A named account (a pick that stopped working) reconnects that account.
     const health = item
-      ? connectionHealth(item, current?.connections ?? [], current?.connections !== null)
+      ? account
+        ? connectionHealth(item, [account], true)
+        : connectionHealth(item, current?.connections ?? [], current?.connections !== null)
       : null;
     const plan = item && health ? capabilityReconnectPlan(item, health) : null;
     // Reuse a surviving OAuth connection. A missing credential or API key uses
@@ -286,17 +300,22 @@ export function WorkspaceComposerPlus(
     try {
       const returnUrl = new URL(page.href());
       returnUrl.searchParams.set("composer_connector", item.id);
-      const response = await startMcpOAuthWithTimeout(client, workspaceId, {
-        connectionId,
-        ownership: plan.ownership,
-        ...((item.mcpUrl ?? item.endpointUrl)
-          ? { mcpUrl: (item.mcpUrl ?? item.endpointUrl)! }
-          : {}),
-        ...(item.connectionRef?.providerDomain
-          ? { providerDomain: item.connectionRef.providerDomain }
-          : {}),
-        returnPath: returnUrl.pathname + returnUrl.search,
-      });
+      // A personal account can come from another workspace, which owns its row.
+      const response = await startMcpOAuthWithTimeout(
+        client,
+        plan.connectionWorkspaceId ?? workspaceId,
+        {
+          connectionId,
+          ownership: plan.ownership,
+          ...((item.mcpUrl ?? item.endpointUrl)
+            ? { mcpUrl: (item.mcpUrl ?? item.endpointUrl)! }
+            : {}),
+          ...(item.connectionRef?.providerDomain
+            ? { providerDomain: item.connectionRef.providerDomain }
+            : {}),
+          returnPath: returnUrl.pathname + returnUrl.search,
+        },
+      );
       if (
         scope.current.client !== client ||
         scope.current.workspaceId !== workspaceId ||
@@ -342,7 +361,7 @@ export function WorkspaceComposerPlus(
       )}
       connectorActions={{
         ...props.connectorActions,
-        onReconnect: (id) => void reconnect(id),
+        onReconnect: (id, account) => void reconnect(id, account),
         // Rows already on screen refresh in place; only a first load shows rows loading.
         loading: loading && !current,
         error: canReadConnections === false ? deniedMessage : current ? error : null,

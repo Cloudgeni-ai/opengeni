@@ -1,6 +1,27 @@
-import { createKnowledgeSourceAttemptTools } from "./knowledge-source-tools";
+import { agentCanUseFor, withAgentCanUse } from "./agent-can-use";
+import { publishStartupProgress } from "./model-usage";
 import { userSetupCardPoster } from "./user-setup-card";
 import { withAppActionConfirmation } from "./app-action-confirmation";
+import {
+  githubRepositoryAttachUri,
+  withRepositoryAttachApproval,
+} from "./repository-attach-approval";
+import {
+  PERSONAL_SLACK_SEND_TOOL_NAME,
+  personalSlackSendTargets,
+  slackBotSendHasPerson,
+  strictestDecision,
+  withSlackBotSendApproval,
+} from "./slack-bot-send-approval";
+import {
+  firstPartyToolsForAttendance,
+  sessionStartedUnattended,
+  sessionUnattendedNow,
+} from "./unattended";
+import {
+  resolveAppActionTargets,
+  savedAppActionApprovalCard,
+} from "@opengeni/db/app-action-targets";
 import {
   resolveInitiatingHuman,
   buildSlackApiRateLimiter,
@@ -15,11 +36,22 @@ import {
   prepareConnectorActionApproval,
   recordUsageEvent,
   previewConnectorActionApproval,
+  getSessionAgentChain,
+  readPreparedBotMessage,
+  resolveAttemptConnectorToolDecision,
+  getSessionChainRoot,
+  getSessionRepositoryMembershipForAuthority,
+  sessionRepositoryRemoved,
   resolveSessionAppActionAuthority,
   namedSubjectHasLiveWorkspaceAuthority,
   updateSessionTitleWithEvent,
   subscriptionCoreCodexAppsRequestAuth,
   getSessionTitleOperation,
+  listSandboxGroupRepositoryResources,
+  settleSessionRepositoryCleanup,
+  sessionHasToolRouterHistory,
+  settleSessionFirstRequestToolsRevision,
+  recordNangoUsageEvent,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -32,7 +64,9 @@ import {
   createFirstPartyInteractionRequestTargetReader,
   mcpToolDisplayMetadata,
   sideFeatureRouteRunnable,
+  skillInstructionsBody,
   toolFamilyForCatalogIdentity,
+  type StoredToolResultReaders,
 } from "@opengeni/runtime";
 import { connectionTokenResolverForTurn } from "../mcp-credentials";
 import {
@@ -46,6 +80,7 @@ import { createMcpOperationReadStore } from "../mcp-operation-store";
 import { createMcpOperationObserverResolver } from "../mcp-operation-observer";
 import { readMcpOperation } from "../mcp-operation-reader";
 import { createOperationReadAttemptToolDefinition } from "./mcp-operation-read-tool";
+import { createToolResultReadAttemptToolDefinition } from "./tool-result-read-tool";
 import { buildGitHubRestMcpForTurn } from "../../github-rest-mcp";
 import { materializeConnectorAttachmentsInChannel } from "../connector-attachments";
 import {
@@ -56,14 +91,13 @@ import {
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import {
   allowedFirstPartyMcpToolsForSession,
-  environmentsEncryptionKeyBytes,
   resolveSessionFirstPartyMcpTools,
   type Settings,
 } from "@opengeni/config";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import { mergeResourceRefs } from "../common";
 import {
-  workspaceSessionToolPolicyDefaultServerIds,
+  workspaceSessionToolPolicyDefaultServers,
   buildApiIntegrationMcpServers,
   resolveCatalogSettings,
   resolveWorkspaceModelSelection,
@@ -75,6 +109,19 @@ import {
   hasPermission,
   requireExplicitPermissionDelegation,
   createWebSearchBilling,
+  pendingSessionRepositoryCleanup,
+  withoutRemovedRepositories,
+  connectionReconnectDay,
+  connectionsNeedingReconnectFor,
+  listConnectionsNeedingReconnect,
+  nangoBackendsFor,
+  postConnectionNeedsReauthNotice,
+  connectionNeedsReauthNoticeKey,
+  connectedCommandOutputLook,
+  addSessionLink,
+  agentToolPermissionSetsForEnforcement,
+  serviceConnectionCredentialReferences,
+  type ConnectionNeedingReconnect,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
@@ -84,22 +131,37 @@ import {
   recordToolPreparationPhase,
   recordTurnStartupPhase,
 } from "../../observability-metrics";
-import { ToolResultSpill } from "./tool-result-spill";
+import { ToolResultStore } from "./tool-result-store";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { promptToolAvailabilityForTurn } from "./prompt-tool-availability";
+import { turnToolRouterExpected } from "./tool-router-expectation";
 import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { decisionModelProcessingResidency, videoGenerationRoute } from "./side-feature-gates";
 import {
+  connectionCardNotice,
   bundledSkillSelectionForAgentConfig,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   resolveAgentToolFamilies,
+  TOOL_RESULT_READ_TOOL_NAME,
+  toolResultReaderInEveryRequest,
+  type AgentLearningDefaults,
   type ResourceRef,
   type Permission,
   type ToolAuthNeededPayload,
+  sessionSlackAgent,
 } from "@opengeni/contracts";
 
-import { rollingSafeToolAuthNeededPayload, shouldPublishToolAuthNeededForTurn } from "./admission";
-import { unavailableMcpOperationalContext } from "./errors";
+import {
+  createToolAuthNeededCardLedger,
+  rollingSafeToolAuthNeededPayload,
+  shouldPublishToolAuthNeededForTurn,
+} from "./admission";
+import {
+  unavailableMcpConnectorReasonText,
+  unavailableMcpOperationalContext,
+  type McpConnectorAccountNeedingReconnect,
+  type UnavailableMcpConnector,
+} from "./errors";
 import { runtimeResourcesForTurn } from "./file-resources";
 import { waitForTurnOperation } from "./sandbox-provision";
 import { shouldDeferNonEagerToolPreparation } from "./tool-policy";
@@ -121,6 +183,11 @@ import {
 } from "./session-title";
 import { resolveTurnSandboxAccess } from "./turn-sandbox-access";
 import { createListModelsAttemptToolDefinition } from "./list-models";
+import {
+  createPrivacyFactsAttemptToolDefinition,
+  loadPrivacyFactsLive,
+  privacyFactsRouteForTurn,
+} from "./privacy-facts";
 import { createRefreshCredentialsAttemptToolDefinition } from "./refresh-credentials";
 import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "./code-search";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "./web-search";
@@ -132,16 +199,14 @@ import {
 import { loadConfiguredBundledSkills } from "./skill-selection";
 import { guardSkillFilesystem } from "./skill-transfer";
 import { turnCredentialRestriction } from "./credential-restriction";
-import {
-  attemptSecretResolver,
-  secretsCapabilityEnabled,
-  type AttemptVaultAccess,
-} from "./secret-resolver";
-import {
-  attachSessionTreeSecretValues,
-  attachTaskVaultSecretCapture,
-  currentAttemptSecretValues,
-} from "./secret-values";
+import { attemptSecretResolver, type AttemptVaultAccess } from "./secret-resolver";
+
+/**
+ * The largest personal SKILL.md the Skill index reads for showing in full: a
+ * description of up to 1,024 characters plus a body within the index's own
+ * inline bound. Larger Skills are never transferred just to build the index.
+ */
+const PERSONAL_SKILL_MARKDOWN_MAX_BYTES = 8 * 1024;
 
 /** A linked turn's immutable policy must survive array and token boundaries. */
 export function linkedTurnFirstPartyPermissions(
@@ -172,11 +237,6 @@ export type PrepareTurnToolRuntimeDeps = {
   independentSessionTitles?: boolean;
   /** Connected-vault providers and the shared read budget for this attempt. */
   vaultAccess: AttemptVaultAccess;
-  fetchKnowledgeSource?:
-    | ((
-        input: import("../types").RunKnowledgeSourceSyncBatchInput,
-      ) => Promise<import("../types").RunKnowledgeSourceSyncBatchResult>)
-    | undefined;
   input: RunAgentTurnInput;
   catalogSourceSettings: Settings;
   db: ActivityServices["db"];
@@ -189,7 +249,7 @@ export type PrepareTurnToolRuntimeDeps = {
   attempt: AttemptIdentityState;
   sandboxState: SandboxRuntimeState;
   media: ReturnType<typeof createTurnMediaArtifacts>;
-  toolResultSpill: ToolResultSpill;
+  toolResultStore: ToolResultStore;
   turn: ClaimTurnOk["turn"];
   session: ClaimTurnOk["session"];
   fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
@@ -204,7 +264,11 @@ export type PrepareTurnToolRuntimeDeps = {
   lazyToolTransport: GovernanceModelOk["lazyToolTransport"];
   /** The workspace allows Opengeni credits; paid web tools are omitted when not. */
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
+  /** Hosted paid tools would run on Opengeni's bill; provider web tools replace hosted search. */
+  hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
   turnTools: ReturnType<typeof withFirstPartyTools>;
+  /** Configured connectors the tool policy already left out of this turn. */
+  unavailableMcpConnectors: PrepareTurnToolPolicyOk["unavailableMcpConnectors"];
   connectionScope: { accountId: string; workspaceId: string };
   sandboxArtifactRuntime: ReturnType<typeof sandboxArtifactRuntimeAdmission>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
@@ -226,18 +290,54 @@ export type PrepareTurnToolRuntimeDeps = {
   /** Present when this turn resolves host-managed run credentials. */
   runCredentialRenewals?: RenewalState | undefined;
   runMcpCredentials?: RunMcpCredentials;
+  /** The accepted turn's frozen effective learning modes (instructions rendering only). */
+  learningModes?: AgentLearningDefaults | undefined;
 };
 
 export async function prepareTurnToolPolicy(deps: PrepareTurnToolPolicyDeps) {
   const { input, db, turn, session, fileAuthoritySubjectId, capabilitySettings, runSettings } =
     deps;
 
-  const turnResources = mergeResourceRefs(session.resources, turn.resources);
+  // A repository a person removed from the chat stays out of every later
+  // turn: a turn queued before the removal never restores it from its own
+  // resource snapshot. The record lasts until a person attaches it again.
+  const turnResources = withoutRemovedRepositories(
+    mergeResourceRefs(session.resources, turn.resources),
+    session,
+  );
   // Repositories remain durable workspace inputs. File attachments do not:
   // only files attached to this exact turn enter the sandbox manifest and
   // eager materialization path. Historical file ids remain in canonical
   // history/session metadata and are recoverable through the Files MCP.
-  const runtimeResources = runtimeResourcesForTurn(session.resources, turn.resources);
+  const runtimeResources = withoutRemovedRepositories(
+    runtimeResourcesForTurn(session.resources, turn.resources),
+    session,
+  );
+  // The folders and credential bindings of newly removed repositories are
+  // removed from the sandbox before the agent runs. Child sessions share
+  // their parent's box by default: the cleanup keeps any folder or binding
+  // another session in the box still uses.
+  const pendingCleanup = pendingSessionRepositoryCleanup(session);
+  const repositoryRemoval =
+    pendingCleanup.length > 0
+      ? {
+          removed: pendingCleanup.map((entry) => entry.resource),
+          retained: await listSandboxGroupRepositoryResources(
+            db,
+            input.workspaceId,
+            session.sandboxGroupId,
+            input.sessionId,
+          ),
+          // Settles exactly these removals; a later removal stays pending.
+          onCleaned: async () =>
+            await settleSessionRepositoryCleanup(
+              db,
+              input.workspaceId,
+              input.sessionId,
+              pendingCleanup.map((entry) => entry.id),
+            ),
+        }
+      : null;
   // Attach the first-party MCP server to EVERY turn, regardless of how/when
   // the session was created (API, scheduled task, or a pre-existing session
   // whose stored tools predate this). The server registration is then
@@ -247,24 +347,22 @@ export async function prepareTurnToolPolicy(deps: PrepareTurnToolPolicyDeps) {
   // sessions follow the current configured MCP set,
   // while explicit, inherited-fixed, and legacy sessions remain narrowed
   // to their stored materialized allow-list.
+  const scheduledMcpServerIds = scheduledTurnMcpServerIds(turn);
+  const workspaceDefaults =
+    scheduledMcpServerIds === null && session.toolPolicy.mode === "workspace_default"
+      ? await workspaceSessionToolPolicyDefaultServers(
+          db,
+          input.workspaceId,
+          capabilitySettings,
+          fileAuthoritySubjectId ?? undefined,
+        )
+      : [];
   const resolvedToolPolicy = resolveTurnToolPolicy({
     toolPolicy: session.toolPolicy,
     session,
     turn,
     availableMcpServerIds: runSettings.mcpServers.map((server) => server.id),
-    defaultMcpServerIds:
-      scheduledTurnMcpServerIds(turn) === null && session.toolPolicy.mode === "workspace_default"
-        ? await workspaceSessionToolPolicyDefaultServerIds(
-            db,
-            input.workspaceId,
-            capabilitySettings,
-            fileAuthoritySubjectId ?? undefined,
-          )
-        : [],
-  });
-  const mcpAvailabilityNote = unavailableMcpOperationalContext({
-    droppedIds: resolvedToolPolicy.effectivePolicy.droppedIds,
-    droppedCount: resolvedToolPolicy.effectivePolicy.counts.dropped,
+    defaultMcpServerIds: workspaceDefaults.map((server) => server.id),
   });
   const families = resolveAgentToolFamilies(session.agent, {
     productServerIds: new Set([
@@ -277,6 +375,15 @@ export async function prepareTurnToolPolicy(deps: PrepareTurnToolPolicyDeps) {
   const effectivePolicyTools = resolvedToolPolicy.toolRefs.filter(
     (tool) => tool.kind !== "mcp" || families.allowsMcpServer(tool.id),
   );
+  const unavailableMcpConnectors = unavailableMcpConnectorsForPolicy({
+    session,
+    scheduledMcpServerIds,
+    workspaceDefaults,
+    availableMcpServerIds: runSettings.mcpServers.map((server) => server.id),
+    droppedIds: resolvedToolPolicy.effectivePolicy.droppedIds,
+    droppedCount: resolvedToolPolicy.effectivePolicy.counts.dropped,
+    allowsMcpServer: (id) => families.allowsMcpServer(id),
+  });
   const turnTools = withFirstPartyTools(runSettings, effectivePolicyTools);
   // Nothing user-defined is injected into the sandbox environment. User
   // secrets reach a command only through `{{secret:…}}` references resolved at
@@ -288,10 +395,155 @@ export async function prepareTurnToolPolicy(deps: PrepareTurnToolPolicyDeps) {
   return {
     turnResources,
     runtimeResources,
-    mcpAvailabilityNote,
+    repositoryRemoval,
+    unavailableMcpConnectors,
     turnTools,
     connectionScope,
   };
+}
+
+/** Opengeni's own servers are not connectors a person configures. */
+const BUILT_IN_SESSION_MCP_SERVER_IDS = new Set(["opengeni", "files", "docs"]);
+
+/**
+ * The connectors connected for this turn: selected MCP connectors that were
+ * not left out, and the API integrations whose accounts this turn routes. The
+ * availability notice names them beside the connectors it runs without, so a
+ * connector whose tools wait behind tool search is not taken for an
+ * unavailable one with a similar name. Left out: connectors already reported
+ * unavailable, selections narrowed to no tools, and connectors whose every
+ * routed account stopped working (the notice lists those for reconnecting).
+ * Tools are listed after this, so a connector here can still fail to connect.
+ */
+export function connectedMcpConnectors(input: {
+  servers: readonly { id: string; name?: string | null | undefined }[];
+  tools: readonly { id: string; allowedTools?: readonly string[] | undefined }[];
+  unavailableIds: Iterable<string>;
+  bindings: readonly { canonicalServerId: string; connectionId: string }[] | null | undefined;
+  apiIntegrations: readonly {
+    serverId: string;
+    name: string;
+    connectionRef?: { connectionId?: string | null | undefined } | null | undefined;
+  }[];
+  brokenConnectionIds: ReadonlySet<string>;
+}): { id: string; name: string }[] {
+  const selected = new Map<string, boolean>();
+  for (const tool of input.tools) {
+    const hasTools = tool.allowedTools === undefined || tool.allowedTools.length > 0;
+    selected.set(tool.id, (selected.get(tool.id) ?? false) || hasTools);
+  }
+  const unavailable = new Set(input.unavailableIds);
+  const allBroken = (connectionIds: readonly (string | null | undefined)[]) =>
+    connectionIds.length > 0 &&
+    connectionIds.every((id) => typeof id === "string" && input.brokenConnectionIds.has(id));
+  const connectors: { id: string; name: string }[] = [];
+  for (const server of input.servers) {
+    if (
+      !selected.get(server.id) ||
+      unavailable.has(server.id) ||
+      BUILT_IN_SESSION_MCP_SERVER_IDS.has(server.id)
+    )
+      continue;
+    const routed = (input.bindings ?? [])
+      .filter((binding) => binding.canonicalServerId === server.id)
+      .map((binding) => binding.connectionId);
+    if (allBroken(routed)) continue;
+    connectors.push({ id: server.id, name: server.name ?? server.id });
+  }
+  // Routes of one integration share its name; it is connected while one works.
+  const integrations = new Map<string, { id: string; connectionIds: (string | null)[] }>();
+  for (const integration of input.apiIntegrations) {
+    if (!selected.get(integration.serverId) || unavailable.has(integration.serverId)) continue;
+    const entry = integrations.get(integration.name) ?? {
+      id: integration.serverId,
+      connectionIds: [],
+    };
+    entry.connectionIds.push(
+      integration.connectionRef ? (integration.connectionRef.connectionId ?? null) : null,
+    );
+    integrations.set(integration.name, entry);
+  }
+  for (const [name, entry] of integrations) {
+    if (allBroken(entry.connectionIds)) continue;
+    connectors.push({ id: entry.id, name });
+  }
+  return connectors;
+}
+
+/**
+ * Configured connectors the tool policy leaves out of this turn because they
+ * are not in its registry: a selected connector that is gone (`droppedIds`),
+ * and a workspace default (or a scheduled run's frozen connector) that this
+ * turn's registry lacks although it is configured for the chat. The second
+ * used to vanish without a word, because defaults absent from the registry
+ * never entered the effective selection. Connectors the agent configuration
+ * itself does not allow are not reported: they were never meant to be here.
+ */
+export function unavailableMcpConnectorsForPolicy(input: {
+  session: Pick<ClaimTurnOk["session"], "toolPolicy" | "mcpServers">;
+  scheduledMcpServerIds: readonly string[] | null;
+  workspaceDefaults: readonly { id: string; name: string | undefined }[];
+  availableMcpServerIds: readonly string[];
+  droppedIds: readonly string[];
+  droppedCount: number;
+  allowsMcpServer: (id: string) => boolean;
+}): { connectors: UnavailableMcpConnector[]; omittedCount: number } {
+  const available = new Set(input.availableMcpServerIds);
+  const names = new Map<string, string | undefined>([
+    ...input.workspaceDefaults.map((server) => [server.id, server.name] as const),
+    ...input.session.mcpServers.map((server) => [server.id, server.name ?? undefined] as const),
+  ]);
+  const policy = input.session.toolPolicy;
+  const excluded = new Set(policy.mode === "workspace_default" ? policy.excludedMcpServerIds : []);
+  const missingDefaults =
+    policy.mode === "workspace_default"
+      ? (input.scheduledMcpServerIds ?? input.workspaceDefaults.map((server) => server.id)).filter(
+          (id) => !available.has(id) && !excluded.has(id),
+        )
+      : [];
+  const connectors = new Map<string, UnavailableMcpConnector>();
+  for (const id of [...input.droppedIds, ...missingDefaults]) {
+    if (BUILT_IN_SESSION_MCP_SERVER_IDS.has(id) || !input.allowsMcpServer(id)) continue;
+    connectors.set(id, { id, name: names.get(id), reason: "not_available" });
+  }
+  return {
+    connectors: [...connectors.values()],
+    omittedCount: Math.max(0, input.droppedCount - input.droppedIds.length),
+  };
+}
+
+/**
+ * Pair this chat's connection-backed connectors with the accounts of theirs
+ * that stopped working. Matched by provider: a connector's address can be a
+ * bridge to the same provider rather than the endpoint it was connected for.
+ */
+export function mcpAccountsNeedingReconnect(
+  servers: readonly {
+    id: string;
+    name?: string | undefined;
+    connectionRef?: { providerDomain: string } | undefined;
+  }[],
+  inventory: readonly ConnectionNeedingReconnect[],
+): McpConnectorAccountNeedingReconnect[] {
+  const accounts: McpConnectorAccountNeedingReconnect[] = [];
+  const seen = new Set<string>();
+  for (const server of servers) {
+    if (!server.connectionRef) continue;
+    for (const connection of connectionsNeedingReconnectFor(inventory, {
+      providerDomain: server.connectionRef.providerDomain,
+    })) {
+      if (seen.has(connection.connectionId)) continue;
+      seen.add(connection.connectionId);
+      accounts.push({
+        connector: { id: server.id, name: server.name },
+        account: connection.account,
+        ownership: connection.ownership,
+        stoppedWorkingOn: connectionReconnectDay(connection.since),
+        reconnectHere: connection.addedHere,
+      });
+    }
+  }
+  return accounts;
 }
 
 export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
@@ -307,7 +559,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     attempt,
     sandboxState,
     media,
-    toolResultSpill,
+    toolResultStore,
     turn,
     session,
     installedApiIntegrations,
@@ -319,6 +571,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     resolvedModel,
     lazyToolTransport,
     workspaceCreditModelsAllowed,
+    hostedToolsBillCredits,
     turnTools: canonicalTurnTools,
     sandboxArtifactRuntime,
     activeSandboxBackend,
@@ -332,6 +585,15 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     throwIfWorkerShuttingDown,
     throwIfTurnCancelled,
   } = deps;
+  // One reader per command for the whole attempt: each look continues from
+  // the last instead of replaying everything again.
+  const lookAtLedgerCommand = bus
+    ? connectedCommandOutputLook(db, bus, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+      })
+    : undefined;
 
   const accountRoutes = expandMcpAccountRoutes({
     settings: canonicalRunSettings,
@@ -341,12 +603,56 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   });
   const runSettings = accountRoutes.settings;
   const turnTools = accountRoutes.tools;
+  // Every configured connector this turn runs without, named with its reason:
+  // the policy's registry gaps, and connectors with no usable accepted account.
+  const unavailableMcpConnectors: UnavailableMcpConnector[] = [
+    ...deps.unavailableMcpConnectors.connectors,
+    ...accountRoutes.unavailable,
+  ];
+  // Accounts of this chat's connectors that were connected but stopped
+  // working, so the model can say so plainly and offer to reconnect them.
+  const connectionBackedServers = canonicalRunSettings.mcpServers.filter(
+    (server) => server.connectionRef,
+  );
+  const apiIntegrations = expandApiIntegrationAccountRoutes({
+    integrations: installedApiIntegrations,
+    bindings: turn.mcpAccountBindings,
+    tools: turnTools,
+  });
+  const brokenConnections =
+    connectionBackedServers.length === 0 &&
+    !apiIntegrations.some((integration) => integration.connectionRef?.connectionId)
+      ? []
+      : await listConnectionsNeedingReconnect(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          subjectId: turn.initiatingHumanSubjectId ?? null,
+          integrationBackends: await nangoBackendsFor(db, runSettings),
+        }).catch((error: unknown) => {
+          observability.warn("Connections needing reconnect were not read", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        });
+  const needsReconnect =
+    connectionBackedServers.length === 0
+      ? []
+      : mcpAccountsNeedingReconnect(connectionBackedServers, brokenConnections);
+  // Tool discovery reports the same connectors beside runtime failures.
+  const preparationUnavailableMcpServers = new Map(
+    unavailableMcpConnectors.map((connector) => [
+      connector.id,
+      `not loaded this turn: ${unavailableMcpConnectorReasonText(connector.reason)}`,
+    ]),
+  );
   const credentialRestriction = turnCredentialRestriction(turnExecutionPolicy, session.metadata);
   const toolContextPreparationStartedAt = performance.now();
   throwIfWorkerShuttingDown();
   throwIfTurnCancelled();
   // Connection credentials and the optional Apps credential are resolved
   // independently. Inference auth is never an Apps fallback.
+  // Accounts this turn told the person stopped working (see below).
+  const reauthNoticed = new Set<string>();
   const rawResolveCredential = connectionTokenResolverForTurn({
     db,
     settings: runSettings,
@@ -358,6 +664,23 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     sessionId: input.sessionId,
     attemptId: input.attemptId,
     turn,
+    // The owner hears once, on their inbox and phone, that it stopped working.
+    onConnectionNeedsReauth: (broken) => {
+      if (broken.use?.sessionId === input.sessionId) reauthNoticed.add(broken.connectionId);
+      return postConnectionNeedsReauthNotice({ db, bus, observability }, broken);
+    },
+    // A shared service connection's key resolves with the connection's own
+    // vault reach, never the turn's or its person's.
+    resolveCredentialReferences: (() => {
+      // Hosts without vault access wiring resolve from hosted vaults only.
+      const serviceProviders = (deps.vaultAccess as AttemptVaultAccess | undefined)
+        ?.serviceProviders;
+      return serviceConnectionCredentialReferences({
+        db,
+        settings: runSettings,
+        ...(serviceProviders ? { providers: () => serviceProviders } : {}),
+      });
+    })(),
   });
   const personalConnectionDelegations = turn.personalConnectionDelegations;
   const delegatedMembershipChecks = new Map<string, Promise<boolean>>();
@@ -394,29 +717,39 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       subjectId: turn.initiator.subjectId,
     },
   } as const;
+  // One card per missing access in a turn: repeats reuse the posted card.
+  const authNeededCards = createToolAuthNeededCardLedger();
   const publishToolAuthNeeded = async (payload: ToolAuthNeededPayload): Promise<void> => {
     if (!shouldPublishToolAuthNeededForTurn(payload, trigger, turn)) {
       return;
     }
-    await eventing.publish!(
-      [
-        {
-          type: "tool.auth_needed",
-          payload: rollingSafeToolAuthNeededPayload(
-            accountRouteAuthNeededPayload(payload, turn.mcpAccountBindings),
-          ),
-        },
-      ],
-      true,
-    );
+    await authNeededCards.post(payload, async () => {
+      const card = rollingSafeToolAuthNeededPayload(
+        accountRouteAuthNeededPayload(payload, turn.mcpAccountBindings),
+      );
+      // The person is needed, as for an approval: inbox, phone and chat list.
+      const notice = connectionCardNotice(card);
+      // The card's notice stands in for this chat's "needs reconnecting" one
+      // about the same account, so the person has one item to act on.
+      const superseded =
+        notice && card.connectionId && reauthNoticed.has(card.connectionId)
+          ? connectionNeedsReauthNoticeKey(card.connectionId)
+          : null;
+      await eventing.publish!(
+        [
+          { type: "tool.auth_needed", payload: card },
+          ...(notice ? [{ type: "session.notification.posted" as const, payload: notice }] : []),
+          ...(superseded
+            ? [{ type: "session.notification.withdrawn" as const, payload: { key: superseded } }]
+            : []),
+        ],
+        true,
+      );
+    });
   };
   const apiIntegrationMcpServers = buildApiIntegrationMcpServers({
     settings: runSettings,
-    integrations: expandApiIntegrationAccountRoutes({
-      integrations: installedApiIntegrations,
-      bindings: turn.mcpAccountBindings,
-      tools: turnTools,
-    }),
+    integrations: apiIntegrations,
     authority: {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -442,6 +775,20 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     ),
     tools: turnTools,
     resolveCredential,
+    warn: (message, attributes) => observability.warn(message, attributes),
+    // A pull request the chat opens shows in its Linked panel.
+    onPullRequestCreated: async (pullRequest) => {
+      await addSessionLink(
+        { db, bus },
+        {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          url: pullRequest.url,
+          title: pullRequest.title,
+          addedBy: "automatic",
+        },
+      );
+    },
   });
   const localMcpServers = [...apiIntegrationMcpServers, ...githubRestMcp.localMcpServers];
   // Apps authorization is the exact core designation resolved at claim.
@@ -468,6 +815,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   );
   // Background-command tools need compute: the effective route of this turn,
   // a managed sandbox or an attached Connected Machine, not the durable home.
+  // Goal tools never follow the session's goal state: a session's first goal
+  // would otherwise change the tool list and system prompt under every earlier
+  // request and re-read the whole history uncached.
   const toolFamilies = resolveAgentToolFamilies(session.agent, {
     sandboxAttached: (activeSandboxBackend ?? groupBoxBackend) !== "none",
   });
@@ -477,6 +827,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   );
   const videoSkillSelected =
     bundledSkillIds === undefined || bundledSkillIds.includes("builtin:video-generation");
+  // The tools follow how the chat started, so its tool list never changes
+  // under earlier requests; refusing what would wait follows the current setting.
+  const startedUnattended = sessionStartedUnattended(session);
+  const unattended = sessionUnattendedNow(session);
   // These are independent metadata reads on separate pool scopes, after the
   // linked-identity guard. No selection, credential or authority is cached.
   // Join every scope before proceeding or failing; executable preparation and
@@ -490,30 +844,60 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       : getWorkspaceVideoGenerationPolicy(db, input.workspaceId),
     toolFamilies.skills === false
       ? Promise.resolve([])
-      : listSkillDescriptors(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
-        }),
+      : listSkillDescriptors(
+          db,
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            ...(deps.fileAuthoritySubjectId ? { subjectId: deps.fileAuthoritySubjectId } : {}),
+          },
+          { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
+        ),
   ]);
   if (workspaceResult.status === "rejected") throw workspaceResult.reason;
   if (skillConfigurationResult.status === "rejected") throw skillConfigurationResult.reason;
   if (sharedSkillsResult.status === "rejected") throw sharedSkillsResult.reason;
   const skillConfiguration = skillConfigurationResult.value;
   const sharedSkillDescriptors = sharedSkillsResult.value;
-  const selectedFirstPartyMcpTools = toolFamilies.firstPartyTools(
-    scheduledTurnMcpServerIds(turn) !== null
-      ? allowedFirstPartyMcpToolsForSession(
-          runSettings,
-          scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
-        )
-      : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceResult.value!.settings),
+  // A session that started unattended has no tool that waits for a person to act.
+  const selectedFirstPartyMcpTools = firstPartyToolsForAttendance(
+    toolFamilies.firstPartyTools(
+      scheduledTurnMcpServerIds(turn) !== null
+        ? allowedFirstPartyMcpToolsForSession(
+            runSettings,
+            scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
+          )
+        : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceResult.value!.settings),
+    ),
+    startedUnattended,
   );
+  // Written after the selection, which its reconnect guidance follows.
+  const mcpAvailabilityNote = unavailableMcpOperationalContext({
+    connectors: unavailableMcpConnectors,
+    omittedCount: deps.unavailableMcpConnectors.omittedCount,
+    needsReconnect,
+    connected: connectedMcpConnectors({
+      servers: canonicalRunSettings.mcpServers,
+      tools: [...canonicalTurnTools, ...turnTools],
+      unavailableIds: preparationUnavailableMcpServers.keys(),
+      bindings: turn.mcpAccountBindings,
+      apiIntegrations,
+      brokenConnectionIds: new Set(brokenConnections.map((connection) => connection.connectionId)),
+    }),
+    // Reconnect guidance names only the setup tools this turn's agent has.
+    setupTools: {
+      catalog: selectedFirstPartyMcpTools.includes("capability_catalog_search"),
+      card: selectedFirstPartyMcpTools.includes("capability_authorization_request"),
+    },
+  });
   // Frozen with the selection and ceiling above; instructions only.
   const promptToolAvailability = promptToolAvailabilityForTurn({
     agentConfig: session.agent,
     selectedFirstPartyMcpTools,
     firstPartyPermissions: effectiveFirstPartyPermissions,
+    nestedAgentDepth: session.nestedAgentDepth,
+    effectiveMaxNestedAgentDepth: session.effectiveMaxNestedAgentDepth,
+    learning: deps.learningModes,
   });
   const needsTitle = shouldRequestMissingSessionTitle({
     agentConfig: session.agent,
@@ -539,13 +923,53 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     routeAllowsTitleRequests: routeAllowsSessionTitleRequests(resolvedModel),
   });
   const attemptConnectorActionBindings = [...githubRestMcp.connectorBindings];
-  const connectorActionPolicy: ConnectorActionPolicyHooks = withAppActionConfirmation(
+  // The agents this chat runs under (its own, and each chat above it with
+  // one): the strictest of their Can use rules raises every connector call's
+  // decision, whatever the connection type. Read once per attempt; a
+  // top-level chat without an agent (its own, or a Slack agent's) has none.
+  const canUseAgents =
+    session.agentId ||
+    session.rootSessionId !== session.id ||
+    sessionSlackAgent(session.metadata) !== null
+      ? await getSessionAgentChain(db, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+        })
+      : [];
+  const agentCanUse = agentCanUseFor({
+    ruleSets: canUseAgents.flatMap((agent) =>
+      agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
+        agent: { id: agent.id, name: agent.name },
+        rules,
+      })),
+    ),
+    bindings: turn.mcpAccountBindings,
+    servers: canonicalRunSettings.mcpServers,
+  });
+  const appActionPolicy: ConnectorActionPolicyHooks = withAppActionConfirmation(
     {
       preview: async (call) =>
-        await previewConnectorActionApproval(db, connectorActionIdentity, call),
-      prepare: async (call) =>
-        await prepareConnectorActionApproval(db, connectorActionIdentity, call),
-      begin: async (call) => await beginConnectorActionExecution(db, connectorActionIdentity, call),
+        await previewConnectorActionApproval(
+          db,
+          connectorActionIdentity,
+          withAgentCanUse(agentCanUse, call),
+        ),
+      prepare: async (rawCall) => {
+        const call = withAgentCanUse(agentCanUse, rawCall);
+        // Nobody can answer an approval here, so an Ask opens no request for
+        // one: the call is refused (see the runtime) and nothing waits on it.
+        if (unattended) {
+          const preview = await previewConnectorActionApproval(db, connectorActionIdentity, call);
+          if (preview.managed && preview.decision === "ask" && !preview.requestId) return preview;
+        }
+        return await prepareConnectorActionApproval(db, connectorActionIdentity, call);
+      },
+      begin: async (call) =>
+        await beginConnectorActionExecution(
+          db,
+          connectorActionIdentity,
+          withAgentCanUse(agentCanUse, call),
+        ),
       complete: async ({ requestId, outcome }) =>
         await completeConnectorActionExecution(db, {
           accountId: input.accountId,
@@ -560,15 +984,105 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       sessionId: input.sessionId,
       settings: runSettings,
       // Live per change, the same check the API makes before running it.
-      authority: async () =>
-        (
-          await resolveSessionAppActionAuthority(db, {
+      authority: async () => {
+        const authority = await resolveSessionAppActionAuthority(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: turn.id,
+        });
+        return {
+          kind: authority.kind,
+          ...("subjectId" in authority ? { subjectId: authority.subjectId } : {}),
+        };
+      },
+      // Names what a confirmed change touches, read as the person it asks.
+      targets: async (args, reader) =>
+        await resolveAppActionTargets(
+          db,
+          {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: turn.id,
-          })
-        ).kind,
+            subjectId: reader.subjectId,
+            onLookupError: (error, parameter) =>
+              console.warn("app action target lookup failed", {
+                parameter,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          },
+          args,
+        ),
+      saved: async (approvalId) =>
+        await savedAppActionApprovalCard(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: turn.id,
+          approvalId,
+        }),
+      cards: eventing.appActionApprovalCards,
+    },
+  );
+  // Whether a person can answer an approval in this chat: not in a scheduled
+  // or unattended run, or a worker of one. Read once per attempt.
+  let chatHasPerson: Promise<boolean> | undefined;
+  const chatInteractive = () =>
+    (chatHasPerson ??= slackBotSendHasPerson({
+      scheduled: scheduledTurnMcpServerIds(turn) !== null,
+      unattended,
+      chainRoot: async () => {
+        const root = await getSessionChainRoot(db, input.workspaceId, input.sessionId);
+        return root
+          ? {
+              rootUnattended: root.rootUnattended,
+              rootTurnScheduled:
+                root.rootTurnMetadata !== null &&
+                scheduledTurnMcpServerIds({ metadata: root.rootTurnMetadata }) !== null,
+            }
+          : null;
+      },
+    }));
+  // A bot send where a person can answer follows the person's own Slack send
+  // permission; scheduled and unattended runs, and workers of them, keep
+  // sending at once.
+  const slackBotSendPolicy: ConnectorActionPolicyHooks = withSlackBotSendApproval(appActionPolicy, {
+    interactive: chatInteractive,
+    personalSlackSendDecision: async () =>
+      strictestDecision(
+        await Promise.all(
+          personalSlackSendTargets(turn.personalConnectionDelegations, runSettings).map(
+            async (target) =>
+              await resolveAttemptConnectorToolDecision(db, connectorActionIdentity, {
+                ...target,
+                toolName: PERSONAL_SLACK_SEND_TOOL_NAME,
+              }),
+          ),
+        ),
+      ),
+    preparedMessage: async (messageId) =>
+      await readPreparedBotMessage(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        id: messageId,
+      }),
+  });
+  // An agent's request to attach a repository to this chat always waits for
+  // a person; where nobody can answer it is refused.
+  const connectorActionPolicy: ConnectorActionPolicyHooks = withRepositoryAttachApproval(
+    slackBotSendPolicy,
+    {
+      interactive: chatInteractive,
+      removedEarlier: async (repository) => {
+        const uri = githubRepositoryAttachUri(repository);
+        if (!uri) return false;
+        const membership = await getSessionRepositoryMembershipForAuthority(
+          db,
+          input.workspaceId,
+          input.sessionId,
+        );
+        return membership !== null && sessionRepositoryRemoved(membership, { uris: [uri] });
+      },
     },
   );
   const bundledSkills =
@@ -602,11 +1116,19 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           ...withoutSessionShadowedSkills(
             sharedSkillDescriptors.filter((entry) => entry.activationMode === "workspace_managed"),
             sessionShadowedSkillNames(selectedSkills),
-          ).map((entry) => ({
-            id: entry.id,
-            name: entry.title,
-            description: entry.description,
-          })),
+          ).map((entry) => {
+            // A short personal Skill (a standing preference) is shown in full,
+            // within the index's inline bounds, so it applies without a read.
+            const instructions = entry.personalSkillMarkdown
+              ? skillInstructionsBody(entry.personalSkillMarkdown)
+              : null;
+            return {
+              id: entry.id,
+              name: entry.title,
+              description: entry.description,
+              ...(instructions ? { instructions } : {}),
+            };
+          }),
           ...selectedSkills.map((entry) => ({
             id: entry.id,
             name: entry.artifact.name,
@@ -678,23 +1200,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       });
     },
   });
-  const sourceTools = deps.fetchKnowledgeSource
-    ? await createKnowledgeSourceAttemptTools({
-        db,
-        context: {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          actor: {
-            kind: "agent",
-            sessionId: input.sessionId,
-            turnId: turn.id,
-            attemptId: input.attemptId,
-            executionGeneration: attempt.executionGeneration,
-          },
-        },
-        fetch: deps.fetchKnowledgeSource,
-      })
-    : [];
   const operationRecoveryEnabled = githubRestMcp.settings.mcpServers.some(
     (server) =>
       server.operationRecovery &&
@@ -806,18 +1311,26 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     hasSkills: skillCatalog.length > 0,
   });
   // Provider web search: only where the turn has no hosted search (or the
-  // operator chose `replace`), only when a provider is configured, and only
-  // when the session's agent configuration allows web search (filtered below).
+  // operator chose `replace`, or hosted search would run on Opengeni's bill),
+  // only when a provider is configured, and only when the session's agent
+  // configuration allows web search (filtered below).
   const webSearchTools = webSearchToolDefinitions({
     settings: runSettings,
-    tools: turnWebSearchPlan(resolvedModel, runSettings, workspaceCreditModelsAllowed)
-      .providerTools,
+    tools: turnWebSearchPlan(
+      resolvedModel,
+      runSettings,
+      workspaceCreditModelsAllowed,
+      hostedToolsBillCredits,
+    ).providerTools,
     scope: {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       turnId: turn.id,
       attemptId: input.attemptId,
+      // A turn whose paid hosted tools bill credits pays its web tools from
+      // the plan and grants covering its model first, like its Gateway images.
+      ...(hostedToolsBillCredits ? { creditUsageModelId: turnExecutionPolicy.productModelId } : {}),
     },
     billing: createWebSearchBilling({ db, settings: runSettings }),
     observability,
@@ -856,7 +1369,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         ]
       : []),
     ...skillTools,
-    ...sourceTools,
     ...(deps.runCredentialRenewals
       ? [
           createRefreshCredentialsAttemptToolDefinition({
@@ -886,6 +1398,37 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           modelNotes: currentCatalog.modelNotes,
         };
       },
+    }),
+    createPrivacyFactsAttemptToolDefinition({
+      route: privacyFactsRouteForTurn({
+        settings: runSettings,
+        policy: turnExecutionPolicy,
+        resolved: resolvedModel,
+      }),
+      deployment: {
+        privacyPolicyUrl: runSettings.legalPrivacyPolicyUrl ?? null,
+        termsOfServiceUrl: runSettings.legalTermsOfServiceUrl ?? null,
+        supportEmail: runSettings.supportEmail ?? null,
+        subprocessorsUrl: runSettings.legalSubprocessorsUrl ?? null,
+        dataHostingLocation: runSettings.dataHostingLocation ?? null,
+        sandboxes: {
+          backend: runSettings.sandboxBackend,
+          regions: runSettings.modalRegions ?? null,
+        },
+        // Archiving needs object storage; without it the worker never archives.
+        sessionArchiveIdleDays:
+          runSettings.sessionArchiveEnabled && deps.objectStorage
+            ? runSettings.sessionArchiveIdleDays
+            : null,
+        preservesProviderItemIds: runSettings.openaiProviderItemIds === "preserve",
+      },
+      loadLive: async () =>
+        await loadPrivacyFactsLive({
+          db,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          deploymentEuOnly: runSettings.requiredModelGeography === "eu",
+        }),
     }),
     ...(titleToolPlan.promoteTitleTool
       ? [
@@ -928,6 +1471,79 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     ...codeSearchTools,
     ...webSearchTools,
   ].filter((tool) => attemptToolFamilies.allowsFunctionTool(tool.modelName));
+  // Frozen per turn: router history, the prepared refs, the first-party
+  // selection and the function tools. Decides whether anything is deferred.
+  const toolRouterInHistory = session.agent
+    ? await sessionHasToolRouterHistory(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+      })
+    : false;
+  // Frozen per session, recorded before its first model request: whether
+  // list_models and privacy_facts are searchable rather than in every request.
+  const firstRequestToolsRevision = await settleSessionFirstRequestToolsRevision(db, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    attemptId: input.attemptId,
+  });
+  const toolRouterExpected = turnToolRouterExpected({
+    agentConfig: session.agent,
+    routerInHistory: toolRouterInHistory,
+    toolRefs: githubRestMcp.tools,
+    mcpServers: githubRestMcp.settings.mcpServers,
+    remoteFirstPartyTools: titleToolPlan.remoteFirstPartyMcpTools,
+    functionToolNames: attemptToolDefinitions.map((tool) => tool.modelName),
+    preparationIndependentToolNames: titleToolPlan.preparationIndependentToolNames,
+    mediaTools: toolFamilies.media,
+  });
+  // With nothing else deferred, the deferred title tool alone would bring the
+  // search router back on every titled turn; Opengeni titles the session itself.
+  // Without a router to install the title tool sits in the request for free.
+  const routerInstallable =
+    toolRouterInHistory ||
+    (lazyToolTransport === "codex_native"
+      ? runSettings.codexToolSearchEnabled
+      : runSettings.lazyToolSearchEnabled);
+  const remoteFirstPartyMcpTools =
+    toolRouterExpected || !routerInstallable
+      ? titleToolPlan.remoteFirstPartyMcpTools
+      : titleToolPlan.remoteFirstPartyMcpTools.filter((tool) => tool !== "set_session_title");
+  // `tool_result_read` reads tool results too large to show whole. A session
+  // of first-request tools revision 2 or later (frozen before its first model
+  // request) carries it in every request, with or without a router, so the
+  // note on a cut result names a call the model can make at once and its tool
+  // list never changes within the chat. Earlier sessions never carried it, so
+  // for them it stays a deferred tool behind the turn's search router, loaded
+  // by exact name; a turn of theirs without a router has no reader: the shell
+  // copy, when a sandbox runs, is then its reader, otherwise the note says to
+  // narrow the call. The router decision above never counts the reader.
+  const searchRouterPresent =
+    toolRouterExpected &&
+    routerInstallable &&
+    (lazyToolTransport !== undefined || (Boolean(session.agent) && toolRouterInHistory));
+  const readerAllowed = attemptToolFamilies.allowsFunctionTool(TOOL_RESULT_READ_TOOL_NAME);
+  const toolResultReader: StoredToolResultReaders["reader"] = !readerAllowed
+    ? "none"
+    : toolResultReaderInEveryRequest(firstRequestToolsRevision)
+      ? "listed"
+      : searchRouterPresent
+        ? "searchable"
+        : "none";
+  toolResultStore.setReaders({
+    reader: toolResultReader,
+    shell: (activeSandboxBackend ?? groupBoxBackend) !== "none",
+  });
+  const attemptToolDefinitionsWithReader =
+    toolResultReader === "none"
+      ? attemptToolDefinitions
+      : [
+          ...attemptToolDefinitions,
+          createToolResultReadAttemptToolDefinition({
+            read: toolResultStore.readBytes,
+            inlineMaxBytes: toolResultStore.inlineMaxBytes,
+          }),
+        ];
   recordTurnStartupPhase(observability, {
     phase: "tool_context_preparation",
     provider: turnExecutionPolicy.providerId,
@@ -936,7 +1552,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     durationSeconds: (performance.now() - toolContextPreparationStartedAt) / 1_000,
     count: githubRestMcp.tools.length,
   });
-  await eventing.publish!([
+  await publishStartupProgress(eventing, [
     {
       type: "turn.startup.phase.started",
       payload: { phase: "tools" },
@@ -1016,33 +1632,13 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     cancellationSignal,
     undefined,
   );
-  const maskingPrincipal = {
-    kind: "attempt",
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    attemptId: input.attemptId,
-    executionGeneration: attempt.executionGeneration,
-  } as const;
-  const maskingKey = environmentsEncryptionKeyBytes(githubRestMcp.settings) ?? null;
-  // Best effort: values this session tree used before are masked too.
-  attachSessionTreeSecretValues({
-    memory: currentAttemptSecretValues(),
-    db,
-    encryptionKey: maskingKey,
-    principal: maskingPrincipal,
-    observability,
-  });
-  // Secrets that show up in tool output are saved to the task vault.
-  attachTaskVaultSecretCapture({
-    memory: currentAttemptSecretValues(),
-    db,
-    encryptionKey: maskingKey,
-    principal: maskingPrincipal,
-    enabled: secretsCapabilityEnabled(session.agent),
-    observability,
-  });
+  // Read once per attempt: a backend flip reaches the next attempt, never a
+  // tool call already in flight.
+  const nangoIntegrationDefinitions = new Map(
+    [...(await nangoBackendsFor(db, runSettings))].map(
+      ([key, integration]) => [key, integration.definition] as const,
+    ),
+  );
   try {
     eventing.preparedTools = await waitForTurnOperation(
       runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
@@ -1116,6 +1712,14 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
             }
           : {}),
         onAuthNeeded: publishToolAuthNeeded,
+        nangoIntegrationDefinitions,
+        recordNangoUsage: (report) =>
+          recordNangoUsageEvent(db, {
+            ...report,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            subjectId: credentialSubjectId ?? turn.initiatingHumanSubjectId ?? null,
+          }),
         materializeConnectorAttachments,
         materializeGmailFile: async (request) => {
           throwIfWorkerShuttingDown();
@@ -1154,17 +1758,24 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
             media.sdkOwnedSandboxSession) as {
             refreshOwnedCommand?: (id: string) => Promise<boolean>;
           } | null;
-          return (await owned?.refreshOwnedCommand?.(commandId)) ?? false;
+          if (await owned?.refreshOwnedCommand?.(commandId)) return true;
+          // A Connected Machine command this attempt did not start (an earlier
+          // turn's, or one from before the session moved to another machine)
+          // is read from the machine its ledger names, never the current one.
+          return (await lookAtLedgerCommand?.(commandId)) ?? false;
         },
-        spillOversizedModelToolResult: async ({ operationId, result }) =>
-          await toolResultSpill.spill({ operationId, result }),
+        modelToolResultStore: toolResultStore,
         modelToolOutputTruncationTokens: () =>
           eventing.modelRunSettings.modelToolOutputTruncationTokens,
         localMcpServers,
+        ...(preparationUnavailableMcpServers.size > 0 ? { preparationUnavailableMcpServers } : {}),
         ...(deferNonEagerToolPreparation
           ? {
               deferNonEagerUntilToolDemand: true,
               deferredPreparationStart: "provider-dispatch" as const,
+              // Eager tool lists overlap the post-tool work; buildTurnAgent
+              // joins them before the Agent is built.
+              eagerToolListing: "host-joins" as const,
             }
           : {}),
         onPreparationPhase: (measurement) => {
@@ -1182,10 +1793,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         ...(effectiveFirstPartyPermissions
           ? { firstPartyPermissions: effectiveFirstPartyPermissions }
           : {}),
-        firstPartyTools: titleToolPlan.remoteFirstPartyMcpTools,
+        firstPartyTools: remoteFirstPartyMcpTools,
         nestedAgentDepth: session.nestedAgentDepth,
         effectiveMaxNestedAgentDepth: session.effectiveMaxNestedAgentDepth,
-        attemptToolDefinitions,
+        attemptToolDefinitions: attemptToolDefinitionsWithReader,
         connectorActionPolicy,
         attemptConnectorActionBindings,
       }),
@@ -1205,18 +1816,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       durationSeconds: toolPreparationDurationMs / 1_000,
       count: githubRestMcp.tools.length,
     });
-    await eventing.publish!([
-      {
-        type:
-          toolPreparationOutcome === "completed"
-            ? "turn.startup.phase.completed"
-            : "turn.startup.phase.failed",
-        payload: {
-          phase: "tools",
-          durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+    // While the eager tool lists are still in flight, buildTurnAgent settles
+    // this step when it joins them.
+    if (toolPreparationOutcome === "failed" || !eventing.preparedTools?.eagerToolsListed) {
+      await publishStartupProgress(eventing, [
+        {
+          type:
+            toolPreparationOutcome === "completed"
+              ? "turn.startup.phase.completed"
+              : "turn.startup.phase.failed",
+          payload: {
+            phase: "tools",
+            durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+          },
         },
-      },
-    ]);
+      ]);
+    }
   }
   const postToolPreparationStartedAt = performance.now();
   const activatePreparedToolEnvironment = (
@@ -1248,6 +1863,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       (name) => mcpToolDisplayMetadata(tools.mcpServers, name),
       (entry) => toolFamilyForCatalogIdentity(entry, runSettings.mcpServers),
       tools.inputWaitYield,
+      // Nobody answers an approval here: a call that needs one is refused.
+      unattended,
     );
     eventing.codemodeDispatcher.start();
   };
@@ -1267,14 +1884,23 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     attemptConnectorActionBindings,
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
+    mcpAvailabilityNote,
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
+    // Set when buildTurnAgent reports the "tools" step at the eager list join.
+    toolsStepStartedAt: eventing.preparedTools.eagerToolsListed ? toolPreparationStartedAt : null,
     preparationIndependentToolNames: [
       ...titleToolPlan.preparationIndependentToolNames,
       "skill_read",
     ],
     codeSearchAvailable: codeSearchTools.length > 0,
-    promptToolAvailability,
+    promptToolAvailability:
+      promptToolAvailability && !toolRouterExpected
+        ? { ...promptToolAvailability, toolSearchAbsent: true as const }
+        : promptToolAvailability,
+    toolRouterInHistory,
+    toolRouterExpected,
+    firstRequestToolsRevision,
     skillCatalog,
   };
 }

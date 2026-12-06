@@ -4,23 +4,28 @@ import type {
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
 } from "@opengeni/sdk";
-import { EyeIcon, EyeOffIcon, TriangleAlertIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon, GlobeIcon, TriangleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   resolveSecretSaveTo,
+  SECRET_AUTOFILL_OPT_OUT,
   secretAutocomplete,
   secretCanGenerate,
   secretConcealed,
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
+  secretUsernameLabel,
   secretVaultForTarget,
+  secretWebsiteHost,
   type HumanInputFormMessages,
   type SecretFieldReading,
 } from "../human-input-model";
 import { cn } from "../lib/cn";
 import { useSecretsUi } from "../secrets-ui";
 import { useOpenGeniText } from "../messages/runtime";
+import { ChoiceIndicator, choiceRowClass } from "./choice-row";
 
 /** Read and clear one secret field at submit time; the value never enters React state. */
 export type SecretFieldHandle = {
@@ -50,8 +55,15 @@ export type SecretQuestionFieldProps = {
 /**
  * The ask card's secret field: an uncontrolled password input (read through a
  * ref, so the value never reaches React state, props, logs or storage) with
- * show/hide, optional Generate, an optional username placed first so password
- * managers pair the two, soft `looksLike`/`pattern` hints, and Save to.
+ * show/hide, optional Generate, an optional username, soft `looksLike` /
+ * `pattern` hints, and Save to.
+ *
+ * The card is a page of the app that shows it, not of the site the secret is
+ * for, so a password manager would offer the app's own saved login. No field
+ * asks for autofill: the value is "new-password" (browsers never fill a
+ * stored password there), the username is "off" and not named like a
+ * username, and every field carries the extensions' opt-outs. The card names
+ * the site instead, so the person knows whose login to type or paste.
  */
 export function SecretQuestionField({
   question,
@@ -70,7 +82,11 @@ export function SecretQuestionField({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const saveToChoice = resolveSecretSaveTo(spec, allowedSaveTo);
-  const [saveTo, setSaveTo] = useState<HumanInputSecretSaveTo>(saveToChoice.initial);
+  const [chosenSaveTo, setSaveTo] = useState<HumanInputSecretSaveTo | null>(null);
+  const saveTo =
+    chosenSaveTo && saveToChoice.options.includes(chosenSaveTo)
+      ? chosenSaveTo
+      : saveToChoice.initial;
   const saveToRef = useRef(saveTo);
   saveToRef.current = saveTo;
   const [revealed, setRevealed] = useState(false);
@@ -86,16 +102,37 @@ export function SecretQuestionField({
   const autoComplete = secretAutocomplete(spec);
   const inputMode = secretInputMode(spec);
   const label = secretFieldLabel(t, spec);
+  const site = secretWebsiteHost(spec);
   const inputId = `${fieldId}-secret`;
-  const usernameId = `${fieldId}-username`;
+  const usernameId = `${fieldId}-ident`;
   const saveToId = `${fieldId}-save-to`;
+  const siteId = `${fieldId}-site`;
   const hintId = `${fieldId}-looks-like`;
   const warningId = `${fieldId}-pattern`;
   const errorId = `${fieldId}-error`;
   const vaultHintId = `${fieldId}-vault`;
-  const downgradeId = `${fieldId}-downgrade`;
+  const saveToNoteId = `${fieldId}-save-to-note`;
   const vault = secretVaultForTarget(spec, saveTo);
+  // Saving anywhere but where the agent asked is always said on the card.
+  const saveToChanged = secretSaveToChange(saveToChoice, saveTo);
   const showWarning = patternMismatch && touched && !serverGenerate;
+  const saveToNote = saveToChanged ? (
+    <p
+      id={saveToNoteId}
+      data-secret-save-to-changed={saveToChanged.reason}
+      className="m-0 flex items-start gap-1.5 text-og-xs text-og-fg"
+    >
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-px size-3.5 shrink-0 text-og-status-running"
+      />
+      <span>
+        {saveToChanged.reason === "unavailable"
+          ? messages.secretSaveToDowngraded(saveToChanged.requested, saveToChanged.actual)
+          : messages.secretSaveToChanged(saveToChanged.requested, saveToChanged.actual)}
+      </span>
+    </p>
+  ) : null;
 
   // A callback ref clears an input as it leaves the DOM (unmount, or the
   // server-generate swap), so the browser never keeps a detached value.
@@ -154,6 +191,7 @@ export function SecretQuestionField({
   const inputDescribedBy =
     [
       describedBy,
+      site ? siteId : null,
       spec.looksLike ? hintId : null,
       showWarning ? warningId : null,
       error ? errorId : null,
@@ -161,25 +199,40 @@ export function SecretQuestionField({
       .filter(Boolean)
       .join(" ") || undefined;
   const focusUsername = autoFocus && Boolean(spec.username) && !spec.username?.value;
+  const singleTarget = saveToChoice.options.length === 1;
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-secret-question={question.id}>
+      {site ? (
+        <p
+          id={siteId}
+          data-secret-site=""
+          className="m-0 flex min-w-0 items-center gap-1.5 text-og-sm text-og-fg"
+        >
+          <GlobeIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
+          <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+            {messages.secretForSite(site, (spec.itemType ?? "login") === "login")}
+          </span>
+        </p>
+      ) : null}
       {spec.username ? (
         <div className="flex min-w-0 flex-col gap-1.5">
           <label htmlFor={usernameId} className="text-og-sm font-medium text-og-fg">
-            {spec.username.prompt}
+            {secretUsernameLabel(t, spec.username.prompt)}
           </label>
           <input
             ref={usernameRef}
             id={usernameId}
-            name="username"
+            name={`ask-${question.id}-ident`}
             type="text"
-            autoComplete="username"
+            autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             defaultValue={spec.username.value ?? ""}
             autoFocus={focusUsername}
+            aria-describedby={site ? siteId : undefined}
+            {...SECRET_AUTOFILL_OPT_OUT}
             className={INPUT_CLASS}
           />
         </div>
@@ -225,6 +278,7 @@ export function SecretQuestionField({
                 aria-invalid={Boolean(error)}
                 aria-describedby={inputDescribedBy}
                 aria-required={question.required || undefined}
+                {...SECRET_AUTOFILL_OPT_OUT}
                 onInput={() => {
                   onEdited();
                   checkPattern();
@@ -289,38 +343,88 @@ export function SecretQuestionField({
         ) : null}
       </div>
 
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <label htmlFor={saveToId} className="text-og-sm font-medium text-og-fg">
-            {messages.secretSaveTo}
-          </label>
-          <select
-            id={saveToId}
-            value={saveTo}
-            onChange={(event) => setSaveTo(event.target.value as HumanInputSecretSaveTo)}
-            aria-describedby={
-              [vaultHintId, saveToChoice.downgraded ? downgradeId : null]
-                .filter(Boolean)
-                .join(" ") || undefined
-            }
-            className="h-10 min-w-[10rem] cursor-pointer rounded-og-md border border-og-border bg-og-surface-1 px-2.5 text-og-sm text-og-fg outline-hidden focus:border-og-accent disabled:opacity-50 pointer-coarse:h-11"
-          >
-            {saveToChoice.options.map((option) => (
-              <option key={option} value={option}>
-                {messages.secretSaveToOptions[option]}
-              </option>
-            ))}
-          </select>
-          <span id={vaultHintId} className="min-w-0 text-og-xs text-og-fg-muted">
-            {messages.secretVaultHint(saveTo, vault)}
-          </span>
-        </div>
-        {saveToChoice.downgraded ? (
-          <p id={downgradeId} className="text-og-xs text-og-fg-muted">
-            {messages.secretSaveToDowngraded(saveToChoice.requested, saveToChoice.initial)}
+      {singleTarget && !vault ? (
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <p className="m-0 text-og-sm text-og-fg-muted">
+            {messages.secretSaveTo}: {messages.secretSaveToOptions[saveTo]}
           </p>
-        ) : null}
-      </div>
+          {saveToNote}
+        </div>
+      ) : (
+        <fieldset
+          id={saveToId}
+          data-secret-save-to=""
+          aria-describedby={
+            [vault ? vaultHintId : null, saveToChanged ? saveToNoteId : null]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+          className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0"
+        >
+          <legend className="mb-1.5 p-0 text-og-sm font-medium text-og-fg">
+            {messages.secretSaveTo}
+          </legend>
+          {saveToChoice.options.map((option) => {
+            const checked = saveTo === option;
+            const descriptionId = `${saveToId}-${option}`;
+            const optionLabelId = `${saveToId}-${option}-label`;
+            return (
+              <label
+                key={option}
+                data-secret-save-to-option={option}
+                className={cn(choiceRowClass(checked, true), "py-2.5")}
+              >
+                <input
+                  type="radio"
+                  name={saveToId}
+                  value={option}
+                  checked={checked}
+                  onChange={(event) => {
+                    if (event.target.checked) setSaveTo(option);
+                  }}
+                  autoComplete="off"
+                  aria-labelledby={optionLabelId}
+                  aria-describedby={descriptionId}
+                  {...SECRET_AUTOFILL_OPT_OUT}
+                  className="sr-only"
+                />
+                <ChoiceIndicator multiple={false} checked={checked} />
+                <span className="min-w-0 flex-1">
+                  <span
+                    id={optionLabelId}
+                    className="block text-og-sm font-medium leading-5 [overflow-wrap:anywhere]"
+                  >
+                    {messages.secretSaveToOptions[option]}
+                    {option === saveToChoice.requested && !saveToChoice.downgraded ? (
+                      <>
+                        {" "}
+                        <span
+                          data-secret-save-to-requested=""
+                          className="ml-1.5 inline-flex -translate-y-px items-center rounded-full bg-og-accent/12 px-2 align-middle text-og-xs font-medium leading-[1.125rem] text-og-accent"
+                        >
+                          {messages.secretSaveToRequested}
+                        </span>
+                      </>
+                    ) : null}
+                  </span>
+                  <span
+                    id={descriptionId}
+                    className="mt-0.5 block text-og-xs leading-[1.125rem] text-og-fg-muted [overflow-wrap:anywhere]"
+                  >
+                    {messages.secretSaveToDescriptions[option]}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+          {vault ? (
+            <p id={vaultHintId} className="m-0 text-og-xs text-og-fg-muted">
+              {messages.secretVaultHint(saveTo, vault)}
+            </p>
+          ) : null}
+          {saveToNote}
+        </fieldset>
+      )}
     </div>
   );
 }

@@ -50,7 +50,6 @@ describe("web management chunk boundary", () => {
         "components/organization-api-keys-section.tsx",
         "routes/workspace-api-keys.tsx",
         "lib/api-key-presets.ts",
-        "lib/api-key-status.ts",
       ]) {
         expect(settingsTest.test(moduleId(module))).toBe(true);
       }
@@ -64,6 +63,12 @@ describe("web management chunk boundary", () => {
     }
     const sessionPriority = config.match(/name: "session",[\s\S]*?priority: (\d+),/u)?.[1];
     expect(Number(group?.[1])).toBeGreaterThan(Number(sessionPriority));
+    // The status label the Console's API keys page reads has its own small
+    // group, so that page does not download the settings pages.
+    const status = config.match(/name: "api-key-status",[\s\S]*?priority: (\d+),/u);
+    const statusTest = new RegExp(status?.[0].match(/test: \/(.+)\/,/u)?.[1] ?? "$^");
+    expect(statusTest.test("/repo/apps/web/src/lib/api-key-status.ts")).toBe(true);
+    expect(Number(status?.[1])).toBeGreaterThan(Number(sessionPriority));
 
     const source = await readFile(new URL("./routes/org-settings.tsx", import.meta.url), "utf8");
     const { program, errors } = parseSync("org-settings.tsx", source);
@@ -204,6 +209,43 @@ describe("web management chunk boundary", () => {
       expect(source.slice(declaration?.start ?? 0, declaration?.end ?? 0)).toContain(
         `import("${module}")`,
       );
+    }
+  });
+
+  test("keeps the shared subscription account display out of the lazy settings pages", async () => {
+    const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
+    const group = (name: string) => {
+      const match = config.match(new RegExp(`name: "${name}",[\\s\\S]*?priority: (\\d+),`, "u"));
+      const pattern = match?.[0].match(/test: \/(.+)\/,/u)?.[1];
+      expect(pattern).toBeDefined();
+      expect(match?.[0]).toContain("includeDependenciesRecursively: false");
+      return { test: new RegExp(pattern!), priority: Number(match?.[1]) };
+    };
+    const display = group("subscription-account-display");
+    const settings = group("settings-pages");
+    // The chat header's account menu draws these; the settings group would
+    // otherwise claim them and load the management surface with every chat.
+    expect(display.priority).toBeGreaterThan(settings.priority);
+    for (const separator of ["/", "\\"]) {
+      const moduleId = (relative: string) => `/repo/${relative}`.replaceAll("/", separator);
+      for (const module of [
+        "packages/react/src/app/components/models/subscription-usage.tsx",
+        "packages/react/src/app/lib/subscription-accounts.tsx",
+      ]) {
+        expect(display.test.test(moduleId(module))).toBe(true);
+      }
+      // It lives beside the settings-only models pages, so both groups match it.
+      expect(
+        settings.test.test(
+          moduleId("packages/react/src/app/components/models/subscription-usage.tsx"),
+        ),
+      ).toBe(true);
+      for (const module of [
+        "packages/react/src/app/components/models/models-ui.tsx",
+        "packages/react/src/app/components/session/subscription-account-menu.tsx",
+      ]) {
+        expect(display.test.test(moduleId(module))).toBe(false);
+      }
     }
   });
 });

@@ -8,12 +8,14 @@ import {
   MailIcon,
   RefreshCwIcon,
 } from "lucide-react";
+import type { ChatClient } from "@opengeni/sdk";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { ClientModel } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 
 import {
+  AuthApiError,
   changeSignupUseCase,
   completeSelfServiceOrganizationSetup,
   getSelfServiceOrganizationOnboardingStatus,
@@ -28,6 +30,7 @@ import {
   type OnboardingDestination,
 } from "@/components/onboarding/developer-setup-step";
 import { OnboardingUseCaseStep } from "@/components/onboarding/use-case-step";
+import { applyPersonaSidebar } from "@/components/onboarding/persona-sidebar";
 import { Button } from "@opengeni/react/ui/button";
 import { TechnicalDetails } from "@opengeni/react/ui/error-message";
 import { Input } from "@opengeni/react/ui/input";
@@ -59,7 +62,24 @@ import {
   rememberPendingDeveloperSetup,
 } from "@/lib/pending-developer-setup";
 import { rememberSignupUseCase } from "@opengeni/react/app/lib/signup-starter-set";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { personalOrganizationName } from "@/lib/personal-organization-name";
+
+/**
+ * The per-network limit on new organizations explains what to do instead
+ * (try later or ask for an invitation), so show the server's sentence.
+ * Every other failure becomes the usual advice.
+ */
+export function organizationSetupErrorText(error: unknown): string {
+  if (
+    error instanceof AuthApiError &&
+    error.code === "organization_setup_rate_limited" &&
+    error.message
+  ) {
+    return error.message;
+  }
+  return userErrorText(error);
+}
 
 export function OrganizationOnboardingPanel({
   onComplete,
@@ -81,7 +101,7 @@ export function OrganizationOnboardingPanel({
 }: {
   /** Leaves onboarding; a destination opens that chat instead of the home page. */
   onComplete: (destination?: OnboardingDestination) => void;
-  client?: OpenGeniBrowserClient;
+  client?: ChatClient<OpenGeniBrowserClient>;
   billingMode?: "disabled" | "stripe";
   codexEnabled?: boolean;
   supergrokEnabled?: boolean;
@@ -139,9 +159,23 @@ export function OrganizationOnboardingPanel({
   const [useCase, setUseCaseState] = useState<OnboardingUseCase | null>(
     () => initialUseCase ?? (previewState ? null : storedOnboardingUseCase()),
   );
+  const { simplified, setSimplified } = useSimplifiedInterface();
+  // Whether this browser arrived in the simplified interface, before any answer
+  // here changed it: that, not the answer, decides whether to offer the
+  // developer path.
+  const [arrivedSimplified] = useState(simplified);
   const setUseCase = (choice: OnboardingUseCase | null) => {
     if (!previewState) storeOnboardingUseCase(choice);
     setUseCaseState(choice);
+  };
+  // "Not an engineer" gets the simplified interface; "Software engineer" the
+  // full console with its guided setups. Either can be switched back from the
+  // account menu. It applies at once, so the next steps already fit (one
+  // credits model), and never from the preview page.
+  const applyInterfaceFor = (choice: OnboardingUseCase) => {
+    if (previewState) return;
+    if (choice === "everyday") setSimplified(true);
+    else if (simplified) setSimplified(false);
   };
   // A changed answer after the organization exists is saved on the server; the
   // app's first load after onboarding waits for it so the new chat follows it.
@@ -357,6 +391,16 @@ export function OrganizationOnboardingPanel({
             organizationName: normalizedName,
           });
         }
+        // The answer fills the person's own sidebar once (never the workspace
+        // default). A failure only means no suggestions there.
+        if (client && useCase) {
+          void applyPersonaSidebar(
+            client,
+            created.personalWorkspaceId,
+            useCase,
+            window.location.origin,
+          ).catch(() => undefined);
+        }
         setCreatedSetup({
           organizationId: created.organizationId,
           personalWorkspaceId: created.personalWorkspaceId,
@@ -370,7 +414,7 @@ export function OrganizationOnboardingPanel({
       return true;
     } catch (error) {
       toast.error("Couldn't set up the organization", {
-        description: userErrorText(error),
+        description: organizationSetupErrorText(error),
       });
       return false;
     } finally {
@@ -487,7 +531,7 @@ export function OrganizationOnboardingPanel({
               We couldn't update your invitations. {invitationError}
             </p>
           ) : wrongAccount ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-subtle p-3">
+            <div className="mt-4 rounded-md border border-border bg-surface-2 p-3">
               <p className="text-sm text-fg-subtle">
                 Use the account for {invitation?.targetEmail}. The invitation remains available
                 while you switch.
@@ -571,6 +615,15 @@ export function OrganizationOnboardingPanel({
     const effectiveStartingCredits =
       startingCredits !== undefined ? startingCredits : (live?.startingCredits ?? null);
     const developerSetup = useCase === "embed";
+    // A software engineer goes on to the guided setups in their workspace.
+    const afterModelStep =
+      useCase === "cloud"
+        ? () =>
+            finishOnboarding({
+              workspaceId: createdSetup.personalWorkspaceId,
+              page: "get-started",
+            })
+        : () => finishOnboarding();
     if (developerSetup && modelStepDone)
       return frame(
         <DeveloperSetupStep
@@ -612,7 +665,7 @@ export function OrganizationOnboardingPanel({
             </div>
           ) : undefined
         }
-        onComplete={developerSetup ? () => setModelStepDone(true) : () => finishOnboarding()}
+        onComplete={developerSetup ? () => setModelStepDone(true) : afterModelStep}
       />,
     );
   }
@@ -637,8 +690,10 @@ export function OrganizationOnboardingPanel({
   if (useCase === null) {
     return frame(
       <OnboardingUseCaseStep
+        offerEmbed={!arrivedSimplified}
         onChoose={(choice) => {
           if (!previewState) onboardingJourney().completed("use_case", choice);
+          applyInterfaceFor(choice);
           // Back from the model step: the organization exists, so the new
           // answer becomes the person's current one on the server (the
           // new-chat suggestions follow it on every device), and the developer
@@ -830,7 +885,7 @@ export function OnboardingAccountHeader({
 }
 
 async function listAllOrganizationInvitations(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
 ): Promise<OrganizationInvitation[]> {
   const invitations: OrganizationInvitation[] = [];
   const seenCursors = new Set<string>();

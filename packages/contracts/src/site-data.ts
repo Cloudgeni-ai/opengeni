@@ -21,7 +21,7 @@ export const SiteDataGuestAccess = /* @__PURE__ */ defineSchema(() =>
   z
     .enum(["none", "read", "append", "own"])
     .describe(
-      "Published Sites only: what anonymous guests may do. none (default): nothing. read: read what viewers read. append: add records and read their own. own: add, read, change and delete their own.",
+      "Published apps only: what anonymous guests may do. none (default): nothing. read: read what viewers read. append: add records and read their own. own: add, read, change and delete their own.",
     ),
 );
 export type SiteDataGuestAccess = z.infer<typeof SiteDataGuestAccess>;
@@ -53,10 +53,45 @@ export const SiteDataFilter = /* @__PURE__ */ defineSchema(() =>
     value: z
       .union([Scalar, z.array(Scalar).max(100)])
       .optional()
-      .describe("The value to compare with; an array for in. $owner accepts me."),
+      .describe(
+        "The value to compare with; an array for in. $owner accepts me. For gt, gte, lt and lte on $createdAt, $updatedAt or an ISO timestamp field, $now (optionally $now+30s, $now-5m, h or d) is the server's current time.",
+      ),
   }),
 );
 export type SiteDataFilter = z.infer<typeof SiteDataFilter>;
+
+export const SiteDataBadgeRule = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    count: z
+      .object({ where: z.array(SiteDataFilter).max(20).optional() })
+      .optional()
+      .describe("Count readable records matching where (no $now, no $owner me)."),
+    dot: primitives.optionalBoolean.describe(
+      "Show a dot when someone else wrote a record since the person last opened the app.",
+    ),
+  }),
+);
+export type SiteDataBadgeRule = z.infer<typeof SiteDataBadgeRule>;
+
+/**
+ * The badge rule as agent tools publish it. Filters reuse app_data_query's, so
+ * the tool schema names them instead of repeating their schema in every prompt;
+ * the full SiteDataBadgeRule still validates each call.
+ */
+export const SiteDataBadgeRuleToolInput = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      count: z
+        .object({ where: z.array(z.record(z.string(), z.unknown())).max(20).optional() })
+        .optional(),
+      dot: primitives.optionalBoolean,
+    })
+    .nullable()
+    .optional()
+    .describe(
+      "App sidebar badge. count.where: app_data_query filters (no $now or $owner me) for records that need the person; dot: true marks changes since they last opened the app. null removes it.",
+    ),
+);
 
 export const SiteDataSort = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -117,6 +152,14 @@ export const SiteDataWriteOperation = /* @__PURE__ */ defineSchema(() =>
       collection: CollectionName,
       key: RecordKey.optional(),
       data: RecordData,
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe(
+          "Retrying with the same key returns the record the first attempt created (replayed: true) instead of adding another.",
+        ),
     }),
     z.object({
       op: z.literal("put").describe("Create or replace the record with this key."),
@@ -164,10 +207,10 @@ export const SiteDataCollectionDefinitionRequest = /* @__PURE__ */ defineSchema(
   z.object({
     accessMode: SiteDataAccessMode,
     privateRecords: primitives.optionalBoolean.describe(
-      "per_viewer only: keep records private even from the Site's managers.",
+      "per_viewer only: keep records private even from the app's managers.",
     ),
     guestAccess: SiteDataGuestAccess.optional().describe(
-      "Anonymous guests of a public published Site; omitted keeps the current rule (none for a new collection).",
+      "Anonymous guests of a public published app; omitted keeps the current rule (none for a new collection).",
     ),
     jsonSchema: z
       .record(primitives.string, z.unknown())
@@ -190,6 +233,9 @@ export const SiteDataCollectionDefinitionRequest = /* @__PURE__ */ defineSchema(
       .max(5)
       .optional()
       .describe("Unique field sets. Per-viewer collections enforce them per viewer."),
+    badge: SiteDataBadgeRule.nullable()
+      .optional()
+      .describe("App sidebar badge; omitted keeps the current one, null removes it."),
   }),
 );
 export type SiteDataCollectionDefinitionRequest = z.infer<
@@ -270,6 +316,11 @@ export type SiteDataCollectionResponse = {
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];
+  /** The sidebar badge rule; absent from servers without app badges. */
+  badge?: {
+    count?: { where: Array<{ field: string; op: string; value?: unknown }> };
+    dot?: true;
+  } | null;
   recordCount: number;
   recordBytes: number;
   createdAt: string;
@@ -297,6 +348,12 @@ export type SiteDataDescribeResponse = {
     workspaceBytes: number;
   };
   limits: SiteDataLimitsResponse;
+  /**
+   * Present as "viewer" when the caller reads the app like a viewer (a
+   * connected outside agent without app management), so record counts cover
+   * the whole app but writes follow each collection's viewer rules.
+   */
+  access?: "viewer";
 };
 
 export type SiteDataFileResponse = {
@@ -318,7 +375,8 @@ export type SiteDataQueryResponse = {
 };
 
 export type SiteDataWriteResultResponse =
-  | { op: "insert" | "put" | "patch" | "increment"; record: SiteDataRecordResponse }
+  | { op: "insert"; record: SiteDataRecordResponse; replayed?: boolean }
+  | { op: "put" | "patch" | "increment"; record: SiteDataRecordResponse }
   | { op: "delete"; deleted: { id: string } };
 
 export type SiteDataWriteResponse = { results: SiteDataWriteResultResponse[] };

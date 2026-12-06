@@ -23,19 +23,13 @@ export {
   createSecretResolver,
   type SecretResolverOptions,
 } from "./secret-resolver";
+export {
+  resolveServiceConnectionHeaders,
+  serviceConnectionCredentialReferences,
+  ServiceConnectionCredentialError,
+  type ServiceConnectionCredentialDeps,
+  type ServiceConnectionHeaderInput,
+} from "./service-connection-credentials";
 export type { VaultRequestActor, VaultServiceDeps } from "./types";
-export { loadSessionTreeSecretValues } from "./used-secret-values";
 export { getVaultItemApproval, revokeVaultItemGrant, setVaultItemApproval } from "./use-approvals";
-export {
-  createVaultService,
-  vaultActorIsApiKey,
-  type SecretCaptureInput,
-  type VaultService,
-} from "./vault-service";
-export {
-  createTaskVaultSecretCapturer,
-  isSecretShapeItemName,
-  SECRET_SHAPE_CAPTURED_ITEMS_MAX,
-  secretShapeItemName,
-  type SecretCaptureFailure,
-} from "./captured-secret-values";
+export { createVaultService, vaultActorIsApiKey, type VaultService } from "./vault-service";

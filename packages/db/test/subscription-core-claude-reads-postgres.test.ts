@@ -9,7 +9,16 @@
  * Run this file in its own process: the registration replaces module
  * bindings for the whole process.
  */
-import { afterAll, beforeAll, describe, expect, mock, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  mock,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { CLAUDE_OAUTH_TOKEN_URL, type Settings } from "@opengeni/config";
 import { sql } from "drizzle-orm";
@@ -39,6 +48,8 @@ mock.module(Bun.resolveSync("../src/subscription-core-providers", import.meta.di
 
 const {
   bootstrapWorkspace,
+  claimSubscriptionCoreClaudeOrganizationLimitReset,
+  claimSubscriptionCoreClaudeWorkspaceLimitReset,
   createDb,
   createOrganizationModelProviderCustomModel,
   createScheduledTask,
@@ -195,6 +206,13 @@ async function sharedConnection(
   options: {
     /** `workspace`: the workspace's own account, reaching only that workspace. */
     pool?: "organization" | "workspace";
+    /**
+     * With `pool: "workspace"`, whether the workspace manages the account
+     * (default true). False is a login the cutover merged from several
+     * workspaces, or one an administrator shared: it reaches the workspace
+     * with no managing workspace.
+     */
+    managed?: boolean;
     kind?: "oauth" | "setup";
     allowedModelIds?: string[] | null;
   } = {},
@@ -214,7 +232,7 @@ async function sharedConnection(
       })}::jsonb,
       ${new Date(Date.now() + 86_400_000).toISOString()}::timestamptz, ${label},
       ${options.allowedModelIds ?? null}::text[],
-      ${pool === "workspace" ? org.workspaceId : null}::uuid
+      ${pool === "workspace" && options.managed !== false ? org.workspaceId : null}::uuid
     ) returning id::text as id`;
   if (pool === "workspace")
     await shared.admin`
@@ -404,7 +422,7 @@ function scriptedUsage(respond: () => Response) {
   const fetchImpl = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url !== USAGE_URL) throw new Error(`unexpected request ${url}`);
+      if (url.split("?")[0] !== USAGE_URL) throw new Error(`unexpected request ${url}`);
       calls.push(new Headers(init?.headers).get("authorization") ?? "");
       return respond();
     },
@@ -556,6 +574,7 @@ describe("on the Claude core route", () => {
     // The family window cooled every listed Opus model of the catalog.
     const quota = (await storedQuota(connectionId))!;
     expect(Object.keys(quota.modelCooldowns as object).sort()).toEqual([
+      `claude/${org.opus}`,
       `organization-claude-subscription/${org.opus}`,
       `workspace-claude-subscription/${org.opus}`,
     ]);
@@ -770,7 +789,7 @@ describe("on the Claude core route", () => {
     expect(await storedQuota(connectionId)).toBeNull();
   });
 
-  test("readiness splits the core projection by the legacy prefixes", async () => {
+  test("readiness is one answer for every id form, whoever manages the connection", async () => {
     const org = await organization();
     const read = (workspaceId = org.workspaceId, subjectId: string | null = org.ownerSubjectId) =>
       readSubscriptionCoreClaudeCatalogReadiness(client.db, {
@@ -778,51 +797,85 @@ describe("on the Claude core route", () => {
         workspaceId,
         subjectId,
       });
-    expect(await read()).toEqual({
+    const notReady = {
       workspace: false,
       organization: false,
       restrictions: {
+        "claude/": [],
         "organization-claude-subscription/": [],
         "workspace-claude-subscription/": [],
       },
-    });
-    await sharedConnection(org, "ready-org");
-    expect(await read()).toEqual({
-      workspace: false,
-      organization: true,
-      restrictions: {
-        "organization-claude-subscription/": null,
-        "workspace-claude-subscription/": [],
-      },
-    });
+    };
+    expect(await read()).toEqual(notReady);
+    // A login the cutover merged from two workspaces reaches this workspace
+    // with no managing workspace. It serves every id form here, and its
+    // allowlist (stored in one legacy form) is read in all of them.
     const allowed = `workspace-claude-subscription/${org.sonnet}`;
-    await sharedConnection(org, "ready-ws", { pool: "workspace", allowedModelIds: [allowed] });
+    const sonnetForms = [
+      `claude/${org.sonnet}`,
+      `organization-claude-subscription/${org.sonnet}`,
+      allowed,
+    ].sort();
+    await sharedConnection(org, "ready-merged", {
+      pool: "workspace",
+      managed: false,
+      allowedModelIds: [allowed],
+    });
     expect(await read()).toEqual({
       workspace: true,
       organization: true,
       restrictions: {
+        "claude/": sonnetForms,
+        "organization-claude-subscription/": sonnetForms,
+        "workspace-claude-subscription/": sonnetForms,
+      },
+    });
+    // The workspace's own managed account and an organization account add
+    // to the same answer.
+    await sharedConnection(org, "ready-ws", { pool: "workspace", allowedModelIds: [allowed] });
+    await sharedConnection(org, "ready-org");
+    expect(await read()).toEqual({
+      workspace: true,
+      organization: true,
+      restrictions: {
+        "claude/": null,
         "organization-claude-subscription/": null,
-        "workspace-claude-subscription/": [allowed],
+        "workspace-claude-subscription/": null,
       },
     });
     // Switching the provider off serves neither.
     await setEnabled(org, false);
     expect(await read()).toMatchObject({ workspace: false, organization: false });
     await setEnabled(org, true);
-    // A personal connection counts only for its owner in their own Personal workspace.
-    await personalConnection(org, "ready-personal");
-    expect((await read(org.personalWorkspaceId)).workspace).toBe(true);
-    expect((await read(org.personalWorkspaceId, null)).workspace).toBe(false);
+    // A personal connection counts only for its owner in their own Personal
+    // workspace, for every id form (an organization with no shared account).
+    const alone = await organization();
+    await personalConnection(alone, "ready-personal");
+    const readAlone = (subjectId: string | null) =>
+      readSubscriptionCoreClaudeCatalogReadiness(client.db, {
+        accountId: alone.accountId,
+        workspaceId: alone.personalWorkspaceId,
+        subjectId,
+      });
+    expect(await readAlone(alone.ownerSubjectId)).toMatchObject({
+      workspace: true,
+      organization: true,
+    });
+    expect(await readAlone(null)).toEqual(notReady);
   });
 
-  test("organization admission: the effective source and a live organization-pool connection", async () => {
+  test("organization admission: a live connection serving the workspace allows the model", async () => {
     const org = await organization();
     expect(await admit(org, org.opus, organizationSnapshot)).toBeNull();
-    // A personal connection never admits an organization model.
+    // A personal connection serves only its owner's own Personal workspace,
+    // so it admits nothing in this shared workspace.
     await personalConnection(org, "admission-personal");
     expect(await admit(org, org.opus, organizationSnapshot)).toBeNull();
+    // The workspace's own account admits an organization model: the id form
+    // does not divide capacity, and an allowlist names the model in any form.
     const connectionId = await sharedConnection(org, "admission", {
-      allowedModelIds: [`organization-claude-subscription/${org.opus}`],
+      pool: "workspace",
+      allowedModelIds: [`workspace-claude-subscription/${org.opus}`],
     });
     expect(await admit(org, org.opus, organizationSnapshot)).toBe(org.opus);
     // A human's own new work resolves the current source; the v1 snapshot is
@@ -882,7 +935,8 @@ describe("on the Claude core route", () => {
     const created = await session(org);
     expect(await readCompat(org, initial(created.sessionId))).toEqual({ authority: "none" });
     expect(await admit(org, org.opus, { sessionId: created.sessionId })).toBe(org.opus);
-    // A compatibility record admits only when its shared pool is the organization's.
+    // A compatibility record that accepted shared capacity admits, whichever
+    // legacy pool it named.
     const workspaceRecord = await session(org);
     await compatRecord(org, initial(workspaceRecord.sessionId), "workspace");
     expect(await readCompat(org, initial(workspaceRecord.sessionId))).toMatchObject({
@@ -890,7 +944,7 @@ describe("on the Claude core route", () => {
       sharedPool: "workspace",
       personal: [],
     });
-    expect(await admit(org, org.opus, { sessionId: workspaceRecord.sessionId })).toBeNull();
+    expect(await admit(org, org.opus, { sessionId: workspaceRecord.sessionId })).toBe(org.opus);
     const organizationRecord = await session(org);
     await compatRecord(org, initial(organizationRecord.sessionId), "organization");
     expect(await admit(org, org.opus, { sessionId: organizationRecord.sessionId })).toBe(org.opus);
@@ -918,7 +972,7 @@ describe("on the Claude core route", () => {
     });
     expect(await admit(org, org.opus, edit(edited.turnId!))).toBe(org.opus);
     await compatRecord(org, { kind: "session_turn", id: edited.turnId! }, "workspace");
-    expect(await admit(org, org.opus, edit(edited.turnId!))).toBeNull();
+    expect(await admit(org, org.opus, edit(edited.turnId!))).toBe(org.opus);
     // A turn that froze a v2 entry for Claude: `v2` follows the source rule.
     const frozen = await session(org, { turn: true });
     await freezeClaudeV2(org, frozen.turnId!);
@@ -934,19 +988,19 @@ describe("on the Claude core route", () => {
       ...organizationSnapshot,
       acceptedSource: { kind: "receiving_session" as const, sessionId },
     });
-    expect(await admit(org, org.opus, receiving(edited.sessionId))).toBeNull();
-    expect(await admit(org, org.opus, receiving(workspaceRecord.sessionId))).toBeNull();
+    expect(await admit(org, org.opus, receiving(edited.sessionId))).toBe(org.opus);
+    expect(await admit(org, org.opus, receiving(workspaceRecord.sessionId))).toBe(org.opus);
     expect(await admit(org, org.opus, receiving(organizationRecord.sessionId))).toBe(org.opus);
     expect(await admit(org, org.opus, receiving(before.sessionId))).toBeNull();
     expect(await admit(org, org.opus, receiving(foreign.sessionId))).toBeNull();
     expect(await admit(org, org.opus, receiving(crypto.randomUUID()))).toBeNull();
 
-    // A scheduled task: `none` until it holds a workspace record.
+    // A scheduled task: `none`, then a record that accepted shared capacity.
     const taskId = await scheduledTask(org);
     const task = { ...organizationSnapshot, scheduledTaskId: taskId };
     expect(await admit(org, org.opus, task)).toBe(org.opus);
     await compatRecord(org, { kind: "scheduled_task", id: taskId }, "workspace");
-    expect(await admit(org, org.opus, task)).toBeNull();
+    expect(await admit(org, org.opus, task)).toBe(org.opus);
 
     // A carrier that admits still needs the provider on and a live connection.
     await setEnabled(org, false);
@@ -956,7 +1010,7 @@ describe("on the Claude core route", () => {
   test("which accepted authority admits an organization model", () => {
     const admits = subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization;
     expect(admits({ authority: "record", sharedPool: "organization", personal: [] })).toBe(true);
-    expect(admits({ authority: "record", sharedPool: "workspace", personal: [] })).toBe(false);
+    expect(admits({ authority: "record", sharedPool: "workspace", personal: [] })).toBe(true);
     expect(admits({ authority: "record", sharedPool: "none", personal: [] })).toBe(false);
     expect(admits({ authority: "v2" })).toBe(true);
     expect(admits({ authority: "none" })).toBe(true);
@@ -1107,8 +1161,9 @@ describe("live refresh outside a workspace pool (C2c)", () => {
       "seven_day_opus",
     ]);
     const quota = (await storedQuota(connectionId))!;
-    // The organization's Opus model, under both Claude prefixes (the decoder's rule).
+    // The organization's Opus model, under every Claude id form (the decoder's rule).
     expect(Object.keys(quota.modelCooldowns as object).sort()).toEqual([
+      `claude/${org.opus}`,
       `organization-claude-subscription/${org.opus}`,
       `workspace-claude-subscription/${org.opus}`,
     ]);
@@ -1122,6 +1177,148 @@ describe("live refresh outside a workspace pool (C2c)", () => {
     expect(upstream.calls).toHaveLength(1);
     expect(again.usage.refreshStatus).toBe("available");
     expect(again.usage.windows).toEqual(result.usage.windows);
+  });
+
+  /** A turn's response-header reading of the connection, observed at the SQL time `at`. */
+  const storeHeaderReading = async (
+    connectionId: string,
+    at: "clock_timestamp()" | "clock_timestamp() + interval '1 minute'",
+  ) =>
+    await shared.admin.unsafe(
+      `insert into subscription_connection_quota (
+        account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
+      ) select connection.account_id, connection.id, $1::text::jsonb, connection.refresh_generation, 1,
+        ${at}
+      from subscription_connections connection where connection.id = $2::uuid
+      on conflict (connection_id) do update set quota = excluded.quota,
+        revision = subscription_connection_quota.revision + 1, updated_at = excluded.updated_at`,
+      [
+        JSON.stringify({
+          windows: [{ id: "seven_day", usedPercent: 30, resetsAt: null, status: "ok" }],
+          modelCooldowns: {},
+          exhaustedUntil: null,
+          exhaustedKind: null,
+          source: "response_headers",
+        }),
+        connectionId,
+      ],
+    );
+
+  test("a turn's header reading stored while the read is in flight does not drop the reading", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "busy");
+    const upstream = liveUsage();
+    // The account serves a turn: its response headers are stored after the
+    // usage request left and before Claude's answer arrived.
+    const fetchImpl = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        await Bun.sleep(5);
+        await storeHeaderReading(connectionId, "clock_timestamp()");
+        await Bun.sleep(5);
+        return await upstream.fetchImpl(input, init);
+      },
+      { abortAndJoin: async () => {} },
+    ) as unknown as typeof fetch;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const usage = await organizationRefresh(
+        {
+          organizationId: org.accountId,
+          subjectId: org.ownerSubjectId,
+          row: await organizationRow(org, connectionId),
+        },
+        fetchImpl,
+      );
+      expect(upstream.calls).toHaveLength(1);
+      expect(usage.refreshStatus).toBe("available");
+      expect(usage.source).toBe("provider");
+      expect(usage.windows.map((window) => window.id)).toEqual(["five_hour", "seven_day_opus"]);
+      expect((await storedQuota(connectionId))?.source).toBe("usage_endpoint");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a reading a newer stored observation supersedes is a successful check", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "superseded");
+    const upstream = liveUsage();
+    // A header reading observed after Claude's answer was received.
+    const fetchImpl = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        await storeHeaderReading(connectionId, "clock_timestamp() + interval '1 minute'");
+        return await upstream.fetchImpl(input, init);
+      },
+      { abortAndJoin: async () => {} },
+    ) as unknown as typeof fetch;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const usage = await organizationRefresh(
+        {
+          organizationId: org.accountId,
+          subjectId: org.ownerSubjectId,
+          row: await organizationRow(org, connectionId),
+        },
+        fetchImpl,
+      );
+      expect(usage.refreshStatus).toBe("available");
+      // The newer stored reading is what the account shows.
+      expect(usage.windows.map((window) => [window.id, window.usedPercent])).toEqual([
+        ["seven_day", 30],
+      ]);
+      expect((await storedQuota(connectionId))?.source).toBe("response_headers");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a failed live check logs why, without the token", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "logged");
+    const input = {
+      organizationId: org.accountId,
+      subjectId: org.ownerSubjectId,
+      row: await organizationRow(org, connectionId),
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const down = scriptedUsage(() => new Response("overloaded", { status: 529 }));
+      expect((await organizationRefresh(input, down.fetchImpl)).refreshStatus).toBe("unavailable");
+      const reset = Object.assign(
+        async () => {
+          throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+        },
+        { abortAndJoin: async () => {} },
+      ) as unknown as typeof fetch;
+      expect((await organizationRefresh(input, reset)).refreshStatus).toBe("unavailable");
+      // The credential refreshes while the reading is in flight.
+      const upstream = liveUsage();
+      const fenced = Object.assign(
+        async (url: string | URL | Request, init?: RequestInit) => {
+          await shared.admin`update subscription_connections
+            set refresh_generation = refresh_generation + 1 where id = ${connectionId}::uuid`;
+          return await upstream.fetchImpl(url, init);
+        },
+        { abortAndJoin: async () => {} },
+      ) as unknown as typeof fetch;
+      expect((await organizationRefresh(input, fenced)).refreshStatus).toBe("unavailable");
+      const context = { route: "organization", accountId: org.accountId, connectionId };
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        "[claude-usage] live usage check failed",
+        "[claude-usage] live usage check failed",
+        "[claude-usage] live usage check failed",
+      ]);
+      expect(warn.mock.calls.map(([, fields]) => ({ ...fields, durationMs: 0 }))).toEqual([
+        { ...context, reason: "http_status", httpStatus: 529, durationMs: 0 },
+        { ...context, reason: "fetch_error", error: "TypeError:ECONNRESET", durationMs: 0 },
+        { ...context, reason: "not_applied", notApplied: "credential_changed", durationMs: 0 },
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("sk-ant");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("the organization route: an expired credential rotates under the administrator; a 401 asks for reconnect", async () => {
@@ -1219,6 +1416,7 @@ describe("live refresh outside a workspace pool (C2c)", () => {
     expect(result.usage.credentialVersion).toBe(await connectionVersion(personal));
     const quota = (await storedQuota(personal))!;
     expect(Object.keys(quota.modelCooldowns as object).sort()).toEqual([
+      `claude/${org.opus}`,
       `organization-claude-subscription/${org.opus}`,
       `workspace-claude-subscription/${org.opus}`,
     ]);
@@ -1596,5 +1794,208 @@ describe("live refresh outside a workspace pool (C2c)", () => {
         provider_account_id = null, allocator_enabled = false
       where id = ${personal}::uuid`;
     expect(await call(owner, owner)).toEqual(none);
+  });
+});
+
+describe("limit reset claims", () => {
+  const ORGANIZATION_UUID = "00000000-0000-4000-8000-0000000000aa";
+  const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+  const CLAIM_URL = `https://api.anthropic.com/api/organizations/${ORGANIZATION_UUID}/reset_rate_limits`;
+
+  /**
+   * A Claude account at its weekly limit with one weekly reset grant: the
+   * usage endpoint, the OAuth profile and the claim endpoint. After a
+   * `reset` the weekly limit reads 0 and the grant has no resets left.
+   */
+  function resettableAccount(answer: () => Response = () => Response.json({ result: "reset" })) {
+    let claimed = false;
+    const usageUrls: string[] = [];
+    const claims: { body: Record<string, unknown>; userAgent: string | null }[] = [];
+    const weeklyReset = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const grant = (left: number) => ({
+      id: "full-reset-2611",
+      label: "One full limit reset (November 2026)",
+      resets_total: 1,
+      resets_left: left,
+      starts_at: "2026-11-10T21:30:00+00:00",
+      ends_at: "2026-12-10T22:00:00+00:00",
+      clears: ["seven_day", "seven_day_overage_included"],
+      paused: false,
+      usable_now: left > 0,
+      use_requires_limit: false,
+      percent_used: { seven_day: claimed ? 0 : 100 },
+      blocking: [],
+      type: "weekly",
+      unavailable_reason: left > 0 ? null : "no_resets_left",
+      gives_back_weekly: false,
+    });
+    const fetchImpl = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const headers = new Headers(init?.headers);
+        if (url.split("?")[0] === USAGE_URL) {
+          usageUrls.push(url);
+          return Response.json({
+            five_hour: {
+              utilization: 10,
+              resets_at: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+            seven_day: { utilization: claimed ? 0 : 100, resets_at: weeklyReset },
+            cedar_ember: {
+              eligible: true,
+              ineligible_reason: null,
+              at_limit: !claimed,
+              exhausted: claimed ? [] : ["seven_day"],
+              grants: [grant(claimed ? 0 : 1)],
+            },
+            juniper_tide: { eligible: false, ineligible_reason: "not_at_wall" },
+          });
+        }
+        if (url === PROFILE_URL)
+          return Response.json({ organization: { uuid: ORGANIZATION_UUID } });
+        if (url === CLAIM_URL && init?.method === "POST") {
+          claims.push({
+            body: JSON.parse(String(init.body)) as Record<string, unknown>,
+            userAgent: headers.get("user-agent"),
+          });
+          const response = answer();
+          if (response.ok) claimed = true;
+          return response;
+        }
+        throw new Error(`unexpected request ${url}`);
+      },
+      { abortAndJoin: async () => {} },
+    ) as unknown as typeof fetch;
+    return { fetchImpl, usageUrls, claims };
+  }
+
+  test("a workspace administrator claims a grant: one POST, then the weekly limit serves again", async () => {
+    resetSubscriptionCoreClaudeUsageThrottle();
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "claim", { pool: "workspace" });
+    const scope = {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      subjectId: org.ownerSubjectId,
+    };
+    const target = async () =>
+      (await readSubscriptionCoreClaudeWorkspaceUsageTarget(client.db, {
+        ...scope,
+        accountIdParam: connectionId,
+      }))!;
+    const account = resettableAccount();
+    const before = await refreshSubscriptionCoreClaudeWorkspaceUsage(
+      client.db,
+      settings,
+      { ...scope, target: await target() },
+      { fetchImpl: account.fetchImpl },
+    );
+    // The usage refresh read the reset status, and the at-limit program.
+    expect(account.usageUrls).toEqual([
+      `${USAGE_URL}?cedar_ember=1&skip_spend=1`,
+      `${USAGE_URL}?at_wall=1&skip_spend=1`,
+    ]);
+    expect(before.usage.limitResets?.atLimit).toBe(true);
+    expect(
+      before.usage.limitResets?.grants.map((grant) => [
+        grant.id,
+        grant.resetsLeft,
+        grant.usableNow,
+      ]),
+    ).toEqual([["full-reset-2611", 1, true]]);
+    expect(before.usage.windows.find((window) => window.id === "seven_day")?.usedPercent).toBe(100);
+    // A model refusal stored the weekly limit's deadline as the connection's exhaustion.
+    const weeklyUntil = Date.parse(
+      before.usage.windows.find((w) => w.id === "seven_day")!.resetsAt!,
+    );
+    await shared.admin`
+      update subscription_connection_quota
+      set quota = quota || ${shared.admin.json({
+        exhaustedUntil: weeklyUntil,
+        exhaustedKind: "quota",
+        exhaustedClaim: {
+          until: weeklyUntil,
+          observedAt: Date.now() - 1_000,
+          windowIds: ["seven_day"],
+        },
+      })}::jsonb
+      where connection_id = ${connectionId}::uuid`;
+
+    // Within the refresh throttle: the claim still reads usage again.
+    const requestId = crypto.randomUUID();
+    const outcome = await claimSubscriptionCoreClaudeWorkspaceLimitReset(
+      client.db,
+      settings,
+      { ...scope, target: await target(), grantId: "full-reset-2611", requestId },
+      { fetchImpl: account.fetchImpl },
+    );
+    expect(account.claims).toEqual([
+      {
+        body: { program: "cedar_ember", grant_id: "full-reset-2611", request_id: requestId },
+        userAgent: "claude-cli/2.1.322 (external, cli)",
+      },
+    ]);
+    expect(outcome.claim.result).toBe("reset");
+    expect(outcome.claim.retryable).toBe(false);
+    // The reading after the claim ended the refusal's block: waiters are woken.
+    expect(outcome.recovered).toBe(true);
+    expect(outcome.usage.refreshStatus).toBe("available");
+    expect(outcome.usage.windows.find((window) => window.id === "seven_day")?.usedPercent).toBe(0);
+    expect(outcome.usage.limitResets?.grants[0]?.resetsLeft).toBe(0);
+    expect(outcome.usage.limitResets?.atLimit).toBe(false);
+    const quota = (await storedQuota(connectionId))!;
+    expect(quota.exhaustedUntil).toBeNull();
+    expect(
+      (quota.windows as { id: string; status: string }[]).find(
+        (window) => window.id === "seven_day",
+      )?.status,
+    ).toBe("ok");
+  });
+
+  test("an answer that settles nothing still reads usage; a member who may not manage it sends nothing", async () => {
+    resetSubscriptionCoreClaudeUsageThrottle();
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "claim-org");
+    const row = (await readSubscriptionCoreClaudeOrganizationUsageRow(client.db, {
+      organizationId: org.accountId,
+      subjectId: org.ownerSubjectId,
+      accountIdParam: connectionId,
+    }))!;
+    const busy = resettableAccount(() => new Response("{}", { status: 429 }));
+    const plain = await member(org);
+    const refused = await claimSubscriptionCoreClaudeOrganizationLimitReset(
+      client.db,
+      settings,
+      {
+        organizationId: org.accountId,
+        subjectId: plain.subjectId,
+        row,
+        grantId: "full-reset-2611",
+        requestId: "request-1",
+      },
+      { fetchImpl: busy.fetchImpl },
+    );
+    expect(busy.claims).toEqual([]);
+    expect(refused.claim.result).toBe("error");
+    expect(refused.usage.refreshStatus).toBe("unavailable");
+
+    const administrator = await claimSubscriptionCoreClaudeOrganizationLimitReset(
+      client.db,
+      settings,
+      {
+        organizationId: org.accountId,
+        subjectId: org.ownerSubjectId,
+        row,
+        grantId: "full-reset-2611",
+        requestId: "request-1",
+      },
+      { fetchImpl: busy.fetchImpl },
+    );
+    expect(busy.claims.map((claim) => claim.body.request_id)).toEqual(["request-1"]);
+    expect(administrator.claim).toMatchObject({ result: "rate_limited", retryable: true });
+    // The rate-limited claim reached the provider: usage is read past the throttle.
+    expect(administrator.usage.refreshStatus).toBe("available");
+    expect(administrator.usage.limitResets?.grants[0]?.resetsLeft).toBe(1);
+    expect(administrator.recovered).toBe(false);
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "@opengeni/core";
 import {
   acquireOwnerMigratedTestDatabase,
+  grantDeferredRuntimeAccess,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -38,6 +39,7 @@ import {
 import { normalizeOrganizationAccessPolicy, type Permission } from "@opengeni/contracts";
 import { registerWorkspaceRoutes } from "../src/routes/workspaces";
 import { registerOrganizationMembershipRoutes } from "../src/routes/organization-memberships";
+import { requireInteractionAttachmentAccess } from "../src/http/interaction-attachment";
 
 const CHAT = [
   "workspace:read",
@@ -107,11 +109,20 @@ function registerRoutes() {
   if (routesRegistered) return;
   const deps = {
     db: db.db,
-    settings: testSettings({ productAccessMode: "configured", sandboxBackend: "none" }),
+    settings: testSettings({
+      productAccessMode: "configured",
+      sandboxBackend: "none",
+      interactionViewerOrigins: "https://product.example.test",
+      corsAllowOriginRegex: String.raw`https://console\.example\.test`,
+    }),
     bus: new MemoryEventBus(),
   } as unknown as ApiRouteDeps;
   registerWorkspaceRoutes(app, deps);
   registerOrganizationMembershipRoutes(app, deps);
+  app.post("/test/attachment/:workspaceId", async (c) => {
+    const { origin, grant } = await requireInteractionAttachmentAccess(c, deps);
+    return c.json({ origin, subjectId: grant.subjectId });
+  });
   app.get("/test/grant/:workspaceId/:permission", async (c) =>
     c.json(
       await requireAccessGrant(
@@ -230,6 +241,44 @@ async function errorOf(promise: Promise<unknown>): Promise<{ status: number; mes
 }
 
 const sorted = (permissions: readonly string[]) => [...permissions].sort();
+
+test("only an authorized external actor may assert an allowlisted interaction viewer origin", async () => {
+  const org = await organization([...KEY, "stream:view"]);
+  const externalId = crypto.randomUUID();
+  const external = {
+    "x-opengeni-external-actor": org.header(externalId, [...CHAT, "stream:view"]),
+  };
+  const origin = "https://product.example.test";
+  const asserted = { "x-opengeni-interaction-viewer-origin": origin };
+  const request = (headers: Record<string, string>) =>
+    app.request(`/test/attachment/${org.workspace.id}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${org.token}`, ...headers },
+    });
+
+  const accepted = await request({ ...external, ...asserted });
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toEqual({
+    origin,
+    subjectId: (await org.identity(externalId)).subjectId,
+  });
+  expect((await request(asserted)).status).toBe(403);
+  expect((await request({ ...external, ...asserted, origin })).status).toBe(403);
+  expect(
+    (await request({ ...external, "x-opengeni-interaction-viewer-origin": `${origin}.evil.test` }))
+      .status,
+  ).toBe(403);
+  expect((await request({ ...external, origin })).status).toBe(403);
+  expect((await request({ ...external, origin: "https://console.example.test" })).status).toBe(200);
+  expect(
+    (
+      await request({
+        ...asserted,
+        "x-opengeni-external-actor": org.header(externalId, READ_ONLY),
+      })
+    ).status,
+  ).toBe(403);
+});
 
 describe("stated membership", () => {
   test("the first request creates the member with exactly the stated permissions", async () => {
@@ -376,6 +425,33 @@ describe("stated membership", () => {
         ),
       ),
     );
+  });
+
+  test("a custom policy key names the canonical permission for a stated deprecated alias", async () => {
+    const org = await organization([...KEY, "secrets:list", "secrets:use"], { custom: true });
+    const member = crypto.randomUUID();
+    const deprecated = await errorOf(
+      org.service
+        .asUser(member, {
+          source: "product",
+          membership: { permissions: [...CHAT, "variable-sets:use"] },
+        })
+        .getWorkspace(org.workspace.id),
+    );
+    expect(deprecated).toEqual({
+      status: 403,
+      message: "variable-sets:use is a deprecated permission name; state secrets:use instead",
+    });
+    expect(
+      (
+        await org.service
+          .asUser(member, {
+            source: "product",
+            membership: { permissions: [...CHAT, "secrets:use"] },
+          })
+          .getWorkspace(org.workspace.id)
+      ).id,
+    ).toBe(org.workspace.id);
   });
 
   test("a key that cannot manage members cannot state a membership", async () => {
@@ -636,5 +712,103 @@ describe("stated membership", () => {
       },
     });
     expect(linked.status).toBe(400);
+  });
+});
+
+describe("authenticating a known external user before its read is granted", () => {
+  test("keeps taking the membership fence exclusively", async () => {
+    // Reproduce the old grant state explicitly: current migrations activate it.
+    await shared.admin.unsafe(
+      `REVOKE EXECUTE ON FUNCTION opengeni_private.read_external_identity_v1(uuid, text, text) FROM "${appRole}"`,
+    );
+    const org = await organization();
+    const externalId = `withheld-${crypto.randomUUID()}`;
+    expect((await org.request(externalId, CHAT)).status).toBe(200);
+    const fence = `organization-membership:${org.accountId}`;
+    let settled = false;
+    let pending!: Promise<Response>;
+    // A shared holder blocks the exclusive path the previous release takes.
+    await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock_shared(hashtextextended(${fence}, 0))`;
+      pending = Promise.resolve(org.request(externalId, CHAT)).then((response) => {
+        settled = true;
+        return response;
+      });
+      await Bun.sleep(300);
+      expect(settled).toBe(false);
+    });
+    expect((await pending).status).toBe(200);
+    await shared.admin.unsafe(
+      `GRANT EXECUTE ON FUNCTION opengeni_private.read_external_identity_v1(uuid, text, text) TO "${appRole}"`,
+    );
+  });
+});
+
+describe("authenticating a known external user", () => {
+  beforeAll(async () => {
+    await grantDeferredRuntimeAccess(shared.admin, appRole);
+  });
+
+  test("does not queue behind the organization's other requests", async () => {
+    const org = await organization();
+    const externalId = `parallel-${crypto.randomUUID()}`;
+    // First use provisions the identity under the exclusive fence.
+    expect((await org.request(externalId, CHAT)).status).toBe(200);
+    const fence = `organization-membership:${org.accountId}`;
+    // Every authenticating request of the organization holds the fence
+    // shared. One held open here must not hold up the next request.
+    await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock_shared(hashtextextended(${fence}, 0))`;
+      const response = await Promise.race([
+        org.request(externalId, CHAT),
+        Bun.sleep(5_000).then(() => null),
+      ]);
+      expect(response?.status).toBe(200);
+    });
+    // Many parallel requests of one user all authenticate.
+    const statuses = await Promise.all(
+      Array.from({ length: 12 }, async () => (await org.request(externalId, CHAT)).status),
+    );
+    expect(statuses.every((status) => status === 200)).toBe(true);
+  });
+
+  test("still waits for a membership lifecycle writer", async () => {
+    const org = await organization();
+    const externalId = `ordered-${crypto.randomUUID()}`;
+    expect((await org.request(externalId, CHAT)).status).toBe(200);
+    const fence = `organization-membership:${org.accountId}`;
+    let locked!: () => void;
+    const lockHeld = new Promise<void>((resolve) => (locked = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    // A revoke or member removal holds the fence exclusively until it commits.
+    const writer = shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${fence}, 0))`;
+      locked();
+      await released;
+    });
+    await lockHeld;
+    let settled = false;
+    const pending = org.request(externalId, CHAT).then((response) => {
+      settled = true;
+      return response;
+    });
+    await Bun.sleep(300);
+    expect(settled).toBe(false);
+    release();
+    await writer;
+    expect((await pending).status).toBe(200);
+  });
+
+  test("a removed identity is refused without being provisioned again", async () => {
+    const org = await organization();
+    const externalId = `removed-${crypto.randomUUID()}`;
+    expect((await org.request(externalId, CHAT)).status).toBe(200);
+    const identity = await org.identity(externalId);
+    await shared.admin`update external_identities set status = 'disabled' where id = ${identity.id}`;
+    expect((await org.request(externalId, CHAT)).status).toBe(403);
+    const rows =
+      await shared.admin`select count(*)::int as count from external_identities where account_id = ${org.accountId} and external_id = ${externalId}`;
+    expect(rows[0]!.count).toBe(1);
   });
 });

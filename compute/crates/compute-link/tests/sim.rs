@@ -31,6 +31,10 @@
 //!   most once, only then or on arrival, never after the agent's answer
 //!   reached it, and only with an empty reply, so an agent cannot mark its
 //!   own reply as the host's.
+//! - a request that asks to be told when its sandbox cannot be woken is
+//!   answered `full` by the host only when the host has no room to wake
+//!   its sandbox, at most once, and then never reaches the agent; one the
+//!   agent got is never answered so.
 //!
 //! And at the end, once everything is back, every message sent is
 //! delivered, both connections of each agent are up, and each sandbox's
@@ -44,8 +48,8 @@ use compute_link::core::{ConnId, Core, Effect, Input, LinkId, Settings};
 use compute_link::nats::{ClientOp, Connect, Delivery, Publish, ServerOp};
 use compute_link::saved::Saved;
 use compute_protocol::link::{
-    AgentLink, Ending, GatewayFrame, HostFrame, NO_WAKE_HEADER, Refusal, Relay, Running,
-    UNANSWERED_HEADER, has_header, may_publish, may_subscribe,
+    ANSWER_IF_FULL_HEADER, AgentLink, Ending, GatewayFrame, HostFrame, NO_WAKE_HEADER, Refusal,
+    Relay, Running, UNANSWERED_HEADER, has_header, may_publish, may_subscribe,
 };
 
 const SANDBOXES: usize = 3;
@@ -197,6 +201,8 @@ struct Sent {
     must: bool,
     /// A no-wake request.
     quiet: bool,
+    /// A request that asks to be told when its sandbox cannot be woken.
+    tells: bool,
 }
 
 struct Sim {
@@ -229,6 +235,8 @@ struct Sim {
     host_answered: HashSet<String>,
     /// The no-wake requests whose agent's answer the core took and sent on.
     agent_answered: HashSet<String>,
+    /// The requests the host answered `full`, by reply subject.
+    full_answered: HashSet<String>,
     /// The no-wake requests the core delivered: sandbox, when, and whether
     /// the core was told since that the sandbox fell asleep, which ends
     /// what it keeps of them.
@@ -305,6 +313,7 @@ impl Sim {
             host_answered: HashSet::new(),
             agent_answered: HashSet::new(),
             quiet_taken: HashMap::new(),
+            full_answered: HashSet::new(),
             host_open: HashSet::new(),
             last_delivered: HashMap::new(),
             chaos: true,
@@ -365,6 +374,10 @@ impl Sim {
         let fell_asleep = self.fell_asleep(&input);
         let quiet_for = self.quiet_for(&input);
         let quiet_due = fell_asleep.map(|(n, _, _)| self.quiet_due(n));
+        let full_for = match &input {
+            Input::Full { sandbox } => Some(self.index(sandbox)),
+            _ => None,
+        };
         let opened = match &input {
             Input::Gateway {
                 link,
@@ -429,7 +442,13 @@ impl Sim {
                 self.sandboxes[n].id
             );
         }
-        self.check_unanswered(&effects, quiet_for.as_ref(), fell_asleep, quiet_due);
+        self.check_unanswered(
+            &effects,
+            quiet_for.as_ref(),
+            fell_asleep,
+            quiet_due,
+            full_for,
+        );
         for effect in effects {
             self.effect(effect);
         }
@@ -497,14 +516,59 @@ impl Sim {
             .collect()
     }
 
+    /// A request that asks to be told waits while its sandbox sleeps until
+    /// the host wakes it or has no room to: here, no room, for every
+    /// sandbox the host does not say runs.
+    fn no_room_for_sleepers(&mut self) {
+        for n in 0..SANDBOXES {
+            if self.sandboxes[n].told != Some(Running::Awake) {
+                let id = self.sandboxes[n].id.clone();
+                self.input(Input::Full { sandbox: id });
+            }
+        }
+        self.settle();
+    }
+
+    /// The host answered `subject` full: only a request that asked, only
+    /// for the sandbox it had no room to wake, and never one its agent got.
+    fn check_full(&mut self, effects: &[Effect], subject: &str, full_for: Option<usize>) {
+        let id: u64 = subject
+            .strip_prefix("_INBOX.q")
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("the host answered {subject} full, never sent"));
+        let sent = &self.sent[&id];
+        assert!(sent.tells, "the host answered {subject} full unasked");
+        assert_eq!(
+            full_for,
+            Some(self.index(&sent.sandbox)),
+            "the host answered {subject} full other than when it had no room"
+        );
+        assert!(
+            !self.delivered.contains(&id),
+            "the host answered {subject} full after its agent got it"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ToGuest { op: ServerOp::Msg(delivery), .. }
+                    if delivery.reply.as_deref() == Some(subject)
+            )),
+            "{subject} was answered full and delivered"
+        );
+        self.full_answered.insert(subject.to_owned());
+    }
+
     /// The host's own replies to no-wake requests in `effects`, for the
-    /// request just taken (`quiet_for`) or a sandbox that fell asleep.
+    /// request just taken (`quiet_for`) or a sandbox that fell asleep, and
+    /// its `full` answers, only for the sandbox it had no room to wake
+    /// (`full_for`).
     fn check_unanswered(
         &mut self,
         effects: &[Effect],
         quiet_for: Option<&(usize, String, u64, bool, bool)>,
         fell_asleep: Option<(usize, bool, bool)>,
         quiet_due: Option<HashSet<String>>,
+        full_for: Option<usize>,
     ) {
         let mut answered = HashSet::new();
         for effect in effects {
@@ -540,6 +604,10 @@ impl Sim {
                 !self.agent_answered.contains(subject),
                 "the host answered {subject} after its agent's answer"
             );
+            if why == "full" {
+                self.check_full(effects, subject, full_for);
+                continue;
+            }
             match quiet_for {
                 Some((_, reply, _, _, must)) if reply == subject => {
                     assert!(
@@ -856,7 +924,7 @@ impl Sim {
                     "an agent's reply on {subject} reached its gateway marked as the host's"
                 );
             }
-            HostFrame::State { s, state } => {
+            HostFrame::State { s, state, .. } => {
                 self.opened_scope(link, s, "state");
                 self.sessions.get_mut(&(link, s)).unwrap().told = Some(state);
             }
@@ -1083,6 +1151,12 @@ impl Sim {
             "message {id} with another reply"
         );
         let reply = sent.reply.clone();
+        if let Some(reply) = &reply {
+            assert!(
+                !self.full_answered.contains(reply),
+                "message {id} reached its agent after the host answered it full"
+            );
+        }
         let quiet = sent.quiet;
         let agent = &mut self.sandboxes[n].agent;
         let Some(sub) = agent.subs.get_mut(&delivery.sid) else {
@@ -1413,6 +1487,9 @@ impl Sim {
         // A third of the requests not certain to be delivered are no-wake
         // ones, as housekeeping is.
         let quiet = reply.is_some() && !must && self.rng.chance(33);
+        // Of the other requests not certain to be delivered, about half ask
+        // to be told when their sandbox cannot be woken, as Opengeni's do.
+        let tells = reply.is_some() && !quiet && !must && self.rng.chance(50);
         self.sent.insert(
             id,
             Sent {
@@ -1423,8 +1500,16 @@ impl Sim {
                 reply: reply.clone(),
                 must,
                 quiet,
+                tells,
             },
         );
+        let mut headers = Vec::new();
+        if quiet {
+            headers.push((NO_WAKE_HEADER.to_owned(), "1".to_owned()));
+        }
+        if tells || (quiet && self.rng.chance(20)) {
+            headers.push((ANSWER_IF_FULL_HEADER.to_owned(), "1".to_owned()));
+        }
         self.send_host(
             link,
             GatewayFrame::Msg {
@@ -1432,7 +1517,7 @@ impl Sim {
                 sid,
                 subject,
                 reply,
-                headers: quiet.then(|| vec![(NO_WAKE_HEADER.to_owned(), "1".to_owned())]),
+                headers: (!headers.is_empty()).then_some(headers),
             },
             Bytes::copy_from_slice(&id.to_be_bytes()),
         );
@@ -1604,6 +1689,15 @@ impl Sim {
             }
             73..=77 => {
                 let n = self.rng.below(SANDBOXES);
+                // Its host has no room to wake it, now and then.
+                if self.sandboxes[n].attached
+                    && self.sandboxes[n].told != Some(Running::Awake)
+                    && self.rng.chance(30)
+                {
+                    let id = self.sandboxes[n].id.clone();
+                    self.input(Input::Full { sandbox: id });
+                    return;
+                }
                 // A sleeping sandbox wakes for its own reasons too.
                 if self.sandboxes[n].agent.asleep && self.rng.chance(25) {
                     self.sandboxes[n].agent.asleep = false;
@@ -1708,6 +1802,16 @@ impl Sim {
                     }
                 }
             }
+            90..=94 => {
+                // The host has no room to wake it, mostly while it sleeps.
+                let n = self.rng.below(SANDBOXES);
+                if self.sandboxes[n].attached
+                    && (self.sandboxes[n].running != Some(Running::Awake) || self.rng.chance(20))
+                {
+                    let id = self.sandboxes[n].id.clone();
+                    self.input(Input::Full { sandbox: id });
+                }
+            }
             _ => {
                 let running = if self.rng.chance(50) {
                     Running::Asleep
@@ -1808,6 +1912,7 @@ impl Sim {
             self.sandboxes[n].agent.asleep = false;
         }
         self.settle();
+        self.no_room_for_sleepers();
         // Each agent subscribes once more, so each has something to get.
         for n in 0..SANDBOXES {
             let conn = self.sandboxes[n].agent.conn.unwrap();
@@ -1932,6 +2037,7 @@ fn the_agent_link_core_keeps_its_rules_under_any_interleaving() {
         .unwrap_or(300);
     let (mut sent, mut delivered, mut connects, mut restarts) = (0, 0, 0, 0);
     let (mut quiet, mut quiet_delivered, mut host_answered) = (0, 0, 0);
+    let (mut tells, mut tells_delivered, mut full_answered) = (0, 0, 0);
     for seed in 1..=seeds {
         let mut sim = Sim::new(seed);
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1949,6 +2055,13 @@ fn the_agent_link_core_keeps_its_rules_under_any_interleaving() {
         quiet += sim.sent.values().filter(|sent| sent.quiet).count();
         quiet_delivered += sim.quiet_taken.len();
         host_answered += sim.host_answered.len();
+        tells += sim.sent.values().filter(|sent| sent.tells).count();
+        tells_delivered += sim
+            .sent
+            .iter()
+            .filter(|(id, sent)| sent.tells && sim.delivered.contains(id))
+            .count();
+        full_answered += sim.full_answered.len();
         connects += sim.next_conn - 1;
         restarts += sim
             .sandboxes
@@ -1957,7 +2070,7 @@ fn the_agent_link_core_keeps_its_rules_under_any_interleaving() {
             .sum::<u32>();
     }
     eprintln!(
-        "{seeds} seeds: {sent} messages sent, {delivered} delivered, {connects} connections, {restarts} agent restarts; {quiet} no-wake requests, {quiet_delivered} delivered, {host_answered} answered by the host"
+        "{seeds} seeds: {sent} messages sent, {delivered} delivered, {connects} connections, {restarts} agent restarts; {quiet} no-wake requests, {quiet_delivered} delivered, {host_answered} answered by the host; {tells} asking to be told, {tells_delivered} delivered, {full_answered} answered full"
     );
     // The interleavings did the work they are meant to check.
     let seeds = usize::try_from(seeds).unwrap();
@@ -1966,5 +2079,9 @@ fn the_agent_link_core_keeps_its_rules_under_any_interleaving() {
     assert!(
         quiet_delivered > seeds && host_answered > seeds,
         "too few no-wake requests delivered ({quiet_delivered}) or answered by the host ({host_answered})"
+    );
+    assert!(
+        tells_delivered > seeds && full_answered > seeds / 10,
+        "too few requests that ask delivered ({tells_delivered}) or answered full ({full_answered})"
     );
 }

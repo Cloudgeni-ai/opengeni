@@ -2,6 +2,7 @@
 // (components/settings/workspace-settings-shell.tsx): General, Access,
 // API keys and Developer. Models lives in Organization settings (a
 // workspace's Models URL redirects there), as does the org/billing console.
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { t } from "@opengeni/react/app/lib/console-text";
 import { inferenceFeatureRestriction } from "@opengeni/react";
 import { NativeIdentityLinkAccounts } from "@/routes/identity-link";
@@ -28,6 +29,8 @@ import {
 } from "@/components/settings/organization-workspace-administration";
 import { VoiceInputPreferenceRow } from "@opengeni/react/app/components/transcription-settings";
 import { Button } from "@opengeni/react/ui/button";
+import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import {
@@ -53,13 +56,15 @@ import {
   deleteOrganizationWorkspaceWithReconciliation,
 } from "@opengeni/react/app/lib/workspace-deletion";
 import {
+  canContributeWorkspaceContent,
   canManageWorkspaceMembers,
   canManageWorkspaceSettings,
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
 import { WorkspaceApiKeysPage } from "./workspace-api-keys";
 import type { DeveloperLocation } from "@/lib/developer-route";
-import { hasAccountPermission } from "@opengeni/react/app/lib/permissions";
+import { openSettingsDestination } from "@/lib/open-settings-destination";
+import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { OrganizationManagedWorkspaceAccess } from "./workspace-managed-access";
 
 export function WorkspaceSettingsRoute({
@@ -72,8 +77,8 @@ export function WorkspaceSettingsRoute({
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  /** Settings > General: the Agent defaults page, when open. */
-  generalView?: "agent-defaults" | undefined;
+  /** Settings > General: the Agent defaults or Meetings page, when open. */
+  generalView?: "agent-defaults" | "meetings" | undefined;
   /** Settings > Developer: the webhook or provider page, or form, that is open. */
   developer?: DeveloperLocation | undefined;
   /** Settings > API keys: `new` or the key whose page is open. */
@@ -129,7 +134,7 @@ function OperationalWorkspaceSettingsRoute({
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  generalView?: "agent-defaults" | undefined;
+  generalView?: "agent-defaults" | "meetings" | undefined;
   apiKey?: string | undefined;
   developer?: DeveloperLocation | undefined;
   access?: AccessSearch | undefined;
@@ -174,7 +179,11 @@ function OperationalWorkspaceSettingsRoute({
   // single-user session.
   const canManageOrganizationIntegrations =
     administersOrganization &&
-    hasAccountPermission(context.accessContext, accountId, "account:admin");
+    canAdministerOrganization({
+      accessContext: context.accessContext,
+      clientConfig: context.clientConfig,
+      accountId,
+    });
 
   return (
     <WorkspaceSettingsContent>
@@ -193,6 +202,35 @@ function OperationalWorkspaceSettingsRoute({
             }
           />
         </Suspense>
+      ) : section === "general" && generalView === "meetings" ? (
+        <DetailPage
+          back={{
+            label: "General",
+            onClick: () =>
+              void navigate({
+                to: "/workspaces/$workspaceId/settings",
+                params: { workspaceId },
+                search: { section: "general" },
+              }),
+          }}
+          className={FLUSH_DETAIL_PAGE_CLASS}
+        >
+          <MeetingDefaultsSection
+            workspaceId={workspaceId}
+            personal={personal}
+            canManage={canManageSettings}
+            onConnectModels={
+              administersOrganization
+                ? () =>
+                    void navigate({
+                      to: "/workspaces/$workspaceId/organization",
+                      params: { workspaceId },
+                      search: { section: "models", workspace: workspaceId },
+                    })
+                : undefined
+            }
+          />
+        </DetailPage>
       ) : section === "general" ? (
         <WorkspaceGeneralSettings
           workspaceId={workspaceId}
@@ -238,6 +276,33 @@ function OperationalWorkspaceSettingsRoute({
 
       {section === "api-keys" ? (
         <WorkspaceApiKeysPage key={workspaceId} workspaceId={workspaceId} keyParam={apiKey} />
+      ) : null}
+
+      {section === "available" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading what's available here" />}>
+          <LazyAvailableHere
+            key={workspaceId}
+            client={context.client}
+            workspaceId={workspaceId}
+            workspaceName={activeWorkspace?.name ?? "this workspace"}
+            organizationName={organizationLabel}
+            personal={personal}
+            canOpenModels={personal || canAdministerWorkspace || administersOrganization}
+            onOpen={(destination) => openSettingsDestination(navigate, workspaceId, destination)}
+          />
+        </Suspense>
+      ) : null}
+
+      {section === "preferences" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading preferences" />}>
+          <LazyPreferencesPage key={workspaceId} workspaceId={workspaceId} />
+        </Suspense>
+      ) : null}
+
+      {section === "mine" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading your things" />}>
+          <LazyMyThings key={workspaceId} client={context.client} workspaceId={workspaceId} />
+        </Suspense>
       ) : null}
 
       {section === "developer" ? (
@@ -293,19 +358,28 @@ function WorkspaceGeneralSettings({
   gatewayRevision: number;
 }) {
   const context = useAppContext();
+  const allSettings = !useSimplifiedInterface().simplified;
   const { captureWorkspaceInvocation, ownsWorkspaceInvocation } = context;
   const navigate = useNavigate();
   const activeWorkspace =
     context.workspaces.find((workspace) => workspace.id === workspaceId) ?? null;
   const accountId = activeWorkspace?.accountId ?? "";
-  const canRename =
-    activeWorkspace !== null &&
-    hasWorkspacePermission(context.accessContext, workspaceId, "workspace:admin");
-  const canDeleteWorkspace = hasWorkspacePermission(
+  const canAdminister = hasWorkspacePermission(
     context.accessContext,
     workspaceId,
     "workspace:admin",
   );
+  // Anyone who can start chats in a shared workspace renames it; a Personal
+  // workspace is renamed by whoever manages its settings: its owner, acting as
+  // themselves. Mirrors PATCH /v1/workspaces/:id.
+  const canRename = personal
+    ? canManageSettings
+    : canContributeWorkspaceContent(
+        context.accessContext,
+        activeWorkspace,
+        context.managedSelfContext,
+      );
+  const canDeleteWorkspace = canAdminister;
   // Deleting the account's only workspace is refused server-side; disable the
   // affordance when this is the only workspace in the active account.
   const isOnlyWorkspaceInAccount =
@@ -357,11 +431,15 @@ function WorkspaceGeneralSettings({
           label="Name"
           description={<RowValue>{activeWorkspace.name}</RowValue>}
           control={
-            // A Personal workspace keeps its name: no button that could only
-            // say it isn't allowed.
-            personal ? undefined : (
+            // In a Personal workspace only its owner could ever rename it, so
+            // anyone else gets no button that could only say it isn't allowed.
+            personal && !canRename ? undefined : (
               <DisabledReasonTooltip
-                reason={canRename ? undefined : "Only workspace admins can rename it."}
+                reason={
+                  canRename
+                    ? undefined
+                    : "Only people who can start chats here, acting as themselves, can rename it."
+                }
               >
                 <Button
                   type="button"
@@ -400,14 +478,16 @@ function WorkspaceGeneralSettings({
             </RowValue>
           }
         />
-        <SettingRow
-          label="Workspace ID"
-          description={
-            <span className="mt-0.5 flex min-w-0">
-              <CopyField value={workspaceId} label="workspace ID" truncate="middle" />
-            </span>
-          }
-        />
+        {allSettings ? (
+          <SettingRow
+            label="Workspace ID"
+            description={
+              <span className="mt-0.5 flex min-w-0">
+                <CopyField value={workspaceId} label="workspace ID" truncate="middle" />
+              </span>
+            }
+          />
+        ) : null}
       </Section>
       <RenameWorkspaceDialog
         open={renaming}
@@ -439,74 +519,84 @@ function WorkspaceGeneralSettings({
         />
       </Section>
 
-      <Section title="Chats">
-        <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
-      </Section>
+      {/* The simplified interface keeps this page to the workspace itself: its name,
+          whether agents are running, and deleting it. How chats, meetings and
+          new sessions behave stays at the defaults ("Show all features" in
+          the account menu brings these back). */}
+      {allSettings ? (
+        <>
+          <Section title="Chats">
+            <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
+          </Section>
 
-      <MeetingDefaultsSection
-        workspaceId={workspaceId}
-        personal={personal}
-        canManage={canManageSettings}
-        onConnectModels={
-          canAddAccounts
-            ? () =>
+          <Section title="Meetings">
+            <SettingNavRow
+              label="Meeting defaults"
+              description="Defaults for new meetings, and how long meetings are kept."
+              onOpen={() =>
                 void navigate({
-                  to: "/workspaces/$workspaceId/organization",
+                  to: "/workspaces/$workspaceId/settings",
                   params: { workspaceId },
-                  search: { section: "models", workspace: workspaceId },
+                  search: { section: "general", view: "meetings" },
                 })
-            : undefined
-        }
-      />
+              }
+            />
+          </Section>
 
-      <Section
-        title="New session defaults"
-        description="Applied when someone starts a new session in this workspace."
-      >
-        <SettingNavRow
-          label="Agent"
-          description="What agents can do and who they are."
-          value={workspaceAgentDefaultsSummary(
-            activeWorkspace.settings,
-            context.clientConfig.agentConfig,
-          )}
-          onOpen={() =>
-            void navigate({
-              to: "/workspaces/$workspaceId/settings",
-              params: { workspaceId },
-              search: { section: "general", view: "agent-defaults" },
-            })
-          }
-        />
-        <DefaultMachineRow workspaceId={workspaceId} />
-        <MyDefaultMachineRow workspaceId={workspaceId} />
-        <DefaultSandboxEnvironmentRow workspaceId={workspaceId} />
-        <VoiceInputPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
-        <VideoGenerationPreferenceRow
-          workspaceId={workspaceId}
-          canManage={canManageSettings}
-          refreshKey={gatewayRevision}
-          onConnectGateway={
-            canAddAccounts
-              ? () =>
-                  void navigate({
-                    to: "/workspaces/$workspaceId/organization",
-                    params: { workspaceId },
-                    search: { section: "models", workspace: workspaceId, view: "connect:vercel" },
-                  })
-              : undefined
-          }
-        />
-        <WorkspaceSandboxImageRow
-          client={context.client}
-          workspaceId={workspaceId}
-          canManage={canRename}
-        />
-        <CodeSearchPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
-        <ConnectedAppsDefaultRow workspaceId={workspaceId} canManage={canManageSettings} />
-      </Section>
+          <Section
+            title="New session defaults"
+            description="Applied when someone starts a new session in this workspace."
+          >
+            <SettingNavRow
+              label="Agent"
+              description="What agents can do and who they are."
+              value={workspaceAgentDefaultsSummary(
+                activeWorkspace.settings,
+                context.clientConfig.agentConfig,
+              )}
+              onOpen={() =>
+                void navigate({
+                  to: "/workspaces/$workspaceId/settings",
+                  params: { workspaceId },
+                  search: { section: "general", view: "agent-defaults" },
+                })
+              }
+            />
+            <DefaultMachineRow workspaceId={workspaceId} />
+            <MyDefaultMachineRow workspaceId={workspaceId} />
+            <DefaultSandboxEnvironmentRow workspaceId={workspaceId} />
+            <VoiceInputPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
+            <VideoGenerationPreferenceRow
+              workspaceId={workspaceId}
+              canManage={canManageSettings}
+              refreshKey={gatewayRevision}
+              onConnectGateway={
+                canAddAccounts
+                  ? () =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/organization",
+                        params: { workspaceId },
+                        search: {
+                          section: "models",
+                          workspace: workspaceId,
+                          view: "connect:vercel",
+                        },
+                      })
+                  : undefined
+              }
+            />
+            <WorkspaceSandboxImageRow
+              client={context.client}
+              workspaceId={workspaceId}
+              canManage={canAdminister}
+            />
+            <CodeSearchPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
+            <ConnectedAppsDefaultRow workspaceId={workspaceId} canManage={canManageSettings} />
+          </Section>
 
-      <NativeIdentityLinkAccounts workspaceId={workspaceId} />
+          <NativeIdentityLinkAccounts workspaceId={workspaceId} />
+        </>
+      ) : null}
 
       {/* A personal workspace belongs to its person's membership and is never
           deleted from here, so its settings show no delete section at all. */}
@@ -1016,6 +1106,11 @@ const LazySessionDefaultsPage = lazy(async () => {
 });
 
 // Usage reads load only on their page, never with the rest of settings.
+const LazyPreferencesPage = lazy(async () => {
+  const module = await import("@/components/settings/preferences-page");
+  return { default: module.PreferencesPage };
+});
+
 const LazyAgentLearningSettingsPage = lazy(async () => {
   const module = await import("@/components/settings/agent-learning-page");
   return { default: module.AgentLearningSettingsPage };
@@ -1024,6 +1119,16 @@ const LazyAgentLearningSettingsPage = lazy(async () => {
 const LazyWorkspaceUsagePage = lazy(async () => {
   const module = await import("@/components/usage/workspace-usage-page");
   return { default: module.WorkspaceUsagePage };
+});
+
+const LazyAvailableHere = lazy(async () => {
+  const module = await import("@/components/settings/available-here");
+  return { default: module.AvailableHere };
+});
+
+const LazyMyThings = lazy(async () => {
+  const module = await import("@opengeni/react/app/components/my-things");
+  return { default: module.MyThings };
 });
 
 const LazyWorkspaceDeveloperSettings = lazy(async () => {

@@ -9,6 +9,7 @@ import {
   editableArtifactContentHash,
   editableArtifactStateHash,
   type EditableArtifactApplicationPort,
+  type EditableArtifactDurableExportService,
   type EditableArtifactOfficeImportPort,
 } from "@opengeni/core";
 import { getTableName, type SQL } from "drizzle-orm";
@@ -18,9 +19,18 @@ import { Hono } from "hono";
 import {
   EDITABLE_ARTIFACT_LIVE_TICKET_REQUEST_MAX_BYTES,
   EditableArtifactApplicationError,
+  type EditableArtifactPreviewPort,
   editableArtifactActorForGrant,
   registerEditableArtifactRoutes,
 } from "../src/routes/editable-artifacts";
+import {
+  EditableArtifactAudienceRefusedError,
+  type EditableArtifactAudiencePort,
+} from "../src/editable-artifact-audience";
+import {
+  EditableArtifactAudienceOwnerRequiredError,
+  type PersistedEditableArtifactAudience,
+} from "@opengeni/db";
 
 const SECRET = "editable-artifact-route-test-secret";
 const ACCOUNT_ID = "10000000-0000-4000-8000-000000000001";
@@ -42,6 +52,12 @@ type RecordedApplication = {
   officeImportCalls: Array<Parameters<EditableArtifactOfficeImportPort["prepare"]>[0]>;
   officeImportError: { value: Error | null };
   failWith: { value: Error | null };
+  audienceCalls: Array<
+    | Readonly<{ kind: "resolveNew"; requested: string | undefined; sourcePrivate: boolean }>
+    | Readonly<{ kind: "change"; artifactId: string; requested: string }>
+  >;
+  /** Stored audiences the fake returns, by artifact id. */
+  audiences: Map<string, PersistedEditableArtifactAudience>;
 };
 
 function routeFixture(
@@ -52,6 +68,15 @@ function routeFixture(
     privateSessionOwner?: string;
     candidateIds?: readonly string[];
     readArtifacts?: EditableArtifactApplicationPort["readArtifacts"];
+    /** What the fake audience change does: store it, or refuse it. */
+    audienceChange?: "store" | "not_owner" | "refused";
+    /** The imported file is Only me to the caller. */
+    sourcePrivate?: boolean;
+    /** Draws the card picture. */
+    preview?: EditableArtifactPreviewPort;
+    /** Formats the deployment's export service serves per artifact type. */
+    exportFormats?: Readonly<Record<string, readonly string[] | undefined>>;
+    materializerDeployed?: boolean;
   }> = {},
 ): RecordedApplication {
   const modality = options.modality ?? "spreadsheet";
@@ -63,6 +88,45 @@ function routeFixture(
   const officeImportCalls: RecordedApplication["officeImportCalls"] = [];
   const officeImportError = { value: null as Error | null };
   const failWith = { value: null as Error | null };
+  const audienceCalls: RecordedApplication["audienceCalls"] = [];
+  const audiences = new Map<string, PersistedEditableArtifactAudience>();
+  const audiencePort: EditableArtifactAudiencePort = {
+    resolveNew:
+      (grant, resolveOptions = {}) =>
+      async (source) => {
+        audienceCalls.push({
+          kind: "resolveNew",
+          requested: resolveOptions.requested,
+          sourcePrivate: source.sourcePrivate,
+        });
+        return resolveOptions.requested === "private" || source.sourcePrivate
+          ? { visibility: "user_private", ownerSubjectId: grant.subjectId }
+          : { visibility: "workspace_shared", ownerSubjectId: grant.subjectId };
+      },
+    read: async (_scope, artifactIds) =>
+      new Map(
+        artifactIds.flatMap((id) => {
+          const stored = audiences.get(id);
+          return stored ? [[id, stored] as const] : [];
+        }),
+      ),
+    change: async (grant, input) => {
+      audienceCalls.push({
+        kind: "change",
+        artifactId: input.artifactId,
+        requested: input.requested,
+      });
+      if (options.audienceChange === "not_owner")
+        throw new EditableArtifactAudienceOwnerRequiredError();
+      if (options.audienceChange === "refused") throw new EditableArtifactAudienceRefusedError();
+      const stored: PersistedEditableArtifactAudience = {
+        visibility: input.requested === "private" ? "user_private" : "workspace_shared",
+        ownerSubjectId: grant.subjectId,
+      };
+      audiences.set(input.artifactId, stored);
+      return stored;
+    },
+  };
   const application = {
     ...(options.readArtifacts ? { readArtifacts: options.readArtifacts } : {}),
     createArtifact: async (input) => {
@@ -101,6 +165,7 @@ function routeFixture(
     settings: testSettings({
       productAccessMode: "managed",
       delegationSecret: SECRET,
+      ...(options.materializerDeployed === false ? { artifactMaterializerDeployed: false } : {}),
     }),
     db: sessionAuthorizationDb(options.privateSessionOwner),
     managedAuth: null,
@@ -108,14 +173,26 @@ function routeFixture(
       prepare: async (input) => {
         officeImportCalls.push(input);
         if (officeImportError.value) throw officeImportError.value;
-        return preparedOfficeImport(input.modality);
+        return {
+          ...preparedOfficeImport(input.modality),
+          ...(options.sourcePrivate ? { sourcePrivate: true } : {}),
+        };
       },
     },
     editableArtifactSessionArtifactIds: async (scope, sourceSessionId, limit) => {
       listCalls.push([scope, sourceSessionId, limit]);
       return options.candidateIds ?? [ARTIFACT_ID];
     },
+    editableArtifactAudiences: audiencePort,
     ...(options.uncomposed ? {} : { editableArtifacts: application }),
+    ...(options.preview ? { editableArtifactAgent: options.preview } : {}),
+    ...(options.exportFormats
+      ? {
+          editableArtifactExports: {
+            supportedFormats: (type: string) => options.exportFormats![type],
+          } as unknown as EditableArtifactDurableExportService,
+        }
+      : {}),
   });
   return {
     app,
@@ -127,6 +204,8 @@ function routeFixture(
     officeImportCalls,
     officeImportError,
     failWith,
+    audienceCalls,
+    audiences,
   };
 }
 
@@ -463,6 +542,9 @@ describe("editable artifact create/open routes", () => {
       stateHash: `sha256:${"0".repeat(64)}`,
       createdAt: "2026-08-08T12:00:00.000Z",
       updatedAt: "2026-08-08T12:00:00.000Z",
+      visibility: "workspace",
+      ownedByViewer: false,
+      exportFormats: [],
     });
     expect(fixture.createCalls[0]).toMatchObject({
       scope: { accountId: ACCOUNT_ID, workspaceId: WORKSPACE_ID },
@@ -470,7 +552,89 @@ describe("editable artifact create/open routes", () => {
       idempotencyKey: "create-1",
       modality: "spreadsheet",
       title: "Forecast",
+      audience: { visibility: "workspace_shared", ownerSubjectId: "user:artifact-test" },
     });
+    expect(fixture.audienceCalls).toEqual([
+      { kind: "resolveNew", requested: undefined, sourcePrivate: false },
+    ]);
+  });
+
+  test("creates an Only me artifact when its owner asks for one", async () => {
+    const fixture = routeFixture();
+    const response = await fixture.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts`,
+      {
+        method: "POST",
+        headers: { authorization: await bearer(), "content-type": "application/json" },
+        body: JSON.stringify({
+          replicaId: REPLICA_ID,
+          idempotencyKey: "create-private",
+          modality: "document",
+          title: "Notes",
+          visibility: "private",
+        }),
+      },
+    );
+    expect(response.status).toBe(201);
+    expect(fixture.createCalls[0]?.audience).toEqual({
+      visibility: "user_private",
+      ownerSubjectId: "user:artifact-test",
+    });
+    expect(fixture.audienceCalls).toEqual([
+      { kind: "resolveNew", requested: "private", sourcePrivate: false },
+    ]);
+  });
+
+  test("rejects an unknown audience on create", async () => {
+    const fixture = routeFixture();
+    const response = await fixture.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts`,
+      {
+        method: "POST",
+        headers: { authorization: await bearer(), "content-type": "application/json" },
+        body: JSON.stringify({
+          replicaId: REPLICA_ID,
+          idempotencyKey: "create-bad",
+          modality: "document",
+          title: "Notes",
+          visibility: "everyone",
+        }),
+      },
+    );
+    expect(response.status).toBe(422);
+    expect(fixture.createCalls).toHaveLength(0);
+  });
+
+  test("shows who can open each artifact, and whether the viewer owns it", async () => {
+    const fixture = routeFixture();
+    fixture.audiences.set(ARTIFACT_ID, {
+      visibility: "user_private",
+      ownerSubjectId: "user:artifact-test",
+    });
+    const response = await fixture.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+      { headers: { authorization: await bearer() } },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ visibility: "private", ownedByViewer: true });
+
+    // An agent acting for the owner opens it, but never owns the choice.
+    const agent = await fixture.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+      {
+        headers: {
+          authorization: await bearer({
+            principalKind: "agent_attempt",
+            sessionId: SESSION_ID,
+            turnId: TURN_ID,
+            attemptId: ATTEMPT_ID,
+            executionGeneration: 1,
+          }),
+        },
+      },
+    );
+    expect(agent.status).toBe(200);
+    expect(await agent.json()).toMatchObject({ visibility: "private", ownedByViewer: false });
   });
 
   test("opens metadata under exact artifact authorization", async () => {
@@ -485,6 +649,43 @@ describe("editable artifact create/open routes", () => {
       artifactId: ARTIFACT_ID,
       actor: { kind: "human", replicaId: REPLICA_ID },
     });
+  });
+
+  test("reports the formats a download can produce for each artifact type", async () => {
+    const served = { spreadsheet: ["xlsx"], document: ["docx"], presentation: [] };
+    for (const [modality, expected] of [
+      ["spreadsheet", ["xlsx"]],
+      ["document", ["docx"]],
+      ["presentation", []],
+    ] as const) {
+      const fixture = routeFixture({ modality, exportFormats: served });
+      const response = await fixture.app.request(
+        `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+        { headers: { authorization: await bearer() } },
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).exportFormats).toEqual([...expected]);
+    }
+
+    // Nothing to offer without a materializer or an export service.
+    for (const fixture of [
+      routeFixture({ exportFormats: served, materializerDeployed: false }),
+      routeFixture(),
+    ]) {
+      const response = await fixture.app.request(
+        `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+        { headers: { authorization: await bearer() } },
+      );
+      expect((await response.json()).exportFormats).toEqual([]);
+    }
+
+    // A custom profile that decides per request reports nothing either way.
+    const unknown = routeFixture({ exportFormats: {} });
+    const response = await unknown.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`,
+      { headers: { authorization: await bearer() } },
+    );
+    expect(await response.json()).not.toHaveProperty("exportFormats");
   });
 
   test("discovers session artifacts then authorizes each exact resource", async () => {
@@ -506,6 +707,9 @@ describe("editable artifact create/open routes", () => {
           stateHash: `sha256:${"0".repeat(64)}`,
           createdAt: "2026-08-08T12:00:00.000Z",
           updatedAt: "2026-08-08T12:00:00.000Z",
+          visibility: "workspace",
+          ownedByViewer: false,
+          exportFormats: [],
         },
       ],
     });
@@ -664,6 +868,98 @@ describe("editable artifact create/open routes", () => {
   });
 });
 
+describe("editable artifact card picture route", () => {
+  const STATE_HASH = `sha256:${"7".repeat(64)}`;
+  const SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>Q3 plan</text></svg>';
+  const TAG = `${STATE_HASH}.1`;
+  const previewFixture = (fail: Error | null = null) => {
+    const calls: Array<Parameters<EditableArtifactPreviewPort["preview"]>[0]> = [];
+    const fixture = routeFixture({
+      preview: {
+        preview: async (input) => {
+          calls.push(input);
+          if (fail) throw fail;
+          return { tag: TAG, svg: input.knownTag === TAG ? null : SVG };
+        },
+      },
+    });
+    return { ...fixture, previewCalls: calls };
+  };
+  const plainUrl = `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}/preview`;
+  const url = `${plainUrl}?replicaId=${REPLICA_ID}`;
+
+  test("returns the picture as an inert SVG, revalidated by the head's state", async () => {
+    const fixture = previewFixture();
+    const response = await fixture.app.request(url, {
+      headers: { authorization: await bearer({ permissions: ["artifacts:read"] }) },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(SVG);
+    expect(response.headers.get("content-type")).toBe("image/svg+xml; charset=utf-8");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("cache-control")).toBe("private, no-cache");
+    expect(response.headers.get("vary")).toBe("Authorization, Cookie");
+    expect(response.headers.get("etag")).toBe(`"${TAG}"`);
+    expect(fixture.previewCalls[0]).toMatchObject({
+      scope: { accountId: ACCOUNT_ID, workspaceId: WORKSPACE_ID },
+      artifactId: ARTIFACT_ID,
+      actor: { kind: "human", replicaId: REPLICA_ID },
+    });
+    expect(fixture.previewCalls[0]?.knownTag).toBeUndefined();
+
+    // A browser revalidates with the tag, weak or in a list.
+    for (const header of [`"${TAG}"`, `W/"${TAG}"`, `"${TAG}", "other"`]) {
+      const unchanged = await fixture.app.request(url, {
+        headers: {
+          authorization: await bearer({ permissions: ["artifacts:read"] }),
+          "if-none-match": header,
+        },
+      });
+      expect(unchanged.status).toBe(304);
+      expect(await unchanged.text()).toBe("");
+      expect(unchanged.headers.get("etag")).toBe(`"${TAG}"`);
+    }
+    expect(fixture.previewCalls.at(-1)?.knownTag).toBe(TAG);
+  });
+
+  test("needs no replica, so the URL stays the same and the browser can revalidate", async () => {
+    const fixture = previewFixture();
+    const response = await fixture.app.request(plainUrl, {
+      headers: { authorization: await bearer({ permissions: ["artifacts:read"] }) },
+    });
+    expect(response.status).toBe(200);
+    expect(fixture.previewCalls[0]).toMatchObject({ actor: { kind: "human" } });
+  });
+
+  test("needs artifact read access and maps denial and absence", async () => {
+    const fixture = previewFixture();
+    const denied = await fixture.app.request(url, {
+      headers: { authorization: await bearer({ permissions: ["files:read"] }) },
+    });
+    expect(denied.status).toBe(403);
+    expect(fixture.previewCalls).toHaveLength(0);
+    for (const [code, status] of [
+      ["not_found", 404],
+      ["forbidden", 403],
+    ] as const) {
+      const failing = previewFixture(new EditableArtifactApplicationError(code));
+      const response = await failing.app.request(url, {
+        headers: { authorization: await bearer() },
+      });
+      expect(response.status).toBe(status);
+    }
+  });
+
+  test("is unavailable on a deployment without the artifact engine", async () => {
+    const response = await routeFixture().app.request(url, {
+      headers: { authorization: await bearer() },
+    });
+    expect(response.status).toBe(503);
+  });
+});
+
 describe("editable artifact Office import route", () => {
   test("derives the verified import server-side from one ready workspace file", async () => {
     const fixture = routeFixture();
@@ -764,6 +1060,97 @@ describe("editable artifact Office import route", () => {
       modality: "document",
       snapshot: { modality: "document" },
     });
+  });
+
+  test("an artifact imported from an Only me file starts Only me", async () => {
+    const fixture = routeFixture({ sourcePrivate: true });
+    const response = await importArtifact(fixture, await bearer());
+    expect(response.status).toBe(201);
+    expect(fixture.audienceCalls).toEqual([
+      { kind: "resolveNew", requested: undefined, sourcePrivate: true },
+    ]);
+    expect(fixture.importCalls[0]?.audience).toEqual({
+      visibility: "user_private",
+      ownerSubjectId: "user:artifact-test",
+    });
+  });
+});
+
+describe("editable artifact audience route", () => {
+  const put = async (
+    fixture: RecordedApplication,
+    body: unknown,
+    authorization?: string,
+  ): Promise<Response> =>
+    await fixture.app.request(
+      `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}/visibility`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: authorization ?? (await bearer()),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+
+  test("its owner shares it with the workspace or limits it to themselves", async () => {
+    const fixture = routeFixture({ modality: "document" });
+    const limited = await put(fixture, { visibility: "private" });
+    expect(limited.status).toBe(200);
+    expect(limited.headers.get("cache-control")).toBe("private, no-store");
+    expect(await limited.json()).toMatchObject({
+      id: ARTIFACT_ID,
+      modality: "document",
+      visibility: "private",
+      ownedByViewer: true,
+    });
+    const shared = await put(fixture, { visibility: "workspace" });
+    expect(await shared.json()).toMatchObject({ visibility: "workspace", ownedByViewer: true });
+    expect(fixture.audienceCalls).toEqual([
+      { kind: "change", artifactId: ARTIFACT_ID, requested: "private" },
+      { kind: "change", artifactId: ARTIFACT_ID, requested: "workspace" },
+    ]);
+  });
+
+  test("someone who does not own it cannot change it", async () => {
+    const fixture = routeFixture({ audienceChange: "not_owner" });
+    const response = await put(fixture, { visibility: "private" });
+    expect(response.status).toBe(403);
+  });
+
+  test("an agent, key or service cannot change it", async () => {
+    const fixture = routeFixture({ audienceChange: "refused" });
+    const response = await put(fixture, { visibility: "workspace" });
+    expect(response.status).toBe(403);
+  });
+
+  test("someone else's Only me artifact answers like a missing one", async () => {
+    const fixture = routeFixture();
+    fixture.failWith.value = new EditableArtifactApplicationError("forbidden");
+    const response = await put(fixture, { visibility: "workspace" });
+    expect(response.status).toBe(404);
+    expect(fixture.audienceCalls).toEqual([]);
+  });
+
+  test("asks for a valid choice", async () => {
+    const fixture = routeFixture();
+    for (const body of [{}, { visibility: "everyone" }, { visibility: "private", extra: 1 }]) {
+      const response = await put(fixture, body);
+      expect(response.status).toBe(422);
+    }
+    expect(fixture.audienceCalls).toEqual([]);
+  });
+
+  test("needs permission to publish artifacts", async () => {
+    const fixture = routeFixture();
+    const response = await put(
+      fixture,
+      { visibility: "workspace" },
+      await bearer({ permissions: ["artifacts:read"] }),
+    );
+    expect(response.status).toBe(403);
+    expect(fixture.audienceCalls).toEqual([]);
   });
 });
 

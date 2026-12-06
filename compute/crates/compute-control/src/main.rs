@@ -20,6 +20,7 @@ use compute_control::images::Images;
 use compute_control::leader::Scaling;
 use compute_control::link::Links;
 use compute_control::service::Settings;
+use compute_control::shrink::Shrinking;
 use compute_control::store::{MemoryStore, PostgresStore, Store};
 use compute_control::tls::{Tls, database_client};
 use compute_control::{Config, start};
@@ -70,6 +71,48 @@ enum Command {
         #[arg(long, default_value = ".")]
         authority: PathBuf,
     },
+    /// Deletes the chunks and manifests in the archive store that no
+    /// pointer the service keeps names any more (ADR 25). Run on a
+    /// schedule, such as daily; safe while hosts archive, on any object
+    /// store. Without `--delete`, only reports. Refused until the fleet's
+    /// pointers are in the service.
+    Sweep {
+        #[command(flatten)]
+        database: StoreArgs,
+        /// The archive store, as `serve --archive` takes it.
+        #[arg(long)]
+        store: String,
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Copies the archive to another object store, for moving it there:
+    /// every chunk and manifest a pointer the service keeps names, checked
+    /// as it is read, unless the other store holds it already. The
+    /// pointers stay in the service (ADR 25). Safe while hosts archive;
+    /// run it again once archives stopped, before pointing the service and
+    /// hosts at the other store, and only what was stored since is copied.
+    /// Prints a report, and fails if the other store lacks anything.
+    /// Refused until the fleet's pointers are in the service.
+    CopyArchive {
+        #[command(flatten)]
+        database: StoreArgs,
+        /// The archive store copied from, as `serve --archive` takes it.
+        #[arg(long)]
+        from: String,
+        /// The store copied to, in the same form.
+        #[arg(long)]
+        to: String,
+        /// Settings for the store copied to alone, instead of the
+        /// environment: a file of its provider's environment variables, one
+        /// `NAME=value` a line (such as `AWS_ENDPOINT`, `AWS_ACCESS_KEY_ID`
+        /// and `AWS_SECRET_ACCESS_KEY`), for a copy between two stores of
+        /// one kind.
+        #[arg(long)]
+        to_env: Option<PathBuf>,
+        /// Objects copied at once.
+        #[arg(long, default_value_t = 16)]
+        at_once: usize,
+    },
 }
 
 #[derive(Args)]
@@ -86,9 +129,13 @@ struct StoreArgs {
         hide_env_values = true
     )]
     database_password: Option<String>,
-    /// Trust this authority for TLS to the database; without it the
-    /// connection is unencrypted, for a database on the same machine.
-    #[arg(long)]
+    /// Trust this authority, rather than the system's, for TLS to the
+    /// database. A connection string with `sslmode=require` is always
+    /// encrypted and its server checked, by this authority or else the
+    /// system's; with `disable` or `prefer` and no authority the connection
+    /// is unencrypted, for a database on the same machine. Every command
+    /// that opens the store reads it, the sweep as much as the service.
+    #[arg(long, env = "COMPUTE_CONTROL_DATABASE_CA")]
     database_ca: Option<PathBuf>,
     /// Connections to keep to the database.
     #[arg(long, default_value_t = 32)]
@@ -222,7 +269,8 @@ struct Serve {
     /// Fewest hosts the group keeps.
     #[arg(long, default_value_t = 1)]
     scale_min: u32,
-    /// Most hosts the group may have.
+    /// Most hosts that take sandboxes the group may have: it may grow past
+    /// it by one place for each draining host it lists.
     #[arg(long, default_value_t = 10)]
     scale_max: u32,
     /// Spare memory to keep, in thousandths of the group's.
@@ -249,6 +297,22 @@ struct Serve {
     /// grows around it.
     #[arg(long, default_value_t = 600)]
     scale_boot_within_s: u64,
+    /// Seconds the group must keep more spare than it needs, and since it
+    /// last grew or lost a host, before the leader drains a host to remove
+    /// it; 0 never shrinks the group.
+    #[arg(long, default_value_t = 1800)]
+    scale_shrink_after_s: u64,
+    /// Seconds a host the leader drains may take to empty before it is
+    /// taken back.
+    #[arg(long, default_value_t = 21_600)]
+    scale_drain_within_s: u64,
+    /// Seconds a host of the group someone else (an operator) drains is
+    /// left to them before the leader drains and removes it, as long as the
+    /// group keeps at least --scale-min hosts that take sandboxes; 0, the
+    /// default, never. A host the leader drained is always its own, whichever
+    /// replica led then.
+    #[arg(long, default_value_t = 0)]
+    scale_adopt_drained_after_s: u64,
     /// Where the E2B front door listens; without it there is none.
     #[arg(long)]
     e2b_listen: Option<SocketAddr>,
@@ -506,6 +570,13 @@ impl Serve {
             },
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
+            shrinking: (self.scale_shrink_after_s > 0).then(|| Shrinking {
+                after: Duration::from_secs(self.scale_shrink_after_s),
+                drain_within: Duration::from_secs(self.scale_drain_within_s),
+                adopt_after: (self.scale_adopt_drained_after_s > 0)
+                    .then(|| Duration::from_secs(self.scale_adopt_drained_after_s)),
+                ..Shrinking::RECOMMENDED
+            }),
         }))
     }
 
@@ -626,12 +697,35 @@ async fn shutdown() {
 }
 
 async fn postgres(database: &StoreArgs) -> anyhow::Result<PostgresStore> {
-    let tls = database
-        .database_ca
-        .as_deref()
-        .map(database_client)
-        .transpose()?;
-    Ok(PostgresStore::connect_with(database_config(database)?, tls, database.connections).await?)
+    let config = database_config(database)?;
+    let tls = match database_trust(database.database_ca.as_deref(), config.get_ssl_mode()) {
+        DatabaseTrust::None => None,
+        DatabaseTrust::Authority(ca) => Some(database_client(Some(ca))?),
+        DatabaseTrust::System => Some(database_client(None)?),
+    };
+    Ok(PostgresStore::connect_with(config, tls, database.connections).await?)
+}
+
+/// What TLS to the database trusts.
+#[derive(Debug, PartialEq, Eq)]
+enum DatabaseTrust<'a> {
+    /// No TLS.
+    None,
+    /// The authorities in this file.
+    Authority(&'a Path),
+    /// The system's authorities.
+    System,
+}
+
+/// The given authority whenever there is one; the system's when the
+/// connection string requires TLS without naming one, rather than no TLS,
+/// which such a database always refuses; and otherwise none.
+fn database_trust(ca: Option<&Path>, mode: tokio_postgres::config::SslMode) -> DatabaseTrust<'_> {
+    match (ca, mode) {
+        (Some(ca), _) => DatabaseTrust::Authority(ca),
+        (None, tokio_postgres::config::SslMode::Require) => DatabaseTrust::System,
+        (None, _) => DatabaseTrust::None,
+    }
 }
 
 /// The store's connection settings: the connection string, and the
@@ -707,7 +801,147 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Sweep {
+            database,
+            store,
+            delete,
+        } => sweep(&database, &store, delete).await,
+        Command::CopyArchive {
+            database,
+            from,
+            to,
+            to_env,
+            at_once,
+        } => copy_archive(&database, &from, &to, to_env.as_deref(), at_once).await,
     }
+}
+
+/// Sweeps the archive store `url` with the pointers the service keeps in
+/// `database`, printing the report. It goes by the fleet's clock (the
+/// database's), as hosts name what they store by it, and first adopts any
+/// pointer the store still holds that the import missed, so nothing such a
+/// pointer names is deleted.
+async fn sweep(database: &StoreArgs, url: &str, delete: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        database.database != "memory",
+        "a memory store keeps no fleet's pointers"
+    );
+    let store = Arc::new(postgres(database).await?);
+    let imported = store.pointers_imported().await?.context(
+        "the fleet's pointers are not in the service yet: it moves them in once no host \
+         of an earlier release is live, and nothing is swept before",
+    )?;
+    let chunks = ChunkStore::from_url(url)
+        .with_context(|| format!("the archive store {url}"))?
+        .with_context(|| format!("{url} names no object store"))?;
+    let from = chunks.object_pointers();
+    if delete {
+        let adopted = compute_control::pointers::adopt(&*store, &from).await?;
+        if !adopted.is_empty() {
+            eprintln!(
+                "adopted {} pointers the store held that the import missed: {adopted:?}",
+                adopted.len()
+            );
+        }
+    } else {
+        let missed = compute_control::pointers::missed(&*store, &from).await?;
+        if !missed.is_empty() {
+            eprintln!(
+                "{} pointers the store holds were missed by the import and would be adopted \
+                 before a sweep that deletes; what they name counts as unnamed here: {missed:?}",
+                missed.len()
+            );
+        }
+    }
+    let pointers = Arc::new(compute_control::pointers::Pointers::new(store));
+    let fleet_ms = pointers.now_ms().await?;
+    let chunks =
+        chunks
+            .with_pointers(pointers)
+            .with_clock(compute_storage::fresh::Clock::following(Arc::new(
+                compute_storage::fresh::Heard::at(fleet_ms),
+            )));
+    let chunks = &chunks;
+    let moved = std::time::UNIX_EPOCH + std::time::Duration::from_millis(imported.at_ms);
+    let report = compute_storage::sweep::sweep(
+        chunks,
+        &compute_storage::copy::Copies(chunks),
+        delete,
+        moved,
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+/// Copies the archive store `from` to `to` by the pointers the service
+/// keeps in `database`, printing the report. It first adopts any pointer
+/// `from` still holds that the import missed, as a sweep does, so nothing
+/// such a pointer names is left behind, and marks `to` as a store whose
+/// pointers the service keeps, so no host on its own keeps its pointers
+/// there.
+async fn copy_archive(
+    database: &StoreArgs,
+    from: &str,
+    to: &str,
+    to_env: Option<&Path>,
+    at_once: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        database.database != "memory",
+        "a memory store keeps no fleet's pointers"
+    );
+    anyhow::ensure!(at_once > 0, "copy at least one object at once");
+    anyhow::ensure!(
+        from != to || to_env.is_some(),
+        "the archive is in {to} already"
+    );
+    let settings = to_env
+        .map(|path| {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            compute_storage::store::settings(&text)
+                .with_context(|| format!("the settings in {}", path.display()))
+        })
+        .transpose()?;
+    let store = Arc::new(postgres(database).await?);
+    let imported = store.pointers_imported().await?.context(
+        "the fleet's pointers are not in the service yet: hosts of an earlier release keep \
+         them in the object store, and a copy of what they name would leave them behind",
+    )?;
+    let open = |url: &str, settings: Option<&[(String, String)]>| -> anyhow::Result<ChunkStore> {
+        match settings {
+            None => ChunkStore::from_url(url),
+            Some(settings) => ChunkStore::from_url_with(url, settings),
+        }
+        .with_context(|| format!("the archive store {url}"))?
+        .with_context(|| format!("{url} names no object store"))
+    };
+    let source = open(from, None)?;
+    let destination = open(to, settings.as_deref())?;
+    let adopted = compute_control::pointers::adopt(&*store, &source.object_pointers()).await?;
+    if !adopted.is_empty() {
+        eprintln!(
+            "adopted {} pointers {from} held that the import missed: {adopted:?}",
+            adopted.len()
+        );
+    }
+    destination
+        .object_pointers()
+        .mark_moved(imported.at_ms)
+        .await
+        .with_context(|| format!("marking {to}"))?;
+    let source = source.with_pointers(Arc::new(compute_control::pointers::Pointers::new(store)));
+    let report = compute_storage::transfer::copy(&source, &destination, at_once).await?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    anyhow::ensure!(
+        report.complete(),
+        "{to} lacks what {} pointers and {} objects in the report keep; fix or decide on \
+         those, then copy again",
+        report.unreadable.len(),
+        report.failed.len()
+    );
+    Ok(())
 }
 
 /// Writes a new authority to `out`, refusing to replace one there.
@@ -850,6 +1084,69 @@ mod tests {
             config.get_password(),
             Some(&b"two words \\ and ' quote"[..])
         );
+    }
+
+    #[test]
+    fn a_database_that_requires_tls_gets_it_without_an_authority_named() {
+        // As the chart writes the settings for a managed database. Without
+        // TLS such a database refuses every connection, as staging's did
+        // the nightly sweep, which was given no authority.
+        let mode = |sslmode: &str| {
+            database_config(&StoreArgs {
+                database: format!(
+                    "host='db.example.com' port='5432' dbname='opengeni' user='compute' sslmode='{sslmode}'"
+                ),
+                database_password: None,
+                database_ca: None,
+                connections: 1,
+            })
+            .unwrap()
+            .get_ssl_mode()
+        };
+        let ca = Path::new("/etc/compute/database-ca.crt");
+        assert_eq!(database_trust(None, mode("require")), DatabaseTrust::System);
+        assert_eq!(
+            database_trust(Some(ca), mode("require")),
+            DatabaseTrust::Authority(ca)
+        );
+        // A database on the same machine: no TLS unless an authority is
+        // named, as before.
+        assert_eq!(database_trust(None, mode("disable")), DatabaseTrust::None);
+        assert_eq!(database_trust(None, mode("prefer")), DatabaseTrust::None);
+        assert_eq!(
+            database_trust(Some(ca), mode("prefer")),
+            DatabaseTrust::Authority(ca)
+        );
+    }
+
+    #[test]
+    fn every_command_that_opens_the_store_reads_how_to_reach_it_from_the_environment() {
+        // A deployment sets these once, for the service and its jobs alike,
+        // so no command may take one only as a flag (the sweep was given
+        // the connection string but not the authority).
+        use clap::CommandFactory as _;
+        let cli = Cli::command();
+        let mut opening = Vec::new();
+        for command in cli.get_subcommands() {
+            let argument = |id: &str| command.get_arguments().find(|a| a.get_id() == id);
+            if argument("database").is_none() {
+                continue;
+            }
+            opening.push(command.get_name().to_owned());
+            for (id, env) in [
+                ("database", "COMPUTE_CONTROL_DATABASE"),
+                ("database_password", "COMPUTE_CONTROL_DATABASE_PASSWORD"),
+                ("database_ca", "COMPUTE_CONTROL_DATABASE_CA"),
+            ] {
+                assert_eq!(
+                    argument(id).and_then(clap::Arg::get_env),
+                    Some(std::ffi::OsStr::new(env)),
+                    "{} {id}",
+                    command.get_name()
+                );
+            }
+        }
+        assert_eq!(opening, ["serve", "add-key", "sweep", "copy-archive"]);
     }
 
     #[test]

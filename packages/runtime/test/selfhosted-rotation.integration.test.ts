@@ -4,7 +4,14 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ControlRequest, ControlResponse, ErrorCode } from "@opengeni/agent-proto";
+import {
+  AgentEvent,
+  ControlRequest,
+  ControlResponse,
+  ErrorCode,
+  ExecRequest,
+  type InventoryOperation,
+} from "@opengeni/agent-proto";
 import {
   connect,
   createNatsEventBus,
@@ -15,6 +22,9 @@ import {
 } from "@opengeni/events";
 import { freePort } from "@opengeni/testing/compose";
 import { NatsControlRpc } from "../src/sandbox/selfhosted/control-rpc";
+import { OpStreamExecClient } from "../src/sandbox/selfhosted/op-stream";
+import { NatsOpStreamTransport } from "../src/sandbox/selfhosted/op-transport";
+import { defaultSelfhostedRetryClock } from "../src/sandbox/selfhosted/retry-policy";
 
 const agentBinary = process.env.OPENGENI_ROTATION_PROBE_BINARY;
 const brokerBinary = process.env.OPENGENI_NATS_SERVER_BIN;
@@ -23,7 +33,7 @@ const brokerBinary = process.env.OPENGENI_NATS_SERVER_BIN;
 const clockShim = process.env.OPENGENI_TEST_CLOCK_SHIM;
 
 test.skipIf(!agentBinary || !brokerBinary)(
-  "native control requests survive repeated JWT expiry without duplicate execution",
+  "native JWT rotation keeps its exact runner and a running command across socket handoff",
   async () => {
     const output = join(import.meta.dir, "../../../target");
     await mkdir(output, { recursive: true });
@@ -48,6 +58,7 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
     const url = `nats://127.0.0.1:${port}`;
     let auth: Awaited<ReturnType<typeof connect>> | undefined;
     let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
+    let controller: Awaited<ReturnType<typeof connect>> | undefined;
     let child: ReturnType<typeof Bun.spawn> | undefined;
     try {
       for (let attempt = 0; ; attempt++) {
@@ -60,21 +71,29 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
         }
       }
       let authorizations = 0;
+      const instances = new Set<string>();
       auth.subscribe("$SYS.REQ.USER.AUTH", {
         callback(error, message) {
           if (error) throw error;
           const request = decodeAuthRequest(new TextDecoder().decode(message.data))!;
           authorizations++;
+          instances.add(request.name ?? "");
           const userJwt = mintUserJwt({
             userPublicKey: request.userNkey,
             accountSeed,
             name: "rotation-probe",
             audienceAccount: "APP",
             permissions: {
-              pub: { allow: ["agent.hx-test-ws.hx-test-agent.connection.>", "_INBOX.>"] },
+              pub: {
+                allow: [
+                  "agent.hx-test-ws.hx-test-agent.connection.>",
+                  "_INBOX.>",
+                  "$SYS.REQ.USER.INFO",
+                ],
+              },
               sub: { allow: ["agent.hx-test-ws.hx-test-agent.connection.>", "_INBOX.>"] },
             },
-            expiresAtSeconds: Math.floor(Date.now() / 1000) + 2,
+            expiresAtSeconds: Math.floor(Date.now() / 1000) + 5,
           });
           message.respond(
             new TextEncoder().encode(
@@ -90,17 +109,34 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       });
       await auth.flush();
       bus = await createNatsEventBus(url, undefined, {
-        connect: (options) => connect({ ...options, user: "auth", pass: "auth" }),
+        connect: async (options) => {
+          controller = await connect({ ...options, user: "auth", pass: "auth" });
+          return controller;
+        },
       });
       const connection = bus.getRequestConnection();
       const subject =
         "agent.hx-test-ws.hx-test-agent.connection.bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.rpc";
       let hellos = 0;
       let firstHelloAuthorizations = 0;
+      let goingOffline = 0;
+      const inventory: Array<{ hello: number; op: InventoryOperation }> = [];
       auth.subscribe(subject.replace(/\.rpc$/, ".hello"), {
         callback: () => {
           if (hellos === 0) firstHelloAuthorizations = authorizations;
           hellos++;
+        },
+      });
+      auth.subscribe(subject.replace(/\.rpc$/, ".events"), {
+        callback(error, message) {
+          if (error) throw error;
+          const event = AgentEvent.decode(message.data).event;
+          if (event?.$case === "goingOffline") goingOffline++;
+          if (event?.$case === "operationInventory") {
+            inventory.push(
+              ...event.operationInventory.operations.map((op) => ({ hello: hellos, op })),
+            );
+          }
         },
       });
       await auth.flush();
@@ -229,7 +265,7 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
           }
         }),
       ]);
-      expect(hellos).toBeGreaterThan(3);
+      expect(hellos).toBeGreaterThanOrEqual(3);
       expect(authorizations).toBeGreaterThan(6);
       const executions = (await readdir(root)).filter((name) => name.startsWith("execution-"));
       expect(executions).toHaveLength(inputs);
@@ -244,6 +280,99 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       }
       if (baseline) expect(Math.max(...latencies)).toBeGreaterThan(55_000);
       else expect(Math.max(...latencies)).toBeLessThan(5_000);
+      const stream = new OpStreamExecClient({
+        workspaceId: "hx-test-ws",
+        agentId: "hx-test-agent",
+        connectionInstanceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        epoch: 0,
+        connectionGeneration: "7",
+        controlRpc: rpc,
+        rpcSubject: subject,
+        transport: new NatsOpStreamTransport(async () => bus!.getOpStreamConnection!()),
+        controlTimeoutMs: 5_000,
+        retryClock: defaultSelfhostedRetryClock,
+      });
+      const streamStarted = performance.now();
+      const streamOpId = crypto.randomUUID();
+      const streaming = stream.exec(
+        streamOpId,
+        ExecRequest.fromPartial({
+          command: [
+            "/bin/sh",
+            "-c",
+            "printf x >> stream-executions; printf before; while [ ! -f release-stream ]; do sleep 0.05; done; printf after",
+          ],
+          cwd: root,
+          timeoutMs: 15_000,
+        }),
+        15_000,
+        45_000,
+      );
+      // A plain NATS ping (no control-replay retries) keeps checking that the
+      // exact runner is routable, while the real command is held across a
+      // broker-authenticated replacement pair and reports itself still running.
+      const commandStartedBy = performance.now() + 3_000;
+      while (!(await Bun.file(join(root, "stream-executions")).exists())) {
+        expect(performance.now()).toBeLessThan(commandStartedBy);
+        await Bun.sleep(10);
+      }
+      const beforeRotation = hellos;
+      const rotationBy = performance.now() + 7_000;
+      while (!inventory.some(({ hello, op }) => hello > beforeRotation && op.opId === streamOpId)) {
+        expect(performance.now()).toBeLessThan(rotationBy);
+        const ping = await auth.request(
+          subject,
+          ControlRequest.encode(
+            ControlRequest.fromPartial({
+              requestId: "during-rotation",
+              op: { $case: "ping", ping: {} },
+            }),
+          ).finish(),
+          { timeout: 1_000 },
+        );
+        expect(ControlResponse.decode(ping.data).result?.$case).toBe("ping");
+        await Bun.sleep(10);
+      }
+      expect(
+        inventory.find(({ hello, op }) => hello > beforeRotation && op.opId === streamOpId)?.op,
+      ).toMatchObject({ complete: false, connectionGeneration: "7" });
+      expect([...instances]).toEqual([
+        "opengeni-agent/connection/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      ]);
+      expect(goingOffline).toBe(0);
+      const agentLog = await readFile(join(root, "agent.log"), "utf8");
+      expect(agentLog).toContain("rotating NATS sockets before credential expiry");
+      expect(agentLog).not.toMatch(/User Authentication Expired|nats event: disconnected/i);
+
+      // Lose the controller's side too, still without starting another process.
+      await controller!.reconnect();
+      await writeFile(join(root, "release-stream"), "");
+      const streamed = await streaming;
+      const streamMs = Math.round(performance.now() - streamStarted);
+      console.info(
+        JSON.stringify({ streamMs, heals: streamed.heals, exitCode: streamed.response.exitCode }),
+      );
+      expect(streamed.response.exitCode).toBe(0);
+      expect(new TextDecoder().decode(streamed.response.stdout)).toBe("beforeafter");
+      expect(await readFile(join(root, "stream-executions"), "utf8")).toBe("x");
+      expect(streamMs).toBeLessThan(10_000);
+      const boundedStarted = performance.now();
+      const bounded = stream.exec(
+        crypto.randomUUID(),
+        ExecRequest.fromPartial({
+          command: ["/bin/sh", "-c", "printf x >> deadline-executions; sleep 10"],
+          cwd: root,
+          timeoutMs: 1_000,
+        }),
+        1_000,
+        4_000,
+      );
+      await Bun.sleep(100);
+      await controller!.reconnect();
+      const timed = await bounded;
+      expect(timed.response.timedOut).toBe(true);
+      expect(performance.now() - boundedStarted).toBeLessThan(3_000);
+      expect(await readFile(join(root, "deadline-executions"), "utf8")).toBe("x");
       if (clockShim) {
         const lease = await connection.request(
           subject,

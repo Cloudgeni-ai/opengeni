@@ -12,13 +12,19 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  ENCRYPTED_CONTENT_REJECTION_CODE,
+  isEncryptedReasoningRefusalText,
+} from "@opengeni/contracts/encrypted-reasoning-refusal";
+import {
   withResponsesContinuationAdmission,
   withModelTransportObservation,
   markModelSocketFailure,
   isModelSocketTransportError,
   MODEL_SOCKET_FAILURE_HEADER,
+  snapshotModelRequestTransport,
   type ModelRequestTransport,
 } from "@opengeni/network/responses-websocket";
+import { SseProgressScanner } from "@opengeni/network/stream-progress";
 import { hasMeaningfulCodexOutput } from "./meaningful-output";
 import { CODEX_ORIGINATOR } from "./constants";
 import { normalizeCodexRequestBody } from "./normalize";
@@ -30,12 +36,14 @@ import {
 } from "./responses-websocket";
 import { CODEX_FIVE_HOUR_WINDOW_SECONDS, CODEX_WEEKLY_WINDOW_SECONDS } from "./usage-normalize";
 import {
+  CODEX_TURN_STATE_HEADER,
   codexRequestStorage,
   type CodexModelRequestEvent,
   type CodexProviderRequestSettlement,
   type CodexRequestPreparationPhase,
   type CodexRequestContext,
   type CodexReportedUsage,
+  type CodexResponseTimeoutClass,
   type CodexResponseTimeoutPolicy,
   type CodexTokenSnapshot,
   type CodexUsageHeaderSnapshot,
@@ -113,7 +121,7 @@ export type CodexEncryptedArtifactRejection = {
 };
 
 /** Exact Codex `error.code` for an opaque artifact the backend can no longer use. */
-export const CODEX_ENCRYPTED_CONTENT_REJECTION_CODE = "invalid_encrypted_content";
+export const CODEX_ENCRYPTED_CONTENT_REJECTION_CODE = ENCRYPTED_CONTENT_REJECTION_CODE;
 
 /**
  * Classify only the provider's definitive request rejection for an opaque
@@ -125,6 +133,19 @@ export function classifyCodexEncryptedArtifactRejection(
   error: unknown,
 ): CodexEncryptedArtifactRejection | null {
   if (!isCodexTransportError(error)) return null;
+  return classifyEncryptedArtifactRejection(error);
+}
+
+/**
+ * The same definitive HTTP 400 rejection of an opaque artifact from any
+ * Responses provider, such as one that cannot read ciphertext another provider
+ * issued ("Could not decrypt the provided encrypted_content"). Callers that
+ * need proof of the Codex transport use
+ * {@link classifyCodexEncryptedArtifactRejection}.
+ */
+export function classifyEncryptedArtifactRejection(
+  error: unknown,
+): CodexEncryptedArtifactRejection | null {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
     const value = current as Record<string, unknown>;
@@ -148,19 +169,8 @@ export function classifyCodexEncryptedArtifactRejection(
       typeof body?.code === "string" ? body.code : "",
       typeof value.type === "string" ? value.type : "",
       typeof body?.type === "string" ? body.type : "",
-    ]
-      .join(" ")
-      .toLowerCase();
-    const unsupportedFieldShape =
-      /(?:invalid value|supported values?|unsupported|unknown (?:field|parameter|value))/.test(
-        message,
-      );
-    if (
-      status === 400 &&
-      !unsupportedFieldShape &&
-      /(?:encrypted[_ ]content|encrypted reasoning|reasoning artifact)/.test(message) &&
-      /(?:decrypt(?:ed|ion)?|could not be parsed|cannot be parsed|failed to parse)/.test(message)
-    ) {
+    ].join(" ");
+    if (status === 400 && isEncryptedReasoningRefusalText(message)) {
       return { status: 400, kind: "encrypted_content_rejected" };
     }
     current = value.cause;
@@ -451,6 +461,15 @@ function requestFailureCause(
   };
 }
 
+/** Carry the stalled socket's ping/pong record on its timeout. Record only. */
+function recordSocketLiveness(error: CodexResponseTimeoutError, audit: RequestAudit): void {
+  if (audit.transport?.kind !== "websocket" || !audit.transport.liveness) return;
+  const snapshot = snapshotModelRequestTransport(audit.transport);
+  if (snapshot.kind !== "websocket" || !snapshot.liveness) return;
+  error.socketLiveness = snapshot.liveness;
+  error.socketReused = snapshot.connection === "reused";
+}
+
 function requestEventFor(
   audit: RequestAudit,
   event: Omit<
@@ -474,7 +493,7 @@ function requestEventFor(
     ...(audit.dispatchDelayMs === undefined ? {} : { dispatchDelayMs: audit.dispatchDelayMs }),
     // The transport fills timing as provider events arrive. Snapshot per receipt
     // so later frames never mutate an already delivered diagnostic event.
-    ...(audit.transport ? { transport: structuredClone(audit.transport) } : {}),
+    ...(audit.transport ? { transport: snapshotModelRequestTransport(audit.transport) } : {}),
   };
 }
 
@@ -630,6 +649,7 @@ async function fetchBeforeHeaders(
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       deadlineError = new CodexResponseTimeoutError(timeoutClass, audit.requestId, false);
+      recordSocketLiveness(deadlineError, audit);
       reject(deadlineError);
     }, deadlineMs);
   });
@@ -675,32 +695,41 @@ async function observedResponse(
   }
 
   const reader = res.body.getReader();
+  const overSocket =
+    parseCodexRequestTransport(res.headers.get(CODEX_TRANSPORT_HEADER))?.kind === "websocket";
+  // A socket keeps itself alive with protocol pings, so every message on it is
+  // a response event, and status-only messages without model progress mean a
+  // wedged response. HTTP SSE must carry its keepalive in band through
+  // proxies, and long silent reasoning legitimately looks like that, so HTTP
+  // keeps only the silence bound.
+  const progress = overSocket ? new SseProgressScanner() : null;
   let terminal = false;
   let firstByte = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
   let wholeTimer: ReturnType<typeof setTimeout> | undefined;
   let armIdle: () => void = () => undefined;
+  let armProgress: () => void = () => undefined;
   let abortFromOutside: (() => void) | undefined;
 
   const clearTimers = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    if (progressTimer) clearTimeout(progressTimer);
     if (wholeTimer) clearTimeout(wholeTimer);
     if (abortFromOutside) externalSignal?.removeEventListener("abort", abortFromOutside);
   };
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      const timeOut = (klass: "idle_stream" | "whole_request") => {
+      const timeOut = (klass: "idle_stream" | "progress_stream" | "whole_request") => {
         if (terminal) return;
         terminal = true;
         clearTimers();
         const semanticPhase = semanticTerminal?.phase;
         const phase = semanticPhase ?? "timed_out";
         const error = new CodexResponseTimeoutError(klass, audit.requestId, true);
-        if (
-          parseCodexRequestTransport(res.headers.get(CODEX_TRANSPORT_HEADER))?.kind === "websocket"
-        )
-          markModelSocketFailure(error);
+        recordSocketLiveness(error, audit);
+        if (overSocket) markModelSocketFailure(error);
         void reader.cancel(error).catch(() => undefined);
         void emitRequestEvent(audit, {
           phase,
@@ -717,6 +746,18 @@ async function observedResponse(
       armIdle = () => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => timeOut("idle_stream"), audit.policy.streamIdleTimeoutMs);
+      };
+      // Every chunk proves the connection is alive; only model progress proves
+      // the generation is. A socket that keeps delivering status frames
+      // (`response.in_progress`) behind a wedged generation resets the idle
+      // bound forever, so it is bounded by progress separately.
+      armProgress = () => {
+        if (!progress) return;
+        if (progressTimer) clearTimeout(progressTimer);
+        progressTimer = setTimeout(
+          () => timeOut("progress_stream"),
+          audit.policy.streamProgressTimeoutMs,
+        );
       };
       armIdle();
       const wholeRemaining = Math.max(
@@ -776,6 +817,7 @@ async function observedResponse(
         }
         if (!firstByte) {
           firstByte = true;
+          progress?.push(chunk.value);
           // Deliver the provider byte before durable audit I/O. Audit latency
           // is not provider silence and must not manufacture an idle timeout.
           if (idleTimer) clearTimeout(idleTimer);
@@ -786,10 +828,15 @@ async function observedResponse(
             status: res.status,
             ...(requestId ? { providerRequestId: requestId } : {}),
           });
-          if (!terminal) armIdle();
+          if (!terminal) {
+            armIdle();
+            // The progress window opens with the response itself.
+            armProgress();
+          }
           return;
         }
         armIdle();
+        if (progress?.push(chunk.value)) armProgress();
         controller.enqueue(chunk.value);
       } catch (error) {
         // EOF sets terminal before awaiting the durable observer. If that
@@ -852,7 +899,7 @@ async function observedResponse(
 }
 
 function timeoutErrorResponse(info: {
-  timeoutClass: "connect" | "headers" | "idle_stream" | "whole_request";
+  timeoutClass: CodexResponseTimeoutClass;
   requestId: string;
   responseObserved: boolean;
   message: string;
@@ -921,6 +968,28 @@ function setCodexIdentityHeaders(
   if (ctx.turnMetadata && Object.keys(ctx.turnMetadata).length > 0) {
     headers.set("x-codex-turn-metadata", JSON.stringify(ctx.turnMetadata));
   }
+  const turnState = ctx.turnState?.current;
+  if (turnState && turnState.accountId === (auth.chatgptAccountId ?? null)) {
+    headers.set(CODEX_TURN_STATE_HEADER, turnState.token);
+  }
+}
+
+/**
+ * Keeps the turn's sticky-routing token from its first successful response.
+ * A response to a request that sent one does not return another. A token
+ * from another account is replaced, so a credential change gets fresh routing.
+ */
+function captureCodexTurnState(
+  ctx: CodexRequestContext,
+  auth: CodexTokenSnapshot,
+  response: Response,
+): void {
+  const turnState = ctx.turnState;
+  if (!turnState || !response.ok) return;
+  const accountId = auth.chatgptAccountId ?? null;
+  if (turnState.current?.accountId === accountId) return;
+  const token = response.headers.get(CODEX_TURN_STATE_HEADER);
+  if (token) turnState.current = { token, accountId };
 }
 
 /**
@@ -1057,6 +1126,7 @@ export function codexSubscriptionFetch(base: FetchLike = globalThis.fetch): Fetc
       };
       try {
         res = await fetchBeforeHeaders(base, rewritten, nextInit, audit);
+        captureCodexTurnState(ctx, auth, res);
         const upstreamRequestId = providerRequestId(res.headers);
         await emitRequestEvent(audit, {
           phase: "headers",

@@ -1,8 +1,13 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import type { Session } from "@opengeni/sdk";
+import type { ChatSession as Session } from "@opengeni/sdk";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { englishMessages } from "../../../messages/en";
+import {
+  sessionAdmissionReason,
+  sessionAdmissionShowsMachineAccess,
+} from "../../../session-admission-model";
 import {
   admissionRecheckControl,
   admissionControlNeedsRefresh,
@@ -36,6 +41,12 @@ function session(reason = "database_claim_rejected", status = "requires_action")
   } as unknown as Session;
 }
 
+/** A failure nothing signals a fix for: the only block that offers Try again. */
+function unknownFailure() {
+  const value = session();
+  return { ...value, admissionBlock: { ...value.admissionBlock!, sqlState: "23505" } } as Session;
+}
+
 async function render(overrides: Partial<Parameters<typeof SessionAdmissionNotice>[0]> = {}) {
   const onRecheck = mock(async () => {});
   container = document.createElement("div");
@@ -57,7 +68,17 @@ async function render(overrides: Partial<Parameters<typeof SessionAdmissionNotic
 }
 
 describe("session admission notice", () => {
-  test("a confirmed pointer change offers recheck without claiming the saved message ran", async () => {
+  // The message is already visible in the chat; the notice only says what blocks
+  // it, who or what fixes it, and that it starts by itself.
+  test("no admission notice says the message is saved", () => {
+    const admission = Object.entries(englishMessages).filter(([key]) =>
+      key.startsWith("sessionAdmission."),
+    );
+    expect(admission.length).toBeGreaterThan(20);
+    expect(admission.filter(([, value]) => /\bsaved\b/i.test(value))).toEqual([]);
+  });
+
+  test("a confirmed pointer change says it starts there by itself, with no button", async () => {
     const onRecheck = await render({
       session: { ...session(), activeSandboxId: "machine" },
       machineAccess: {
@@ -80,12 +101,14 @@ describe("session admission notice", () => {
         />,
       ),
     );
-    expect(container.textContent).toContain("Machine changed");
-    expect(container.textContent).toContain("The saved message has not started yet");
-    expect(container.querySelector("button")?.disabled).toBe(false);
+    expect(container.textContent).toContain("Starting on the new machine");
+    expect(container.textContent).toContain("The message starts by itself.");
+    // One line under the title: where it starts is already said once.
+    expect(container.textContent!.split("new machine")).toHaveLength(2);
+    expect(container.querySelector("button")).toBeNull();
     expect(onRecheck).not.toHaveBeenCalled();
   });
-  test("known owner mismatch names the machine and disables a futile recheck", async () => {
+  test("known owner mismatch names the machine and offers no futile recheck", async () => {
     const onRecheck = await render({
       machineAccess: {
         sandboxId: "machine",
@@ -98,12 +121,14 @@ describe("session admission notice", () => {
     });
     expect(container.textContent).toContain("This message needs a different machine");
     expect(container.textContent).toContain("Alex’s personal machine");
-    expect(container.textContent).toContain("The queued message is saved");
-    const recheck = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Recheck access",
-    )!;
-    expect(recheck.disabled).toBe(true);
-    await act(async () => recheck.click());
+    expect(container.textContent).not.toMatch(/saved/i);
+    expect(container.textContent).toContain(
+      "The message starts by itself once the chat is on a machine its sender can use",
+    );
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Choose machine",
+      "Copy request to Alex",
+    ]);
     expect(onRecheck).not.toHaveBeenCalled();
   });
 
@@ -123,7 +148,51 @@ describe("session admission notice", () => {
     expect(container.textContent).not.toContain("Copy request");
   });
 
-  test("a new machine or a non-permission failure retains ordinary recheck guidance", async () => {
+  test("a claim-time refusal on the owner's own machine reads as machine access, with Allow", async () => {
+    const onAllowMachine = mock(async () => {});
+    const onRecheck = await render({
+      machineAccess: {
+        sandboxId: "new-machine",
+        machineName: "My machine",
+        ownerName: "Sam",
+        isOwner: true,
+        queuedTurnBlocked: false,
+      },
+      onAllowMachine,
+    });
+    expect(container.textContent).toContain("Machine access needed");
+    expect(container.textContent).toContain("isn’t allowed to use “My machine”.");
+    expect(container.textContent).not.toContain("Permission needed");
+    const buttons = [...container.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Allow for this chat"]);
+    await act(async () => {
+      buttons[0]!.click();
+      buttons[0]!.click();
+    });
+    expect(onAllowMachine).toHaveBeenCalledTimes(1);
+    expect(onRecheck).not.toHaveBeenCalled();
+  });
+
+  test("the owner can Allow without permission to control the chat", async () => {
+    const onAllowMachine = mock(async () => {});
+    await render({
+      canControl: false,
+      machineAccess: {
+        sandboxId: "new-machine",
+        machineName: "My machine",
+        ownerName: "Sam",
+        isOwner: true,
+        queuedTurnBlocked: false,
+      },
+      onAllowMachine,
+    });
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe("Allow for this chat");
+    await act(async () => button.click());
+    expect(onAllowMachine).toHaveBeenCalledTimes(1);
+  });
+
+  test("without Allow here, the owner is told where to allow it, never to press a missing button", async () => {
     await render({
       machineAccess: {
         sandboxId: "new-machine",
@@ -133,8 +202,133 @@ describe("session admission notice", () => {
         queuedTurnBlocked: false,
       },
     });
-    expect(container.textContent).not.toContain("This message needs a different machine");
-    expect(container.querySelector("button")?.disabled).toBe(false);
+    expect(container.textContent).toContain("Machine access needed");
+    expect(container.textContent).toContain("Allow it in the machine’s settings.");
+    expect(container.textContent).not.toContain("Allow it for this chat");
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  test("someone else sees who can allow the machine, with no button", async () => {
+    await render({
+      session: session("personal_resource_grant_required"),
+      machineAccess: {
+        sandboxId: "machine",
+        machineName: "Build box",
+        ownerName: "Alex",
+        isOwner: false,
+        queuedTurnBlocked: false,
+      },
+      onAllowMachine: async () => {},
+    });
+    expect(container.textContent).toContain("Machine access needed");
+    expect(container.textContent).toContain(
+      "Only Alex can allow it. The message starts by itself once they do.",
+    );
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  const ownMachine = {
+    sandboxId: "new-machine",
+    machineName: "My machine",
+    ownerName: "Sam",
+    isOwner: true,
+    queuedTurnBlocked: false,
+  };
+
+  test("a paused owner reads one consistent line: it starts when the chat is resumed", async () => {
+    await render({ paused: true, machineAccess: ownMachine, onAllowMachine: async () => {} });
+    expect(container.textContent).toContain(
+      "Allow it for this chat. Your message starts when the chat is resumed.",
+    );
+    expect(container.textContent).not.toContain("right away");
+    expect(container.textContent).not.toContain("This chat is also paused");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+      "Allow for this chat",
+    ]);
+  });
+
+  test("a paused owner without Allow here is told it starts once resumed, not by itself", async () => {
+    await render({ paused: true, machineAccess: ownMachine });
+    expect(container.textContent).toContain(
+      "Allow it in the machine’s settings. Your message starts when the chat is resumed.",
+    );
+    expect(container.textContent).not.toContain("starts by itself");
+    expect(container.textContent).not.toContain("This chat is also paused");
+  });
+
+  test("in a shared chat, the owner learns Allow shows the workspace what runs on the machine", async () => {
+    const shared = { ...session(), tenancy: { visibility: "workspace" } } as unknown as Session;
+    await render({
+      session: shared,
+      sharedChat: true,
+      machineAccess: ownMachine,
+      onAllowMachine: async () => {},
+    });
+    expect(container.textContent).toContain(
+      "People in this workspace will see what the agent does on the machine.",
+    );
+    await act(async () => root!.unmount());
+    root = undefined;
+    container.remove();
+    // Workspace visibility in a Personal workspace: nobody else sees the chat.
+    await render({ session: shared, machineAccess: ownMachine, onAllowMachine: async () => {} });
+    expect(container.textContent).not.toContain("People in this workspace will see");
+  });
+
+  test("route: the shared line follows the heads-up's rule, and the heads-up steps aside only for it", async () => {
+    const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
+    expect(route).toContain("sharedChat={sharedChat}");
+    // While the owner is asked to allow the machine, the notice carries the
+    // shared line, so the composer heads-up doesn't repeat it.
+    expect(route).toContain("(sharedChat && !ownerAskedToAllow)");
+    expect(route).toContain("sessionAdmissionShowsMachineAccess(");
+    // When other people's waiting updates are explained instead, the notice
+    // has no shared line, so the heads-up stays.
+    const reason = sessionAdmissionReason(session());
+    expect(sessionAdmissionShowsMachineAccess(reason, ownMachine)).toBe(true);
+    expect(
+      sessionAdmissionShowsMachineAccess(reason, {
+        ...ownMachine,
+        waitingWork: [{ name: "Alex", isYou: false, results: 1 }],
+      }),
+    ).toBe(false);
+    const shared = { ...session(), tenancy: { visibility: "workspace" } } as unknown as Session;
+    await render({
+      session: shared,
+      sharedChat: true,
+      machineAccess: { ...ownMachine, waitingWork: [{ name: "Alex", isYou: false, results: 1 }] },
+      onAllowMachine: async () => {},
+    });
+    expect(container.textContent).not.toContain("People in this workspace will see");
+  });
+
+  test("someone else in a paused chat still sees the paused note", async () => {
+    await render({
+      paused: true,
+      session: session("personal_resource_grant_required"),
+      machineAccess: { ...ownMachine, isOwner: false },
+    });
+    expect(container.textContent).toContain("This chat is also paused");
+  });
+
+  test("a failed Allow is announced without exposing server errors", async () => {
+    await render({
+      machineAccess: {
+        sandboxId: "machine",
+        machineName: "Build box",
+        ownerName: "Sam",
+        isOwner: true,
+        queuedTurnBlocked: false,
+      },
+      onAllowMachine: async () => {
+        throw new Error("private grant failure");
+      },
+    });
+    await act(async () => container.querySelector("button")!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "couldn’t be confirmed",
+    );
+    expect(container.textContent).not.toContain("private grant");
   });
 
   function control(state: "active" | "paused", version: number) {
@@ -179,7 +373,12 @@ describe("session admission notice", () => {
     expect(admissionControlNeedsRefresh(paused, control("active", 9), paused)).toBe(false);
     const resume = mock(async () => {});
     const refresh = mock(async () => {});
+    const value = session();
     await render({
+      session: {
+        ...value,
+        admissionBlock: { ...value.admissionBlock!, sqlState: "23505" },
+      } as Session,
       paused: true,
       refreshRequired: true,
       onRecheck: () =>
@@ -233,6 +432,7 @@ describe("session admission notice", () => {
         }),
     );
     await render({
+      session: unknownFailure(),
       onRecheck: () =>
         recheckSessionAdmission({
           control: control("active", 10),
@@ -268,18 +468,21 @@ describe("session admission notice", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  for (const [reason, copy] of [
-    ["database_claim_rejected", "blocked by a permission check"],
-    ["initiator_membership_required", "person who started this work"],
-    ["personal_resource_grant_required", "personal resource"],
-    ["future_reason", "Ask a workspace admin to investigate"],
+  for (const [reason, copy, button] of [
+    ["database_claim_rejected", "A permission check stopped your next message", null],
+    ["initiator_membership_required", "no longer has access to this workspace", null],
+    ["personal_resource_grant_required", "personal resource", null],
+    ["future_reason", "ask a workspace admin to look into it", "Try again"],
   ] as const) {
     test(`safe explanation for ${reason}`, async () => {
       const recheck = await render({ session: session(reason) });
       expect(container.textContent).toContain(copy);
-      expect(container.textContent).toContain("will not retry automatically");
-      expect(container.textContent).toContain("queued work is saved");
-      expect(container.textContent).not.toContain("Nothing is needed from you");
+      expect(container.textContent).toContain(
+        button ? "If it still doesn’t start" : "starts by itself",
+      );
+      expect(container.textContent).not.toMatch(/saved/i);
+      expect(container.textContent).not.toContain("Recheck");
+      expect(container.querySelector("button")?.textContent ?? null).toBe(button);
       expect(container.innerHTML).not.toContain("secret-database-detail");
       expect(container.innerHTML).not.toContain("42501");
       expect(container.querySelector('[role="status"]')).not.toBeNull();
@@ -287,12 +490,24 @@ describe("session admission notice", () => {
     });
   }
 
-  test("permission denial explains the prerequisite before rechecking", async () => {
-    await render();
+  test("permission denial says who can fix it and that it then starts by itself", async () => {
+    const onRecheck = await render();
     expect(container.textContent).toContain("Permission needed");
-    expect(container.textContent).toContain("machine and resources");
-    expect(container.textContent).toContain("After access changes");
-    expect(container.querySelector("button")?.textContent).toBe("Recheck access");
+    expect(container.textContent).toContain("machine or resources");
+    expect(container.textContent).toContain(
+      "or a workspace admin, can fix this. The message starts by itself once they do.",
+    );
+    expect(container.querySelector("button")).toBeNull();
+    expect(onRecheck).not.toHaveBeenCalled();
+  });
+
+  test("membership says a workspace admin must restore access, with no button", async () => {
+    await render({ session: session("initiator_membership_required") });
+    expect(container.textContent).toContain("Workspace access needed");
+    expect(container.textContent).toContain(
+      "A workspace admin can restore their access. The message starts by itself once they do.",
+    );
+    expect(container.querySelector("button")).toBeNull();
   });
 
   for (const sqlState of ["23514", null, "42501 secret-database-detail"]) {
@@ -302,7 +517,7 @@ describe("session admission notice", () => {
         session: { ...value, admissionBlock: { ...value.admissionBlock!, sqlState } } as Session,
       });
       expect(container.textContent).toContain("Couldn't start");
-      expect(container.textContent).toContain("Once the problem is fixed");
+      expect(container.textContent).toContain("If it still doesn’t start");
       expect(container.textContent).not.toContain("permission check");
       expect(container.innerHTML).not.toContain("secret-database-detail");
       expect(container.querySelector("button")?.textContent).toBe("Try again");
@@ -322,20 +537,20 @@ describe("session admission notice", () => {
   });
 
   test("read-only viewer gets explanation but no action", async () => {
-    await render({ canControl: false });
+    await render({ session: unknownFailure(), canControl: false });
     expect(container.querySelector("button")).toBeNull();
-    expect(container.textContent).toContain("permission to control");
+    expect(container.textContent).toContain("Someone who can control this chat can try again");
   });
 
   test("an explicit pause is never cleared by the notice", async () => {
-    const recheck = await render({ paused: true });
+    const recheck = await render({ session: unknownFailure(), paused: true });
     expect(container.querySelector("button")).toBeNull();
     expect(container.textContent).toContain("also paused");
     expect(recheck).not.toHaveBeenCalled();
   });
 
   test("disables during other control mutations", async () => {
-    await render({ busy: true });
+    await render({ session: unknownFailure(), busy: true });
     expect(container.querySelector("button")!.disabled).toBe(true);
   });
 
@@ -347,7 +562,7 @@ describe("session admission notice", () => {
           finish = resolve;
         }),
     );
-    await render({ onRecheck });
+    await render({ session: unknownFailure(), onRecheck });
     const button = container.querySelector("button")!;
     expect(document.getElementById(button.getAttribute("aria-describedby")!)).not.toBeNull();
     await act(async () => {
@@ -357,27 +572,28 @@ describe("session admission notice", () => {
     expect(onRecheck).toHaveBeenCalledTimes(1);
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("aria-busy")).toBe("true");
-    expect(button.textContent).toBe("Rechecking…");
+    expect(button.textContent).toBe("Starting…");
     await act(async () => finish());
     expect(button.disabled).toBe(false);
-    expect(container.textContent).toContain("Permission needed");
+    expect(container.textContent).toContain("Couldn't start");
   });
 
   test("failure is announced without exposing server errors", async () => {
     await render({
+      session: unknownFailure(),
       onRecheck: async () => {
         throw new Error("private SQL failure");
       },
     });
     await act(async () => container.querySelector("button")!.click());
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "could not be confirmed",
+      "couldn’t be confirmed",
     );
     expect(container.textContent).not.toContain("private SQL");
     expect(container.querySelector("button")!.disabled).toBe(false);
   });
 
-  test("route uses existing fenced Resume with no grants or pause mutation", async () => {
+  test("route's Try again uses the fenced Resume; Allow issues only this chat's grant", async () => {
     const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
     const wiring = route.slice(
       route.indexOf("<SessionAdmissionNotice"),
@@ -395,7 +611,8 @@ describe("session admission notice", () => {
     );
     expect(route).toContain("admissionRecheckControl(\n    props.admissionSessionControl,");
     expect(wiring).not.toContain("asUser");
-    expect(wiring).not.toContain("grant");
+    expect(wiring).toContain("allowMachineForChat({");
+    expect(wiring).toContain("machineAccess?.isOwner");
   });
 });
 
@@ -418,7 +635,7 @@ describe("waiting updates from other people's work", () => {
       machineAccess: access(true, [{ name: "Sam", isYou: false, results: 3 }]),
       onContinueWaitingWork: onContinue,
     });
-    expect(container.textContent).toContain("3 updates from Sam’s agents are waiting for you");
+    expect(container.textContent).toContain("3\u00a0updates from Sam’s agents are waiting for you");
     expect(container.textContent).toContain("your personal machine “Alex Mac”");
     expect(container.textContent).not.toContain("Permission needed");
     expect(container.querySelectorAll("[role=alert]")).toHaveLength(0);
@@ -460,7 +677,7 @@ describe("waiting updates from other people's work", () => {
       machineAccess: access(false, [{ name: "Sam", isYou: true, results: 2 }]),
       onContinueWaitingWork: async () => {},
     });
-    expect(container.textContent).toContain("2 updates from your agents are waiting for Alex");
+    expect(container.textContent).toContain("2\u00a0updates from your agents are waiting for Alex");
     expect(container.textContent).toContain("Alex can continue with them from this chat");
     // They act from the composer's notice; nothing here they cannot do.
     expect(container.querySelectorAll("button")).toHaveLength(0);
@@ -474,7 +691,7 @@ describe("waiting updates from other people's work", () => {
       ]),
     });
     expect(container.textContent).toContain(
-      "2 updates from Sam and Kim’s agents are waiting for Alex",
+      "2\u00a0updates from Sam and Kim’s agents are waiting for Alex",
     );
     expect(container.textContent).toContain("Only Alex can let the agent continue with them");
   });
@@ -508,7 +725,7 @@ describe("messages other people sent to a chat on a personal machine", () => {
       session: unblocked,
       machineAccess: access(true, [{ name: "Sam", isYou: false, messages: 2 }]),
     });
-    expect(container.textContent).toContain("2 messages from Sam are waiting for you");
+    expect(container.textContent).toContain("2\u00a0messages from Sam are waiting for you");
     expect(container.textContent).toContain("your personal machine “Alex Mac”");
     expect(container.textContent).toContain("Your next message brings them to the agent");
     expect(container.textContent).not.toContain("Permission needed");
@@ -538,7 +755,7 @@ describe("messages other people sent to a chat on a personal machine", () => {
       ]),
     });
     expect(container.textContent).toContain(
-      "2 messages from Sam and another member are waiting for Alex",
+      "2\u00a0messages from Sam and another member are waiting for Alex",
     );
     expect(container.textContent).toContain("Alex’s next message brings them to the agent");
   });
@@ -570,7 +787,7 @@ describe("a saved message approved for another of the person's machines", () => 
   const machine = (sandboxId: string, state = "online") =>
     ({ sandboxId, state, scope: "user", isSessionGroup: false, active: false }) as never;
 
-  test("names both machines and runs it where it was sent, with no futile recheck", async () => {
+  test("names both machines and runs it where it was sent: one move, no resend", async () => {
     const order: string[] = [];
     const onMoveToMachine = mock(async (sandboxId: string) => {
       order.push(`move:${sandboxId}`);
@@ -579,12 +796,16 @@ describe("a saved message approved for another of the person's machines", () => 
     const onRecheck = mock(async () => {
       order.push("recheck");
     });
+    const onRefresh = mock(async () => {
+      order.push("refresh");
+    });
     await render({
       session: onMachine,
       machineAccess: access(true),
       machines: [machine("laptop"), machine("server")],
       onMoveToMachine,
       onRecheck,
+      onRefresh,
     });
     expect(container.textContent).toContain("Your message is waiting for “Home server”");
     expect(container.textContent).toContain(
@@ -595,10 +816,10 @@ describe("a saved message approved for another of the person's machines", () => 
     const buttons = [...container.querySelectorAll("button")];
     expect(buttons.map((button) => button.textContent)).toEqual(["Run it on Home server"]);
     await act(async () => buttons[0]!.click());
-    expect(order).toEqual(["move:server", "recheck"]);
+    expect(order).toEqual(["move:server", "refresh"]);
   });
 
-  test("a failed move says so and never rechecks", async () => {
+  test("a failed move says so and never resends", async () => {
     const onRecheck = mock(async () => {});
     await render({
       session: onMachine,
@@ -646,7 +867,7 @@ describe("a saved message approved for another of the person's machines", () => 
     expect(container.querySelectorAll("button")).toHaveLength(0);
   });
 
-  test("after the chat moves elsewhere, it says the machine changed and offers the recheck", async () => {
+  test("after the chat moves elsewhere, it says it is starting there, with no button", async () => {
     const onRecheck = await render({
       session: onMachine,
       machineAccess: access(true),
@@ -664,7 +885,8 @@ describe("a saved message approved for another of the person's machines", () => 
         />,
       ),
     );
-    expect(container.textContent).toContain("Machine changed");
-    expect(container.querySelector("button")?.textContent).toBe("Recheck access");
+    expect(container.textContent).toContain("Starting on the new machine");
+    expect(container.querySelector("button")).toBeNull();
+    expect(onRecheck).not.toHaveBeenCalled();
   });
 });

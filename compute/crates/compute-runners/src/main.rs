@@ -75,10 +75,12 @@ struct Serve {
     /// Idle runners kept beyond the jobs assigned.
     #[arg(long, default_value_t = 0)]
     min_idle: u32,
-    /// The most runners at once.
+    /// The most sandboxes at once: runners, and a warm template's builder
+    /// while it refreshes.
     #[arg(long, default_value_t = 10)]
     max: u32,
-    /// The longest a runner's sandbox lives, in seconds (the longest job).
+    /// The longest a runner's sandbox lives idle, and then from its job's
+    /// start, in seconds (the longest job).
     #[arg(long, default_value_t = 6 * 3600)]
     timeout_s: u64,
     /// More environment for every runner, `NAME=value`.
@@ -113,6 +115,11 @@ struct Serve {
     /// The runners' work folder.
     #[arg(long, default_value = "/home/runner/_work")]
     warm_work: String,
+    /// How many commits of history the clone keeps: the workflows'
+    /// `actions/checkout` `fetch-depth`. 0 keeps every branch and tag in
+    /// full, so a checkout of depth 0 only fetches what is newer.
+    #[arg(long, default_value_t = 1)]
+    warm_fetch_depth: u32,
     /// At most one refresh in this many seconds.
     #[arg(long, default_value_t = 3600)]
     warm_every_s: u64,
@@ -258,20 +265,6 @@ async fn run(serve: Serve) -> Result<()> {
     });
 
     let (template_tx, template) = watch::channel(serve.template.clone());
-    if let Some(repo) = &serve.warm_repo {
-        tasks.spawn(warm::keep(
-            warm_settings(&serve, &key, repo),
-            Arc::clone(&github),
-            compute.clone(),
-            template_tx,
-            leading.clone(),
-            stop.clone(),
-        ));
-    }
-    tokio::spawn(stop_on_signal(stop.clone()));
-
-    let owner = std::env::var("HOSTNAME")
-        .unwrap_or_else(|_| format!("compute-runners-{}", std::process::id()));
     let settings = pool::Settings {
         name: serve.name.clone(),
         min_idle: serve.min_idle,
@@ -281,7 +274,28 @@ async fn run(serve: Serve) -> Result<()> {
         standby: pool::STANDBY_EVERY,
         retry: pool::RETRY_EVERY,
     };
-    let pool = Pool::new(Arc::clone(&github), compute, set.id, settings, template);
+    let pool = Pool::new(
+        Arc::clone(&github),
+        compute.clone(),
+        set.id,
+        settings,
+        template,
+    );
+    if let Some(repo) = &serve.warm_repo {
+        tasks.spawn(warm::keep(
+            warm_settings(&serve, &key, repo),
+            Arc::clone(&github),
+            compute,
+            pool.room(),
+            template_tx,
+            leading.clone(),
+            stop.clone(),
+        ));
+    }
+    tokio::spawn(stop_on_signal(stop.clone()));
+
+    let owner = std::env::var("HOSTNAME")
+        .unwrap_or_else(|_| format!("compute-runners-{}", std::process::id()));
     let result = pool::listen(pool, &owner, &leading_tx, &stop).await;
     stop.cancel();
     while tasks.join_next().await.is_some() {}
@@ -297,6 +311,7 @@ fn warm_settings(serve: &Serve, key: &str, repo: &str) -> warm::Settings {
         prepare: serve.warm_prepare.clone(),
         user: serve.warm_user.clone(),
         work: serve.warm_work.clone(),
+        fetch_depth: serve.warm_fetch_depth,
         web: serve.github_url.clone(),
         every: Duration::from_secs(serve.warm_every_s),
         within: Duration::from_secs(serve.warm_within_s),

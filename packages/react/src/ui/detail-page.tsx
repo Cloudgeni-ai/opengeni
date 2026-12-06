@@ -1,6 +1,7 @@
 import { Children, isValidElement, type ReactNode } from "react";
 
 import { LogoTileSizeProvider } from "./logo-tile";
+import { useWindowBarTitle } from "./window-bar-title";
 import { cn } from "../lib/cn";
 
 export { BackLink, DetailPage, type DetailBackLink } from "./detail-sheet";
@@ -83,6 +84,10 @@ export function DetailPageHeader({
   className,
 }: DetailPageHeaderProps) {
   const metaLine = Array.isArray(meta) ? <DetailMeta>{meta}</DetailMeta> : meta;
+  // In the macOS app the window bar ends its trail with the title too
+  // ("Agents › Meeting preparation"); the page keeps its own heading, so the
+  // tile, chips and meta line still read as one header.
+  useWindowBarTitle(title);
   return (
     <header data-slot="detail-page-header" className={cn("min-w-0", className)}>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-4">
@@ -98,7 +103,9 @@ export function DetailPageHeader({
               <h1
                 tabIndex={-1}
                 data-slot="detail-page-title"
-                className="min-w-0 text-xl leading-7 font-semibold tracking-[-0.5px] break-words text-fg outline-hidden"
+                className={cn(
+                  "min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg outline-hidden",
+                )}
               >
                 {title}
               </h1>
@@ -150,7 +157,12 @@ export function DetailPageBody({
   );
 }
 
-/** The quiet metadata card: label/value items, no border, surface fill. */
+/**
+ * The quiet metadata card: label/value items inside a hairline, on the page's
+ * own background. No fill: controls in it (inputs, outline buttons) use the
+ * Surface 1 fill, which in dark mode is darker than a raised card and read as
+ * grey holes in grey.
+ */
 export function DetailAside({
   children,
   label = "Details",
@@ -168,7 +180,7 @@ export function DetailAside({
       aria-label={label}
       data-slot="detail-aside"
       className={cn(
-        "flex min-w-0 flex-col gap-5 rounded-[14px] bg-surface-2/70 p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
+        "flex min-w-0 flex-col gap-5 rounded-[14px] border border-border p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
         className,
       )}
     >

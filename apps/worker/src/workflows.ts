@@ -1,4 +1,5 @@
 export { knowledgeIndexingWorkflow } from "./workflows/knowledge-indexing";
+export { accountDeletionWorkflow } from "./workflows/account-deletion";
 export { documentIndexWorkflow, type DocumentIndexWorkflowInput } from "./workflows/document-index";
 export {
   transientObjectDeletionWorkflow,
@@ -19,12 +20,6 @@ export {
   type ScheduledTaskFireWorkflowInput,
 } from "./workflows/scheduled-tasks";
 export {
-  knowledgeSourceSyncWake,
-  knowledgeSourceSyncWorkflow,
-  knowledgeSourceSyncWorkflowId,
-  type KnowledgeSourceSyncWorkflowInput,
-} from "./workflows/knowledge-source-sync";
-export {
   sandboxDrainWorkflow,
   sandboxIdleCheckpointSweepWorkflow,
   sandboxIdleCheckpointWorkflow,
@@ -33,7 +28,12 @@ export {
   sandboxReaperWorkflowV2,
 } from "./workflows/sandbox-reaper";
 export { fileUploadReaperWorkflow } from "./workflows/file-upload-reaper";
+export { orgAgentPublishMoveWorkflow } from "./workflows/org-agent-publish-move";
 export { sessionStorageMaintenanceWorkflow } from "./workflows/session-storage";
+export {
+  sessionArchiveRequestWorkflow,
+  sessionArchiveRestoreWorkflow,
+} from "./workflows/session-archive-request";
 export {
   browserDeadlineCheckpointWorkflow,
   browserDeadlineCheckpointSweepWorkflow,
@@ -50,13 +50,21 @@ export {
   browserRecordingVideoWorkflowId,
   recordingDeletionWorkflow,
   recordingDeletionWorkflowId,
+  recordingImportedSummaryWorkflow,
+  recordingImportedSummaryWorkflowId,
+  recordingSpeakerScanWorkflow,
+  recordingSpeakerScanWorkflowId,
   recordingTranscriptWorkflow,
   recordingTranscriptWorkflowId,
   type BrowserRecordingVideoWorkflowInput,
   type RecordingDeletionWorkflowInput,
+  type RecordingImportedSummaryWorkflowInput,
   type RecordingTranscriptWorkflowInput,
 } from "./workflows/recordings";
-export { sessionWorkflowWakeDispatcherWorkflow } from "./workflows/workflow-wake";
+export {
+  sessionWorkflowWakeDispatcherWorkflow,
+  sessionWorkflowWakeMaintenanceWorkflow,
+} from "./workflows/workflow-wake";
 export {
   rigVerificationWorkflow,
   type RigVerificationWorkflowInput,

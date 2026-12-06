@@ -1,3 +1,4 @@
+import type { EditableArtifactMaterializationFormat } from "./editable-artifact-resources";
 import type { RetainedArtifactReference } from "./types";
 
 export type ArtifactCatalogKind =
@@ -18,10 +19,15 @@ export type ArtifactCatalogItem = {
   status: "active" | "archived";
   /** Shared workspace pin; absent on older servers. Never grants content access. */
   pinned?: boolean;
-  /** Sites and files: "private" when only its owner (the viewer) can see it. */
+  /** Sites, files and documents: "private" when only its owner (the viewer) can see it. */
   visibility?: "private" | "workspace";
-  /** Files only: the viewer owns the file, so they can share or limit it. */
+  /** Files and documents: the viewer owns it, so they can share or limit it. */
   ownedByViewer?: boolean;
+  /**
+   * Documents, spreadsheets and presentations: formats a download can produce
+   * on this server. Empty when it can't be downloaded; absent from older servers.
+   */
+  exportFormats?: EditableArtifactMaterializationFormat[];
   /** Present only when the viewer can read this session. */
   sourceSessionId?: string;
   versionId?: string;
@@ -37,6 +43,8 @@ export type ArtifactCatalogListOptions = {
   includeSubSessions?: boolean;
   q?: string;
   kind?: ArtifactCatalogKind;
+  /** Leaves one kind out. */
+  excludeKind?: ArtifactCatalogKind;
   sort?: "updated" | "newest" | "title";
   status?: "active" | "archived";
   limit?: number;
@@ -47,6 +55,8 @@ export type ArtifactCatalogListResponse = {
   items: ArtifactCatalogItem[];
   nextCursor: string | null;
 };
+
+export type ArtifactLinkResolution = { artifactId: string; kind: "file" | "site" };
 
 export type ArtifactPinResponse = {
   kind: ArtifactCatalogKind;

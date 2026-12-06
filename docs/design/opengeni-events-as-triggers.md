@@ -61,6 +61,23 @@ limit on chains of automations that wake each other.
 | `usage.exhausted` | A usage limit was used up | Yes |
 | `usage.period_reset` | A new usage period started | Yes |
 | `recording.*` | Meeting recording facts | Yes, as today |
+| `app.record.added` / `app.record.changed` / `app.record.removed` | A record was added to, changed in or removed from an app's collection | Yes (migration 1519) |
+| `app.sql.changed` | An app's SQL database was written to | Yes (migration 1519) |
+
+### App data changes (migration 1519)
+
+App writes add facts to the same table, written by the API in the write's
+transaction (Site Data) or right after the app's database commits (Site
+SQL), only while a "This workspace" source or a workspace webhook subscribed
+to an app type exists. Row security shows an app fact to people who may open
+the app, narrowed per record for collections whose viewers read only their own
+records; see [Site Data](../site-data.md#app-change-events-for-automations-and-webhooks).
+An agent's write records the automation run behind its turn exactly as chat
+facts do, so the chain limit and the storm guard apply to loops through app
+data. Facts reach workspace webhooks through an `AFTER INSERT` trigger on the
+table, which leaves out record data the webhook may not see. The picker lists
+them under apps. Self-hosted deployments get Site Data events; Site SQL (and so
+`app.sql.changed`) needs the hosted gateway.
 
 `turn.superseded` (a turn handed over to a Steer) is not an outcome, so it is
 not offered; the turn that takes over ends with one of the three turn types.
@@ -69,7 +86,7 @@ not offered; the turn that takes over ends with one of the three turn types.
 
 ```text
 session_events insert ──trigger──▶ workspace_activity_events ◀──┐
-usage allowance lifecycle ──────▶ workspace_activity_events     │ read every 15 s as the owner
+usage allowance lifecycle ──────▶ workspace_activity_events     │ read as the owner when woken
 recording lifecycle ────────────▶ recording_events ◀────────────┤
                                                                  │
                          "This workspace" feed (one per person) ─┘
@@ -107,7 +124,9 @@ recording lifecycle ────────────▶ recording_events ◀
   about 0.86 ms the existing triggers already take
   (`packages/db/test/workspace-activity-events.benchmark.md`).
 - **The feed.** The existing "This workspace" feed reads both fact tables in
-  one step, every 15 seconds while an automation listens, looking back 10
+  one step while an automation listens: when a commit-time hint
+  (`opengeni_workspace_facts`, migration 1706) wakes it, and otherwise every
+  5 minutes (every 15 seconds where the API has no LISTEN connection), looking back 10
   minutes and skipping facts it already stored, exactly as it does for
   recordings today. One read with new facts is one delivery whose body is the
   facts read (`{ recordingEvents, activityEvents }`, each activity fact with
@@ -280,5 +299,3 @@ chat's event; facts go after 24 hours.
   type, added to the contract list for webhooks and triggers together.
 - Outbound webhooks could read the same facts table instead of their own
   per-endpoint triggers, making it the one internal event log.
-- A database notification could wake the feed instead of the 15-second read
-  when lower latency matters.

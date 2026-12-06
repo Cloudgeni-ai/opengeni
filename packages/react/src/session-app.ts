@@ -10,9 +10,11 @@ export {
 } from "./app/embed/session-app";
 export type { MessageContextInput, MessageContextItem } from "./app/lib/message-context";
 export type { SessionViewState } from "./app/lib/app-host";
+export type { AdminStepUpHandler, AdminStepUpRequest } from "./admin-step-up";
 export {
   SESSION_UI_PRESETS,
   type SessionUiFeatures,
   type SessionUiPreset,
 } from "./app/lib/session-ui-features";
 export type { SessionShellSlots } from "./app/components/rail/rail-sections";
+export type { SessionStarter } from "./app/components/new-session-starters";

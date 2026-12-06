@@ -21,7 +21,7 @@ body {
   display: inline-flex; align-items: center; gap: 10px; box-sizing: border-box;
   height: 40px; margin: 0 12px 12px; padding: 0 7px 0 14px; border-radius: 20px;
   background: rgba(24, 24, 27, 0.94); white-space: nowrap;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 10px 28px rgba(0, 0, 0, 0.32);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 #pill.plain { padding-right: 16px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
@@ -72,7 +72,7 @@ const ICONS = {
   error: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.8v3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.2" r="0.95" fill="currentColor"/></svg>',
   info: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.4v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.95" fill="currentColor"/></svg>',
 };
-const BUTTONS = ["retry", "allow", "open"];
+const BUTTONS = ["retry", "allow", "open", "settings"];
 // Set by every render, in the app's language.
 let words = {};
 let kind = null;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   Permission,
   signDelegatedAccessToken,
@@ -119,6 +120,49 @@ describe("literal high-trust permissions", () => {
     expect(
       hasPermission([...limited.permissions], "sessions:control", limited.permissionMode),
     ).toBe(false);
+  });
+
+  test("a deprecated permission name outside the policy is refused with its canonical name", () => {
+    const secrets: AccessGrant = {
+      ...grant(["workspace:read", "secrets:list", "secrets:use"]),
+      permissionMode: "explicit",
+    };
+    expect(() => requireExplicitPermissionDelegation(secrets, ["secrets:use"])).not.toThrow();
+    expect(() =>
+      requireExplicitPermissionDelegation(secrets, ["workspace:read", "variable-sets:use"]),
+    ).toThrow("variable-sets:use is a deprecated permission name; state secrets:use instead");
+    // A deprecated name whose canonical permission the policy lacks is simply outside it.
+    expect(() => requireExplicitPermissionDelegation(secrets, ["variable-sets:write"])).toThrow(
+      "cannot delegate a permission outside the organization key policy",
+    );
+    // A policy that stores the deprecated name itself still covers it.
+    const legacy: AccessGrant = {
+      ...grant(["workspace:read", "variable-sets:use"]),
+      permissionMode: "explicit",
+    };
+    expect(() => requireExplicitPermissionDelegation(legacy, ["variable-sets:use"])).not.toThrow();
+  });
+
+  test("a key holding exactly the canonical full set can delegate workspace:admin", () => {
+    const canonical = Permission.options.filter(
+      (permission) => normalizePermission(permission) === permission,
+    );
+    const full: AccessGrant = { ...grant(canonical), permissionMode: "explicit" };
+    expect(() => requireExplicitPermissionDelegation(full, ["workspace:admin"])).not.toThrow();
+    // Keys saved with the legacy variable-set names next to the canonical ones keep working.
+    const legacy: AccessGrant = {
+      ...grant([...Permission.options]),
+      permissionMode: "explicit",
+    };
+    expect(() => requireExplicitPermissionDelegation(legacy, ["workspace:admin"])).not.toThrow();
+    // A key missing any canonical permission still can't hand out the wildcard.
+    const partial: AccessGrant = {
+      ...grant(canonical.filter((permission) => permission !== "secrets:use")),
+      permissionMode: "explicit",
+    };
+    expect(() => requireExplicitPermissionDelegation(partial, ["workspace:admin"])).toThrow(
+      "cannot delegate a legacy workspace-admin wildcard",
+    );
   });
 
   test("variable-set capabilities do not imply one another", () => {
@@ -346,5 +390,31 @@ describe("missing permission refusals", () => {
       expect(message).not.toContain("missing permission");
       expect(message).not.toContain(permission);
     }
+  });
+});
+
+describe("Console agents' write permissions", () => {
+  test("only listed or a full organization key; workspace:admin alone never implies them", () => {
+    const full: Permission[] = [
+      "account:read",
+      "workspace:create",
+      "workspace:read",
+      "workspace:admin",
+      "api_keys:manage",
+    ];
+    const developerSetup: Permission[] = [...DEVELOPER_SETUP_API_KEY_PRESET.permissions];
+    for (const permission of ["agents:manage", "tool_credentials:write"] as const) {
+      expect(hasPermission(full, permission)).toBe(true);
+      // The account-scoped authority a full key carries (account-only ones dropped).
+      expect(
+        hasPermission(["workspace:read", "workspace:admin", "api_keys:manage"], permission),
+      ).toBe(true);
+      expect(hasPermission(["workspace:admin"], permission)).toBe(false);
+      expect(hasPermission(developerSetup, permission)).toBe(false);
+      expect(hasPermission([permission], permission)).toBe(true);
+      expect(hasPermission(full, permission, "explicit")).toBe(false);
+    }
+    // Reading stays implied as before.
+    expect(hasPermission(["workspace:admin"], "agents:read")).toBe(true);
   });
 });

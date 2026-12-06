@@ -29,7 +29,12 @@ export {
 // unchanged.
 
 import type { Settings } from "@opengeni/config";
-import { collectSandboxEnvironment, parseExposedPorts } from "@opengeni/config";
+import {
+  collectSandboxEnvironment,
+  deploymentSandboxBackend,
+  hostSandboxBackendRefused,
+  parseExposedPorts,
+} from "@opengeni/config";
 export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
 export {
   sweepOrphanedHostArchiveTemporaryDirectoriesOnce,
@@ -55,8 +60,28 @@ import {
 export {
   captureWorkspaceArchiveForStorage,
   disposeWorkspaceArchive,
+  findRebuildableWorkspacePaths,
+  workspaceCaptureStillRunning,
+  probeRemoteWorkspaceSize,
+  WORKSPACE_SIZE_PROBE_TIMEOUT_SECONDS,
+  REBUILDABLE_WORKSPACE_DIRECTORY_NAMES,
+  workspaceArchiveObjectRestoresFromSpool,
+  workspaceSizeFromArchiveDescriptor,
+  type RebuildableWorkspacePaths,
+  type WorkspaceSizeProbe,
   type VerifiedWorkspaceArchivePayload,
 } from "./workspace-archive";
+export {
+  WorkspaceTarStreamValidator,
+  workspaceTarStreamSession,
+  type WorkspaceTarStreamSession,
+} from "./workspace-tar-stream";
+import {
+  hydrateWorkspaceTarStreamFromSpool,
+  readWorkspaceArchiveSpool,
+  workspaceTarProtectedPaths,
+  workspaceTarStreamSession,
+} from "./workspace-tar-stream";
 
 import {
   BROWSER_CONTROL_PORT,
@@ -85,6 +110,7 @@ import type { ModalCreateIntent } from "./providers/modal-create-boundary";
 import type { ProviderRegistration } from "./providers/types";
 import { sandboxBackendForSdkBackendId } from "./select";
 import {
+  SandboxBackendNotServedError,
   SandboxConfigError,
   SandboxExactResumeReplacedError,
   SandboxProviderContinuityUnavailableError,
@@ -99,6 +125,7 @@ import {
   verifyRestoredWorkspace,
   verifyRestoredWorkspaceContents,
   workspaceArchiveExcludedPaths,
+  workspaceArchiveHydrationFailureSummary,
   WorkspaceArchiveIntegrityError,
   type VerifiedWorkspaceArchive,
   type WorkspaceArchiveDescriptor,
@@ -138,6 +165,10 @@ export { OpStreamExecClient, type OpStreamOutputFrame } from "./selfhosted/op-st
 export {
   replayConnectedCommandOutput,
   connectedCommandExitProof,
+  connectedCommandFailureReason,
+  connectedCommandReplayDeadline,
+  ConnectedCommandCollectionError,
+  type ConnectedCommandCollectionFailure,
 } from "./selfhosted/terminal-replay";
 
 // The provider registry surface — the descriptor table self-test, the per-
@@ -151,6 +182,8 @@ export {
   type CapabilityDescriptor,
 } from "./capabilities";
 export {
+  SANDBOX_BACKEND_NOT_SERVED_CODE,
+  SandboxBackendNotServedError,
   SandboxConfigError,
   SandboxExactResumeInstanceUnavailableError,
   SandboxExactResumeReplacedError,
@@ -190,6 +223,11 @@ export {
   type ProviderSandboxFailureKind,
 } from "./provider-errors";
 export {
+  isSandboxProviderCapacityError,
+  isSandboxProviderError,
+  loadE2BServiceBusyError,
+} from "./provider-capacity";
+export {
   WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
   WorkspaceArchiveIntegrityError,
   captureVerifiedWorkspaceArchive,
@@ -226,6 +264,7 @@ export {
   modalSandboxAttributionEnvironment,
   modalSandboxAttributionTags,
   resolveModalCheckpointProviderBinding,
+  resolveModalTurnProviderBinding,
   findModalProviderCreateReceipt,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
@@ -367,6 +406,7 @@ export {
   type BrowserControlPlacementSession,
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
+  type BrowserFrameHealthValue,
   type BrowserStateDownloadGrant,
   type BrowserStateUploadGrant,
   type BrowserViewGrant,
@@ -432,6 +472,18 @@ export {
   type SecretStdinCarry,
 } from "./secret-delivery";
 
+// Secret leak guard: no git commit or push of a value Opengeni delivered.
+export {
+  SecretLeakGuard,
+  SecretLedgerKey,
+  gitLeakPlan,
+  secretLedgerKeyFor,
+  secretLeakMessage,
+  type SecretLeak,
+  type SecretLeakGuardRunner,
+  type SecretLedgerWriter,
+} from "./secret-leak-guard";
+
 // Credential profiles: per-command environment variables resolved from secret
 // references at the same exec boundary (docs/secrets.md).
 export {
@@ -457,6 +509,18 @@ export {
   withCodemodeTokenSession,
   withCodemodeTokenClient,
 } from "./codemode-token";
+
+// Per-chat Git credential directories on a shared box: every chat's commands
+// select their own broker pass, routes, helper and provider CLI selection.
+export {
+  GIT_SESSION_CONFIG_LINES,
+  gitSessionDirectoryExport,
+  gitSessionEnvironmentLines,
+  gitSessionKey,
+  withGitSessionClient,
+  withGitSessionEnvironment,
+  withGitSessionSession,
+} from "./git-session";
 
 // Exact-attempt Codemode authority. Shared by ordinary turn execution and
 // one-off Connected Machine execution so neither surface can drift into a
@@ -519,6 +583,7 @@ export {
   SandboxChannelAService,
   ChannelAPartialMutationError,
   ChannelAValidationError,
+  ChannelASymlinkPathError,
   ChannelAUnavailableError,
   ChannelAConflictError,
   ChannelAFileSystemRouteChangedError,
@@ -543,6 +608,8 @@ export {
   type ChannelAExecResult,
   type ChannelAEmitter,
   type SandboxChannelAServiceOptions,
+  type SandboxFilePathOptions,
+  type SandboxFilePathScope,
   type FsWriteFilesRequest,
   type FsWriteFilesResponse,
   type RepositoryDiscoveryDegradedReason,
@@ -574,6 +641,10 @@ export {
   NEVER_SENT_DETAIL_KEY,
   CONNECTION_REPLACED_DETAIL_KEY,
   AGENT_UNANSWERED_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
+  type UnresponsiveAgentRecovery,
   agentNotAnsweredReason,
   isAgentNotAnswered,
   requestWithoutWaking,
@@ -584,8 +655,21 @@ export {
   type SelfhostedUnavailableReason,
 } from "./selfhosted/control-rpc";
 export {
+  PROCESS_START_FAILURE_MARKER,
+  isMachineProcessStartFailureMessage,
+  isProcessStartFailureMessage,
+  sanitizeProcessStartFailureMessage,
+  MISSING_SHELL_NOTE,
+  processStartFailureMachineNote,
+} from "./selfhosted/process-start-failure";
+export {
+  isModalShellStartFailureMessage,
+  sanitizeModalShellStartFailureMessage,
+} from "./providers/modal-process-start";
+export {
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "./selfhosted/control-replay";
 // The transport-agnostic per-op observation seam (out-of-band telemetry — metrics
@@ -596,6 +680,9 @@ export {
   selfhostedFaultClass,
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
   renderSelfhostedFault,
+  CONNECTED_MACHINE_OFFLINE_DURING_COMMAND_NOTICE,
+  CONNECTED_MACHINE_AGENT_RECONNECTED_DURING_COMMAND_NOTICE,
+  type SelfhostedFaultContext,
   FAULT_FIELD_WHAT_HAPPENED,
   FAULT_FIELD_WHICH_LAYER,
   FAULT_FIELD_WHAT_PRESERVED,
@@ -659,10 +746,20 @@ export {
   ComputeControlClient,
   ComputeControlError,
   isComputeSandboxNotFound,
+  isComputeTemplateGone,
   type ComputeCreateRequest,
   type ComputeSandboxView,
+  type ComputeTemplateView,
   type ComputeWokenView,
 } from "./compute/control";
+export {
+  buildComputeEnvironmentTemplate,
+  computeEnvironmentTemplateName,
+  computeSourceImage,
+  deleteComputeTemplate,
+  resolveComputeProviderBinding,
+  type ComputeProviderBinding,
+} from "./providers/compute";
 export {
   getComputeAgentPlane,
   setComputeAgentPlane,
@@ -681,6 +778,8 @@ export {
   type ComputeCreateIdentity,
   type ComputeSessionState,
   type ComputeTurnDeps,
+  type UnresponsiveComputeMachine,
+  UNRESPONSIVE_RECOVERY_MS,
 } from "./compute/session";
 export {
   COMPUTE_METADATA,
@@ -715,6 +814,7 @@ export {
   OP_STREAM_RECONNECT_HOLD_MS,
   OP_STREAM_SILENCE_TIMEOUT_MS,
   OP_START_RESEND_HORIZON_MS,
+  OP_START_UNANSWERED_MS,
   querySelfhostedOp,
   releaseSelfhostedOpOutput,
   type ExactSelfhostedOpControlInput,
@@ -815,6 +915,23 @@ export function createSandboxClient(
 }
 
 /**
+ * Refuse a host-backed box (`local`, `docker`) unless the deployment serves it,
+ * which for a host backend means it is the deployment's configured default
+ * (`sandboxBackendServed`, the same rule session creation applies). The
+ * deployment default is read from `settings.deploymentSandboxBackend`, which
+ * survives the per-session `{...settings, sandboxBackend}` rebinds, so a
+ * session's stored backend can never serve itself. A host box runs as
+ * processes on this worker or API host, so whether it is allowed is a
+ * deployment choice, never a consequence of what happens to be installed on
+ * the host image. Remote providers keep their own credential validation.
+ */
+export function assertHostSandboxBackendServed(settings: Settings, backend: SandboxBackend): void {
+  if (hostSandboxBackendRefused(settings, backend)) {
+    throw new SandboxBackendNotServedError(backend, deploymentSandboxBackend(settings));
+  }
+}
+
+/**
  * Construct the raw provider SandboxClient for an EXPLICIT backend, independent
  * of settings.sandboxBackend. This is the resume-by-id builder the per-turn
  * resume path (and the API-direct control plane) call: a lease's box was created
@@ -822,7 +939,9 @@ export function createSandboxClient(
  * resume_backend_id), and the client that reattaches to it must be built for
  * THAT backend, not the process's currently-configured default. When the backend
  * equals settings.sandboxBackend this is identical to createSandboxClient
- * (behavior-preserved). Returns undefined for "none".
+ * (behavior-preserved). Returns undefined for "none". A host backend (`local`,
+ * `docker`) that is not the default of `settings` is refused before anything is
+ * built (assertHostSandboxBackendServed).
  */
 export function createSandboxClientForBackend(
   backend: SandboxBackend,
@@ -837,6 +956,7 @@ export function createSandboxClientForBackend(
   if (registration.backend === "none") {
     return undefined;
   }
+  assertHostSandboxBackendServed(settings, registration.backend);
   registration.validateCredentials(settings); // fail-fast, typed
 
   const exposedPorts = parseExposedPorts(settings.dockerExposedPorts);
@@ -1241,7 +1361,8 @@ export function readWorkspaceArchiveFromEnvelopeSessionState(
     return undefined;
   }
   try {
-    return Uint8Array.from(Buffer.from(b64, "base64"));
+    const decoded = Buffer.from(b64, "base64");
+    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
   } catch {
     return undefined;
   }
@@ -2049,6 +2170,18 @@ function settingsForWorkspaceArchiveRestore(
       modalImageId: archive.nativeSnapshot!.snapshotId,
     };
   }
+  if (
+    workspacePersistence === "snapshot_directory" &&
+    settings.modalWorkspacePersistence === "tar"
+  ) {
+    // An operator who configures tar keeps every save in their own object
+    // storage. A directory snapshot only has to be mounted over the fresh
+    // workspace, which the Modal session does whatever mode it saves in, so
+    // the destination is created in tar mode and never writes another native
+    // snapshot. A filesystem snapshot holds the whole machine, which a tar of
+    // the workspace would not, so those sessions stay as they are.
+    return settings;
+  }
   return workspacePersistence && settings.modalWorkspacePersistence !== workspacePersistence
     ? { ...settings, modalWorkspacePersistence: workspacePersistence }
     : settings;
@@ -2187,23 +2320,28 @@ export async function establishSandboxSessionFromEnvelope(
     );
     const objectRef = parseWorkspaceArchiveObjectRef(archiveState?.workspaceArchiveRef);
     const objectDescriptor = parseWorkspaceArchiveDescriptor(workspaceArchiveMetadata);
+    const hostProjection =
+      objectDescriptor?.version === 1 &&
+      objectDescriptor.workspace.projection === "sdk_local_archive_v1";
     if (
-      process.platform === "linux" &&
       objectRef &&
       objectDescriptor?.version === 1 &&
-      objectDescriptor.workspace.projection === "sdk_local_archive_v1" &&
+      (!hostProjection || process.platform === "linux") &&
       opts.loadHostWorkspaceArchive
     ) {
-      // Local/Docker restore a host-backed archive natively. Any other backend
-      // hydrates a portable tar converted from it, so a deployment that changes
-      // sandbox backend can still continue chats archived before the change.
+      // Every object-storage tar is read through a verified disk spool, never
+      // one in-memory buffer. Local/Docker restore a host-backed archive
+      // natively. Any other backend hydrates a portable tar converted from it,
+      // so a deployment that changes sandbox backend can still continue chats
+      // archived before the change. A portable tar streams from the spool into
+      // a session that can extract a stream.
       if (
         objectRef.sha256 !== objectDescriptor.archiveSha256 ||
         objectRef.bytes !== objectDescriptor.archiveBytes
       ) {
         throw new WorkspaceArchiveIntegrityError(
-          "archive_metadata_invalid",
-          "Host archive object reference does not match its descriptor",
+          hostProjection ? "archive_metadata_invalid" : "archive_hash_mismatch",
+          "Workspace archive object reference does not match its descriptor",
         );
       }
       workspaceArchive = { kind: "host_spool", descriptor: objectDescriptor, ref: objectRef };
@@ -2232,8 +2370,10 @@ export async function establishSandboxSessionFromEnvelope(
         }
       }
       // The selected native artifact is the durable authority for its restore
-      // protocol. The process setting governs new sandboxes only: a mode rollout
-      // must not make an older, verified Modal snapshot impossible to hydrate.
+      // protocol: a mode rollout must not make an older, verified Modal
+      // snapshot impossible to hydrate. The process setting governs what the
+      // destination saves from then on only where that is safe (tar after a
+      // directory snapshot); otherwise the destination keeps the artifact's mode.
       const restoreSettings = settingsForWorkspaceArchiveRestore(
         backend,
         settings,
@@ -2435,9 +2575,19 @@ export async function establishSandboxSessionFromEnvelope(
       if (workspaceArchive) {
         const hydrate = (restored as { hydrateWorkspace?: (data: Uint8Array) => Promise<void> })
           .hydrateWorkspace;
+        const spooledHostProjection =
+          workspaceArchive.kind === "host_spool" &&
+          workspaceArchive.descriptor.workspace.projection === "sdk_local_archive_v1";
+        // A portable tar read from object storage streams into a session that
+        // can extract a stream; any other session hydrates it from memory.
+        const tarStream =
+          workspaceArchive.kind === "host_spool" && !spooledHostProjection
+            ? workspaceTarStreamSession(restored)
+            : null;
         if (
           !createdFromFilesystemSnapshot &&
-          (workspaceArchive.kind !== "host_spool" || !hostBackedBackend) &&
+          !(spooledHostProjection && hostBackedBackend) &&
+          !tarStream &&
           typeof hydrate !== "function"
         ) {
           await terminateCreatedSandbox(createdClient, restored, restoredState);
@@ -2458,7 +2608,7 @@ export async function establishSandboxSessionFromEnvelope(
             );
           }
           // Directory/tar hydration operates on the attributed destination.
-          if (workspaceArchive.kind === "host_spool" && hostBackedBackend) {
+          if (spooledHostProjection && hostBackedBackend) {
             // This is the exact newly-created, unpublished destination. The lease
             // restore fence must exclude admitted writers until verification ends;
             // descriptor-relative filesystem access alone is not writer isolation.
@@ -2472,7 +2622,7 @@ export async function establishSandboxSessionFromEnvelope(
             await restoreHostWorkspaceArchive(root, hostSpool!, {
               archiveLimits: Reflect.get(restored as object, "archiveLimits"),
             });
-          } else if (workspaceArchive.kind === "host_spool") {
+          } else if (workspaceArchive.kind === "host_spool" && spooledHostProjection) {
             const portable = await convertHostWorkspaceArchiveToTar(hostSpool!, {
               excludedPaths: workspaceArchiveExcludedPaths(restored),
               mtimeSeconds: Date.parse(workspaceArchive.descriptor.capturedAt) / 1000,
@@ -2493,6 +2643,23 @@ export async function establishSandboxSessionFromEnvelope(
             }
             await hydrate!.call(restored, portable.bytes);
             portableContents = portable.contents;
+          } else if (workspaceArchive.kind === "host_spool") {
+            // A portable tar from object storage: the spool was verified
+            // against the descriptor before create, and the stream re-hashes
+            // what it forwards, so a changed spool still fails closed.
+            if (tarStream) {
+              await hydrateWorkspaceTarStreamFromSpool(
+                tarStream,
+                hostSpool!,
+                workspaceArchive.descriptor,
+                {
+                  rejectRelPaths: workspaceTarProtectedPaths(restored),
+                  archiveLimits: Reflect.get(restored as object, "archiveLimits"),
+                },
+              );
+            } else {
+              await hydrate!.call(restored, await readWorkspaceArchiveSpool(hostSpool!));
+            }
           } else if (!createdFromFilesystemSnapshot) {
             await hydrate!.call(restored, workspaceArchive.bytes);
           }
@@ -2503,6 +2670,10 @@ export async function establishSandboxSessionFromEnvelope(
             (restored as { state?: unknown }).state,
           );
           if (error instanceof WorkspaceArchiveIntegrityError) throw error;
+          // The caller only sees the wrapped code; say here why it failed.
+          console.warn(
+            `[sandbox] cold-restore hydration failed for revision ${workspaceArchive.descriptor.revision}: ${workspaceArchiveHydrationFailureSummary(error)}`,
+          );
           throw new WorkspaceArchiveIntegrityError(
             "archive_hydration_failed",
             `failed to hydrate selected workspace archive revision ${workspaceArchive.descriptor.revision}`,

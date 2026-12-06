@@ -26,10 +26,18 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
-import { buildOpenGeniMcpServer, slackBotFileContentResult } from "../src/mcp/server";
+import {
+  buildOpenGeniMcpServer,
+  grantMayListSlackBotTools,
+  mcpMessageNeedsSlackBotAvailability,
+  resolveSlackBotToolAvailability,
+  slackBotFileContentResult,
+  WAIT_FOR_INPUT_DESCRIPTION,
+} from "../src/mcp/server";
 import type { OpenGeniSlackBotClient } from "../src/integrations/slack-bot";
 import { buildFilesMcpServer } from "../src/mcp/files";
 import { ToolSearchIndex } from "../../../packages/runtime/src/tool-discovery-ranking";
+import { LazyToolRuntime } from "../../../packages/runtime/src/lazy-tool-transport";
 
 type SearchableTool = ConstructorParameters<typeof ToolSearchIndex>[0][number];
 
@@ -416,7 +424,8 @@ describe("first-party MCP tool visibility policy", () => {
   test("agent discovery exposes recursive pause scope and receipt-versus-progress guidance", async () => {
     const names: FirstPartyMcpToolName[] = [
       "session_pause",
-      "session_send_message",
+      "session_queue_message",
+      "session_steer",
       "session_get",
       "session_events",
     ];
@@ -435,13 +444,28 @@ describe("first-party MCP tool visibility policy", () => {
       expect(descriptions.get("session_pause")).toContain(
         "pausing an ancestor also stops this caller",
       );
-      expect(descriptions.get("session_send_message")).toContain("Acceptance is not execution");
-      expect(descriptions.get("session_send_message")).toContain(
-        "match that ID in payload.updateIds",
+      // Queue and Steer read like a person's two modes, each naming the other.
+      // The runtime discovery test ranks these exact first sentences against a
+      // realistic connected catalog, so plain "send a message to a session"
+      // searches find Queue before any mail send tool.
+      expect(descriptions.get("session_queue_message")).toStartWith(
+        "Send a message to another session or agent: send messages to a worker you spawned, your parent or a peer session. Like a person's Queue in the chat, a session that is mid-turn gets the message only after its current turn ends, and it does not change what that session is doing now",
       );
-      expect(descriptions.get("session_send_message")).toContain("retain the event turnId");
-      expect(descriptions.get("session_send_message")).toContain(
-        "An unrelated in-flight turn completing does not prove delivery",
+      expect(descriptions.get("session_queue_message")).toContain(
+        "To change what a session is doing now, use session_steer instead.",
+      );
+      expect(descriptions.get("session_steer")).toStartWith(
+        "Change what another session or agent (a worker you spawned, your parent or a peer) is doing now. Like a person's Steer in the chat, it gets your instruction at its next step",
+      );
+      expect(descriptions.get("session_steer")).toContain(
+        "To add information without changing what a session is doing now, use session_queue_message instead.",
+      );
+      expect(descriptions.get("session_queue_message")).toContain("Queued is not delivered");
+      expect(descriptions.get("session_queue_message")).toContain(
+        "follow the returned updateId with session_message_status",
+      );
+      expect(descriptions.get("session_queue_message")).toContain(
+        "another of the target's turns finishing does not prove it got your message",
       );
       expect(
         registeredToolInputSchema(server, "session_events").safeParse({
@@ -452,8 +476,8 @@ describe("first-party MCP tool visibility policy", () => {
           after: 0,
         }).success,
       ).toBeTrue();
-      expect(descriptions.get("session_send_message")).toContain(
-        "Do not resend an unconsumed message",
+      expect(descriptions.get("session_queue_message")).toContain(
+        "Do not send a message again while it is still queued",
       );
       expect(descriptions.get("session_get")).toContain(
         "Queued status and updatedAt are not proof of execution",
@@ -473,11 +497,14 @@ describe("first-party MCP tool visibility policy", () => {
       }).catalog;
       const declarations = generateCodemodeDeclarations(catalog);
       expect(declarations).toContain("pausing an ancestor also stops this caller");
-      expect(declarations).toContain("Acceptance is not execution");
-      expect(declarations).toContain("match that ID in payload.updateIds");
+      // Declarations keep each description's opening, which carries the mode.
       expect(declarations).toContain(
-        "An unrelated in-flight turn completing does not prove delivery",
+        "Like a person's Queue in the chat, a session that is mid-turn",
       );
+      expect(declarations).toContain(
+        "To change what a session is doing now, use session_steer instead.",
+      );
+      expect(declarations).toContain("Like a person's Steer in the chat");
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
@@ -488,7 +515,7 @@ describe("first-party MCP tool visibility policy", () => {
       "session_create",
       "session_wait",
       "session_get",
-      "session_send_message",
+      "session_queue_message",
       "wait_for_input",
     ];
     const server = buildOpenGeniMcpServer(
@@ -508,54 +535,126 @@ describe("first-party MCP tool visibility policy", () => {
     expect(description("session_create")).toContain(
       "Explicit user requests and applicable Skill guidance for delegation, independent review, or fresh workers override that default within existing authority",
     );
-    expect(description("session_send_message")).toContain(
+    expect(description("session_queue_message")).toContain(
       "override that default within existing authority",
     );
     expect(description("session_create")).toContain(
-      "send a related follow-up to a worker you already spawned with session_send_message",
+      "queue a related follow-up to a worker you already spawned with session_queue_message",
     );
     expect(description("session_create")).toContain(
       "call wait_for_input and end the turn instead of alternating session_wait and session_get",
     );
-    expect(description("session_send_message")).toContain(
-      "message a worker you already spawned instead of spawning a new one",
+    expect(description("session_queue_message")).toContain(
+      "queue a follow-up to a worker you already spawned instead of spawning a new one",
     );
     expect(description("session_get")).toContain("An unchanged snapshot is not new evidence");
     expect(description("session_wait")).toContain(
       "an unchanged session_get snapshot between waits is not new evidence",
     );
-    for (const name of [
-      "session_create",
-      "session_get",
-      "session_wait",
-      "wait_for_input",
-    ] as const) {
+    for (const name of ["session_create", "session_get", "session_wait"] as const) {
       expect(description(name)).toContain("payload.finalAnswer");
     }
-    expect(description("wait_for_input")).toContain(
-      "No preliminary short wait or status recheck is required",
+  });
+
+  test("wait_for_input states once, first, when not to wait, and names nothing a session may lack", () => {
+    const server = buildOpenGeniMcpServer(deps(), grant(["sessions:control"], ["wait_for_input"]));
+    const registered = (
+      server as unknown as { _registeredTools: Record<string, { description: string }> }
+    )._registeredTools;
+    const description = registered.wait_for_input!.description;
+    expect(description).toBe(WAIT_FOR_INPUT_DESCRIPTION);
+    // A person's answer arrives as a new message; waiting for it only costs a
+    // refused or extra call.
+    expect(description).toStartWith(
+      "End this turn and wait out of turn. If you are only waiting for the person's answer, do not call it: reply and end your turn, and their answer arrives as a new message. Use it only while something you started is still running or for an explicit timer,",
     );
-    expect(description("wait_for_input")).toContain(
-      "potentially hours or days within the schema limits",
+    // Text written just before the call can reach the person only as a
+    // summary, so the answer goes in `reply`, shown verbatim (session
+    // df030716, 2026-10-23); the runtime guard still refuses a wait without it.
+    expect(description).toContain(
+      "When this turn answers a person's message, put the complete answer in reply, shown exactly as written",
     );
-    expect(description("wait_for_input")).toContain(
-      "unless an explicit update cadence requires it",
+    expect(description).toContain("On success the runtime ends the turn after this tool batch.");
+    // Work outside these tools (a CI run, a deployment) wakes the session
+    // only through a configured event trigger or schedule, or the deadline.
+    expect(description).toContain(
+      "A new message, scheduled input, the result of work you started through your tools (outside systems such as CI only through a configured event trigger or schedule), or the deadline starts the next turn.",
     );
-    expect(description("wait_for_input")).toContain(
-      "passing the time remaining, not a fresh full timeout",
+    expect(description).toContain(
+      "for a long or uncertain wait, use it in place of sleeping or polling inside the turn",
     );
-    expect(description("wait_for_input")).toContain(
-      "If less than the schema minimum remains or the deadline has passed",
+    expect(description).toContain("potentially hours or days within the schema limits");
+    expect(description).toContain("no short wait or status check is needed first");
+    expect(description).toContain("the deadline never cancels a command");
+    // Each wait sets a fresh absolute deadline from its timeout, so a re-wait
+    // with the full timeout would push a timed recheck back on every question.
+    expect(description).toContain("The turn's first absolute deadline persists");
+    expect(description).toContain("keep the same reason and pass the time remaining");
+    expect(description).toContain(
+      "If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait",
     );
-    expect(description("wait_for_input")).toContain(
-      "consumed no immediate machine input may finish without replacing the retained wait",
-    );
-    expect(description("wait_for_input")).toContain(
-      "make any unavoidable deadline adjustment explicit",
-    );
-    expect(description("wait_for_input")).toContain(
-      "Pending Codemode calls require the same live attempt",
-    );
+    expect(description).toContain("say how the deadline changed");
+    // Session-specific guidance (goals, children, Steer, Codemode) lives in the
+    // prompt modules that render only with those features.
+    for (const absent of [
+      "goal",
+      "child",
+      "Steer",
+      "Codemode",
+      "session_wait",
+      "session_get",
+      "command_wait",
+      "payload.finalAnswer",
+    ]) {
+      expect(description).not.toContain(absent);
+    }
+  });
+
+  test("wait_for_input validates idempotencyKey as any hex UUID server-side", async () => {
+    const server = buildOpenGeniMcpServer(deps(), grant(["sessions:control"], ["wait_for_input"]));
+    const schema = registeredToolInputSchema(server, "wait_for_input");
+    const args = { reason: "Waiting for the build to finish.", timeoutSeconds: 60 };
+    expect(schema.safeParse(args).success).toBe(true);
+    expect(schema.safeParse({ ...args, idempotencyKey: crypto.randomUUID() }).success).toBe(true);
+    // A key the model makes up need not carry RFC version and variant digits;
+    // it only has to be unique, and it is stored as an opaque operation key.
+    for (const madeUp of [
+      "12345678-1234-1234-1234-123456789abc",
+      "11111111-1111-1111-1111-111111111111",
+      "123e4567-e89b-02d3-a456-426614174000",
+    ]) {
+      expect(schema.safeParse({ ...args, idempotencyKey: madeUp }).success).toBe(true);
+    }
+    expect(schema.safeParse({ ...args, idempotencyKey: "not-a-uuid" }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...args, idempotencyKey: "12345678-1234-1234-1234-123456789ab" }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...args, timeoutSeconds: 60.5 }).success).toBe(false);
+    // The listed pattern only repeats format: uuid, so the runtime drops it
+    // from the model's view (mcp-listed-tools.ts).
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "wait-schema-test", version: "1" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const tool = (await client.listTools()).tools.find(
+        (entry) => entry.name === "wait_for_input",
+      )!;
+      const properties = tool.inputSchema.properties as Record<string, Record<string, unknown>>;
+      const key = properties.idempotencyKey!;
+      expect(key.format).toBe("uuid");
+      expect(key.pattern).toBe(
+        "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+      );
+      // The runtime guard refuses a wait without `reply` when the turn answers
+      // a person's message, so the field must not invite leaving it out; when
+      // to pass it is the description's job.
+      expect(properties.reply!.description).toBe(
+        "Your complete message to the person, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
+      );
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
   });
 
   test("goal pause and resume descriptions preserve evidence and human authority", () => {
@@ -574,6 +673,9 @@ describe("first-party MCP tool visibility policy", () => {
       "Work already in flight or a meaningful timed recheck",
     );
     expect(registered.goal_pause!.description).toContain("Tool approvals remain human-only");
+    expect(registered.goal_pause!.description).toContain(
+      "is not by itself a reason to pause: if you still pause after trying those alternatives, name the ones you tried",
+    );
     expect(registered.goal_resume!.description).toContain(
       "A user's question alone is not a reason to resume",
     );
@@ -700,24 +802,25 @@ describe("first-party MCP tool visibility policy", () => {
     expect(registeredToolNames(goalOnly)).toEqual([]);
   });
 
-  test("the operator can stop exact-attempt work-claim mutations without deleting evidence", () => {
+  test("registers the exact-attempt work-claim mutation tools", () => {
     const selected: FirstPartyMcpToolName[] = ["work_claim_upsert", "work_claim_release"];
     const enabled = buildOpenGeniMcpServer(deps(), grant(["sessions:control"], selected));
     expect(registeredToolNames(enabled)).toEqual([...selected].sort());
-
-    const disabledDeps = deps();
-    disabledDeps.settings = testSettings({ workClaimMutationsEnabled: false });
-    const disabled = buildOpenGeniMcpServer(disabledDeps, grant(["sessions:control"], selected));
-    expect(registeredToolNames(disabled)).toEqual([]);
   });
 
-  test("Site SQL tools are offered only where a Site SQL gateway is configured", () => {
-    const selected: FirstPartyMcpToolName[] = ["site_sql_inspect", "site_sql_export"];
+  test("app SQL tools are offered only where an app SQL gateway is configured", () => {
+    const selected: FirstPartyMcpToolName[] = ["app_sql_inspect", "app_sql_export"];
     const configured = buildOpenGeniMcpServer(
       deps(),
       grant(["artifacts:read", "artifacts:publish"], selected),
     );
     expect(registeredToolNames(configured)).toEqual([...selected].sort());
+    // A saved selection naming the former site_* names selects the same tools.
+    const former = buildOpenGeniMcpServer(
+      deps(),
+      grant(["artifacts:read", "artifacts:publish"], ["site_sql_inspect", "site_sql_export"]),
+    );
+    expect(registeredToolNames(former)).toEqual([...selected].sort());
 
     const bare = deps();
     bare.settings = testSettings({ sandboxSelfhostedEnabled: true });
@@ -728,42 +831,8 @@ describe("first-party MCP tool visibility policy", () => {
     ).toEqual([]);
   });
 
-  test("operator-disabled MCP relevance discovery fails before storage", async () => {
-    let databaseTouches = 0;
-    const routeDeps = deps();
-    routeDeps.settings = testSettings({ workDiscoveryEnabled: false });
-    routeDeps.sessionAuthorization = {
-      authorizeSession: async () => ({ allowed: true }),
-      resolveListScope: async () => ({ kind: "all" }),
-    };
-    routeDeps.db = new Proxy(
-      {},
-      {
-        get() {
-          databaseTouches += 1;
-          throw new Error("disabled MCP work discovery reached storage");
-        },
-      },
-    ) as ApiRouteDeps["db"];
-    const discoveryGrant: AccessGrant = {
-      accountId,
-      workspaceId,
-      subjectId: "user:work-discovery-rollout-test",
-      permissions: ["sessions:read"],
-      principalKind: "human_session",
-      metadata: { firstPartyMcpTools: ["sessions_list"] },
-    };
-    const server = buildOpenGeniMcpServer(routeDeps, discoveryGrant);
-
-    await expect(
-      callRegisteredTool(server, "sessions_list", { query: "permission-scoped" }),
-    ).rejects.toThrow("work discovery is disabled");
-    expect(databaseTouches).toBe(0);
-  });
-
   test("MCP discovery pre-bounds raw input and counts Unicode in shared normalization", async () => {
     const routeDeps = deps();
-    routeDeps.settings = testSettings({ workDiscoveryEnabled: true });
     const server = buildOpenGeniMcpServer(routeDeps, grant(["sessions:read"], ["sessions_list"]));
 
     expect(
@@ -1203,7 +1272,7 @@ describe("first-party MCP tool visibility policy", () => {
     ) as ApiRouteDeps["db"];
     const server = buildOpenGeniMcpServer(
       routeDeps,
-      grant(["sessions:create", "sessions:control"], ["session_create", "session_send_message"], {
+      grant(["sessions:create", "sessions:control"], ["session_create", "session_queue_message"], {
         nestedAgentDepth: 1,
         effectiveMaxNestedAgentDepth: 3,
       }),
@@ -1231,9 +1300,9 @@ describe("first-party MCP tool visibility policy", () => {
     ) as ApiRouteDeps["db"];
     const messageServer = buildOpenGeniMcpServer(
       routeDeps,
-      grant(["sessions:control"], ["session_send_message"]),
+      grant(["sessions:control"], ["session_queue_message"]),
     );
-    const message = await callRegisteredTool(messageServer, "session_send_message", {
+    const message = await callRegisteredTool(messageServer, "session_queue_message", {
       sessionId: crypto.randomUUID(),
       text: "status",
       idempotencyKey: crypto.randomUUID(),
@@ -1242,7 +1311,7 @@ describe("first-party MCP tool visibility policy", () => {
       isError: true,
       structuredContent: {
         error: {
-          code: "session_send_message_conflict",
+          code: "session_queue_message_conflict",
           message: "target session is no longer writable",
         },
       },
@@ -1252,7 +1321,7 @@ describe("first-party MCP tool visibility policy", () => {
 
   test("all orchestration catches retain evidence bound to the caller, never request target", async () => {
     const targetSessionId = crypto.randomUUID();
-    for (const tool of ["session_create", "session_send_message", "session_steer"] as const) {
+    for (const tool of ["session_create", "session_queue_message", "session_steer"] as const) {
       let databaseTouches = 0;
       const routeDeps = deps();
       routeDeps.db = new Proxy(
@@ -1702,17 +1771,23 @@ describe("app-action tools", () => {
           }) as unknown as SearchableTool,
       );
       const index = new ToolSearchIndex(pool);
-      for (const query of ["read a chat in another workspace", "chat in a different workspace"]) {
-        const names = index.rank(query, 8).map((tool) => tool.name);
-        expect(names, query).toContain("opengeni__admin_actions_search");
-      }
+      // "read" also matches every *_read and *_get tool by name, so there the
+      // app actions sit near the end of the first page, where any wording
+      // change elsewhere in the pool shifts them by a place; the resource
+      // alone ranks them first.
+      expect(index.rank("read a chat in another workspace", 10).map((tool) => tool.name)).toContain(
+        "opengeni__admin_actions_search",
+      );
+      expect(index.rank("chat in a different workspace", 3).map((tool) => tool.name)).toContain(
+        "opengeni__admin_actions_search",
+      );
       // Session-shaped queries rank the session tools by name; those now
       // reach another workspace themselves, through workspaceId.
       const message = index
         .rank("message a session in another workspace", 3)
         .map((tool) => tool.name);
-      expect(message).toContain("opengeni__session_send_message");
-      for (const name of ["session_send_message", "session_get", "session_events"]) {
+      expect(message).toContain("opengeni__session_queue_message");
+      for (const name of ["session_queue_message", "session_get", "session_events"]) {
         expect(
           JSON.stringify(listedTools.find((tool) => tool.name === name)?.inputSchema),
           name,
@@ -1758,5 +1833,170 @@ describe("agent-facing goal_set schema", () => {
       await client.close();
       await server.close();
     }
+  });
+});
+
+describe("workspace Slack bot tools follow bot availability", () => {
+  test("availability is read only for a tool listing or a bot tool call", () => {
+    const call = (name: unknown) => ({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name },
+    });
+    expect(
+      mcpMessageNeedsSlackBotAvailability({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    ).toBe(true);
+    expect(mcpMessageNeedsSlackBotAvailability(call("slack_bot_send_prepared_message"))).toBe(true);
+    expect(mcpMessageNeedsSlackBotAvailability(call("knowledge_search"))).toBe(false);
+    expect(mcpMessageNeedsSlackBotAvailability(call(undefined))).toBe(false);
+    expect(mcpMessageNeedsSlackBotAvailability({ jsonrpc: "2.0", method: "initialize" })).toBe(
+      false,
+    );
+    for (const malformed of [null, "tools/list", [{ method: "tools/list" }]])
+      expect(mcpMessageNeedsSlackBotAvailability(malformed)).toBe(false);
+  });
+
+  const SLACK_BOT_DEFAULT_TOOLS = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((name) =>
+    name.startsWith("slack_bot_"),
+  );
+  const defaultSession = () =>
+    grant([...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS], [...DEFAULT_FIRST_PARTY_MCP_TOOLS]);
+  const botTools = (server: unknown) =>
+    registeredToolNames(server).filter((name) => name.startsWith("slack_bot_"));
+  const human = (): AccessGrant => ({
+    accountId,
+    workspaceId,
+    subjectId: "user:someone",
+    principalKind: "human_session",
+    permissions: [],
+  });
+
+  test("a workspace without a bot lists no slack_bot tools", () => {
+    expect(SLACK_BOT_DEFAULT_TOOLS.length).toBeGreaterThan(0);
+    expect(
+      botTools(buildOpenGeniMcpServer(deps(), defaultSession(), { slackBotAvailable: false })),
+    ).toEqual([]);
+    // Nor for a sessionless caller that would otherwise see every bot tool.
+    expect(
+      botTools(
+        buildOpenGeniMcpServer(
+          deps(),
+          { ...human(), permissions: ["connections:read"] },
+          { slackBotAvailable: false },
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a workspace with a bot keeps every bot tool the session holds", () => {
+    expect(
+      botTools(buildOpenGeniMcpServer(deps(), defaultSession(), { slackBotAvailable: true })),
+    ).toEqual([...SLACK_BOT_DEFAULT_TOOLS].sort());
+    const everyBotTool = FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => name.startsWith("slack_bot_"));
+    const explicit = botTools(
+      buildOpenGeniMcpServer(deps(), grant(["connections:read", "files:read"], everyBotTool), {
+        slackBotAvailable: true,
+      }),
+    );
+    // Search and plain posting are reserved names that are never registered.
+    expect(explicit).toEqual(
+      everyBotTool
+        .filter((name) => name !== "slack_bot_search" && name !== "slack_bot_post_message")
+        .sort(),
+    );
+    // Omitting the fact keeps the earlier behaviour: the tools stay listed.
+    expect(botTools(buildOpenGeniMcpServer(deps(), defaultSession()))).toEqual(
+      [...SLACK_BOT_DEFAULT_TOOLS].sort(),
+    );
+  });
+
+  test("the availability read runs only when a bot tool could be listed", async () => {
+    expect(grantMayListSlackBotTools(defaultSession())).toBe(true);
+    expect(grantMayListSlackBotTools(grant(["connections:read"], ["goal_set"]))).toBe(false);
+    expect(grantMayListSlackBotTools(grant(["sessions:read"], [...SLACK_BOT_DEFAULT_TOOLS]))).toBe(
+      false,
+    );
+    expect(grantMayListSlackBotTools(grant(["connections:read"]))).toBe(false);
+    expect(grantMayListSlackBotTools({ ...human(), permissions: ["connections:read"] })).toBe(true);
+    // No read at all when nothing could list: a db that throws is never touched.
+    const untouched = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("availability read must not run");
+        },
+      },
+    ) as ApiRouteDeps["db"];
+    expect(
+      await resolveSlackBotToolAvailability(untouched, grant(["connections:read"], ["goal_set"])),
+    ).toBe(false);
+  });
+
+  test("a Slack request without a bot reaches the Connect card; with one it finds the bot", async () => {
+    const SLACK = { capabilityId: "registry:slack", name: "Slack" };
+    const search = async (slackBotAvailable: boolean) => {
+      const server = buildOpenGeniMcpServer(deps(), defaultSession(), { slackBotAvailable });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "slack-bot-search-test", version: "1" });
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      try {
+        const pool = (await client.listTools()).tools.map(
+          (tool) =>
+            ({
+              type: "function",
+              name: `opengeni__${tool.name}`,
+              description: tool.description ?? "",
+              parameters: tool.inputSchema,
+              strict: false,
+              needsApproval: async () => false,
+              invoke: async () => "",
+            }) as unknown as SearchableTool,
+        );
+        const lookups: string[] = [];
+        const runtime = new LazyToolRuntime(
+          "generic_dispatch",
+          new Set(),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          async (query: string) => {
+            lookups.push(query);
+            return /\bslack\b/i.test(query) ? [SLACK] : [];
+          },
+        );
+        runtime.refresh(pool as never);
+        const result = await runtime.prepareSearch({ query: "read posts in a Slack channel" });
+        return {
+          pool: pool.map((tool) => tool.name),
+          lookups,
+          loaded: result.tools?.map((tool) => tool.name) ?? [],
+          notConnected: JSON.parse(result.output).notConnected as string | undefined,
+        };
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    };
+    const withBot = await search(true);
+    expect(withBot.pool).toContain("opengeni__slack_bot_list_channels");
+    // The bot clearly matches, so search loads it. (Search may also offer the
+    // personal Slack Connect card for a named integration; that is its own rule.)
+    expect(withBot.loaded).toContain("opengeni__slack_bot_list_channels");
+    const withoutBot = await search(false);
+    expect(withoutBot.pool.filter((name) => name.includes("slack_bot_"))).toEqual([]);
+    // Nothing installed matches: search names Slack and loads its Connect card.
+    expect(withoutBot.lookups).toHaveLength(1);
+    expect(withoutBot.notConnected).toContain('Slack (capabilityId "registry:slack")');
+    expect(withoutBot.loaded).toContain("opengeni__capability_authorization_request");
   });
 });

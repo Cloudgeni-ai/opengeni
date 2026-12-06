@@ -1,4 +1,7 @@
-import type { AccessGrant } from "@opengeni/contracts";
+import {
+  ArtifactExportFormat as EditableArtifactExportFormat,
+  type AccessGrant,
+} from "@opengeni/contracts";
 import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
 import {
   EDITABLE_ARTIFACT_READ_BATCH_LIMIT,
@@ -29,13 +32,31 @@ import {
   type EditableArtifactPinnedVersion,
   type EditableArtifactModality,
 } from "@opengeni/core";
-import { hasEditableArtifactSessionLink, listEditableArtifactIdsForSession } from "@opengeni/db";
+import {
+  archiveEditableArtifact,
+  EditableArtifactArchiveForbiddenError,
+  hasEditableArtifactSessionLink,
+  listEditableArtifactIdsForSession,
+} from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 
 import { ApiHttpError } from "../http/api-error";
 import { USER_CONTENT_SECURITY_HEADERS } from "../http/user-content";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import {
+  editableArtifactAudienceViewer,
+  EditableArtifactAudienceRefusedError,
+  postgresEditableArtifactAudiences,
+  projectEditableArtifactAudience,
+  type EditableArtifactAudiencePort,
+} from "../editable-artifact-audience";
+import {
+  EditableArtifactAudienceOwnerRequiredError,
+  EditableArtifactPersistenceError,
+  type PersistedEditableArtifactAudience,
+} from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
 
 export const EDITABLE_ARTIFACT_HTTP_REQUEST_MAX_BYTES = 4 * 1024;
 export const EDITABLE_ARTIFACT_EXPORT_REQUEST_MAX_BYTES = 260 * 1024;
@@ -44,6 +65,8 @@ export const EDITABLE_ARTIFACT_LIVE_TICKET_REQUEST_MAX_BYTES =
 
 const portableId = /^[0-9a-f]+$/;
 const liveTicketToken = /^[A-Za-z0-9._~-]+$/;
+/** The audience change only reads the artifact; it never writes as a replica. */
+const AUDIENCE_READ_REPLICA_ID = "0000000000000001";
 
 const ArtifactId = z
   .string()
@@ -74,6 +97,8 @@ const VersionName = z
 const AttemptId = z.string().uuid();
 const SessionId = z.string().uuid();
 const AttemptGeneration = z.number().int().positive().max(2_147_483_647);
+/** Who can open it: only its owner ("private", Only me), or the workspace. */
+const Visibility = z.enum(["private", "workspace"]);
 const ListEditableArtifactsQuery = z
   .object({
     sourceSessionId: SessionId,
@@ -105,6 +130,7 @@ const CreateEditableArtifactRequest = z
       .regex(/^[A-Za-z0-9._:-]+$/u),
     modality: z.enum(["document", "spreadsheet", "presentation"]),
     title: z.string().refine(isValidArtifactTitle),
+    visibility: Visibility.optional(),
   })
   .strict();
 
@@ -122,8 +148,11 @@ const ImportEditableArtifactRequest = z
       .string()
       .uuid()
       .refine((value) => value === value.toLowerCase()),
+    visibility: Visibility.optional(),
   })
   .strict();
+
+const UpdateEditableArtifactVisibilityRequest = z.object({ visibility: Visibility }).strict();
 
 const PinEditableArtifactVersionRequest = z
   .object({
@@ -181,6 +210,14 @@ const EditableArtifactResult = z
     stateHash: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
+    visibility: Visibility,
+    /** The viewer owns it, so they can share it or limit it to themselves. */
+    ownedByViewer: z.boolean(),
+    /**
+     * File formats a download of this artifact can produce on this
+     * deployment. Empty when it can't be downloaded; absent from older servers.
+     */
+    exportFormats: z.array(EditableArtifactExportFormat).max(6).optional(),
   })
   .strict();
 
@@ -303,7 +340,48 @@ export type EditableArtifactRouteDependencies = AccessDeps &
       sourceSessionId: string,
       limit: number,
     ) => Promise<readonly string[]>;
+    /** Test/embedding seam for audiences; production reads and writes Postgres. */
+    editableArtifactAudiences?: EditableArtifactAudiencePort;
+    /** Draws an artifact card's picture (the native kernel's agent application in production). */
+    editableArtifactAgent?: EditableArtifactPreviewPort;
   }>;
+
+/** The first page, slide or sheet of an artifact's current head, as SVG. */
+export type EditableArtifactPreviewPort = Readonly<{
+  preview(
+    input: Readonly<{
+      scope: EditableArtifactRouteScope;
+      actor: EditableArtifactRouteActor;
+      artifactId: ReturnType<typeof editableArtifactId>;
+      knownTag?: string | undefined;
+    }>,
+  ): Promise<Readonly<{ tag: string; svg: string | null }>>;
+}>;
+
+/** A card picture is a plain read: a caller that names no replica reads as this one. */
+const EDITABLE_ARTIFACT_PREVIEW_REPLICA_ID = "0000000000000001";
+
+/** The tags an `If-None-Match` header names (weak or strong), unquoted. */
+function requestedPreviewTags(header: string | undefined): string[] {
+  if (!header) return [];
+  return header
+    .split(",")
+    .map((tag) => tag.trim().replace(/^W\//, ""))
+    .filter((tag) => tag.length > 2 && tag.startsWith('"') && tag.endsWith('"'))
+    .map((tag) => tag.slice(1, -1))
+    .slice(0, 8);
+}
+
+/** The picture holds only shapes and text; as a document it may load and run nothing. */
+const EDITABLE_ARTIFACT_PREVIEW_HEADERS = Object.freeze({
+  ...USER_CONTENT_SECURITY_HEADERS,
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  // Kept, but revalidated on every use: an edit shows at once, and an
+  // unchanged picture costs a 304.
+  "cache-control": "private, no-cache",
+  "content-type": "image/svg+xml; charset=utf-8",
+  vary: "Authorization, Cookie",
+});
 
 export type EditableArtifactApplicationErrorCode =
   | "not_found"
@@ -327,6 +405,27 @@ export function registerEditableArtifactRoutes(
 ): void {
   const collection = "/v1/workspaces/:workspaceId/editable-artifacts";
   const item = `${collection}/:artifactId`;
+  const audiences = deps.editableArtifactAudiences ?? postgresEditableArtifactAudiences(deps);
+  /** Each artifact with who can open it, as this caller sees it. */
+  const projectWithAudiences = async (
+    grant: AccessGrant,
+    scope: EditableArtifactRouteScope,
+    artifacts: readonly EditableArtifact[],
+  ): Promise<z.infer<typeof EditableArtifactResult>[]> => {
+    const stored = await audiences.read(
+      scope,
+      artifacts.map((artifact) => artifact.id),
+    );
+    const viewer = editableArtifactAudienceViewer(grant);
+    return artifacts.map((artifact) =>
+      projectArtifact(
+        artifact,
+        scope,
+        projectEditableArtifactAudience(stored.get(artifact.id), viewer),
+        editableArtifactExportFormats(deps, artifact),
+      ),
+    );
+  };
 
   app.get(collection, async (context) => {
     const workspaceId = context.req.param("workspaceId");
@@ -349,7 +448,7 @@ export function registerEditableArtifactRoutes(
       : listEditableArtifactIdsForSession(deps.db, scope, query.data.sourceSessionId, 64));
     const artifactIds = normalizeArtifactIdList(candidateIds);
     const application = requireEditableArtifactApplication(deps);
-    const artifacts: z.infer<typeof EditableArtifactResult>[] = [];
+    const readable: EditableArtifact[] = [];
     for (
       let offset = 0;
       offset < artifactIds.length;
@@ -382,14 +481,16 @@ export function registerEditableArtifactRoutes(
                 actor,
                 artifactId: editableArtifactId(artifactId),
               });
-          artifacts.push(projectArtifact(artifact, scope));
+          readable.push(artifact);
         } catch (error) {
           if (isInvisibleListCandidate(error)) continue;
           throw editableArtifactHttpError(error);
         }
       }
     }
-    const result = EditableArtifactListResult.parse({ artifacts });
+    const result = EditableArtifactListResult.parse({
+      artifacts: await projectWithAudiences(grant, scope, readable),
+    });
     context.header("cache-control", "private, no-store");
     return context.json(result, 200);
   });
@@ -406,18 +507,24 @@ export function registerEditableArtifactRoutes(
     const actor = editableArtifactActorForGrant(grant, body.replicaId);
     let artifact: EditableArtifact;
     try {
+      const audience = await audiences.resolveNew(grant, { requested: body.visibility })({
+        modality: body.modality as EditableArtifactModality,
+        sourcePrivate: false,
+      });
       artifact = await application.createArtifact({
         scope,
         actor,
         idempotencyKey: editableArtifactClientTransactionId(body.idempotencyKey),
         modality: body.modality as EditableArtifactModality,
         title: body.title,
+        audience,
         signal: context.req.raw.signal,
       });
     } catch (error) {
+      if (error instanceof HTTPException) throw error;
       throw editableArtifactHttpError(error);
     }
-    const result = projectArtifact(artifact, scope);
+    const [result] = await projectWithAudiences(grant, scope, [artifact]);
     context.header("cache-control", "private, no-store");
     return context.json(result, 201);
   });
@@ -439,6 +546,10 @@ export function registerEditableArtifactRoutes(
         modality: body.modality,
         signal: context.req.raw.signal,
       });
+      const audience = await audiences.resolveNew(grant, { requested: body.visibility })({
+        modality: body.modality,
+        sourcePrivate: prepared.sourcePrivate === true,
+      });
       const artifact = await requireEditableArtifactApplication(deps).importArtifact({
         scope,
         actor,
@@ -447,11 +558,14 @@ export function registerEditableArtifactRoutes(
         title: body.title,
         originalImport: prepared.originalImport,
         snapshot: prepared.snapshot,
+        audience,
         signal: context.req.raw.signal,
       });
       context.header("cache-control", "private, no-store");
-      return context.json(projectArtifact(artifact, scope), 201);
+      const [result] = await projectWithAudiences(grant, scope, [artifact]);
+      return context.json(result, 201);
     } catch (error) {
+      if (error instanceof HTTPException) throw error;
       if (error instanceof EditableArtifactOfficeImportError) {
         throw new ApiHttpError(error.code === "source_changed" ? 409 : 422, {
           code: error.code === "source_changed" ? "conflict" : "validation_failed",
@@ -484,8 +598,137 @@ export function registerEditableArtifactRoutes(
     } catch (error) {
       throw editableArtifactHttpError(error);
     }
+    // A deleted (archived) artifact no longer opens.
+    if (artifact.lifecycle !== "active") throw applicationHttpError("not_found");
     context.header("cache-control", "private, no-store");
-    return context.json(projectArtifact(artifact, scope), 200);
+    const [result] = await projectWithAudiences(grant, scope, [artifact]);
+    return context.json(result, 200);
+  });
+
+  // The card picture: its first page, slide or sheet. A read like opening it,
+  // revalidated by state: the ETag is the head's state hash and the drawing's
+  // version, checked before anything is reconstructed.
+  app.get(`${item}/preview`, async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
+    const artifactId = editableArtifactId(parseArtifactId(context.req.param("artifactId")));
+    const actor = editableArtifactActorForGrant(
+      grant,
+      context.req.query("replicaId") || EDITABLE_ARTIFACT_PREVIEW_REPLICA_ID,
+    );
+    const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
+    if (!deps.editableArtifactAgent)
+      throw editableArtifactHttpError(new EditableArtifactApplicationError("unavailable"));
+    // One revalidation per request: the first tag named is the one checked.
+    const knownTag = requestedPreviewTags(context.req.header("if-none-match"))[0];
+    let preview: Awaited<ReturnType<EditableArtifactPreviewPort["preview"]>>;
+    try {
+      preview = await deps.editableArtifactAgent.preview({ scope, actor, artifactId, knownTag });
+    } catch (error) {
+      throw editableArtifactHttpError(error);
+    }
+    const headers = { ...EDITABLE_ARTIFACT_PREVIEW_HEADERS, etag: `"${preview.tag}"` };
+    if (preview.svg === null) return new Response(null, { status: 304, headers });
+    return new Response(preview.svg, { status: 200, headers });
+  });
+
+  // Who can open it: the whole workspace, or only its owner. Only the owner
+  // changes it, from the app, like a chat's, a Site's or a file's audience.
+  app.put(`${item}/visibility`, async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:publish");
+    const artifactId = editableArtifactId(parseArtifactId(context.req.param("artifactId")));
+    const body = UpdateEditableArtifactVisibilityRequest.safeParse(
+      await context.req.json().catch(() => null),
+    );
+    if (!body.success) {
+      throw new ApiHttpError(422, {
+        code: "validation_failed",
+        message: "Choose who can open it: private or workspace.",
+      });
+    }
+    const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
+    const application = requireEditableArtifactApplication(deps);
+    const read = async () => {
+      try {
+        return await application.readArtifact({
+          scope,
+          actor: editableArtifactActorForGrant(grant, AUDIENCE_READ_REPLICA_ID),
+          artifactId,
+        });
+      } catch (error) {
+        // Someone else's Only me artifact reads exactly like a missing one.
+        if (isInvisibleListCandidate(error)) throw applicationHttpError("not_found");
+        throw editableArtifactHttpError(error);
+      }
+    };
+    const artifact = await read();
+    if (artifact.lifecycle !== "active") throw applicationHttpError("not_found");
+    let changed: PersistedEditableArtifactAudience;
+    try {
+      changed = await audiences.change(grant, {
+        artifactId,
+        modality: artifact.modality,
+        requested: body.data.visibility,
+      });
+    } catch (error) {
+      if (error instanceof HTTPException) throw error;
+      if (
+        error instanceof EditableArtifactAudienceOwnerRequiredError ||
+        error instanceof EditableArtifactAudienceRefusedError
+      ) {
+        throw new ApiHttpError(403, { code: "forbidden", message: error.message });
+      }
+      if (error instanceof EditableArtifactPersistenceError && error.code === "not_found") {
+        throw applicationHttpError("not_found");
+      }
+      if (error instanceof EditableArtifactPersistenceError && error.code === "conflict") {
+        throw applicationHttpError("conflict");
+      }
+      throw error;
+    }
+    context.header("cache-control", "private, no-store");
+    return context.json(
+      projectArtifact(
+        artifact,
+        scope,
+        projectEditableArtifactAudience(changed, editableArtifactAudienceViewer(grant)),
+        editableArtifactExportFormats(deps, artifact),
+      ),
+      200,
+    );
+  });
+
+  // Archive (the app's Delete): it leaves the Artifacts list and no longer
+  // opens or takes edits. One-way; archiving again returns it unchanged.
+  app.post(`${item}/archive`, async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:publish");
+    const artifactId = editableArtifactId(parseArtifactId(context.req.param("artifactId")));
+    const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
+    const actor = editableArtifactActorForGrant(grant, AUDIENCE_READ_REPLICA_ID);
+    try {
+      await archiveEditableArtifact(deps.db, scope, { artifactId, actor });
+    } catch (error) {
+      if (error instanceof EditableArtifactArchiveForbiddenError)
+        throw new ApiHttpError(403, { code: "forbidden", message: error.message });
+      if (error instanceof EditableArtifactPersistenceError && error.code === "not_found")
+        throw applicationHttpError("not_found");
+      throw error;
+    }
+    let artifact: EditableArtifact;
+    try {
+      artifact = await requireEditableArtifactApplication(deps).readArtifact({
+        scope,
+        actor,
+        artifactId,
+      });
+    } catch (error) {
+      throw editableArtifactHttpError(error);
+    }
+    context.header("cache-control", "private, no-store");
+    const [result] = await projectWithAudiences(grant, scope, [artifact]);
+    return context.json(result, 200);
   });
 
   app.post(`${item}/live-ticket`, async (context) => {
@@ -599,6 +842,7 @@ export function registerEditableArtifactRoutes(
     const body = await parseBoundedVersionRequest(context);
     const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
     const actor = editableArtifactActorForGrant(grant, body.replicaId);
+    await requireActiveArtifact(deps, { scope, actor, artifactId });
     try {
       const result = await requireEditableArtifactExports(deps).pinVersion({
         scope,
@@ -625,6 +869,7 @@ export function registerEditableArtifactRoutes(
     const body = await parseBoundedMaterializationRequest(context);
     const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
     const actor = editableArtifactActorForGrant(grant, body.replicaId);
+    await requireActiveArtifact(deps, { scope, actor, artifactId });
     // Without a materializer workload the job would stay queued forever.
     if (!deps.settings.artifactMaterializerDeployed) {
       throw new ApiHttpError(503, {
@@ -660,6 +905,7 @@ export function registerEditableArtifactRoutes(
     const jobId = parseArtifactId(context.req.param("jobId"));
     const actor = editableArtifactActorForGrant(grant, context.req.query("replicaId") ?? "");
     const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
+    await requireActiveArtifact(deps, { scope, actor, artifactId });
     try {
       const job = await requireEditableArtifactExports(deps).getMaterialization({
         scope,
@@ -681,6 +927,7 @@ export function registerEditableArtifactRoutes(
     const jobId = parseArtifactId(context.req.param("jobId"));
     const actor = editableArtifactActorForGrant(grant, context.req.query("replicaId") ?? "");
     const scope = editableArtifactScope({ accountId: grant.accountId, workspaceId });
+    await requireActiveArtifact(deps, { scope, actor, artifactId });
     let download: EditableArtifactMaterializationDownload;
     try {
       download = await requireEditableArtifactExports(deps).openMaterializationDownload({
@@ -746,6 +993,20 @@ function requireEditableArtifactApplication(
   return deps.editableArtifacts;
 }
 
+// A deleted (archived) artifact reads as missing, so it can't be exported either.
+async function requireActiveArtifact(
+  deps: EditableArtifactRouteDependencies,
+  input: Parameters<EditableArtifactApplicationPort["readArtifact"]>[0],
+): Promise<void> {
+  let artifact: EditableArtifact;
+  try {
+    artifact = await requireEditableArtifactApplication(deps).readArtifact(input);
+  } catch (error) {
+    throw editableArtifactHttpError(error);
+  }
+  if (artifact.lifecycle !== "active") throw applicationHttpError("not_found");
+}
+
 function requireEditableArtifactExports(
   deps: EditableArtifactRouteDependencies,
 ): EditableArtifactDurableExportService {
@@ -753,6 +1014,26 @@ function requireEditableArtifactExports(
     throw editableArtifactHttpError(new EditableArtifactApplicationError("unavailable"));
   }
   return deps.editableArtifactExports;
+}
+
+/**
+ * What a download of this artifact can produce here: nothing when this
+ * deployment has no materializer or the artifact is archived, otherwise the
+ * formats the verified materializer serves for its type. Undefined when a
+ * custom export profile only decides per request.
+ */
+export function editableArtifactExportFormats(
+  deps: EditableArtifactRouteDependencies,
+  artifact: Pick<EditableArtifact, "modality" | "lifecycle">,
+): readonly EditableArtifactExportFormat[] | undefined {
+  if (
+    artifact.lifecycle !== "active" ||
+    !deps.settings.artifactMaterializerDeployed ||
+    !deps.editableArtifactExports
+  ) {
+    return [];
+  }
+  return deps.editableArtifactExports.supportedFormats(artifact.modality);
 }
 
 function requireEditableArtifactOfficeImports(
@@ -767,6 +1048,8 @@ function requireEditableArtifactOfficeImports(
 function projectArtifact(
   artifact: EditableArtifact,
   expectedScope: EditableArtifactRouteScope,
+  audience: Readonly<{ visibility: "private" | "workspace"; ownedByViewer: boolean }>,
+  exportFormats: readonly EditableArtifactExportFormat[] | undefined,
 ): z.infer<typeof EditableArtifactResult> {
   if (
     artifact.scope.accountId !== expectedScope.accountId ||
@@ -783,6 +1066,9 @@ function projectArtifact(
     stateHash: artifact.stateHash,
     createdAt: artifact.createdAt,
     updatedAt: artifact.updatedAt,
+    visibility: audience.visibility,
+    ownedByViewer: audience.ownedByViewer,
+    ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
   });
   if (!parsed.success) throw new Error("Editable artifact application returned invalid metadata");
   return parsed.data;

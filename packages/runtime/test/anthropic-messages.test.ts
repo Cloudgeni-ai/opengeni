@@ -14,7 +14,11 @@ import {
 import { isModelCallFetch } from "../src/model-provider-transport";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
-import { buildCompactionReplacementHistory } from "../src/context-compaction";
+import {
+  buildCompactionReplacementHistory,
+  EmptyCompactionSummaryError,
+} from "../src/context-compaction";
+import { skillCatalogContextItem, workspaceGovernanceContextItem } from "@opengeni/contracts";
 
 setTracingDisabled(true);
 const provider: ResolvedModelProvider = {
@@ -53,18 +57,20 @@ const response = (content: unknown[], stop = "end_turn") => ({
 });
 
 test.each(["low", "medium", "high", "xhigh", "max"] as const)(
-  "native effort %s reaches the wire unchanged for both 5.5 models",
+  "native effort %s reaches the wire unchanged for Fable 5.2 and the 5.5 models",
   (effort) => {
-    for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]) {
+    for (const model of [
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+    ]) {
       const req = request();
       req.modelSettings = { reasoning: { effort } };
       const body = buildAnthropicRequest(req, model, provider, false);
-      // Models that write progress updates need display "updates" to tell
-      // them apart from reasoning; the others keep reasoning summaries.
-      expect(body.thinking).toEqual({
-        type: "adaptive",
-        display: model === "claude-haiku-5-5" ? "summarized" : "updates",
-      });
+      // Every model asks for reasoning summaries, so thinking stays readable
+      // in the timeline, including models that write progress updates.
+      expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(body.output_config.effort).toBe(effort);
       expect(body.max_tokens).toBe(128_000);
     }
@@ -230,10 +236,12 @@ test("SSE cancellation listeners end with each read, including consumer pauses",
   expect(cancelled).toBe(true);
 });
 
-test("initial system and developer instructions move to top-level while later policy stays in place", () => {
+test("leading session context channels move to top-level while later policy stays in place", () => {
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const governance = workspaceGovernanceContextItem("Initial policy");
   const input: ModelRequest["input"] = [
-    { role: "system", content: "Skill catalog" },
-    { role: "developer", content: "Initial policy" },
+    catalog as never,
+    governance as never,
     { role: "user", content: "Draw a chart" },
     { role: "system", content: "Later policy" },
     { role: "user", content: "Continue" },
@@ -242,8 +250,8 @@ test("initial system and developer instructions move to top-level while later po
   const body = buildAnthropicRequest(request(input), "claude-opus-5-5", provider, true);
   expect(body.system.map((block: any) => block.text)).toEqual([
     "Instructions",
-    "Skill catalog",
-    "Initial policy",
+    catalog.content,
+    governance.content,
   ]);
   expect(body.system.at(-1).cache_control).toEqual({ type: "ephemeral", ttl: "5m" });
   expect(body.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
@@ -263,6 +271,36 @@ test("initial system and developer instructions move to top-level while later po
   ).toThrow("conversation message");
 });
 
+test("leading system input that is not a session context channel stays in the conversation", () => {
+  // A compaction keeps update batches after the channels. They stay in the
+  // conversation, as they were before the compaction, so the system field
+  // holds the channels alone and a later compaction that keeps other batches
+  // sends the same system field.
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const request1 = (batch: string): ModelRequest["input"] => [
+    catalog as never,
+    { role: "system", content: batch },
+    { role: "user", content: "Summary of the conversation so far." },
+  ];
+  const first = buildAnthropicRequest(
+    request(request1("Batch one")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  const second = buildAnthropicRequest(
+    request(request1("Batch two")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  expect(first.system.map((block: any) => block.text)).toEqual(["Instructions", catalog.content]);
+  expect(second.system).toEqual(first.system);
+  expect(first.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
+  expect(first.messages[1].content[0].text).toBe("Batch one");
+  expectValidSystemPlacement(first.messages);
+});
+
 function expectValidSystemPlacement(messages: any[]) {
   for (const [index, message] of messages.entries()) {
     if (message.role !== "system") continue;
@@ -279,7 +317,7 @@ const syntheticCompactedHistories = [false, true].flatMap((userArray) =>
       return {
         name: `user ${userArray ? "blocks" : "text"}, system ${systemArray ? "blocks" : "text"}, summary ${summaryArray ? "blocks" : "text"}`,
         input: [
-          { role: "developer", content: "Available test tools" },
+          skillCatalogContextItem("Available test tools"),
           { role: "user", content: content(["Prepare a plan", "Include a timeline"], userArray) },
           { role: "system", content: content(["Tool result", "Execution context"], systemArray) },
           {
@@ -603,6 +641,40 @@ test("streamed cache creation TTL details survive SDK usage without double count
 });
 
 describe("Claude full-history Messages adapter", () => {
+  test("an empty reply recorded by another provider is left out instead of sent as an empty text block", () => {
+    const messages = anthropicMessages([
+      { type: "message", role: "user", content: "Check the accounts" },
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Checking." }],
+      },
+      { type: "message", role: "developer", content: "A goal update" },
+      // Another provider's final answer with no words in it.
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "" }],
+        providerData: { phase: "final_answer" },
+      },
+      { type: "message", role: "developer", content: "Another update" },
+      { type: "message", role: "user", content: "Continue" },
+    ] as any);
+    for (const message of messages)
+      for (const block of message.content)
+        if (block.type === "text") expect(block.text.length).toBeGreaterThan(0);
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "system",
+      "user",
+    ]);
+    expect(messages[2]!.content.map((block) => block.text)).toEqual([
+      "A goal update",
+      "Another update",
+    ]);
+  });
+
   test("stable tool/system prefixes, three cache breakpoints, no thread references or mutation", () => {
     const req = request();
     req.tools = [
@@ -670,6 +742,50 @@ describe("Claude full-history Messages adapter", () => {
     expect(() => anthropicMessages(input.slice(0, 3))).toThrow("missing");
   });
 
+  test("a system message inside an unfinished tool step moves after the step's results when more of the reply follows", () => {
+    // Another provider ran two tool searches between a call and its result,
+    // and a search notice followed the first search.
+    const search = (id: string) => [
+      { type: "tool_search_call", id: `ts_${id}`, arguments: { query: id }, callId: id },
+      { type: "tool_search_output", id: `to_${id}`, tools: [], callId: id },
+    ];
+    const notice = { type: "message", role: "developer", content: "Search notice" };
+    const input: any[] = [
+      { type: "message", role: "user", content: "check" },
+      { type: "function_call", callId: "a", name: "list", arguments: "{}" },
+      ...search("s1"),
+      notice,
+      ...search("s2"),
+      { type: "function_call_result", callId: "a", output: "listed" },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] },
+    ];
+    const messages = anthropicMessages(input);
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "system",
+      "assistant",
+    ]);
+    // The reply ends with its tool call; the searches' four records move before it.
+    expect(messages[1]!.content.map((block) => block.type)).toEqual([
+      "text",
+      "text",
+      "text",
+      "text",
+      "tool_use",
+    ]);
+    expect(messages[1]!.content.at(-1)).toMatchObject({ type: "tool_use", id: "a" });
+    expect(messages[2]!.content).toEqual([
+      { type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: "listed" }] },
+    ]);
+    expect(JSON.stringify(messages[3]!.content)).toContain("Search notice");
+
+    // Followed directly by the results, it keeps its place, as before.
+    const direct = anthropicMessages([input[0], input[1], notice, input[7]]);
+    expect(direct.map((message) => message.role)).toEqual(["user", "assistant", "system", "user"]);
+  });
+
   test("signed thinking round trips exactly, including redacted blocks", () => {
     const signed = { type: "thinking", thinking: "A thought", signature: "opaque-signature" };
     const redacted = { type: "redacted_thinking", data: "opaque-data" };
@@ -728,6 +844,137 @@ describe("Claude full-history Messages adapter", () => {
       const model = new AnthropicMessagesModel(provider, "claude", (async () =>
         stream(wire)) as typeof fetch);
       await expect(collect(model)).rejects.toThrow();
+    }
+  });
+
+  test("a completed tool call is accepted when Claude reports end_turn, in order with its thinking and text", async () => {
+    const thinking = { type: "thinking", thinking: "", signature: "" };
+    const wire = [
+      { type: "message_start", message: response([], null as any) },
+      { type: "content_block_start", index: 0, content_block: thinking },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "Plan" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "signature_delta", signature: "sig" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Checking." } },
+      { type: "content_block_stop", index: 1 },
+      {
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "tool_use", id: "toolu_a", name: "read", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "input_json_delta", partial_json: '{"path":"a.txt"}' },
+      },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 12 } },
+      { type: "message_stop" },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+      stream(wire)) as typeof fetch);
+    const done: any = (await collect(model)).at(-1);
+    expect(done.type).toBe("response_done");
+    expect(done.response.output.map((item: any) => item.type)).toEqual([
+      "reasoning",
+      "message",
+      "function_call",
+    ]);
+    expect(done.response.output[2]).toMatchObject({
+      callId: "toolu_a",
+      name: "read",
+      arguments: '{"path":"a.txt"}',
+      status: "completed",
+    });
+    expect(done.response.providerData.anthropic).toMatchObject({
+      stopReason: "end_turn",
+      stopReasonMismatch: true,
+    });
+    for (const stop of ["end_turn", "stop_sequence"])
+      expect(
+        anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], stop))
+          .output[0],
+      ).toMatchObject({ type: "function_call", callId: "t" });
+    // An agreeing stop reason carries no marker.
+    expect(
+      anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], "tool_use"))
+        .providerData?.anthropic,
+    ).not.toHaveProperty("stopReasonMismatch");
+  });
+
+  test("the run executes an end_turn tool call and replays it unchanged with its result", async () => {
+    let executions = 0;
+    const sent: any[] = [];
+    const first = [
+      { type: "text", text: "Looking." },
+      { type: "tool_use", id: "toolu_1", name: "lookup", input: { key: "hello" } },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify(
+          sent.length === 1
+            ? response(first, "end_turn")
+            : response([{ type: "text", text: "Done" }]),
+        ),
+      );
+    }) as typeof fetch);
+    const agent = new Agent({
+      name: "Test",
+      model,
+      tools: [
+        tool({
+          name: "lookup",
+          description: "Lookup",
+          parameters: z.object({ key: z.string() }),
+          execute: async ({ key }) => {
+            executions++;
+            return key + " result";
+          },
+        }),
+      ],
+    });
+    const result = await new Runner({ tracingDisabled: true }).run(agent, "Look it up");
+    expect(result.finalOutput).toBe("Done");
+    expect(executions).toBe(1);
+    expect(sent[1].messages.at(-2)).toEqual({ role: "assistant", content: first });
+    expect(sent[1].messages.at(-1).content[0]).toMatchObject({
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+    });
+  });
+
+  test("output-limit and paused tool calls are still refused, with the response shape as detail", async () => {
+    const { agentRunFailurePayload } =
+      await import("../../../apps/worker/src/activities/agent-turn/errors");
+    const call = { type: "tool_use", id: "x", name: "run", input: {} };
+    for (const stop of ["max_tokens", "pause_turn"]) {
+      const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+        Response.json(response([{ type: "text", text: "Hi" }, call], stop), {
+          headers: { "request-id": "req_stop" },
+        })) as typeof fetch);
+      let error: any;
+      try {
+        await model.getResponse(request());
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.message).toBe("Claude tool call did not finish with tool_use");
+      expect(agentRunFailurePayload(error)).toMatchObject({
+        error: "Claude tool call did not finish with tool_use",
+        detail: `stop_reason ${stop}; blocks text, tool_use`,
+        // A pause is refused while building its continuation, which has no request ID.
+        ...(stop === "max_tokens" ? { requestId: "req_stop" } : {}),
+      });
     }
   });
 
@@ -966,9 +1213,42 @@ test.each([
     (async () => new Response(detail, { status: 403 })) as typeof fetch,
   );
   const error = await model.getResponse(request()).catch((e) => e);
-  expect(error).toMatchObject({ status: 403, code: "anthropic_permission_denied" });
+  expect(error).toMatchObject({
+    status: 403,
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
   expect(error.message).toContain("permissions");
   expect(error.message).not.toContain("synthetic-private-value");
+});
+
+test("subscription stream and non-generic HTTP failures don't prove an account refusal", async () => {
+  const subscription = {
+    ...provider,
+    anthropic: {
+      auth: "oauth" as const,
+      identity: { accountUuid: "10000000-0000-4000-8000-000000000001", deviceId: "d".repeat(64) },
+      cacheTtl: "5m" as const,
+      maxOutputTokens: 32_000,
+      streamIdleTimeoutMs: 600_000,
+    },
+  };
+  const model = new AnthropicMessagesModel(subscription, "claude-test", (async () =>
+    stream([{ type: "error", error: { type: "permission_error" } }])) as typeof fetch);
+  await expect(collect(model)).rejects.toMatchObject({
+    status: 403,
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
+  const denied = new AnthropicMessagesModel(
+    subscription,
+    "claude-test",
+    (async () => new Response("Non-Anthropic 403", { status: 403 })) as typeof fetch,
+  );
+  await expect(denied.getResponse(request())).rejects.toMatchObject({
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
 });
 
 test("SSE permission errors preserve the model suspension", async () => {
@@ -1239,13 +1519,15 @@ test("native title and compaction calls handle output limits without accepting i
       }),
     ).toBe("Fix native stream truncat");
     stop = "max_tokens";
+    // A summary cut off at the output limit is unusable, like a Chat
+    // Completions `length` finish, rather than a provider failure.
     await expect(
       summarizeForCompaction(testSettings(), history, {
         provider: native,
         client,
         model: "claude-test",
       }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(EmptyCompactionSummaryError);
     const title = await generateSessionTitle(testSettings(), "Repair streaming", {
       provider: native,
       client,
@@ -1319,7 +1601,11 @@ test("HTTP and SSE rate limits preserve retry timing without leaking response da
 test("malformed completed responses cannot create duplicate tools or unsigned thinking", () => {
   const call = { type: "tool_use", id: "same", name: "lookup", input: {} };
   expect(() => anthropicResponse(response([call, call], "tool_use"))).toThrow("Duplicate");
-  expect(() => anthropicResponse(response([], "tool_use"))).toThrow("no tool calls");
+  // tool_use with no call is an ordinary (here empty) reply, marked as a mismatch.
+  const noCall = anthropicResponse(response([{ type: "text", text: "Done" }], "tool_use"));
+  expect(noCall.output).toMatchObject([{ type: "message", status: "completed" }]);
+  expect(noCall.providerData?.anthropic).toMatchObject({ stopReasonMismatch: true });
+  expect(anthropicResponse(response([], "tool_use")).output).toEqual([]);
   expect(() => anthropicResponse(response([{ type: "thinking", thinking: "hello" }]))).toThrow(
     "signature",
   );
@@ -1435,3 +1721,45 @@ test("provider diagnostics are UTF-8 bounded and malformed/non-JSON bodies retai
     } else expect(failure.detail).toBeUndefined();
   }
 });
+
+test.each([
+  ["Console API key", "sk-ant-api03-synthetic"],
+  ["personal key", "sk-ant-usr-synthetic"],
+  ["service-account key", "sk-ant-svc-synthetic"],
+  ["future key kind", "sk-ant-new07-synthetic"],
+])(
+  "an Anthropic API connection sends a %s as x-api-key and reports its rejection cleanly",
+  async (_label, apiKey) => {
+    let sent: Headers | undefined;
+    const model = new AnthropicMessagesModel(
+      {
+        ...provider,
+        apiKey,
+        anthropic: {
+          auth: "api-key",
+          cacheTtl: "5m",
+          maxOutputTokens: 1000,
+          streamIdleTimeoutMs: 600000,
+        },
+      },
+      "claude",
+      (async (_url, init) => {
+        sent = new Headers(init?.headers);
+        return Response.json(
+          { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } },
+          { status: 401 },
+        );
+      }) as typeof fetch,
+    );
+    const failure = await model.getResponse(request()).catch((error: unknown) => error);
+    expect(sent?.get("x-api-key")).toBe(apiKey);
+    expect(sent?.has("authorization")).toBe(false);
+    expect(sent?.get("anthropic-beta") ?? "").not.toContain("oauth");
+    expect(failure).toMatchObject({
+      status: 401,
+      subscription: false,
+      message:
+        "Claude credentials expired or were revoked. Replace the key or setup token in Models.",
+    });
+  },
+);

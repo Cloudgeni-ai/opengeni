@@ -1,6 +1,7 @@
-import { SignupChallenge } from "./signup-challenge";
+import { preloadHeedeo, type HeedeoClientConfig } from "@/lib/heedeo";
+import { SignupChallenge, useSocialSignupChallenge } from "./signup-challenge";
 import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AuthApiError, requestPasswordReset, sendVerificationEmail } from "@/api";
 import { Button } from "@opengeni/react/ui/button";
@@ -10,6 +11,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
+  SOCIAL_PROVIDER_LABELS,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {
@@ -27,9 +29,13 @@ import {
 } from "@/lib/managed-auth-url";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
+  MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+  SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
+  SSO_REQUIRED_CODE,
+  SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
 import {
   browserSupportsPasskeys,
@@ -60,6 +66,12 @@ export function passkeyFailure(
       switchTo: "signin",
     };
   }
+  if (error instanceof AuthApiError && error.code === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
+    return { message: SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE, switchTo: null };
+  }
+  if (error instanceof AuthApiError && error.code === SSO_REQUIRED_CODE) {
+    return { message: SSO_REQUIRED_MESSAGE, switchTo: null };
+  }
   if (error instanceof AuthApiError && error.code?.startsWith("PASSKEY_")) {
     return { message: error.message, switchTo: null };
   }
@@ -83,6 +95,10 @@ export function ManagedAuthPanel(props: {
    */
   newSignupsEnabled?: boolean;
   signupChallengeSiteKey?: string;
+  /** Email sign-in also needs the challenge (the deployment's `signInChallengeRequired`). */
+  signInChallengeRequired?: boolean;
+  /** Heedeo signup scoring's script, loaded on this page while scoring is on. */
+  heedeo?: HeedeoClientConfig | undefined;
   /** An expired or invalid email-verification link returned the person here. */
   verificationLinkError?: VerificationLinkError | null;
   /**
@@ -179,12 +195,27 @@ export function ManagedAuthPanel(props: {
   useEffect(() => {
     if (ownsLocationLinkError) clearVerificationLinkErrorFromLocation(window);
   }, [ownsLocationLinkError]);
+  const heedeoScript = props.heedeo?.scriptUrl;
+  const heedeoKey = props.heedeo?.publishableKey;
+  useEffect(() => {
+    if (heedeoScript && heedeoKey)
+      preloadHeedeo({ scriptUrl: heedeoScript, publishableKey: heedeoKey });
+  }, [heedeoScript, heedeoKey]);
   const [signupChallengeToken, setSignupChallengeToken] = useState<string>();
   const [challengeReset, setChallengeReset] = useState(0);
+  // Email sign-in carries the same challenge as sign-up while it is enabled.
   const challengeRequired =
-    mode === "signup" && !emailOnlyMode && Boolean(props.signupChallengeSiteKey);
+    !emailOnlyMode &&
+    Boolean(props.signupChallengeSiteKey) &&
+    (mode === "signup" || props.signInChallengeRequired === true);
+  // Google or GitHub may sign someone in or create their account, so a click
+  // on either tab carries a challenge token while new accounts are open.
+  const socialChallenge = useSocialSignupChallenge(
+    newSignupsEnabled ? props.signupChallengeSiteKey : undefined,
+  );
   const [busy, setBusy] = useState(false);
   const [socialBusy, setSocialBusy] = useState<ManagedSocialProvider | null>(null);
+  const socialClick = useRef(0);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [resendBusy, setResendBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<ManagedAuthFormErrors>({});
@@ -193,7 +224,14 @@ export function ManagedAuthPanel(props: {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
 
+  /** Another action replaces a Google or GitHub click still waiting on its challenge. */
+  function stopSocialChallenge() {
+    socialChallenge.cancel();
+    setSocialBusy(null);
+  }
+
   function selectMode(nextMode: ManagedAuthMode) {
+    stopSocialChallenge();
     setMode(nextMode);
     setResetMode(false);
     setLinkResendMode(false);
@@ -229,6 +267,7 @@ export function ManagedAuthPanel(props: {
   }
 
   async function submit() {
+    stopSocialChallenge();
     if (passkeySignupView) {
       await submitPasskey("signup");
       return;
@@ -245,7 +284,11 @@ export function ManagedAuthPanel(props: {
     setVerificationEmail(null);
     if (Object.keys(validationErrors).length > 0) return;
     if (challengeRequired && !signupChallengeToken) {
-      setFormError("Complete the signup verification.");
+      setFormError(
+        mode === "signin"
+          ? "Complete the verification to sign in."
+          : "Complete the signup verification.",
+      );
       return;
     }
     setBusy(true);
@@ -347,32 +390,39 @@ export function ManagedAuthPanel(props: {
   }
 
   async function submitSocial(provider: ManagedSocialProvider) {
-    if (challengeRequired && !signupChallengeToken) {
-      setFormError("Complete the signup verification.");
-      return;
-    }
     if (!props.onSocialSubmit) return;
+    const click = ++socialClick.current;
     setSocialBusy(provider);
     setFieldErrors({});
     setFormError(null);
+    setFormActionMode(null);
     setSuccessMessage(null);
+    // The email form's visible widget may already hold a solved token; it is used up here.
+    let token = challengeRequired ? signupChallengeToken : undefined;
+    if (token) {
+      setSignupChallengeToken(undefined);
+      setChallengeReset((value) => value + 1);
+    } else {
+      const outcome = await socialChallenge.run();
+      if (outcome.status === "cancelled") {
+        // A newer click owns the busy state; otherwise nothing is pending now.
+        if (socialClick.current === click) setSocialBusy(null);
+        return;
+      }
+      if (outcome.status === "verified") token = outcome.token;
+    }
     try {
-      await props.onSocialSubmit(provider, challengeRequired ? signupChallengeToken : undefined);
+      await props.onSocialSubmit(provider, token);
     } catch {
-      setFormError(
-        `Couldn't continue with ${provider === "google" ? "Google" : "GitHub"}. Try again.`,
-      );
+      setFormError(`Couldn't continue with ${SOCIAL_PROVIDER_LABELS[provider]}. Try again.`);
       setFormActionMode(null);
       setSocialBusy(null);
-      if (challengeRequired) {
-        setSignupChallengeToken(undefined);
-        setChallengeReset((value) => value + 1);
-      }
     }
   }
 
   async function submitPasskey(kind: "signin" | "signup") {
     if (!props.onPasskeySubmit) return;
+    stopSocialChallenge();
     const trimmedName = name.trim();
     setFieldErrors({});
     setFormError(null);
@@ -435,7 +485,10 @@ export function ManagedAuthPanel(props: {
     }
   }
 
-  const formInteractionBusy = busy || resendBusy || socialBusy !== null || passkeyBusy;
+  // While Cloudflare asks for interaction, the rest of the form stays usable:
+  // another choice cancels the waiting Google or GitHub click.
+  const socialLocked = socialBusy !== null && !socialChallenge.interactive;
+  const formInteractionBusy = busy || resendBusy || socialLocked || passkeyBusy;
   const passkeyButton =
     offerPasskeySignIn || offerPasskeySignUp ? (
       <Button
@@ -448,6 +501,7 @@ export function ManagedAuthPanel(props: {
             void submitPasskey("signin");
             return;
           }
+          stopSocialChallenge();
           setPasskeySignupMode(true);
           setFieldErrors({});
           setFormError(null);
@@ -482,7 +536,7 @@ export function ManagedAuthPanel(props: {
         type="button"
         variant="ghost"
         size="sm"
-        disabled={resendBusy || busy || socialBusy !== null}
+        disabled={resendBusy || busy || socialLocked}
         onClick={() => void resendVerification()}
       >
         {resendBusy ? (
@@ -629,12 +683,13 @@ export function ManagedAuthPanel(props: {
               {showSocial ? (
                 <ManagedSocialAuthButtons
                   providers={props.socialProviders!}
-                  busyProvider={socialBusy}
+                  busyProvider={socialLocked ? socialBusy : null}
                   disabled={busy || resendBusy || passkeyBusy}
                   onSelect={(provider) => void submitSocial(provider)}
                 />
               ) : null}
             </div>
+            {showSocial ? socialChallenge.element : null}
             <ManagedAuthDivider />
           </>
         ) : null}
@@ -882,7 +937,7 @@ function EmailNotAllowedNotice(props: {
         {props.invitation
           ? // A team invitation doesn't approve the address for the service, so
             // sending the person back to the link they just used can't help.
-            `Only approved email addresses can create an account here, and an invitation to ${props.invitation.organizationName} doesn't approve ${props.invitation.targetEmail} on its own. Ask whoever runs this service to allow ${props.invitation.targetEmail}, then open your invitation link again.`
+            `This email can't create an account here, and an invitation to ${props.invitation.organizationName} doesn't give ${props.invitation.targetEmail} access on its own. Ask the admin of this service to allow ${props.invitation.targetEmail}, then open your invitation link again.`
           : SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE}
       </Notice>
       {props.onUseDifferentEmail ? (

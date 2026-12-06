@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import type { ApiRouteDeps } from "@opengeni/core";
+import { AttachedBrowserDeviceNotFoundError } from "@opengeni/db";
 import { Hono } from "hono";
 
 import { registeredApiRoutes } from "../../../scripts/public-api/action-catalog";
 import surface from "../../../scripts/public-api/surface.gen.json";
-import { registerComputerSessionRoutes } from "../src/routes/computer-sessions";
+import { connectedInteractionRouteSession } from "../src/connected-interaction-route";
+import { computerRouteError, registerComputerSessionRoutes } from "../src/routes/computer-sessions";
 
 const routeUrl = new URL("../src/routes/computer-sessions.ts", import.meta.url);
 const computerSessionRoot = "/v1/workspaces/:workspaceId/computer-sessions";
@@ -32,6 +34,16 @@ function assertComputerRouteSurface(actual: readonly Route[], expected: readonly
 }
 
 describe("ComputerSession route discipline", () => {
+  test("an unknown attached device is a 404 that names the connected-machine placement", () => {
+    const error = computerRouteError(
+      new AttachedBrowserDeviceNotFoundError("Attached browser not found"),
+      "open",
+    );
+    expect(error.status).toBe(404);
+    expect(error.message).toContain("connected_machine");
+    expect(error.message).toContain("sandboxId");
+  });
+
   test("registers the entire public ComputerSession contract in the module and composed API", () => {
     const app = new Hono();
     // Registration must not perform resource access or start a controller.
@@ -101,6 +113,19 @@ describe("ComputerSession route discipline", () => {
     }
   });
 
+  test("restarts a parked chat sandbox with the object storage holding its archive", async () => {
+    // The first computer or browser call after a chat's own sandbox parked
+    // starts it again from its workspace archive, which lives in object storage.
+    for (const route of ["computer-sessions.ts", "browser-sessions.ts"]) {
+      const source = await readFile(new URL(`../src/routes/${route}`, import.meta.url), "utf8");
+      const services = source.slice(
+        source.indexOf("const channelServices = {"),
+        source.indexOf("};", source.indexOf("const channelServices = {")),
+      );
+      expect(services).toContain("objectStorage: deps.objectStorage");
+    }
+  });
+
   test("admits every active operation through the exact durable controller and lease fence", async () => {
     const source = await readFile(routeUrl, "utf8");
     const active = source.slice(source.indexOf("async function withActiveComputerController"));
@@ -136,7 +161,7 @@ describe("ComputerSession route discipline", () => {
     expect(source).toContain('operation === "computer.end" && expectedPlacementInstanceId');
   });
 
-  test("retires a stale Connected Machine placement instead of advertising a retryable 409", async () => {
+  test("keeps a Desktop its task left on another machine, with a final 409 that says where it is", async () => {
     const source = await readFile(routeUrl, "utf8");
     const placement = source.slice(
       source.indexOf("async function withComputerPlacement"),
@@ -146,14 +171,41 @@ describe("ComputerSession route discipline", () => {
       source.indexOf("async function withActiveComputerController"),
       source.indexOf("async function ensureInteractionHolder"),
     );
-    expect(placement).toContain("throwComputerSourcePlacementChanged");
-    expect(active).toContain("terminalizeStaleConnectedInteractionPlacement");
-    expect(active.indexOf("terminalizeStaleConnectedInteractionPlacement")).toBeLessThan(
-      active.indexOf('sourcePlacementChangedApiError("computer_session")'),
-    );
-    expect(source).toContain('interactionFailureCode: "source_placement_changed"');
-    expect(source).toContain('interactionLifecycle: "lost"');
+    // Using it while the task runs elsewhere must not end or retire it: the
+    // task gets it back when it returns to that machine.
+    expect(placement).toContain("sourcePlacementElsewhereApiError(");
+    expect(active).toContain("sourcePlacementElsewhereApiError(");
+    expect(source).not.toContain("terminalizeStaleConnectedInteractionPlacement");
+    expect(source).toContain('interactionFailureCode: "source_placement_elsewhere"');
     expect(source).toContain("retryable: false");
+  });
+
+  test("another agent chat on the Desktop's machine uses it after the chat that opened it moved away", async () => {
+    const mac = "machine-mac";
+    const opener = { id: "opener", activeSandboxId: "elsewhere" };
+    const child = { id: "child", activeSandboxId: mac };
+    // The chat that opened it keeps it while it works there.
+    expect(
+      connectedInteractionRouteSession(mac, { ...opener, activeSandboxId: mac }, child)?.id,
+    ).toBe("opener");
+    // It moved away: a chat working on that machine now reaches it.
+    expect(connectedInteractionRouteSession(mac, opener, child)?.id).toBe("child");
+    // Neither works there: the Desktop stays where it is, refused.
+    expect(
+      connectedInteractionRouteSession(mac, opener, { ...child, activeSandboxId: "other" }),
+    ).toBeNull();
+    expect(connectedInteractionRouteSession(mac, opener, null)).toBeNull();
+    const source = await readFile(routeUrl, "utf8");
+    const active = source.slice(
+      source.indexOf("async function withActiveComputerControllerReads"),
+      source.indexOf("async function ensureInteractionHolder"),
+    );
+    // The routed chat is authorized for the request and carries it.
+    expect(active).toContain("connectedInteractionRouteSession(machineId, sourceSession, caller)");
+    expect(active).toContain(
+      "authorizeSourceSession(deps, grant, routed.id, authorizationOperation)",
+    );
+    expect(active).toContain("sourceSession = routed;");
   });
 
   test("reports a request for another machine before the routed machine's desktop state", async () => {
@@ -169,7 +221,7 @@ describe("ComputerSession route discipline", () => {
     expect(routed.indexOf("wrongInteractionPlacementMessage(")).toBeLessThan(
       routed.indexOf("assertConnectedMachineComputerAccess("),
     );
-    expect(routed.indexOf("throwComputerSourcePlacementChanged(")).toBeLessThan(
+    expect(routed.indexOf("sourcePlacementElsewhereApiError(")).toBeLessThan(
       routed.indexOf("assertConnectedMachineComputerAccess("),
     );
   });

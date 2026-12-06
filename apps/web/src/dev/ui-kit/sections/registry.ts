@@ -88,16 +88,22 @@ export const SECTION_KEYS = [
   "list-row",
   "detail-sheet",
   "empty-state",
+  "available-here",
+  "shared-overview",
   // Selection
   "setting-row",
+  "own-where-it-works",
+  "my-things",
   "switch",
   "segmented-control",
   "choice-cards",
+  "workspace-reach",
   "select",
   "disclosure",
   // Status
   "status-badge",
   "usage-meter",
+  "subscription-accounts",
   "feedback",
   // Forms
   "form-dialog",
@@ -105,12 +111,14 @@ export const SECTION_KEYS = [
   "secret-values",
   "secret-ask-card",
   "secret-approval",
+  "secret-use-only",
   "mcp-question",
   "cadence-picker",
   // People
   "access-list",
   // Chat
   "chat-approvals",
+  "chat-app-actions",
   "chat-questions",
   "chat-connect",
   "chat-answers",
@@ -128,16 +136,30 @@ export const SECTION_KEYS = [
   "page-access",
   "page-api-keys",
   "page-connected-agents",
+  "page-skills",
   "page-service-accounts",
   "page-models",
   "page-models-cache",
+  "page-models-sharing",
   "page-schedules",
   "page-schedule-form",
+  "page-agent-trigger",
+  "page-enable",
+  "page-agents-job-card",
   "page-meetings",
+  "page-meeting-reminders",
   "page-dictation",
   "page-knowledge",
+  "page-personal-instructions",
   "page-org-people",
+  "page-org-connectors",
+  "page-connection-health",
   "page-eu-only",
+  "page-sign-out-recordings",
+  "page-admin-step-up",
+  "page-github-integration",
+  "page-sidebar",
+  "page-appearance",
 ] as const;
 
 export type SectionKey = (typeof SECTION_KEYS)[number];
@@ -358,13 +380,33 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./empty-state"),
   },
 
+  {
+    key: "available-here",
+    group: "Lists",
+    title: "Available here",
+    purpose:
+      "What agents in one workspace can use, grouped by who it belongs to, with who manages each.",
+    usedOn: "Workspace settings › Available here",
+    load: () => import("./available-here"),
+  },
+
+  {
+    key: "shared-overview",
+    group: "Lists",
+    title: "Shared",
+    purpose:
+      "Everything an organization shares with its workspaces, and where each works, with who manages it.",
+    usedOn: "Organization settings › Shared",
+    load: () => import("./shared-overview"),
+  },
+
   // ---------------------------------------------------------------- Selection
   {
     key: "setting-row",
     group: "Selection",
     title: "Setting row",
     purpose: "One setting, one row, exactly one control, aligned with its neighbours.",
-    usedOn: "General, Model account page, Organization security, Integrations",
+    usedOn: "General, Model account page, Organization security, connected tools",
     recommended: "a",
     whyRecommended: "Every control lines up, and labels stop truncating on phones.",
     alternatives: [
@@ -388,11 +430,29 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./setting-row"),
   },
   {
+    key: "own-where-it-works",
+    group: "Selection",
+    title: "Where it works",
+    purpose:
+      "Your own login, model plan or machine: each workspace you belong to, with a switch for your own messages there.",
+    usedOn: "Connector page, model plan page, machine page",
+    load: () => import("./own-where-it-works"),
+  },
+  {
+    key: "my-things",
+    group: "Selection",
+    title: "My things",
+    purpose:
+      "Every one of your own logins, model plans and machines in the organization, each with where it works.",
+    usedOn: "Settings › Your account › My things",
+    load: () => import("./my-things"),
+  },
+  {
     key: "switch",
     group: "Selection",
     title: "Switch",
     purpose: "Immediate on/off that saves on change.",
-    usedOn: "Settings, Model accounts, Integrations, Schedules, composer menus",
+    usedOn: "Settings, Model accounts, connected tools, Schedules, composer menus",
     recommended: "a",
     whyRecommended:
       "One size, one focus ring, one disabled look, and a visible off state in both themes.",
@@ -471,6 +531,16 @@ export const SECTIONS: readonly SectionMeta[] = [
       },
     ],
     load: () => import("./choice-cards"),
+  },
+  {
+    key: "workspace-reach",
+    group: "Selection",
+    title: "Available in",
+    purpose:
+      "Where a thing an organization, a workspace or a person shares can be used, with its owner and who manages it, in the same words for every kind.",
+    usedOn:
+      "Model account Available in, Connect provider, vault Available in, Slack bot, organization keys and connected agents (workspace list)",
+    load: () => import("./workspace-reach"),
   },
   {
     key: "select",
@@ -585,6 +655,15 @@ export const SECTIONS: readonly SectionMeta[] = [
       },
     ],
     load: () => import("./usage-meter"),
+  },
+  {
+    key: "subscription-accounts",
+    group: "Status",
+    title: "Subscription accounts",
+    purpose:
+      "Claude, ChatGPT and SuperGrok accounts with their plan and every usage window the provider reports.",
+    usedOn: "Session header account menu, Models settings rows",
+    load: () => import("./subscription-accounts"),
   },
   {
     key: "feedback",
@@ -705,12 +784,28 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./secret-approval"),
   },
   {
+    key: "secret-use-only",
+    group: "Forms",
+    title: "Use-only secrets",
+    purpose: "Show who can see a secret's values, and make one use-only.",
+    usedOn: "Item page and item editor",
+    load: () => import("./secret-use-only"),
+  },
+  {
     key: "chat-approvals",
     group: "Chat",
     title: "Approvals",
     purpose: "Ask the person to allow or decline one action the agent wants to take.",
     usedOn: "Chat, embedded chat, inbox and phone",
     load: () => import("./chat-approvals"),
+  },
+  {
+    key: "chat-app-actions",
+    group: "Chat",
+    title: "App action approvals",
+    purpose: "Ask the person to allow a change in Opengeni itself, naming exactly what it changes.",
+    usedOn: "Chat, embedded chat, inbox, phone and Slack",
+    load: () => import("./chat-app-actions"),
   },
   {
     key: "chat-questions",
@@ -769,7 +864,7 @@ export const SECTIONS: readonly SectionMeta[] = [
     group: "Forms",
     title: "Cadence picker",
     purpose: "Say when something runs, as a sentence, with a preview.",
-    usedOn: "Schedules, knowledge source sync",
+    usedOn: "Schedules",
     recommended: "a",
     whyRecommended:
       "The rule reads the way people think about it, and the time zone is part of the sentence.",
@@ -940,6 +1035,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-connected-agents"),
   },
   {
+    key: "page-skills",
+    group: "Pages",
+    title: "Skills",
+    purpose: "The workspace's skills, filtered by whose they are next to the search.",
+    usedOn: "Capabilities > Skills",
+    load: () => import("./page-skills"),
+  },
+  {
     key: "page-service-accounts",
     group: "Pages",
     title: "Service accounts",
@@ -962,6 +1065,60 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "Production Models components with an in-memory API fixture.",
     usedOn: "Settings > Models",
     load: () => import("./page-models-cache"),
+  },
+  {
+    key: "page-sidebar",
+    group: "Pages",
+    title: "Sidebar",
+    purpose:
+      "The rail's links and groups and the Sidebar page, with an in-memory layout: agent links, renaming a group, and Customize.",
+    usedOn: "Rail > links above the chats; Sidebar page",
+    load: () => import("./page-sidebar"),
+  },
+  {
+    key: "page-appearance",
+    group: "Pages",
+    title: "Appearance",
+    purpose:
+      "A person's own look: light, dark or system, a theme for each (preset, accent, background, foreground), fonts and text size, applied to the whole app at once.",
+    usedOn: "Settings > Preferences > Appearance",
+    load: () => import("./page-appearance"),
+  },
+  {
+    key: "page-agent-trigger",
+    group: "Pages",
+    title: "Agent: Add trigger",
+    purpose:
+      "Production Starts when section and its Add trigger dialog with an in-memory API fixture.",
+    usedOn: "Agents > agent > Starts when",
+    load: () => import("./page-agent-trigger"),
+  },
+  {
+    key: "page-enable",
+    group: "Pages",
+    title: "Get started and Enable",
+    purpose:
+      "Production Get started showcase, Enable page and first-run question with an in-memory API fixture.",
+    usedOn: "Get started; Agents and Capabilities > Ready-made",
+    load: () => import("./page-enable"),
+  },
+  {
+    key: "page-agents-job-card",
+    group: "Pages",
+    title: "Agents: job card",
+    purpose:
+      "Production Agents list, ready-made preview and agent page (with Add trigger) over an in-memory API fixture.",
+    usedOn: "Agents; Agents > ready-made agent; Agents > agent",
+    load: () => import("./page-agents-job-card"),
+  },
+  {
+    key: "page-models-sharing",
+    group: "Pages",
+    title: "Sharing a workspace's own account",
+    purpose:
+      "A workspace's own subscription account shared with other workspaces keeps its owner; going wider moves it to the organization.",
+    usedOn: "Settings > Models > account > Where it can be used",
+    load: () => import("./page-models-sharing"),
   },
   {
     key: "page-schedules",
@@ -988,6 +1145,15 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-meetings"),
   },
   {
+    key: "page-meeting-reminders",
+    group: "Pages",
+    title: "Meeting reminders",
+    purpose:
+      "A minute before a calendar meeting, the desktop app offers to join it and start recording: the switch, and the one-time offer to connect a calendar.",
+    usedOn: "Desktop app: Settings → Computer use, and Meetings",
+    load: () => import("./page-meeting-reminders"),
+  },
+  {
     key: "page-dictation",
     group: "Pages",
     title: "Dictation",
@@ -1004,12 +1170,39 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-knowledge"),
   },
   {
+    key: "page-personal-instructions",
+    group: "Pages",
+    title: "Personal instructions",
+    purpose:
+      "Knowledge > Instructions > Personal and the chat receipt with Undo: production components with fixture text.",
+    usedOn: "Knowledge > Instructions; chats",
+    load: () => import("./page-personal-instructions"),
+  },
+  {
     key: "page-org-people",
     group: "Pages",
     title: "Organization people",
     purpose: "Everyone in Acme Robotics, with the person page.",
     usedOn: "Organization settings",
     load: () => import("./page-org-people"),
+  },
+  {
+    key: "page-org-connectors",
+    group: "Pages",
+    title: "Organization connectors",
+    purpose:
+      "Connectors an organization adds once for the workspaces it chooses: how people sign in, where each works, turning it off and replacing its key.",
+    usedOn: "Organization settings > Connected tools",
+    load: () => import("./page-org-connectors"),
+  },
+  {
+    key: "page-connection-health",
+    group: "Pages",
+    title: "Connection health",
+    purpose:
+      "Why a connection needs attention and its one repair, the same on the Connections list and the connector's page.",
+    usedOn: "Capabilities > Connections, a connector's page",
+    load: () => import("./page-connection-health"),
   },
   {
     key: "page-eu-only",
@@ -1019,6 +1212,33 @@ export const SECTIONS: readonly SectionMeta[] = [
       "The organization setting and what an EU-only workspace switches off, in production components.",
     usedOn: "Organization settings > Security & data, model pickers, feature settings",
     load: () => import("./page-eu-only"),
+  },
+  {
+    key: "page-sign-out-recordings",
+    group: "Pages",
+    title: "Sign out with recordings uploading",
+    purpose:
+      "Signing out while recordings are still uploading from this device asks to wait for the upload or discard them; with nothing pending it signs out at once.",
+    usedOn: "Account menu > Sign out, browser accounts, desktop app accounts",
+    load: () => import("./page-sign-out-recordings"),
+  },
+  {
+    key: "page-admin-step-up",
+    group: "Pages",
+    title: "Admin passkey step-up",
+    purpose:
+      "Changing who has access asks the owner or admin to confirm with their passkey, then goes through; someone without a passkey is sent to add one.",
+    usedOn: "Members, roles and invitations; creating API keys; shared connections",
+    load: () => import("./page-admin-step-up"),
+  },
+  {
+    key: "page-github-integration",
+    group: "Pages",
+    title: "GitHub connected tool",
+    purpose:
+      "GitHub's two identities, Your GitHub and the Opengeni app, each with one action, in production components.",
+    usedOn: "Capabilities > GitHub",
+    load: () => import("./page-github-integration"),
   },
 ];
 

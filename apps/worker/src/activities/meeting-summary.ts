@@ -1,9 +1,11 @@
 // The built-in meeting summary (docs/recordings.md, "Built-in summary"): once a meeting's
 // shown transcript is ready, Opengeni starts one ordinary chat that writes its
 // notes. It is the meeting owner's Only me chat (a workspace chat when the
-// meeting is shared), created like any automation's session, on a model the
-// workspace's shared Codex or Claude subscription accounts serve. With no such
-// model it does not start, so it never spends Opengeni credits or an API key.
+// meeting is shared), created like any automation's session, on a model a
+// subscription account serves: the workspace's shared accounts, and for an
+// Only me meeting also the owner's own accounts, which their own message in
+// that chat could use. With no such model it does not start, so it never
+// spends Opengeni credits or an API key.
 import { resolveTurnExecutionPolicyV1, type Settings } from "@opengeni/config";
 import {
   isEuResidency,
@@ -33,6 +35,7 @@ import {
   MEETING_SUMMARY_TOOLS,
   meetingSummaryCandidate,
   requireWorkspace,
+  chargeBillingOrigin,
 } from "@opengeni/db";
 import type { ControlActivityServices } from "./types";
 
@@ -82,7 +85,8 @@ export function meetingSummaryModel(input: {
 /**
  * Start the summary for one completed transcript version, at most once: the
  * session is keyed by the version. Re-running a transcript starts another
- * only while the meeting still has no notes.
+ * while the meeting has no notes, or to write again the notes an earlier
+ * summary wrote that nobody has touched since.
  */
 export async function startMeetingSummary(
   service: ControlActivityServices,
@@ -101,13 +105,16 @@ export async function startMeetingSummary(
     await resolveCatalogSettings(service.db, service.catalogSourceSettings ?? service.settings)
   ).settings;
   const workspaceSettings = (await requireWorkspace(service.db, input.workspaceId)).settings;
-  // The same choice as a new chat, as a service would make it: shared
-  // subscription pools only, never a person's own account.
+  // The same choice as a new chat. An Only me meeting's chat is the owner's
+  // own and its turn runs for them, so it chooses as the owner would, their
+  // own accounts included. A shared meeting's chat is no one person's: it
+  // chooses as a service, on shared accounts only.
   const selections = resolveWorkspaceModelSelection(
     await loadWorkspaceModelSelectionInput(service.db, settings, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
-      subjectId: MEETING_SUMMARY_SUBJECT_ID,
+      subjectId:
+        recording.visibility === "private" ? recording.ownerSubjectId : MEETING_SUMMARY_SUBJECT_ID,
     }),
   );
   const chatDefault = await resolveDefaultSessionModelForSelections(service.db, {
@@ -148,12 +155,19 @@ export async function startMeetingSummary(
 
   const instructions =
     "Write the notes for exactly the meeting in the first message, as it asks, then stop.";
-  // Off everything but reading this workspace's meetings.
+  // Off everything but reading this workspace's meetings, plus privacy_facts:
+  // the owner can keep talking in this chat and may ask how it is processed.
   const agent = resolveSessionAgentConfigForCreate({
     settings,
     creator: "automation",
     request: {
-      capabilities: { from: "none", knowledge: true, humanInput: false, skills: false },
+      capabilities: {
+        from: "none",
+        knowledge: true,
+        humanInput: false,
+        skills: false,
+        privacyFacts: true,
+      },
     },
     instructions,
     workspaceSettings,
@@ -189,8 +203,14 @@ export async function startMeetingSummary(
     workspaceId: input.workspaceId,
     visibility: recording.visibility === "private" ? "user_private" : "workspace_shared",
     meetingSummary: { recordingId: recording.id, ownerSubjectId: recording.ownerSubjectId },
-    initialMessage: meetingSummaryPrompt({ recordingId: recording.id, title: recording.title }),
+    initialMessage: meetingSummaryPrompt({
+      recordingId: recording.id,
+      title: recording.title,
+      replacesRevision: candidate.replacesRevision,
+      titleSource: recording.titleSource,
+    }),
     surface: "system",
+    billingOrigin: chargeBillingOrigin(),
     metrics: service.observability,
     resources: [],
     tools: written.tools,

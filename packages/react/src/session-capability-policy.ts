@@ -1,9 +1,10 @@
 import type {
   FirstPartyMcpToolName,
   CapabilityCatalogItem,
-  Session,
+  ChatSession as Session,
   UpdateSessionToolPolicyRequest,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { ConnectCardMessage } from "./connect-card-message";
 import { type OpenGeniText } from "./messages/runtime";
@@ -29,7 +30,7 @@ export function sessionCapabilityTools(item: SessionCapabilityToolSource) {
  * policies add only this reviewed capability, with the existing CAS fence. */
 export async function attachSessionCapability(
   t: OpenGeniText,
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   item: SessionCapabilityToolSource,
@@ -46,6 +47,19 @@ export async function attachSessionCapability(
   if (request) await client.updateSessionToolPolicy(workspaceId, sessionId, request);
 }
 
+/**
+ * Whether this chat already uses the capability, read from the session the
+ * same way adding it does: nothing left to add. Unknown (a default policy
+ * whose full selection isn't listed) reads as not yet.
+ */
+export function sessionUsesCapability(session: Session, item: SessionCapabilityToolSource) {
+  if (item.kind === "skill" || sessionCapabilityTools(item).length === 0) return true;
+  const policy = session.effectiveToolPolicy;
+  if (session.toolPolicy.mode === "workspace_default" && (!policy || policy.idsTruncated))
+    return false;
+  return sessionCapabilityChanges(session, item) === null;
+}
+
 function capabilityToolPolicyUpdate(
   t: OpenGeniText,
   session: Session,
@@ -53,15 +67,26 @@ function capabilityToolPolicyUpdate(
 ): UpdateSessionToolPolicyRequest | null {
   const tools = sessionCapabilityTools(item);
   if (item.kind === "skill" || tools.length === 0) return null;
+  if (session.toolPolicy.mode === "workspace_default") {
+    const policy = session.effectiveToolPolicy;
+    if (!policy || policy.idsTruncated)
+      throw new ConnectCardMessage(t("sessionCapabilityPolicy.connectedButTheFullSession"));
+  }
+  return sessionCapabilityChanges(session, item);
+}
+
+function sessionCapabilityChanges(
+  session: Session,
+  item: SessionCapabilityToolSource,
+): UpdateSessionToolPolicyRequest | null {
+  const tools = sessionCapabilityTools(item);
   // Session.tools includes mandatory runtime servers, which must never be
   // echoed into the human's explicit selection.
   let existing = session.tools.filter(
     (tool) => !session.effectiveToolPolicy?.mandatoryIds?.includes(tool.id),
   );
   if (session.toolPolicy.mode === "workspace_default") {
-    const policy = session.effectiveToolPolicy;
-    if (!policy || policy.idsTruncated)
-      throw new ConnectCardMessage(t("sessionCapabilityPolicy.connectedButTheFullSession"));
+    const policy = session.effectiveToolPolicy!;
     // A workspace may choose a restricted default instead of all enabled servers.
     // Preserve that exact selection if this connection needs an explicit addition.
     // selectedIds contains only explicit additions, and is normally empty for
@@ -115,7 +140,7 @@ export type SessionCapabilityAccessPlan = {
 
 export async function prepareSessionCapabilityAccess(
   t: OpenGeniText,
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   item: CapabilityCatalogItem,
@@ -156,7 +181,7 @@ export async function prepareSessionCapabilityAccess(
  * claim success or roll back another person's edits. Prepare a new review. */
 export async function applySessionCapabilityAccess(
   t: OpenGeniText,
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   plan: SessionCapabilityAccessPlan,
   stillCurrent: () => boolean = () => true,
 ): Promise<void> {
@@ -197,7 +222,7 @@ export async function applySessionCapabilityAccess(
  * then let the agent continue the request that asked for this connection. */
 export async function completeSessionCapabilityOAuth(
   t: OpenGeniText,
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   capabilityId: string | null,
@@ -221,7 +246,7 @@ export async function completeSessionCapabilityOAuth(
  * person just finished, so it is swallowed. Call only on verified success.
  */
 export function continueAfterCapabilitySetup(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   capabilityId: string,

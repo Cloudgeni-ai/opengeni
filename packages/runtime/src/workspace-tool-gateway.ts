@@ -6,6 +6,11 @@
 export {
   // A connection that cannot serve an approved call; nothing reached the provider.
   ConnectionApprovalPreflightError,
+  // A server that could not be reached / a request that provably never left.
+  isMcpRequestNotSentError,
+  isMcpServerUnreachableError,
+  // The access a first-party bridge's tool needs beyond an account's grants.
+  mcpToolScopeNeed,
   prepareAgentTools as prepareWorkspaceToolGatewayTools,
   type LocalMcpServerRegistration,
   type PreparedAgentTools as PreparedWorkspaceToolGatewayTools,
@@ -15,6 +20,10 @@ export {
   // gateway must derive it exactly as model execution does.
   sessionMcpApprovalConnectionId,
 } from "./index";
+// A call that needs one of the account's values chosen; nothing was sent.
+export { isMcpAccountParameterChoiceError } from "./mcp-account-parameters";
+// A server's namespace: the `server` in its tools' `<server>__<tool>` names.
+export { mcpServerNamespace } from "./mcp-model-tool-name";
 // Execution-time `{{secret:…}}` argument resolution for gateway tool calls;
 // the same resolver model execution applies after approval.
 export {

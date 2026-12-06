@@ -3,6 +3,12 @@ export type SubscriptionCorePoolAccount = {
   allowedModelIds?: string[] | null;
   /** Organization list only: who the account reaches. */
   reach?: import("./administration").SubscriptionCoreConnectionReach;
+  /**
+   * The workspace whose own account this is, or null for the organization's
+   * and personal accounts. In another workspace's list it was shared there
+   * by its owner (D-52), and that workspace can only remove it.
+   */
+  ownerWorkspaceId?: string | null;
   id: string;
   scope: "workspace" | "user" | "organization";
   providerAccountId: string | null;
@@ -16,6 +22,11 @@ export type SubscriptionCorePoolAccount = {
   allocatorUpdatedAt: Date | null;
   expiresAt: Date | null;
   lastRefreshAt: Date | null;
+  /**
+   * When the account was last signed in (connected or reconnected), which
+   * bounds how long the provider keeps accepting it. Null when unknown.
+   */
+  signedInAt: Date | null;
   lastError: string | null;
   quotaUsedPercent: number | null;
   quotaResetAt: Date | null;

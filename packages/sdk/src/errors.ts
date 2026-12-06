@@ -11,6 +11,22 @@ import {
  */
 export const OPENGENI_MAINTENANCE_ERROR_CODE = "maintenance";
 
+/**
+ * `OpenGeniApiError.details.code` when this deployment can never deliver a
+ * native app's push registration (`registerNativePushDevice`): it doesn't list
+ * the app's bundle identifier or package name, or it has no push credentials
+ * for the platform. Retrying won't help. Same value as the contracts export,
+ * kept here so this module stays free of the contracts root (and zod).
+ */
+export const NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE = "native_push_unavailable";
+
+/** Was this push registration refused because the deployment can't push to the app? */
+export function isNativePushUnavailableError(error: unknown): error is OpenGeniApiError {
+  return (
+    error instanceof OpenGeniApiError && error.details?.code === NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE
+  );
+}
+
 /** Error for a non-2xx Opengeni API response. */
 export class OpenGeniApiError extends Error {
   readonly status: number;
@@ -216,6 +232,26 @@ export function sessionUsageLimitNotConfirmed(
   );
 }
 
+/** Whether the committed state is the limit and recurring window that were requested. */
+export function sessionUsageLimitConfirmed(
+  request: {
+    limitMicros: number | null;
+    window?: { period: "day"; timeZone: string } | null | undefined;
+  },
+  committed: {
+    limitMicros: number | null;
+    window?: { period: "day"; timeZone: string } | undefined;
+  },
+): boolean {
+  if (committed.limitMicros !== request.limitMicros) return false;
+  if (request.window === undefined) return true;
+  if (request.window === null) return committed.window === undefined;
+  return (
+    committed.window?.period === request.window.period &&
+    committed.window.timeZone === request.window.timeZone
+  );
+}
+
 /** Parse a session usage limit refusal from an API error envelope body. */
 export function sessionUsageLimitReachedFields(
   body: string,
@@ -303,6 +339,23 @@ export function isMaintenanceError(error: unknown): boolean {
   );
 }
 
+/**
+ * Stable `details.code` of the 403 for approving an action that runs on
+ * another person's own (Only me) login: only that person, through their own
+ * session, personal API key or `asUser` token, can approve it. Anyone who can
+ * control the chat may still decline it. The message names who can approve.
+ */
+export const APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE = "APPROVAL_REQUIRES_ACCOUNT_OWNER";
+
+/** True when an approval was refused because only the account's owner can approve it. */
+export function isApprovalRequiresAccountOwnerError(error: unknown): error is OpenGeniApiError {
+  return (
+    error instanceof OpenGeniApiError &&
+    error.status === 403 &&
+    error.details?.code === APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE
+  );
+}
+
 function decodeApiErrorBody(body: string): {
   code: string | undefined;
   message: string | undefined;
@@ -365,9 +418,16 @@ function decodeApiErrorBody(body: string): {
   }
 }
 
+const PUBLIC_BILLING_ACTIONS: ReadonlySet<string> = new Set([
+  "upgrade",
+  "add_credits",
+  "upgrade_plan",
+]);
+
 function boundedApiDetails(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const entries = Object.entries(value as Record<string, unknown>).slice(0, 16);
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record).slice(0, 16);
   const details: Record<string, unknown> = {};
   for (const [key, entry] of entries) {
     if (!/^[a-zA-Z][\w.-]{0,63}$/.test(key)) continue;
@@ -376,15 +436,35 @@ function boundedApiDetails(value: unknown): Record<string, unknown> | undefined 
       if (bounded !== undefined) details[key] = bounded;
     } else if (typeof entry === "number" || typeof entry === "boolean" || entry === null) {
       details[key] = entry;
+    } else if (Array.isArray(entry) && entry.every((item) => typeof item === "string")) {
+      // A short list of names (repositories, allowed modes), each bounded.
+      details[key] = entry
+        .slice(0, 16)
+        .map((item) => boundedApiField(item))
+        .filter((item): item is string => item !== undefined);
+    } else if (
+      key === "current" &&
+      record.reason === "model_settings_mismatch" &&
+      typeof entry === "object" &&
+      !Array.isArray(entry)
+    ) {
+      const current = entry as Record<string, unknown>;
+      const model = boundedApiField(current.model);
+      const reasoningEffort = boundedApiField(current.reasoningEffort);
+      const latencyMode = boundedApiField(current.latencyMode);
+      if (model && reasoningEffort && latencyMode) {
+        details.current = { model, reasoningEffort, latencyMode };
+      }
     } else if (
       key === "action" &&
       typeof entry === "object" &&
       !Array.isArray(entry) &&
-      (entry as Record<string, unknown>).type === "upgrade" &&
+      PUBLIC_BILLING_ACTIONS.has(String((entry as Record<string, unknown>).type)) &&
       (entry as Record<string, unknown>).href === "/billing"
     ) {
-      // Preserve the bounded public seat-limit action, not arbitrary nested data.
-      details.action = { type: "upgrade", href: "/billing" };
+      // Preserve the bounded public billing actions (seat limit, Add credits,
+      // Upgrade to Pro), not arbitrary nested data.
+      details.action = { type: String((entry as Record<string, unknown>).type), href: "/billing" };
     }
   }
   return Object.keys(details).length > 0 ? details : undefined;
@@ -455,25 +535,52 @@ export function formatErrorMessage(
     ) {
       message = "Private conversations are unavailable. Ask an administrator to enable them.";
     } else if (error.details?.code === "not_available_for_viewer") {
-      message = "This Site's assistant is not available for this viewer.";
+      message = "This app's assistant is not available for this viewer.";
     } else if (error.details?.code === "site_budget_exhausted") {
-      message = "This Site's assistant has reached its usage limit for now.";
+      message = "This app's assistant has reached its usage limit for now.";
     } else if (error.details?.code === "site_budget_busy") {
-      message = "This Site's assistant is busy. Try again in a moment.";
+      message = "This app's assistant is busy. Try again in a moment.";
     } else if (error.details?.code === "site_platform_brake_engaged") {
-      message = "This Site's assistant is paused for visitors right now.";
+      message = "This app's assistant is paused for visitors right now.";
     } else if (error.code === "allowance_exhausted") {
       message = "Usage limit reached. Wait for the reset or ask an administrator for more usage.";
     } else if (error.code === "seat_limit_reached") {
-      message = "Your organization has reached its seat limit. Upgrade the plan to add people.";
+      // The refusal names the one plan that adds the seat when the server knows it.
+      const label = error.details?.upgradePlanLabel;
+      const named = typeof label === "string" && label.trim() ? label.trim() : null;
+      message =
+        error.details?.askOwner === true
+          ? !named
+            ? "This organization is full. Ask an organization owner to upgrade."
+            : error.details?.upgradePlan === "enterprise"
+              ? `Ask an organization owner about ${named}.`
+              : `Ask an organization owner to upgrade to ${named}.`
+          : !named
+            ? "Your organization has reached its seat limit. Upgrade the plan to add people."
+            : error.details?.upgradePlan === "enterprise"
+              ? `Talk to us about ${named} to add more people.`
+              : `Upgrade to ${named} to add more people.`;
     } else if (error instanceof OpenGeniSessionListCursorError) {
       message = "The conversation list changed. Refresh and try again.";
     } else if (error.status === 401) {
       message = "Sign in to continue.";
+    } else if (error.details?.code === "subscription_api_unavailable") {
+      message =
+        "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.";
     } else if (error.status === 403) {
       message = "You don’t have permission to do that.";
     } else if (error.status === 404) {
       message = "The requested item is unavailable.";
+    } else if (error.details?.code === "api_credits_required") {
+      message = "API usage uses credits, not your plan credit. Add credits to continue.";
+    } else if (error.details?.code === "byok_paid_credit_required") {
+      message =
+        error.details?.action &&
+        (error.details.action as { type?: unknown }).type === "upgrade_plan"
+          ? "Upgrade to Pro to use your own key."
+          : "Add credits to use your own key.";
+    } else if (error.details?.code === "subscription_plan_required") {
+      message = "Upgrade to Pro to use your own subscription.";
     } else if (error.status === 402 || error.code === "payment_required") {
       message = "There are not enough credits to continue.";
     } else if (error.status === 429 || error.code === "rate_limited") {
@@ -495,7 +602,12 @@ export function formatErrorMessage(
     } else {
       message = fallback;
     }
-    return error.correlationId ? `${message} Reference: ${error.correlationId}.` : message;
+    // A refusal the person can act on (a 4xx) is only what to do; the request
+    // reference is for support, so it stays with unexpected failures.
+    const expected = error.status >= 400 && error.status < 500 && !error.outcomeUnknown;
+    return error.correlationId && !expected
+      ? `${message} Reference: ${error.correlationId}.`
+      : message;
   }
   if (
     error instanceof OpenGeniSecureContextRequiredError ||

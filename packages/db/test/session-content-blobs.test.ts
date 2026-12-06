@@ -240,6 +240,21 @@ describe("session content blobs in PostgreSQL", () => {
     expect(stored!.snapshot.providerRequest?.body).toBeNull();
   });
 
+  test("a string that is itself JSON round-trips as the same text", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    // A body short enough to be one chunk is a whole JSON document; it must
+    // come back as the text that was sent, not as the object it spells.
+    const body = JSON.stringify({ model: "claude", system: [{ type: "text", text: "hi" }] });
+    expect(chunkTextByContent(body)).toEqual([body]);
+    const snapshot = { ...snapshotFixture(1, body), instructions: '{"looks":"like json"}' };
+    await persistModelContextSnapshot(client.db, { ...scope, snapshot });
+    const read = (await getLatestSessionModelContext(client.db, scope)).snapshot;
+    expect(read?.providerRequest?.body).toBe(body);
+    expect(read?.instructions).toBe('{"looks":"like json"}');
+    expect(read).toEqual(snapshot);
+  });
+
   test("legacy inline snapshots remain readable", async () => {
     if (!available) return;
     const scope = await fixture();
@@ -301,6 +316,39 @@ describe("session content blobs in PostgreSQL", () => {
     );
     expect(stored!.catalog.entries).toEqual([]);
     expect(stored!.contentRefs?.entries).toHaveLength(3);
+  });
+
+  test("a fresh tool catalog persist does not read its entries back", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const catalog = createAttemptToolEnvironment({
+      scope,
+      generation: 1,
+      createdAt: new Date("2026-10-08T12:00:00.000Z"),
+      definitions: ["search", "fetch"].map((toolName) => ({
+        identity: { serverId: "docs", toolName },
+        modelName: `docs__${toolName}`,
+        description: `Run ${toolName}`,
+        inputSchema: { type: "object", additionalProperties: true },
+        source: "docs" as const,
+        approval: "none" as const,
+        execute: async () => ({ content: [] }),
+      })),
+    }).catalog;
+    const driver = (client.db as unknown as { $client: { options: { debug?: unknown } } }).$client;
+    const queries: string[] = [];
+    const previous = driver.options.debug;
+    driver.options.debug = (_connection: number, query: string) => queries.push(query);
+    try {
+      expect(await persistAttemptToolCatalog(client.db, catalog)).toEqual(catalog);
+    } finally {
+      driver.options.debug = previous;
+    }
+    // Startup path: write the blobs and the row, never select blob values back.
+    expect(queries.filter((query) => /select[\s\S]*"value"/i.test(query))).toEqual([]);
+    // A replay of the same catalog still loads and verifies the stored row.
+    expect(await persistAttemptToolCatalog(client.db, catalog)).toEqual(catalog);
+    expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
   });
 
   test("blobs are invisible outside their workspace", async () => {

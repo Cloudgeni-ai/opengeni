@@ -181,6 +181,18 @@ folder, so the connections and registration are unchanged: no new enrollment
 and no new machine. Actions such as turning computer use off wait for a move
 in progress, so they apply to the agent as it then is.
 
+Turning it on in another workspace first tries the connection this computer
+already has: the host's `allowAgents` (normally `allowAgentsOnComputer` from
+`@opengeni/sdk/this-computer`) lets the person's agents use it there. When
+that workspace doesn't list the connection as the person's own, it throws
+`ComputerNotListedError` (`code: "computer_not_listed"`), an expected answer,
+and the computer is set up as new for that workspace. Only that error does so;
+any other failure is reported and never turns into a second enrollment of the
+same computer. A host that calls `allowAgentsOnComputer` on its server should
+pass the code on (for example as a `404` carrying it) instead of answering
+`500`, and rethrow it to `@opengeni/agent-host` with the same `code`;
+`isComputerNotListedError` recognizes either form.
+
 The computer never has two agents or none:
 
 - The helper must keep running, with the same process, for the whole settle
@@ -520,8 +532,8 @@ with the workspace's voice input and kept like any dictation.
   xdotool on X11 and wtype or ydotool on Wayland, and only copies without
   them.
 - **Failures keep the speech.** A failed transcription shows Retry; Dismiss
-  or Escape keeps anything longer than a few seconds as a saved dictation
-  that the composer offers later.
+  keeps anything longer than a few seconds as a saved dictation that the
+  composer offers later.
 - **History, replay and transcribing again.** The last 50 dictations are kept
   on the computer with their speech (`dictation.json` and
   `dictation-audio/`, readable only by the person, up to 32 MB each). The
@@ -530,8 +542,17 @@ with the workspace's voice input and kept like any dictation.
   transcribes it again, which uploads the kept speech as a new dictation and
   replaces the text. An optional retry shortcut does that for the last
   dictation and types the new text; an optional cancel shortcut works like
-  Escape. Cancel deletes the dictation; its speech, after the first few
+  the window's Cancel button. Escape is never taken: it belongs to the app
+  the person is typing in, and a stray press must not lose their speech.
+  Cancel deletes the dictation; its speech, after the first few
   seconds, stays only here, marked cancelled, to play or transcribe again.
+- **A model per shortcut.** Each shortcut can pick its own speech-to-text
+  model from the workspace's voice input models (`voiceInput.models` in the
+  client config), such as one for English and another for Norwegian. The
+  dictation recording names that provider and model, and is heard by
+  exactly it, never another provider. Without a pick, or where the signed-in
+  workspace doesn't offer the picked model, the workspace's voice input
+  model hears it.
 - **Vocabulary.** Names and terms the person lists (up to 100) go with every
   dictation as the recording's `keyterms`, and reach the voice input model
   when it takes them.

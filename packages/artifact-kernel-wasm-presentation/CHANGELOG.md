@@ -1,5 +1,125 @@
 # @opengeni/artifact-kernel-wasm-presentation
 
+## 6.45.1
+
+## 6.45.0
+
+## 6.44.0
+
+## 6.43.0
+
+## 6.42.1
+
+## 6.42.0
+
+## 6.41.0
+
+## 6.40.0
+
+## 6.39.0
+
+## 6.38.0
+
+## 6.37.3
+
+## 6.37.2
+
+## 6.37.1
+
+## 6.37.0
+
+## 6.36.0
+
+## 6.35.0
+
+## 6.34.0
+
+## 6.33.0
+
+## 6.32.0
+
+## 6.31.1
+
+## 6.31.0
+
+## 6.30.1
+
+## 6.30.0
+
+## 6.29.2
+
+## 6.29.1
+
+## 6.29.0
+
+## 6.28.0
+
+## 6.27.1
+
+## 6.27.0
+
+## 6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- e126cb5: Deleting a slide that has objects is now one atomic edit. The presentation kernel rejected a batch that deleted a slide's objects and then the slide with "unknown presentation slide", so the editor saved two separate edits. The kernel now applies such a batch, and the same for layouts and masters deleted together with their objects; a rejected batch also restores the deleted slide's hit-testing index. The editor deletes a slide and its objects in a single batch. Presentations edited this way need this kernel or newer, so don't roll the API back below this release.
+
+## 6.24.1
+
+## 6.24.0
+
+## 6.23.0
+
+## 6.22.0
+
+## 6.21.0
+
+## 6.20.1
+
+## 6.20.0
+
+## 6.19.0
+
+## 6.18.0
+
+## 6.17.0
+
+## 6.16.0
+
+## 6.15.0
+
+## 6.14.0
+
+## 6.13.0
+
+## 6.12.0
+
+## 6.11.0
+
+## 6.10.0
+
+## 6.9.0
+
+## 6.8.0
+
+## 6.7.0
+
+## 6.6.0
+
+## 6.5.1
+
+## 6.4.0
+
+## 6.3.1
+
+## 6.2.1
+
+## 6.1.1
+
+## 6.0.2
+
 ## 5.5.1
 
 ## 5.4.2

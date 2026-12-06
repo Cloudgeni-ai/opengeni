@@ -65,16 +65,18 @@ test("folders disclose four at a time independently of their cached pages", asyn
   expect(await defaultFolder.locator("a[data-session-row]").count()).toBe(4);
   expect(await bugfixes.getByText("Bugfix conversation 5").count()).toBe(0);
   for (let shown = 4; shown < 55; shown += 4) {
-    await bugfixes.getByRole("button", { name: /^Show \d+ more sessions in Bugfixes$/ }).click();
+    await bugfixes.getByRole("button", { name: /^Show \d+\smore sessions in Bugfixes$/ }).click();
     await bugfixes.getByText(`Bugfix conversation ${Math.min(shown + 4, 55)}`).waitFor();
   }
   await bugfixes.getByText("Bugfix conversation 55").waitFor();
   expect(await defaultFolder.locator("a[data-session-row]").count()).toBe(4);
   for (let shown = 4; shown < 65; shown += 4) {
     await defaultFolder
-      .getByRole("button", { name: /^Show \d+ more sessions in Default$/ })
+      .getByRole("button", { name: /^Show \d+\smore sessions in Default$/ })
       .click();
-    await defaultFolder.getByText(`Default conversation ${Math.min(shown + 4, 65)}`).waitFor();
+    await defaultFolder
+      .getByText(`Default conversation ${Math.min(shown + 4, 65)}`, { exact: true })
+      .waitFor();
   }
   await defaultFolder.getByText("Default conversation 65").waitFor();
   expect(await page.evaluate(() => (window as any).renameQa.pageCalls)).toEqual(
@@ -159,6 +161,11 @@ test("an off-page project keeps its first-page retry visible", async () => {
     // tab-scoped navigation memory and would otherwise be restored on reload.
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith("og.session.groupWindows:")) sessionStorage.removeItem(key);
+    }
+    // The first test collapsed Bugfixes, and collapsed projects are remembered
+    // across reloads; this test needs Bugfixes open.
+    for (const key of Object.keys(localStorage)) {
+      if (key.endsWith(":collapsed-sections")) localStorage.removeItem(key);
     }
     sessionStorage.setItem("rename-qa-fail-channel-page", "00000000-0000-4000-8000-000000000002");
   });

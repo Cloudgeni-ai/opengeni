@@ -5,7 +5,10 @@ import {
   MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION,
   MICROSOFT_TEAMS_INTEGRATION_DEFINITION,
   MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+  MICROSOFT_OUTLOOK_CONTACTS_INTEGRATION_DEFINITION,
   MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+  MICROSOFT_SHAREPOINT_INTEGRATION_DEFINITION,
+  integrationDefinitionById,
 } from "@opengeni/capabilities";
 import type { Settings } from "@opengeni/config";
 import {
@@ -21,7 +24,9 @@ import {
   createOrganizationApiKey,
   deleteWorkspace,
   listConnectionsMetadata,
+  listInstalledApiIntegrations,
   loadConnectionCredentialForBroker,
+  uninstallApiIntegration,
   type DbClient,
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
@@ -33,6 +38,10 @@ import postgres from "postgres";
 import { createApp } from "../src/app";
 import { requireAccessGrantAuthorization } from "@opengeni/core";
 import { requireWorkspaceToolGatewayAuthorization } from "../src/workspace-tool-gateway";
+import {
+  setCuratedConnectFinishRetryDelays,
+  stopCuratedConnectFinishRetries,
+} from "../src/integrations/curated-connect-finish";
 
 const DELEGATION_SECRET = "api-integration-provider-oauth-delegation";
 const STATE_SECRET = "api-integration-provider-oauth-state";
@@ -47,6 +56,9 @@ let settings: Settings;
 const workspaceIds: string[] = [];
 
 beforeAll(async () => {
+  // Callbacks that fall back keep trying in the background; tests that rely
+  // on the fallback state turn that on only where they exercise it.
+  setCuratedConnectFinishRetryDelays([]);
   const adminUrl = process.env.OPENGENI_API_INTEGRATION_PROVIDER_OAUTH_TEST_POSTGRES_ADMIN_URL;
   const appUrl = process.env.OPENGENI_API_INTEGRATION_PROVIDER_OAUTH_TEST_POSTGRES_APP_URL;
   if ((adminUrl && !appUrl) || (!adminUrl && appUrl)) {
@@ -93,6 +105,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  stopCuratedConnectFinishRetries();
+  setCuratedConnectFinishRetryDelays(null);
   for (const workspaceId of workspaceIds) {
     await deleteWorkspace(client.db, workspaceId).catch(() => undefined);
   }
@@ -138,6 +152,8 @@ type TokenPlan = {
 
 function providerFixture() {
   let sourceTitle = "OneDrive fixture";
+  let sourceAvailable = true;
+  let onSourceRead: (() => Promise<void>) | undefined;
   let beforeTokenReply: (() => Promise<void>) | undefined;
   const microsoftPlans: TokenPlan[] = [];
   const tokenRequests: Array<{
@@ -160,19 +176,25 @@ function providerFixture() {
         },
       });
     if (url.href === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.source.url) {
+      await onSourceRead?.();
+      if (!sourceAvailable) return new Response("unavailable", { status: 503 });
       return Response.json({
         openapi: "3.0.3",
         info: { title: sourceTitle, version: "1" },
         servers: [{ url: "https://graph.microsoft.com/v1.0" }],
         paths: {
-          "/me/drive/root/children": {
+          "/drives/{drive-id}/items/{driveItem-id}/children": {
             get: { operationId: "listFiles", responses: { "200": { description: "Files" } } },
           },
-          "/me/drive/items/{itemId}": {
+          "/me/joinedTeams": {
+            get: { operationId: "listJoinedTeams", responses: { "200": { description: "Teams" } } },
+          },
+          "/drives/{drive-id}/items/{driveItem-id}": {
             get: {
               operationId: "getFile",
               parameters: [
-                { name: "itemId", in: "path", required: true, schema: { type: "string" } },
+                { name: "drive-id", in: "path", required: true, schema: { type: "string" } },
+                { name: "driveItem-id", in: "path", required: true, schema: { type: "string" } },
               ],
               responses: { "200": { description: "File" } },
             },
@@ -218,6 +240,14 @@ function providerFixture() {
     setSourceTitle(value: string) {
       sourceTitle = value;
     },
+    /** The provider's API description cannot be read (the callback then saves only the account). */
+    setSourceAvailable(value: boolean) {
+      sourceAvailable = value;
+    },
+    /** Runs whenever the provider's API description is read. */
+    setOnSourceRead(hook: (() => Promise<void>) | undefined) {
+      onSourceRead = hook;
+    },
     setBeforeTokenReply(hook: (() => Promise<void>) | undefined) {
       beforeTokenReply = hook;
     },
@@ -243,6 +273,13 @@ function testApp(fixture: ReturnType<typeof providerFixture>) {
     managedAuth: null,
     apiIntegrationOAuthFetch: fixture.fetch,
     apiIntegrationSourceFetch: fixture.fetch,
+    // The fixture serves a changing document at each definition's own source URL.
+    apiIntegrationDefinitionLookup: (definitionId: string) => {
+      const definition = integrationDefinitionById(definitionId);
+      if (definition?.source.kind !== "openapi") return definition;
+      const { pinned: _pinned, ...source } = definition.source;
+      return { ...definition, source };
+    },
   } as never);
 }
 
@@ -512,8 +549,6 @@ describe("API Integration provider OAuth", () => {
     for (const suffix of [
       "connections/slack-bot/install",
       "connections/fiken/oauth/start",
-      "connections/google-drive/install",
-      "connections/atlassian/install",
       "connections/github/oauth/start",
       "connections/example/github/reconnect",
     ]) {
@@ -618,7 +653,11 @@ describe("API Integration provider OAuth", () => {
     expect(replayBegin.status).toBe(200);
     expect(await replayBegin.json()).toEqual(attempt);
     const secondState = new URL(attempt.nextAction.url).searchParams.get("state")!;
+    // The reviewed tools cannot be read during the callback: it saves the
+    // account and leaves the install step to the app, as before.
+    fixture.setSourceAvailable(false);
     const completed = await callback(fixture, secondState);
+    fixture.setSourceAvailable(true);
     expect(completed.headers.get("location")).toBe(returnUrl);
     const exchanges = fixture.tokenRequests.length;
     expect((await callback(fixture, secondState)).headers.get("location")).toBe(returnUrl);
@@ -648,7 +687,9 @@ describe("API Integration provider OAuth", () => {
     expect(previewResponse.status).toBe(200);
     const preview = await previewResponse.json();
     expect(preview.state).toBe("preview");
-    expect(preview.nextAction.operations).toHaveLength(2);
+    // The fixture backs three reviewed tools (its item read also backs the read
+    // by path), and the definition adds its three generic path tools.
+    expect(preview.nextAction.operations).toHaveLength(6);
     const installInput = {
       expectedRevision: 3,
       idempotencyKey: crypto.randomUUID(),
@@ -1240,7 +1281,9 @@ describe("API Integration provider OAuth", () => {
       [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     };
     const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
-    const connectAndPreview = async (
+    // Begin and sign in. The callback finishes setup by itself when the
+    // person who started it could have installed the tools.
+    const connect = async (
       input: Record<string, unknown>,
       requestHeaders: Record<string, string> = headers,
     ) => {
@@ -1262,6 +1305,16 @@ describe("API Integration provider OAuth", () => {
       const attempt = await begun.json();
       const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
       await callback(fixture, state);
+      const current = await (
+        await app.request(`${base}/${attempt.id}`, { headers: requestHeaders })
+      ).json();
+      return { attempt, current };
+    };
+    // The manual step the app takes when the callback could not finish.
+    const previewAndInstall = async (
+      attempt: { id: string },
+      requestHeaders: Record<string, string> = headers,
+    ) => {
       const advance = (body: unknown) =>
         app.request(`${base}/${attempt.id}/advance`, {
           method: "POST",
@@ -1277,34 +1330,32 @@ describe("API Integration provider OAuth", () => {
       ).json();
       if (preview.state !== "preview")
         throw new Error(`preview failed: ${JSON.stringify(preview)}`);
-      return {
-        attempt,
-        install: () =>
-          advance({
-            expectedRevision: preview.revision,
-            idempotencyKey: crypto.randomUUID(),
-            action: {
-              type: "install",
-              previewId: preview.nextAction.previewId,
-              contentHash: preview.nextAction.contentHash,
-              operationIds: preview.nextAction.operations.map(
-                (operation: { id: string }) => operation.id,
-              ),
-            },
-          }),
-      };
+      return advance({
+        expectedRevision: preview.revision,
+        idempotencyKey: crypto.randomUUID(),
+        action: {
+          type: "install",
+          previewId: preview.nextAction.previewId,
+          contentHash: preview.nextAction.contentHash,
+          operationIds: preview.nextAction.operations.map(
+            (operation: { id: string }) => operation.id,
+          ),
+        },
+      });
     };
+    const instances = () =>
+      listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId);
 
     // Their own account, in a fresh instance named after the attempt.
-    const own = await connectAndPreview({ ownership: "personal" });
+    const own = await connect({ ownership: "personal" });
     expect(own.attempt.installationTarget).toEqual({
       instanceKey: `account-${own.attempt.id}`,
       displayName: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.name,
     });
-    const installed = await own.install();
-    expect(installed.status).toBe(200);
-    expect(await installed.json()).toMatchObject({
+    expect(own.current).toMatchObject({
+      revision: 2,
       state: "complete",
+      credentialsCommitted: true,
       integrationInstalled: true,
     });
 
@@ -1317,13 +1368,8 @@ describe("API Integration provider OAuth", () => {
         "workspace:read",
       ]),
     };
-    const narrow = await connectAndPreview({ ownership: "personal" }, narrowHeaders);
-    const narrowInstalled = await narrow.install();
-    expect(narrowInstalled.status).toBe(200);
-    expect(await narrowInstalled.json()).toMatchObject({
-      state: "complete",
-      integrationInstalled: true,
-    });
+    const narrow = await connect({ ownership: "personal" }, narrowHeaders);
+    expect(narrow.current).toMatchObject({ state: "complete", integrationInstalled: true });
     // ...but never a workspace account.
     fixture.microsoftPlans.length = 0;
     const narrowShared = await app.request(base, {
@@ -1338,20 +1384,601 @@ describe("API Integration provider OAuth", () => {
     });
     expect(narrowShared.status).toBe(403);
 
-    // A workspace account is integration management.
-    const workspaceOwned = await connectAndPreview({ ownership: "workspace" });
-    const sharedInstall = await workspaceOwned.install();
-    expect(sharedInstall.status).toBe(403);
-    expect(await sharedInstall.text()).toContain("capabilities:manage");
-
-    // So is binding an instance this account is not already bound to.
-    const other = await connectAndPreview({
-      ownership: "personal",
-      installationTarget: { instanceKey: "account-someone-else", displayName: "OneDrive" },
+    // A member (connections:write) adds a workspace account integration too.
+    const before = new Set((await instances()).map((instance) => instance.instanceKey));
+    const workspaceOwned = await connect({ ownership: "workspace" });
+    expect(workspaceOwned.current).toMatchObject({
+      state: "complete",
+      integrationInstalled: true,
     });
-    const otherInstall = await other.install();
+    // ...but a member's add is create only: binding an instance that is
+    // already set up (here the workspace one) stays integration management.
+    // The callback cannot finish it and keeps the account; the manual install
+    // is refused.
+    const sharedInstance = (await instances()).find(
+      (instance) => !before.has(instance.instanceKey),
+    );
+    expect(sharedInstance).toBeDefined();
+    const rebind = await connect({
+      ownership: "personal",
+      installationTarget: {
+        instanceKey: sharedInstance!.instanceKey,
+        displayName: "OneDrive",
+      },
+    });
+    expect(rebind.current).toMatchObject({
+      state: "connected_but_incomplete",
+      credentialsCommitted: true,
+      integrationInstalled: false,
+    });
+    const rebound = await previewAndInstall(rebind.attempt);
+    expect(rebound.status).toBe(403);
+    expect(await rebound.text()).toContain("Only an admin can change it");
+    expect(
+      (await instances()).find((instance) => instance.instanceKey === sharedInstance!.instanceKey)
+        ?.connectionRef?.connectionId,
+    ).toBe(sharedInstance!.connectionRef?.connectionId);
+
+    // Binding an instance this account is not already bound to is adding an
+    // integration, which the narrow "connect my own account" permission is not:
+    // the callback never finishes it with the person's wider membership rights.
+    const other = await connect(
+      {
+        ownership: "personal",
+        installationTarget: { instanceKey: "account-someone-else", displayName: "OneDrive" },
+      },
+      narrowHeaders,
+    );
+    expect(other.current).toMatchObject({
+      state: "connected_but_incomplete",
+      integrationInstalled: false,
+    });
+    expect(
+      (await instances()).some((instance) => instance.instanceKey === "account-someone-else"),
+    ).toBe(false);
+    const otherInstall = await previewAndInstall(other.attempt, narrowHeaders);
     expect(otherInstall.status).toBe(403);
-    expect(await otherInstall.text()).toContain("capabilities:manage");
+    expect(await otherInstall.text()).toContain("connections:write");
+  }, 60_000);
+
+  // Regression: installing a newer revision moves every instance of the
+  // integration, including other people's personal ones whose Connections the
+  // installer cannot see. That once failed the install step with a 500 and
+  // left the attempt refusing further advances as in flight.
+  test("a person's install of a newer revision through the preview step moves another person's personal instance", async () => {
+    if (!available) return;
+    // Two people in one workspace.
+    const ids = { account: crypto.randomUUID(), workspace: crypto.randomUUID() };
+    const join = async (subjectId: string) => {
+      const access = await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `provider-oauth-account-${ids.account}`,
+        accountName: "Provider OAuth account",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `provider-oauth-workspace-${ids.workspace}`,
+        workspaceName: "Provider OAuth workspace",
+        subjectId,
+      });
+      const grant = access.workspaceGrants[0]!;
+      return { accountId: grant.accountId, workspaceId: grant.workspaceId, subjectId };
+    };
+    const workspace = await join(`user:provider-oauth-${crypto.randomUUID()}`);
+    workspaceIds.push(workspace.workspaceId);
+    const laterSubjectId = `user:provider-oauth-later-${crypto.randomUUID()}`;
+    expect((await join(laterSubjectId)).workspaceId).toBe(workspace.workspaceId);
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    const headersFor = async (subjectId: string) => ({
+      authorization: await bearer({ ...workspace, subjectId }),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    });
+    const connect = async (headers: Record<string, string>) => {
+      fixture.microsoftPlans.push({
+        scopes: [...MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.scopes],
+        refreshToken: "microsoft-refresh-token",
+      });
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/chat",
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      if (begun.status !== 200) throw new Error(`begin failed: ${await begun.text()}`);
+      const attempt = await begun.json();
+      await callback(fixture, new URL(attempt.nextAction.url).searchParams.get("state")!);
+      return attempt as { id: string };
+    };
+
+    // The first person connects their own account; the callback installs it.
+    const earlierHeaders = await headersFor(workspace.subjectId);
+    await connect(earlierHeaders);
+    const [earlier] = await listInstalledApiIntegrations(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(earlier).toBeDefined();
+
+    // The provider's description changes, so the next install is a newer
+    // revision. The second person's callback cannot read it, so the app
+    // takes the preview step.
+    fixture.setSourceTitle("Updated OneDrive fixture");
+    fixture.setMicrosoftPrincipalId("microsoft-principal-2");
+    const laterHeaders = await headersFor(laterSubjectId);
+    fixture.setSourceAvailable(false);
+    const attempt = await connect(laterHeaders);
+    const advance = (body: unknown) =>
+      app.request(`${base}/${attempt.id}/advance`, {
+        method: "POST",
+        headers: laterHeaders,
+        body: JSON.stringify(body),
+      });
+    // While the description is unreadable the preview fails; the attempt
+    // stays ready to advance again rather than refused as in flight.
+    const failed = await advance({
+      expectedRevision: 2,
+      idempotencyKey: crypto.randomUUID(),
+      action: { type: "retry" },
+    });
+    const afterFailure = await (
+      await app.request(`${base}/${attempt.id}`, { headers: laterHeaders })
+    ).json();
+    expect(failed.status).toBe(422);
+    expect(afterFailure).toMatchObject({
+      revision: 2,
+      state: "connected_but_incomplete",
+      credentialsCommitted: true,
+      integrationInstalled: false,
+    });
+    fixture.setSourceAvailable(true);
+    const preview = await (
+      await advance({
+        expectedRevision: afterFailure.revision,
+        idempotencyKey: crypto.randomUUID(),
+        action: { type: "retry" },
+      })
+    ).json();
+    if (preview.state !== "preview")
+      throw new Error(
+        `preview failed after ${failed.status}: ${JSON.stringify(preview)} ${JSON.stringify(afterFailure)}`,
+      );
+    const installed = await advance({
+      expectedRevision: preview.revision,
+      idempotencyKey: crypto.randomUUID(),
+      action: {
+        type: "install",
+        previewId: preview.nextAction.previewId,
+        contentHash: preview.nextAction.contentHash,
+        operationIds: preview.nextAction.operations.map(
+          (operation: { id: string }) => operation.id,
+        ),
+      },
+    });
+    expect(installed.status).toBe(200);
+    expect(await installed.json()).toMatchObject({
+      state: "complete",
+      credentialsCommitted: true,
+      integrationInstalled: true,
+    });
+
+    // Both people's instances now run the newer revision, each still bound to
+    // its own person's Connection.
+    const [laterInstance] = await listInstalledApiIntegrations(
+      client.db,
+      workspace.workspaceId,
+      laterSubjectId,
+    );
+    const [earlierInstance] = await listInstalledApiIntegrations(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(laterInstance!.revision.id).not.toBe(earlier!.revision.id);
+    expect(earlierInstance).toMatchObject({
+      instanceId: earlier!.instanceId,
+      revision: expect.objectContaining({ id: laterInstance!.revision.id }),
+      connectionRef: expect.objectContaining({
+        connectionId: earlier!.connectionRef!.connectionId,
+      }),
+      connectionStatus: "active",
+    });
+    expect(laterInstance!.connectionRef!.connectionId).not.toBe(
+      earlier!.connectionRef!.connectionId,
+    );
+  }, 60_000);
+
+  test("a built-in integration finishes setup in its callback, with no step left for the app", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        idempotencyKey: crypto.randomUUID(),
+        installationTarget: { instanceKey: "account-sharepoint", displayName: "OneDrive" },
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const attempt = await begun.json();
+    expect(attempt.state).toBe("requires_user_action");
+    // The person signs in and the browser comes back; the app that started
+    // setup is gone (dialog closed, page reloaded, desktop app quit). Nothing
+    // but the provider's redirect reaches the API.
+    const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+    const returned = await callback(fixture, state);
+    expect(returned.status).toBe(302);
+    expect(returned.headers.get("location")).toBe("https://host.example/capabilities");
+
+    const current = await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    expect(current).toMatchObject({
+      id: attempt.id,
+      revision: 2,
+      state: "complete",
+      credentialsCommitted: true,
+      integrationInstalled: true,
+      nextAction: { type: "none" },
+      account: { ownership: "personal", status: "connected", label: "Microsoft User" },
+    });
+    expect(current.error).toBeUndefined();
+    const installed = (await instances()).find(
+      (instance) => instance.instanceKey === "account-sharepoint",
+    );
+    expect(installed).toMatchObject({
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      displayName: "OneDrive",
+      connectionRef: { connectionId: current.account.id },
+    });
+    // Every reviewed tool, exactly as the app's automatic install chose.
+    expect(installed!.allowedTools).toHaveLength(6);
+    // Nothing is pending for the app to resume.
+    const pending = await (await app.request(base, { headers })).json();
+    expect(JSON.stringify(pending)).not.toContain(attempt.id);
+    // A replayed callback changes nothing.
+    expect((await callback(fixture, state)).headers.get("location")).toBe(
+      "https://host.example/capabilities",
+    );
+    expect(await (await app.request(`${base}/${attempt.id}`, { headers })).json()).toEqual(current);
+    expect(fixture.tokenRequests).toHaveLength(1);
+
+    function instances() {
+      return listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId);
+    }
+  }, 60_000);
+
+  async function beginBuiltIn(
+    fixture: ReturnType<typeof providerFixture>,
+    workspace: Awaited<ReturnType<typeof freshWorkspace>>,
+    instanceKey: string,
+    definition: { id: string; name: string } = MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION,
+  ) {
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: definition.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        idempotencyKey: crypto.randomUUID(),
+        installationTarget: {
+          instanceKey,
+          displayName:
+            definition.id === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id
+              ? "OneDrive"
+              : definition.name,
+        },
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const attempt = await begun.json();
+    const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+    const read = async (id = attempt.id) =>
+      await (await app.request(`${base}/${id}`, { headers })).json();
+    const installedFor = async () =>
+      (
+        await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+      ).find((instance) => instance.instanceKey === instanceKey);
+    return { app, headers, base, attempt, state, read, installedFor };
+  }
+
+  test("the callback reads the reviewed tools before its commit, holding no lock", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const setup = await beginBuiltIn(fixture, workspace, "account-before-commit");
+    // While the provider's API description is read (a network call that can
+    // take seconds), nothing may hold the attempt row or any other lock the
+    // commit takes: another transaction locks it without waiting. The read
+    // runs alongside the code exchange, whose own short transactions may
+    // still be settling, so the read waits until they are done; a transaction
+    // held across the read would never be done while the read is pending.
+    const lockedDuringRead: boolean[] = [];
+    fixture.setOnSourceRead(async () => {
+      const lockedNow = () =>
+        shared!.admin
+          .begin(async (sql) => {
+            await sql`select id from connect_attempts where id = ${setup.attempt.id}::uuid for update nowait`;
+            const open = await sql`select count(*)::int as count from pg_stat_activity
+              where datname = current_database() and pid <> pg_backend_pid()
+                and state like 'idle in transaction%'`;
+            return open[0]!.count > 0;
+          })
+          .catch(() => true);
+      let locked = await lockedNow();
+      for (let check = 0; locked && check < 60; check += 1) {
+        await Bun.sleep(50);
+        locked = await lockedNow();
+      }
+      lockedDuringRead.push(locked);
+    });
+    expect((await callback(fixture, setup.state)).status).toBe(302);
+    fixture.setOnSourceRead(undefined);
+    expect(lockedDuringRead).toEqual([false]);
+    expect(await setup.read()).toMatchObject({ state: "complete", integrationInstalled: true });
+  }, 60_000);
+
+  test("when the callback cannot read the tools, the server keeps trying and finishes alone", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const setup = await beginBuiltIn(fixture, workspace, "account-retried");
+    setCuratedConnectFinishRetryDelays([25, 25, 25, 25, 25, 25, 25, 25]);
+    try {
+      // The provider's description is down while the person signs in.
+      fixture.setSourceAvailable(false);
+      expect((await callback(fixture, setup.state)).status).toBe(302);
+      expect(await setup.read()).toMatchObject({ state: "connected_but_incomplete" });
+      expect(await setup.installedFor()).toBeUndefined();
+      // It comes back. Nobody opens the app; the server finishes on its own.
+      fixture.setSourceAvailable(true);
+      let current = await setup.read();
+      for (let wait = 0; wait < 100 && current.state !== "complete"; wait += 1) {
+        await Bun.sleep(50);
+        current = await setup.read();
+      }
+      expect(current).toMatchObject({
+        revision: 3,
+        state: "complete",
+        credentialsCommitted: true,
+        integrationInstalled: true,
+        nextAction: { type: "none" },
+      });
+      expect(await setup.installedFor()).toMatchObject({
+        definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+        connectionRef: { connectionId: current.account.id },
+      });
+    } finally {
+      fixture.setSourceAvailable(true);
+      stopCuratedConnectFinishRetries();
+      setCuratedConnectFinishRetryDelays([]);
+    }
+  }, 60_000);
+
+  test("a setup left with a saved account and no tools finishes when Capabilities opens, even after it expired", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const setup = await beginBuiltIn(fixture, workspace, "account-left-behind");
+    // Before this release: the account was saved and the person closed the
+    // dialog on "Finishing setup…", so its tools were never added. Its
+    // attempt has since passed its short expiry.
+    fixture.setSourceAvailable(false);
+    expect((await callback(fixture, setup.state)).status).toBe(302);
+    fixture.setSourceAvailable(true);
+    expect(await setup.read()).toMatchObject({ state: "connected_but_incomplete" });
+    const expiresAt = new Date(Date.now() - 60_000).toISOString();
+    // Time passes (the origin guard keeps the deadline fixed for the app).
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update connect_attempts set expires_at = ${expiresAt}::timestamptz,
+        projection = jsonb_set(projection, '{expiresAt}', to_jsonb(${expiresAt}::text))
+        where id = ${setup.attempt.id}::uuid`;
+    });
+    // Reading it now (as a reopened app would) marks it expired.
+    expect(await setup.read()).toMatchObject({ state: "expired", credentialsCommitted: true });
+    expect(await setup.installedFor()).toBeUndefined();
+    const finish = (authorization = setup.headers.authorization) =>
+      setup.app.request(`${setup.base}/finish`, {
+        method: "POST",
+        headers: { ...setup.headers, authorization },
+      });
+
+    // Someone without the right to add their own accounts finishes nothing.
+    const readOnly = await finish(
+      await bearer(workspace, "human_session", ["connections:read", "workspace:read"]),
+    );
+    expect(readOnly.status).toBe(200);
+    expect(await readOnly.json()).toEqual([]);
+    expect(await setup.installedFor()).toBeUndefined();
+
+    // The person opens Capabilities: the setup finishes with no dialog.
+    const opened = await finish();
+    expect(opened.status).toBe(200);
+    const completed = await opened.json();
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      id: setup.attempt.id,
+      revision: 4,
+      state: "complete",
+      integrationInstalled: true,
+      installationTarget: { instanceKey: "account-left-behind", displayName: "OneDrive" },
+    });
+    const installed = await setup.installedFor();
+    expect(installed).toMatchObject({
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      connectionRef: { connectionId: completed[0].account.id },
+    });
+    expect(installed!.allowedTools).toHaveLength(6);
+    // Opening it again finds nothing left to do.
+    expect(await (await finish()).json()).toEqual([]);
+  }, 60_000);
+
+  test("finishing later never brings back an account the person removed", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const setup = await beginBuiltIn(fixture, workspace, "account-removed");
+    fixture.setSourceAvailable(false);
+    expect((await callback(fixture, setup.state)).status).toBe(302);
+    fixture.setSourceAvailable(true);
+    const left = await setup.read();
+    const removed = await setup.app.request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${left.account.id}`,
+      { method: "DELETE", headers: setup.headers },
+    );
+    expect(removed.status).toBeLessThan(300);
+    const opened = await setup.app.request(`${setup.base}/finish`, {
+      method: "POST",
+      headers: setup.headers,
+    });
+    expect(await opened.json()).toEqual([]);
+    expect(await setup.installedFor()).toBeUndefined();
+  }, 60_000);
+
+  test("a leftover for an integration since withdrawn from the workspace stays unfinished", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const previousEnabled = settings.microsoftTeamsToolsEnabled;
+    const previousWorkspaces = settings.microsoftTeamsAllowedWorkspaceIds;
+    try {
+      // Offered to this workspace only.
+      settings.microsoftTeamsToolsEnabled = false;
+      settings.microsoftTeamsAllowedWorkspaceIds = [workspace.workspaceId];
+      const setup = await beginBuiltIn(
+        fixture,
+        workspace,
+        "teams-withdrawn",
+        MICROSOFT_TEAMS_INTEGRATION_DEFINITION,
+      );
+      fixture.microsoftPlans.push({
+        scopes: [...MICROSOFT_TEAMS_INTEGRATION_DEFINITION.authentication.scopes],
+        refreshToken: "teams-refresh-token",
+      });
+      fixture.setSourceAvailable(false);
+      expect((await callback(fixture, setup.state)).status).toBe(302);
+      fixture.setSourceAvailable(true);
+      expect(await setup.read()).toMatchObject({ state: "connected_but_incomplete" });
+      const finish = () =>
+        setup.app.request(`${setup.base}/finish`, { method: "POST", headers: setup.headers });
+      // Teams is withdrawn from this workspace before Capabilities opens.
+      settings.microsoftTeamsAllowedWorkspaceIds = [];
+      const opened = await finish();
+      expect(opened.status).toBe(200);
+      expect(await opened.json()).toEqual([]);
+      expect(await setup.installedFor()).toBeUndefined();
+      // Offered here again, the same leftover finishes.
+      settings.microsoftTeamsAllowedWorkspaceIds = [workspace.workspaceId];
+      expect(await (await finish()).json()).toMatchObject([
+        { id: setup.attempt.id, state: "complete", integrationInstalled: true },
+      ]);
+      expect(await setup.installedFor()).toMatchObject({
+        definitionId: MICROSOFT_TEAMS_INTEGRATION_DEFINITION.id,
+      });
+    } finally {
+      settings.microsoftTeamsToolsEnabled = previousEnabled;
+      settings.microsoftTeamsAllowedWorkspaceIds = previousWorkspaces;
+    }
+  }, 60_000);
+
+  test("an older leftover never brings back tools the person removed after connecting the account again", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    // The first setup saved the account but not its tools.
+    const first = await beginBuiltIn(fixture, workspace, "account-first");
+    fixture.setSourceAvailable(false);
+    expect((await callback(fixture, first.state)).status).toBe(302);
+    fixture.setSourceAvailable(true);
+    const left = await first.read();
+    expect(left).toMatchObject({ state: "connected_but_incomplete" });
+    // The person connects the same account again, which finishes...
+    const second = await beginBuiltIn(fixture, workspace, "account-second");
+    expect((await callback(fixture, second.state)).status).toBe(302);
+    const done = await second.read();
+    expect(done).toMatchObject({ state: "complete", integrationInstalled: true });
+    expect(done.account.id).toBe(left.account.id);
+    // ...and then removes its tools.
+    const installed = (await second.installedFor())!;
+    await uninstallApiIntegration(client.db, {
+      accountId: workspace.accountId,
+      workspaceId: workspace.workspaceId,
+      subjectId: workspace.subjectId,
+      capabilityId: installed.capabilityId,
+      instanceKey: installed.instanceKey,
+      expectedInstallationVersion: installed.installationVersion,
+      expectedInstanceVersion: installed.instanceVersion,
+    });
+    const opened = await first.app.request(`${first.base}/finish`, {
+      method: "POST",
+      headers: first.headers,
+    });
+    expect(await opened.json()).toEqual([]);
+    expect(await first.installedFor()).toBeUndefined();
+    expect(
+      (
+        await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+      ).filter((instance) => instance.connectionRef?.connectionId === left.account.id),
+    ).toEqual([]);
+  }, 60_000);
+
+  test("two finishes at once add one account's tools once", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    // Two setups of the same account were each left without tools (say, a
+    // second sign-in from another tab whose callback also could not read them).
+    const first = await beginBuiltIn(fixture, workspace, "account-tab-one");
+    const second = await beginBuiltIn(fixture, workspace, "account-tab-two");
+    fixture.setSourceAvailable(false);
+    expect((await callback(fixture, first.state)).status).toBe(302);
+    expect((await callback(fixture, second.state)).status).toBe(302);
+    fixture.setSourceAvailable(true);
+    const connectionId = (await first.read()).account.id;
+    expect((await second.read()).account.id).toBe(connectionId);
+    // Capabilities and a chat card open together.
+    const results = await Promise.all(
+      [first, second].map(async (setup) =>
+        (
+          await setup.app.request(`${setup.base}/finish`, {
+            method: "POST",
+            headers: setup.headers,
+          })
+        ).json(),
+      ),
+    );
+    expect(results.flat()).toHaveLength(1);
+    const bound = (
+      await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((instance) => instance.connectionRef?.connectionId === connectionId);
+    expect(bound).toHaveLength(1);
+    expect(bound[0]!.instanceKey).toBe("account-tab-two");
   }, 60_000);
 
   test("a non-human principal cannot request personal ownership", async () => {
@@ -1402,4 +2029,330 @@ describe("API Integration provider OAuth", () => {
     expect(connections).toHaveLength(1);
     expect(connections[0]!.subjectId).toBeNull();
   }, 60_000);
+
+  // What Microsoft sends back when an organization's consent policy stopped the
+  // person: each leaves the attempt with the administrator's approval link and
+  // returns the browser to the app that started it.
+  const consentCallbacks = [
+    {
+      name: "consent missing (AADSTS65001)",
+      error: "access_denied",
+      description:
+        "AADSTS65001: The user or administrator has not consented to use the application.",
+      state: "failed",
+      code: "admin_consent_required",
+    },
+    {
+      name: "only an administrator may grant it (AADSTS90094)",
+      error: "access_denied",
+      description: "AADSTS90094: The grant requires admin permission.",
+      state: "failed",
+      code: "admin_consent_required",
+    },
+    {
+      name: "an administrator has to approve the request (AADSTS90093)",
+      error: "access_denied",
+      description: "AADSTS90093: Calling principal cannot consent due to lack of permissions.",
+      state: "failed",
+      code: "admin_consent_required",
+    },
+    {
+      name: "consent_required",
+      error: "consent_required",
+      description: undefined,
+      state: "failed",
+      code: "admin_consent_required",
+    },
+    {
+      name: "left the approval page (AADSTS65004)",
+      error: "access_denied",
+      description: "AADSTS65004: User declined to consent to access the app.",
+      state: "cancelled",
+      code: "provider_denied",
+    },
+    {
+      // "Approval required" / "Need admin approval", then Cancel or "Return to
+      // the application without granting consent".
+      name: "cancelled on the admin approval page (error_subcode=cancel)",
+      error: "access_denied",
+      subcode: "cancel",
+      description: "AADSTS65004: User declined to consent to access the app.",
+      state: "cancelled",
+      code: "provider_denied",
+    },
+    {
+      name: "cancelled without a description (error_subcode=cancel)",
+      error: "access_denied",
+      subcode: "cancel",
+      description: undefined,
+      state: "cancelled",
+      code: "provider_denied",
+    },
+    {
+      name: "access_denied without a description",
+      error: "access_denied",
+      description: undefined,
+      state: "cancelled",
+      code: "provider_denied",
+    },
+    {
+      name: "another provider error",
+      error: "server_error",
+      description: "AADSTS50000: There was an error issuing a token.",
+      state: "failed",
+      code: "provider_denied",
+    },
+  ] as const;
+
+  for (const definition of [
+    MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+    MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+  ]) {
+    test(`a ${definition.id} sign-in that returns a consent error carries the approval link`, async () => {
+      if (!available) return;
+      const workspace = await freshWorkspace();
+      const fixture = providerFixture();
+      const app = testApp(fixture);
+      const headers = {
+        authorization: await bearer(workspace),
+        "content-type": "application/json",
+        "x-opengeni-access-key": EDGE_ACCESS_KEY,
+        [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+      };
+      const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+      for (const returned of consentCallbacks) {
+        const begun = await app.request(base, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: definition.id,
+            ownership: "personal",
+            returnUrl: "https://host.example/capabilities",
+            idempotencyKey: crypto.randomUUID(),
+          }),
+        });
+        expect(begun.status).toBe(200);
+        const attempt = await begun.json();
+        const signIn = new URL(attempt.nextAction.url);
+        // The sign-in step already carries the organization's approval link,
+        // for a person who never comes back from Microsoft's approval page.
+        const offered = new URL(attempt.nextAction.organizationApprovalUrl);
+        const query = new URLSearchParams({
+          error: returned.error,
+          state: signIn.searchParams.get("state")!,
+        });
+        if (returned.description) query.set("error_description", returned.description);
+        if ("subcode" in returned) query.set("error_subcode", returned.subcode);
+        const response = await app.request(`/v1/integrations/provider-oauth/callback?${query}`);
+        expect(response.status, returned.name).toBe(302);
+        expect(response.headers.get("location"), returned.name).toBe(
+          "https://host.example/capabilities",
+        );
+
+        const current = await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+        expect(current, returned.name).toMatchObject({
+          state: returned.state,
+          nextAction: { type: "none" },
+          credentialsCommitted: false,
+          error: { code: returned.code, retryable: true },
+        });
+        const link = new URL(
+          /https:\/\/login\.microsoftonline\.com\/\S+?(?=\s|$)/.exec(current.error.message)![0],
+        );
+        expect(link.pathname, returned.name).toBe("/organizations/v2.0/adminconsent");
+        expect(link.searchParams.get("client_id")).toBe(MICROSOFT_CLIENT_ID);
+        expect(link.searchParams.get("redirect_uri")).toBe(signIn.searchParams.get("redirect_uri"));
+        expect(link.searchParams.get("state")).toBe("microsoft_admin_consent");
+        expect(link.searchParams.get("scope")).not.toContain("offline_access");
+        // One approval covers every Microsoft service of the app in this
+        // workspace, so adding Calendar after Mail needs no second approval.
+        const approved = link.searchParams.get("scope")!.split(" ");
+        for (const service of [
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+          MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION,
+        ])
+          for (const scope of service.authentication.scopes)
+            if (scope !== "offline_access")
+              expect(approved, returned.name).toContain(`https://graph.microsoft.com/${scope}`);
+        // Teams is not offered in this workspace, so IT isn't asked for it.
+        const offeredServices = [
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+          MICROSOFT_OUTLOOK_CONTACTS_INTEGRATION_DEFINITION,
+          MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION,
+          MICROSOFT_SHAREPOINT_INTEGRATION_DEFINITION,
+        ].flatMap((service) => service.authentication.scopes);
+        const teamsOnly = MICROSOFT_TEAMS_INTEGRATION_DEFINITION.authentication.scopes.filter(
+          (scope) => !offeredServices.includes(scope),
+        );
+        expect(teamsOnly.length).toBeGreaterThan(0);
+        for (const scope of teamsOnly)
+          expect(approved).not.toContain(`https://graph.microsoft.com/${scope}`);
+        expect(link.toString(), returned.name).toBe(offered.toString());
+        // The approval link never carries the sign-in's signed state.
+        expect(current.error.message).not.toContain(signIn.searchParams.get("state")!);
+      }
+      expect(fixture.tokenRequests).toHaveLength(0);
+      expect(
+        await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId),
+      ).toEqual([]);
+    }, 60_000);
+  }
+
+  // The organization's integration policy decides which services the
+  // workspace offers; the approval link asks IT only for those.
+  for (const offer of [
+    {
+      name: "only Outlook Mail and Calendar",
+      services: [
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      ],
+    },
+    {
+      name: "Outlook Mail and Calendar, OneDrive and SharePoint",
+      services: [
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+        MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION,
+        MICROSOFT_SHAREPOINT_INTEGRATION_DEFINITION,
+      ],
+    },
+  ]) {
+    test(`a workspace offering ${offer.name} gets an approval link for exactly those services`, async () => {
+      if (!available) return;
+      const workspace = await freshWorkspace();
+      await shared!
+        .admin`insert into organization_integration_policies (account_id, mode, allowed_integration_keys, revision)
+        values (${workspace.accountId}, 'restricted', ${shared!.admin.json(offer.services.map((service) => service.id))}, 1)`;
+      const app = testApp(providerFixture());
+      const headers = {
+        authorization: await bearer(workspace),
+        "content-type": "application/json",
+        "x-opengeni-access-key": EDGE_ACCESS_KEY,
+        [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+      };
+      const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+      const expected = [
+        ...new Set(
+          offer.services
+            .flatMap((service) => service.authentication.scopes)
+            .filter((scope) => scope !== "offline_access")
+            .map((scope) => `https://graph.microsoft.com/${scope}`),
+        ),
+      ].sort();
+      for (const requested of [
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      ]) {
+        const begun = await app.request(base, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: requested.id,
+            ownership: "personal",
+            returnUrl: "https://host.example/capabilities",
+            idempotencyKey: crypto.randomUUID(),
+          }),
+        });
+        expect(begun.status, await begun.clone().text()).toBe(200);
+        const attempt = await begun.json();
+        const offered = new URL(attempt.nextAction.organizationApprovalUrl);
+        expect(offered.searchParams.get("scope")!.split(" ").sort(), requested.id).toEqual(
+          expected,
+        );
+        // The help shown after Microsoft's "Need admin approval" page is the same link.
+        const signIn = new URL(attempt.nextAction.url);
+        const query = new URLSearchParams({
+          error: "access_denied",
+          error_subcode: "cancel",
+          error_description: "AADSTS65004: User declined to consent to access the app.",
+          state: signIn.searchParams.get("state")!,
+        });
+        const response = await app.request(`/v1/integrations/provider-oauth/callback?${query}`);
+        expect(response.status).toBe(302);
+        const current = await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+        const link = /https:\/\/login\.microsoftonline\.com\/\S+?(?=\s|$)/.exec(
+          current.error.message,
+        );
+        expect(new URL(link![0]).toString(), requested.id).toBe(offered.toString());
+      }
+    }, 60_000);
+  }
+
+  test("a sign-in popup left on Microsoft's approval page ends on the closing page with the approval link", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const app = testApp(providerFixture());
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        finishInPopup: true,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const attempt = await begun.json();
+    const signIn = new URL(attempt.nextAction.url);
+    const query = new URLSearchParams({
+      error: "access_denied",
+      error_subcode: "cancel",
+      error_description: "AADSTS65004: User declined to consent to access the app.",
+      state: signIn.searchParams.get("state")!,
+    });
+    const response = await app.request(`/v1/integrations/provider-oauth/callback?${query}`);
+    // The popup never loads a second copy of the host page.
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "http://127.0.0.1:8000/v1/integrations/connect/finished",
+    );
+    // The panel that started it reads the outcome: cancelled, with the
+    // organization's approval link to show instead of closing quietly.
+    const current = await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    expect(current).toMatchObject({
+      state: "cancelled",
+      nextAction: { type: "none" },
+      error: { code: "provider_denied", retryable: true },
+    });
+    const link = /https:\/\/login\.microsoftonline\.com\/\S+?(?=\s|$)/.exec(current.error.message);
+    expect(new URL(link![0]).toString()).toBe(
+      new URL(attempt.nextAction.organizationApprovalUrl).toString(),
+    );
+  }, 60_000);
+
+  test("an administrator returning from the approval link sees whether it was approved", async () => {
+    if (!available) return;
+    const app = testApp(providerFixture());
+    for (const path of [
+      "/v1/integrations/provider-oauth/callback",
+      "/v1/integrations/oauth/callback",
+    ]) {
+      const approved = await app.request(
+        `${path}?admin_consent=True&tenant=tenant-1&state=microsoft_admin_consent`,
+      );
+      expect(approved.status, path).toBe(200);
+      expect(await approved.text()).toContain("Approved");
+      const refused = await app.request(
+        `${path}?error=access_denied&error_description=AADSTS65004&state=microsoft_admin_consent`,
+      );
+      expect(refused.status, path).toBe(400);
+      expect(await refused.text()).toContain("Not approved");
+      // A plain approval link without state (as in a setup guide).
+      const plain = await app.request(`${path}?admin_consent=True&tenant=tenant-1`);
+      expect(plain.status, path).toBe(200);
+      expect(await plain.text()).toContain("Approved");
+    }
+  });
 });

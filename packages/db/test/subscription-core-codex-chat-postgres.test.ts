@@ -517,11 +517,6 @@ describe.skipIf(!realDb)("Codex chat turns on the shared subscription core", () 
       source: "allocator",
       previousCredentialId: null,
     });
-    // The legacy session pointer never receives a core connection id.
-    const [sessionRow] = await shared!.admin<{ codex_last_credential_id: string | null }[]>`
-      select codex_last_credential_id::text as codex_last_credential_id from sessions
-      where id = ${turn.identity.sessionId}::uuid`;
-    expect(sessionRow!.codex_last_credential_id).toBeNull();
 
     const loaded = await loadSubscriptionCoreCodexCredential(
       client!.db,
@@ -707,7 +702,9 @@ describe.skipIf(!realDb)("Codex chat turns on the shared subscription core", () 
       update subscription_connections set status = 'needs_relogin' where id = ${pinned}::uuid`;
     expect(await place(turn)).toMatchObject({
       kind: "wait",
-      reason: "pinned_account_unavailable",
+      reason: "codex_relogin_required",
+      explicitConnectionId: pinned,
+      waitAccount: { label: `(${pinned})`, personal: false },
     });
     // ...and a pin that can never serve this work says so (its model list
     // excludes the turn's model).
@@ -887,13 +884,37 @@ describe.skipIf(!realDb)("Codex chat turns on the shared subscription core", () 
       ),
     ).rejects.toThrow();
 
-    // A private session of the owner in a shared workspace is their own work.
+    // A private session of the owner in a shared workspace is their own work,
+    // but automatic selection uses their account there only once they turn
+    // it on in that workspace (D-53); until then it serves an explicit choice.
     const privateTurn = await runningTurn(org, {
       workspaceId: org.sharedWorkspaceId,
       visibility: "user_private",
       personalAuthority: true,
     });
-    expect(await place(privateTurn)).toMatchObject({ kind: "run", connectionId: personal });
+    expect(await place(privateTurn)).toMatchObject({
+      kind: "wait",
+      reason: "no_eligible_capacity",
+    });
+    await shared!.admin`insert into organization_user_resource_grants (
+        account_id, authority_id, owner_organization_membership_id, workspace_id, action, mode, context
+      )
+      select connection.account_id, connection.authority_id, connection.owner_organization_membership_id,
+        ${org.sharedWorkspaceId}::uuid, 'subscription_connection.use', 'always', 'workspace_shared'
+      from subscription_connections connection where connection.id = ${personal}::uuid`;
+    // Acceptance itself freezes the turned-on account for the owner's own turn.
+    const turnedOn = await runningTurn(org, {
+      workspaceId: org.sharedWorkspaceId,
+      visibility: "user_private",
+    });
+    expect(turnedOn.identity.acceptedAuthorityV2.personal).toEqual([
+      expect.objectContaining({
+        provider: "codex",
+        ownerMembershipId: org.ownerMembershipId,
+        sharedSessionChoice: { sessionId: turnedOn.identity.sessionId, connectionId: personal },
+      }),
+    ]);
+    expect(await place(turnedOn)).toMatchObject({ kind: "run", connectionId: personal });
 
     // A service turn in the owner's Personal workspace has no personal authority.
     const service = await runningTurn(org, {
@@ -1692,9 +1713,6 @@ describe.skipIf(!realDb)("Codex chat turns on the shared subscription core", () 
           where provider = ${provider}`;
         await owner`update subscription_connections set provider = ${provider}
           where id = ${personal}::uuid`;
-        await owner`insert into subscription_provider_cutovers (account_id, provider, enabled)
-          values (${org.accountId}::uuid, ${provider}, true)
-          on conflict (account_id, provider) do update set enabled = true`;
         await owner`update session_turns set subscription_authority = ${owner.json({
           version: 2,
           personal: [
@@ -1811,6 +1829,102 @@ describe.skipIf(!realDb)("Codex chat turns on the shared subscription core", () 
     await shared!.admin`
       update subscription_leases set leased_until = clock_timestamp() - interval '1 second'
       where turn_id = ${turn.identity.turnId}::uuid`;
+    expect(await place(redispatched)).toMatchObject({ kind: "run", connectionId });
+    expect(await leaseRows(org, turn)).toEqual([
+      {
+        connection_id: connectionId,
+        holder_id: turn.holderId,
+        generation: String(turn.executionGeneration + 1),
+      },
+    ]);
+  });
+
+  test("an older attempt's lease stops holding the turn once that attempt is quiesced", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, {
+      workspaceId: org.sharedWorkspaceId,
+      label: "quiesced",
+    });
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    // The previous generation's worker died before it could release its lease.
+    const previous = await withSessionRlsActorContext(
+      subscriptionCoreTurnActor(turn.identity),
+      () =>
+        withRlsContext(
+          client!.db,
+          { accountId: org.accountId, workspaceId: org.sharedWorkspaceId },
+          (db) =>
+            acquireSubscriptionTurnLease(db, {
+              ...turn.identity,
+              provider: "codex",
+              connectionId,
+              holderId: "codex-turn:previous",
+              generation: turn.executionGeneration,
+              ttlMs: 300_000,
+            }),
+        ),
+    );
+    expect(previous).not.toBeNull();
+    await shared!.admin`
+      update session_turns set execution_generation = execution_generation + 1
+      where id = ${turn.identity.turnId}::uuid`;
+    const redispatched = { ...turn, executionGeneration: turn.executionGeneration + 1 };
+    // Its attempt has not quiesced yet: the lease still holds the turn.
+    expect(await place(redispatched)).toMatchObject({ kind: "lease_busy" });
+    // Its quiescence receipt ends the hold long before the lease expires.
+    await shared!.admin`
+      update session_turn_attempts set quiesced_at = clock_timestamp()
+      where turn_id = ${turn.identity.turnId}::uuid
+        and execution_generation = ${turn.executionGeneration}`;
+    expect(await place(redispatched)).toMatchObject({ kind: "run", connectionId });
+    expect(await leaseRows(org, turn)).toEqual([
+      {
+        connection_id: connectionId,
+        holder_id: turn.holderId,
+        generation: String(turn.executionGeneration + 1),
+      },
+    ]);
+  });
+
+  test("a dead worker's lease stops holding the turn once its attempt is closed for worker death", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, {
+      workspaceId: org.sharedWorkspaceId,
+      label: "worker-death",
+    });
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    // The previous generation's worker was force-stopped before it could
+    // hand off, quiesce or release its lease.
+    const previous = await withSessionRlsActorContext(
+      subscriptionCoreTurnActor(turn.identity),
+      () =>
+        withRlsContext(
+          client!.db,
+          { accountId: org.accountId, workspaceId: org.sharedWorkspaceId },
+          (db) =>
+            acquireSubscriptionTurnLease(db, {
+              ...turn.identity,
+              provider: "codex",
+              connectionId,
+              holderId: "codex-turn:dead-worker",
+              generation: turn.executionGeneration,
+              ttlMs: 300_000,
+            }),
+        ),
+    );
+    expect(previous).not.toBeNull();
+    await shared!.admin`
+      update session_turns set execution_generation = execution_generation + 1
+      where id = ${turn.identity.turnId}::uuid`;
+    const redispatched = { ...turn, executionGeneration: turn.executionGeneration + 1 };
+    expect(await place(redispatched)).toMatchObject({ kind: "lease_busy" });
+    // The heartbeat timeout closed its attempt for worker death and admitted
+    // the redispatch; no quiescence receipt will ever come from that worker.
+    await shared!.admin`
+      update session_turn_attempts
+      set state = 'closed', outcome = 'lease_lost_recoverable', closed_at = clock_timestamp()
+      where turn_id = ${turn.identity.turnId}::uuid
+        and execution_generation = ${turn.executionGeneration}`;
     expect(await place(redispatched)).toMatchObject({ kind: "run", connectionId });
     expect(await leaseRows(org, turn)).toEqual([
       {
@@ -2062,6 +2176,20 @@ describe.skipIf(!realDb)("durable model catalog observations", () => {
     expect(await place(turn)).toMatchObject({ kind: "run", connectionId: b });
     expect(await evaluate()).toMatchObject({ kind: "run", connectionId: b });
     expect(await observe(b, [])).toBe(true);
+    // No fresh catalog lists the model (a provider can hide it from every
+    // account, for example above the presented client version): the catalog
+    // cannot choose, so placement runs on capacity and the provider decides.
+    expect(await place(turn)).toMatchObject({ kind: "run" });
+    // Once an account lists it, the catalog chooses again: the listing
+    // account is exhausted, so the turn waits instead of using the account
+    // whose catalog omits the model.
+    expect(await observe(a, [upstream])).toBe(true);
+    await shared!.admin`update subscription_connection_quota set quota=${shared!.admin.json({
+      windows: [],
+      modelCooldowns: {},
+      exhaustedUntil: Date.now() + 3600_000,
+      exhaustedKind: "quota",
+    })}::jsonb, observed_refresh_generation=1 where connection_id=${a}::uuid`;
     expect(await place(turn)).toMatchObject({ kind: "wait", reason: "no_eligible_capacity" });
     // The same evaluator used immediately after arming a waiter must not wake
     // the turn on the model-ineligible account it just rejected.
@@ -2195,7 +2323,7 @@ describe.skipIf(!realDb)("a workspace-managed Codex account under organization r
     );
   }
 
-  test("a managed account keeps serving its pin across organization reach edits; people are refused", async () => {
+  test("a managed account keeps serving its pin across organization reach edits; people need a move", async () => {
     const org = await organization();
     const managed = await managedConnection(org, "managed-pin");
     const admin = {
@@ -2228,9 +2356,9 @@ describe.skipIf(!realDb)("a workspace-managed Codex account under organization r
         allowedPeople: [org.ownerMembershipId],
         version: 1,
       }),
-    ).rejects.toThrow("cannot be limited to people");
-    // Every shared workspace (which makes it the organization's), then back
-    // to only this workspace: the pin keeps running throughout.
+    ).rejects.toThrow("Move this account to the organization");
+    // Every shared workspace (an explicit move to the organization), then
+    // back to only this workspace: the pin keeps running throughout.
     for (const [version, allowedWorkspaces] of [
       [1, null],
       [2, [org.sharedWorkspaceId]],
@@ -2240,6 +2368,7 @@ describe.skipIf(!realDb)("a workspace-managed Codex account under organization r
           allowedModels: null,
           allowedWorkspaces: allowedWorkspaces ? [...allowedWorkspaces] : null,
           allowPersonalWorkspaces: false,
+          ...(allowedWorkspaces === null ? { moveToOrganization: true as const } : {}),
           version,
         }),
       ).toMatchObject({ version: version + 1 });

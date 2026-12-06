@@ -1,5 +1,5 @@
 import type { SiteAbuseReportRequest } from "@opengeni/contracts";
-import { rateLimitKeys, underRateLimit } from "./api";
+import { readBodyCapped, rateLimitKeys, underRateLimit } from "./api";
 import { formToken, mintVisitor, verifyFormToken } from "./cookies";
 import { utf8 } from "./crypto";
 import { messagePage, reportFormPage } from "./pages";
@@ -20,16 +20,15 @@ export async function handleReport(site: SiteContext): Promise<Response> {
   if (method === "GET" || method === "HEAD") return await reportForm(site);
   if (method !== "POST") return messagePage(site, 405, "Not allowed", "Use the report form.");
   if (!isSameOriginRequest(site.request, site.siteOrigin))
-    return messagePage(site, 403, "Not allowed", "Send the report from this Site's report page.");
+    return messagePage(site, 403, "Not allowed", "Send the report from this app's report page.");
   const type = site.request.headers.get("content-type") ?? "";
-  const declared = Number(site.request.headers.get("content-length") ?? "0");
   if (!type.toLowerCase().startsWith("application/x-www-form-urlencoded"))
     return messagePage(site, 415, "Unsupported report", "Use the report form.");
-  if (declared > MAX_REPORT_FORM_BYTES)
+  // Read at most the cap: a chunked body without a length is never held whole.
+  const body = await readBodyCapped(site.request, MAX_REPORT_FORM_BYTES);
+  if (body === "too_large")
     return messagePage(site, 413, "Report too long", "Shorten the report and try again.");
-  const text = await site.request.text();
-  if (text.length > MAX_REPORT_FORM_BYTES)
-    return messagePage(site, 413, "Report too long", "Shorten the report and try again.");
+  const text = new TextDecoder().decode(body);
   const form = new URLSearchParams(text);
   const token = form.get("token") ?? "";
   if (!(await verifyFormToken(site.config.secret, "report", token, site.hostname, site.visitor)))
@@ -68,7 +67,7 @@ export async function handleReport(site: SiteContext): Promise<Response> {
       site,
       200,
       "Report sent",
-      "Thank you. Your report was sent to the Site's owners and to the abuse team of this service. For anything urgent, email the abuse team too.",
+      "Thank you. Your report was sent to the app's owners and to the abuse team of this service. For anything urgent, email the abuse team too.",
       { href: `mailto:${site.config.abuseEmail}`, label: site.config.abuseEmail },
     );
   if (status === 429)

@@ -1,14 +1,22 @@
 import { createHash } from "node:crypto";
-import type {
-  InsightsCall,
-  InsightsCallsQuery,
-  InsightsCallsResponse,
-  InsightsUsageQuery,
-  InsightsUsageRange,
-  InsightsUsageResponse,
+import {
+  resolveInsightsUsageWindow,
+  type InsightsCall,
+  type InsightsCallsQuery,
+  type InsightsCallsResponse,
+  type InsightsUsageBucket,
+  type InsightsUsageQuery,
+  type InsightsUsageRange,
+  type InsightsUsageResponse,
 } from "@opengeni/contracts/insights-usage";
 import { sql, type SQL } from "drizzle-orm";
-import { withDatabaseStatementTimeout, withRlsContext, type Database } from "./database";
+import {
+  currentSessionRlsActorContext,
+  withDatabaseStatementTimeout,
+  withRlsContext,
+  type Database,
+} from "./database";
+import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
 
 type Scope = {
   accountId: string;
@@ -18,7 +26,23 @@ type Scope = {
   detailsWorkspaceIds?: readonly string[];
   /** Only the existing account-scoped API-key authority proof may establish this. */
   detailsSharedWorkspaces?: boolean;
+  automationWorkspaceIds?: readonly string[];
+  automationSharedWorkspaces?: boolean;
 };
+
+async function personalAutomationWorkspaceId(
+  db: Database,
+  scope: Pick<Scope, "accountId" | "automationWorkspaceIds">,
+) {
+  const subject = currentSessionRlsActorContext()?.subjectId;
+  if (!subject?.startsWith("user:") || !scope.automationWorkspaceIds?.length) return null;
+  const memberships = await listSelfOrganizationMemberships(db, subject);
+  const membership = memberships.find(
+    (item) => item.organizationId === scope.accountId && item.status === "active",
+  );
+  const id = membership?.personalWorkspaceId;
+  return id && scope.automationWorkspaceIds.includes(id) ? id : null;
+}
 
 /** Read-only cache invalidation through committed session activity.
  * Every session write stamps sessions.activity_xid with its writer's xid, so the
@@ -31,9 +55,11 @@ type Scope = {
  */
 export async function readInsightsResponseCacheFence(
   db: Database,
-  scope: Pick<Scope, "accountId" | "workspaceId">,
+  scope: Pick<Scope, "accountId" | "workspaceId" | "automationWorkspaceIds">,
 ): Promise<string | null> {
   try {
+    const personal =
+      scope.workspaceId === null ? await personalAutomationWorkspaceId(db, scope) : null;
     const inventory = await withRlsContext(db, scope, async (scoped) => {
       return await cacheMetadataRead(scoped, async (bounded) =>
         rows<{ id: string; name: string }>(
@@ -41,7 +67,7 @@ export async function readInsightsResponseCacheFence(
         select w.id::text,w.name from workspaces w where w.account_id=${scope.accountId}::uuid
         and ${
           scope.workspaceId === null
-            ? sql`w.id in(select workspace_id from list_organization_workspace_ids(${scope.accountId}::uuid))`
+            ? sql`(w.id in(select workspace_id from list_organization_workspace_ids(${scope.accountId}::uuid)) or w.id=${personal}::uuid)`
             : sql`w.id=${scope.workspaceId}::uuid`
         } order by w.id`),
         ),
@@ -54,7 +80,7 @@ export async function readInsightsResponseCacheFence(
         { accountId: scope.accountId, workspaceId: workspace.id },
         async (scoped) => {
           return await cacheMetadataRead(scoped, async (bounded) =>
-            rows<{ revision: string; projects: unknown; schedules: unknown }>(
+            rows<{ revision: string; projects: unknown; schedules: unknown; agents: unknown }>(
               await bounded.execute(sql`
           select (
               select count(*)::text || ':'
@@ -65,8 +91,10 @@ export async function readInsightsResponseCacheFence(
             ) as revision,
             (select coalesce(jsonb_agg(jsonb_build_array(c.id,c.name) order by c.id),'[]')
               from channels c where c.account_id=${scope.accountId}::uuid and c.workspace_id=${workspace.id}::uuid) projects,
-            (select coalesce(jsonb_agg(jsonb_build_array(t.id,t.name,t.deleted_at) order by t.id),'[]')
-              from scheduled_tasks t where t.account_id=${scope.accountId}::uuid and t.workspace_id=${workspace.id}::uuid) schedules
+            (select coalesce(jsonb_agg(jsonb_build_array(t.id,t.name,t.deleted_at,t.visibility,t.owner_subject_id) order by t.id),'[]')
+              from scheduled_tasks t where t.account_id=${scope.accountId}::uuid and t.workspace_id=${workspace.id}::uuid) schedules,
+            (select coalesce(jsonb_agg(jsonb_build_array(g.id,g.name,g.visibility,g.owner_subject_id) order by g.id),'[]')
+              from agents g where g.account_id=${scope.accountId}::uuid and g.workspace_id=${workspace.id}::uuid) agents
           `),
             ),
           );
@@ -94,27 +122,41 @@ async function cacheMetadataRead<T>(db: Database, read: (db: Database) => Promis
   });
 }
 
-/** UTC calendar windows; rolling ranges include today and the preceding N-1 days. */
-export function insightsUsageWindow(range: InsightsUsageRange, now: Date) {
-  if (!Number.isFinite(now.getTime())) throw new Error("Invalid Insights clock");
-  if (!["today", "week", "month", "30d", "90d", "ytd"].includes(range)) {
-    throw new Error("Raw Insights does not support this range");
-  }
-  const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  if (range === "week") since.setUTCDate(since.getUTCDate() - 6);
-  if (range === "30d") since.setUTCDate(since.getUTCDate() - 29);
-  if (range === "90d") since.setUTCDate(since.getUTCDate() - 89);
-  if (range === "month") since.setUTCDate(1);
-  if (range === "ytd") since.setUTCMonth(0, 1);
-  const until = new Date(now);
-  const duration = until.getTime() - since.getTime();
-  return {
-    since,
-    until,
-    priorSince: new Date(since.getTime() - duration),
-    priorUntil: new Date(since),
-    bucket: range === "today" ? ("hour" as const) : ("day" as const),
-  };
+/** The ranges this reader answers, advertised on every usage response. */
+export const INSIGHTS_USAGE_SERVED_RANGES: readonly InsightsUsageRange[] = [
+  "1h",
+  "3h",
+  "24h",
+  "today",
+  "week",
+  "30d",
+  "month",
+  "90d",
+  "ytd",
+  "custom",
+];
+
+/** See resolveInsightsUsageWindow: one window rule for every Insights reader. */
+export function insightsUsageWindow(
+  selection: { range: InsightsUsageRange; from?: string | undefined; to?: string | undefined },
+  now: Date,
+) {
+  return resolveInsightsUsageWindow(selection, now);
+}
+
+/** Start of the bucket holding `value`, in SQL. Five-minute bins are absolute, not zone-relative. */
+function bucketStart(bucket: InsightsUsageBucket, value: SQL): SQL {
+  return bucket === "five_minutes"
+    ? sql`date_bin('5 minutes'::interval,${value},'2000-01-01 00:00:00+00'::timestamptz)`
+    : sql`date_trunc(${bucket},${value} at time zone 'UTC') at time zone 'UTC'`;
+}
+
+function bucketStep(bucket: InsightsUsageBucket): SQL {
+  return bucket === "five_minutes"
+    ? sql`interval '5 minutes'`
+    : bucket === "hour"
+      ? sql`interval '1 hour'`
+      : sql`interval '1 day'`;
 }
 
 function numericTree(value: unknown): void {
@@ -209,6 +251,8 @@ function grouping(groupBy: InsightsUsageQuery["groupBy"]) {
     rootSession: sql`coalesce(payload->>'rootSessionId','deleted')`,
     person: sql`coalesce(payload->>'person','service')`,
     schedule: sql`coalesce(payload->>'scheduleId','service')`,
+    // Agents the caller may not see share one row, so their ids stay hidden.
+    agent: sql`case when payload->>'agentId' is null then 'none' when payload->>'agentName' is null then 'unavailable' else payload->>'agentId' end`,
   };
   const labels = {
     model: sql`payload->>'model'`,
@@ -219,6 +263,8 @@ function grouping(groupBy: InsightsUsageQuery["groupBy"]) {
     rootSession: sql`coalesce(payload->>'rootTitle','Untitled chat')`,
     person: sql`coalesce(payload->>'personName','Service')`,
     schedule: sql`coalesce(payload->>'scheduleName',case when payload->>'scheduleId' is null then 'Interactive' else 'Unavailable schedule' end)`,
+    // agentName is set only for agents the caller may see (migration 1564).
+    agent: sql`coalesce(payload->>'agentName',case when payload->>'agentId' is null then 'No agent' else 'Unavailable agent' end)`,
   };
   if (!Object.hasOwn(keys, groupBy)) {
     throw new Error("Raw Insights does not support this grouping");
@@ -229,9 +275,11 @@ function grouping(groupBy: InsightsUsageQuery["groupBy"]) {
   const normalKind =
     groupBy === "project"
       ? sql`case when payload->>'projectId' is null then 'unfiled' else 'item' end`
-      : groupBy === "person" || groupBy === "schedule"
-        ? sql`case when ${key}='service' then 'service' else 'item' end`
-        : sql`'item'::text`;
+      : groupBy === "agent"
+        ? sql`case when payload->>'agentId' is null or payload->>'agentName' is null then 'unfiled' else 'item' end`
+        : groupBy === "person" || groupBy === "schedule"
+          ? sql`case when ${key}='service' then 'service' else 'item' end`
+          : sql`'item'::text`;
   return {
     key: sql`case when payload->>'kind' in ('private','personal') then payload->>'kind'||':'||(payload->>'person')
       when payload->>'kind'<>'item' then payload->>'kind'||case when ${groupBy}='workspace' and payload->>'workspaceId' is not null then ':'||(payload->>'workspaceId') else '' end else (${normalKind})||':'||(${key}) end`,
@@ -254,7 +302,9 @@ export async function readInsightsUsage(
   ) {
     throw new Error("Workspace Insights does not accept organization grouping or filters");
   }
-  const window = insightsUsageWindow(query.range, input.now);
+  const window = insightsUsageWindow(query, input.now);
+  const personal =
+    input.workspaceId === null ? await personalAutomationWorkspaceId(db, input) : null;
   const group = grouping(query.groupBy);
   const queryJson = JSON.stringify(query);
   // The capability already masks hidden identities. Do not call a SQL function
@@ -271,9 +321,18 @@ export async function readInsightsUsage(
       "scheduleId",
     ].includes(key),
   );
+  // insights_usage_filter predates agents and ignores agentId. Like its other
+  // fields, an agent filter matches only visible usage of those agents.
+  const agentFilter =
+    query.agentId === undefined
+      ? sql`true`
+      : sql`(payload->>'kind'='item' and payload->>'agentId' in (${sql.join(
+          query.agentId.map((id) => sql`${id}`),
+          sql`, `,
+        )}))`;
   const filter = filteredQuery
-    ? sql`opengeni_private.insights_usage_filter(payload,${queryJson}::jsonb)`
-    : sql`true`;
+    ? sql`opengeni_private.insights_usage_filter(payload,${queryJson}::jsonb) and ${agentFilter}`
+    : agentFilter;
   const details = sql`array[${sql.join(
     (input.detailsWorkspaceIds ?? []).map((id) => sql`${id}::uuid`),
     sql`, `,
@@ -281,7 +340,7 @@ export async function readInsightsUsage(
   const source = (
     since: Date,
     until: Date,
-    bucket: "day" | "hour",
+    bucket: InsightsUsageBucket,
   ) => sql`opengeni_private.insights_scoped_usage_rows(
     ${input.accountId}::uuid,${input.workspaceId}::uuid,${since.toISOString()}::timestamptz,
     ${until.toISOString()}::timestamptz,${bucket}::text,${details},${input.detailsSharedWorkspaces === true}::boolean)`;
@@ -310,7 +369,7 @@ export async function readInsightsUsage(
         case when payload->>'kind'='item' then payload->>'provider' end as provider,
         case when payload->>'kind'='item' then payload->>'model' end as model,
         payload->>'workspaceId' as workspace_id,coalesce((payload->>'you')::boolean,false) as you,
-        date_trunc(${window.bucket},(payload->>'occurredAt')::timestamptz at time zone 'UTC') at time zone 'UTC' as bucket
+        ${bucketStart(window.bucket, sql`(payload->>'occurredAt')::timestamptz`)} as bucket
         from filtered),
       group_rows as materialized(select key,max(kind) as kind,max(label) as label,${measures()} as measures,
         max(provider) as provider,max(model) as model,max(workspace_id) as workspace_id,bool_or(you) as you
@@ -328,9 +387,9 @@ export async function readInsightsUsage(
       mini_rows as (select bucket,case when key in(select key from top_series) then key else 'other' end as key,
         ${mini()} as measures from categorized group by bucket,case when key in(select key from top_series) then key else 'other' end),
       buckets as (select bucket,${measures()} as measures from categorized group by bucket),
-      points as (select generate_series(date_trunc(${window.bucket},${window.since.toISOString()}::timestamptz at time zone 'UTC') at time zone 'UTC',
+      points as (select generate_series(${bucketStart(window.bucket, sql`${window.since.toISOString()}::timestamptz`)},
         ${window.until.toISOString()}::timestamptz-interval '1 microsecond',
-        case when ${window.bucket}='hour' then interval '1 hour' else interval '1 day' end) as start),
+        ${bucketStep(window.bucket)}) as start),
       zero as(select ${measures()} as measures from categorized where false),
       visible as materialized(select distinct payload-array['m','occurredAt','recordedAt','rootSessionId','rootTitle'] as payload
         from current_rows where payload->>'kind'='item')
@@ -363,11 +422,16 @@ export async function readInsightsUsage(
             from(select payload->>'person' as key,max(payload->>'personName') as name,bool_or(coalesce((payload->>'you')::boolean,false)) as you
               from visible where payload->>'person' is not null group by payload->>'person') v),'[]'::jsonb),
           'schedules',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
-            from(select distinct payload->>'scheduleId' as id,payload->>'scheduleName' as name from visible where payload->>'scheduleId' is not null and payload->>'scheduleName' is not null) v),'[]'::jsonb))
+            from(select distinct payload->>'scheduleId' as id,payload->>'scheduleName' as name from visible where payload->>'scheduleId' is not null and payload->>'scheduleName' is not null) v),'[]'::jsonb),
+          'agents',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
+            from(select distinct payload->>'agentId' as id,payload->>'agentName' as name from visible where payload->>'agentId' is not null and payload->>'agentName' is not null) v),'[]'::jsonb))
       ) as payload`);
       return {
         ...rows<{ payload: Record<string, unknown> }>(result)[0]!.payload,
         prior: prior!.prior,
+        ...(input.workspaceId === null
+          ? await readOrganizationAutomationInventory(scoped, input, window, personal)
+          : {}),
       };
     },
   );
@@ -388,9 +452,167 @@ export async function readInsightsUsage(
     windowEnd: window.until.toISOString(),
     priorWindowStart: window.priorSince.toISOString(),
     priorWindowEnd: window.priorUntil.toISOString(),
+    availableRanges: [...INSIGHTS_USAGE_SERVED_RANGES],
     dataThrough:
       payload.dataThrough === null ? null : new Date(payload.dataThrough as string).toISOString(),
   } as InsightsUsageResponse;
+}
+
+type AutomationInventoryRow = {
+  id: string;
+  name: string;
+  status: string;
+  owner_subject_id: string | null;
+  created_by_kind: string;
+  chat_id: string | null;
+  trigger_kind: string;
+  fires: number;
+  last_run_at: Date | string | null;
+  runs_24h: number;
+  failures_24h: number;
+  runs_7d: number;
+  failures_7d: number;
+  runs_30d: number;
+  failures_30d: number;
+  cost_24h: string;
+  cost_7d: string;
+  cost_30d: string;
+};
+
+type AutomationInventoryEntry = NonNullable<InsightsUsageResponse["automations"]>[number];
+
+function automationInventoryEntry(
+  row: AutomationInventoryRow,
+  workspace: { id: string; name: string },
+): AutomationInventoryEntry {
+  const lastRunAt = row.last_run_at === null ? null : new Date(row.last_run_at).toISOString();
+  return {
+    id: row.id,
+    name: row.name,
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    fires: row.fires,
+    triggerKind: row.trigger_kind as AutomationInventoryEntry["triggerKind"],
+    status: row.status as AutomationInventoryEntry["status"],
+    ownerSubjectId: row.owner_subject_id,
+    createdByKind: row.created_by_kind,
+    chatId: row.chat_id,
+    lastRunAt,
+    recent: {
+      "24h": {
+        runs: row.runs_24h,
+        failures: row.failures_24h,
+        providerCostMicros: Number(row.cost_24h),
+      },
+      "7d": {
+        runs: row.runs_7d,
+        failures: row.failures_7d,
+        providerCostMicros: Number(row.cost_7d),
+      },
+      "30d": {
+        runs: row.runs_30d,
+        failures: row.failures_30d,
+        providerCostMicros: Number(row.cost_30d),
+      },
+    },
+  };
+}
+
+async function readOrganizationAutomationInventory(
+  db: Database,
+  input: Scope & { query: InsightsUsageQuery },
+  window: { since: Date; until: Date },
+  personal: string | null,
+): Promise<Pick<InsightsUsageResponse, "automations" | "automationNextCursor">> {
+  const subject = currentSessionRlsActorContext()?.subjectId;
+  const inventory: NonNullable<InsightsUsageResponse["automations"]> = [];
+  const allowed = new Set(input.automationWorkspaceIds ?? []);
+  if (!subject || (allowed.size === 0 && !input.automationSharedWorkspaces))
+    return { automations: inventory, automationNextCursor: null };
+  const [afterWorkspace, afterTask] = input.query.automationCursor?.split(".") ?? [];
+  const pageSize = Math.min(50, input.query.limit);
+  // The rolling 24 h / 7 d / 30 d windows end at the request's clock.
+  const now = input.now.toISOString();
+  const selected = input.query.workspaceId && new Set(input.query.workspaceId);
+  const workspaces = rows<{ id: string; name: string }>(
+    await db.execute(sql`
+    select w.id::text,w.name from workspaces w where w.account_id=${input.accountId}::uuid
+      ${afterWorkspace ? sql`and w.id>=${afterWorkspace}::uuid` : sql``}
+      and (w.id in(select workspace_id from list_organization_workspace_ids(${input.accountId}::uuid))
+        or w.id=${personal}::uuid) order by w.id`),
+  );
+  for (const workspace of workspaces) {
+    if (
+      (!input.automationSharedWorkspaces && !allowed.has(workspace.id)) ||
+      (selected && !selected.has(workspace.id))
+    )
+      continue;
+    const tasks = await withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: workspace.id },
+      async (scoped) =>
+        rows<AutomationInventoryRow>(
+          await scoped.execute(sql`
+        with page as materialized (
+          select id,name,workspace_id,status,schedule,owner_subject_id,created_by_kind,reusable_session_id
+          from scheduled_tasks t where t.account_id=${input.accountId}::uuid
+            and t.workspace_id=${workspace.id}::uuid and t.deleted_at is null
+            and (t.visibility='workspace_shared' or t.owner_subject_id=${subject})
+            ${afterTask && workspace.id === afterWorkspace ? sql`and t.id>${afterTask}::uuid` : sql``}
+          order by t.id limit ${pageSize + 1 - inventory.length}
+        )
+        select t.id::text,t.name,t.status,t.owner_subject_id,t.created_by_kind,
+          t.reusable_session_id::text as chat_id,
+          case when exists(select 1 from scheduled_task_event_settings e
+              where e.workspace_id=t.workspace_id and e.task_id=t.id) then 'event'
+            when t.schedule->>'type' in ('once','manual') then t.schedule->>'type'
+            else 'clock' end as trigger_kind,
+          (select count(*)::int from scheduled_task_runs r
+            where r.workspace_id=t.workspace_id and r.task_id=t.id
+              and r.created_at>=${window.since.toISOString()}::timestamptz
+              and r.created_at<${window.until.toISOString()}::timestamptz) as fires,
+          runs.last_run_at,runs.runs_24h,runs.failures_24h,runs.runs_7d,runs.failures_7d,
+          runs.runs_30d,runs.failures_30d,
+          cost.cost_24h::text,cost.cost_7d::text,cost.cost_30d::text
+        from page t
+        cross join lateral (
+          select max(r.created_at) as last_run_at,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours')::int as runs_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours'
+              and r.status='failed')::int as failures_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days')::int as runs_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days'
+              and r.status='failed')::int as failures_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '30 days')::int as runs_30d,
+            count(*) filter (where r.status='failed')::int as failures_30d
+          from scheduled_task_runs r
+          where r.workspace_id=t.workspace_id and r.task_id=t.id
+            and r.created_at>=${now}::timestamptz-interval '30 days'
+        ) runs
+        cross join lateral (
+          select
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '24 hours'),0) as cost_24h,
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '7 days'),0) as cost_7d,
+            coalesce(sum(f.estimated_provider_cost_micros),0) as cost_30d
+          from model_call_facts f
+          where f.workspace_id=t.workspace_id and f.scheduled_task_id=t.id
+            and f.occurred_at>=${now}::timestamptz-interval '30 days'
+        ) cost
+        order by t.id`),
+        ),
+    );
+    for (const task of tasks) inventory.push(automationInventoryEntry(task, workspace));
+    if (inventory.length > pageSize) break;
+  }
+  const hasMore = inventory.length > pageSize;
+  if (hasMore) inventory.pop();
+  const last = inventory.at(-1);
+  return {
+    automations: inventory,
+    automationNextCursor: hasMore && last ? `${last.workspaceId}.${last.id}` : null,
+  };
 }
 
 function cursorScope(input: Scope & { query: InsightsCallsQuery }): string {
@@ -442,7 +664,7 @@ export async function readInsightsCalls(
 ): Promise<InsightsCallsResponse> {
   if (input.workspaceId !== null && input.query.workspaceId !== undefined)
     throw new Error("Workspace calls do not accept workspace filters");
-  const window = insightsUsageWindow(input.query.range, input.now);
+  const window = insightsUsageWindow(input.query, input.now);
   const scope = cursorScope(input);
   const details = sql`array[${sql.join(
     (input.detailsWorkspaceIds ?? []).map((id) => sql`${id}::uuid`),

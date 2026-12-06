@@ -2,6 +2,7 @@ import {
   COMPOSER_VOICE_INPUT_START_EVENT,
   composerVoiceEventScope,
 } from "../composer-voice-events";
+import type { ChatClient } from "@opengeni/sdk";
 import type {
   ClientVoiceInputConfig,
   OpenGeniClient,
@@ -29,6 +30,7 @@ import {
 } from "react";
 import { cn } from "../lib/cn";
 import { useComposerFooterSignal } from "../lib/composer-footer-signals";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { useVoiceInput, type VoiceInputRecordingsClient } from "../hooks/use-voice-input";
 import type { RecorderPlatform } from "@opengeni/sdk/recordings";
 import type { VoiceRecordingStore } from "../voice-recording-store";
@@ -84,6 +86,7 @@ export type ComposerTranscriptionMessages = {
   errorTooLarge: string;
   errorInvalidAudio: string;
   errorStorageUnavailable: string;
+  errorProviderQuotaExceeded: string;
   errorRetryable: string;
   errorHandoffUncertain: string;
   errorUnknown: string;
@@ -120,6 +123,7 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   errorTooLarge: t("composerTranscriptionControl.recordingIsTooLargeTry"),
   errorInvalidAudio: t("composerTranscriptionControl.theRecordingCouldNotBe"),
   errorStorageUnavailable: t("composerTranscriptionControl.voiceInputStoppedBecauseAudio"),
+  errorProviderQuotaExceeded: t("composerTranscriptionControl.speechServiceOutOfCredit"),
   errorRetryable: t("composerTranscriptionControl.savedTranscriptionFailedRetryWhen"),
   errorHandoffUncertain: t("composerTranscriptionControl.transcriptSavedCheckYourDraft"),
   errorUnknown: t("composerTranscriptionControl.voiceInputCouldNotStart"),
@@ -128,7 +132,8 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
 export type ComposerTranscriptionControlProps = {
   /** The SDK client. With `requestJson`, dictations are kept as recordings until heard. */
   client?:
-    | (Pick<OpenGeniClient, "transcribeAudio"> & Partial<Pick<OpenGeniClient, "requestJson">>)
+    | (Pick<ChatClient<OpenGeniClient>, "transcribeAudio"> &
+        Partial<Pick<ChatClient<OpenGeniClient>, "requestJson">>)
     | null
     | undefined;
   /** A recordings client, such as a host proxy. Built from `client` otherwise. */
@@ -191,7 +196,14 @@ export function ComposerTranscriptionControl({
 }: ComposerTranscriptionControlProps) {
   const t = useOpenGeniText();
   const composer = useChatComposer();
-  const messages = { ...defaultMessages(t), ...overrides };
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const messages = {
+    ...defaultMessages(t),
+    ...overrides,
+    ...(!showPurchasePrompts && {
+      errorInsufficientCredits: t("composerTranscriptionControl.voiceInputNoCreditsRecordingSaved"),
+    }),
+  };
   // Where the click that started this dictation happened: other voice
   // controls there let go of the microphone once the dictation may start.
   const startScope = useRef<EventTarget | null>(null);
@@ -436,7 +448,6 @@ export function ComposerTranscriptionControl({
                           type="button"
                           onClick={() => transcription.cancel()}
                           aria-label={messages.cancel}
-                          aria-keyshortcuts="Escape"
                           className={cn(
                             "inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm",
                             "text-og-fg-muted transition-colors duration-150 motion-reduce:transition-none",
@@ -687,6 +698,8 @@ function transcriptionErrorMessage(code: string, messages: ComposerTranscription
       return messages.errorInvalidAudio;
     case "storage_unavailable":
       return messages.errorStorageUnavailable;
+    case "provider_quota_exceeded":
+      return messages.errorProviderQuotaExceeded;
     case "network":
     case "provider":
     case "timeout":

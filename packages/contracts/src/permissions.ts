@@ -60,7 +60,10 @@ export const Permission = /* @__PURE__ */ defineSchema(() =>
     /** Literal plaintext read through a tool or API key (agents lack it by default). */
     "secrets:read",
     "secrets:write",
-    /** Use secrets by reference; for humans, also reveal ("use = reveal"). */
+    /**
+     * Use secrets by reference. People also reveal items they may see: their
+     * own, ones they saved, or ones where they administer (docs/secrets.md).
+     */
     "secrets:use",
     "mcp_servers:attach",
     "codemode:call",
@@ -71,6 +74,12 @@ export const Permission = /* @__PURE__ */ defineSchema(() =>
     "rigs:manage",
     "artifacts:read",
     "artifacts:publish",
+    /** Read organization agents (Console agents), their versions and tool servers. */
+    "agents:read",
+    /** Create, edit, publish, deploy and archive organization agents and tool servers. */
+    "agents:manage",
+    /** Store end users' tool logins for organization tool servers (write-only). */
+    "tool_credentials:write",
   ]),
 );
 export type Permission = z.infer<typeof Permission>;

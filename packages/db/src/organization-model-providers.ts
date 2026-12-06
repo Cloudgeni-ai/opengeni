@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import {
   CLAUDE_DEFAULT_CONNECTION_MODEL_IDS,
   environmentsEncryptionKeyBytes,
@@ -17,9 +18,9 @@ import {
 import { decryptEnvironmentValue } from "./environment-crypto";
 import { defaultModelRequestHash } from "./model-catalog";
 import * as schema from "./schema";
-import type { OrganizationModelProviderAuthMethod } from "./schema";
+import type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
 
-export type { OrganizationModelProviderAuthMethod } from "./schema";
+export type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
 
 /** Providers whose organization key runs models, with custom models to choose. */
 export type OrganizationModelCatalogProviderKind =
@@ -32,6 +33,8 @@ export type OrganizationModelCatalogProviderKind =
   | "azure_openai";
 /** Every organization provider key, including ElevenLabs for realtime voice. */
 export type OrganizationModelProviderKind = OrganizationModelCatalogProviderKind | "elevenlabs";
+/** What a custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
 export type OrganizationModelProviderConnection = {
   providerKind: OrganizationModelProviderKind;
   status: "active" | "revoked";
@@ -125,11 +128,40 @@ export type OrganizationModelProviderCustomModel = {
   providerKind: OrganizationModelCatalogProviderKind;
   upstreamModelId: string;
   label: string | null;
+  /** OpenAI and Azure OpenAI only: the catalogue model whose list rate prices it. */
+  listPricingModelId: string | null;
+  /** OpenAI and Azure OpenAI only: the administrator's own list rate. */
+  listPricing: ConnectedModelListPricing | null;
+  /**
+   * `chat` for a model agents and chat completions use; `embedding` (OpenAI
+   * and Azure OpenAI only) for a model that only serves the embeddings endpoint.
+   */
+  kind: OrganizationCustomModelKind;
   version: number;
   retiredAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 };
+
+/**
+ * What a connected model's usage costs: the catalogue model it is priced
+ * from (an Azure deployment's base model), its own rate, or unknown (null).
+ */
+export type ConnectedModelListPrice =
+  | { basis: "model"; modelId: string }
+  | { basis: "custom"; pricing: ConnectedModelListPricing }
+  | null;
+
+/** The stored columns of a {@link ConnectedModelListPrice}. */
+export function connectedModelListPriceColumns(price: ConnectedModelListPrice): {
+  priceBasisModelId: string | null;
+  listPricing: ConnectedModelListPricing | null;
+} {
+  return {
+    priceBasisModelId: price?.basis === "model" ? price.modelId : null,
+    listPricing: price?.basis === "custom" ? price.pricing : null,
+  };
+}
 
 /** Exact accepted source; never resolve the caller's current pool at this fence. */
 export type OrganizationClaudeModelAdmissionAuthority =
@@ -175,7 +207,8 @@ export function organizationModelProviderCredentialDigest(credential: string): s
   return createHash("sha256").update(credential).digest("hex");
 }
 
-async function withOrganizationProviderAdministrator<T>(
+/** Runs `use` as an organization administrator (refused otherwise), in the organization's scope. */
+export async function withOrganizationProviderAdministrator<T>(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
   use: (scopedDb: Database) => Promise<T>,
@@ -185,11 +218,11 @@ async function withOrganizationProviderAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      await scopedDb.execute(sql`
-        select get_organization_administration_overview(
-          ${input.organizationId}::uuid, ${input.actorSubjectId}
-        )
-      `);
+      await assertOrganizationAdministrationAuthority(
+        scopedDb,
+        input.organizationId,
+        input.actorSubjectId,
+      );
       return await use(scopedDb);
     },
   );
@@ -199,7 +232,8 @@ function mapConnection(
   row: typeof schema.organizationModelProviderConnections.$inferSelect,
 ): OrganizationModelProviderConnection {
   return {
-    providerKind: row.providerKind,
+    // Every caller reads one of its own kinds; OpenAI-compatible endpoints have their own reads.
+    providerKind: row.providerKind as OrganizationModelProviderKind,
     status: row.status,
     version: row.version,
     endpoint: row.endpoint ?? null,
@@ -213,7 +247,7 @@ function mapConnectionOperation(
   row: typeof schema.organizationModelProviderConnectionOperations.$inferSelect,
 ): OrganizationModelProviderConnection {
   return {
-    providerKind: row.providerKind,
+    providerKind: row.providerKind as OrganizationModelProviderKind,
     status: row.resultStatus,
     version: row.resultVersion,
     endpoint: row.resultEndpoint ?? null,
@@ -252,9 +286,13 @@ export function mapOrganizationModelProviderCustomModel(
   return {
     id: row.id,
     accountId: row.accountId,
-    providerKind: row.providerKind,
+    // Callers filter by their own kinds; OpenAI-compatible models have their own reads.
+    providerKind: row.providerKind as OrganizationModelCatalogProviderKind,
     upstreamModelId: row.upstreamModelId,
     label: row.label,
+    listPricingModelId: row.priceBasisModelId,
+    listPricing: row.listPricing,
+    kind: row.kind,
     version: row.version,
     retiredAt: row.retiredAt,
     createdAt: row.createdAt,
@@ -308,18 +346,34 @@ export async function upsertOrganizationModelProviderConnection(
      * non-default method is bound into the request hash.
      */
     authMethod?: OrganizationModelProviderAuthMethod;
+    /**
+     * OpenAI and Azure OpenAI only: models (Azure deployment names) the caller
+     * already checked with this credential, saved with the connection in the
+     * same transaction. One the organization already offers is kept as it is.
+     * Bound into the request hash when present.
+     */
+    models?: readonly string[];
+    /**
+     * The price the server detected for a new model in `models` while
+     * checking it (Azure's reported base model). Not part of the request
+     * identity; a model the organization already offers keeps its own.
+     */
+    modelListPrices?: Readonly<Record<string, ConnectedModelListPrice>>;
     operationId: string;
     expectedVersion?: number;
   },
 ): Promise<OrganizationModelProviderConnection> {
   const endpoint = input.endpoint ?? null;
   const authMethod = input.authMethod ?? "api_key";
+  const models = input.models?.length ? [...new Set(input.models)].sort() : null;
   if ((input.providerKind === "azure_openai") !== (endpoint !== null))
     throw new Error("an organization Azure OpenAI connection needs exactly its resource endpoint");
   if (authMethod !== "api_key" && input.providerKind !== "azure_openai")
     throw new Error(
       "only an organization Azure OpenAI connection signs in with Microsoft Entra ID",
     );
+  if (models && input.providerKind !== "openai" && input.providerKind !== "azure_openai")
+    throw new Error("only an organization OpenAI or Azure OpenAI connection saves its models");
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider:${input.organizationId}:${input.providerKind}`}, 0))`,
@@ -332,6 +386,8 @@ export async function upsertOrganizationModelProviderConnection(
       ...(endpoint === null ? {} : { endpoint }),
       // Present only for Entra, so every API-key connection keeps its hash.
       ...(authMethod === "api_key" ? {} : { authMethod }),
+      // Present only when models are saved with it, so other requests keep their hash.
+      ...(models === null ? {} : { models }),
     });
     const [replay] = await scopedDb
       .select()
@@ -398,8 +454,52 @@ export async function upsertOrganizationModelProviderConnection(
       requestHash,
       connection,
     });
+    for (const upstreamModelId of models ?? []) {
+      await ensureOrganizationModelProviderCustomModel(scopedDb, {
+        organizationId: input.organizationId,
+        actorSubjectId: input.actorSubjectId,
+        // Checked above: only OpenAI and Azure OpenAI save models here.
+        providerKind: input.providerKind as "openai" | "azure_openai",
+        upstreamModelId,
+        // One operation per model of this request, so the save stays replayable.
+        operationId: derivedOperationId(`${input.operationId}:model:${upstreamModelId}`),
+        ...(input.modelListPrices && Object.hasOwn(input.modelListPrices, upstreamModelId)
+          ? { listPrice: input.modelListPrices[upstreamModelId]! }
+          : {}),
+      });
+    }
     return connection;
   });
+}
+
+/** A stable UUID for an operation derived from another one. */
+function derivedOperationId(seed: string): string {
+  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Offer a model unless the organization already offers it. */
+async function ensureOrganizationModelProviderCustomModel(
+  scopedDb: Database,
+  input: Parameters<typeof createOrganizationModelProviderCustomModel>[1],
+): Promise<void> {
+  const [offered] = await scopedDb
+    .select({ id: schema.organizationModelProviderCustomModels.id })
+    .from(schema.organizationModelProviderCustomModels)
+    .where(
+      and(
+        eq(schema.organizationModelProviderCustomModels.accountId, input.organizationId),
+        eq(schema.organizationModelProviderCustomModels.providerKind, input.providerKind),
+        eq(schema.organizationModelProviderCustomModels.upstreamModelId, input.upstreamModelId),
+        isNull(schema.organizationModelProviderCustomModels.retiredAt),
+      ),
+    )
+    .limit(1);
+  if (offered) return;
+  await createOrganizationModelProviderCustomModel(scopedDb, input);
 }
 
 export async function revokeOrganizationModelProviderConnection(
@@ -764,12 +864,15 @@ export async function getOrganizationModelProviderCatalogInScope(
       ),
     );
   for (const connection of connections) {
-    if (connection.providerKind === "elevenlabs") continue;
+    if (connection.providerKind === "elevenlabs" || connection.providerKind === "openai_compatible")
+      continue;
     const entry = catalog[connection.providerKind];
     if (connection.status === "active") entry.active = true;
     if (connection.providerKind === "azure_openai") entry.endpoint = connection.endpoint ?? null;
   }
-  for (const model of models) catalog[model.providerKind].models.push(mapModel(model));
+  for (const model of models)
+    if (model.providerKind !== "openai_compatible")
+      catalog[model.providerKind].models.push(mapModel(model));
   return catalog;
 }
 
@@ -950,7 +1053,15 @@ export async function createOrganizationModelProviderCustomModel(
     providerKind: OrganizationModelCatalogProviderKind;
     upstreamModelId: string;
     label?: string;
+    /** Defaults to `chat`; `embedding` is accepted for OpenAI and Azure OpenAI only. */
+    kind?: OrganizationCustomModelKind;
     operationId: string;
+    /**
+     * OpenAI and Azure OpenAI only: the price the server detected while
+     * checking the model (Azure's reported base model). Not part of the
+     * request identity, so a replay returns the first result.
+     */
+    listPrice?: ConnectedModelListPrice;
   },
 ): Promise<OrganizationModelProviderCustomModel> {
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
@@ -960,6 +1071,8 @@ export async function createOrganizationModelProviderCustomModel(
     const requestHash = digest({
       upstreamModelId: input.upstreamModelId,
       label: input.label ?? null,
+      // Present only for embedding models, so every chat model keeps its hash.
+      ...(input.kind === "embedding" ? { kind: "embedding" } : {}),
     });
     const [replay] = await scopedDb
       .select()
@@ -1013,6 +1126,11 @@ export async function createOrganizationModelProviderCustomModel(
         providerKind: input.providerKind,
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
+        kind: input.kind ?? "chat",
+        ...(input.listPrice !== undefined &&
+        (input.providerKind === "openai" || input.providerKind === "azure_openai")
+          ? connectedModelListPriceColumns(input.listPrice)
+          : {}),
         createOperationId: input.operationId,
         createRequestHash: requestHash,
         createdBySubjectId: input.actorSubjectId,
@@ -1080,4 +1198,93 @@ export async function retireOrganizationModelProviderCustomModel(
     if (!row) throw new OrganizationModelProviderConflictError();
     return mapModel(row);
   });
+}
+
+type CustomModelRow = typeof schema.organizationModelProviderCustomModels.$inferSelect;
+
+/**
+ * Set what an organization OpenAI, Azure OpenAI or OpenAI-compatible model's
+ * usage costs, inside the administrator's scope. The version guards
+ * concurrent edits; repeating the change that produced the current version
+ * returns the model unchanged. A missing or retired model is a conflict.
+ */
+export async function setOrganizationCustomModelListPriceInScope(
+  scopedDb: Database,
+  input: {
+    organizationId: string;
+    providerKind: "openai" | "azure_openai" | "openai_compatible";
+    /** OpenAI-compatible models only: the endpoint the model belongs to. */
+    connectionId?: string;
+    customModelId: string;
+    expectedVersion: number;
+    price: ConnectedModelListPrice;
+  },
+): Promise<CustomModelRow> {
+  const models = schema.organizationModelProviderCustomModels;
+  await scopedDb.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
+  );
+  const [current] = await scopedDb
+    .select()
+    .from(models)
+    .where(
+      and(
+        eq(models.accountId, input.organizationId),
+        eq(models.providerKind, input.providerKind),
+        input.connectionId === undefined
+          ? isNull(models.connectionId)
+          : eq(models.connectionId, input.connectionId),
+        eq(models.id, input.customModelId),
+        isNull(models.retiredAt),
+      ),
+    )
+    .limit(1);
+  if (!current) throw new OrganizationModelProviderConflictError();
+  const columns = connectedModelListPriceColumns(input.price);
+  const unchanged =
+    current.priceBasisModelId === columns.priceBasisModelId &&
+    sameListPricing(current.listPricing, columns.listPricing);
+  if (current.version === input.expectedVersion + 1 && unchanged) return current;
+  if (current.version !== input.expectedVersion) throw new OrganizationModelProviderConflictError();
+  const [row] = await scopedDb
+    .update(models)
+    .set({ ...columns, version: current.version + 1, updatedAt: new Date() })
+    .where(and(eq(models.id, current.id), eq(models.version, current.version)))
+    .returning();
+  if (!row) throw new OrganizationModelProviderConflictError();
+  return row;
+}
+
+/**
+ * Whether two stored rates are the same rate, field by field: jsonb keeps
+ * its own key order, so a serialized comparison would miss a repeat.
+ */
+export function sameListPricing(
+  left: ConnectedModelListPricing | null,
+  right: ConnectedModelListPricing | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.inputMicrosPerMillionTokens === right.inputMicrosPerMillionTokens &&
+    left.cachedInputMicrosPerMillionTokens === right.cachedInputMicrosPerMillionTokens &&
+    left.cacheWriteMicrosPerMillionTokens === right.cacheWriteMicrosPerMillionTokens &&
+    left.outputMicrosPerMillionTokens === right.outputMicrosPerMillionTokens
+  );
+}
+
+/** {@link setOrganizationCustomModelListPriceInScope} for an OpenAI model or Azure deployment. */
+export async function setOrganizationModelProviderCustomModelListPrice(
+  db: Database,
+  input: {
+    organizationId: string;
+    actorSubjectId: string;
+    providerKind: "openai" | "azure_openai";
+    customModelId: string;
+    expectedVersion: number;
+    price: ConnectedModelListPrice;
+  },
+): Promise<OrganizationModelProviderCustomModel> {
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) =>
+    mapModel(await setOrganizationCustomModelListPriceInScope(scopedDb, input)),
+  );
 }

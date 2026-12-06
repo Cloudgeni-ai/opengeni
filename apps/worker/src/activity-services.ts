@@ -84,7 +84,7 @@ export function createSharedActivityServices(
           observabilityEventBusOptions(observability),
         ));
       // Compute sandboxes reach their agent over this process's bus and database.
-      installComputeAgentPlane({ db, bus, settings });
+      installComputeAgentPlane({ db, bus });
       return {
         settings: resolvedSettings,
         catalogSourceSettings: settings,
@@ -99,6 +99,7 @@ export function createSharedActivityServices(
         startSandboxReaperWorkflow: dependencies.startSandboxReaperWorkflow ?? null,
         startVideoGenerationWorkflow: dependencies.startVideoGenerationWorkflow ?? null,
         startRecordingWorkflow: dependencies.startRecordingWorkflow ?? null,
+        startRigProviderImageRefresh: dependencies.startRigProviderImageRefresh ?? null,
         startSessionTitleWorkflow: environmentsEncryptionKeyBytes(settings)
           ? (dependencies.startSessionTitleWorkflow ?? null)
           : null,

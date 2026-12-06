@@ -10,6 +10,7 @@ import {
   configuredGatewayOrganizationProductModelIds,
   configuredModels,
   isModelAvailableForNewSelection,
+  modelSpendsCredits,
   configuredModelNotes,
   configuredOpenRouterWorkspaceProductModelIds,
   configuredOpenRouterOrganizationProductModelIds,
@@ -40,6 +41,8 @@ import {
   organizationDirectModelIdPrefix,
   organizationDirectModelProviderOf,
   withOrganizationDirectCatalogProvider,
+  withOrganizationCompatibleProviders,
+  type OrganizationCompatibleEndpointOverlay,
   type OrganizationDirectModelProvider,
   type ConfiguredModel,
   type Settings,
@@ -51,6 +54,10 @@ import {
   type WorkspaceModelPolicyContract,
   type LatencyMode,
 } from "@opengeni/contracts";
+import {
+  CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX,
+  claudeSubscriptionUpstreamModelId,
+} from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   loadWorkspaceModelCatalogInputs,
   getDeploymentModelCatalog,
@@ -139,6 +146,21 @@ export function workspaceCustomModelReference(
   settings: Settings,
   modelId: string,
 ): WorkspaceCustomModelReference | null {
+  // A canonical `claude/` id names the model of whichever Claude list
+  // offers it here (the workspace list first), as the catalog aliases it.
+  if (modelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)) {
+    const upstreamModelId = claudeSubscriptionUpstreamModelId(modelId);
+    if (upstreamModelId === null) return null;
+    const owner = configuredModels(settings).find((model) => model.aliases.includes(modelId));
+    return {
+      scope:
+        owner?.providerId === claudeProviderId("claude_subscription", "workspace")
+          ? "workspace"
+          : "organization",
+      providerKind: "claude_subscription",
+      upstreamModelId,
+    };
+  }
   for (const scope of ["workspace", "organization"] as const)
     for (const kind of CLAUDE_CONNECTION_KINDS) {
       const prefix = claudeProviderId(kind, scope) + "/";
@@ -215,6 +237,25 @@ export function workspaceCustomModelReference(
 
 export function isWorkspaceCustomModelId(settings: Settings, modelId: string): boolean {
   return workspaceCustomModelReference(settings, modelId) !== null;
+}
+
+/**
+ * The upstream model a retained product model id names in one scope's
+ * Claude list: its own legacy form, or the canonical `claude/` form, which
+ * either list may define. Null for any other id.
+ */
+export function retainedClaudeUpstreamModelId(
+  productModelId: string | null | undefined,
+  kind: (typeof CLAUDE_CONNECTION_KINDS)[number],
+  scope: "workspace" | "organization",
+): string | null {
+  if (!productModelId) return null;
+  const prefix = claudeProviderId(kind, scope) + "/";
+  if (productModelId.startsWith(prefix)) return productModelId.slice(prefix.length) || null;
+  return kind === "claude_subscription" &&
+    productModelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)
+    ? claudeSubscriptionUpstreamModelId(productModelId)
+    : null;
 }
 
 export async function lockActiveCustomModelForAdmission(
@@ -298,6 +339,10 @@ export async function resolveWorkspaceCatalogSettings(
     workspaceId: string;
     retainedProductModelId?: string | null;
     retainedProductModelIds?: readonly (string | null | undefined)[];
+    /** This call's already loaded metadata for the exact workspace and provider set. */
+    catalogInputs?: Awaited<ReturnType<typeof loadWorkspaceModelCatalogInputs>>;
+    /** This invocation's deployment catalog, before workspace overlays. */
+    deploymentCatalog?: ResolvedCatalogSettings;
   },
 ): Promise<ResolvedCatalogSettings> {
   // A few pure catalog tests inject the historical minimal DB port and mock the
@@ -372,21 +417,23 @@ export async function resolveWorkspaceCatalogSettings(
         )
       : []),
   ];
-  const publicCatalog = supportsOrganizationProviderReads
-    ? loadWorkspaceModelCatalogInputs(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        providerKinds: workspaceCustomModelKinds,
-        organizationProviderKinds: [
-          "vercel_gateway",
-          "openrouter",
-          "opper",
-          "openai",
-          "azure_openai",
-          ...CLAUDE_CONNECTION_KINDS,
-        ],
-      })
-    : undefined;
+  const publicCatalog = input.catalogInputs
+    ? Promise.resolve(input.catalogInputs)
+    : supportsOrganizationProviderReads
+      ? loadWorkspaceModelCatalogInputs(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          providerKinds: workspaceCustomModelKinds,
+          organizationProviderKinds: [
+            "vercel_gateway",
+            "openrouter",
+            "opper",
+            "openai",
+            "azure_openai",
+            ...CLAUDE_CONNECTION_KINDS,
+          ],
+        })
+      : undefined;
   const [
     resolved,
     workspaceCustomModels,
@@ -399,8 +446,9 @@ export async function resolveWorkspaceCatalogSettings(
     retainedOpperCustomModels,
     retainedOrganizationOpperCustomModels,
     retainedOrganizationDirectCustomModels,
+    organizationCompatibleEndpoints,
   ] = await Promise.all([
-    resolveCatalogSettings(db, envSettings),
+    input.deploymentCatalog ?? resolveCatalogSettings(db, envSettings),
     publicCatalog?.then((catalog) => catalog.workspaceCustomModels) ??
       listWorkspaceProviderCustomModelsByKind(db, {
         accountId: input.accountId,
@@ -492,6 +540,10 @@ export async function resolveWorkspaceCatalogSettings(
           ),
         )
       : Promise.resolve([]),
+    // The organization's own OpenAI-compatible endpoints this workspace can
+    // use, read in the same scope as the other public catalog families.
+    publicCatalog?.then((catalog) => catalog.organizationCompatibleEndpoints) ??
+      Promise.resolve([]),
   ]);
   const includeRetainedModels = <T extends { upstreamModelId: string }>(
     activeModels: readonly T[],
@@ -543,17 +595,18 @@ export async function resolveWorkspaceCatalogSettings(
   if (organizationProviders)
     for (const kind of CLAUDE_CONNECTION_KINDS) {
       const models = [...organizationProviders[kind].models];
-      const prefix = claudeProviderId(kind) + "/";
-      for (const productId of retainedProductModelIds)
-        if (productId?.startsWith(prefix)) {
+      for (const productId of retainedProductModelIds) {
+        const upstreamModelId = retainedClaudeUpstreamModelId(productId, kind, "organization");
+        if (upstreamModelId !== null) {
           const retained = await getOrganizationModelProviderCustomModelForExecution(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             providerKind: kind,
-            upstreamModelId: productId.slice(prefix.length),
+            upstreamModelId,
           });
           if (retained && !models.some((model) => model.id === retained.id)) models.push(retained);
         }
+      }
       claudeConnections[kind] = { models };
     }
   const workspaceClaudeConnections: ClaudeConnectionCatalog = {};
@@ -561,14 +614,14 @@ export async function resolveWorkspaceCatalogSettings(
     for (const kind of CLAUDE_CONNECTION_KINDS) {
       if (kind === "claude_subscription" && !resolved.settings.claudeSubscriptionEnabled) continue;
       const models = [...workspaceCustomModels[kind]];
-      const prefix = claudeProviderId(kind, "workspace") + "/";
       for (const productId of retainedProductModelIds) {
-        if (!productId?.startsWith(prefix)) continue;
+        const upstreamModelId = retainedClaudeUpstreamModelId(productId, kind, "workspace");
+        if (upstreamModelId === null) continue;
         const retained = await getWorkspaceProviderCustomModelForExecution(db, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           providerKind: kind,
-          upstreamModelId: productId.slice(prefix.length),
+          upstreamModelId,
         });
         if (retained && !models.some((model) => model.id === retained.id)) models.push(retained);
       }
@@ -585,7 +638,13 @@ export async function resolveWorkspaceCatalogSettings(
                 withOrganizationOpenRouterCatalogProvider(
                   withOrganizationGatewayCatalogProvider(
                     withWorkspaceOpenRouterCatalogProvider(
-                      withWorkspaceGatewayCatalogProvider(resolved.settings, gatewayCustomModels),
+                      withWorkspaceGatewayCatalogProvider(
+                        withOrganizationCompatibleProviders(
+                          resolved.settings,
+                          organizationCompatibleEndpoints,
+                        ),
+                        gatewayCustomModels,
+                      ),
                       openRouterCustomModels,
                     ),
                     organizationGatewayModels,
@@ -625,16 +684,8 @@ export type ModelAvailabilityObservation = {
   unavailableLatencyModes?: readonly LatencyMode[];
 };
 
-export type ModelCredentialReadinessObservation =
-  | { status: "ready"; checkedAt: string }
-  | {
-      status: "not_ready";
-      reason: "prerequisites_missing" | "needs_reauth";
-      checkedAt: string;
-    }
-  | { status: "error"; reason: "resolver_error"; checkedAt: string };
-
-export const MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
+/** How long a typed provider-health observation stays current. */
+export const MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
 
 export type WorkspaceModelSelectionInput = {
   connectionModelRestrictions?: ConnectionModelRestrictions;
@@ -690,12 +741,15 @@ export type WorkspaceModelSelectionInput = {
       }
     >
   >;
-  credentialReadinessObservations?:
-    | Readonly<Record<string, ModelCredentialReadinessObservation>>
-    | undefined;
+  /**
+   * The organization's own OpenAI-compatible endpoints this workspace can use
+   * (only active ones), with their models. Absent when the caller's settings
+   * already carry them.
+   */
+  organizationCompatibleEndpoints?: readonly OrganizationCompatibleEndpointOverlay[];
   observations?: Readonly<Record<string, ModelAvailabilityObservation>> | undefined;
   now?: Date | undefined;
-  credentialReadinessMaxAgeMs?: number | undefined;
+  observationMaxAgeMs?: number | undefined;
 };
 
 export type WorkspaceModelSelection = {
@@ -716,72 +770,14 @@ function modelDefinitionRunnable(model: ConfiguredModel): boolean {
 }
 
 /**
- * Stable fresh-selection admission, independent of transient observations.
- * Missing catalog membership is handled by the caller's lookup. Resolver-based
- * deployment credentials (Azure AD/managed identity) are resolved at execution;
- * absent, stale or failed observations cannot make their definition uncreatable.
+ * Stable fresh-selection admission, independent of transient provider-health
+ * observations. Missing catalog membership is handled by the caller's lookup.
+ * Uses the same credential readiness the catalog and pickers show, so a model
+ * is admitted exactly when its credential is ready and policy allows it.
  */
 export function isWorkspaceModelAdmissible(selection: WorkspaceModelSelection): boolean {
   if (!modelDefinitionRunnable(selection.model) || !selection.policyAllowed) return false;
-  const source = selection.model.credentialSource;
-  if (source.kind === "deployment") {
-    return source.mechanism !== "api_key" || selection.credentialReadiness.status === "ready";
-  }
-  // Connected subscriptions and workspace/organization connections have a
-  // durable active/reauth prerequisite, unlike deployment credential resolvers.
   return selection.credentialReadiness.status === "ready";
-}
-
-function observedCredentialReadiness(input: {
-  observation: ModelCredentialReadinessObservation | undefined;
-  basis: "connection" | "resolver";
-  nowMs: number;
-  maxAgeMs: number;
-}): ModelCredentialReadinessV1 {
-  if (!input.observation) {
-    return {
-      status: "not_ready",
-      reason: "prerequisites_missing",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAtMs = Date.parse(input.observation.checkedAt);
-  if (!Number.isFinite(checkedAtMs)) {
-    return {
-      status: "error",
-      reason: "resolver_error",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAt = new Date(checkedAtMs).toISOString();
-  if (Math.abs(input.nowMs - checkedAtMs) > input.maxAgeMs) {
-    return {
-      status: "not_ready",
-      reason: "observation_stale",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  if (input.observation.status === "ready") {
-    return { status: "ready", reason: null, basis: input.basis, checkedAt };
-  }
-  if (input.observation.status === "not_ready") {
-    return {
-      status: "not_ready",
-      reason:
-        input.observation.reason === "needs_reauth" ? "needs_reauth" : "prerequisites_missing",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  return {
-    status: "error",
-    reason: "resolver_error",
-    basis: input.basis,
-    checkedAt,
-  };
 }
 
 function credentialReadinessFor(input: {
@@ -798,9 +794,6 @@ function credentialReadinessFor(input: {
   organizationOpenRouterConnectionActive: boolean;
   organizationOpperConnectionActive: boolean;
   organizationDirectConnectionActive: Partial<Record<OrganizationDirectModelProvider, boolean>>;
-  observation: ModelCredentialReadinessObservation | undefined;
-  nowMs: number;
-  maxAgeMs: number;
 }): ModelCredentialReadinessV1 {
   const source = input.model.credentialSource;
   if (source.kind === "connected_subscription") {
@@ -828,7 +821,8 @@ function credentialReadinessFor(input: {
     );
     const connectionActive =
       input.provider?.kind === "direct-openai-workspace" ||
-      input.provider?.kind === "direct-azure-workspace"
+      input.provider?.kind === "direct-azure-workspace" ||
+      input.provider?.kind === "direct-compatible-workspace"
         ? true
         : claudeKind
           ? input.workspaceClaudeConnections?.[claudeKind]?.active === true
@@ -847,6 +841,10 @@ function credentialReadinessFor(input: {
         };
   }
   if (source.kind === "organization_connection") {
+    // An organization's own endpoint is in the catalog only while it is
+    // active and reaches this workspace.
+    if (input.provider?.kind === "direct-compatible-organization")
+      return { status: "ready", reason: null, basis: "connection", checkedAt: null };
     const claudeKind = CLAUDE_CONNECTION_KINDS.find(
       (kind) => claudeProviderId(kind) === input.model.providerId,
     );
@@ -870,25 +868,31 @@ function credentialReadinessFor(input: {
           checkedAt: null,
         };
   }
-  if (source.kind === "deployment" && source.mechanism === "none") {
-    return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
+  const mechanism = source.mechanism;
+  switch (mechanism) {
+    case "api_key":
+      return input.provider?.apiKey
+        ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
+        : {
+            status: "not_ready",
+            reason: "missing_credential",
+            basis: "configuration",
+            checkedAt: null,
+          };
+    case "none":
+    // Deployment identities (Amazon Bedrock IAM, Azure AD/managed identity):
+    // settings validation requires their configuration at startup and the
+    // runtime acquires the credential per request, so a broken identity fails
+    // that turn with the provider's error instead of hiding the model.
+    case "aws_iam":
+    case "azure_ad_bearer":
+      return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
+    default: {
+      // A new mechanism must choose its readiness here.
+      const unhandled: never = mechanism;
+      throw new Error(`Unhandled deployment credential mechanism: ${String(unhandled)}`);
+    }
   }
-  if (source.kind === "deployment" && source.mechanism === "api_key") {
-    return input.provider?.apiKey
-      ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
-      : {
-          status: "not_ready",
-          reason: "missing_credential",
-          basis: "configuration",
-          checkedAt: null,
-        };
-  }
-  return observedCredentialReadiness({
-    observation: input.observation,
-    basis: "resolver",
-    nowMs: input.nowMs,
-    maxAgeMs: input.maxAgeMs,
-  });
 }
 
 function isXaiGrokModel(model: ConfiguredModel): boolean {
@@ -1021,8 +1025,12 @@ export function resolveWorkspaceModelSelection(
   const xaiSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(codexSettings)
     : codexSettings;
-  const directCatalogSettings = (settings: Settings) =>
-    withOrganizationDirectCatalogProviders(settings, input.organizationDirect ?? {});
+  const directCatalogSettings = (settings: Settings) => {
+    const direct = withOrganizationDirectCatalogProviders(settings, input.organizationDirect ?? {});
+    return input.organizationCompatibleEndpoints
+      ? withOrganizationCompatibleProviders(direct, input.organizationCompatibleEndpoints)
+      : direct;
+  };
   const catalogSettings = withClaudeConnectionCatalog(
     withClaudeConnectionCatalog(
       directCatalogSettings(
@@ -1060,11 +1068,11 @@ export function resolveWorkspaceModelSelection(
       ? requestedNowMs
       : Date.now();
   const maxAgeMs =
-    typeof input.credentialReadinessMaxAgeMs === "number" &&
-    Number.isFinite(input.credentialReadinessMaxAgeMs) &&
-    input.credentialReadinessMaxAgeMs >= 0
-      ? input.credentialReadinessMaxAgeMs
-      : MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS;
+    typeof input.observationMaxAgeMs === "number" &&
+    Number.isFinite(input.observationMaxAgeMs) &&
+    input.observationMaxAgeMs >= 0
+      ? input.observationMaxAgeMs
+      : MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS;
 
   return configuredModels(catalogSettings)
     .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
@@ -1073,7 +1081,7 @@ export function resolveWorkspaceModelSelection(
       const verdict = evaluateWorkspaceModelPolicy(input.policy, {
         providerId: model.providerId,
         modelId: model.id,
-        chargesCredits: model.cost === "credits",
+        chargesCredits: modelSpendsCredits(catalogSettings, model),
       });
       const allowedByConnections = modelAllowedByConnections(
         input.connectionModelRestrictions ?? {},
@@ -1109,9 +1117,6 @@ export function resolveWorkspaceModelSelection(
           openai: input.organizationDirect?.openai?.active === true,
           azure_openai: input.organizationDirect?.azure_openai?.active === true,
         },
-        observation: input.credentialReadinessObservations?.[model.definitionVersion],
-        nowMs,
-        maxAgeMs,
       });
       const unavailableLatencyModes =
         input.observations?.[model.definitionVersion]?.unavailableLatencyModes;

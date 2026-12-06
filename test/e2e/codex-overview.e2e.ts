@@ -323,7 +323,7 @@ async function openCodexAccount(page: Page, name: string, activation: "click" | 
   const row = accountRow(page, name);
   // A turned-off account folds behind "Show N turned off" once a provider
   // lists several accounts.
-  const showOff = page.getByRole("button", { name: /^Show \d+ Codex accounts? turned off$/ });
+  const showOff = page.getByRole("button", { name: /^Show \d+\sCodex accounts? turned off$/ });
   await row.or(showOff).first().waitFor();
   if (!(await row.isVisible())) {
     if (activation === "tap") await showOff.tap();

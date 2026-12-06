@@ -1,21 +1,43 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import {
+  approvalIdentifier,
   McpConnectionAccountBindings,
   ToolActionReview,
   toolReviewContextFromSchema,
   type ToolReviewContext,
+  type ToolReviewReasonCode,
+  ToolReviewAgentRule,
   toolReviewAction,
   toolReviewDetails,
   toolReviewFields,
   type ToolReviewStatus,
   decodeReviewArguments,
+  toolReviewChanges,
+  toolReviewChangedSinceRequested,
+  toolReviewOtherFields,
+  toolReviewChangeSummary,
+  TOOL_REVIEW_CHANGED,
+  type ToolReviewChange,
 } from "@opengeni/contracts";
+import {
+  appActionCallPathIds,
+  appActionChangeKind,
+  appActionTargetParameter,
+  findAppAction,
+} from "@opengeni/contracts/app-actions";
+import { resolveAppActionTargets } from "./app-action-targets";
 import { type Database, withRlsContext } from "./database";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
 import { fromPostgresLosslessJson } from "./lossless-json";
+import { isGitHubGatewayApprovalId } from "./github-gateway";
+import { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
+import {
+  accountOwnerLabelForTurn,
+  personalConnectionOwnerForTurn,
+} from "./personal-connection-approval";
 
 type ReviewScope = {
   accountId: string;
@@ -23,6 +45,125 @@ type ReviewScope = {
   sessionId: string;
   approvalId: string;
 };
+
+/** Live turn states in which a sibling decision is resuming the pause. */
+const RESUMING_TURN_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "running",
+  "recovering",
+  "waiting_capacity",
+]);
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether the decision endpoint takes a decision for this approval while its
+ * turn resumes from a sibling decision. Mirrors `acceptSessionApprovalDecision`:
+ * the turn is still the session's active one, the approval is in the turn's
+ * latest pause, its call has not settled, and the next resume can still apply
+ * it (a model tool call held for approval, or a programmatic call waiting on
+ * review).
+ */
+async function decidableWhileResuming(
+  db: Database,
+  input: ReviewScope,
+  turnId: string,
+): Promise<boolean> {
+  return await withRlsContext(db, input, async (scoped) => {
+    const [session] = await scoped
+      .select({ activeTurnId: schema.sessions.activeTurnId })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    if (session?.activeTurnId !== turnId) return false;
+    const [runState] = await scoped
+      .select({
+        pendingApprovals: schema.agentRunStates.pendingApprovals,
+        pendingApprovalsCodecVersion: schema.agentRunStates.pendingApprovalsCodecVersion,
+      })
+      .from(schema.agentRunStates)
+      .where(
+        and(
+          eq(schema.agentRunStates.workspaceId, input.workspaceId),
+          eq(schema.agentRunStates.sessionId, input.sessionId),
+          eq(schema.agentRunStates.turnId, turnId),
+        ),
+      )
+      .orderBy(desc(schema.agentRunStates.stateVersion))
+      .limit(1);
+    if (!runState) return false;
+    let pending: unknown;
+    try {
+      pending = fromPostgresLosslessJson(
+        runState.pendingApprovals,
+        runState.pendingApprovalsCodecVersion,
+      );
+    } catch {
+      return false;
+    }
+    if (
+      !Array.isArray(pending) ||
+      !pending.some((item) => approvalIdentifier(item) === input.approvalId)
+    )
+      return false;
+    const [call] = await scoped
+      .select({
+        interruptionKind: schema.sessionPendingToolCalls.interruptionKind,
+        hasResult: sql<boolean>`${schema.sessionPendingToolCalls.resultItem} is not null`,
+      })
+      .from(schema.sessionPendingToolCalls)
+      .where(
+        and(
+          eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+          eq(schema.sessionPendingToolCalls.turnId, turnId),
+          eq(schema.sessionPendingToolCalls.callId, input.approvalId),
+        ),
+      )
+      .limit(1);
+    if (call)
+      return (
+        !call.hasResult &&
+        (call.interruptionKind === "approval" ||
+          call.interruptionKind === "interaction_intervention")
+      );
+    if (isGitHubGatewayApprovalId(input.approvalId)) {
+      const [request] = await scoped
+        .select({ id: schema.connectorActionRequests.id })
+        .from(schema.connectorActionRequests)
+        .where(
+          and(
+            eq(schema.connectorActionRequests.workspaceId, input.workspaceId),
+            eq(schema.connectorActionRequests.sessionId, input.sessionId),
+            eq(schema.connectorActionRequests.turnId, turnId),
+            eq(schema.connectorActionRequests.approvalId, input.approvalId),
+            eq(schema.connectorActionRequests.status, "pending"),
+          ),
+        )
+        .limit(1);
+      return request !== undefined;
+    }
+    if (!UUID_PATTERN.test(input.approvalId)) return false;
+    const [operation] = await scoped
+      .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
+      .from(schema.sessionAttemptCodemodeCalls)
+      .where(
+        and(
+          eq(schema.sessionAttemptCodemodeCalls.workspaceId, input.workspaceId),
+          eq(schema.sessionAttemptCodemodeCalls.sessionId, input.sessionId),
+          eq(schema.sessionAttemptCodemodeCalls.turnId, turnId),
+          eq(schema.sessionAttemptCodemodeCalls.operationId, input.approvalId),
+          eq(schema.sessionAttemptCodemodeCalls.state, "waiting_for_approval"),
+        ),
+      )
+      .limit(1);
+    return operation !== undefined;
+  });
+}
 
 async function reviewSnapshot(db: Database, input: ReviewScope) {
   return await withRlsContext(db, input, async (scoped) => {
@@ -180,12 +321,40 @@ async function catalogReviewContext(
   }
 }
 
+/**
+ * Whose own (Only me) login an action runs on, with their frozen name, or
+ * null for workspace logins. It never changes once the action exists, so a
+ * card rendered from it is the same on every retry.
+ *
+ * The caller must independently authorize this session. RLS remains active here.
+ */
+export async function getToolActionAccountOwner(
+  db: Database,
+  input: ReviewScope,
+): Promise<{ subjectId: string; label: string | null } | null> {
+  const record = await reviewSnapshot(db, input);
+  if (!record) return null;
+  const owner = personalConnectionOwnerForTurn({
+    connectionId: record.request.connectionId,
+    mcpAccountBindings: record.turn.mcpAccountBindings,
+    personalConnectionDelegations: record.turn.personalConnectionDelegations,
+  });
+  return owner ? { subjectId: owner, label: accountOwnerLabelForTurn(owner, record.turn) } : null;
+}
+
 /** The HTTP/core caller must independently authorize this session. RLS remains active here. */
 export async function getToolActionReview(
   db: Database,
-  input: ReviewScope,
+  input: ReviewScope & {
+    /**
+     * Who is looking. An action that runs on another person's own account
+     * offers this viewer only Decline; omitted, the review is unpersonalized.
+     */
+    viewerSubjectId?: string;
+  },
 ): Promise<ToolActionReview | null> {
-  const record = await reviewSnapshot(db, input);
+  const { viewerSubjectId, ...scope } = input;
+  const record = await reviewSnapshot(db, scope);
   if (!record) return null;
   const { request, operation, turn } = record;
   let status: ToolReviewStatus =
@@ -213,10 +382,84 @@ export async function getToolActionReview(
   // A person can always decline a waiting action. Approving needs the exact saved
   // arguments; when an older request's arguments cannot be recovered, decline is
   // the only safe decision and keeps the session from staying stuck.
-  const waiting = status === "pending" && turn.status === "requires_action";
+  // Deciding one of a pause's approvals resumes the turn (queued, running,
+  // ...); the others stay waiting meanwhile wherever the decision endpoint
+  // still takes their decision. A turn that ended already made its pending
+  // actions "cancelled" above.
+  const waiting =
+    status === "pending" &&
+    (turn.status === "requires_action" ||
+      (RESUMING_TURN_STATUSES.has(turn.status) &&
+        (await decidableWhileResuming(db, scope, turn.id))));
   const args = request.reviewArguments;
   const context = request.reviewContext ?? undefined;
   const parsed = decodeReviewArguments(args);
+  const accountOwner = personalConnectionOwnerForTurn({
+    connectionId: request.connectionId,
+    mcpAccountBindings: turn.mcpAccountBindings,
+    personalConnectionDelegations: turn.personalConnectionDelegations,
+  });
+  const ownerOnly =
+    waiting &&
+    viewerSubjectId !== undefined &&
+    accountOwner !== null &&
+    accountOwner !== viewerSubjectId;
+  const ownerLabel = ownerOnly ? accountOwnerLabelForTurn(accountOwner!, turn) : null;
+  // Whether or not the action still waits: another person's account details
+  // never reach this viewer.
+  const viewerIsNotAccountOwner =
+    viewerSubjectId !== undefined && accountOwner !== null && accountOwner !== viewerSubjectId;
+  // In a chat shared with the workspace, the owner is told the decision is
+  // theirs alone; in their own chats that goes without saying.
+  const approvedByViewer =
+    waiting &&
+    accountOwner !== null &&
+    accountOwner === viewerSubjectId &&
+    request.reviewArguments !== null &&
+    (await sessionSharedWithWorkspace(db, scope));
+  // What an update changes, against the values read when it was requested
+  // (as the person who asked), and whether the record moved on since. The
+  // person it was read as always sees it again as it was; another person
+  // only while they can see the record themselves, and never values a
+  // paired read fetched, which may be the asker's own (a draft).
+  const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
+  const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
+  const before = context?.before;
+  const after = before ? context?.after : undefined;
+  // What the call sets: an app action's request body, any other tool's arguments.
+  const body = appAction ? parsed?.body : parsed;
+  const computed = before ? toolReviewChanges(body, before, after) : [];
+  const readAsViewer = viewerSubjectId !== undefined && before?.subjectId === viewerSubjectId;
+  const pairedRead = before?.source === "paired_read";
+  // Already stale by its own snapshot: no read changes that.
+  const staleWhenAsked = toolReviewChangedSinceRequested(body, before);
+  const live =
+    appAction &&
+    computed.length > 0 &&
+    viewerSubjectId !== undefined &&
+    (readAsViewer || !pairedRead) &&
+    (!readAsViewer || (waiting && before?.revision !== undefined && !staleWhenAsked))
+      ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
+      : undefined;
+  // Another server's values were read through the chat's connection: its
+  // own login's owner sees them, else the person whose message started the
+  // turn; nobody else, since their access to that service isn't known.
+  const readsAsConnection =
+    !appAction &&
+    viewerSubjectId !== undefined &&
+    viewerSubjectId === (accountOwner ?? turn.initiatingHumanSubjectId ?? undefined);
+  // Without a person looking (a Slack thread, an API key), nobody's access
+  // is known: the card's saved counts and "Changed" are all it says.
+  const visible =
+    computed.length > 0 &&
+    (appAction ? readAsViewer || (!pairedRead && live?.visible === true) : readsAsConnection);
+  const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
+  const changes = checked?.success ? (checked.data ?? []) : [];
+  const otherFields = changes.length > 0 ? toolReviewOtherFields(body, before, after) : [];
+  const changedSinceRequested =
+    changes.length > 0 &&
+    toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
+  const reviewFields = toolReviewFields(args, context, request.toolName);
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -224,6 +467,7 @@ export async function getToolActionReview(
     revision: `${request.updatedAt.toISOString()}:${operation?.updatedAt.toISOString() ?? turn.updatedAt.toISOString()}`,
     status,
     ...toolReviewAction(request.toolName, args, context),
+    toolName: request.toolName.slice(0, 256),
     ...(context?.accountLabel ? { accountLabel: context.accountLabel } : {}),
     ...(context?.samples
       ? {
@@ -236,25 +480,151 @@ export async function getToolActionReview(
           }),
         }
       : {}),
-    ...toolReviewFields(args, context, request.toolName),
-    reason:
-      status === "blocked"
-        ? request.policySource === "explicit"
-          ? "Your permission settings block this action."
-          : request.policySource === "ambiguous"
-            ? "Two permission settings conflict, so this action is blocked."
-            : "This action is blocked by default."
-        : request.policySource === "explicit"
-          ? "This action is set to Ask first."
-          : "This action asks first by default.",
+    ...reviewFields,
+    // The card's saved lines say only "Changed" for a short value; this
+    // viewer may see what it changes from and to.
+    ...(changes.length > 0 ? { fields: withChangeValues(reviewFields.fields, changes) } : {}),
+    ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
     availableActions: waiting
-      ? request.reviewArguments !== null
+      ? request.reviewArguments !== null && !ownerOnly
         ? ["approve", "reject"]
         : ["reject"]
       : [],
+    ...(ownerOnly
+      ? { approvedBy: "account_owner", ...(ownerLabel ? { accountOwnerLabel: ownerLabel } : {}) }
+      : approvedByViewer
+        ? { approvedBy: "you" }
+        : {}),
+    // Only a viewer who could approve is asked for the provider's access. It
+    // stays after the decision, so a surface that renders this review once
+    // (a Slack message, retried under one id) shows the same content again.
+    ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
+      ? { accessNeeded: context.accessNeeded }
+      : {}),
+    ...(changes.length > 0 ? { changes } : {}),
+    ...(otherFields.length > 0 ? { otherFields } : {}),
+    ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
+    ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
+  });
+}
+
+/** Card lines that say only "Changed", with the change's old and new value. */
+function withChangeValues<
+  Field extends { label: string; preview: string; key?: string | undefined },
+>(fields: readonly Field[], changes: readonly ToolReviewChange[]): Field[] {
+  return fields.map((field) => {
+    // An app action's saved line says "Changed"; another tool's argument
+    // row is the field the change is keyed by.
+    const change =
+      field.preview === TOOL_REVIEW_CHANGED
+        ? changes.find((entry) => entry.format === "value" && entry.label === field.label)
+        : field.key !== undefined
+          ? changes.find((entry) => entry.key === field.key)
+          : undefined;
+    return change
+      ? {
+          ...field,
+          preview: toolReviewChangeSummary(change),
+          ...("truncated" in field ? { truncated: false } : {}),
+        }
+      : field;
+  });
+}
+
+/**
+ * Whether the viewer can see an app action's target now, and its version,
+ * read with their own access and without the values an approval compares;
+ * undefined when it can't be read, so nothing is shown or claimed.
+ */
+async function appActionTargetForViewer(
+  db: Database,
+  scope: ReviewScope,
+  viewerSubjectId: string,
+  args: Record<string, unknown> | null,
+): Promise<{ visible: boolean; revision: string | undefined } | undefined> {
+  const call = appActionCallPathIds(args, scope.workspaceId);
+  const parameter = call ? appActionTargetParameter(call.entry) : undefined;
+  if (!parameter) return undefined;
+  const targets = await resolveAppActionTargets(
+    db,
+    {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: viewerSubjectId,
+      timeoutMs: 1_500,
+      values: false,
+      only: parameter,
+    },
+    args,
+  ).catch(() => undefined);
+  if (!targets) return undefined;
+  const target = targets[parameter];
+  return { visible: Boolean(target?.name), revision: target?.current?.revision };
+}
+
+/**
+ * Why an action waits or is blocked: a code a host words in its own language,
+ * and the English sentence for everyone else.
+ */
+function toolReviewReason(
+  status: ToolReviewStatus,
+  policySource: string,
+  agentRule?: ToolReviewAgentRule | null,
+): { reason: string; reasonCode: ToolReviewReasonCode; agentRule?: ToolReviewAgentRule } {
+  // An agent's Can use rule decided: name the agent; the code stays the
+  // default one for hosts that don't read `agentRule`.
+  if (agentRule && policySource === "default") {
+    const parsed = ToolReviewAgentRule.safeParse(agentRule);
+    if (parsed.success) {
+      const blocked = status === "blocked";
+      return {
+        reason: blocked
+          ? `The agent ${parsed.data.agentName} blocks this action.`
+          : `The agent ${parsed.data.agentName} asks first for this action.`,
+        reasonCode: blocked ? "blocked_by_default" : "asks_by_default",
+        agentRule: parsed.data,
+      };
+    }
+  }
+  if (status === "blocked")
+    return policySource === "explicit"
+      ? { reason: "Your permission settings block this action.", reasonCode: "blocked_by_setting" }
+      : policySource === "ambiguous"
+        ? {
+            reason: "Two permission settings conflict, so this action is blocked.",
+            reasonCode: "blocked_by_conflict",
+          }
+        : { reason: "This action is blocked by default.", reasonCode: "blocked_by_default" };
+  return policySource === "explicit"
+    ? { reason: "This action is set to Ask first.", reasonCode: "asks_by_setting" }
+    : { reason: "This action asks first by default.", reasonCode: "asks_by_default" };
+}
+
+/** A chat other people can see: shared with a workspace that isn't someone's Personal one. */
+async function sessionSharedWithWorkspace(db: Database, scope: ReviewScope): Promise<boolean> {
+  return await withRlsContext(db, scope, async (scoped) => {
+    const [session] = await scoped
+      .select({
+        visibility: schema.sessions.visibility,
+        workspaceSource: schema.workspaces.externalSource,
+      })
+      .from(schema.sessions)
+      .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.sessions.workspaceId))
+      .where(
+        and(
+          eq(schema.sessions.accountId, scope.accountId),
+          eq(schema.sessions.workspaceId, scope.workspaceId),
+          eq(schema.sessions.id, scope.sessionId),
+        ),
+      )
+      .limit(1);
+    return (
+      session?.visibility === "workspace_shared" &&
+      session.workspaceSource !== PERSONAL_WORKSPACE_EXTERNAL_SOURCE
+    );
   });
 }
 
@@ -278,6 +648,10 @@ export async function getToolReviewDetailsPage(
       record.request.reviewContext ?? undefined,
       input.path,
       input.offset,
+      25,
+      record.request.toolName,
+      // Only Opengeni's own app actions are named from its catalog.
+      record.request.serverId === "opengeni" ? (id) => findAppAction(id) !== undefined : undefined,
     );
   } catch {
     return null;

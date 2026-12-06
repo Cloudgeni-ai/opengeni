@@ -15,12 +15,18 @@
 //! The lease only says when giving up is safe, not when it is worth it.
 //! A host whose renewals stopped has frozen its VMs, but one cut off only
 //! by the network still has them, and runs them on once it renews again;
-//! giving up on it costs every sandbox it holds its running programs and
-//! what it wrote since its last archive, and resets the whole machine. So
-//! while a silent host holds sandboxes the leader waits for it, up to
-//! `give_up_after` from its last renewal, unless its group finds its
-//! instance stopped or gone, which leaves nothing to keep. One that holds
-//! none goes as soon as its lease allows.
+//! giving up on it costs every sandbox it holds its running programs, and
+//! resets the whole machine. So while a silent host holds sandboxes the
+//! leader waits for it, up to `give_up_after` from its last renewal, unless
+//! its group finds its instance stopped or gone, which leaves nothing to
+//! keep. One that holds none goes as soon as its lease allows.
+//!
+//! Giving up never costs a sandbox its files: the host keeps owning its
+//! sandboxes, which wait for it to register again with its copies, newer
+//! than the store's (ADR 32). Only a host whose instance its group finds
+//! deleted, disks and all, has its copies given up for gone here, so its
+//! sandboxes go on from their stored copies; any other is declared gone
+//! by an operator.
 //!
 //! A host of the group it sizes is fenced before it is given up on: its
 //! instance is reset (or found stopped or gone) through the cloud's API,
@@ -29,7 +35,7 @@
 //! up on until one succeeds. A host outside any group has only its own
 //! deadline, the guard and the watchdog to stop it (ADR 18).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,7 +47,9 @@ use tokio::time::Instant;
 
 use crate::group::{Fenced, GcpGroup, Member, Started};
 use crate::metrics::{GaveUp, GroupSeen, Metrics};
-use crate::store::{self, Counted, Store};
+use crate::service::{Drained, Service};
+use crate::shrink::{Look as GroupLook, Shrinker, Shrinking, Step};
+use crate::store::{self, Counted, Gone, Store};
 use crate::view::{GroupHost, View};
 
 /// How often the leader looks at renewal counts.
@@ -68,6 +76,8 @@ pub struct Scaling {
     /// keeps its place in the group but no longer stands in for capacity,
     /// so the group grows around it.
     pub boot_within: Duration,
+    /// How it shrinks the group by itself; never, without.
+    pub shrinking: Option<Shrinking>,
 }
 
 /// What the leader needs of the store.
@@ -83,6 +93,10 @@ pub trait Leases: Send + Sync + 'static {
         host: HostId,
         renewals: u64,
     ) -> impl Future<Output = store::Result<Option<usize>>> + Send;
+
+    /// Gives up for gone the copies of `host`, given up on, whose machine
+    /// was found deleted; see [`Store::declare_gone`].
+    fn deleted(&self, host: HostId) -> impl Future<Output = store::Result<()>> + Send;
 }
 
 impl<S: Store> Leases for S {
@@ -96,6 +110,18 @@ impl<S: Store> Leases for S {
         renewals: u64,
     ) -> impl Future<Output = store::Result<Option<usize>>> + Send {
         Store::give_up(self, host, renewals, crate::service::now_ms())
+    }
+
+    async fn deleted(&self, host: HostId) -> store::Result<()> {
+        let at_ms = crate::service::now_ms();
+        if let Some(forsaken) = Store::declare_gone(self, host, Gone::Deleted, at_ms).await? {
+            tracing::warn!(
+                host = host.0,
+                sandboxes = forsaken.len(),
+                "a host's machine is gone, disks and all: its sandboxes go on from their stored copies"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -117,14 +143,16 @@ impl Clock {
 }
 
 /// Leads whenever no other replica does, for as long as it runs.
+/// It watches the hosts of `service`, by its store, view and settings.
 pub async fn lead<S: Store>(
-    store: Arc<S>,
-    view: Arc<View>,
-    terms: LeaseTerms,
-    give_up_after: Duration,
+    service: Arc<Service<S>>,
     scaling: Option<Scaling>,
     metrics: Arc<Metrics>,
 ) {
+    let store = Arc::clone(service.store());
+    let view = Arc::clone(service.view());
+    let terms = service.settings().terms;
+    let give_up_after = service.settings().give_up_after;
     loop {
         let lead = match store.try_lead().await {
             Ok(Some(lead)) => lead,
@@ -147,7 +175,22 @@ pub async fn lead<S: Store>(
         )
         .giving_up_after(give_up_after)
         .reporting_to(Arc::clone(&metrics));
-        led(&store, &view, leading, scaling.as_ref(), &metrics, lead).await;
+        let sizing = Sizing {
+            service: Arc::clone(&service),
+            boots: Boots::default(),
+            shrinker: Shrinker::default(),
+            shrinking: None,
+        };
+        led(
+            &store,
+            &view,
+            leading,
+            scaling.as_ref(),
+            sizing,
+            &metrics,
+            lead,
+        )
+        .await;
         metrics.leads(false);
         tracing::warn!("this replica no longer leads");
     }
@@ -158,13 +201,13 @@ async fn led<S: Store>(
     view: &View,
     mut leading: Leading<S>,
     scaling: Option<&Scaling>,
+    mut sizing: Sizing<S>,
     metrics: &Arc<Metrics>,
     mut lead: S::Lead,
 ) {
     let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut scaled: Option<Instant> = None;
-    let mut boots = Boots::default();
     loop {
         tick.tick().await;
         if !store.leads(&mut lead).await {
@@ -176,7 +219,7 @@ async fn led<S: Store>(
             && scaled.is_none_or(|when| when.elapsed() >= scaling.every)
         {
             scaled = Some(Instant::now());
-            match scale(scaling, view, &mut boots).await {
+            match scale(scaling, view, &mut sizing).await {
                 Ok((prefix, seen)) => {
                     leading.prefix = Some(prefix);
                     metrics.group(seen);
@@ -538,6 +581,13 @@ async fn fence_and_give_up<L: Leases>(
             .give_up(host, renewals)
             .await
             .map_err(|error| error.to_string())?;
+        if given_up.is_some()
+            && fenced == Fenced::Gone
+            && let Err(error) = leases.deleted(host).await
+        {
+            // Its sandboxes wait for it until an operator declares it gone.
+            tracing::error!(%error, %name, "giving up a deleted host's copies failed");
+        }
         if given_up.is_some() && fenced == Fenced::Stopped {
             match group.start(&name).await {
                 Ok(Started::Asked) => {}
@@ -697,44 +747,206 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
 
 /// The group size that gives `seen` the `usable` hosts the policy asks
 /// for: the group holds its draining and stalled places besides, so it
-/// grows from its present size by as many as are short, up to `max_hosts`.
-fn grown_size(target_size: u32, seen: &GroupView, usable: u32, max_hosts: u32) -> u32 {
+/// grows from its present size by as many as are short, up to `max_hosts`
+/// and the `draining` members it lists on top. The maximum bounds the
+/// hosts that take sandboxes: a draining host takes none, and may hold its
+/// place long while its sandboxes are handed off, so it must not keep the
+/// group from growing (#6976). A stalled place still counts, so that
+/// members that never register cannot grow the group without bound.
+fn grown_size(
+    target_size: u32,
+    seen: &GroupView,
+    usable: u32,
+    max_hosts: u32,
+    draining: u32,
+) -> u32 {
     let short = usable.saturating_sub(seen.hosts + seen.booting);
-    target_size.saturating_add(short).min(max_hosts)
+    target_size
+        .saturating_add(short)
+        .min(max_hosts.saturating_add(draining))
 }
 
-/// Grows the group if its spare memory would run short, and starts its
-/// stopped members whose hosts are gone. A member without a host counts
-/// as booting for [`Scaling::boot_within`]; one stalled past that keeps
-/// its place in the group but brings nothing, so the group grows past it.
-/// Returns the prefix of its instances' names.
-/// Sizes the group once; answers its instances' name prefix and how it
-/// looked.
-async fn scale(
+/// How many of the group's `members`, not on their way out, have a
+/// registered host among `hosts` that is draining. A draining host the
+/// listing does not name (one the group has let go) holds no member's
+/// place, so it lifts no maximum.
+fn draining_members(members: &[Member], hosts: &HashMap<String, GroupHost>) -> u32 {
+    let draining = members
+        .iter()
+        .filter(|member| !member.leaving)
+        .filter(|member| hosts.get(&member.name).is_some_and(|host| host.draining))
+        .count();
+    u32::try_from(draining).unwrap_or(u32::MAX)
+}
+
+/// What one leadership keeps for sizing its group.
+pub(crate) struct Sizing<S> {
+    service: Arc<Service<S>>,
+    boots: Boots,
+    shrinker: Shrinker,
+    /// The drain or removal under way for the host on its way out: one at
+    /// a time, beside the leader's loop, which it never holds up.
+    shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
+}
+
+impl<S> Drop for Sizing<S> {
+    /// A leadership that ends stops its drain or removal: the next
+    /// leadership decides afresh.
+    fn drop(&mut self) {
+        if let Some(task) = self.shrinking.take() {
+            task.abort();
+        }
+    }
+}
+
+/// What a drain or removal of a host on its way out came to.
+enum Shrunk {
+    Drained(String, Result<Drained, String>),
+    Removed(String, Result<(), String>),
+}
+
+impl<S: Store> Sizing<S> {
+    /// Takes in the drain or removal that finished, if one did.
+    async fn collect(&mut self) {
+        if !self
+            .shrinking
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+        {
+            return;
+        }
+        let Some(task) = self.shrinking.take() else {
+            return;
+        };
+        match task.await {
+            Ok(Shrunk::Drained(name, drained)) => {
+                self.shrinker.drained(&name, Instant::now(), drained);
+            }
+            Ok(Shrunk::Removed(name, removed)) => self.shrinker.removed(&name, removed),
+            Err(error) => tracing::warn!(%error, "a drain or removal of a host stopped"),
+        }
+    }
+
+    /// Does `step` for the group of `scaling`: a drain or removal starts
+    /// beside the loop unless one is under way, which the next due step
+    /// asks again for. A take-back waits for the one under way to finish,
+    /// so that no removal it started deletes a host taken back. Answers
+    /// whether a host was taken back.
+    async fn act(&mut self, scaling: &Scaling, step: Step) -> bool {
+        let busy = self.shrinking.is_some();
+        match step {
+            Step::TakeBack(name) if !busy => {
+                let taken = if self.shrinker.slow(&name) {
+                    self.service.take_back_slow(&name).await
+                } else {
+                    self.service.undrain(&name).await
+                };
+                let taken = taken.map(|_| ()).map_err(|error| error.to_string());
+                let held = taken.is_ok();
+                self.shrinker.taken_back(&name, taken);
+                return held;
+            }
+            Step::Drain(name) if !busy => {
+                let service = Arc::clone(&self.service);
+                let adopted = !self.shrinker.ours(&name);
+                self.shrinking = Some(tokio::spawn(async move {
+                    let drained = service
+                        .drain_keeping_programs(&name, adopted)
+                        .await
+                        .map_err(|error| error.to_string());
+                    Shrunk::Drained(name, drained)
+                }));
+            }
+            Step::Remove(name) if !busy => {
+                let service = Arc::clone(&self.service);
+                let group = Arc::clone(&scaling.group);
+                let adopted = !self.shrinker.ours(&name);
+                self.shrinking = Some(tokio::spawn(async move {
+                    // One last pass, right before: a sandbox that came to
+                    // it meanwhile keeps it, and one on a host no longer
+                    // drained as it should be fails.
+                    match service.drain_keeping_programs(&name, adopted).await {
+                        Ok(drained) if drained == Drained::default() => {
+                            let removed = group
+                                .remove(&name)
+                                .await
+                                .map_err(|error| format!("{error:#}"));
+                            Shrunk::Removed(name, removed)
+                        }
+                        drained => {
+                            Shrunk::Drained(name, drained.map_err(|error| error.to_string()))
+                        }
+                    }
+                }));
+            }
+            Step::Hold | Step::Drain(_) | Step::Remove(_) | Step::TakeBack(_) => {}
+        }
+        false
+    }
+}
+
+/// Sizes the group once: grows it if its spare memory would run short,
+/// shrinks it by itself one host at a time with [`Scaling::shrinking`],
+/// and starts its stopped members whose hosts are gone. A member without
+/// a host counts as booting for [`Scaling::boot_within`]; one stalled past
+/// that keeps its place in the group but brings nothing, so the group
+/// grows past it. Answers its instances' name prefix and how it looked.
+async fn scale<S: Store>(
     scaling: &Scaling,
     view: &View,
-    boots: &mut Boots,
+    sizing: &mut Sizing<S>,
 ) -> anyhow::Result<(String, GroupSeen)> {
     let described = scaling.group.describe().await?;
     let prefix = format!("{}-", described.base_instance_name);
     let members = scaling.group.members().await?;
     let hosts = view.group(|name| name.starts_with(&prefix));
     start_stopped(scaling, &hosts, &members).await;
-    let seen = boots.count(
+    let seen = sizing.boots.count(
         described.target_size,
         &members,
         &hosts,
         scaling.boot_within,
         &scaling.policy,
     );
-    match scaling.policy.decide(&seen) {
+    let mut decision = scaling.policy.decide(&seen);
+    if let Some(shrinking) = &scaling.shrinking {
+        sizing.collect().await;
+        let step = sizing.shrinker.plan(
+            shrinking,
+            &GroupLook {
+                now: Instant::now(),
+                now_ms: crate::service::now_ms(),
+                decision,
+                members: &members,
+                hosts: &hosts,
+                min_hosts: scaling.policy.min_hosts,
+            },
+        );
+        if sizing.act(scaling, step).await {
+            // The host taken back counts again at the next look, which
+            // grows the group if that is still short.
+            decision = ScaleDecision::Hold;
+        }
+    }
+    match decision {
         ScaleDecision::Grow { to } => {
-            let to = grown_size(described.target_size, &seen, to, scaling.policy.max_hosts);
+            let draining = draining_members(&members, &hosts);
+            let to = grown_size(
+                described.target_size,
+                &seen,
+                to,
+                scaling.policy.max_hosts,
+                draining,
+            );
+            // A removal finishing beside this look leaves the target it
+            // read one too high, so this asks for one host fewer than it
+            // means; the next look grows by the rest.
             if to > described.target_size {
                 tracing::info!(
                     from = described.target_size,
                     to,
                     draining = seen.draining,
+                    draining_allowance = draining,
                     stalled = seen.stalled,
                     free_mib = seen.free_memory_mib,
                     "growing the host group"
@@ -742,401 +954,42 @@ async fn scale(
                 scaling.group.resize(to).await?;
             }
         }
-        ScaleDecision::Shrink => {
+        ScaleDecision::Shrink if scaling.shrinking.is_none() => {
             tracing::info!(
                 "the host group has more spare than it needs; drain a host to shrink it"
             );
         }
-        ScaleDecision::Hold => {}
+        ScaleDecision::Shrink | ScaleDecision::Hold => {}
     }
     let seen = GroupSeen {
         view: seen,
         size: described.target_size,
         max: scaling.policy.max_hosts,
+        shrink: scaling
+            .shrinking
+            .is_some()
+            .then(|| sizing.shrinker.seen(Instant::now())),
+        leaving: leaving(&members, &hosts),
+        every: scaling.every,
     };
     Ok((prefix, seen))
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use super::*;
-
-    const HOST: HostId = HostId(1);
-
-    /// [`HOST`] at `renewals`, its registration naming no boot.
-    fn counted(renewals: u64) -> Counted {
-        Counted {
-            host: HOST,
-            renewals,
-            boot: None,
-        }
-    }
-
-    fn terms() -> LeaseTerms {
-        let mut terms = LeaseTerms {
-            term: Duration::from_secs(2),
-            margin: Duration::from_secs(1),
-            renew_every: Duration::from_millis(200),
-            register_every: Duration::from_millis(200),
-            request_window: 50,
-            watchdog: Duration::from_secs(1),
-            stop: Duration::from_millis(200),
-            rate_error_ppm: 1_000,
-        };
-        terms.margin = terms.needed_margin();
-        terms.validate().unwrap()
-    }
-
-    /// Renewal counts read through `delays`, one per read, then at once;
-    /// each read returns the count as it is when the read returns.
-    struct Slow {
-        count: AtomicU64,
-        delays: Mutex<Vec<Duration>>,
-        given_up: Mutex<Option<Instant>>,
-    }
-
-    impl Leases for Slow {
-        async fn renewals(&self) -> store::Result<Vec<Counted>> {
-            let delay = {
-                let mut delays = self.delays.lock().unwrap();
-                if delays.is_empty() {
-                    Duration::ZERO
-                } else {
-                    delays.remove(0)
-                }
-            };
-            tokio::time::sleep(delay).await;
-            Ok(vec![counted(self.count.load(Ordering::SeqCst))])
-        }
-
-        fn give_up(
-            &self,
-            _host: HostId,
-            renewals: u64,
-        ) -> impl Future<Output = store::Result<Option<usize>>> + Send {
-            let answer = if self.count.load(Ordering::SeqCst) == renewals {
-                self.given_up.lock().unwrap().get_or_insert(Instant::now());
-                Some(0)
-            } else {
-                None
-            };
-            std::future::ready(Ok(answer))
-        }
-    }
-
-    /// A read that takes longer than the margin shows a renewal sent just
-    /// before it returned: the host's lease runs a whole term from that
-    /// renewal, and the leader must not give up on it before then, however
-    /// fast its later reads are.
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_read_never_gives_up_on_a_host_within_its_lease() {
-        let terms = terms();
-        let slow = terms.margin + Duration::from_secs(1);
-        let leases = Arc::new(Slow {
-            count: AtomicU64::new(1),
-            delays: Mutex::new(vec![slow]),
-            given_up: Mutex::new(None),
-        });
-        let view = View::new(1, terms.term);
-        let mut leading = Leading::new(Arc::clone(&leases), terms, None);
-        let begun = Instant::now();
-        // The host renews once, just before the slow read returns, and
-        // never again: its lease runs until then plus the term.
-        let renews_after = slow.saturating_sub(Duration::from_millis(10));
-        let renewer = tokio::spawn({
-            let leases = Arc::clone(&leases);
-            async move {
-                tokio::time::sleep(renews_after).await;
-                leases.count.store(2, Ordering::SeqCst);
-            }
-        });
-        let lease_ends = begun + renews_after + terms.term;
-        while leases.given_up.lock().unwrap().is_none() {
-            leading.tick(&view).await;
-            tokio::time::sleep(EVERY).await;
-        }
-        renewer.await.unwrap();
-        let given_up = leases.given_up.lock().unwrap().unwrap();
-        assert!(
-            given_up >= lease_ends + terms.margin.saturating_sub(EVERY),
-            "gave up {:?} after the start, the lease ran {:?}",
-            given_up - begun,
-            lease_ends - begun
-        );
-    }
-
-    const GIB: u64 = 1024;
-
-    /// One host that stops renewing, and a give-up that takes but whose
-    /// answer is lost: the leader hears an error.
-    #[derive(Default)]
-    struct AnswerLost {
-        given_up: std::sync::atomic::AtomicBool,
-        give_ups: AtomicU64,
-    }
-
-    impl Leases for AnswerLost {
-        fn renewals(&self) -> impl Future<Output = store::Result<Vec<Counted>>> + Send {
-            std::future::ready(Ok(if self.given_up.load(Ordering::SeqCst) {
-                Vec::new()
-            } else {
-                vec![counted(1)]
-            }))
-        }
-
-        fn give_up(
-            &self,
-            _host: HostId,
-            _renewals: u64,
-        ) -> impl Future<Output = store::Result<Option<usize>>> + Send {
-            self.give_ups.fetch_add(1, Ordering::SeqCst);
-            self.given_up.store(true, Ordering::SeqCst);
-            std::future::ready(Err(store::StoreError::Database(
-                "the connection closed".into(),
-            )))
-        }
-    }
-
-    /// A host given up on without the leader hearing it worked, and then
-    /// forgotten, leaves nothing behind in the leader: the next read lacks
-    /// it, so it is neither watched nor tried again.
-    #[tokio::test(start_paused = true)]
-    async fn a_host_the_reads_no_longer_list_is_neither_watched_nor_tried_again() {
-        let terms = terms();
-        let leases = Arc::new(AnswerLost::default());
-        let view = View::new(1, terms.term);
-        let mut leading = Leading::new(Arc::clone(&leases), terms, None);
-        while leases.give_ups.load(Ordering::SeqCst) == 0 {
-            leading.tick(&view).await;
-            tokio::time::sleep(EVERY).await;
-        }
-        leading.tick(&view).await;
-        assert_eq!(leading.still().count(), 0, "no longer watched");
-        // Long past the wait before a failed give-up is tried again.
-        for _ in 0..100 {
-            tokio::time::sleep(FENCE_AGAIN).await;
-            leading.tick(&view).await;
-        }
-        assert_eq!(leases.give_ups.load(Ordering::SeqCst), 1, "not tried again");
-        assert!(leading.again_at.is_empty(), "nor waiting to be");
-    }
-
-    /// Rooms for sandboxes of up to 4 GiB and 2 processors, two kept.
-    const POLICY: ScalePolicy = ScalePolicy {
-        spare_per_mille: 200,
-        spare_largest: 2,
-        largest_mib: 4 * GIB,
-        largest_cpu_millis: 2000,
-        host_memory_mib: 64 * GIB,
-        min_hosts: 1,
-        max_hosts: 10,
-    };
-
-    fn member(name: &str) -> Member {
-        Member {
-            name: name.to_owned(),
-            stopped: false,
-            idle: true,
-            leaving: false,
-        }
-    }
-
-    fn live(free_gib: u64) -> GroupHost {
-        GroupHost {
-            draining: false,
-            memory_mib: 64 * GIB,
-            free_memory_mib: free_gib * GIB,
-            cpu_millis: 30_000,
-            free_cpu_millis: 30_000,
-            registered_cpu_millis: 30_000,
-        }
-    }
-
-    fn hosts(named: &[(&str, GroupHost)]) -> HashMap<String, GroupHost> {
-        named
-            .iter()
-            .map(|(name, host)| ((*name).to_owned(), *host))
-            .collect()
-    }
-
-    /// An allowance every member without a host is within, and one every
-    /// such member is past.
-    const BOOTING: Duration = Duration::from_secs(3_600);
-    const STALLED: Duration = Duration::ZERO;
-
-    #[tokio::test]
-    async fn a_registered_host_the_listing_does_not_name_takes_one_place() {
-        // One place asked for, nothing listed yet, and its host registered.
-        let seen =
-            Boots::default().count(1, &[], &hosts(&[("hosts-a", live(1))]), BOOTING, &POLICY);
-        assert_eq!((seen.hosts, seen.booting), (1, 0), "{seen:?}");
-        assert_eq!(grown_size(1, &seen, 2, 10), 2);
-        // Two places asked for: the other is booting.
-        let seen =
-            Boots::default().count(2, &[], &hosts(&[("hosts-a", live(1))]), BOOTING, &POLICY);
-        assert_eq!((seen.hosts, seen.booting), (1, 1), "{seen:?}");
-    }
-
-    #[tokio::test]
-    async fn a_host_the_group_let_go_brings_nothing_without_a_place_for_it() {
-        // One place, listed; the other host was let go (abandoned, its
-        // listing gone) but is still registered.
-        let members = [member("hosts-a")];
-        let registered = hosts(&[("hosts-a", live(1)), ("hosts-b", live(64))]);
-        let seen = Boots::default().count(1, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(
-            (seen.hosts, seen.booting, seen.free_memory_mib),
-            (1, 0, GIB),
-            "{seen:?}"
-        );
-        assert_eq!(grown_size(1, &seen, 2, 10), 2);
-        // With one place not listed, only the host with least spare takes it.
-        let registered = hosts(&[
-            ("hosts-a", live(1)),
-            ("hosts-b", live(64)),
-            ("hosts-c", live(2)),
-        ]);
-        let seen = Boots::default().count(2, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(
-            (seen.hosts, seen.booting, seen.free_memory_mib),
-            (2, 0, 3 * GIB),
-            "{seen:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn draining_and_stalled_places_are_grown_around() {
-        let mut draining = live(64);
-        draining.draining = true;
-        let members = [member("hosts-a"), member("hosts-b"), member("hosts-c")];
-        let registered = hosts(&[("hosts-a", live(1)), ("hosts-b", draining)]);
-        let seen = Boots::default().count(3, &members, &registered, STALLED, &POLICY);
-        assert_eq!(
-            (seen.hosts, seen.draining, seen.stalled, seen.booting),
-            (1, 1, 1, 0),
-            "{seen:?}"
-        );
-        // Two usable hosts wanted, one live: one more on top of the three
-        // places.
-        assert_eq!(grown_size(3, &seen, 2, 10), 4);
-        assert_eq!(grown_size(3, &seen, 2, 3), 3, "never past the maximum");
-        // Within the allowance the third member is coming.
-        let seen = Boots::default().count(3, &members, &registered, BOOTING, &POLICY);
-        assert_eq!((seen.booting, seen.stalled), (1, 0), "{seen:?}");
-    }
-
-    #[tokio::test]
-    async fn a_stalled_member_holds_off_a_shrink() {
-        let policy = POLICY;
-        let members = [
-            member("hosts-a"),
-            member("hosts-b"),
-            member("hosts-c"),
-            member("hosts-d"),
-        ];
-        let registered = hosts(&[
-            ("hosts-a", live(64)),
-            ("hosts-b", live(64)),
-            ("hosts-c", live(64)),
-        ]);
-        let mut boots = Boots::default();
-        let booting = boots.count(4, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(policy.decide(&booting), ScaleDecision::Hold);
-        let stalled = boots.count(4, &members, &registered, STALLED, &POLICY);
-        assert_eq!(stalled.stalled, 1, "{stalled:?}");
-        assert_eq!(policy.decide(&stalled), ScaleDecision::Hold);
-        let settled = boots.count(3, &members[..3], &registered, STALLED, &POLICY);
-        assert_eq!(policy.decide(&settled), ScaleDecision::Shrink, "control");
-    }
-
-    #[tokio::test]
-    async fn a_member_the_group_is_removing_holds_no_place() {
-        let mut leaving = member("hosts-a");
-        leaving.leaving = true;
-        let members = [leaving, member("hosts-b")];
-        let registered = hosts(&[("hosts-a", live(64)), ("hosts-b", live(1))]);
-        let seen = Boots::default().count(1, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(
-            (seen.hosts, seen.booting, seen.free_memory_mib),
-            (1, 0, GIB),
-            "{seen:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn spare_in_slivers_across_hosts_holds_no_room_and_grows_the_group() {
-        let sliver = GroupHost {
-            cpu_millis: 7500,
-            free_cpu_millis: 1500,
-            registered_cpu_millis: 7500,
-            ..live(64)
-        };
-        let members = [
-            member("hosts-a"),
-            member("hosts-b"),
-            member("hosts-c"),
-            member("hosts-d"),
-        ];
-        let registered = hosts(&[
-            ("hosts-a", sliver),
-            ("hosts-b", sliver),
-            ("hosts-c", sliver),
-            ("hosts-d", sliver),
-        ]);
-        let seen = Boots::default().count(4, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(
-            (seen.free_cpu_millis, seen.rooms, seen.memory_rooms),
-            (6000, 0, 64),
-            "{seen:?}"
-        );
-        // 6000 free is all the share asks, but no host can take a sandbox
-        // of 2 processors: one more host, which brings three rooms.
-        assert_eq!(POLICY.decide(&seen), ScaleDecision::Grow { to: 5 });
-    }
-
-    /// Hosts that registered with 7.5 processors but guarantee none now,
-    /// say while something beside their sandboxes takes all of them, have
-    /// no processor time to spare: the group grows by what a new host
-    /// brings and never shrinks, however much memory is free.
-    #[tokio::test]
-    async fn hosts_guaranteeing_no_processor_time_now_grow_the_group() {
-        let none = GroupHost {
-            cpu_millis: 0,
-            free_cpu_millis: 0,
-            registered_cpu_millis: 7500,
-            ..live(64)
-        };
-        let members = [
-            member("hosts-a"),
-            member("hosts-b"),
-            member("hosts-c"),
-            member("hosts-d"),
-        ];
-        let registered = hosts(&[
-            ("hosts-a", none),
-            ("hosts-b", none),
-            ("hosts-c", none),
-            ("hosts-d", none),
-        ]);
-        let seen = Boots::default().count(4, &members, &registered, BOOTING, &POLICY);
-        assert_eq!(
-            (
-                seen.cpu_millis,
-                seen.host_cpu_millis,
-                seen.most_cpu_millis,
-                seen.rooms
-            ),
-            (0, 7500, 0, 0),
-            "{seen:?}"
-        );
-        assert_eq!(POLICY.decide(&seen), ScaleDecision::Grow { to: 5 });
-        let full = ScalePolicy {
-            max_hosts: 4,
-            ..POLICY
-        };
-        assert_eq!(full.decide(&seen), ScaleDecision::Hold);
-    }
+/// The names of the group's registered `hosts` whose instance `members`
+/// lists as being deleted or abandoned, or does not list at all: hosts on
+/// their way out of the group, whose renewals stopping is no sign of a
+/// host cut off once they are drained and own no sandbox.
+fn leaving(members: &[Member], hosts: &HashMap<String, GroupHost>) -> BTreeSet<String> {
+    hosts
+        .keys()
+        .filter(|name| {
+            !members
+                .iter()
+                .any(|member| member.name == **name && !member.leaving)
+        })
+        .cloned()
+        .collect()
 }
+
+#[cfg(test)]
+mod tests;

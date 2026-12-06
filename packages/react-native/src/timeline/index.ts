@@ -21,14 +21,19 @@ export {
   TermBlock,
   withAlpha,
 } from "./primitives";
-export { Icon } from "./icon";
+export { Icon, useTextScale } from "./icon";
 export type { NativeIconName } from "./icon";
+export { MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP, touchTargetSlop } from "./touch-target";
+export { LabelText } from "./label-text";
+export { WholeWordText } from "./whole-word-text";
 export {
+  ACCESSIBILITY_FONT_SCALE,
   BAR_MAX_FONT_SCALE,
   createNativeTimelineTheme,
   fontStyle,
   HEADING_MAX_FONT_SCALE,
   NativeTimelineThemeProvider,
+  useLabelLines,
   useNativeTimelineTheme,
 } from "./theme";
 export type {
@@ -46,17 +51,30 @@ export {
   useNativeTimelineMessages,
 } from "./messages";
 export type { NativeTimelineMessages } from "./messages";
-export { ComposerPill, SessionComposer } from "./composer";
+export { ComposerPill, SessionComposer, ToolbarButton as ComposerToolbarButton } from "./composer";
 export { ModelPickerSheet } from "./model-picker";
-export { BottomSheet } from "./sheet";
+export { ModelLevelControl } from "./model-level-control";
+export { BottomSheet, BottomSheetScrollView } from "./sheet";
+export {
+  NativeKeyboardFrameProvider,
+  useNativeKeyboardFrame,
+  type NativeKeyboardFrame,
+} from "./keyboard-frame";
 export { AnnotationsChip, AnnotationsSheet } from "./annotations";
 export type { AnnotationReveal, NativeAnnotationLike } from "./annotations";
 export { SessionActionsButton } from "./session-actions";
 export type { SessionAction, SessionActionsClient, SessionActionsProps } from "./session-actions";
 export type { ModelPickerSheetProps } from "./model-picker";
+export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
-export { ApprovalStrip, defaultApprovalStripMessages, HumanInputCard } from "./decisions";
+export {
+  ApprovalStrip,
+  defaultApprovalStripMessages,
+  HumanInputCard,
+  useApprovalStripCollapse,
+} from "./decisions";
 export type { ApprovalStripMessages, ApprovalStripProps, HumanInputCardProps } from "./decisions";
+export type { ApprovalReviewLoader } from "./approval-reviews";
 export { Button, IconButton } from "./controls";
 export {
   NativeAuthNeededRow,
@@ -96,4 +114,12 @@ export {
   StatusDot,
 } from "./session-list";
 export type { SessionRowProps } from "./session-list";
+export { SessionAvatar, useNativeSessionIdentity } from "./session-avatar";
+export type {
+  NativeSessionIdentity,
+  SessionAvatarClient,
+  SessionAvatarProps,
+  SessionAvatarSize,
+  SessionIdentityClient,
+} from "./session-avatar";
 export { webColorsDark, webColorsLight } from "../ui/web-tokens.gen";

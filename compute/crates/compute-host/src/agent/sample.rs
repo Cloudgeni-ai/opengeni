@@ -191,6 +191,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 .collect(),
             None => Vec::new(),
         };
+        // Creates still waiting for their image or a disk reading keep the
+        // room they hold for as long as they wait.
+        batch.extend(self.held_rooms());
         // Resident sizes always, so the status can report reclaimable
         // memory; they go in before the host total so relief is planned
         // from fresh numbers. The whole sweep is one batch, so no sleep
@@ -253,6 +256,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         self.summarize();
         self.retire_unused();
         self.retire_unused_images();
+        self.measure_relief();
+        self.measure_resting_disks();
         self.check_guests();
         self.refill();
     }
@@ -282,7 +287,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                             .watches_io()
                             .then(|| self.engine.io_bytes(&live.vm).ok())
                             .flatten(),
-                        last_before_pause: false,
                     })
                 }
                 (None, Some(view)) if view.runs() && view.step == Some(Step::Checkpoint) => None,
@@ -368,6 +372,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 swapped,
                 stall: stall_thousandths(stats.pressure_full_avg10),
                 high: stats.high,
+                bringing_down: self.engine.bringing_down(&live.vm),
             });
         }
         readings

@@ -7,6 +7,7 @@ import {
   NotificationLink,
   NotificationUndeliveredReason,
   NotificationUrgency,
+  TurnUsage,
   type TurnInitiator,
   type TurnInitiatorContext,
 } from "./index";
@@ -137,11 +138,20 @@ export const ListWorkspaceWebhooksResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListWorkspaceWebhooksResponse = z.infer<typeof ListWorkspaceWebhooksResponse>;
 
-/** Organization webhooks fan out session and recording events; usage events are per-workspace. */
+/**
+ * Organization webhooks fan out session and recording events; usage and agent
+ * call events are per-workspace.
+ */
 export const OrganizationWebhookEventType = WorkspaceWebhookEventType.exclude([
   "usage.threshold_reached",
   "usage.exhausted",
   "usage.period_reset",
+  "session.agentCall.ringing",
+  "session.agentCall.settled",
+  "app.record.added",
+  "app.record.changed",
+  "app.record.removed",
+  "app.sql.changed",
 ]);
 export type OrganizationWebhookEventType = z.infer<typeof OrganizationWebhookEventType>;
 const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
@@ -152,6 +162,10 @@ const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
     .refine((types) => types.every((type) => !type.startsWith("usage.")), {
       message:
         "Organization webhooks accept session events only; subscribe to usage events on a workspace webhook.",
+    })
+    .refine((types) => types.every((type) => !type.startsWith("app.")), {
+      message:
+        "Organization webhooks accept session events only; subscribe to app events on a workspace webhook.",
     })
     .transform((types) => [...new Set(types)]),
 );
@@ -166,14 +180,23 @@ export const OrganizationWebhook = /* @__PURE__ */ defineSchema(() =>
           "Organization webhooks accept session events only; subscribe to usage events on a workspace webhook.",
       }),
     workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Shared workspaces whose events it receives; null is every one. Never Personal ones. */
+    allowedWorkspaceIds: z.array(primitives.uuid).nullable(),
   }),
 );
 export type OrganizationWebhook = z.infer<typeof OrganizationWebhook>;
+
+/** Picked shared workspaces; null is every shared workspace. */
+const OrganizationIntegrationWorkspaceIds = /* @__PURE__ */ defineSchema(() =>
+  z.array(primitives.uuid).max(500).nullable(),
+);
 
 export const CreateOrganizationWebhookRequest = /* @__PURE__ */ defineSchema(() =>
   CreateWorkspaceWebhookRequest.extend({
     eventTypes: OrganizationEventTypes,
     workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Omitted or null: every shared workspace the filter allows. */
+    allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
   }),
 );
 export type CreateOrganizationWebhookRequest = z.input<typeof CreateOrganizationWebhookRequest>;
@@ -183,6 +206,8 @@ export const UpdateOrganizationWebhookRequest = /* @__PURE__ */ defineSchema(() 
     eventTypes: OrganizationEventTypes.optional(),
     /** Explicit on every update: null covers all non-personal workspaces. */
     workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Omitted keeps the stored list; null is every shared workspace. */
+    allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
   }),
 );
 export type UpdateOrganizationWebhookRequest = z.input<typeof UpdateOrganizationWebhookRequest>;
@@ -272,10 +297,30 @@ export const SessionWorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
         link: z.lazy(() => NotificationLink).optional(),
         urgency: z.lazy(() => NotificationUrgency).optional(),
         replaced: primitives.optionalBoolean,
+        /**
+         * `session.notification.posted`: the Opengeni subject it is for. A
+         * notice to the person the session works for names that person (the
+         * turn's initiating human, or outside a turn the session's person),
+         * like the inbox; absent when it is for nobody. On `withdrawn`, only
+         * a targeted withdrawal names one; without it every copy goes.
+         */
         recipientSubjectId: z.string().optional(),
+        /** Who it comes from: the person the session works for. */
         sender: z.object({ subjectId: primitives.string, label: primitives.string }).optional(),
         /** Present when Opengeni notified no one, so the receiver may deliver it. */
         undeliveredReason: z.lazy(() => NotificationUndeliveredReason).optional(),
+        /** `session.agentCall.*`: the call, so a product can ring its own app. */
+        callId: z.string().optional(),
+        calleeSubjectId: z.string().optional(),
+        callerLabel: z.string().optional(),
+        ringUntil: z.string().optional(),
+        outcome: z.enum(["answered", "declined", "missed", "cancelled"]).optional(),
+        /**
+         * Turn events (`turn.completed`, `turn.failed`, `turn.cancelled`,
+         * `turn.superseded`): the Opengeni credits the turn charged, as on
+         * the event's payload. Absent on deliveries from before it existed.
+         */
+        usage: z.lazy(() => TurnUsage).optional(),
       })
       .passthrough(),
   }),
@@ -315,6 +360,54 @@ export const WorkspaceUsageWebhookEvent = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceUsageWebhookEvent = z.infer<typeof WorkspaceUsageWebhookEvent>;
 /**
+ * App data changes (workspace webhooks only): a record added, changed or
+ * removed in an App's collection, or an App SQL write. `data.record` carries
+ * the record when everyone who can open the App may read it and it is small;
+ * otherwise `recordWithheld` or `recordTruncated` is set.
+ */
+export const WorkspaceAppWebhookEvent = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    lane: z.literal("workspace").default("workspace"),
+    id: primitives.uuid,
+    type: z.enum([
+      "app.record.added",
+      "app.record.changed",
+      "app.record.removed",
+      "app.sql.changed",
+    ]),
+    workspaceId: primitives.uuid,
+    workspace: z
+      .object({
+        id: primitives.uuid,
+        externalSource: primitives.nullableString,
+        externalId: primitives.nullableString,
+      })
+      .optional(),
+    sessionId: z.null().optional(),
+    turnId: z.null().optional(),
+    occurredAt: primitives.string,
+    data: z
+      .object({
+        appId: primitives.uuid,
+        collection: z.string().optional(),
+        change: z.enum(["added", "changed", "removed"]).optional(),
+        recordId: z.string().optional(),
+        recordKey: z.string().optional(),
+        version: z.number().int().optional(),
+        record: z.record(z.string(), z.unknown()).optional(),
+        recordWithheld: z.boolean().optional(),
+        recordTruncated: z.boolean().optional(),
+        query: z.string().optional(),
+        rowsWritten: z.number().int().optional(),
+        chainDepth: z.number().int().optional(),
+        automationId: z.string().optional(),
+        automationRunId: z.string().optional(),
+      })
+      .passthrough(),
+  }),
+);
+export type WorkspaceAppWebhookEvent = z.infer<typeof WorkspaceAppWebhookEvent>;
+/**
  * "Send test event": proves the endpoint is reachable and verifies the
  * signature. It names the workspace but no session, turn or sequence.
  */
@@ -339,7 +432,12 @@ export const WorkspaceTestWebhookEvent = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceTestWebhookEvent = z.infer<typeof WorkspaceTestWebhookEvent>;
 export const WorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
-  z.union([SessionWorkspaceWebhookEvent, WorkspaceUsageWebhookEvent, WorkspaceTestWebhookEvent]),
+  z.union([
+    SessionWorkspaceWebhookEvent,
+    WorkspaceUsageWebhookEvent,
+    WorkspaceAppWebhookEvent,
+    WorkspaceTestWebhookEvent,
+  ]),
 );
 export type WorkspaceWebhookEvent = z.infer<typeof WorkspaceWebhookEvent>;
 
@@ -391,6 +489,10 @@ export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
   }).extend({
     organizationId: primitives.uuid,
     workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Members' Personal workspaces; `workspaceFilter` picks shared ones only. */
+    allowPersonalWorkspaces: primitives.boolean,
+    /** Shared workspaces it serves; null is every one. `workspaceFilter` applies on top. */
+    allowedWorkspaceIds: z.array(primitives.uuid).nullable(),
   }),
 );
 export type OrganizationCredentialProvider = z.infer<typeof OrganizationCredentialProvider>;
@@ -400,6 +502,14 @@ export const PutOrganizationCredentialProviderRequest =
     PutWorkspaceCredentialProviderRequest.extend({
       /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
       workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+      /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
+      allowPersonalWorkspaces: primitives.optionalBoolean,
+      /**
+       * Shared workspaces it serves; null is every one. Unlike the other
+       * fields, omitting it keeps the stored list (every one on create), so
+       * an older client never widens where the provider works.
+       */
+      allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
     }),
   );
 export type PutOrganizationCredentialProviderRequest = z.input<
@@ -441,8 +551,15 @@ export type CredentialProviderRequest = {
    * so `sessionId`, `rootSessionId`, `turnId` and `attemptId` are the nil
    * UUID. Answer it as you would a run in this workspace (Opengeni shows only
    * the names of what you return, never the values), or `not_applicable`.
+   *
+   * `event_subscription` signs in a workspace event source that listens to
+   * an MCP server by URL. It is not a run either: the run ids are the nil
+   * UUID, `mcpServers` names the one server, and `eventSubscription` names
+   * the source. Return `mcp` headers for that URL, or `not_applicable`.
    */
-  purpose: "provision" | "renewal" | "test";
+  purpose: "provision" | "renewal" | "test" | "event_subscription";
+  /** Set for, and only for, `purpose: "event_subscription"`. */
+  eventSubscription?: { sourceId: string; serverUrl: string };
   forceRefresh: boolean;
   accountId: string;
   workspaceId: string;

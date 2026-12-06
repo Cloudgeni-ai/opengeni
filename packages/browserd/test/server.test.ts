@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserActionCommand, BrowserObservation, BrowserTarget } from "@opengeni/contracts";
 import {
+  InteractionDefiniteDriverError,
   InteractionControllerError,
   InteractionOutcomeUnknownDriverError,
 } from "@opengeni/interaction";
@@ -330,6 +331,119 @@ describe("BrowserControlServer", () => {
     );
   });
 
+  test.each([
+    { operation: "listTargets" as const, label: "target inventory", suffix: "" },
+    { operation: "observe" as const, label: "observation", suffix: "/observation" },
+    { operation: "targetState" as const, label: "observation", suffix: "/state" },
+    { operation: "readDom" as const, label: "observation", suffix: "/dom-read" },
+    { operation: "captureScreenshot" as const, label: "screenshot", suffix: "/screenshot" },
+  ])(
+    "tries an unclassified $operation failure once more, then reports it as retryable",
+    async ({ operation, label, suffix }) => {
+      let failures = 0;
+      let attempts = 0;
+      const reported: Array<{ error: unknown; context: ControllerFailureContext }> = [];
+      await withServer(
+        async ({ server, reference }) => {
+          const created = await request(server, "/v1/browser-sessions", {
+            method: "POST",
+            token: adminToken,
+            body: createBody(reference),
+          });
+          expect(created.status).toBe(201);
+          const path = `/v1/browser-sessions/${reference.browserSessionId}/targets${suffix ? `/target-${reference.browserSessionId}${suffix}` : ""}`;
+          const read = () =>
+            operation === "readDom"
+              ? request(server, path, {
+                  method: "POST",
+                  token: viewToken,
+                  body: {
+                    kind: "count",
+                    selector: "button",
+                    expectedTargetGeneration: "target-1",
+                    expectedDocumentGeneration: "document-1",
+                    expectedFrameId: "frame-1",
+                  },
+                })
+              : request(server, path, { token: viewToken });
+
+          // A failure that is gone a moment later never reaches the caller.
+          failures = 1;
+          attempts = 0;
+          const recovered = await read();
+          expect(recovered.status).toBe(200);
+          expect(attempts).toBe(2);
+          expect(reported).toHaveLength(1);
+          expect(reported[0]?.context).toEqual({
+            method: operation === "readDom" ? "POST" : "GET",
+            pathname: path,
+            kind: "driver_failed",
+          });
+          expect(reported[0]?.error).toMatchObject({ message: "frames still changing" });
+
+          // One that persists is retryable, not a final driver failure.
+          failures = Number.POSITIVE_INFINITY;
+          attempts = 0;
+          reported.length = 0;
+          const failed = await read();
+          expect(failed.status).toBe(503);
+          const body = (await failed.json()) as { error: unknown; diagnostic?: unknown };
+          expect(body.error).toEqual({
+            code: "resource_unavailable",
+            message: `browser ${label} unavailable`,
+            retryable: true,
+          });
+          // The driver's error class travels beside the error for the
+          // caller's log, never inside it.
+          expect(body.diagnostic).toMatchObject({ errorClass: "Error" });
+          expect(attempts).toBe(2);
+          expect(reported).toHaveLength(2);
+        },
+        {
+          beforeDriverOperation(name) {
+            if (name !== operation) return;
+            attempts++;
+            if (attempts <= failures) throw new Error("frames still changing");
+          },
+          onUnexpectedError: (error, context) => reported.push({ error, context }),
+        },
+      );
+    },
+  );
+
+  test("never repeats a mutation whose failure is unclassified", async () => {
+    let attempts = 0;
+    await withServer(
+      async ({ server, reference }) => {
+        const created = await request(server, "/v1/browser-sessions", {
+          method: "POST",
+          token: adminToken,
+          body: createBody(reference),
+        });
+        expect(created.status).toBe(201);
+        const failed = await request(
+          server,
+          `/v1/browser-sessions/${reference.browserSessionId}/targets`,
+          { method: "POST", token: controlToken, body: { url: "https://example.test" } },
+        );
+        expect(failed.status).toBe(500);
+        expect(((await failed.json()) as { error: unknown }).error).toMatchObject({
+          code: "driver_failed",
+          retryable: false,
+        });
+        expect(attempts).toBe(1);
+      },
+      {
+        beforeDriverOperation(name) {
+          if (name === "openTarget") {
+            attempts++;
+            throw new Error("frames still changing");
+          }
+        },
+      },
+    );
+  });
+
   test("gives a tab's notice only to a caller that asks for it, once", async () => {
     // A person's viewer, an auth check or an API client reading the tab first
     // leaves the notice for the agent, whose tools ask for it.
@@ -453,6 +567,85 @@ describe("BrowserControlServer", () => {
     );
   });
 
+  test("a website's failure reason goes beside the receipt or error, only to callers that ask", async () => {
+    let failure: Error | null = null;
+    await withServer(
+      async ({ server, reference }) => {
+        const created = (
+          await json(
+            await request(server, "/v1/browser-sessions", {
+              method: "POST",
+              token: adminToken,
+              body: createBody(reference),
+            }),
+          )
+        ).data.observation as BrowserObservation;
+        const actions = `/v1/browser-sessions/${reference.browserSessionId}/actions`;
+        const unknown = new InteractionOutcomeUnknownDriverError(
+          "outcome_unknown",
+          "browser action failed after it sent input (timeout: its server did not respond)",
+        );
+        unknown.failureReason = "destination_not_answered";
+        failure = unknown;
+        const act = async (query: string) =>
+          await json(
+            await request(server, `${actions}${query}`, {
+              method: "POST",
+              token: controlToken,
+              body: { ...command(created), operationId: randomUUID() },
+            }),
+          );
+        // Receipts are parsed strictly: a caller that did not ask never gets it.
+        const plain = await act("?receiptTargets=1&receiptNotes=2");
+        expect(plain.data.state).toBe("outcome_unknown");
+        expect(plain.data).not.toHaveProperty("failureReason");
+        const asked = await act("?receiptFailureReason=1");
+        expect(asked.data.state).toBe("outcome_unknown");
+        expect(asked.data.failureReason).toBe("destination_not_answered");
+        // The error callers and models are shown is the same either way.
+        expect(asked.data.error).toEqual(plain.data.error);
+
+        // A refused tab open carries it beside the error, never inside it.
+        const notAnswered = new InteractionDefiniteDriverError(
+          "timeout",
+          "browser could not load the requested URL: its server did not respond within 20 seconds",
+          true,
+        );
+        notAnswered.failureReason = "destination_not_answered";
+        failure = notAnswered;
+        const refused = await request(
+          server,
+          `/v1/browser-sessions/${reference.browserSessionId}/targets`,
+          { method: "POST", token: controlToken, body: { url: "https://down.example.test/" } },
+        );
+        expect(refused.status).toBe(504);
+        const body = (await refused.json()) as { error: unknown; failureReason?: unknown };
+        expect(body.error).toEqual({
+          code: "timeout",
+          message: notAnswered.message,
+          retryable: false,
+        });
+        expect(body.failureReason).toBe("destination_not_answered");
+
+        // A typed failure without a reason adds nothing.
+        failure = new InteractionDefiniteDriverError("resource_unavailable", "proxy failed", true);
+        const ours = (await (
+          await request(server, `/v1/browser-sessions/${reference.browserSessionId}/targets`, {
+            method: "POST",
+            token: controlToken,
+            body: { url: "https://example.test/" },
+          })
+        ).json()) as Record<string, unknown>;
+        expect(ours).not.toHaveProperty("failureReason");
+      },
+      {
+        beforeDriverOperation: (name) => {
+          if ((name === "dispatch" || name === "openTarget") && failure) throw failure;
+        },
+      },
+    );
+  });
+
   test("create returns the launch observation with the tab inventory", async () => {
     await withServer(async ({ server, reference }) => {
       const created = await request(server, "/v1/browser-sessions", {
@@ -533,6 +726,29 @@ describe("BrowserControlServer", () => {
         events: [],
         supportsBackupFlags: true,
       });
+      // An owner rides in the query; the manager answers that it stamps owners.
+      const owner = randomUUID();
+      const owned = await request(server, `${path}?backupFlags=1&owner=${owner}`, {
+        method: "POST",
+        token: controlToken,
+        body,
+      });
+      expect((await json(owned)).data).toEqual({
+        ...reference,
+        authenticators: 0,
+        events: [],
+        supportsBackupFlags: true,
+        supportsOwners: true,
+      });
+      expect(
+        (
+          await request(server, `${path}?owner=not-an-owner`, {
+            method: "POST",
+            token: controlToken,
+            body,
+          })
+        ).status,
+      ).toBe(400);
       const credential = {
         rpId: "localhost",
         credentialId: "Y3JlZA==",
@@ -1416,6 +1632,98 @@ describe("BrowserControlServer", () => {
     );
   });
 
+  test("a download upload outlives one request window and a later ask joins it", async () => {
+    let browserContext: BrowserSupervisorDriverContext | null = null;
+    let uploads = 0;
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    await withServer(
+      async ({ server, reference }) => {
+        try {
+          await request(server, "/v1/browser-sessions", {
+            method: "POST",
+            token: adminToken,
+            body: createBody(reference),
+          });
+          const download = await browserContext!.downloadEvents!.begin({
+            guid: "slow-download",
+            targetId: null,
+            suggestedFilename: "large.bin",
+          });
+          await writeFile(join(browserContext!.downloadDirectory, "slow-download"), "bytes");
+          await browserContext!.downloadEvents!.progress({
+            guid: "slow-download",
+            state: "completed",
+            receivedBytes: 5,
+            totalBytes: 5,
+          });
+          const path = `/v1/browser-sessions/${reference.browserSessionId}/downloads/${download.id}/uploads`;
+          const body = {
+            operationId: randomUUID(),
+            downloadId: download.id,
+            waitMs: 10,
+            upload: {
+              url: "https://storage.test/large.bin?signature=first",
+              requiredHeaders: {},
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            },
+          };
+          expect(
+            (await request(server, path, { method: "POST", token: viewToken, body })).status,
+          ).toBe(401);
+          // Lose a response after browserd has started the transfer. Aborting
+          // this HTTP wait must not cancel the PUT or poison the operation.
+          const deadline = new AbortController();
+          const timedOut = request(server, path, {
+            method: "POST",
+            token: controlToken,
+            body: { ...body, waitMs: 1_000 },
+            signal: deadline.signal,
+          }).then(
+            () => null,
+            (error: unknown) => error,
+          );
+          await started.promise;
+          deadline.abort(new DOMException("Request timed out", "TimeoutError"));
+          expect(await timedOut).toBeInstanceOf(Error);
+          const first = await request(server, path, { method: "POST", token: controlToken, body });
+          expect(first.status).toBe(200);
+          expect((await json(first)).data).toEqual({
+            operationId: body.operationId,
+            downloadId: download.id,
+            receipt: null,
+          });
+          expect(uploads).toBe(1);
+          body.upload.url = "https://storage.test/large.bin?signature=renewed";
+          const second = await request(server, path, { method: "POST", token: controlToken, body });
+          expect((await json(second)).data.receipt).toBeNull();
+          expect(uploads).toBe(1);
+          release.resolve();
+          body.waitMs = 1_000;
+          const last = await request(server, path, { method: "POST", token: controlToken, body });
+          expect((await json(last)).data.receipt).toMatchObject({
+            operationId: body.operationId,
+            downloadId: download.id,
+            sizeBytes: 5,
+          });
+          expect(uploads).toBe(1);
+        } finally {
+          release.resolve();
+        }
+      },
+      {
+        onBrowserContext: (context) => {
+          browserContext = context;
+        },
+        uploadDownload: async () => {
+          uploads++;
+          started.resolve();
+          await release.promise;
+        },
+      },
+    );
+  });
+
   test("enrolls exact browser origins monotonically through admin authority", async () => {
     await withServer(
       async ({ server }) => {
@@ -1639,6 +1947,57 @@ describe("BrowserControlServer", () => {
       {
         onFrameSubscription: (value) => {
           subscription = value;
+        },
+      },
+    );
+  });
+
+  test("a frame socket is told its stream is open before its first frame", async () => {
+    // A page busy when its view opens sends its first frame only once it
+    // answers; a relaying agent is ready at this ping instead.
+    let sendFirstFrame: (() => void) | undefined;
+    await withServer(
+      async ({ server, reference }) => {
+        const created = await request(server, "/v1/browser-sessions", {
+          method: "POST",
+          token: adminToken,
+          body: createBody(reference),
+        });
+        const observation = (await json(created)).data.observation as BrowserObservation;
+        const websocket = new WebSocket(
+          `${server.url.replace("http:", "ws:")}/v1/browser-sessions/${reference.browserSessionId}/targets/${encodeURIComponent(observation.target.id)}/frames`,
+          [
+            BROWSER_CONTROL_WEBSOCKET_PROTOCOL,
+            `${BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX}${viewToken}`,
+          ],
+        );
+        websocket.binaryType = "arraybuffer";
+        let framesBeforePing = 0;
+        websocket.addEventListener("message", () => {
+          framesBeforePing += 1;
+        });
+        // Bun's WebSocket client reports pings as a "ping" event.
+        const ping = await new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("no subscribed ping")), 2_000);
+          websocket.addEventListener("ping" as "message", (event) => {
+            clearTimeout(timer);
+            resolve(Buffer.from((event as MessageEvent).data as ArrayBuffer).toString());
+          });
+        });
+        expect(ping).toBe("opengeni.frames.subscribed");
+        expect(framesBeforePing).toBe(0);
+        const message = websocketMessage(websocket);
+        sendFirstFrame!();
+        expect(decodeBrowserFrameMessage(new Uint8Array(await message))).toMatchObject({
+          browserSessionId: reference.browserSessionId,
+          sequence: 1,
+        });
+        websocket.close(1000, "done");
+        await websocketClosed(websocket);
+      },
+      {
+        deferFirstFrame: (send) => {
+          sendFirstFrame = send;
         },
       },
     );
@@ -1874,6 +2233,8 @@ async function withServer(
     screenshotError?: Error;
     closeError?: Error;
     onFrameSubscription?: (subscription: LatestBrowserFrameSubscription) => void;
+    /** Holds a subscription's first frame until the test sends it. */
+    deferFirstFrame?: (send: () => void) => void;
     beforeDriverOperation?: (
       operation:
         | "listTargets"
@@ -1882,7 +2243,8 @@ async function withServer(
         | "readDom"
         | "openTarget"
         | "openTargetWithInventory"
-        | "dispatch",
+        | "dispatch"
+        | "captureScreenshot",
     ) => void;
     allowedOrigins?: readonly string[];
     uploadArtifact?: (path: string, authority: BrowserStateUploadAuthority) => Promise<void>;
@@ -1960,6 +2322,8 @@ function fakeDriver(
     screenshotError?: Error;
     closeError?: Error;
     onFrameSubscription?: (subscription: LatestBrowserFrameSubscription) => void;
+    /** Holds a subscription's first frame until the test sends it. */
+    deferFirstFrame?: (send: () => void) => void;
     beforeDriverOperation?: (
       operation:
         | "listTargets"
@@ -1968,7 +2332,8 @@ function fakeDriver(
         | "readDom"
         | "openTarget"
         | "openTargetWithInventory"
-        | "dispatch",
+        | "dispatch"
+        | "captureScreenshot",
     ) => void;
     reloadedTabNotices?: string[];
   },
@@ -2104,13 +2469,16 @@ function fakeDriver(
       };
     },
     async captureScreenshot() {
+      options.beforeDriverOperation?.("captureScreenshot");
       if (options.screenshotError) throw options.screenshotError;
       return frame(context, target);
     },
     async subscribeFrames() {
       const subscription = new LatestBrowserFrameSubscription(async () => undefined);
       options.onFrameSubscription?.(subscription);
-      queueMicrotask(() => subscription.push(frame(context, target)));
+      const send = () => subscription.push(frame(context, target));
+      if (options.deferFirstFrame) options.deferFirstFrame(send);
+      else queueMicrotask(send);
       return subscription;
     },
     async debug() {
@@ -2300,6 +2668,7 @@ async function request(
     token?: string;
     origin?: string;
     body?: unknown;
+    signal?: AbortSignal;
   } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = {};
@@ -2309,6 +2678,7 @@ async function request(
   return await fetch(`${server.url}${path}`, {
     method: options.method ?? "GET",
     headers,
+    ...(options.signal ? { signal: options.signal } : {}),
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   });
 }

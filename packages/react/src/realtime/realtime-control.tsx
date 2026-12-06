@@ -68,9 +68,11 @@ import {
   useSessionRealtime,
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
+import { realtimeErrorText } from "./microphone-failure-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 import { isRegionRestricted, regionRestrictedText } from "../inference-region";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 
 export {
   codexRealtimeAdmissionAllowed,
@@ -92,10 +94,18 @@ export type {
 export type { MicrophoneAccess } from "./microphone-access";
 
 /** Short status label for a credit/availability refusal (shared with the model menu). */
-function realtimeRefusalLabel(t: OpenGeniText, code: string | null | undefined): string | null {
+function realtimeRefusalLabel(
+  t: OpenGeniText,
+  code: string | null | undefined,
+  showPurchasePrompts: boolean,
+): string | null {
   switch (code) {
     case "insufficient_credits":
-      return t("realtime.realtimeControl.creditsNeeded");
+      return t(
+        showPurchasePrompts
+          ? "realtime.realtimeControl.creditsNeeded"
+          : "realtime.realtimeControl.voiceUnavailable",
+      );
     case "allowance_exhausted":
     case "monthly_model_cost_limit":
       return t("realtime.realtimeControl.usageLimitReached");
@@ -274,7 +284,6 @@ export function SessionRealtimeControl(props: {
       menuSide="top"
       modelMenu={props.modelMenu ?? "split"}
       showDiagnostics={props.showDiagnostics}
-      audioRef={realtime.audioRef}
       selectedModel={selectedModel}
       models={selection.models}
       onSelectModel={realtime.lifecycleActive ? undefined : selection.selectModel}
@@ -367,7 +376,6 @@ function NewSessionRealtimeControlView(
 ) {
   const t = useOpenGeniText();
   const selection = props.selection;
-  const audioRef = useRef<HTMLAudioElement>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const snapshot = useMemo<SessionRealtimeControllerSnapshot>(
@@ -407,7 +415,6 @@ function NewSessionRealtimeControlView(
       menuSide="bottom"
       modelMenu={props.modelMenu ?? "split"}
       showDiagnostics={false}
-      audioRef={audioRef}
       selectedModel={selection.selectedModel}
       models={selection.models}
       onSelectModel={selection.selectModel}
@@ -445,7 +452,11 @@ export function RealtimeVoiceControl(props: {
   showDiagnostics?: boolean | undefined;
   /** Extra classes on the in-bar mute cluster (e.g. `max-sm:hidden` when mutes live in “+”). */
   muteControlsClassName?: string | undefined;
-  audioRef: RefObject<HTMLAudioElement | null>;
+  /**
+   * @deprecated Replies play through the realtime controller's own audio
+   * element; this control no longer renders one.
+   */
+  audioRef?: RefObject<HTMLAudioElement | null> | undefined;
   selectedModel?: RealtimeModelOption | undefined;
   models?: readonly RealtimeModelOption[] | undefined;
   onSelectModel?: ((modelId: string) => void) | undefined;
@@ -458,6 +469,7 @@ export function RealtimeVoiceControl(props: {
 }) {
   const t = useOpenGeniText();
   const reduceMotion = useReducedMotion();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const selectedModel = props.selectedModel ?? {
     ...CODEX_LIVE_MODEL(t),
     available: props.modelAvailable,
@@ -480,6 +492,7 @@ export function RealtimeVoiceControl(props: {
     selectedModel.unavailableCode ?? null,
     props.loadState ?? "ready",
     microphone,
+    showPurchasePrompts,
   );
   const modeOwned = props.snapshot.mode?.state === "active";
   const retryConnection =
@@ -579,7 +592,6 @@ export function RealtimeVoiceControl(props: {
       data-model-menu={modelMenu}
       className="og-realtime-control inline-flex shrink-0 items-center"
     >
-      <audio ref={props.audioRef} autoPlay className="hidden" aria-hidden="true" />
       <RealtimeComposerGlow phase={status.phase} reduceMotion={reduceMotion === true} />
       <AnimatePresence initial={false}>
         {modeOwned ? (
@@ -667,6 +679,33 @@ export function RealtimeVoiceControl(props: {
           <span className="og-realtime-failure-label line-clamp-2 max-w-56">{failureText}</span>
           <XIcon className="size-3 shrink-0 opacity-70" aria-hidden />
         </button>
+      ) : null}
+      {audioBlocked ? (
+        // The browser refused to play the voice's replies until the person
+        // acts. Say so where they look, and let the same tap turn sound on.
+        <button
+          type="button"
+          data-realtime-attention=""
+          data-testid="realtime-audio-blocked"
+          onClick={() => void props.onRetryAudibleOutput().catch(() => undefined)}
+          className="og-realtime-audio-blocked mr-1.5 inline-flex min-w-0 items-center rounded-og-sm px-1 text-og-xs font-medium leading-tight text-og-status-waiting outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-og-accent/45"
+        >
+          <span className="line-clamp-2 max-w-40 text-right">
+            {t("realtime.realtimeControl.tapToHearReplies")}
+          </span>
+        </button>
+      ) : null}
+      {!audioBlocked && props.snapshot.status === "active" && status.phase === "blocked" ? (
+        // Connected but silent on one side (no microphone sound, or a reply
+        // that never played): say so where the person looks.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-audio-flow-issue"
+          title={status.detail}
+          className="og-realtime-audio-flow mr-1.5 inline-flex min-w-0 items-center px-1 text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="line-clamp-2 max-w-40 text-right">{status.label}</span>
+        </span>
       ) : null}
       <div className="inline-flex shrink-0 items-center">
         <motion.button
@@ -819,7 +858,7 @@ export function RealtimeVoiceControl(props: {
       </span>
       {props.snapshot.error ? (
         <span className="sr-only" role="alert">
-          {props.snapshot.error}
+          {realtimeErrorText(t, props.snapshot, "browser")}
         </span>
       ) : null}
     </div>
@@ -1241,6 +1280,7 @@ function statusContent(
   unavailableCode: string | null = null,
   loadState: RealtimeLoadState = "ready",
   microphone: MicrophoneAccess = "unknown",
+  showPurchasePrompts = true,
 ): { phase: RealtimeVisualPhase; label: string; detail: string } {
   if (snapshot.audibleOutput === "blocked" && !snapshot.outputMuted) {
     return {
@@ -1257,6 +1297,21 @@ function statusContent(
         detail: t("realtime.realtimeControl.preparingYourMicrophoneAndLive"),
       };
     case "active":
+      // Connected, yet silent on one side: say so instead of "Listening".
+      if (snapshot.diagnostic?.kind === "no_input_audio" && !snapshot.inputMuted) {
+        return {
+          phase: "blocked",
+          label: t("realtime.realtimeControl.noMicrophoneSound"),
+          detail: t("realtime.realtimeControl.noMicrophoneSoundDetail"),
+        };
+      }
+      if (snapshot.diagnostic?.kind === "output_silent" && !snapshot.outputMuted) {
+        return {
+          phase: "blocked",
+          label: t("realtime.realtimeControl.replyNotPlayed"),
+          detail: t("realtime.realtimeControl.replyNotPlayedDetail"),
+        };
+      }
       return snapshot.bridge?.speaking
         ? {
             phase: "speaking",
@@ -1279,7 +1334,8 @@ function statusContent(
         phase: "reconnecting",
         label: t("realtime.realtimeControl.reconnecting"),
         detail:
-          snapshot.error ?? t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
+          realtimeErrorText(t, snapshot, "browser") ??
+          t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
       };
     case "lost_owner":
       return {
@@ -1292,15 +1348,22 @@ function statusContent(
         return {
           phase: "unavailable",
           label:
-            realtimeRefusalLabel(t, snapshot.refusal.code) ??
+            realtimeRefusalLabel(t, snapshot.refusal.code, showPurchasePrompts) ??
             t("realtime.realtimeControl.voiceUnavailable"),
-          detail: snapshot.refusal.message,
+          detail:
+            !showPurchasePrompts && snapshot.refusal.code === "insufficient_credits"
+              ? t("realtime.sessionRealtime.thisVoiceModelIsUnavailable")
+              : snapshot.failureCode
+                ? (realtimeErrorText(t, snapshot, "browser") ?? snapshot.refusal.message)
+                : snapshot.refusal.message,
         };
       }
       return {
         phase: "error",
         label: t("realtime.realtimeControl.voiceUnavailable"),
-        detail: snapshot.error ?? t("realtime.realtimeControl.theConnectionCouldNotBe"),
+        detail:
+          realtimeErrorText(t, snapshot, "browser") ??
+          t("realtime.realtimeControl.theConnectionCouldNotBe"),
       };
     case "idle":
       if (microphone !== "unknown") {
@@ -1330,7 +1393,7 @@ function statusContent(
         };
       }
       if (!modelAvailable) {
-        const refusal = realtimeRefusalLabel(t, unavailableCode);
+        const refusal = realtimeRefusalLabel(t, unavailableCode, showPurchasePrompts);
         const detail = admissionBlocker ?? t("realtime.realtimeControl.chooseAnotherVoiceModel");
         return {
           phase: "unavailable",

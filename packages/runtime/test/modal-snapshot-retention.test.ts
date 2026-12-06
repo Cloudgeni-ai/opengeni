@@ -356,6 +356,38 @@ describe("Opengeni Modal 0.9 snapshot policy", () => {
     expect(session.state.snapshotFilesystemTimeoutMs).toBe(120_000);
   });
 
+  // Regression (DC-G2): a zero-holder drain waited 60 s and Modal's own hard
+  // snapshot deadline was the same 60 s, so a workspace whose snapshot needed
+  // longer could never finish. The drain now passes its own provider budget
+  // with the capture; the caller's wait stays separate.
+  test.each(["snapshot_directory", "snapshot_filesystem"] as const)(
+    "a drain's provider timeout replaces the session's wait-sized Modal deadline (%s)",
+    async (persistence) => {
+      const snapshot = mock(async (..._args: unknown[]) => ({ imageId: "im-drain" }));
+      const session = fakeSession(
+        persistence,
+        persistence === "snapshot_directory"
+          ? { snapshotDirectory: snapshot }
+          : { snapshotFilesystem: snapshot },
+      );
+      session.state.snapshotFilesystemTimeoutMs = 60_000;
+
+      installOpenGeniModalSnapshotPolicy(session);
+      await session.persistWorkspace({
+        requestId: SNAPSHOT_REQUEST_ID,
+        providerTimeoutMs: 600_000,
+      } as never);
+      const params = snapshot.mock.calls[0]?.[persistence === "snapshot_directory" ? 1 : 0];
+      expect(params).toEqual({ timeoutMs: 600_000, ttlMs: null, snapshotId: SNAPSHOT_REQUEST_ID });
+      // The serialized session keeps its configured value for ordinary captures.
+      expect(session.state.snapshotFilesystemTimeoutMs).toBe(60_000);
+
+      await session.persistWorkspace({ requestId: SNAPSHOT_REQUEST_ID });
+      const ordinary = snapshot.mock.calls[1]?.[persistence === "snapshot_directory" ? 1 : 0];
+      expect(ordinary).toEqual({ timeoutMs: 60_000, ttlMs: null, snapshotId: SNAPSHOT_REQUEST_ID });
+    },
+  );
+
   test("restores an explicitly present undefined directory timeout exactly", async () => {
     const snapshotDirectory = mock(async (_path: string, _params?: unknown) => ({
       imageId: "im-dir",
@@ -396,6 +428,65 @@ describe("Opengeni Modal 0.9 snapshot policy", () => {
       timeoutMs: 120_000,
       ttlMs: null,
       snapshotId: SNAPSHOT_REQUEST_ID,
+    });
+  });
+
+  describe("a tar session restoring a directory snapshot", () => {
+    const directorySnapshot = new TextEncoder().encode(
+      'MODAL_SANDBOX_DIR_SNAPSHOT_V1\n{"snapshot_id":"im-dir","workspace_persistence":"snapshot_directory"}',
+    );
+    const hydrating = (persistence: Persistence, fail = false) => {
+      const session = fakeSession(persistence, {
+        snapshotDirectory: async () => ({ imageId: "im-next" }),
+      });
+      const modes: string[] = [];
+      return {
+        modes,
+        session: Object.assign(session, {
+          hydrateWorkspace: async (_data: Uint8Array) => {
+            modes.push(session.state.workspacePersistence);
+            if (fail) throw new Error("mount failed");
+          },
+        }),
+      };
+    };
+
+    test("mounts it in the snapshot's mode and saves tars afterwards", async () => {
+      const { session, modes } = hydrating("tar");
+      installOpenGeniModalSnapshotPolicy(session);
+
+      await session.hydrateWorkspace(directorySnapshot);
+
+      expect(modes).toEqual(["snapshot_directory"]);
+      expect(session.state.workspacePersistence).toBe("tar");
+    });
+
+    test("stays a tar session when the mount fails", async () => {
+      const { session } = hydrating("tar", true);
+      installOpenGeniModalSnapshotPolicy(session);
+
+      await expect(session.hydrateWorkspace(directorySnapshot)).rejects.toThrow("mount failed");
+
+      expect(session.state.workspacePersistence).toBe("tar");
+    });
+
+    test("hydrates a tar archive as a tar session", async () => {
+      const { session, modes } = hydrating("tar");
+      installOpenGeniModalSnapshotPolicy(session);
+
+      await session.hydrateWorkspace(new TextEncoder().encode("a tar archive"));
+
+      expect(modes).toEqual(["tar"]);
+    });
+
+    test("leaves a directory session as it is", async () => {
+      const { session, modes } = hydrating("snapshot_directory");
+      installOpenGeniModalSnapshotPolicy(session);
+
+      await session.hydrateWorkspace(directorySnapshot);
+
+      expect(modes).toEqual(["snapshot_directory"]);
+      expect(session.state.workspacePersistence).toBe("snapshot_directory");
     });
   });
 

@@ -154,6 +154,13 @@ describe("useVoiceInput: dictations as recordings", () => {
 
   test("waits for a dictation the server is still hearing", async () => {
     const server = new FakeServer();
+    const timings = mock(
+      async (..._args: Parameters<NonNullable<typeof server.client.reportRecordingTimings>>) => {
+        // A failed diagnostic upload must not hold the composer or lose the text.
+        throw new Error("timing endpoint unavailable");
+      },
+    );
+    server.client.reportRecordingTimings = timings;
     server.heard = null;
     const { platform } = fakePlatform(server);
     const { hook, draft } = await renderDurable(server, platform);
@@ -171,6 +178,16 @@ describe("useVoiceInput: dictations as recordings", () => {
     server.complete(id, "slow words");
     await waitFor(() => hook.result.current.status === "idle");
     expect(draft.value).toBe("slow words");
+    await waitFor(() =>
+      timings.mock.calls.some(([, , report]) => report.stopToComposerMs !== undefined),
+    );
+    const report = timings.mock.calls.find(([, , timing]) => timing.stopToComposerMs !== undefined);
+    expect(report?.slice(0, 2)).toEqual(["ws-1", id]);
+    const timing = report![2];
+    expect(timing.purpose).toBe("dictation");
+    expect(timing.transcriptWaitMs).toBeGreaterThan(0);
+    expect(timing.stopToTranscriptMs).toBeGreaterThanOrEqual(timing.transcriptWaitMs!);
+    expect(timing.stopToComposerMs).toBeGreaterThanOrEqual(timing.stopToTranscriptMs!);
     await hook.unmount();
   });
 
@@ -284,6 +301,58 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a list answer without recordings leaves the composer quiet and still dictating", async () => {
+    // A host proxy or test double answering the list route with another
+    // route's body (here a session), or failing outright.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      for (const listRecordings of [
+        async () => ({ id: "session-1", status: "running" }) as never,
+        async () => ({ items: [] }) as never,
+        async () => undefined as never,
+        async () => ({ recordings: [null, { state: "ready" }], nextBefore: null }) as never,
+        async () => {
+          throw new Error("refused");
+        },
+      ]) {
+        const server = new FakeServer();
+        server.heard = "still works";
+        const { platform } = fakePlatform(server);
+        const { hook, draft } = await renderDurable(server, platform, {
+          recordings: { ...server.client, listRecordings },
+        });
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          await settle();
+        });
+        expect(hook.result.current.status).toBe("idle");
+        expect(hook.result.current.error).toBeNull();
+
+        await act(async () => {
+          expect(await hook.result.current.start()).toBe(true);
+        });
+        await act(async () => {
+          hook.result.current.stop();
+          await settle();
+        });
+        await waitFor(() => hook.result.current.status === "idle");
+        expect(draft.value).toBe("still works");
+        // Taking it looks again, through the same answer: still quiet.
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          await settle();
+        });
+        expect(hook.result.current.status).toBe("idle");
+        await hook.unmount();
+      }
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   test("release lets go of a held dictation without deleting it", async () => {
     const server = new FakeServer();
     server.failNext = "voice_provider";
@@ -388,44 +457,31 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
-  test("Cancel and Escape delete the dictation, so nothing offers it again", async () => {
-    for (const via of ["cancel", "escape"] as const) {
-      const server = new FakeServer();
-      const { platform, recorders } = fakePlatform(server);
-      const { hook, draft, advance } = await renderDurable(server, platform);
-      await act(async () => {
-        await hook.result.current.start();
-      });
-      const id = hook.result.current.recordingId!;
-      advance(45_000);
-      await act(async () => {
-        if (via === "cancel") hook.result.current.cancel();
-        else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-        await settle();
-      });
-      expect(hook.result.current.status).toBe("idle");
-      expect(hook.result.current.hasRecoverableRecording).toBe(false);
-      expect(recorders[0]?.discarded).toBe(true);
-      expect(server.recordings.has(id)).toBe(false);
-      expect(draft.value).toBe("");
-      await hook.unmount();
-    }
-
+  test("Cancel deletes the dictation, so nothing offers it again; Escape never does", async () => {
     const server = new FakeServer();
     const { platform, recorders } = fakePlatform(server);
-    const { hook } = await renderDurable(server, platform);
+    const { hook, draft, advance } = await renderDurable(server, platform);
     await act(async () => {
       await hook.result.current.start();
     });
-    // An Escape a dialog already handled leaves dictation alone.
+    const id = hook.result.current.recordingId!;
+    advance(45_000);
+    // A stray Escape loses no speech.
     await act(async () => {
-      const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-      event.preventDefault();
-      document.dispatchEvent(event);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
       await settle();
     });
     expect(hook.result.current.status).toBe("recording");
     expect(recorders[0]?.discarded).toBe(false);
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("idle");
+    expect(hook.result.current.hasRecoverableRecording).toBe(false);
+    expect(recorders[0]?.discarded).toBe(true);
+    expect(server.recordings.has(id)).toBe(false);
+    expect(draft.value).toBe("");
     await hook.unmount();
   });
 

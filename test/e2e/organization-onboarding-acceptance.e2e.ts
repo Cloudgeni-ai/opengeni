@@ -38,7 +38,7 @@ import {
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const RUN_ID = crypto.randomUUID();
 // Signup first asks how to use Opengeni; these flows take the cloud path.
-const USE_CASE_HEADING = "How do you want to use Opengeni?";
+const USE_CASE_HEADING = "What do you do?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -356,7 +356,7 @@ async function signUpAndVerify(page: Page, input: { name: string; email: string 
   expect(verificationUrl.startsWith(`${publicOrigin}/v1/auth/verify-email?`)).toBe(true);
   await page.goto(verificationUrl, { waitUntil: "domcontentloaded" });
   const authOrOnboarding = page
-    .getByRole("heading", { name: /^(Sign in|How do you want to use Opengeni\?)$/ })
+    .getByRole("heading", { name: /^(Sign in|What do you do\?)$/ })
     .first();
   await authOrOnboarding.waitFor();
   if ((await authOrOnboarding.textContent())?.trim() === "Sign in") {
@@ -510,7 +510,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/v1/auth/organization-onboarding",
     );
-    await page.getByRole("button", { name: /^Run agents in the cloud/ }).click();
+    await page.getByRole("button", { name: /^Software engineer/ }).click();
     const setupResponse = await setupSettled;
     expect(setupResponse.ok()).toBe(true);
     expect(setupResponse.request().postDataJSON()).toMatchObject({
@@ -568,12 +568,17 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     expect(graph).toEqual({
       memberships: 1,
       personalWorkspaces: 1,
-      workspaceMemberships: 0,
+      // The owner's own row in their Personal workspace, and nothing else.
+      workspaceMemberships: 1,
       controls: 1,
       activations: 1,
       evidence: 1,
       privateSettings: 1,
     });
+    const ownerRows = await owned.admin<Array<{ workspaceId: string; subjectId: string }>>`
+      select workspace_id as "workspaceId", subject_id as "subjectId"
+      from workspace_memberships where account_id = ${organizationId}`;
+    expect(ownerRows).toEqual([{ workspaceId: personalWorkspaceId, subjectId: ownerSubjectId }]);
 
     const session = await owner.createSession(personalWorkspaceId, {
       initialMessage: "Onboarding immediate private session",
@@ -816,6 +821,8 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         personalWorkspaces: number;
         initialSharedMemberships: number;
         otherPersonalMemberships: number;
+        ownPersonalMemberships: number;
+        personalMembers: number;
         completedIntents: number;
         deliveryAttempts: number;
       }>
@@ -824,7 +831,9 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         (select count(*)::int from organization_memberships where subject_id = ${invitedSubjectId}) as organizations,
         (select count(*)::int from workspaces where account_id = ${organizationId} and id = ${invitedPersonalWorkspaceId}) as "personalWorkspaces",
         (select count(*)::int from workspace_memberships where subject_id = ${invitedSubjectId} and workspace_id = ${sharedWorkspaceId}) as "initialSharedMemberships",
-        (select count(*)::int from workspace_memberships membership where membership.subject_id = ${invitedSubjectId} and membership.workspace_id in (select personal_workspace_id from organization_memberships where personal_workspace_id is not null)) as "otherPersonalMemberships",
+        (select count(*)::int from workspace_memberships membership where membership.subject_id = ${invitedSubjectId} and membership.workspace_id <> ${invitedPersonalWorkspaceId} and membership.workspace_id in (select personal_workspace_id from organization_memberships where personal_workspace_id is not null)) as "otherPersonalMemberships",
+        (select count(*)::int from workspace_memberships membership where membership.workspace_id = ${invitedPersonalWorkspaceId} and membership.subject_id = ${invitedSubjectId}) as "ownPersonalMemberships",
+        (select count(*)::int from workspace_memberships membership where membership.workspace_id = ${invitedPersonalWorkspaceId}) as "personalMembers",
         (select count(*)::int from organization_user_setup_intents where invitation_id = ${invitation.id} and status = 'completed') as "completedIntents",
         (select count(*)::int from organization_user_setup_delivery_attempts attempt join organization_user_setup_deliveries delivery on delivery.id = attempt.delivery_id where delivery.invitation_id = ${invitation.id}) as "deliveryAttempts"`;
     expect(joined).toEqual({
@@ -832,6 +841,9 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       personalWorkspaces: 1,
       initialSharedMemberships: 1,
       otherPersonalMemberships: 0,
+      // Their own Personal workspace has exactly one member: them.
+      ownPersonalMemberships: 1,
+      personalMembers: 1,
       completedIntents: 1,
       deliveryAttempts: expect.any(Number),
     });
@@ -875,7 +887,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       if (response.status() === 403) deniedReads.push(new URL(response.url()).pathname);
     });
     await setupPage.goto(`${publicOrigin}/workspaces/${sharedWorkspaceId}/sessions`);
-    await setupPage.getByRole("heading", { name: "What should the agent do?" }).waitFor();
+    await setupPage.getByRole("heading", { name: "What can I help with?" }).waitFor();
 
     expect(await setupPage.locator("body").textContent()).not.toContain(
       "GitHub account is unavailable",
@@ -1468,7 +1480,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     const email = `onboarding-embed-${RUN_ID}@example.test`;
     await signUpAndVerify(page, { name: "Onboarding Builder", email });
     await page.getByRole("heading", { name: USE_CASE_HEADING }).waitFor();
-    await page.getByRole("button", { name: /^Add AI agents to my product/ }).click();
+    await page.getByRole("button", { name: "Adding agents to your own product?" }).click();
     await page.getByLabel("Organization name").fill("Onboarding Product Org");
     await page.getByRole("button", { name: "Create organization" }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();
@@ -1493,7 +1505,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     // The setup chat opens ready in its workspace's composer, and starts on Send.
     await page.getByRole("button", { name: "Let Opengeni implement it" }).click();
     await page.waitForURL(/\/workspaces\/[0-9a-f-]{36}\/sessions$/u, { timeout: 30_000 });
-    const composer = page.getByRole("textbox", { name: "Message the agent" });
+    const composer = page.getByRole("textbox", { name: "Ask anything" });
     await composer.waitFor({ timeout: 30_000 });
     const composerDeadline = Date.now() + 30_000;
     while (

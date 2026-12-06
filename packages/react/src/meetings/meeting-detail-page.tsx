@@ -14,6 +14,7 @@
  * Transcribing, not Uploading.
  */
 import { useOpenGeniText, createOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { regionRestrictedText } from "../inference-region";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -21,22 +22,25 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CreditCardIcon,
-  GlobeIcon,
+  LayersIcon,
   LoaderCircleIcon,
   LockIcon,
   PencilIcon,
   RefreshCwIcon,
   Trash2Icon,
+  UsersIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import type {
-  Recording,
-  RecordingNote,
-  RecordingPerson,
-  RecordingTranscriptVersion,
-  RecordingTranscriptionModel,
-  RecordingVisibility,
+import { userErrorText } from "../ui/api-error";
+import {
+  recordingTranscriptImported,
+  type Recording,
+  type RecordingNote,
+  type RecordingPerson,
+  type RecordingTranscriptVersion,
+  type RecordingTranscriptionModel,
 } from "@opengeni/contracts";
+import { meetingSharingDecision, meetingSharingTargets } from "@opengeni/contracts";
 import {
   activeSegmentIndex,
   defaultSpeakerName,
@@ -54,6 +58,7 @@ import {
   transcriptErrorText,
   transcriptFixModel,
   transcriptNeedsCredits,
+  uploadWait,
   useRecording,
   useRecordingModels,
   useRecordingNotes,
@@ -64,6 +69,7 @@ import {
   type MeetingHereStatus,
   type RecordingsClientOverride,
 } from "../recordings";
+import { isKeepingRecordingAudio } from "../hooks/use-recordings";
 
 import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
@@ -80,6 +86,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
@@ -94,6 +101,11 @@ import { SegmentedControl } from "../ui/segmented-control";
 import { NativeSelect, type SelectOption } from "../ui/select-menu";
 import { Skeleton } from "../ui/skeleton";
 import { cn } from "../app/lib/utils";
+import {
+  WorkspaceReachFields,
+  type ReachWorkspace,
+  type WorkspaceReach,
+} from "../app/components/workspace-reach";
 
 import { DeleteMeetingDialog } from "./delete-meeting-dialog";
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
@@ -112,34 +124,52 @@ import {
 } from "./meeting-transcript";
 import { liveSpeakerName, RecordingBar, recorderLiveLines, useOnline } from "./recorder-panel";
 import { LiveTranscript, liveStatus } from "./live-transcript";
-import { MeetingAsk, type MeetingAskResult } from "./meeting-ask";
+import { MeetingAsk, type MeetingAskRequest, type MeetingAskResult } from "./meeting-ask";
 import { meetingMentionResolver } from "./meeting-mentions";
-import { MeetingNotepad, MeetingNotesSection, MeetingSummary } from "./meeting-notes";
+import { useAnnounceMeetingOnScreen } from "./meeting-on-screen";
+import { useUiEventTarget } from "../app/lib/ui-events";
+import {
+  MeetingNotepad,
+  MeetingNotesSection,
+  MeetingSummary,
+  meetingNotesComing,
+  type MeetingNotesTranscript,
+} from "./meeting-notes";
 import { useMeetingRecorder, type MeetingRecorder } from "./recorder-context";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import { StickyBarEdge, useStuckToTop } from "./sticky-bar-edge";
 
 const defaultText = createOpenGeniText();
 
 function errorText(error: unknown): string | undefined {
-  return error instanceof Error ? error.message : undefined;
+  return error instanceof Error ? userErrorText(error) : undefined;
 }
 
 function isNotFound(error: Error | null): boolean {
   return Boolean(error && /not found|404/iu.test(error.message));
 }
 
-/** Fresh playback links for every prepared track. Links expire, so a failed one refetches. */
+/**
+ * Fresh playback links for every prepared track. Links expire, so a failed one refetches.
+ * While the meeting is processed, the player waits until every recorded track can
+ * play: the first track alone sounds as if the rest (the call's side) was never recorded.
+ */
 function useTrackSources(
   recording: Recording | null,
   getAudio: (trackNumber: number) => Promise<{ url: string }>,
 ): { sources: MeetingPlayerSource[]; reload: () => void } {
   const [sources, setSources] = useState<MeetingPlayerSource[]>([]);
   const [generation, setGeneration] = useState(0);
-  const playable = useMemo(
-    () =>
-      (recording?.tracks ?? []).filter((track) => track.playable).map((track) => track.trackNumber),
-    [recording?.tracks],
-  );
+  const state = recording?.state;
+  const playable = useMemo(() => {
+    const tracks = recording?.tracks ?? [];
+    const partial =
+      (state === "processing" && tracks.some((track) => track.chunkCount > 0 && !track.playable)) ||
+      isKeepingRecordingAudio(recording);
+    return partial
+      ? []
+      : tracks.filter((track) => track.playable).map((track) => track.trackNumber);
+  }, [recording, state]);
   const key = playable.join(",");
   const getAudioRef = useRef(getAudio);
   getAudioRef.current = getAudio;
@@ -227,6 +257,106 @@ function RenameDialog({
 }
 
 /**
+ * Where the owner's own Only me meeting works: the workspace that stores it
+ * and their Personal workspace always, plus the ones they pick, or all of
+ * their workspaces in the organization. Only they, and agent turns they
+ * start, see it in any of them.
+ */
+function MeetingReachDialog({
+  open,
+  recording,
+  hereId,
+  workspaces,
+  organizationName,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  recording: Recording;
+  /** The workspace the page was opened from. */
+  hereId: string;
+  workspaces: readonly ReachWorkspace[];
+  organizationName: string;
+  onClose: () => void;
+  /** Saves the other workspaces it works in (null for all), and says whether it still works here. */
+  onSave: (reachWorkspaceIds: string[] | null, leavesHere: boolean) => Promise<void>;
+}) {
+  const msg = useOpenGeniText();
+  const saved = recording.reachWorkspaceIds ?? null;
+  const savedKey = saved === null ? null : saved.join(",");
+  const [value, setValue] = useState<WorkspaceReach>({
+    workspaceIds: saved,
+    personalWorkspaces: true,
+  });
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setValue({
+        workspaceIds: savedKey === null ? null : savedKey.split(",").filter(Boolean),
+        personalWorkspaces: true,
+      });
+      setError(null);
+    }
+  }, [open, savedKey]);
+  const home = recording.workspaceId;
+  const here = workspaces.find((workspace) => workspace.id === hereId);
+  const chosen =
+    value.workspaceIds === null ? null : value.workspaceIds.filter((id) => id !== home).sort();
+  // Opened from another workspace it was turned on in, which it would leave.
+  const leavesHere =
+    hereId !== home && here?.personal !== true && chosen !== null && !chosen.includes(hereId);
+  const unchanged =
+    chosen === null
+      ? saved === null
+      : saved !== null && [...saved].sort().join(",") === chosen.join(",");
+  return (
+    <FormDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      title={msg("meetings.detailPage.availableIn")}
+      description={msg("meetings.detailPage.onlyYouSeeItInThese")}
+      submitLabel={msg("meetings.detailPage.save")}
+      pendingLabel={msg("meetings.detailPage.saving")}
+      submitDisabled={unchanged}
+      error={error}
+      onSubmit={async () => {
+        try {
+          await onSave(chosen, leavesHere);
+        } catch (cause) {
+          setError(errorText(cause) ?? msg("meetings.detailPage.couldnTChangeWhereItWorks"));
+          return false;
+        }
+      }}
+      onSubmitted={onClose}
+    >
+      <div className="flex min-w-0 flex-col gap-4">
+        <WorkspaceReachFields
+          owner={{ kind: "person" }}
+          organizationName={organizationName}
+          label={msg("meetings.detailPage.availableIn")}
+          labelHidden
+          value={value}
+          onChange={setValue}
+          workspaces={workspaces}
+          hereId={hereId}
+          alwaysIncluded={{ [home]: msg("meetings.detailPage.recordedThereAlwaysIncluded") }}
+          // Switching from All keeps the workspace it was opened from.
+          seedSelected={() => (hereId !== home && here?.personal !== true ? [hereId] : [])}
+          personalWorkspaces="always"
+        />
+        {leavesHere ? (
+          <Notice tone="info" live="polite">
+            {msg("meetings.detailPage.itWillNoLongerShowHere")}
+          </Notice>
+        ) : null}
+      </div>
+    </FormDialog>
+  );
+}
+
+/**
  * The models "Transcribe again" offers. One that can't be used says why:
  * "Not supported in EU" when EU-only switched it off, otherwise what to connect.
  */
@@ -258,11 +388,33 @@ export function transcribeAgainModelOptions(
   }));
 }
 
+/**
+ * What transcribing a meeting again costs at a model's hourly price. Each
+ * recorded track (a microphone beside computer audio, say) is transcribed and
+ * billed on its own, so a two-track hour costs two hours.
+ */
+export function transcribeAgainEstimate(
+  recording: Pick<Recording, "durationMilliseconds" | "tracks">,
+  usdPerHour: number | null | undefined,
+): { usd: number; tracks: number } | null {
+  if (usdPerHour == null) return null;
+  const recorded = recording.tracks.filter(
+    (track) => track.chunkCount > 0 && track.durationMilliseconds > 0,
+  );
+  const milliseconds =
+    recorded.length > 0
+      ? recorded.reduce((total, track) => total + track.durationMilliseconds, 0)
+      : recording.durationMilliseconds;
+  if (milliseconds <= 0) return null;
+  return { usd: (usdPerHour * milliseconds) / 3_600_000, tracks: Math.max(1, recorded.length) };
+}
+
 function TranscribeAgainDialog({
   open,
   recording,
   models,
   defaultModel,
+  replacesPending,
   onClose,
   onRun,
 }: {
@@ -270,13 +422,16 @@ function TranscribeAgainDialog({
   recording: Recording;
   models: ReturnType<typeof useRecordingModels>["models"];
   defaultModel: ReturnType<typeof useRecordingModels>["defaultModel"];
+  /** A transcript is still being made; this one replaces it. */
+  replacesPending: boolean;
   onClose: () => void;
   onRun: (options: {
     providerId: string;
     model: string;
     /** Null detects it, even when the workspace names a meeting language. */
     language: string | null;
-    maxSpeakers?: number;
+    /** How many people speak; speaker detection finds that many. */
+    speakers?: number;
   }) => Promise<void>;
 }) {
   const msg = useOpenGeniText();
@@ -290,9 +445,8 @@ function TranscribeAgainDialog({
   const [language, setLanguage] = useState<string>(
     recording.transcription.language ?? DETECT_LANGUAGE,
   );
-  const [speakers, setSpeakers] = useState(
-    recording.transcription.maxSpeakers ? String(recording.transcription.maxSpeakers) : "",
-  );
+  const initialSpeakers = recording.transcription.speakers ?? recording.transcription.maxSpeakers;
+  const [speakers, setSpeakers] = useState(initialSpeakers ? String(initialSpeakers) : "");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
@@ -302,15 +456,17 @@ function TranscribeAgainDialog({
   }, [open, initialModel]);
   const modelOptions = transcribeAgainModelOptions(models, msg);
   const selected = models.find((entry) => `${entry.providerId}/${entry.model}` === model);
-  const estimate =
-    selected?.usdPerHour != null && recording.durationMilliseconds > 0
-      ? (selected.usdPerHour * recording.durationMilliseconds) / 3_600_000
-      : null;
+  const estimate = transcribeAgainEstimate(recording, selected?.usdPerHour);
+  const duration = formatDuration(recording.durationMilliseconds, msg);
   const languageOptions = meetingLanguageOptions(language, undefined, msg);
   const speakerCount = speakers.trim() ? Number(speakers) : undefined;
   const speakersInvalid =
     speakerCount !== undefined &&
     (!Number.isInteger(speakerCount) || speakerCount < 1 || speakerCount > 32);
+  // Speakers come from the model, or from Opengeni's own speaker detection
+  // when this deployment has it (it made the current transcript's).
+  const tellsSpeakersApart =
+    selected?.capabilities.diarization === true || current?.diarization === "ours";
   return (
     <FormDialog
       open={open}
@@ -318,7 +474,11 @@ function TranscribeAgainDialog({
         if (!next) onClose();
       }}
       title={msg("meetings.detailPage.transcribeAgain")}
-      description={msg("meetings.detailPage.makesANewVersionFrom")}
+      description={
+        replacesPending
+          ? msg("meetings.detailPage.replacesTheTranscriptBeingMade")
+          : msg("meetings.detailPage.makesANewTranscriptNotesToo")
+      }
       submitLabel={msg("meetings.detailPage.transcribe")}
       pendingLabel={msg("meetings.detailPage.starting")}
       submitDisabled={!selected || !selected.available || speakersInvalid}
@@ -330,7 +490,7 @@ function TranscribeAgainDialog({
             providerId: selected.providerId,
             model: selected.model,
             language: language === DETECT_LANGUAGE ? null : language,
-            ...(speakerCount !== undefined ? { maxSpeakers: speakerCount } : {}),
+            ...(speakerCount !== undefined && tellsSpeakersApart ? { speakers: speakerCount } : {}),
           });
         } catch (cause) {
           setError(errorText(cause) ?? msg("meetings.detailPage.couldnTStartTranscribing"));
@@ -344,14 +504,18 @@ function TranscribeAgainDialog({
           label={msg("meetings.detailPage.model")}
           hint={
             estimate !== null
-              ? estimate < 0.01
-                ? msg("meetings.detailPage.aboutLessThan001", {
-                    duration: formatDuration(recording.durationMilliseconds, msg),
-                  })
-                : msg("meetings.detailPage.aboutEstimateForThisDuration", {
-                    estimate: estimate.toFixed(2),
-                    duration: formatDuration(recording.durationMilliseconds, msg),
-                  })
+              ? estimate.usd < 0.01
+                ? msg("meetings.detailPage.aboutLessThan001", { duration })
+                : estimate.tracks > 1
+                  ? msg("meetings.detailPage.aboutEstimateForTracks", {
+                      estimate: estimate.usd.toFixed(2),
+                      duration,
+                      count: estimate.tracks,
+                    })
+                  : msg("meetings.detailPage.aboutEstimateForThisDuration", {
+                      estimate: estimate.usd.toFixed(2),
+                      duration,
+                    })
               : undefined
           }
         >
@@ -363,9 +527,9 @@ function TranscribeAgainDialog({
         >
           <NativeSelect options={languageOptions} value={language} onValueChange={setLanguage} />
         </Field>
-        {selected?.capabilities.diarization ? (
+        {tellsSpeakersApart ? (
           <Field
-            label={msg("meetings.detailPage.maximumNumberOfSpeakers")}
+            label={msg("meetings.detailPage.numberOfSpeakers")}
             optional
             hint={msg("meetings.detailPage.leaveEmptyToLetThe")}
             error={speakersInvalid ? msg("meetings.detailPage.enterAWholeNumberFrom") : undefined}
@@ -384,26 +548,57 @@ function TranscribeAgainDialog({
   );
 }
 
-function VisibilityMenu({
-  visibility,
+/** A workspace a meeting can be shared with: everyone in it can open it. */
+export type MeetingShareTarget = { id: string; name: string };
+
+/**
+ * Who can open a meeting: Only me, or one workspace. A meeting recorded in
+ * the owner's Personal workspace can be shared with any of their team
+ * workspaces; one a team workspace stores, only with that workspace. Agents
+ * decide it the same way (`meetingSharingTargets`).
+ */
+export function meetingShareTargets(
+  recording: Pick<
+    Recording,
+    "workspaceId" | "visibility" | "sharedWorkspaceId" | "sourceWorkspace"
+  >,
+  workspaces: readonly ReachWorkspace[] | undefined,
+  fallbackName: string,
+): { targets: MeetingShareTarget[]; current: string | null } {
+  const storing = recording.workspaceId;
+  const { targets, current } = meetingSharingTargets(recording, workspaces);
+  return {
+    targets: targets.map((id) => ({
+      id,
+      name:
+        id === storing
+          ? workspaces === undefined
+            ? fallbackName
+            : (workspaces.find((workspace) => workspace.id === id)?.name ??
+              recording.sourceWorkspace?.name ??
+              fallbackName)
+          : (workspaces?.find((workspace) => workspace.id === id)?.name ?? fallbackName),
+    })),
+    current,
+  };
+}
+
+function ShareMenu({
+  targets,
+  current,
+  stored,
   onChange,
 }: {
-  visibility: RecordingVisibility;
-  onChange: (visibility: RecordingVisibility) => void;
+  targets: readonly MeetingShareTarget[];
+  /** The workspace it is shared with; null for Only me. */
+  current: string | null;
+  /** Only me in name only: shared where nobody else sees it, so Only me still applies. */
+  stored: boolean;
+  onChange: (target: MeetingShareTarget | null) => void;
 }) {
   const msg = useOpenGeniText();
-  const options: Array<{ value: RecordingVisibility; label: string; description: string }> = [
-    {
-      value: "private",
-      label: msg("meetings.detailPage.onlyMe"),
-      description: msg("meetings.detailPage.onlyYouCanOpenIt"),
-    },
-    {
-      value: "workspace",
-      label: msg("meetings.detailPage.workspace"),
-      description: msg("meetings.detailPage.everyoneInThisWorkspaceCan"),
-    },
-  ];
+  const shared = targets.find((target) => target.id === current) ?? null;
+  const value = shared?.name ?? msg("meetings.detailPage.onlyMe");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -411,41 +606,36 @@ function VisibilityMenu({
           type="button"
           size="sm"
           variant="outline"
-          className="rounded-[10px] pointer-coarse:h-11"
-          aria-label={msg("meetings.detailPage.whoCanSeeThisValue", {
-            value:
-              visibility === "private"
-                ? msg("meetings.detailPage.onlyMe")
-                : msg("meetings.detailPage.workspace"),
-          })}
+          className="max-w-56 rounded-[10px] pointer-coarse:h-11"
+          aria-label={msg("meetings.detailPage.whoCanSeeThisValue", { value })}
         >
-          {visibility === "private" ? (
-            <LockIcon aria-hidden="true" />
-          ) : (
-            <GlobeIcon aria-hidden="true" />
-          )}
-          {visibility === "private"
-            ? msg("meetings.detailPage.onlyMe")
-            : msg("meetings.detailPage.workspace")}
+          {shared ? <UsersIcon aria-hidden="true" /> : <LockIcon aria-hidden="true" />}
+          <span className="min-w-0 truncate">{value}</span>
           <ChevronDownIcon aria-hidden="true" className="text-fg-subtle" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
-        {options.map((option) => (
+        <DropdownMenuItem
+          onSelect={() => {
+            if (current !== null || stored) onChange(null);
+          }}
+        >
+          <LockIcon aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{msg("meetings.detailPage.onlyMe")}</span>
+          {current === null ? <CheckIcon aria-hidden="true" className="text-brand" /> : null}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>{msg("meetings.detailPage.shareWith")}</DropdownMenuLabel>
+        {targets.map((target) => (
           <DropdownMenuItem
-            key={option.value}
+            key={target.id}
             onSelect={() => {
-              if (option.value !== visibility) onChange(option.value);
+              if (target.id !== current) onChange(target);
             }}
-            className="items-start"
           >
-            <span className="grid min-w-0 flex-1 gap-0.5">
-              <span className="text-sm leading-5 text-fg">{option.label}</span>
-              <span className="text-xs leading-4.5 text-fg-muted">{option.description}</span>
-            </span>
-            {option.value === visibility ? (
-              <CheckIcon aria-hidden="true" className="mt-0.5 text-brand" />
-            ) : null}
+            <UsersIcon aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{target.name}</span>
+            {target.id === current ? <CheckIcon aria-hidden="true" className="text-brand" /> : null}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -495,6 +685,7 @@ function FailedTranscriptActions({
   onRetry: () => void;
 }) {
   const msg = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const [running, setRunning] = useState(false);
   const code = version?.errorCode ?? null;
   const switchTo = transcriptFixModel(code, version, fixes.models);
@@ -504,7 +695,11 @@ function FailedTranscriptActions({
     about?.funding !== "deployment"
       ? fixes.onConnectModels
       : undefined;
-  const billing = !switchTo && transcriptNeedsCredits(code) ? fixes.onOpenBilling : undefined;
+  const upgrade = code === "subscription_plan_required";
+  const billing =
+    showPurchasePrompts && !switchTo && (transcriptNeedsCredits(code) || upgrade)
+      ? fixes.onOpenBilling
+      : undefined;
   return (
     <span className="flex flex-wrap gap-2">
       {switchTo ? (
@@ -530,7 +725,7 @@ function FailedTranscriptActions({
       ) : billing ? (
         <Button type="button" size="sm" onClick={billing}>
           <CreditCardIcon aria-hidden="true" />
-          {msg("meetings.detailPage.addCredits")}
+          {msg(upgrade ? "meetings.detailPage.upgradeToPro" : "meetings.detailPage.addCredits")}
         </Button>
       ) : connect ? (
         <Button type="button" size="sm" onClick={connect}>
@@ -548,9 +743,14 @@ function FailedTranscriptActions({
 function uploadFailureText(
   failure: { code: string; message: string } | null,
   msg: OpenGeniText,
+  showPurchasePrompts: boolean,
 ): string {
   if (!failure) return msg("meetings.detailPage.theAudioCouldnTBeUploaded");
-  if (transcriptNeedsCredits(failure.code)) return transcriptErrorText(failure.code, msg);
+  if (
+    transcriptNeedsCredits(failure.code) ||
+    (!showPurchasePrompts && failure.code === "subscription_plan_required")
+  )
+    return transcriptErrorText(failure.code, msg, null, showPurchasePrompts);
   // The notice's title already says the upload failed; the server's reason
   // reads as the first sentence of its text.
   const reason = failure.message.trim();
@@ -576,17 +776,23 @@ function PhaseNotice({
   /** The version's model and its provider, when the workspace's list has it. */
   modelOf: (version: RecordingTranscriptVersion) => ModelAbout | null;
   fixes: TranscriptFixes;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
 }) {
   const msg = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
     return <RecordingBar recorder={recorder} />;
   }
   if (phase.kind === "uploading" && here === "waiting_for_connection") {
+    const upload =
+      recorder?.recordingId === recording.id ? recorder.upload : recorder?.uploads?.[recording.id];
     return (
       <Notice tone="waiting" live="polite">
-        {msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
+        {uploadWait(upload, online) === "blocked"
+          ? msg("meetings.recorderPanel.cantUploadRightNowThe")
+          : msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
       </Notice>
     );
   }
@@ -615,7 +821,11 @@ function PhaseNotice({
         }
       >
         {msg("meetings.detailPage.uploadFailureKeptHere", {
-          reason: uploadFailureText(meetingUploadFailure(recorder, recording.id), msg),
+          reason: uploadFailureText(
+            meetingUploadFailure(recorder, recording.id),
+            msg,
+            showPurchasePrompts,
+          ),
         })}
       </Notice>
     );
@@ -659,15 +869,18 @@ function PhaseNotice({
         title={msg("meetings.detailPage.theTranscriptFailed")}
         actionLayout="responsive"
         action={
-          <FailedTranscriptActions
-            version={phase.version}
-            about={about}
-            fixes={fixes}
-            onRetry={onRetry}
-          />
+          // Only its owner can fix it.
+          onRetry ? (
+            <FailedTranscriptActions
+              version={phase.version}
+              about={about}
+              fixes={fixes}
+              onRetry={onRetry}
+            />
+          ) : undefined
         }
       >
-        {transcriptErrorText(phase.version?.errorCode ?? null, msg, about)}
+        {transcriptErrorText(phase.version?.errorCode ?? null, msg, about, showPurchasePrompts)}
       </Notice>
     );
   }
@@ -687,7 +900,7 @@ function versionLine(
     parts.push(msg("meetings.detailPage.transcribing"));
   if (version.state === "failed") parts.push(msg("meetings.detailPage.failed"));
   if (version.state === "complete" && version.languages.length > 0) {
-    parts.push(version.languages.map((code) => languageName(code, msg.locale)).join(", "));
+    parts.push(version.languages.map((code) => languageName(code, msg.locale, msg)).join(", "));
   }
   return parts.join(" · ");
 }
@@ -709,9 +922,10 @@ function RerunNotice({
   modelName: (version: RecordingTranscriptVersion) => string;
   modelOf: (version: RecordingTranscriptVersion) => ModelAbout | null;
   fixes: TranscriptFixes;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
 }) {
   const msg = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const newest = versions.reduce<RecordingTranscriptVersion | null>(
     (best, entry) => (!best || entry.versionNumber > best.versionNumber ? entry : best),
     null,
@@ -733,16 +947,23 @@ function RerunNotice({
         title={msg("meetings.detailPage.transcribingAgainFailed")}
         actionLayout="responsive"
         action={
-          <FailedTranscriptActions
-            version={newest}
-            about={modelOf(newest)}
-            fixes={fixes}
-            onRetry={onRetry}
-          />
+          onRetry ? (
+            <FailedTranscriptActions
+              version={newest}
+              about={modelOf(newest)}
+              fixes={fixes}
+              onRetry={onRetry}
+            />
+          ) : undefined
         }
       >
         {msg("meetings.detailPage.transcripterrortextThisVersionIsUnchanged", {
-          transcriptErrorText: transcriptErrorText(newest.errorCode, msg, modelOf(newest)),
+          transcriptErrorText: transcriptErrorText(
+            newest.errorCode,
+            msg,
+            modelOf(newest),
+            showPurchasePrompts,
+          ),
         })}
       </Notice>
     );
@@ -754,8 +975,25 @@ function RerunNotice({
 type MeetingTab = "summary" | "transcript" | "notepad";
 
 /** Summary when there are written notes to read, else Transcript. */
-export function openingMeetingTab(notes: RecordingNote | null): MeetingTab {
-  return notes?.body.trim() ? "summary" : "transcript";
+/**
+ * Summary when the meeting has written notes, or its notes chat is writing
+ * them now, so the reader waits where they will appear. Else Transcript, where
+ * a meeting still being recorded or transcribed shows its live text.
+ */
+export function openingMeetingTab(notes: RecordingNote | null, notesComing = false): MeetingTab {
+  return notes?.body.trim() || notesComing ? "summary" : "transcript";
+}
+
+/** The transcript a meeting's notes are written from: on its way, ready with lines, or neither. */
+function notesTranscriptOf(recording: Recording): MeetingNotesTranscript {
+  const phase = meetingPhase(recording);
+  if (phase.kind === "uploading" || phase.kind === "transcribing") return "pending";
+  return phase.kind === "ready" && phase.version.segmentCount > 0 ? "ready" : "none";
+}
+
+function transcriptReadyAtOf(recording: Recording): string | null {
+  const phase = meetingPhase(recording);
+  return phase.kind === "ready" ? phase.version.completedAt : null;
 }
 
 /** One of the host's own lines about a meeting, such as its project. */
@@ -790,6 +1028,14 @@ type MeetingDetailPageProps = {
    * transcript, such as the project it belongs to.
    */
   details?: ((recording: Recording) => readonly MeetingDetail[]) | undefined;
+  /**
+   * The viewer's workspaces in this organization, their Personal workspace
+   * marked, so they can choose where their own Only me meetings work
+   * ("Available in"). Without it the page doesn't offer that choice.
+   */
+  reachWorkspaces?: readonly ReachWorkspace[] | undefined;
+  /** The organization's name, for "Available in". */
+  organizationName?: string | undefined;
   /** Opens a chat, such as the one whose agent wrote the notes. */
   onOpenChat?: ((sessionId: string) => void) | undefined;
   /**
@@ -827,6 +1073,8 @@ function MeetingDetailPageForRecording({
   onOpenBilling,
   onConnectModels,
   details,
+  reachWorkspaces,
+  organizationName,
   onOpenChat,
   onAsk,
 }: MeetingDetailPageProps) {
@@ -847,8 +1095,12 @@ function MeetingDetailPageForRecording({
     enabled: Boolean(transcriptVersionId),
   });
   // A person's own Only me meeting from another workspace of the organization
-  // keeps its people and transcribers in the workspace that stores it.
-  const home = { ...override, workspaceId: recording?.workspaceId ?? workspaceId };
+  // keeps its people and transcribers in the workspace that stores it; one
+  // shared with this workspace is read with this workspace's people.
+  const home = {
+    ...override,
+    workspaceId: recording?.sourceWorkspace ? recording.workspaceId : workspaceId,
+  };
   const people = useRecordingPeople(home);
   const models = useRecordingModels(home);
   const { client } = useRecordingsClient(override);
@@ -867,21 +1119,66 @@ function MeetingDetailPageForRecording({
     enabled: previewing && !recordingHere,
   });
   const player = useRef<MeetingPlayerHandle>(null);
+  // The player's bar pins to the top while the page scrolls; pinned, it covers
+  // the host scroller's top padding too (sticky-bar-edge.tsx).
+  const [playerBar, setPlayerBar] = useState<HTMLDivElement | null>(null);
+  const playerPinned = useStuckToTop(playerBar);
   const [position, setPosition] = useState(0);
   const [renaming, setRenaming] = useState(false);
+  const [choosingReach, setChoosingReach] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [namingFromAside, setNamingFromAside] = useState<string | null>(null);
   const [rememberingVoice, setRememberingVoice] = useState<RecordingPerson | null>(null);
   const notes = useRecordingNotes(recordingId, override);
-  // Summary when the meeting has written notes, else Transcript: decided once
-  // the notes load, so notes written later don't move the reader.
+  // The notes name a meeting nobody named: show that name once they arrive.
+  // The name is written just after the notes, so it is read again shortly.
+  const notesRevision = notes.notes?.revision ?? 0;
+  const refreshMeeting = meeting.refresh;
+  const awaitingName = Boolean(recording && recording.titleSource !== "person");
+  const seenNotesRevision = useRef<number | null>(null);
+  useEffect(() => {
+    if (notes.loading) return;
+    const seen = seenNotesRevision.current;
+    seenNotesRevision.current = notesRevision;
+    if (seen === null || seen === notesRevision || !awaitingName) return;
+    void refreshMeeting();
+    const again = window.setTimeout(() => void refreshMeeting(), 3_000);
+    return () => window.clearTimeout(again);
+  }, [notes.loading, notesRevision, awaitingName, refreshMeeting]);
+  // Summary when the meeting has written notes or they are being written, else
+  // Transcript: decided once the meeting and its notes load, so notes written
+  // later don't move the reader.
   const [openingTab, setOpeningTab] = useState<MeetingTab | null>(null);
   const [chosenTab, setChosenTab] = useState<MeetingTab | null>(null);
-  if (openingTab === null && !notes.loading) {
-    setOpeningTab(openingMeetingTab(notes.notes));
+  const notesTranscript = recording ? notesTranscriptOf(recording) : "none";
+  const transcriptReadyAt = recording ? transcriptReadyAtOf(recording) : null;
+  const notesComing = meetingNotesComing({
+    transcript: notesTranscript,
+    transcriptReadyAt,
+    summary: notes.summary,
+  });
+  if (openingTab === null && !notes.loading && recording) {
+    setOpeningTab(openingMeetingTab(notes.notes, notesComing && notesTranscript === "ready"));
   }
   const tab = chosenTab ?? openingTab;
+  // The ⌘K menu's "Ask about this meeting": the Ask field shows on Summary and
+  // Transcript, so a question from the Notepad tab moves to Summary first.
+  const [askRequest, setAskRequest] = useState<MeetingAskRequest | null>(null);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const askFromMenu = useCallback((question: string | null) => {
+    if (tabRef.current === "notepad") setChosenTab("summary");
+    setAskRequest((current) => ({ question, nonce: (current?.nonce ?? 0) + 1 }));
+  }, []);
+  const recordingOnScreenHere =
+    recording?.state === "capturing" &&
+    ["recording", "paused"].includes(meetingHereStatus(recorder, recordingId, online) ?? "");
+  useAnnounceMeetingOnScreen(
+    useUiEventTarget("document"),
+    recordingId,
+    onAsk && recording && !recordingOnScreenHere ? askFromMenu : null,
+  );
   const slots = useMemo(() => speakerColorSlots(transcript.segments), [transcript.segments]);
   const mentionTracks = recording?.tracks;
   const mentions = useMemo(
@@ -902,10 +1199,13 @@ function MeetingDetailPageForRecording({
 
   const modelName = useCallback(
     (entry: RecordingTranscriptVersion) =>
-      models.models.find(
-        (candidate) => candidate.providerId === entry.providerId && candidate.model === entry.model,
-      )?.name ?? entry.model,
-    [models.models],
+      recordingTranscriptImported(entry)
+        ? msg("meetings.detailPage.importedTranscript")
+        : (models.models.find(
+            (candidate) =>
+              candidate.providerId === entry.providerId && candidate.model === entry.model,
+          )?.name ?? entry.model),
+    [models.models, msg],
   );
   const modelOf = useCallback(
     (entry: RecordingTranscriptVersion): ModelAbout | null => {
@@ -1186,6 +1486,60 @@ function MeetingDetailPageForRecording({
   }
 
   const owner = recording.ownerSubjectId === viewerSubjectId;
+  // Shared with this workspace from its owner's Personal workspace: read only.
+  const readOnly = !owner && recording.workspaceId !== workspaceId;
+  const share =
+    owner && recording.purpose === "meeting"
+      ? meetingShareTargets(recording, reachWorkspaces, msg("meetings.detailPage.workspace"))
+      : null;
+  // Opened from another workspace, its own Only me meeting can be shared only
+  // by naming where, on a server that knows sharing with a team.
+  const shareable =
+    share !== null &&
+    (reachWorkspaces === undefined
+      ? !recording.sourceWorkspace
+      : (recording.sharedWorkspaceId !== undefined || !recording.sourceWorkspace) &&
+        // Kept while it is shared anywhere, so Only me stays one choice away.
+        (share.targets.length > 0 || recording.visibility !== "private"));
+  const changeSharing = async (target: MeetingShareTarget | null) => {
+    const failure = msg("meetings.detailPage.couldnTChangeWhoCan");
+    try {
+      // Decided as agents decide it, so both send the same request.
+      const decision = meetingSharingDecision({
+        target: target?.id ?? null,
+        meeting: recording,
+        viewingWorkspaceId: workspaceId,
+        workspaces: reachWorkspaces,
+      });
+      if (!decision.ok) {
+        toast.error(failure);
+        return;
+      }
+      if (target === null) {
+        await meeting.update(decision.request);
+        toast.success(msg("meetings.detailPage.onlyYouCanSeeThis"));
+        return;
+      }
+      // Shared with another workspace, it shows there, and no longer here.
+      if (decision.leavesHere) {
+        await client.updateRecording(workspaceId, recording.id, decision.request);
+        toast.success(msg("meetings.detailPage.sharedWithWorkspace", { workspace: target.name }));
+        onBack();
+        return;
+      }
+      await meeting.update(decision.request);
+      toast.success(msg("meetings.detailPage.sharedWithWorkspace", { workspace: target.name }));
+    } catch (error) {
+      toast.error(failure, { description: errorText(error) });
+    }
+  };
+  // The owner's own Only me meeting, on a server that keeps where it works.
+  const reachable =
+    owner &&
+    recording.visibility === "private" &&
+    recording.purpose === "meeting" &&
+    recording.reachWorkspaceIds !== undefined &&
+    reachWorkspaces !== undefined;
   // The person recording, as the transcript will name their microphone.
   const ownerName =
     peopleList.find((person) => person.memberSubjectId === recording.ownerSubjectId)?.displayName ??
@@ -1199,7 +1553,8 @@ function MeetingDetailPageForRecording({
   // preview. Once it stops (and everywhere else), Summary · Transcript · Notepad,
   // with this recorder's live text in Transcript until the transcript is ready.
   const tabbed = !capturingHere;
-  const askable = Boolean(onAsk);
+  // Asking needs something said to ask about.
+  const askable = Boolean(onAsk) && notesTranscript === "ready";
   const segments = transcript.segments;
   const speakerLabels = [...slots.keys()];
   const activeSegment = sources.length > 0 ? activeSegmentIndex(segments, position) : null;
@@ -1210,14 +1565,34 @@ function MeetingDetailPageForRecording({
       entry.versionNumber > shownVersionNumber &&
       (entry.state === "queued" || entry.state === "processing"),
   );
+  // Imported as text: there never was audio, so nothing plays, nothing says
+  // it is gone, and it can't be transcribed again.
+  const imported = recordingTranscriptImported(recording.transcript);
   // Gone once retention deleted it, or when none was ever uploaded. Uploaded
   // audio without a playable copy yet (while it's transcribed, or after a
   // failure before that step) can still be transcribed again.
   const audioGone =
-    recording.audioDeletedAt !== null ||
-    (recording.state !== "capturing" &&
-      !recording.tracks.some((track) => track.playable || track.chunkCount > 0));
-  const canRerun = recording.state !== "capturing" && !audioGone && !rerunPending;
+    !imported &&
+    (recording.audioDeletedAt !== null ||
+      (recording.state !== "capturing" &&
+        !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
+  // A meeting transcript still being made can be replaced, for example by a
+  // faster model, by the meeting's owner or whoever asked for it. A dictation
+  // is charged piece by piece as it is made, so it is never replaced.
+  const anyPending = meeting.versions.some(
+    (entry) => entry.state === "queued" || entry.state === "processing",
+  );
+  const mayReplacePending =
+    recording.purpose === "dictation"
+      ? !anyPending
+      : owner ||
+        meeting.versions.every(
+          (entry) =>
+            (entry.state !== "queued" && entry.state !== "processing") ||
+            entry.requestedBySubjectId === viewerSubjectId,
+        );
+  const canRerun =
+    !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1244,6 +1619,20 @@ function MeetingDetailPageForRecording({
         : unnamed
           ? msg("meetings.detailPage.nameNameThisSpeaker", { name: name })
           : msg("meetings.detailPage.nameChangeWhoThisIs", { name: name });
+      if (readOnly) {
+        return (
+          <li
+            key={label}
+            className={cn(
+              "flex min-w-0 items-center gap-2 text-sm leading-5 text-fg",
+              variant === "list" ? "py-1" : "rounded-full border border-border px-3 py-1",
+            )}
+          >
+            <SpeakerDot slot={slots.get(label)} />
+            <span className="min-w-0 truncate">{name}</span>
+          </li>
+        );
+      }
       return (
         <li key={label} className="min-w-0">
           <SpeakerNameMenu
@@ -1374,7 +1763,22 @@ function MeetingDetailPageForRecording({
             value={tab}
             onValueChange={setChosenTab}
             options={[
-              { value: "summary", label: msg("meetings.detailPage.summary") },
+              {
+                value: "summary",
+                label:
+                  notesComing && notesTranscript === "ready" && !notes.notes?.body.trim() ? (
+                    // The notes chat is writing them: the tab says so from any tab.
+                    <span className="inline-flex items-center gap-1.5">
+                      {msg("meetings.detailPage.summary")}
+                      <LoaderCircleIcon
+                        aria-label={msg("meetings.notes.writing")}
+                        className="size-3.5 animate-spin text-fg-muted motion-reduce:animate-none"
+                      />
+                    </span>
+                  ) : (
+                    msg("meetings.detailPage.summary")
+                  ),
+              },
               { value: "transcript", label: msg("meetings.detailPage.transcript") },
               { value: "notepad", label: msg("meetings.notes.notepad") },
             ]}
@@ -1393,7 +1797,7 @@ function MeetingDetailPageForRecording({
           {!owner && recording.visibility === "workspace"
             ? msg("meetings.detailPage.sharedWithTheWorkspace")
             : null}
-          {recording.sourceWorkspace
+          {recording.sourceWorkspace && recording.visibility === "private"
             ? msg("meetings.detailPage.onlyMeRecordedIn", {
                 workspace: recording.sourceWorkspace.name,
               })
@@ -1402,45 +1806,45 @@ function MeetingDetailPageForRecording({
       }
       actions={
         <>
-          {owner && !recording.sourceWorkspace ? (
-            <VisibilityMenu
-              visibility={recording.visibility}
-              onChange={(visibility) =>
-                void update({ visibility }, msg("meetings.detailPage.couldnTChangeWhoCan")).then(
-                  () =>
-                    toast.success(
-                      visibility === "workspace"
-                        ? msg("meetings.detailPage.sharedWithTheWorkspace")
-                        : msg("meetings.detailPage.onlyYouCanSeeThis"),
-                    ),
-                  () => undefined,
-                )
-              }
+          {shareable && share ? (
+            <ShareMenu
+              targets={share.targets}
+              current={share.current}
+              stored={recording.visibility !== "private"}
+              onChange={(target) => void changeSharing(target)}
             />
           ) : null}
-          <MoreMenu label={msg("meetings.detailPage.moreActionsForTitle", { title: shownTitle })}>
-            <DropdownMenuItem onSelect={() => setRenaming(true)}>
-              <PencilIcon aria-hidden="true" />
-              {msg("meetings.detailPage.rename")}
-            </DropdownMenuItem>
-            {recording.state !== "capturing" ? (
-              <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
-                <RefreshCwIcon aria-hidden="true" />
-                {rerunPending && !firstPending
-                  ? msg("meetings.detailPage.transcribingAgain")
-                  : msg("meetings.detailPage.transcribeAgain")}
+          {readOnly ? null : (
+            <MoreMenu label={msg("meetings.detailPage.moreActionsForTitle", { title: shownTitle })}>
+              <DropdownMenuItem onSelect={() => setRenaming(true)}>
+                <PencilIcon aria-hidden="true" />
+                {msg("meetings.detailPage.rename")}
               </DropdownMenuItem>
-            ) : null}
-            {owner ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
-                  <Trash2Icon aria-hidden="true" />
-                  {msg("meetings.detailPage.deleteMeeting")}
+              {reachable ? (
+                <DropdownMenuItem onSelect={() => setChoosingReach(true)}>
+                  <LayersIcon aria-hidden="true" />
+                  {msg("meetings.detailPage.availableInMenu")}
                 </DropdownMenuItem>
-              </>
-            ) : null}
-          </MoreMenu>
+              ) : null}
+              {recording.state !== "capturing" && !imported ? (
+                <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
+                  <RefreshCwIcon aria-hidden="true" />
+                  {rerunPending && !firstPending && !canRerun
+                    ? msg("meetings.detailPage.transcribingAgain")
+                    : msg("meetings.detailPage.transcribeAgain")}
+                </DropdownMenuItem>
+              ) : null}
+              {owner ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+                    <Trash2Icon aria-hidden="true" />
+                    {msg("meetings.detailPage.deleteMeeting")}
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </MoreMenu>
+          )}
         </>
       }
     />
@@ -1457,13 +1861,26 @@ function MeetingDetailPageForRecording({
         ))}
         {speakerLabels.length > 0 ? (
           <DetailAsideItem label={msg("meetings.detailPage.speakers")}>
-            <ul className="grid w-full min-w-0 gap-1">{speakerButtons("list")}</ul>
+            <div className="grid w-full min-w-0 gap-1">
+              <ul className="grid w-full min-w-0 gap-1">{speakerButtons("list")}</ul>
+              {canRerun && !rerunPending ? (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  onClick={() => setRerunning(true)}
+                  className="h-auto w-fit px-0 text-fg-muted pointer-coarse:h-11"
+                >
+                  {msg("meetings.detailPage.wrongNumberOfSpeakers")}
+                </Button>
+              ) : null}
+            </div>
           </DetailAsideItem>
         ) : null}
         {meeting.versions.length > 0 ? (
           <DetailAsideItem label={msg("meetings.detailPage.transcript")}>
             <div className="grid w-full min-w-0 gap-2">
-              {meeting.versions.length > 1 ? (
+              {meeting.versions.length > 1 && !readOnly ? (
                 <NativeSelect
                   options={meeting.versions.map((entry) => ({
                     value: entry.id,
@@ -1482,16 +1899,21 @@ function MeetingDetailPageForRecording({
                 />
               ) : (
                 <span className="text-sm leading-5 text-fg">
-                  {versionLine(meeting.versions[0]!, modelName, msg)}
+                  {versionLine(
+                    meeting.versions.find((entry) => entry.id === transcriptVersionId) ??
+                      meeting.versions[0]!,
+                    modelName,
+                    msg,
+                  )}
                 </span>
               )}
-              {phase.kind === "failed" || firstPending ? null : (
+              {phase.kind === "failed" || firstPending || readOnly || imported ? null : (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => setRerunning(true)}
-                  disabled={!canRerun}
+                  disabled={!canRerun || rerunPending}
                   className="w-fit rounded-[10px] pointer-coarse:h-11"
                 >
                   {rerunPending ? SPINNER : <RefreshCwIcon aria-hidden="true" />}
@@ -1510,7 +1932,7 @@ function MeetingDetailPageForRecording({
   // or why there isn't one yet.
   const transcriptBody = (
     <>
-      {showTranscript && reviewLabels.length > 0 ? (
+      {showTranscript && reviewLabels.length > 0 && !readOnly ? (
         // Beside the speakers card, the speakers still to review sit at
         // the top of the transcript, where the reader starts. Only the outer
         // wrapper hides, so no display class competes with the container query.
@@ -1534,7 +1956,7 @@ function MeetingDetailPageForRecording({
             <ul aria-label={msg("meetings.detailPage.speakers")} className="flex flex-wrap gap-2">
               {speakerButtons("chips")}
             </ul>
-            {reviewLine ? (
+            {reviewLine && !readOnly ? (
               <p className="text-xs leading-4.5 text-fg-muted">
                 {msg("meetings.detailPage.reviewlineTapADashedName", {
                   reviewLine: reviewLine,
@@ -1624,17 +2046,27 @@ function MeetingDetailPageForRecording({
           {msg("meetings.detailPage.checkYourConnectionThenTry")}
         </ErrorMessage>
       ) : segments.length === 0 ? (
-        <p className="text-sm leading-5 text-fg-muted">
-          {msg("meetings.detailPage.noSpeechWasFoundIn")}
-        </p>
+        <div className="grid justify-items-start gap-3">
+          <p className="text-sm leading-5 text-fg-muted">
+            {msg("meetings.detailPage.noSpeechWasFoundIn")}
+          </p>
+          {owner ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleting(true)}>
+              <Trash2Icon aria-hidden="true" />
+              {msg("meetings.detailPage.deleteMeeting")}
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <MeetingTranscript
           segments={segments}
           speakers={transcript.speakers}
           tracks={recording.tracks}
+          durationMilliseconds={recording.durationMilliseconds}
           people={people.people}
           activeSegment={activeSegment}
           actions={actions}
+          readOnly={readOnly}
           onSeek={sources.length > 0 ? (ms) => player.current?.playFrom(ms) : null}
         />
       )}
@@ -1652,7 +2084,7 @@ function MeetingDetailPageForRecording({
           recordingElsewhere={previewing && !recordingHere}
           modelOf={modelOf}
           fixes={fixes}
-          onRetry={() => setRerunning(true)}
+          onRetry={readOnly ? undefined : () => setRerunning(true)}
         />
         {phase.kind === "ready" ? (
           <RerunNotice
@@ -1661,7 +2093,7 @@ function MeetingDetailPageForRecording({
             modelName={modelName}
             modelOf={modelOf}
             fixes={fixes}
-            onRetry={() => setRerunning(true)}
+            onRetry={readOnly ? undefined : () => setRerunning(true)}
           />
         ) : null}
         {audioGone ? (
@@ -1676,7 +2108,8 @@ function MeetingDetailPageForRecording({
       </div>
       {sources.length > 0 && !recording.audioDeletedAt ? (
         // A direct child of the page, so it stays in view through the whole transcript.
-        <div className="sticky top-0 z-10 -mx-1 mt-4 bg-bg px-1 pt-2 pb-2">
+        <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-bg px-1 pt-2 pb-2">
+          {playerPinned ? <StickyBarEdge edge="top" /> : null}
           <MeetingPlayer
             ref={player}
             sources={sources}
@@ -1704,7 +2137,15 @@ function MeetingDetailPageForRecording({
               <>
                 <div hidden={tab !== "summary"} data-meeting-tab="summary">
                   <DetailSection className={askable ? "pb-2" : undefined}>
-                    <MeetingSummary notes={notes} onOpenChat={onOpenChat} mentions={mentions} />
+                    <MeetingSummary
+                      notes={notes}
+                      // The chat that wrote the notes stays its owner's.
+                      onOpenChat={readOnly ? undefined : onOpenChat}
+                      mentions={mentions}
+                      readOnly={readOnly}
+                      transcript={notesTranscript}
+                      transcriptReadyAt={transcriptReadyAt}
+                    />
                   </DetailSection>
                 </div>
                 {tab === "transcript" ? (
@@ -1713,13 +2154,17 @@ function MeetingDetailPageForRecording({
                   </DetailSection>
                 ) : tab === "notepad" ? (
                   <DetailSection key="notepad">
-                    <MeetingNotepad notes={notes} />
+                    <MeetingNotepad notes={notes} readOnly={readOnly} />
                   </DetailSection>
                 ) : null}
               </>
             )}
             {askable && onAsk && tab !== "notepad" ? (
-              <MeetingAsk onAsk={(question) => onAsk(recording.id, question)} />
+              <MeetingAsk
+                onAsk={(question) => onAsk(recording.id, question)}
+                request={askRequest}
+                onRequestTaken={() => setAskRequest(null)}
+              />
             ) : null}
           </div>
         ) : (
@@ -1745,11 +2190,32 @@ function MeetingDetailPageForRecording({
           await update({ title }, msg("meetings.detailPage.couldnTRenameThisMeeting2"))
         }
       />
+      {reachable ? (
+        <MeetingReachDialog
+          open={choosingReach}
+          recording={recording}
+          hereId={workspaceId}
+          workspaces={reachWorkspaces ?? []}
+          organizationName={organizationName ?? msg("meetings.detailPage.thisOrganization")}
+          onClose={() => setChoosingReach(false)}
+          onSave={async (reachWorkspaceIds, leavesHere) => {
+            if (!leavesHere) {
+              await meeting.update({ reachWorkspaceIds });
+              return;
+            }
+            // It no longer works here: save without reading it back, then leave.
+            await client.updateRecording(workspaceId, recording.id, { reachWorkspaceIds });
+            toast.success(msg("meetings.detailPage.itNoLongerShowsHere"));
+            onBack();
+          }}
+        />
+      ) : null}
       <TranscribeAgainDialog
         open={rerunning}
         recording={recording}
         models={models.models}
         defaultModel={models.defaultModel}
+        replacesPending={rerunPending}
         onClose={() => setRerunning(false)}
         onRun={async (options) => {
           await meeting.rerun(options);

@@ -1197,10 +1197,11 @@ describe("configuredModels", () => {
     expect(
       models.find((model) => model.id === "codex/gpt-6-luna")?.capabilities.inputModalities,
     ).toEqual(["text", "image"]);
-    const astra = models.find((model) => model.id === "codex/gpt-6-astra");
+    expect(models.some((model) => model.id === "codex/gpt-6-astra")).toBe(false);
+    const astra = models.find((model) => model.id === "codex/gpt-6.2-astra");
     expect(astra).toMatchObject({
-      label: "GPT-6 Astra",
-      shortLabel: "6 Astra",
+      label: "GPT-6.2 Astra",
+      shortLabel: "6.2 Astra",
       contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
       effectiveContextWindowTokens: CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
       autoCompactTokenLimit: CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
@@ -1211,6 +1212,13 @@ describe("configuredModels", () => {
       { id: "ultrafast", runnable: true },
     ]);
     expect(astra?.capabilities.inputModalities).toEqual(["text", "image"]);
+    const sol = models.find((model) => model.id === "codex/gpt-6.2-sol");
+    expect(sol).toMatchObject({ label: "GPT-6.2 Sol", shortLabel: "6.2 Sol" });
+    expect(sol?.capabilities.latencyModes.map(({ id }) => id)).toEqual([
+      "standard",
+      "fast",
+      "ultrafast",
+    ]);
   });
 
   test("with no registry returns exactly the built-in allow-list, default model first", () => {
@@ -1667,6 +1675,28 @@ describe("normalized model definitions", () => {
     );
   });
 
+  test("accepts the pre-rollout output limit digest without changing the live limit", () => {
+    const before = settingsFor({ modelOverrides: { toolOutputTruncationTokens: 10_000 } });
+    const current = settingsFor({ modelOverrides: { toolOutputTruncationTokens: 25_000 } });
+    const accepted = resolveTurnExecutionPolicyV1(before, policyInput);
+    const next = resolveTurnExecutionPolicyV1(current, policyInput);
+    expect(next.definitionVersion).not.toBe(accepted.definitionVersion);
+    const result = assertTurnExecutionPolicyMatchesConfigV1(current, accepted, policyInput);
+    expect(result.policy).toEqual(accepted);
+    expect(result.model.executionLimits.toolOutputTruncationTokens).toBe(25_000);
+    for (const drift of [
+      settingsFor({ modelOverrides: { toolOutputTruncationTokens: 25_001 } }),
+      settingsFor({
+        publicQueryValue: "v2",
+        modelOverrides: { toolOutputTruncationTokens: 25_000 },
+      }),
+    ]) {
+      expect(() => assertTurnExecutionPolicyMatchesConfigV1(drift, accepted, policyInput)).toThrow(
+        TurnExecutionPolicyDefinitionMismatchError,
+      );
+    }
+  });
+
   test("keeps a turn accepted before the compaction trigger left the digest runnable", () => {
     // The pinned V1 digest of this exact definition when it still included
     // the compaction trigger.
@@ -1937,9 +1967,24 @@ describe("turn execution policy V1", () => {
   });
 
   test("preserves accepted Codex Astra identity across the implicit caching rollout", () => {
-    const current = withCodexCatalogProvider(
-      getSettings({ OPENGENI_CODEX_SUBSCRIPTION_ENABLED: "true" }),
-    );
+    // GPT-6 Astra left the built-in Codex list; a database catalog that still
+    // carries its unchanged definition must keep accepting its older digests.
+    const base = getSettings({ OPENGENI_CODEX_SUBSCRIPTION_ENABLED: "true" });
+    const builtin = JSON.parse(withCodexCatalogProvider(base).modelProvidersJson)[0].models;
+    const sol = builtin.find((model: { id: string }) => model.id === "codex/gpt-6-sol");
+    const current = withCodexCatalogProvider({
+      ...base,
+      resolvedCodexModelsJson: JSON.stringify([
+        {
+          ...sol,
+          id: "codex/gpt-6-astra",
+          upstreamModelId: "gpt-6-astra",
+          label: "GPT-6 Astra",
+          shortLabel: "6 Astra",
+        },
+        sol,
+      ]),
+    });
     const providers = JSON.parse(current.modelProvidersJson);
     delete providers[0].models[0].capabilities.promptCaching;
     const historical = { ...current, modelProvidersJson: JSON.stringify(providers) };
@@ -1958,8 +2003,12 @@ describe("turn execution policy V1", () => {
     };
     const newer = resolveTurnExecutionPolicyV1(current, input);
     expect(newer.definitionVersion).toBe(
-      "sha256:3728b7c579458cf7f853d0d2bf24942b93b56d793e432576125c0f8337dc7ab9",
+      "sha256:30166b3c12250de8c6ea74dda52ef64950a6f147f5c6c23008b4c650b2aff742",
     );
+    const beforeOutputLimitRollout = {
+      ...newer,
+      definitionVersion: "sha256:3728b7c579458cf7f853d0d2bf24942b93b56d793e432576125c0f8337dc7ab9",
+    };
     // The same current definition accepted before the compaction trigger left
     // the digest.
     expect(
@@ -1974,7 +2023,7 @@ describe("turn execution policy V1", () => {
       ).policy.definitionVersion,
     ).toBe("sha256:fc4b0bc9ec1a5cc2c302da88c407a633ae5fec0bcc0166668eca3acf1fa49479");
     const before = structuredClone(accepted);
-    for (const policy of [accepted, newer]) {
+    for (const policy of [accepted, beforeOutputLimitRollout, newer]) {
       expect(settingsForAcceptedSubscriptionTurn(current, policy, input)).toBe(current);
       expect(assertTurnExecutionPolicyMatchesConfigV1(current, policy, input).policy).toEqual(
         policy,

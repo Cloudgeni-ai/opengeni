@@ -5,6 +5,7 @@ import type {
   ScheduledTaskScheduleSpec,
   ToolRef,
 } from "@opengeni/contracts";
+import { ToolArgumentError } from "./tool-argument-error";
 
 export const SCHEDULED_TASK_MCP_MAX_BYTES = 64 * 1024;
 /** Event triggers keep their conditions in a summary while they fit this. */
@@ -372,23 +373,32 @@ export function scheduledTaskMcpSummary(task: ScheduledTask) {
     action:
       action.kind === "agent_turn"
         ? { kind: "agent_turn" as const }
-        : {
-            kind: action.kind,
-            sourceId: action.sourceId,
-            sourceGeneration: action.sourceGeneration,
-            sourceLifecycleGeneration: action.sourceLifecycleGeneration,
-            destination: action.destination,
-            initiatingSubjectId: action.initiatingSubjectId,
-            allDescendants: action.allDescendants,
-            connection: {
-              connectionId: action.connection.connectionId,
-              connectionVersion: action.connection.connectionVersion,
-              providerDomain: action.connection.providerDomain,
-              kind: action.connection.kind,
-              ownerSubjectId: action.connection.ownerSubjectId,
+        : action.kind === "app_sync"
+          ? {
+              kind: action.kind,
+              siteId: action.siteId,
+              collection: action.collection,
+              mode: action.mode,
+              tool: action.tool,
+              note: "An App data sync: manage it with the app_sync_* tools.",
+            }
+          : {
+              kind: action.kind,
+              sourceId: action.sourceId,
+              sourceGeneration: action.sourceGeneration,
+              sourceLifecycleGeneration: action.sourceLifecycleGeneration,
+              destination: action.destination,
+              initiatingSubjectId: action.initiatingSubjectId,
+              allDescendants: action.allDescendants,
+              connection: {
+                connectionId: action.connection.connectionId,
+                connectionVersion: action.connection.connectionVersion,
+                providerDomain: action.connection.providerDomain,
+                kind: action.connection.kind,
+                ownerSubjectId: action.connection.ownerSubjectId,
+              },
+              limits: action.limits,
             },
-            limits: action.limits,
-          },
     targetSessionId: task.targetSessionId,
     reusableSessionId: task.reusableSessionId,
     rigId: task.rigId,
@@ -443,19 +453,21 @@ export function scheduledTaskPromptPage(
   expectedExecutionDigest?: string,
 ) {
   if (offset > 0 && !expectedExecutionDigest)
-    throw new Error("Continue with the executionDigest from the first prompt page");
+    throw new ToolArgumentError("Continue with the executionDigest from the first prompt page");
   if (expectedExecutionDigest !== undefined && expectedExecutionDigest !== task.executionDigest)
     throw new Error("Scheduled task changed. Restart the prompt read at offset 0.");
   const text = task.agentConfig.prompt;
   if (!Number.isInteger(offset) || offset < 0 || offset > text.length)
-    throw new Error("Invalid prompt offset");
+    throw new ToolArgumentError("Invalid prompt offset");
   const splitsPair = (at: number) =>
     at > 0 &&
     at < text.length &&
     /[\uD800-\uDBFF]/.test(text[at - 1]!) &&
     /[\uDC00-\uDFFF]/.test(text[at]!);
   if (splitsPair(offset))
-    throw new Error("Prompt offset splits a surrogate pair; use nextOffset from the previous page");
+    throw new ToolArgumentError(
+      "Prompt offset splits a surrogate pair; use nextOffset from the previous page",
+    );
   let end = Math.min(text.length, offset + 2048);
   if (splitsPair(end)) end -= 1;
   return {

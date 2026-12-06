@@ -6,7 +6,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { createNativeEditableArtifactSubprocessPort } from "../src/editable-artifact-materializer-subprocess";
+import {
+  createNativeEditableArtifactSubprocessPort,
+  describeChildFailure,
+} from "../src/editable-artifact-materializer-subprocess";
 import { createDevelopmentEditableArtifactProcessLauncher } from "../src/editable-artifact-materializer-launcher";
 import type { ClaimedEditableArtifactMaterialization } from "../src/editable-artifact-materializer";
 
@@ -129,6 +132,33 @@ describe("native editable artifact materializer subprocess", () => {
       }),
     ).rejects.toThrow("native materializer identity probe failed");
     expect(spawned).toHaveLength(1);
+  });
+
+  test("a failed identity probe names its exit code and stderr", async () => {
+    const spawned: string[][] = [];
+    await expect(
+      createNativeEditableArtifactSubprocessPort({
+        ...options(),
+        launcher: recordingLauncher(spawned, {
+          FIXTURE_IDENTITY_FAIL_STDERR:
+            '{"error":{"code":"materializer_failed","message":"runtime\nmissing"}}',
+        }),
+      }),
+    ).rejects.toThrow(
+      'native materializer identity probe failed: exit code 3, stderr: {"error":{"code":"materializer_failed","message":"runtime missing"}}',
+    );
+    expect(spawned).toHaveLength(1);
+  });
+
+  test("child failure descriptions name a signal and bound the stderr", () => {
+    expect(describeChildFailure({ code: null, signal: "SIGKILL" }, new Uint8Array())).toBe(
+      "killed by SIGKILL, no stderr",
+    );
+    const long = describeChildFailure(
+      { code: 1, signal: null },
+      new TextEncoder().encode("x".repeat(2_100)),
+    );
+    expect(long).toBe(`exit code 1, stderr: ${"x".repeat(2_048)}… (52 more characters)`);
   });
 
   test("fails closed when parent launcher isolation is not verified", async () => {

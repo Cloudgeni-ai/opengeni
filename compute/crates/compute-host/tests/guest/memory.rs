@@ -14,6 +14,14 @@
 //! than its bound, more than its guest's file cache, with the neighbour
 //! still clear of every limit.
 //!
+//! A share is the host's only as far as the rest of the machine keeps to
+//! its own memory, as VMs beside it do: the kernel's free memory is the
+//! machine's, and once the machine's own page cache fills it, a sandbox
+//! growing within its request waits while the kernel reclaims that cache
+//! for it, however much room its share has. The gate leaves gigabytes of
+//! it behind (images, disks and builds of the tests before), so each host
+//! starts on a machine whose clean page cache is dropped.
+//!
 //! The hosts run on ordinary pages whatever profile the gate picked for
 //! the other tests: on huge pages nothing compresses and every sandbox is
 //! booked whole, so none borrows and there is nothing here to test.
@@ -40,6 +48,15 @@ const SHARE: &[&str] = &[
 ];
 
 const TOKEN: &str = "token-memory";
+
+/// Starts a host named `name` with the [`SHARE`], on a machine whose clean
+/// page cache is dropped first (see the module).
+async fn start_sharing(lab: &Path, name: &str, image: &Path) -> Host {
+    let synced = std::process::Command::new("sync").status().unwrap();
+    assert!(synced.success(), "sync: {synced}");
+    std::fs::write("/proc/sys/vm/drop_caches", "1").unwrap();
+    Host::start(lab, name, image, SHARE).await
+}
 
 fn find(status: &HostStatus, sandbox: Id) -> &SandboxStatus {
     status
@@ -148,12 +165,18 @@ EOF";
 
 /// Takes `mib` MiB and touches all of it for 30 s.
 fn neighbour_script(mib: u64) -> String {
+    neighbour_script_until(mib, 30, "")
+}
+
+/// Takes `mib` MiB and touches all of it for `secs` seconds, or until a
+/// file `stop` exists when it is not empty.
+fn neighbour_script_until(mib: u64, secs: u64, stop: &str) -> String {
     format!(
         r"python3 - <<'EOF'
-import time
+import os, time
 b = bytearray(b'n') * ({mib} << 20)
-end, passes = time.time() + 30, 0
-while time.time() < end:
+end, passes = time.time() + {secs}, 0
+while time.time() < end and not ('{stop}' and os.path.exists('{stop}')):
     for i in range(0, len(b), 4096):
         b[i] ^= 1
     passes += 1
@@ -173,7 +196,7 @@ async fn a_borrower_is_compressed_and_its_neighbour_within_its_request_never_wai
         return;
     };
     let image = image(&lab, &guest, SANDBOX);
-    let host = Host::start(&lab, "borrower", &image, SHARE).await;
+    let host = start_sharing(&lab, "borrower", &image).await;
     let (borrower, neighbour) = (id(0), id(1));
     let borrower_shell = start_held(&host, borrower, 4096, 1024).await;
     let neighbour_shell = start_held(&host, neighbour, 3072, 2048).await;
@@ -249,14 +272,16 @@ echo "exit $?""#;
 /// grows within its request: its guest ends the program that took the
 /// memory, and the sandbox, its other programs and envd run on. Neither
 /// is paused or ended, the kernel ends no VM, and the neighbour is never
-/// compressed.
+/// compressed. The neighbour needs its memory until then: the host knows
+/// the memory does not compress only once the kernel has tried it, which
+/// on a host short of processor time can take it most of a minute.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_took_it() {
     let Some((lab, guest)) = setup() else {
         return;
     };
     let image = image(&lab, &guest, SANDBOX);
-    let host = Host::start(&lab, "random", &image, SHARE).await;
+    let host = start_sharing(&lab, "random", &image).await;
     let (borrower, neighbour) = (id(0), id(1));
     let borrower_shell = start_held(&host, borrower, 4096, 1024).await;
     let neighbour_shell = start_held(&host, neighbour, 3072, 2048).await;
@@ -270,7 +295,13 @@ async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_t
     let started = Instant::now();
     let work = async {
         let ran = tokio::join!(
-            async { (borrower_shell.run(INCOMPRESSIBLE).await, started.elapsed()) },
+            async {
+                let ran = borrower_shell.run(INCOMPRESSIBLE).await;
+                let ended = started.elapsed();
+                // Given back: the neighbour may stop.
+                let _ = neighbour_shell.run("touch /tmp/given-back").await;
+                (ran, ended)
+            },
             async {
                 while !borrower_shell
                     .run("test -e /tmp/filled && echo yes")
@@ -280,7 +311,8 @@ async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_t
                     sleep(Duration::from_millis(500)).await;
                 }
                 let filled = started.elapsed();
-                (neighbour_shell.run(&neighbour_script(1024)).await, filled)
+                let script = neighbour_script_until(1024, 110, "/tmp/given-back");
+                (neighbour_shell.run(&script).await, filled)
             }
         );
         done.store(true, Ordering::Relaxed);

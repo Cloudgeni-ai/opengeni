@@ -23,6 +23,41 @@ export function timelineTurnsWithOutput(items: readonly TimelineItem[]): Set<str
   );
 }
 
+/** Turns with steps that are not all loaded (their `turn-steps` marker is not complete). */
+export function timelineTurnsWithUnloadedSteps(items: readonly TimelineItem[]): Set<string> {
+  return new Set(
+    items.flatMap((item) =>
+      item.kind === "turn-steps" && item.state !== "complete" ? [item.turnId] : [],
+    ),
+  );
+}
+
+/** Whether any of these activity items belongs to a turn with unloaded steps. */
+export function activityHasUnloadedSteps(
+  items: readonly ActivityItem[],
+  turnsWithUnloadedSteps: ReadonlySet<string>,
+): boolean {
+  if (turnsWithUnloadedSteps.size === 0) return false;
+  return items.some((item) => item.turnId !== null && turnsWithUnloadedSteps.has(item.turnId));
+}
+
+/** Whether a settled turn fold holds a turn with unloaded steps. */
+export function turnGroupHasUnloadedSteps(
+  group: TurnGroup,
+  turnsWithUnloadedSteps: ReadonlySet<string>,
+): boolean {
+  return group.groups.some((child) => {
+    if (child.kind === "item") {
+      return child.item.kind === "turn-steps" && child.item.state !== "complete";
+    }
+    if (child.kind === "turn") return turnGroupHasUnloadedSteps(child, turnsWithUnloadedSteps);
+    return (
+      (!!child.work?.steps && child.work.steps.state !== "complete") ||
+      activityHasUnloadedSteps(child.items, turnsWithUnloadedSteps)
+    );
+  });
+}
+
 export function durationBetween(startedAt: string, endedAt: string): number | undefined {
   const started = Date.parse(startedAt);
   const ended = Date.parse(endedAt);
@@ -92,6 +127,7 @@ export function isPreparingWork(group: ActivityGroup, options: ReadableWorkOptio
     !options.startupDismissed &&
     !group.work.endedAt &&
     !group.work.waiting &&
+    !group.work.pausedAt &&
     phases.length > 0 &&
     group.items.every(
       (item) => item.kind === "startup-phase" || (item.kind === "reasoning" && !item.text.trim()),
@@ -132,9 +168,10 @@ export function readableWorkHasDetails(
 /**
  * Status of a readable turn's work row, minus the host-rendered live preview.
  * Time spent waiting for model capacity, or between a failed attempt and its
- * Retry, is not work: the worked duration and the live working clock exclude
- * it, and a capacity wait itself shows no clock. A
- * wait's `detail` is its one quiet secondary line.
+ * Retry, or paused, is not work: the worked duration and the live working
+ * clock exclude it, and a capacity wait itself shows no clock. A turn parked
+ * by a pause still in force reads as paused, its clock stopped where the
+ * pause began. A wait's `detail` is its one quiet secondary line.
  */
 export function readableWorkStatus(
   t: OpenGeniText,
@@ -154,6 +191,13 @@ export function readableWorkStatus(
       };
     return {
       kind: "worked",
+      durationMs: durationMs === undefined ? undefined : Math.max(0, durationMs - pausedMs),
+    };
+  }
+  if (group.work.pausedAt) {
+    const durationMs = durationBetween(group.work.startedAt, group.work.pausedAt);
+    return {
+      kind: "paused",
       durationMs: durationMs === undefined ? undefined : Math.max(0, durationMs - pausedMs),
     };
   }
@@ -185,6 +229,21 @@ export function readableWorkDefaultOpen(group: ActivityGroup): true | undefined 
     )
     ? true
     : undefined;
+}
+
+/**
+ * A settled turn row with nothing under it. For a reader who never sees the
+ * agent's work (`agentSignals: false`) it says nothing, so it is not drawn.
+ */
+export function readableWorkIsEmpty(group: ActivityGroup): boolean {
+  return (
+    !!group.work?.endedAt &&
+    group.outcome !== "failed" &&
+    group.items.length === 0 &&
+    group.work.details.length === 0 &&
+    !group.work.steps &&
+    !group.work.cycles
+  );
 }
 
 /** Whether the live preview should show (images stay primary output instead). */

@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import type { ChatClient } from "@opengeni/sdk";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { OpenGeniApiError, type BillingPlanBalance } from "@opengeni/sdk";
@@ -84,6 +85,8 @@ const { OrganizationDirectoryProvider, useOrganizationDirectory } =
   await import("./organization-directory");
 const { OrganizationPeoplePage } = await import("./people-page");
 const { OrganizationWorkspacesPage } = await import("./workspaces-page");
+const { RouterFrame } = await import("@/lib/list-search-test-router");
+const { forgetListSearches } = await import("@opengeni/react/app/lib/list-search");
 
 const timestamp = "2026-08-20T10:00:00.000Z";
 const identityA: OrganizationAdminIdentity = {
@@ -110,6 +113,7 @@ function person(
     status: "active",
     authorizationRevision: 3,
     sharedWorkspaceAccess: [],
+    sharedWorkspaceCount: extra.sharedWorkspaceAccess?.length ?? 0,
     revokedAt: null,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -153,6 +157,8 @@ function overview(name = "Acme Robotics"): OrganizationAdministrationOverview {
         permissions: ["workspace:read"],
       },
     ],
+    workspaceCount: 1,
+    nextCursor: null,
     workspaces: [
       {
         id: "ws-platform",
@@ -160,6 +166,8 @@ function overview(name = "Acme Robotics"): OrganizationAdministrationOverview {
         slug: null,
         createdAt: timestamp,
         updatedAt: timestamp,
+        memberCount: 1,
+        membersNextCursor: null,
         members: [
           {
             membershipId: "wm-maria",
@@ -224,12 +232,22 @@ function makeClient(overrides: Record<string, unknown> = {}) {
       ...invitation("member"),
       status: "revoked",
     })),
+    listOrganizationMemberNames: mock(async () => ({
+      available: true,
+      members: [
+        { id: "maria", name: "Maria Chen", you: true },
+        { id: "owner", name: "Olivia Owner", you: false },
+        { id: "nameless", name: null, you: false },
+      ],
+    })),
     ...overrides,
   };
 }
 
 type Client = ReturnType<typeof makeClient>;
-type InvitationRequest = Parameters<OpenGeniBrowserClient["createOrganizationInvitation"]>[1] &
+type InvitationRequest = Parameters<
+  ChatClient<OpenGeniBrowserClient>["createOrganizationInvitation"]
+>[1] &
   Pick<OrganizationInvitation, "role" | "initialWorkspaceIds">;
 
 async function flush() {
@@ -258,28 +276,33 @@ function Provider({
   identity = identityA,
   actorRole = "owner",
   singleUser = false,
+  url,
   children,
 }: {
   client: Client;
   identity?: OrganizationAdminIdentity;
   actorRole?: "owner" | "admin" | "member";
   singleUser?: boolean;
+  /** The page's address, such as `/settings?q=maria` after Back. */
+  url?: string;
   children: ReactNode;
 }) {
   return (
-    <OrganizationDirectoryProvider
-      client={client as unknown as OpenGeniBrowserClient}
-      identity={identity}
-      actorRole={actorRole}
-      managedSession
-      singleUser={singleUser}
-      accessibleWorkspaceIds={new Set(["workspace-a"])}
-      onAuthorityChanged={() => undefined}
-      onCreateWorkspace={async () => "ws-new"}
-      onDeleteWorkspace={async () => undefined}
-    >
-      {children}
-    </OrganizationDirectoryProvider>
+    <RouterFrame url={url}>
+      <OrganizationDirectoryProvider
+        client={client as unknown as ChatClient<OpenGeniBrowserClient>}
+        identity={identity}
+        actorRole={actorRole}
+        managedSession
+        singleUser={singleUser}
+        accessibleWorkspaceIds={new Set(["workspace-a"])}
+        onAuthorityChanged={() => undefined}
+        onCreateWorkspace={async () => "ws-new"}
+        onDeleteWorkspace={async () => undefined}
+      >
+        {children}
+      </OrganizationDirectoryProvider>
+    </RouterFrame>
   );
 }
 
@@ -296,6 +319,27 @@ function button(container: ParentNode, label: string | RegExp): HTMLButtonElemen
 }
 
 let captured: ReturnType<typeof useOrganizationDirectory> | null = null;
+
+/** Types into a list's search box the way React sees a person typing. */
+async function typeInto(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const key = Object.keys(input).find((property) => property.startsWith("__reactProps$"))!;
+    (
+      input as unknown as Record<
+        string,
+        { onChange: (event: { target: HTMLInputElement }) => void }
+      >
+    )[key]!.onChange({ target: input });
+  });
+  await flush();
+}
+
+function searchBox(container: ParentNode, label: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`Missing search: ${label}`);
+  return input;
+}
 function Capture() {
   captured = useOrganizationDirectory();
   return null;
@@ -307,6 +351,7 @@ beforeEach(() => {
   undoToast.mockClear();
   navigate.mockClear();
   captured = null;
+  forgetListSearches();
 });
 
 afterAll(() => {
@@ -392,7 +437,7 @@ describe("organization directory", () => {
       expect(requests).toHaveLength(2);
       expect(requests[1]).toEqual(requests[0]);
       expect(requests[1]!.operationId).toBe(requests[0]!.operationId);
-      expect(requests[1]!.expiresAt).toBe("2026-10-05T12:00:00.000Z");
+      expect(requests[1]!.expiresAt).toBe("2026-09-30T12:00:00.000Z");
       expect(requests[1]!.initialWorkspaceIds).toEqual(["ws-design", "ws-platform"]);
       expect(replay.failed).toEqual([]);
       expect(replay.sent).toEqual([receipts.values().next().value!.invitation]);
@@ -452,7 +497,7 @@ describe("organization directory", () => {
         });
         expect(requests).toHaveLength(2);
         expect(requests[1]!.operationId).not.toBe(requests[0]!.operationId);
-        expect(requests[1]!.expiresAt).toBe("2026-10-05T12:03:00.000Z");
+        expect(requests[1]!.expiresAt).toBe("2026-09-30T12:03:00.000Z");
         expect(requests[1]).toMatchObject({
           email: (change.emails ?? input.emails)[0],
           role: change.role ?? input.role,
@@ -626,6 +671,50 @@ describe("organization directory", () => {
 });
 
 describe("People page", () => {
+  test("the search survives opening a person and coming back, by Back or ← People", async () => {
+    const client = makeClient();
+    // The browser's Back lands on the list's address, which keeps the search.
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=people&q=maria">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search people").value).toBe("maria");
+    expect(list.container.textContent).toContain("Maria Chen");
+    expect(list.container.textContent).not.toContain("Olivia Owner");
+    // Typing replaces the address rather than adding a history entry per key.
+    await typeInto(searchBox(list.container, "Search people"), "olivia");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replace: true, search: expect.objectContaining({ q: "olivia" }) }),
+    );
+    expect(list.container.textContent).toContain("Olivia Owner");
+    expect(list.container.textContent).not.toContain("Maria Chen");
+    await list.unmount();
+
+    // A person's own "← People" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" person="owner" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "People").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=people">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search people").value).toBe("olivia");
+    expect(back.container.textContent).not.toContain("Maria Chen");
+    await back.unmount();
+  });
+
   test.each(["seat_limit_reached", "payment_required", "status-only"])(
     "%s refusal shows the upgrade action with the verified full plan",
     async (code) => {
@@ -709,6 +798,329 @@ describe("People page", () => {
     },
   );
 
+  // Bendik's limits: Free 1, Pro 2, Max 10, Enterprise unlimited.
+  const seatCatalog = [
+    { key: "free", label: "Free", price: 0, seats: 1, selfService: false },
+    { key: "pro", label: "Pro", price: 20_000_000, seats: 2, selfService: true },
+    { key: "max", label: "Max", price: 100_000_000, seats: 10, selfService: true },
+    { key: "enterprise", label: "Enterprise", price: null, seats: null, selfService: false },
+  ].map((item) => ({
+    key: item.key,
+    label: item.label,
+    monthlyPriceMicros: item.price,
+    monthlyCreditMicros: 0,
+    seatLimit: item.seats,
+    freeCredit: item.key === "free",
+    stripePriceId: item.selfService ? `price_${item.key}` : null,
+    selfService: item.selfService,
+  }));
+  function seatPlan(key: string, seatsUsed: number): BillingPlanBalance {
+    const item = seatCatalog.find((each) => each.key === key)!;
+    return {
+      key,
+      label: item.label,
+      status: "active",
+      creditGrantedMicros: 0,
+      creditRemainingMicros: 0,
+      periodResetAt: null,
+      seatsUsed,
+      seatLimit: item.seatLimit,
+      cancelAtPeriodEnd: false,
+    };
+  }
+  async function invitePage(plan: BillingPlanBalance, canManageBilling: boolean, create?: unknown) {
+    const client = makeClient({
+      getBilling: mock(async () => ({ balance: { plan } })),
+      getBillingSubscriptionPlans: mock(async () => ({ plan, plans: seatCatalog })),
+      ...(create ? { createOrganizationInvitation: create } : {}),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage
+          workspaceId="workspace-a"
+          view="invite"
+          canManageBilling={canManageBilling}
+        />
+      </Provider>,
+    );
+    await flush();
+    return view;
+  }
+
+  test("a full plan names the one plan that adds a seat before anyone is invited", async () => {
+    const view = await invitePage(seatPlan("pro", 2), true);
+    try {
+      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+      expect(view.container.textContent).not.toContain("View upgrade options");
+      await act(async () => button(view.container, "Upgrade to Max").click());
+      expect(navigate).toHaveBeenCalledWith(
+        expect.objectContaining({ search: { section: "billing" } }),
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("people without billing access are told to ask an owner, with no upgrade button", async () => {
+    const view = await invitePage(seatPlan("free", 1), false);
+    try {
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+      expect(view.container.textContent).not.toContain("to add more people");
+      expect(view.container.textContent).toContain("Ask an organization owner to upgrade to Pro.");
+      expect(
+        [...view.container.querySelectorAll("button")].some((each) =>
+          /Upgrade to|View upgrade options/.test(each.textContent ?? ""),
+        ),
+      ).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a plan with room shows no notice, and a refusal names the plan the server chose", async () => {
+    const create = mock(async () => {
+      throw new OpenGeniApiError(
+        402,
+        JSON.stringify({
+          error: {
+            status: 402,
+            code: "seat_limit_reached",
+            message: "Upgrade to Max to add more people.",
+            retryable: false,
+            details: {
+              seatLimit: 2,
+              seatsUsed: 2,
+              upgradePlan: "max",
+              upgradePlanLabel: "Max",
+              action: { type: "upgrade", href: "/billing" },
+            },
+          },
+        }),
+        { mutation: true },
+      );
+    });
+    // The directory still believes there is room, as when someone else took the seat.
+    const view = await invitePage(seatPlan("pro", 1), true, create);
+    try {
+      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).not.toContain("seat limit is reached");
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", {
+        value: { getData: () => "new@example.test," },
+      });
+      await act(async () =>
+        view.container.querySelector("input[type=email]")!.dispatchEvent(paste),
+      );
+      await act(async () =>
+        view.container
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+      );
+      await flush();
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+      expect(button(view.container, "Upgrade to Max")).toBeDefined();
+      expect(view.container.textContent).toContain("new@example.test");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("several refused people get the plan with room for all of them, not the server's one-seat pick", async () => {
+    const create = mock(async () => {
+      throw new OpenGeniApiError(
+        402,
+        JSON.stringify({
+          error: {
+            status: 402,
+            code: "seat_limit_reached",
+            message: "Upgrade to Pro to add more people.",
+            retryable: false,
+            details: { upgradePlan: "pro", upgradePlanLabel: "Pro" },
+          },
+        }),
+        { mutation: true },
+      );
+    });
+    // One seat used of Free's one; three more people need four seats, which only Max has.
+    const view = await invitePage(seatPlan("free", 1), true, create);
+    try {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", {
+        value: { getData: () => "a@example.test, b@example.test, c@example.test," },
+      });
+      await act(async () =>
+        view.container.querySelector("input[type=email]")!.dispatchEvent(paste),
+      );
+      await act(async () =>
+        view.container
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+      );
+      await flush();
+      expect(create).toHaveBeenCalledTimes(3);
+      expect(button(view.container, "Upgrade to Max")).toBeDefined();
+      expect(view.container.textContent).not.toContain("Upgrade to Pro");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  const seatRefusal = () =>
+    new OpenGeniApiError(
+      402,
+      JSON.stringify({
+        error: {
+          status: 402,
+          code: "seat_limit_reached",
+          message: "Upgrade to Pro to add more people.",
+          retryable: false,
+          details: { upgradePlan: "pro", upgradePlanLabel: "Pro" },
+        },
+      }),
+      { mutation: true },
+    );
+  async function submitEmails(container: HTMLElement, text: string) {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => text } });
+    await act(async () => container.querySelector("input[type=email]")!.dispatchEvent(paste));
+    await act(async () =>
+      container
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+    await flush();
+  }
+
+  test("while the plan is re-read after invites, the seat notice stays and then shows the server's count", async () => {
+    let seatsUsed = 1;
+    let release: (() => void) | null = null;
+    let hold = false;
+    const create = mock(async (_org: string, request: { email: string }) => {
+      hold = true;
+      if (request.email === "a@example.test") {
+        seatsUsed = 2;
+        return { ...invitation("member"), id: "created-a", targetEmail: request.email };
+      }
+      throw seatRefusal();
+    });
+    const client = makeClient({
+      // Reads after the invitations wait until the test releases them.
+      getBilling: mock(async () => {
+        if (hold) {
+          const previous = release;
+          await new Promise<void>((resolve) => {
+            release = () => {
+              previous?.();
+              resolve();
+            };
+          });
+        }
+        return { balance: { plan: seatPlan("pro", seatsUsed) } };
+      }),
+      getBillingSubscriptionPlans: mock(async () => ({
+        plan: seatPlan("pro", seatsUsed),
+        plans: seatCatalog,
+      })),
+      createOrganizationInvitation: create,
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" view="invite" canManageBilling />
+      </Provider>,
+    );
+    await flush();
+    try {
+      expect(view.container.textContent).toContain("1 / 2 seats used");
+      await submitEmails(view.container, "a@example.test, b@example.test,");
+      expect(create).toHaveBeenCalledTimes(2);
+      // The re-read is in flight: the previous plan keeps the one notice up.
+      expect(release).not.toBeNull();
+      // No local guess at the count: it only changes once the server answers.
+      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+      expect(view.container.textContent).not.toContain("Couldn't send the invitation");
+      expect(button(view.container, "Upgrade to Max")).toBeDefined();
+      await act(async () => release!());
+      await flush();
+      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("other failures stay visible beside the seat notice, and the plan follows the form", async () => {
+    const create = mock(async (_org: string, request: { email: string }) => {
+      if (request.email === "c@example.test") throw new Error("Request failed.");
+      throw seatRefusal();
+    });
+    // Free is full; with three people still in the form, only Max has room.
+    const view = await invitePage(seatPlan("free", 1), true, create);
+    try {
+      await submitEmails(view.container, "a@example.test, b@example.test, c@example.test,");
+      expect(create).toHaveBeenCalledTimes(3);
+      expect(view.container.textContent).toContain("Your plan's seat limit is reached");
+      expect(button(view.container, "Upgrade to Max")).toBeDefined();
+      expect(view.container.textContent).toContain("Couldn't invite c@example.test");
+      // Down to one person, Pro has room.
+      await act(async () => button(view.container, "Remove b@example.test").click());
+      await act(async () => button(view.container, "Remove c@example.test").click());
+      expect(button(view.container, "Upgrade to Pro")).toBeDefined();
+      expect(view.container.textContent).not.toContain("Upgrade to Max");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a refused restore tells people without billing access to ask an owner", async () => {
+    const plan = seatPlan("pro", 2);
+    const suspended = person("member-x", "Xena Example", "member", { status: "suspended" });
+    const client = makeClient({
+      getBilling: mock(async () => ({ balance: { plan } })),
+      getBillingSubscriptionPlans: mock(async () => ({ plan, plans: seatCatalog })),
+      listOrganizationAdministrationMembers: mock(async () => ({ members: [owner, suspended] })),
+      updateOrganizationMember: mock(async () => {
+        throw new OpenGeniApiError(
+          402,
+          JSON.stringify({
+            error: {
+              status: 402,
+              code: "seat_limit_reached",
+              message: "Upgrade to Max to add more people.",
+              retryable: false,
+              details: { upgradePlan: "max", upgradePlanLabel: "Max" },
+            },
+          }),
+          { mutation: true },
+        );
+      }),
+    });
+    const view = mount(null);
+    try {
+      await view.render(
+        <Provider client={client}>
+          <OrganizationPeoplePage
+            workspaceId="workspace-a"
+            person="member-x"
+            canManageBilling={false}
+          />
+        </Provider>,
+      );
+      await flush();
+      await act(async () => button(view.container, "Restore access").click());
+      await flush();
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't restore Xena Example",
+        expect.objectContaining({ description: "Ask an organization owner to upgrade to Max." }),
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("names the person in the suspend confirmation and says access is removed", async () => {
     const client = makeClient();
     const view = mount(null);
@@ -725,6 +1137,10 @@ describe("People page", () => {
     expect(confirm.textContent).toContain("Suspend Maria Chen?");
     expect(confirm.textContent).toContain(
       "Their access to Platform engineering is removed. Restoring doesn't bring it back.",
+    );
+    // The admin learns before confirming that the person's schedules stop.
+    expect(confirm.textContent).toContain(
+      "Schedules they own stop running and pause themselves. Each one says why on its Automations page.",
     );
     await act(async () => button(confirm, "Suspend").click());
     await flush();
@@ -755,6 +1171,42 @@ describe("People page", () => {
     await view.unmount();
   });
 
+  test("an invitation row with no available actions has no empty ⋯ menu", async () => {
+    const sent = {
+      id: "00000000-0000-4000-8000-000000000001",
+      state: "sent" as const,
+      attemptCount: 1,
+      revision: 1,
+      errorClass: null,
+      retryState: "unavailable" as const,
+      sentAt: timestamp,
+      updatedAt: timestamp,
+    };
+    // An admin can't revoke an owner's invitation, and a sent email can't be resent.
+    const client = makeClient({
+      listOrganizationInvitationsForOrganization: mock(async () => ({
+        invitations: [
+          { ...invitation("member"), delivery: sent },
+          { ...invitation("owner"), delivery: sent },
+        ],
+        nextCursor: null,
+      })),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} actorRole="admin">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    const labels = Array.from(view.container.querySelectorAll("[aria-label]")).map((element) =>
+      element.getAttribute("aria-label"),
+    );
+    expect(labels).toContain("More actions for member@example.test");
+    expect(labels).not.toContain("More actions for owner@example.test");
+    await view.unmount();
+  });
+
   test("the only owner's role is locked with the reason", async () => {
     const client = makeClient();
     const view = mount(null);
@@ -767,6 +1219,231 @@ describe("People page", () => {
     expect(view.container.textContent).toContain(
       "You're the only owner. Make someone else an owner first.",
     );
+    await view.unmount();
+  });
+
+  test("a member sees colleagues by name only, never the administration list", async () => {
+    const client = makeClient();
+    const view = mount(null);
+    await view.render(
+      <Provider
+        client={client}
+        actorRole="member"
+        identity={{ ...identityA, subjectId: "user:maria" }}
+      >
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(client.listOrganizationMemberNames).toHaveBeenCalledWith("org-a");
+    expect(client.listOrganizationAdministrationMembers).not.toHaveBeenCalled();
+    expect(client.listOrganizationInvitationsForOrganization).not.toHaveBeenCalled();
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Maria Chen");
+    expect(text).toContain("You");
+    expect(text).toContain("Olivia Owner");
+    expect(text).toContain("Unnamed person");
+    // No emails, roles, invitations or admin actions.
+    expect(text).not.toContain("@example.test");
+    for (const adminText of ["Admin", "Member", "Invite", "Suspend", "Platform engineering"]) {
+      expect(text).not.toContain(adminText);
+    }
+    expect(view.container.querySelector('[role="menuitem"]')).toBeNull();
+    await view.unmount();
+  });
+
+  test("a member sees why the list is empty while the server doesn't offer it", async () => {
+    const client = makeClient({
+      listOrganizationMemberNames: mock(async () => ({ available: false, members: [] })),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} actorRole="member">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(view.container.textContent).toContain(
+      "Only owners and admins can see who's in this organization.",
+    );
+    expect(client.listOrganizationAdministrationMembers).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  test("owners and admins keep the full directory and never load the names list", async () => {
+    for (const actorRole of ["owner", "admin"] as const) {
+      const client = makeClient();
+      const view = mount(null);
+      await view.render(
+        <Provider client={client} actorRole={actorRole}>
+          <OrganizationPeoplePage workspaceId="workspace-a" />
+        </Provider>,
+      );
+      await flush();
+      expect(client.listOrganizationMemberNames).not.toHaveBeenCalled();
+      expect(client.listOrganizationAdministrationMembers).toHaveBeenCalled();
+      expect(view.container.textContent).toContain("maria@example.test");
+      await view.unmount();
+    }
+  });
+});
+
+describe("Product users", () => {
+  // An end user a product manages through the API: an organization membership
+  // with an `external_user:` subject, never a member.
+  const kontaliMember = person("pu-1", "", "member", {
+    subjectId: "external_user:9f0c2a1e-0000-4000-8000-000000000001",
+    name: null,
+    email: null,
+  } as Partial<OrganizationMember>);
+  const productUser = (
+    id: string,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    id,
+    organizationId: "org-a",
+    subjectId: `external_user:${id}`,
+    source: "kontali-edge-dev",
+    externalId: `5816999${id}`,
+    displayName: null,
+    email: null,
+    status: "active",
+    authorizationRevision: 2,
+    sharedWorkspaceAccess: [
+      {
+        workspaceId: `ws-${id}`,
+        workspaceName: `kontali-dev:${id}`,
+        membershipId: `wm-${id}`,
+        role: "member",
+        updatedAt: timestamp,
+      },
+    ],
+    sharedWorkspaceCount: 1,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...extra,
+  });
+  const page = (users: Record<string, unknown>[], nextCursor: string | null = null) => ({
+    productUsers: users,
+    nextCursor,
+    total: users.length,
+  });
+
+  test("a product user is never listed as a member, and has no tab when there are none", async () => {
+    const client = makeClient({
+      listOrganizationAdministrationMembers: mock(async () => ({
+        members: [owner, maria, kontaliMember],
+      })),
+      listOrganizationProductUsers: mock(async () => page([])),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(view.container.textContent).toContain("Maria Chen");
+    expect(view.container.textContent).not.toContain("Unnamed person");
+    // Members and invitations only: two people and two invitations.
+    expect(button(view.container, /^All/).textContent).toContain("4");
+    expect(view.container.querySelector('[role="tablist"]')).toBeNull();
+    // Without tabs the list is the page, not a tab panel.
+    expect(view.container.querySelector('[role="tabpanel"]')).toBeNull();
+    await view.unmount();
+  });
+
+  test("Product users is its own tab: names, the product's id, the product, and no seats", async () => {
+    const listOrganizationProductUsers = mock(
+      async (_org: string, _query: { q?: string; cursor?: string; limit?: number }) =>
+        page([
+          productUser("a", { displayName: "Kari Nordmann", email: "kari@kontali.test" }),
+          productUser("b"),
+        ]),
+    );
+    const client = makeClient({ listOrganizationProductUsers });
+    const members = mount(null);
+    await members.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    const tabs = members.container.querySelector('[role="tablist"]');
+    expect(tabs?.textContent).toContain("Members");
+    expect(tabs?.textContent).toContain("Product users2");
+    // The tabs control real panels.
+    const panel = members.container.querySelector('[role="tabpanel"]');
+    expect(panel?.textContent).toContain("Maria Chen");
+    expect(panel?.getAttribute("aria-labelledby")).toBeTruthy();
+    expect(members.container.textContent).not.toContain("Kari Nordmann");
+    await members.unmount();
+
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} url="/settings?section=people&tab=product-users">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Kari Nordmann");
+    expect(text).toContain("kari@kontali.test");
+    // No name from the product: its own id instead of "Unnamed person".
+    expect(text).toContain("5816999b");
+    expect(text).not.toContain("Unnamed person");
+    expect(text).toContain("kontali-edge-dev");
+    expect(text).toContain("kontali-dev:a");
+    expect(text).toContain("Product users don't use seats.");
+    // Roles and Maria belong to Members.
+    expect(text).not.toContain("Maria Chen");
+    expect(listOrganizationProductUsers).toHaveBeenCalledWith("org-a", { limit: 50 });
+
+    await typeInto(searchBox(view.container, "Search product users"), "kari");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await flush();
+    expect(listOrganizationProductUsers).toHaveBeenLastCalledWith("org-a", {
+      q: "kari",
+      limit: 50,
+    });
+    await view.unmount();
+  });
+
+  test("removing a product user ends their membership by id and takes their row away", async () => {
+    let users = [productUser("a", { displayName: "Kari Nordmann" })];
+    const listOrganizationProductUsers = mock(async () => page(users));
+    const updateOrganizationMember = mock(
+      async (_org: string, _id: string, _request: { kind: string }) => {
+        users = [];
+        return {};
+      },
+    );
+    const client = makeClient({ listOrganizationProductUsers, updateOrganizationMember });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} url="/settings?section=people&tab=product-users">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(view.container, "Remove…").click());
+    const confirm = view.container.querySelector('[data-testid="confirm"]')!;
+    expect(confirm.textContent).toContain("Remove Kari Nordmann?");
+    expect(confirm.textContent).toContain("They lose access to kontali-dev:a right away.");
+    expect(confirm.textContent).toContain(
+      "Their saved tool sign-ins, and the name and email your product sent, are deleted.",
+    );
+    await act(async () => button(confirm, "Remove").click());
+    await flush();
+    expect(updateOrganizationMember.mock.calls[0]?.[1]).toBe("a");
+    expect(updateOrganizationMember.mock.calls[0]?.[2]).toMatchObject({
+      kind: "offboard",
+      expectedAuthorizationRevision: 2,
+    });
+    expect(toastSuccess).toHaveBeenCalledWith("Removed Kari Nordmann");
+    expect(view.container.textContent).toContain("No product users.");
     await view.unmount();
   });
 });
@@ -802,6 +1479,64 @@ describe("Workspace page", () => {
     expect(put[3]).toMatchObject({ role: "member", expectedUpdatedAt: null });
     await view.unmount();
   });
+
+  test("deleting a workspace names the Slack agents that go with it", async () => {
+    const listOpenGeniSlackAgents = mock(async () => ({
+      routingEnabled: true,
+      agents: [
+        { id: "agent-data", name: "Data team", targetWorkspaceId: "ws-platform" },
+        { id: "agent-elsewhere", name: "Elsewhere", targetWorkspaceId: "ws-other" },
+        { id: "agent-release", name: "Release", targetWorkspaceId: "ws-platform" },
+        // The same agent in a second Slack installation is named once.
+        { id: "agent-data", name: "Data team", targetWorkspaceId: "ws-platform" },
+      ],
+    }));
+    const client = makeClient({ listOpenGeniSlackAgents });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-platform" />
+      </Provider>,
+    );
+    await flush();
+    expect(listOpenGeniSlackAgents).not.toHaveBeenCalled();
+    const remove = Array.from(view.container.querySelectorAll('[role="menuitem"]')).find((item) =>
+      item.textContent?.includes("Delete workspace"),
+    ) as HTMLButtonElement;
+    await act(async () => remove.click());
+    await flush();
+    expect(listOpenGeniSlackAgents).toHaveBeenCalledWith("workspace-a");
+    const confirm = view.container.querySelector('[data-testid="confirm"]');
+    expect(confirm?.textContent).toContain(
+      "Its agents stop answering in Slack: Data team, Release.",
+    );
+    expect(confirm?.textContent).not.toContain("Elsewhere");
+    await view.unmount();
+  });
+
+  test("deleting a workspace without Slack agents says nothing about them", async () => {
+    const client = makeClient({
+      listOpenGeniSlackAgents: mock(async () => {
+        throw new Error("unavailable");
+      }),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-platform" />
+      </Provider>,
+    );
+    await flush();
+    const remove = Array.from(view.container.querySelectorAll('[role="menuitem"]')).find((item) =>
+      item.textContent?.includes("Delete workspace"),
+    ) as HTMLButtonElement;
+    await act(async () => remove.click());
+    await flush();
+    const confirm = view.container.querySelector('[data-testid="confirm"]');
+    expect(confirm?.textContent).toContain("Its chats, files, automations, agents and knowledge");
+    expect(confirm?.textContent).not.toContain("Slack agents");
+    await view.unmount();
+  });
 });
 
 describe("organization with many tenant workspaces", () => {
@@ -815,9 +1550,15 @@ describe("organization with many tenant workspaces", () => {
       slug: null,
       createdAt: timestamp,
       updatedAt: timestamp,
+      memberCount: 0,
+      membersNextCursor: null,
       members: [],
     }));
-    return { ...base, workspaces: [...base.workspaces, ...tenants] };
+    return {
+      ...base,
+      workspaceCount: base.workspaces.length + tenants.length,
+      workspaces: [...base.workspaces, ...tenants],
+    };
   }
 
   async function search(container: HTMLElement, label: string, value: string) {
@@ -835,6 +1576,52 @@ describe("organization with many tenant workspaces", () => {
     });
     await flush();
   }
+
+  test("the Workspaces search survives opening a workspace and coming back", async () => {
+    const client = makeClient({
+      getOrganizationAdministrationOverview: mock(async () => manyTenants()),
+    });
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=workspaces&q=tenant%2007">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search workspaces").value).toBe("tenant 07");
+    expect(list.container.textContent).toContain("Tenant 07");
+    expect(list.container.textContent).not.toContain("Tenant 11");
+    await typeInto(searchBox(list.container, "Search workspaces"), "tenant 11");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        replace: true,
+        search: expect.objectContaining({ q: "tenant 11" }),
+      }),
+    );
+    await list.unmount();
+
+    // The workspace's own "← Workspaces" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-tenant-11" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "Workspaces").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=workspaces">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search workspaces").value).toBe("tenant 11");
+    expect(back.container.textContent).toContain("Tenant 11");
+    expect(back.container.textContent).not.toContain("Tenant 07");
+    await back.unmount();
+  });
 
   test("the Workspaces list searches by name and offers Join on a key-created workspace", async () => {
     const client = makeClient({
@@ -883,6 +1670,159 @@ describe("organization with many tenant workspaces", () => {
     expect(view.container.textContent).toContain("10 of 13 workspaces");
     await search(view.container, "Search workspaces for Olivia Owner", "zzz");
     expect(view.container.textContent).toContain("No workspaces match.");
+    await view.unmount();
+  });
+});
+
+describe("organization with more shared workspaces than one page", () => {
+  // The server pages shared workspaces 200 at a time in name order.
+  function tenant(index: number) {
+    return {
+      id: `ws-tenant-${index}`,
+      name: `Tenant ${String(index).padStart(3, "0")}`,
+      slug: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      memberCount: 0,
+      membersNextCursor: null,
+      members: [],
+    };
+  }
+  function range(from: number, to: number) {
+    return Array.from({ length: to - from }, (_, index) => tenant(from + index));
+  }
+  function page(
+    workspaces: ReturnType<typeof tenant>[],
+    nextCursor: string | null,
+  ): OrganizationAdministrationOverview {
+    return { ...overview(), workspaceCount: 250, nextCursor, workspaces };
+  }
+  function pagedClient() {
+    const getOrganizationWorkspace = mock(
+      async (_organizationId: string, workspaceId: string, _options?: unknown) => {
+        if (workspaceId === "ws-tenant-249") return tenant(249);
+        throw Object.assign(new Error("organization resource not found"), { status: 404 });
+      },
+    );
+    const client = makeClient({
+      getOrganizationAdministrationOverview: mock(
+        async (_organizationId: string, options: { cursor?: string; query?: string } = {}) => {
+          if (options.query) {
+            const needle = options.query.toLocaleLowerCase();
+            return page(
+              range(0, 250).filter((each) => each.name.toLocaleLowerCase().includes(needle)),
+              null,
+            );
+          }
+          return options.cursor === "page-2"
+            ? page(range(200, 250), null)
+            : page(range(0, 200), "page-2");
+        },
+      ),
+    });
+    return Object.assign(client, { getOrganizationWorkspace });
+  }
+  async function waitForSearch() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await flush();
+  }
+
+  test("the Workspaces list shows the first page and reads the next on Show more", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(view.container.textContent).toContain("Tenant 199");
+    expect(view.container.textContent).not.toContain("Tenant 249");
+    expect(view.container.textContent).toContain("200 of 250 workspaces");
+    await act(async () => button(view.container, "Show more workspaces").click());
+    await flush();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith("org-a", {
+      cursor: "page-2",
+    });
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(() => button(view.container, "Show more workspaces")).toThrow();
+    await view.unmount();
+  });
+
+  test("the Workspaces search finds a workspace beyond the loaded pages", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    await typeInto(searchBox(view.container, "Search workspaces"), "tenant 249");
+    await waitForSearch();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith(
+      "org-a",
+      expect.objectContaining({ query: "tenant 249" }),
+    );
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(view.container.textContent).not.toContain("Tenant 001");
+    await view.unmount();
+  });
+
+  test("a workspace beyond the loaded pages opens by its id", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-tenant-249" />
+      </Provider>,
+    );
+    await flush();
+    await flush();
+    expect(client.getOrganizationWorkspace).toHaveBeenCalledWith("org-a", "ws-tenant-249", {
+      memberLimit: 200,
+    });
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(view.container.textContent).not.toContain("This workspace is gone");
+    await view.unmount();
+
+    const gone = mount(null);
+    await gone.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-deleted" />
+      </Provider>,
+    );
+    await flush();
+    await flush();
+    expect(gone.container.textContent).toContain("This workspace is gone");
+    await gone.unmount();
+  });
+
+  test("a person's Workspace access reads their own access page by page", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" person="owner" />
+      </Provider>,
+    );
+    await flush();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith(
+      "org-a",
+      expect.objectContaining({ organizationMembershipId: "owner" }),
+    );
+    const rows = () =>
+      view.container.querySelectorAll('[aria-label="Workspace access for Olivia Owner"] > li');
+    expect(rows()).toHaveLength(200);
+    expect(view.container.textContent).toContain("200 of 250 workspaces");
+    await act(async () => button(view.container, "Show more workspaces").click());
+    await flush();
+    expect(rows()).toHaveLength(250);
+    // Every page read: the search filters here, without asking the server.
+    await typeInto(searchBox(view.container, "Search workspaces for Olivia Owner"), "Tenant 24");
+    expect(rows()).toHaveLength(10);
     await view.unmount();
   });
 });

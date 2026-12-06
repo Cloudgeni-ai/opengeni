@@ -1,5 +1,373 @@
 # @opengeni/xai-subscription
 
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [1809c7c]
+  - @opengeni/network@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- a390ce0: SuperGrok requests present the current Grok CLI stable release (1.0.97), so xAI does not refuse them as an outdated client.
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+  - @opengeni/network@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- 6d8357d: A SuperGrok response that keeps sending only status events (such as `response.in_progress` or `ping`) after the model stops making progress now fails within 10 minutes as a `progress_stream` timeout, and the turn recovers, instead of running until the SDK's outer deadline. Status-only events still keep the 5-minute silence bound alive but no longer count as progress; reasoning, output and tool-call events do. Classification is the shared `@opengeni/network/stream-progress` scanner the Codex and OpenAI-compatible transports use.
+- Updated dependencies [e4b5533]
+- Updated dependencies [31d82e7]
+- Updated dependencies [5932b7c]
+- Updated dependencies [bbb0e01]
+  - @opengeni/network@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/network@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- @opengeni/network@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- @opengeni/network@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- @opengeni/network@6.40.0
+
+## 6.39.0
+
+### Patch Changes
+
+- @opengeni/network@6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- @opengeni/network@6.38.0
+
+## 6.37.3
+
+### Patch Changes
+
+- @opengeni/network@6.37.3
+
+## 6.37.2
+
+### Patch Changes
+
+- @opengeni/network@6.37.2
+
+## 6.37.1
+
+### Patch Changes
+
+- @opengeni/network@6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- Updated dependencies [cf218c3]
+  - @opengeni/network@6.37.0
+
+## 6.36.0
+
+### Patch Changes
+
+- @opengeni/network@6.36.0
+
+## 6.35.0
+
+### Patch Changes
+
+- 227502b: SuperGrok requests present the current Grok CLI stable release (1.0.92), so xAI does not refuse them as an outdated client.
+  - @opengeni/network@6.35.0
+
+## 6.34.0
+
+### Patch Changes
+
+- @opengeni/network@6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- Updated dependencies [d6b29a4]
+  - @opengeni/network@6.33.0
+
+## 6.32.0
+
+### Patch Changes
+
+- @opengeni/network@6.32.0
+
+## 6.31.1
+
+### Patch Changes
+
+- @opengeni/network@6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- Updated dependencies [8e1f06d]
+  - @opengeni/network@6.31.0
+
+## 6.30.1
+
+### Patch Changes
+
+- @opengeni/network@6.30.1
+
+## 6.30.0
+
+### Patch Changes
+
+- @opengeni/network@6.30.0
+
+## 6.29.2
+
+### Patch Changes
+
+- @opengeni/network@6.29.2
+
+## 6.29.1
+
+### Patch Changes
+
+- @opengeni/network@6.29.1
+
+## 6.29.0
+
+### Patch Changes
+
+- ea75565: SuperGrok requests present the current Grok CLI stable release (1.0.89), so xAI does not refuse them as an outdated client.
+  - @opengeni/network@6.29.0
+
+## 6.28.0
+
+### Patch Changes
+
+- @opengeni/network@6.28.0
+
+## 6.27.1
+
+### Patch Changes
+
+- @opengeni/network@6.27.1
+
+## 6.27.0
+
+### Patch Changes
+
+- @opengeni/network@6.27.0
+
+## 6.26.0
+
+### Patch Changes
+
+- e1199c0: SuperGrok requests present the current Grok CLI stable release (1.0.88), so xAI does not refuse them as an outdated client.
+  - @opengeni/network@6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- @opengeni/network@6.25.0
+
+## 6.24.1
+
+### Patch Changes
+
+- @opengeni/network@6.24.1
+
+## 6.24.0
+
+### Patch Changes
+
+- @opengeni/network@6.24.0
+
+## 6.23.0
+
+### Patch Changes
+
+- @opengeni/network@6.23.0
+
+## 6.22.0
+
+### Patch Changes
+
+- @opengeni/network@6.22.0
+
+## 6.21.0
+
+### Patch Changes
+
+- @opengeni/network@6.21.0
+
+## 6.20.1
+
+### Patch Changes
+
+- @opengeni/network@6.20.1
+
+## 6.20.0
+
+### Patch Changes
+
+- @opengeni/network@6.20.0
+
+## 6.19.0
+
+### Patch Changes
+
+- @opengeni/network@6.19.0
+
+## 6.18.0
+
+### Patch Changes
+
+- Updated dependencies [917393e]
+  - @opengeni/network@6.18.0
+
+## 6.17.0
+
+### Patch Changes
+
+- @opengeni/network@6.17.0
+
+## 6.16.0
+
+### Patch Changes
+
+- 01feadc: SuperGrok requests present the current Grok CLI stable release (1.0.77), so xAI does not refuse them as an outdated client.
+  - @opengeni/network@6.16.0
+
+## 6.15.0
+
+### Patch Changes
+
+- @opengeni/network@6.15.0
+
+## 6.14.0
+
+### Patch Changes
+
+- @opengeni/network@6.14.0
+
+## 6.13.0
+
+### Patch Changes
+
+- @opengeni/network@6.13.0
+
+## 6.12.0
+
+### Patch Changes
+
+- Updated dependencies [913e2b4]
+  - @opengeni/network@6.12.0
+
+## 6.11.0
+
+### Patch Changes
+
+- b1e049b: SuperGrok works again after xAI raised its minimum Grok CLI version. Requests now present the current Grok CLI stable release (1.0.70) instead of 1.0.3, which xAI refuses as outdated. When xAI raises its minimum again, the transport adopts the version its refusal names and retries the request once, so Grok turns keep working until the pin catches up; a daily workflow keeps the pin on the stable channel. A refusal that still persists fails the turn with the code `xai_client_outdated` and a plain message, and never marks the connected account as needing sign-in or as broken.
+  - @opengeni/network@6.11.0
+
+## 6.10.0
+
+### Patch Changes
+
+- Updated dependencies [b5201d5]
+  - @opengeni/network@6.10.0
+
+## 6.9.0
+
+### Patch Changes
+
+- @opengeni/network@6.9.0
+
+## 6.8.0
+
+### Patch Changes
+
+- @opengeni/network@6.8.0
+
+## 6.7.0
+
+### Patch Changes
+
+- @opengeni/network@6.7.0
+
+## 6.6.0
+
+### Patch Changes
+
+- @opengeni/network@6.6.0
+
+## 6.5.1
+
+### Patch Changes
+
+- @opengeni/network@6.5.0
+
+## 6.4.0
+
+### Patch Changes
+
+- @opengeni/network@6.4.0
+
+## 6.3.1
+
+### Patch Changes
+
+- @opengeni/network@6.3.0
+
+## 6.2.1
+
+### Patch Changes
+
+- @opengeni/network@6.2.0
+
+## 6.1.1
+
+### Patch Changes
+
+- @opengeni/network@6.1.0
+
+## 6.0.2
+
+### Patch Changes
+
+- @opengeni/network@6.0.0
+
 ## 5.5.1
 
 ### Patch Changes

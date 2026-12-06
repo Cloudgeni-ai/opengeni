@@ -60,5 +60,11 @@ test("denied funding still offers review and safely encodes an organization refe
   const url = new URL(href);
   expect(url.searchParams.has("bcc")).toBe(false);
   expect(url.searchParams.get("body")).toContain("org&bcc=elsewhere@example.test");
+  expect(url.searchParams.get("subject")).toBe("Request review of agent restriction");
   expect(html).toContain("Request review");
+  // A denied organization runs no agents, whoever pays: never promise purchased credit.
+  expect(html).toContain("Agents restricted");
+  expect(html).toContain("run agents after a review");
+  expect(html).toContain("You can still sign in");
+  expect(html).not.toContain("purchased credit is not part of the hold");
 });

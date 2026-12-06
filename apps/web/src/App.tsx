@@ -3,7 +3,7 @@
 //   /                                        → remembered/default workspace redirect
 //   /workspaces/:id                          → sessions redirect
 //   /workspaces/:id/agent                    → sessions redirect (legacy URL)
-//   /workspaces/:id/priority, /agents        → sessions redirect (retired "For you" and Agents pages)
+//   /workspaces/:id/priority                 → sessions redirect (retired "For you" page)
 //   /workspaces/:id/sessions                 → sessions index + create
 //   /workspaces/:id/sessions/:sessionId      → session view (queue/goal rail)
 //   /sessions/:sessionId                     → authorized compatibility redirect
@@ -12,19 +12,27 @@
 //   /workspaces/:id/secrets/:vaultId         → one vault (?view=availability|new-item&type)
 //   /workspaces/:id/secrets/:vaultId/:itemId → one item (?view=edit)
 //   /workspaces/:id/rigs                     → rigs list + create
-//   /workspaces/:id/read-only-chats          → chats moved to long-term storage (read-only)
+//   /workspaces/:id/archived                 → archived chats (long-term storage, read-only)
 //   /workspaces/:id/inbox                    → things that need you, from agents (temporary inbox)
 //   /workspaces/:id/rigs/:rigId              → rig detail (overview/setup/versions/changes)
 
 //   /workspaces/:id/capabilities             → legacy redirect to /plugins
 //   /integrations?…                          → workspace-less OAuth callback → current workspace /plugins
 //   /workspaces/:id/automations              → automations list
-//   /workspaces/:id/automations/new          → new automation (?template, ?from, ?sourceSessionId, ?source)
+//   /workspaces/:id/automations/new          → new automation (?template, ?from, ?sourceSessionId, ?source, ?agent, ?agentTrigger, ?agentCommonTrigger, ?returnTo=agent)
 //   /workspaces/:id/automations/:automationId → one automation (overview + runs)
 //   /workspaces/:id/automations/:automationId/edit → edit automation
 //   /workspaces/:id/automations/sources      → event sources (?kind on /new; /:sourceId for one)
 //   /workspaces/:id/automations/templates    → templates: built in and saved in the workspace
-//   /workspaces/:id/bot-templates            → bot templates saved in the workspace (start, import, export)
+//   /workspaces/:id/agents                   → agents (all or yours; new, import)
+//   /workspaces/:id/enable                   → turn on a ready-made agent or app (?agent|?app, ?step)
+//   /workspaces/:id/agents/new               → new agent (?sourceSessionId: Make this an agent)
+//   /workspaces/:id/agents/:agentId          → one agent (chats, instructions, memory, Slack)
+//   /workspaces/:id/agents/:agentId/settings → an agent's setup (Instructions, Can use, Memory, access, Skills)
+//   /workspaces/:id/agents/:agentId/edit     → edit agent
+//   /workspaces/:id/agents/ready-made/:templateKey → a ready-made agent's preview, with one Add agent
+//   /workspaces/:id/agents/:agentId/introduce/:connectionId → introduce it in Slack channels
+//   /workspaces/:id/bot-templates            → old links, redirect to agents
 //   /workspaces/:id/schedules[/…]            → old links, redirect to the same automation page
 //   /workspaces/:id/meetings                 → meetings list with the recorder
 //   /workspaces/:id/meetings/:recordingId    → one meeting (player, transcript, speakers)
@@ -35,16 +43,26 @@
 //   /workspaces/:id/settings                 → workspace settings (general, access, API keys; Models redirects to the organization)
 //   /workspaces/:id/organization             → organization settings (billing, usage, plan, members)
 //   /workspaces/:id/account                  → legacy redirect to /organization
+//   /console                                 → Opengeni Console (?org): Overview, for organization owners and admins
+//   /console/sessions[/:wsId/:sessionId]     → end users' sessions in managed workspaces (?workspace), one transcript
+//   /console/workspaces, /api-keys[/new]     → workspaces by kind; organization API keys
+//   /console/agents[/new|/:agentId]          → organization agents (?tab, ?session, ?from, ?to); without the flag a placeholder
+//   /console/tool-servers[/new|/:serverKey]  → the organization's tool servers
+//   /console/members, /usage, /settings      → members, spend by kind, review level + audit log
+//   (on a Console host, console.* or *.console.*, every app path opens a Console page; see lib/console-route.ts)
 //   /billing?checkout=success|cancelled      → Stripe return → default organization's billing
 //   /device?user_code=…                      → self-hosted enrollment approve page
 //   /account-auth?transaction=…              → isolated browser-slot authentication popup
 //   /desktop-return?url=…                    → hands a finished browser sign-in back to the desktop app
+//   /connect-continue?next=…                 → signs the browser in, then finishes a desktop sign-in
 //   /dev/composer-chrome                     → DEV-only SessionChrome harness (mocked)
 //   /dev/composer-stack                      → DEV-only session column preview (mocked)
 //   /dev/onboarding                          → DEV-only production onboarding components
+//   /dev/connect-return                      → DEV-only browser pages a desktop sign-in ends on
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
+import { useEffect } from "react";
 import {
   Navigate,
   RouterProvider,
@@ -52,12 +70,22 @@ import {
   createRoute,
   createRouter,
   lazyRouteComponent,
+  redirect,
+  useLocation,
   useParams,
   useSearch,
 } from "@tanstack/react-router";
 import { ProblemPanel } from "@opengeni/react/app/components/common";
-import { DESKTOP_APP_RETURN_PATH } from "@opengeni/contracts";
+import {
+  COMMON_AGENT_TRIGGER_KEYS,
+  type CommonAgentTrigger,
+  DESKTOP_APP_RETURN_PATH,
+  OAUTH_SIGN_IN_TO_FINISH_PATH,
+} from "@opengeni/contracts";
+import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
+import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
+import { INSIGHTS_SEARCH_KEYS, type InsightsRawSearch } from "@/lib/insights-search-keys";
 import { NotFoundPanel, RootRouteErrorPanel, routerErrorOptions } from "@/components/route-error";
 import { ROUTER_PENDING_OPTIONS } from "@/components/route-pending";
 import { routePatternFromMatches, routePatternFromRoutes } from "@/lib/client-error-reporting";
@@ -97,10 +125,20 @@ import {
   type KnowledgeSearch,
 } from "@/lib/knowledge-route";
 import { parseApiKeyParam } from "@/lib/api-keys-route";
+import {
+  consoleHostRedirectPath,
+  parseConsoleAgentSearch,
+  parseConsoleMembersSearch,
+  parseConsoleSearch,
+  parseConsoleSessionsSearch,
+  parseConsoleUsageSearch,
+} from "@/lib/console-route";
+import { parseConsoleSignInSearch } from "@/lib/console-sign-in";
 import { isNativeAppPlatform, type NativeSignInSearch } from "@/lib/native-sign-in-context";
 import { siteAuthSearch } from "@/lib/site-auth";
 import {
   parseAgentParam,
+  parseAutoConnectIssuerParam,
   parseServiceAccountParam,
   parseDeveloperView,
   parseWebhookParam,
@@ -118,8 +156,12 @@ import {
   type OrganizationAdminSection as OrganizationSettingsSection,
 } from "@opengeni/react/app/lib/organization-admin";
 import {
+  connectorLocation,
+  parseConnectorParam,
+  parseConnectorView,
   parseOrganizationRecordId,
   parseOrganizationView,
+  type ConnectorView,
   type OrganizationView,
 } from "@/lib/organization-route";
 import {
@@ -131,7 +173,23 @@ import {
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell, warmDesktopPages } from "@opengeni/react/app/lib/desktop";
+import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
+import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
+import type { AgentTriggerStart } from "./components/schedules/schedule-form-page";
+import {
+  capabilitiesSectionFromSearch,
+  readyMadeKindFromSearch,
+  type CapabilitiesSection,
+  type ReadyMadeKind,
+} from "@/components/capabilities/capabilities-section";
+import {
+  enableHref,
+  enableStepOf,
+  parseEnableSearch,
+  type EnableSearch,
+  type EnableStep,
+} from "@/components/enable/enable-subject";
 
 // Legacy section names (overview, knowledge, recovery, retention) still parse,
 // so older links keep working; they land on the page that holds them now.
@@ -151,6 +209,10 @@ const LazyIntegrationsReturnRoute = lazyRouteComponent(
   () => import("@/routes/capabilities"),
   "IntegrationsReturnRoute",
 );
+const LazySidebarCustomizeRoute = lazyRouteComponent(
+  () => import("@/routes/sidebar-customize"),
+  "SidebarCustomizeRoute",
+);
 const LazyDeviceRoute = lazyRouteComponent(() => import("@/routes/device"), "DeviceRoute");
 const LazyTeamsConnectRoute = lazyRouteComponent(
   () => import("@/routes/teams-connect"),
@@ -161,10 +223,14 @@ const LazyConnectAgentRoute = lazyRouteComponent(
   "ConnectAgentRoute",
 );
 const LazySecretsRoute = lazyRouteComponent(() => import("@/routes/secrets"), "SecretsRoute");
+const LazyToolApprovalRoute = lazyRouteComponent(
+  () => import("@/routes/tool-approval"),
+  "ToolApprovalRoute",
+);
 const LazyMachinesRoute = lazyRouteComponent(() => import("@/routes/machines"), "MachinesRoute");
-const LazyComputerUseRoute = lazyRouteComponent(
-  () => import("@/routes/computer-use"),
-  "ComputerUseRoute",
+const LazyThisComputerRoute = lazyRouteComponent(
+  () => import("@/routes/this-computer"),
+  "ThisComputerRoute",
 );
 const LazyInsightsRoute = lazyRouteComponent(() => import("@/routes/insights"), "InsightsRoute");
 const LazyOrgSettingsRoute = lazyRouteComponent(
@@ -187,6 +253,10 @@ const LazyDesktopReturnRoute = lazyRouteComponent(
   () => import("@/routes/desktop-return"),
   "DesktopReturnRoute",
 );
+const LazyConnectContinueRoute = lazyRouteComponent(
+  () => import("@/routes/connect-continue"),
+  "ConnectContinueRoute",
+);
 const LazySetupAccountRoute = lazyRouteComponent(
   () => import("@/routes/setup-account"),
   "SetupAccountRoute",
@@ -199,9 +269,17 @@ const LazyPersonalSecurityRoute = lazyRouteComponent(
   () => import("@/routes/personal-security"),
   "PersonalSecurityRoute",
 );
+const LazyConfirmPasskeyRoute = lazyRouteComponent(
+  () => import("@/routes/confirm-passkey"),
+  "ConfirmPasskeyRoute",
+);
 const LazyNativeSignInRoute = lazyRouteComponent(
   () => import("@/routes/native-sign-in"),
   "NativeSignInRoute",
+);
+const LazyConsoleSignInRoute = lazyRouteComponent(
+  () => import("@/routes/console-sign-in"),
+  "ConsoleSignInRoute",
 );
 const LazySiteAuthorizeRoute = lazyRouteComponent(
   () => import("@/routes/site-auth"),
@@ -214,6 +292,14 @@ const LazyOnboardingPreviewRoute = lazyRouteComponent(
 const LazySubscriptionPlansPreview = lazyRouteComponent(
   () => import("@/dev/subscription-plans-preview"),
   "SubscriptionPlansPreview",
+);
+const LazyOwnSubscriptionPlanPreview = lazyRouteComponent(
+  () => import("@/dev/own-subscription-plan-preview"),
+  "OwnSubscriptionPlanPreview",
+);
+const LazyConnectReturnPreview = lazyRouteComponent(
+  () => import("@/dev/connect-return-preview"),
+  "ConnectReturnPreview",
 );
 const LazyRigsRoute = lazyRouteComponent(() => import("@/routes/rigs"), "RigsRoute");
 const LazyReadOnlyChatsRoute = lazyRouteComponent(
@@ -258,9 +344,26 @@ const LazyAutomationTemplatesRoute = lazyRouteComponent(
   () => import("@/routes/automations"),
   "AutomationTemplatesRoute",
 );
-const LazyBotTemplatesRoute = lazyRouteComponent(
-  () => import("@/routes/bot-templates"),
-  "BotTemplatesRoute",
+const LazyAgentsRoute = lazyRouteComponent(() => import("@/routes/agents"), "AgentsRoute");
+const LazyGetStartedRoute = lazyRouteComponent(
+  () => import("@/routes/get-started"),
+  "GetStartedRoute",
+);
+const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
+const LazyAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "AgentRoute");
+const LazyNewAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "NewAgentRoute");
+const LazyEditAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "EditAgentRoute");
+const LazyAgentSettingsRoute = lazyRouteComponent(
+  () => import("@/routes/agents"),
+  "AgentSettingsRoute",
+);
+const LazyReadyMadeAgentRoute = lazyRouteComponent(
+  () => import("@/routes/agents"),
+  "ReadyMadeAgentRoute",
+);
+const LazyAgentSlackIntroRoute = lazyRouteComponent(
+  () => import("@/routes/agents"),
+  "AgentSlackIntroRoute",
 );
 const LazySessionRoute = lazyRouteComponent(() => import("@/routes/session-route"), "SessionRoute");
 const LazyPlaygroundRoute = lazyRouteComponent(
@@ -287,6 +390,10 @@ const LazyArtifactsRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/artifacts"),
   "ArtifactsRoute",
 );
+const LazyAppsRoute = lazyRouteComponent(
+  () => import("@opengeni/react/app/routes/apps"),
+  "AppsRoute",
+);
 const LazySiteViewRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/site-view"),
   "SiteViewRoute",
@@ -294,6 +401,10 @@ const LazySiteViewRoute = lazyRouteComponent(
 const LazyRetainedArtifactRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/retained-artifact"),
   "RetainedArtifactRoute",
+);
+const LazyRetainedFileView = lazyRouteComponent(
+  () => import("@opengeni/react/app/routes/retained-artifact"),
+  "RetainedFileView",
 );
 const LazyIdentityLinkRoute = lazyRouteComponent(
   () => import("@/routes/identity-link"),
@@ -315,8 +426,83 @@ const LazyDevSessionTimelineRoute = lazyRouteComponent(
   () => import("@/routes/dev-session-timeline"),
   "DevSessionTimelineRoute",
 );
+const LazyConsoleShellRoute = lazyRouteComponent(
+  () => import("@/routes/console/shell"),
+  "ConsoleShellRoute",
+);
+const LazyConsoleOverviewRoute = lazyRouteComponent(
+  () => import("@/routes/console/overview"),
+  "ConsoleOverviewRoute",
+);
+const LazyConsoleSessionsRoute = lazyRouteComponent(
+  () => import("@/routes/console/sessions"),
+  "ConsoleSessionsRoute",
+);
+const LazyConsoleSessionRoute = lazyRouteComponent(
+  () => import("@/routes/console/session-detail"),
+  "ConsoleSessionRoute",
+);
+const LazyConsoleWorkspacesRoute = lazyRouteComponent(
+  () => import("@/routes/console/workspaces"),
+  "ConsoleWorkspacesRoute",
+);
+const LazyConsoleApiKeysRoute = lazyRouteComponent(
+  () => import("@/routes/console/api-keys"),
+  "ConsoleApiKeysRoute",
+);
+const LazyConsoleNewApiKeyRoute = lazyRouteComponent(
+  () => import("@/routes/console/api-keys"),
+  "ConsoleNewApiKeyRoute",
+);
+const LazyConsoleAgentsRoute = lazyRouteComponent(
+  () => import("@/routes/console/agents"),
+  "ConsoleAgentsRoute",
+);
+const LazyConsoleNewAgentRoute = lazyRouteComponent(
+  () => import("@/routes/console/agents"),
+  "ConsoleNewAgentRoute",
+);
+const LazyConsoleAgentRoute = lazyRouteComponent(
+  () => import("@/routes/console/agent-detail"),
+  "ConsoleAgentRoute",
+);
+const LazyConsoleToolServersRoute = lazyRouteComponent(
+  () => import("@/routes/console/tool-servers"),
+  "ConsoleToolServersRoute",
+);
+const LazyConsoleNewToolServerRoute = lazyRouteComponent(
+  () => import("@/routes/console/tool-servers"),
+  "ConsoleNewToolServerRoute",
+);
+const LazyConsoleToolServerRoute = lazyRouteComponent(
+  () => import("@/routes/console/tool-servers"),
+  "ConsoleToolServerRoute",
+);
+const LazyConsoleMembersRoute = lazyRouteComponent(
+  () => import("@/routes/console/organization-pages"),
+  "ConsoleMembersRoute",
+);
+const LazyConsoleUsageRoute = lazyRouteComponent(
+  () => import("@/routes/console/organization-pages"),
+  "ConsoleUsageRoute",
+);
+const LazyConsoleSettingsRoute = lazyRouteComponent(
+  () => import("@/routes/console/settings"),
+  "ConsoleSettingsRoute",
+);
 
 const rootRoute = createRootRoute({
+  // On a Console host, an in-app link into the app (a workspace, a chat, the
+  // organization settings) opens the matching Console page instead.
+  beforeLoad: ({ location }) => {
+    if (typeof window === "undefined") return;
+    const target = consoleHostRedirectPath(
+      window.location.hostname,
+      location.pathname,
+      location.searchStr,
+    );
+    if (target) throw redirect({ href: target, replace: true });
+  },
   component: RootRouteComponent,
   errorComponent: RootRouteErrorPanel,
   notFoundComponent: NotFoundPanel,
@@ -403,6 +589,14 @@ const resetPasswordRoute = createRoute({
     typeof search.token === "string" && search.token ? { token: search.token } : {},
   component: ResetPassword,
 });
+const accountDeletionRequestedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "account-deletion-requested",
+  component: lazyRouteComponent(
+    () => import("./routes/account-deletion-requested"),
+    "AccountDeletionRequested",
+  ),
+});
 // A chat someone shared with a link. PUBLIC, like `/reset-password`: the
 // person opening it usually isn't signed in and may have no account.
 const sharedSessionRoute = createRoute({
@@ -423,6 +617,13 @@ const desktopReturnRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: DESKTOP_APP_RETURN_PATH.slice(1),
   component: LazyDesktopReturnRoute,
+});
+// A sign-in started in the desktop app that came back to a browser signed in
+// to no one: the auth gate signs the browser in, then it finishes. NOT public.
+const connectContinueRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: OAUTH_SIGN_IN_TO_FINISH_PATH.slice(1),
+  component: LazyConnectContinueRoute,
 });
 const setupAccountRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -445,6 +646,13 @@ const personalSecurityRoute = createRoute({
   path: "settings/security",
   component: LazyPersonalSecurityRoute,
 });
+// Where the desktop app sends the person's browser to confirm an admin change
+// with their passkey, since passkey prompts can't open in the app itself.
+const confirmPasskeyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PASSKEY_STEP_UP_HANDOFF_PATH.slice(1),
+  component: LazyConfirmPasskeyRoute,
+});
 // Where the Opengeni phone app's sign-in opens in the system auth browser:
 // sign in with any web method, then allow the device (code + PKCE).
 const nativeSignInRoute = createRoute({
@@ -458,10 +666,43 @@ const nativeSignInRoute = createRoute({
       ...text("code_challenge"),
       ...text("state"),
       ...text("device_name"),
+      ...text("relay"),
       ...(isNativeAppPlatform(search.platform) ? { platform: search.platform } : {}),
     };
   },
   component: NativeSignIn,
+});
+// The Opengeni phone app's in-app viewers for a Site and for a document,
+// spreadsheet or presentation: the Site or editor alone, without the web app's
+// rail or header (the app draws its own). The app signs its web view in with
+// the device session. `?page=` opens an app at one of its pages (a sidebar
+// link's path).
+const nativeSiteViewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "native-view/workspaces/$workspaceId/sites/$siteId",
+  validateSearch: (search: Record<string, unknown>): { page?: string | undefined } => ({
+    page: siteViewSearch(search).page,
+  }),
+  component: NativeSiteView,
+});
+const nativeEditableArtifactViewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "native-view/workspaces/$workspaceId/artifacts/editable/$artifactId",
+  component: NativeEditableArtifactView,
+});
+// A saved file alone (an HTML file shows as its page), for the app's viewer.
+const nativeRetainedFileViewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "native-view/workspaces/$workspaceId/artifacts/files/$artifactId",
+  component: NativeRetainedFileView,
+});
+// Where Opengeni Console, on its own host, sends a signed-out person: sign in
+// here if needed, then go back to Console with a one-time code (code + PKCE).
+const consoleSignInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "console-sign-in",
+  validateSearch: parseConsoleSignInSearch,
+  component: ConsoleSignIn,
 });
 // Where a published Site's gateway sends a viewer to sign in: confirm the
 // Site and account, then hand the gateway a one-time code (code + PKCE).
@@ -488,6 +729,16 @@ const subscriptionPlansPreviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "dev/subscription-plans",
   component: LazySubscriptionPlansPreview,
+});
+const ownSubscriptionPlanPreviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "dev/own-subscription-plan",
+  component: LazyOwnSubscriptionPlanPreview,
+});
+const connectReturnPreviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "dev/connect-return",
+  component: LazyConnectReturnPreview,
 });
 // DEV-only: production MessageTimeline replaying deterministic scenarios (native parity reference).
 const devSessionTimelineRoute = createRoute({
@@ -517,9 +768,101 @@ const uiKitRoute = import.meta.env.DEV
       component: lazyRouteComponent(() => import("@/dev/ui-kit"), "UiKitRoute"),
     })
   : null;
+// Opengeni Console: the organization surface for products that embed
+// Opengeni. Its own frame (no chat rail); every page keeps `?org`.
+const consoleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "console",
+  validateSearch: parseConsoleSearch,
+  component: LazyConsoleShellRoute,
+});
+const consoleIndexRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "/",
+  component: LazyConsoleOverviewRoute,
+});
+const consoleSessionsRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "sessions",
+  validateSearch: parseConsoleSessionsSearch,
+  component: LazyConsoleSessionsRoute,
+});
+const consoleSessionRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "sessions/$workspaceId/$sessionId",
+  component: LazyConsoleSessionRoute,
+});
+const consoleWorkspacesRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "workspaces",
+  component: LazyConsoleWorkspacesRoute,
+});
+const consoleApiKeysRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "api-keys",
+  component: LazyConsoleApiKeysRoute,
+});
+const consoleNewApiKeyRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "api-keys/new",
+  component: LazyConsoleNewApiKeyRoute,
+});
+const consoleAgentsRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "agents",
+  component: LazyConsoleAgentsRoute,
+});
+const consoleNewAgentRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "agents/new",
+  component: LazyConsoleNewAgentRoute,
+});
+const consoleAgentRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "agents/$agentId",
+  validateSearch: parseConsoleAgentSearch,
+  component: LazyConsoleAgentRoute,
+});
+const consoleToolServersRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "tool-servers",
+  component: LazyConsoleToolServersRoute,
+});
+const consoleNewToolServerRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "tool-servers/new",
+  component: LazyConsoleNewToolServerRoute,
+});
+const consoleToolServerRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "tool-servers/$serverKey",
+  component: LazyConsoleToolServerRoute,
+});
+const consoleMembersRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "members",
+  validateSearch: parseConsoleMembersSearch,
+  component: LazyConsoleMembersRoute,
+});
+const consoleUsageRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "usage",
+  validateSearch: parseConsoleUsageSearch,
+  component: LazyConsoleUsageRoute,
+});
+const consoleSettingsRoute = createRoute({
+  getParentRoute: () => consoleRoute,
+  path: "settings",
+  component: LazyConsoleSettingsRoute,
+});
 const workspaceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "workspaces/$workspaceId",
+  // Start the shell's code with the page's other chunks, not after the router
+  // has matched and rendered; rendering is unchanged.
+  beforeLoad: () => {
+    preloadPage(LazyWorkspaceShellRoute);
+  },
   component: WorkspaceShell,
 });
 const workspaceIndexRoute = createRoute({
@@ -533,16 +876,11 @@ const workspaceAgentRoute = createRoute({
   path: "agent",
   component: WorkspaceIndexRedirect,
 });
-// The "For you" feed and the Agents page were retired. Attention now lives in
-// the sessions rail ("Needs you" view), so their old links land on sessions.
+// The "For you" feed was retired. Attention now lives in the sessions rail
+// ("Needs you" view), so its old links land on sessions.
 const workspaceRetiredPriorityRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "priority",
-  component: WorkspaceIndexRedirect,
-});
-const workspaceRetiredAgentsRoute = createRoute({
-  getParentRoute: () => workspaceRoute,
-  path: "agents",
   component: WorkspaceIndexRedirect,
 });
 const workspaceSessionsRoute = createRoute({
@@ -550,11 +888,20 @@ const workspaceSessionsRoute = createRoute({
   path: "sessions",
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch =>
     parseComposerLaunchSearch(search),
+  beforeLoad: () => {
+    preloadPage(LazySessionsIndexRoute);
+  },
   component: SessionsIndex,
 });
 const workspaceSessionRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "sessions/$sessionId",
+  // The chat's code is its own chunk group: start fetching it with the
+  // workspace shell's, not after the shell has loaded and rendered. This only
+  // starts the download; the page renders exactly as before.
+  beforeLoad: () => {
+    preloadPage(LazySessionRoute);
+  },
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch & SessionSearchRoute => ({
     ...parseComposerLaunchSearch(search),
     ...parseSessionSearchRoute(search),
@@ -599,8 +946,14 @@ const workspaceRigsRoute = createRoute({
 });
 const workspaceReadOnlyChatsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
-  path: "read-only-chats",
+  path: "archived",
   component: ReadOnlyChats,
+});
+// The Archived page was called Read-only chats; old links still land on it.
+const workspaceLegacyReadOnlyChatsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "read-only-chats",
+  component: LegacyReadOnlyChatsRedirect,
 });
 const workspaceInboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -619,33 +972,34 @@ const workspaceMachinesRoute = createRoute({
   path: "machines",
   component: Machines,
 });
+// A connected agent's link for approving one tool call (organization MCP tool_call).
+const workspaceToolApprovalRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "tool-approval",
+  component: ToolApproval,
+});
+// Settings > You > This computer: what Opengeni may do on the computer the
+// desktop app runs on. `view=dictation` opens Dictation's own page.
+const workspaceThisComputerRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "this-computer",
+  validateSearch: (search: Record<string, unknown>): { view?: "dictation" } =>
+    search.view === "dictation" ? { view: "dictation" } : {},
+  component: LazyThisComputerRoute,
+});
+// Computer use was this page's earlier name; its links (and #dictation) still open it.
 const workspaceComputerUseRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "computer-use",
-  component: LazyComputerUseRoute,
+  beforeLoad: ({ params, location }) => {
+    throw redirect({
+      to: "/workspaces/$workspaceId/this-computer",
+      params: { workspaceId: params.workspaceId },
+      search: thisComputerSearchForOldLink(location.hash),
+      replace: true,
+    });
+  },
 });
-// Mirrors the UsageSearch keys in components/insights/usage-search.ts (kept here
-// so the route table doesn't import the lazy Insights chunk).
-const INSIGHTS_SEARCH_KEYS = [
-  "view",
-  "range",
-  "group",
-  "metric",
-  "split",
-  "tab",
-  "ws",
-  "prov",
-  "model",
-  "payer",
-  "proj",
-  "who",
-  "root",
-  "sched",
-  "src",
-  "start",
-  "end",
-] as const;
-type InsightsRawSearch = Partial<Record<(typeof INSIGHTS_SEARCH_KEYS)[number], string>>;
 const workspaceInsightsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "insights",
@@ -661,20 +1015,25 @@ const workspaceInsightsRoute = createRoute({
   }),
   component: Insights,
 });
+/** `?section=` names a Capabilities tab; `?kind=` narrows Ready-made. */
+function capabilitiesSearch(search: Record<string, unknown>): {
+  section?: CapabilitiesSection;
+  kind?: ReadyMadeKind;
+} {
+  const section = capabilitiesSectionFromSearch(search.section);
+  const kind = section === "ready-made" ? readyMadeKindFromSearch(search.kind) : undefined;
+  return { ...(section ? { section } : {}), ...(kind ? { kind } : {}) };
+}
 const workspaceCapabilitiesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "plugins",
-  validateSearch: (search: Record<string, unknown>): { section?: "skills" } => ({
-    ...(search.section === "skills" ? { section: "skills" as const } : {}),
-  }),
+  validateSearch: capabilitiesSearch,
   component: Capabilities,
 });
 const workspaceLegacyCapabilitiesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "capabilities",
-  validateSearch: (search: Record<string, unknown>): { section?: "skills" } => ({
-    ...(search.section === "skills" ? { section: "skills" as const } : {}),
-  }),
+  validateSearch: capabilitiesSearch,
   component: CapabilitiesLegacyRedirect,
 });
 const AUTOMATIONS_SEARCH_UUID =
@@ -706,6 +1065,14 @@ type NewAutomationSearch = {
   sourceSessionId?: string;
   /** Start with a trigger on this event source. */
   source?: string;
+  /** Each run is a chat with this agent (its "Starts when"). */
+  agent?: string;
+  /** Start from this one of the agent's suggested triggers. */
+  agentTrigger?: number;
+  /** Start from this common trigger (`commonAgentTriggers()`). */
+  agentCommonTrigger?: CommonAgentTrigger["key"];
+  /** Cancel and Save go back to the agent's page. Needs `agent`. */
+  returnTo?: "agent";
 };
 function newAutomationSearch(search: Record<string, unknown>): NewAutomationSearch {
   return {
@@ -724,6 +1091,18 @@ function newAutomationSearch(search: Record<string, unknown>): NewAutomationSear
     ...(typeof search.source === "string" && AUTOMATIONS_SEARCH_UUID.test(search.source)
       ? { source: search.source }
       : {}),
+    ...(typeof search.agent === "string" && AUTOMATIONS_SEARCH_UUID.test(search.agent)
+      ? { agent: search.agent }
+      : {}),
+    ...(Number.isInteger(Number(search.agentTrigger)) &&
+    Number(search.agentTrigger) >= 0 &&
+    Number(search.agentTrigger) < 10
+      ? { agentTrigger: Number(search.agentTrigger) }
+      : {}),
+    ...(COMMON_AGENT_TRIGGER_KEYS.some((key) => key === search.agentCommonTrigger)
+      ? { agentCommonTrigger: search.agentCommonTrigger as CommonAgentTrigger["key"] }
+      : {}),
+    ...(search.returnTo === "agent" ? { returnTo: "agent" as const } : {}),
   };
 }
 const workspaceAutomationsRoute = createRoute({
@@ -772,10 +1151,72 @@ const workspaceAutomationTemplatesRoute = createRoute({
   path: "automations/templates",
   component: AutomationTemplates,
 });
+const workspaceAgentsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents",
+  component: Agents,
+});
+// The guided setups; `?setup=` opens one by its key (the page ignores one it doesn't know).
+const workspaceGetStartedRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "get-started",
+  validateSearch: (search: Record<string, unknown>): { setup?: string; step?: EnableStep } => {
+    const step = enableStepOf(search.step);
+    return {
+      ...(typeof search.setup === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(search.setup)
+        ? { setup: search.setup }
+        : {}),
+      ...(step ? { step } : {}),
+    };
+  },
+  component: GetStarted,
+});
+// Enable: one ready-made agent (?agent=) or app (?app=), opened on a step (?step=).
+const workspaceEnableRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "enable",
+  validateSearch: (search: Record<string, unknown>): EnableSearch => parseEnableSearch(search),
+  component: Enable,
+});
+const workspaceAgentNewRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/new",
+  validateSearch: (search: Record<string, unknown>): { sourceSessionId?: string } =>
+    typeof search.sourceSessionId === "string" && search.sourceSessionId.length > 0
+      ? { sourceSessionId: search.sourceSessionId }
+      : {},
+  component: AgentNew,
+});
+const workspaceAgentDetailRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/$agentId",
+  component: AgentDetail,
+});
+const workspaceAgentEditRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/$agentId/edit",
+  component: AgentEdit,
+});
+const workspaceAgentSettingsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/$agentId/settings",
+  component: AgentSettings,
+});
+const workspaceReadyMadeAgentRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/ready-made/$templateKey",
+  component: ReadyMadeAgent,
+});
+const workspaceAgentIntroRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/$agentId/introduce/$connectionId",
+  component: AgentIntro,
+});
+// Bot templates became agents; old links land on Agents.
 const workspaceBotTemplatesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "bot-templates",
-  component: BotTemplates,
+  component: BotTemplatesRedirect,
 });
 // Automations were called Schedules; their links in old messages and
 // bookmarks still land on the same page.
@@ -851,7 +1292,7 @@ const workspaceSettingsRoute = createRoute({
   ): {
     section?: WorkspaceSettingsSection | "plugins";
     account?: string;
-    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults";
+    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults" | "meetings";
     key?: string;
     member?: string;
     webhook?: string;
@@ -868,8 +1309,9 @@ const workspaceSettingsRoute = createRoute({
         ? parseModelsView(search.view)
         : section === "developer"
           ? parseDeveloperView(search.view)
-          : (section ?? "general") === "general" && search.view === "agent-defaults"
-            ? ("agent-defaults" as const)
+          : (section ?? "general") === "general" &&
+              (search.view === "agent-defaults" || search.view === "meetings")
+            ? search.view
             : undefined;
     const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
     const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
@@ -899,6 +1341,13 @@ const workspaceArtifactsRoute = createRoute({
   validateSearch: artifactReturnSearch,
   component: Artifacts,
 });
+// Apps: the apps here and the ready-made ones to add (docs/app-packages.md).
+const workspaceAppsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "apps",
+  validateSearch: artifactReturnSearch,
+  component: Apps,
+});
 const workspaceArtifactDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   // A Site's details, by tab; without a tab it opens the Site view instead.
@@ -914,6 +1363,22 @@ const workspaceSiteViewRoute = createRoute({
   path: "sites/$siteId",
   validateSearch: siteViewSearch,
   component: SiteViewPage,
+});
+// An app opened from the sidebar, as a page: its own address after `apps/<id>/`
+// (its query and fragment, rarely, in `?at=`). The app itself is drawn by
+// `AppPages` in the rail shell, which keeps the last few open.
+const workspaceAppPageRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "apps/$appId/$",
+  validateSearch: (search: Record<string, unknown>): { at?: string } =>
+    typeof search.at === "string" && /^[?#]/u.test(search.at) ? { at: search.at } : {},
+  component: AppPageOutlet,
+});
+// The sidebar's links and groups: your own, and the workspace default for admins.
+const workspaceSidebarRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "sidebar",
+  component: SidebarCustomize,
 });
 const workspaceEditableArtifactRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -940,13 +1405,15 @@ const workspaceOrganizationRoute = createRoute({
     checkoutSession?: string;
     section?: OrganizationAdminSection;
     account?: string;
-    view?: ModelsView | OrganizationView | DeveloperView;
+    view?: ModelsView | OrganizationView | DeveloperView | ConnectorView;
     person?: string;
     invitation?: string;
     workspace?: string;
     webhook?: string;
     agent?: string;
+    issuer?: string;
     serviceAccount?: string;
+    connector?: string;
   } & InsightsRawSearch &
     ReturnToSearch => {
     const checkout = parseCheckoutOutcome(search);
@@ -968,9 +1435,15 @@ const workspaceOrganizationRoute = createRoute({
           ? parseOrganizationView(search.view)
           : section === "developer"
             ? (parseOrganizationView(search.view) ?? parseDeveloperView(search.view))
-            : undefined;
+            : section === "integrations"
+              ? parseConnectorView(search.view)
+              : undefined;
     const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
     const agent = section === "agents" ? parseAgentParam(search.agent) : undefined;
+    const issuer =
+      section === "agents" && !agent ? parseAutoConnectIssuerParam(search.issuer) : undefined;
+    const connector =
+      section === "integrations" ? parseConnectorParam(search.connector) : undefined;
     const serviceAccount =
       section === "developer" ? parseServiceAccountParam(search.serviceAccount) : undefined;
     const person = section === "people" ? parseOrganizationRecordId(search.person) : undefined;
@@ -994,7 +1467,9 @@ const workspaceOrganizationRoute = createRoute({
       ...(workspace ? { workspace } : {}),
       ...(webhook ? { webhook } : {}),
       ...(agent ? { agent } : {}),
+      ...(issuer ? { issuer } : {}),
       ...(serviceAccount ? { serviceAccount } : {}),
+      ...(connector ? { connector } : {}),
       ...(section === "insights"
         ? Object.fromEntries(
             INSIGHTS_SEARCH_KEYS.flatMap((key) =>
@@ -1027,30 +1502,55 @@ const routeTree = rootRoute.addChildren([
   connectAgentRoute,
   teamsConnectRoute,
   resetPasswordRoute,
+  accountDeletionRequestedRoute,
   sharedSessionRoute,
   excelAddinRoute,
   desktopReturnRoute,
+  connectContinueRoute,
   identityLinkRoute,
   setupAccountRoute,
   accountAuthRoute,
   personalSecurityRoute,
+  confirmPasskeyRoute,
   nativeSignInRoute,
+  nativeSiteViewRoute,
+  nativeEditableArtifactViewRoute,
+  nativeRetainedFileViewRoute,
+  consoleSignInRoute,
   siteAuthorizeRoute,
   ...(import.meta.env.DEV
     ? [
         composerChromeGalleryRoute,
         onboardingPreviewRoute,
         subscriptionPlansPreviewRoute,
+        ownSubscriptionPlanPreviewRoute,
+        connectReturnPreviewRoute,
         devSessionTimelineRoute,
       ]
     : []),
   ...(import.meta.env.DEV && composerStackPreviewRoute ? [composerStackPreviewRoute] : []),
   ...(import.meta.env.DEV && uiKitRoute ? [uiKitRoute] : []),
+  consoleRoute.addChildren([
+    consoleIndexRoute,
+    consoleSessionsRoute,
+    consoleSessionRoute,
+    consoleWorkspacesRoute,
+    consoleApiKeysRoute,
+    consoleNewApiKeyRoute,
+    consoleAgentsRoute,
+    consoleNewAgentRoute,
+    consoleAgentRoute,
+    consoleToolServersRoute,
+    consoleNewToolServerRoute,
+    consoleToolServerRoute,
+    consoleMembersRoute,
+    consoleUsageRoute,
+    consoleSettingsRoute,
+  ]),
   workspaceRoute.addChildren([
     workspaceIndexRoute,
     workspaceAgentRoute,
     workspaceRetiredPriorityRoute,
-    workspaceRetiredAgentsRoute,
     workspaceSessionsRoute,
     workspaceSessionRoute,
     workspaceSecretsRoute.addChildren([
@@ -1060,9 +1560,12 @@ const routeTree = rootRoute.addChildren([
     ]),
     workspaceRigsRoute,
     workspaceRigDetailRoute,
+    workspaceToolApprovalRoute,
     workspaceReadOnlyChatsRoute,
+    workspaceLegacyReadOnlyChatsRoute,
     workspaceInboxRoute,
     workspaceMachinesRoute,
+    workspaceThisComputerRoute,
     workspaceComputerUseRoute,
     workspaceInsightsRoute,
     workspaceCapabilitiesRoute,
@@ -1075,6 +1578,15 @@ const routeTree = rootRoute.addChildren([
     workspaceEventSourceNewRoute,
     workspaceEventSourceDetailRoute,
     workspaceAutomationTemplatesRoute,
+    workspaceGetStartedRoute,
+    workspaceEnableRoute,
+    workspaceAgentsRoute,
+    workspaceAgentNewRoute,
+    workspaceAgentDetailRoute,
+    workspaceAgentEditRoute,
+    workspaceAgentSettingsRoute,
+    workspaceReadyMadeAgentRoute,
+    workspaceAgentIntroRoute,
     workspaceBotTemplatesRoute,
     workspaceLegacySchedulesRoute,
     workspaceLegacyScheduleNewRoute,
@@ -1087,9 +1599,12 @@ const routeTree = rootRoute.addChildren([
     workspaceMemoryRoute,
     workspaceStateRoute,
     workspaceArtifactsRoute,
+    workspaceAppsRoute,
     workspaceRetainedArtifactRoute,
     workspaceArtifactDetailRoute,
     workspaceSiteViewRoute,
+    workspaceAppPageRoute,
+    workspaceSidebarRoute,
     workspaceEditableArtifactRoute,
     workspaceSettingsRoute,
     workspaceOrganizationRoute,
@@ -1109,6 +1624,17 @@ const router = createRouter({
   ...routerErrorOptions(() => appRoutePattern()),
 });
 installDesktopShell((path) => router.history.push(path));
+// A link from an app (Site) to one of this app's pages opens in place, like
+// the app's own links. The phone app's views leave the page instead, so the
+// phone app opens it on its own screen.
+configureAppLinks({
+  open: (path) => {
+    if (window.location.pathname.startsWith("/native-view/")) window.location.assign(path);
+    else router.history.push(path);
+  },
+});
+// The screens the person moved through go with their next feedback report.
+router.history.subscribe(({ location }) => recordFeedbackNavigation(location.pathname));
 warmDesktopPages([
   LazySessionRoute,
   LazySessionsIndexRoute,
@@ -1176,7 +1702,29 @@ function WorkspaceIndexRedirect() {
 
 function WorkspaceShell() {
   const { workspaceId } = workspaceRoute.useParams();
+  // Once a signed-in workspace is up, fetch the chat's code in the background,
+  // so opening a chat from the list doesn't wait for it.
+  useEffect(() => whenIdle(() => preloadPage(LazySessionRoute)), []);
   return <LazyWorkspaceShellRoute workspaceId={workspaceId} />;
+}
+
+/** Start loading a lazy page's code; a failure loads (and reports) on its first visit. */
+function preloadPage(page: { preload?: (() => unknown) | undefined }): void {
+  try {
+    void Promise.resolve(page.preload?.()).catch(() => undefined);
+  } catch {
+    // As above.
+  }
+}
+
+/** Run `work` once the browser is idle (within 3 s); returns a cancel. */
+function whenIdle(work: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(work, { timeout: 3_000 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const timer = window.setTimeout(work, 1_500);
+  return () => window.clearTimeout(timer);
 }
 
 function SessionsIndex() {
@@ -1219,6 +1767,11 @@ function Secrets() {
       owner={owner}
     />
   );
+}
+
+function ToolApproval() {
+  const { workspaceId } = workspaceToolApprovalRoute.useParams();
+  return <LazyToolApprovalRoute workspaceId={workspaceId} />;
 }
 
 function Rigs() {
@@ -1280,9 +1833,14 @@ function CapabilitiesLegacyRedirect() {
 
 function Capabilities() {
   const { workspaceId } = workspaceCapabilitiesRoute.useParams();
-  const { section } = workspaceCapabilitiesRoute.useSearch();
+  const { section, kind } = workspaceCapabilitiesRoute.useSearch();
   return (
-    <LazyCapabilitiesRoute key={workspaceId} workspaceId={workspaceId} initialSection={section} />
+    <LazyCapabilitiesRoute
+      key={workspaceId}
+      workspaceId={workspaceId}
+      initialSection={section}
+      readyMadeKind={kind}
+    />
   );
 }
 
@@ -1301,13 +1859,52 @@ function Automations() {
 
 function AutomationNew() {
   const { workspaceId } = workspaceAutomationNewRoute.useParams();
-  const { template, from, sourceSessionId, source } = workspaceAutomationNewRoute.useSearch();
+  const {
+    template,
+    from,
+    sourceSessionId,
+    source,
+    agent,
+    agentTrigger,
+    agentCommonTrigger,
+    returnTo,
+  } = workspaceAutomationNewRoute.useSearch();
+  const agentTriggerStart = useLocation({
+    select: (location) => agentTriggerStartOf(location.state.agentTriggerStart),
+  });
   return (
     <LazyAutomationFormRoute
       workspaceId={workspaceId}
-      mode={{ kind: "create", template, from, sourceSessionId, eventSourceId: source }}
+      mode={{
+        kind: "create",
+        template,
+        from,
+        sourceSessionId,
+        eventSourceId: source,
+        agentId: agent,
+        agentTrigger,
+        agentCommonTrigger,
+        returnTo,
+        ...(agent && agentTriggerStart ? { agentTriggerStart } : {}),
+      }}
     />
   );
+}
+
+/** Add trigger's note and chat choice from history state, when well formed. */
+function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { note, chat } = value as { note?: unknown; chat?: unknown };
+  const mode = (chat as { mode?: unknown } | null | undefined)?.mode;
+  const sessionId = (chat as { sessionId?: unknown } | null | undefined)?.sessionId;
+  return {
+    ...(typeof note === "string" && note.trim() ? { note } : {}),
+    ...(mode === "new_session_per_run" || mode === "reusable_session"
+      ? { chat: { mode } }
+      : mode === "existing_session" && typeof sessionId === "string"
+        ? { chat: { mode, sessionId } }
+        : {}),
+  };
 }
 
 function EventSources() {
@@ -1331,9 +1928,68 @@ function AutomationTemplates() {
   return <LazyAutomationTemplatesRoute workspaceId={workspaceId} />;
 }
 
-function BotTemplates() {
+function Agents() {
+  const { workspaceId } = workspaceAgentsRoute.useParams();
+  return <LazyAgentsRoute workspaceId={workspaceId} />;
+}
+
+function GetStarted() {
+  const { workspaceId } = workspaceGetStartedRoute.useParams();
+  const { setup, step } = workspaceGetStartedRoute.useSearch();
+  return <LazyGetStartedRoute workspaceId={workspaceId} setup={setup} step={step} />;
+}
+
+function Enable() {
+  const { workspaceId } = workspaceEnableRoute.useParams();
+  const search = workspaceEnableRoute.useSearch();
+  return <LazyEnableRoute workspaceId={workspaceId} search={search} />;
+}
+
+function AgentNew() {
+  const { workspaceId } = workspaceAgentNewRoute.useParams();
+  const { sourceSessionId } = workspaceAgentNewRoute.useSearch();
+  return <LazyNewAgentRoute workspaceId={workspaceId} sourceSessionId={sourceSessionId} />;
+}
+
+function AgentDetail() {
+  const { workspaceId, agentId } = workspaceAgentDetailRoute.useParams();
+  return <LazyAgentRoute workspaceId={workspaceId} agentId={agentId} />;
+}
+
+function AgentEdit() {
+  const { workspaceId, agentId } = workspaceAgentEditRoute.useParams();
+  return <LazyEditAgentRoute workspaceId={workspaceId} agentId={agentId} />;
+}
+
+function AgentSettings() {
+  const { workspaceId, agentId } = workspaceAgentSettingsRoute.useParams();
+  return <LazyAgentSettingsRoute workspaceId={workspaceId} agentId={agentId} />;
+}
+
+function ReadyMadeAgent() {
+  const { workspaceId, templateKey } = workspaceReadyMadeAgentRoute.useParams();
+  return <LazyReadyMadeAgentRoute workspaceId={workspaceId} templateKey={templateKey} />;
+}
+
+function AgentIntro() {
+  const { workspaceId, agentId, connectionId } = workspaceAgentIntroRoute.useParams();
+  return (
+    <LazyAgentSlackIntroRoute
+      workspaceId={workspaceId}
+      agentId={agentId}
+      connectionId={connectionId}
+    />
+  );
+}
+
+function BotTemplatesRedirect() {
   const { workspaceId } = workspaceBotTemplatesRoute.useParams();
-  return <LazyBotTemplatesRoute workspaceId={workspaceId} />;
+  return <Navigate to="/workspaces/$workspaceId/agents" params={{ workspaceId }} replace />;
+}
+
+function LegacyReadOnlyChatsRedirect() {
+  const { workspaceId } = workspaceLegacyReadOnlyChatsRoute.useParams();
+  return <Navigate to="/workspaces/$workspaceId/archived" params={{ workspaceId }} replace />;
 }
 
 function LegacySchedulesRedirect() {
@@ -1463,7 +2119,9 @@ function WorkspaceSettings() {
       workspaceId={workspaceId}
       section={section ?? "general"}
       generalView={
-        (section ?? "general") === "general" && view === "agent-defaults" ? view : undefined
+        (section ?? "general") === "general" && (view === "agent-defaults" || view === "meetings")
+          ? view
+          : undefined
       }
       apiKey={key}
       developer={
@@ -1494,6 +2152,23 @@ function Artifacts() {
   const { fromSession } = workspaceArtifactsRoute.useSearch();
   return <LazyArtifactsRoute workspaceId={workspaceId} fromSession={fromSession} />;
 }
+function Apps() {
+  const { workspaceId } = workspaceAppsRoute.useParams();
+  const { fromSession } = workspaceAppsRoute.useSearch();
+  const navigate = workspaceAppsRoute.useNavigate();
+  // A ready-made app is added on its Enable page, the one place to add it.
+  return (
+    <LazyAppsRoute
+      workspaceId={workspaceId}
+      fromSession={fromSession}
+      onChooseReadyMade={(templateKey) =>
+        void navigate({
+          href: enableHref(workspaceId, { kind: "app", templateKey }, undefined, { fromSession }),
+        })
+      }
+    />
+  );
+}
 function IdentityLink() {
   const { linkId } = identityLinkRoute.useParams();
   const { organization } = identityLinkRoute.useSearch();
@@ -1518,14 +2193,59 @@ function SiteViewPage() {
       startNew={search.new === true}
       page={search.page}
       artifactsReturn={siteViewArtifactsReturn(search)}
+      connect={search.connect}
+      publishing={search.publishing === true}
     />
   );
+}
+
+function AppPageOutlet() {
+  return null;
+}
+
+function SidebarCustomize() {
+  const { workspaceId } = workspaceSidebarRoute.useParams();
+  return <LazySidebarCustomizeRoute workspaceId={workspaceId} />;
 }
 
 function EditableArtifact() {
   const params = workspaceEditableArtifactRoute.useParams();
   const { fromSession } = workspaceEditableArtifactRoute.useSearch();
   return <LazyEditableArtifactRoute {...params} fromSession={fromSession} />;
+}
+
+function NativeSiteView() {
+  const { workspaceId, siteId } = nativeSiteViewRoute.useParams();
+  const { page } = nativeSiteViewRoute.useSearch();
+  return (
+    <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
+      <LazySiteViewRoute
+        key={`${workspaceId}:${siteId}`}
+        workspaceId={workspaceId}
+        siteId={siteId}
+        page={page}
+        embedded
+      />
+    </div>
+  );
+}
+
+function NativeEditableArtifactView() {
+  const params = nativeEditableArtifactViewRoute.useParams();
+  return (
+    <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
+      <LazyEditableArtifactRoute {...params} embedded presentationDisplay="slides" />
+    </div>
+  );
+}
+
+function NativeRetainedFileView() {
+  const params = nativeRetainedFileViewRoute.useParams();
+  return (
+    <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
+      <LazyRetainedFileView {...params} />
+    </div>
+  );
 }
 
 function RetainedArtifact() {
@@ -1549,7 +2269,9 @@ function Organization() {
     workspace,
     webhook,
     agent,
+    issuer,
     serviceAccount,
+    connector,
     from,
     fromLabel,
   } = workspaceOrganizationRoute.useSearch();
@@ -1574,6 +2296,12 @@ function Organization() {
           : undefined
       }
       connectedAgent={page === "agents" ? agent : undefined}
+      autoConnectIssuer={page === "agents" ? issuer : undefined}
+      connectors={
+        page === "integrations"
+          ? connectorLocation({ connector, view: parseConnectorView(view) })
+          : undefined
+      }
       person={person}
       invitation={invitation}
       workspace={workspace}
@@ -1620,6 +2348,11 @@ function Device() {
 function NativeSignIn() {
   const search = nativeSignInRoute.useSearch();
   return <LazyNativeSignInRoute search={search} />;
+}
+
+function ConsoleSignIn() {
+  const search = consoleSignInRoute.useSearch();
+  return <LazyConsoleSignInRoute search={search} />;
 }
 
 function SiteAuthorize() {

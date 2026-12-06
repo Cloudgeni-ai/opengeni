@@ -6,6 +6,34 @@ icon: "server"
 
 Opengeni is Apache-2.0: the API, web app, workers, Helm chart, and reference Terraform are all open source.
 
+## Use your deployment for typed decisions
+
+Your API key also works for stateless judgments without creating a chat.
+Configure your existing decision model on the API server. Calls require
+`sessions:create` in the target workspace and honor its inference residency.
+
+```ts
+const decision = await client.decide(platformWorkspaceId, {
+  tenantLabel: "customer-42", // reporting only, never the payer
+  input: "Please send the invoice.",
+  questions: {
+    billing: { type: "predicate", instructions: "Is this about billing?" },
+  },
+});
+const answer = decision.answers.billing;
+if (answer.type === "predicate") console.log(answer.probability);
+else console.log(answer.reason); // typed refusal
+```
+
+`POST /v1/workspaces/{id}/decisions` uses the deployment's configured model,
+not a caller-selected model or credential. It supports predicates, choices and
+scores with typed refusals. The deployment pays its provider directly; calls
+neither consume nor consult customer agent allowances. Use one platform
+workspace and the optional tenant label for per-customer cost reporting.
+Usage and provider-cost receipts are written after the response; unknown costs
+remain unknown. Abrupt API-process loss before persistence can lose a queued
+receipt; normal shutdown drains it and database failures retry without inference.
+
 ## What you run
 
 | Component                      | Role                                                                               |
@@ -36,6 +64,26 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
+The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters. They don't fit on one small machine: on a 4 CPU, 8 GB node they request almost all of it before Postgres and Temporal start, and agents stall under load.
+
+To try Opengeni on one machine, start from `values.single-node.example.yaml` in the same chart. It runs Postgres, Temporal, NATS, and object storage beside one replica of each Opengeni process, with no per-pod CPU or memory caps, so agents can use the whole machine. Follow [Single-machine Kubernetes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#single-machine-kubernetes): it needs a checkout of the repository and Bun to generate the Secrets, then installs in two steps.
+
+For a small team on a cluster, or with managed Postgres, Temporal, NATS, and object storage, use the small profile. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
+
+```bash
+helm pull "$OPENGENI_CHART_OCI" --version "$OPENGENI_VERSION" \
+  --untar --untardir "opengeni-$OPENGENI_VERSION"
+
+helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni \
+  --create-namespace \
+  --version "$OPENGENI_VERSION" \
+  -f "opengeni-$OPENGENI_VERSION/opengeni/values.small.yaml" \
+  --set secret.existingSecret=opengeni-runtime
+```
+
+Pass the profile on every upgrade, first, before your own values files; anything your values set (replicas, disruption budgets, autoscaling) overrides it.
+
 ## Reference infrastructure
 
 Terraform for Azure, AWS, and GCP lives under `deploy/terraform`. List the deployment profiles and plan one:
@@ -61,9 +109,30 @@ Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_S
 
 ## Credit coupons
 
-With Stripe billing enabled, customers redeem promotion codes in the console. You create and manage the codes in your own Stripe account. Scoped offers redeem their fixed credit amount through a $0 checkout; customers buy additional credits separately. Set `OPENGENI_WEB_BASE_URL` if the console and API use different origins.
+With Stripe billing enabled, customers redeem promotion codes in the console. You create and manage the codes in your own Stripe account. Scoped offers redeem their fixed credit amount through a $0 checkout; customers buy additional credits separately. Plan checkout also takes a code, but only one whose Stripe coupon is restricted to that plan's product; see [subscription promotion codes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/subscription-plans.md#promotion-codes). Set `OPENGENI_WEB_BASE_URL` if the console and API use different origins.
 
 Signup and coupon credits can share an editable model list, with overrides per offer. The model picker shows which credits a model uses and marks models the remaining credits do not cover; billing shows the models each grant covers. Operators can update that coverage for existing promotional balances without restarting services. Follow the [promotional credit setup](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/scoped-promotional-credits.md) for activation and the policy command.
+
+## Connected subscriptions over the API
+
+By default, connected AI subscriptions (Claude, Codex, SuperGrok) serve only work in the Opengeni apps. API requests, including organization access keys and embedded products, that select one get `403` with `subscription_api_unavailable`, and API model lists and defaults leave subscriptions out.
+
+If you run your own deployment and own the subscriptions you connect, you can let API work use them: set `OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED=true` on the API and worker processes (with Helm, under `config`). It applies to the whole deployment, and API callers cannot change it. Agent turns, goals, schedules, stateless model calls, transcription, realtime voice, titles, model lists and defaults then treat API work like app work. Paid-plan requirements still apply where credit billing is on.
+
+<Note>
+  You are responsible for complying with your model provider's terms when you use a subscription
+  this way.
+</Note>
+
+## Connect a local model (Ollama, LM Studio)
+
+Opengeni can use a model server on the same computer or your own network. Opengeni's API and workers call it, not your browser.
+
+When you run Opengeni locally (`bun run dev`, Docker Desktop, or the single-machine Kubernetes profile), enter the model server's `localhost` URL: in **Organization settings → Models → Connect provider → Custom endpoint**, enter the base URL, such as `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio, and the model ID it lists. Leave the API key empty unless your server asks for one. With `bun run dev` and Docker Desktop that's all; the single-machine profile also needs the server to listen beyond `localhost`, as below.
+
+When Opengeni runs in a container, `localhost` in a model URL still reaches your computer when nothing answers inside the container (or right away on Opengeni's own ports, such as 8000): the single-machine profile calls the node's address, Docker calls `host.docker.internal` and Podman `host.containers.internal`. With Docker Desktop that reaches a server listening only on `localhost`. Otherwise (the single-machine profile, or Docker Engine on Linux with `extra_hosts: ["host.docker.internal:host-gateway"]`) the server must also listen on your computer's other addresses: set `OLLAMA_HOST=0.0.0.0` for Ollama, or turn on serving on the local network in LM Studio (your firewall then decides who else can reach it). If it doesn't, or Docker can't find your computer, connecting says what to change.
+
+The single-machine profile does this with `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"` under `config`. Other deployments accept only public HTTPS model URLs, as hosted Opengeni does; set it to `true` on the API and worker processes to use a model server on your network there. Only model endpoints can then use `http` and private, LAN and localhost addresses (link-local and cloud metadata addresses stay blocked). Anyone who can add a model connection can then point Opengeni's servers at those addresses, including services inside your cluster, so turn it on only where you trust them, and set it to `"false"` in the single-machine profile if you don't. To have a localhost model URL reach a specific address, set `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` to a hostname or IP.
 
 ## Before you expose it
 

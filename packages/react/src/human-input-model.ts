@@ -92,10 +92,24 @@ export type HumanInputFormMessages = {
   secretUndo: string;
   secretSaveTo: string;
   secretSaveToOptions: Record<HumanInputSecretSaveTo, string>;
+  /** One line under each Save to choice: who can use the value. */
+  secretSaveToDescriptions: Record<HumanInputSecretSaveTo, string>;
+  /** Tag on the Save to choice the agent asked for. */
+  secretSaveToRequested: string;
+  /**
+   * The card's site line: whose credentials go here. `site` is the host of
+   * the question's `website` ("example.com"); `login` is true for login items.
+   */
+  secretForSite: (site: string, login: boolean) => string;
   /** One line under Save to: where the value goes. `vault` is the agent's named vault, if any. */
   secretVaultHint: (saveTo: HumanInputSecretSaveTo, vault: string | null) => string;
   /** The requested Save to is not allowed for this person. */
   secretSaveToDowngraded: (
+    requested: HumanInputSecretSaveTo,
+    actual: HumanInputSecretSaveTo,
+  ) => string;
+  /** The person picked a Save to other than the one the agent asked for. */
+  secretSaveToChanged: (
     requested: HumanInputSecretSaveTo,
     actual: HumanInputSecretSaveTo,
   ) => string;
@@ -151,6 +165,16 @@ export const defaultHumanInputFormMessages = (t: OpenGeniText): HumanInputFormMe
     task: t("humanInputModel.thisTask2"),
     workspace: t("humanInputModel.thisWorkspace2"),
   },
+  secretSaveToDescriptions: {
+    user: t("humanInputModel.onlyMeDescription"),
+    task: t("humanInputModel.thisTaskDescription"),
+    workspace: t("humanInputModel.thisWorkspaceDescription"),
+  },
+  secretSaveToRequested: t("humanInputModel.saveToRequested"),
+  secretForSite: (site, login) =>
+    login
+      ? t("humanInputModel.yourLoginForSite", { site })
+      : t("humanInputModel.forSite", { site }),
   secretVaultHint: (saveTo, vault) =>
     vault
       ? t("humanInputModel.savesToTheVaultVault", { vault })
@@ -160,10 +184,9 @@ export const defaultHumanInputFormMessages = (t: OpenGeniText): HumanInputFormMe
           ? t("humanInputModel.savesToThisTask")
           : t("humanInputModel.savesToTheWorkspaceVault"),
   secretSaveToDowngraded: (requested, actual) =>
-    t("humanInputModel.youCanTSaveTo", {
-      requested: SAVE_TO_IN_SENTENCE(t)[requested],
-      actual: SAVE_TO_IN_SENTENCE(t)[actual],
-    }),
+    secretSaveToChangeText(t, { requested, actual, reason: "unavailable" }),
+  secretSaveToChanged: (requested, actual) =>
+    secretSaveToChangeText(t, { requested, actual, reason: "chosen" }),
   secretLooksLike: (example) => t("humanInputModel.looksLikeExample", { example }),
   secretPatternWarning: (looksLike) =>
     looksLike
@@ -290,22 +313,56 @@ export const SECRET_SAVE_TO_ORDER: readonly HumanInputSecretSaveTo[] = [
   "workspace",
 ];
 
-export type SecretAutocomplete = "current-password" | "new-password" | "one-time-code" | "off";
+export type SecretAutocomplete = "new-password" | "one-time-code" | "off";
 
 /**
- * The `autocomplete` token for the secret input. The contract defaults
- * `autocomplete` to "current-password", so that value is treated as "not
- * chosen": a TOTP field asks for a one-time code, and a field the person may
- * generate is a new password (password managers offer to create and save it).
+ * The `autocomplete` token for the secret input. The card is a page of the
+ * app that shows it, not of the site the secret is for, so a password
+ * manager that fills "current-password" offers the app's own saved login.
+ * A concealed value is therefore always "new-password" (browsers never fill
+ * a stored password there), a TOTP field asks for a one-time code, and
+ * anything that is no website password is "off".
  */
 export function secretAutocomplete(spec: HumanInputSecretSpec): SecretAutocomplete {
-  if (spec.autocomplete && spec.autocomplete !== "current-password") return spec.autocomplete;
-  if (spec.fieldKind === "totp") return "one-time-code";
+  if (spec.autocomplete === "one-time-code" || spec.fieldKind === "totp") return "one-time-code";
+  if (spec.autocomplete === "off") return "off";
   // Card numbers, ID numbers and private keys are no website password.
   if (spec.itemType === "card" || spec.itemType === "identity" || spec.itemType === "ssh_key")
     return "off";
-  if (spec.allowGenerate || spec.generate) return "new-password";
-  return "current-password";
+  if (spec.fieldKind === "text") return "off";
+  return "new-password";
+}
+
+/**
+ * Opt-outs for password-manager extensions on every card field, so none of
+ * them offers or fills the app's own saved login (1Password, LastPass,
+ * Bitwarden, Dashlane, Proton Pass). The person can still type or paste.
+ */
+export const SECRET_AUTOFILL_OPT_OUT = {
+  "data-1p-ignore": "true",
+  "data-lpignore": "true",
+  "data-bwignore": "true",
+  "data-form-type": "other",
+  "data-protonpass-ignore": "true",
+} as const;
+
+/**
+ * The site the secret is for, from the question's `website`: its host without
+ * a leading "www." ("https://www.example.com/login" → "example.com"), or null
+ * when there is no usable web address.
+ */
+export function secretWebsiteHost(spec: Pick<HumanInputSecretSpec, "website">): string | null {
+  const raw = spec.website?.trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//iu.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname.replace(/^www\./iu, "");
+  return host.includes(".") || host === "localhost" ? host : null;
 }
 
 /** Digits keyboard on phones for one-time codes. */
@@ -335,15 +392,49 @@ export function secretCanGenerate(spec: HumanInputSecretSpec): boolean {
 
 /** The input's label: "Password", "API key", "One-time code", or the field name. */
 export function secretFieldLabel(t: OpenGeniText, spec: HumanInputSecretSpec): string {
-  const field = spec.field?.trim() || "password";
-  if (spec.fieldKind === "totp" && field.toLowerCase() === "password")
-    return t("humanInputModel.oneTimeCode");
-  if (spec.itemType === "api_key" && field.toLowerCase() === "password")
-    return t("humanInputModel.apiKey");
-  if (spec.itemType === "note" && field.toLowerCase() === "password")
-    return t("humanInputModel.note");
-  const words = field.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  const field = spec.field?.trim() ? spec.field : "password";
+  switch (
+    field
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, " ")
+  ) {
+    case "password":
+      if (spec.fieldKind === "totp") return t("humanInputModel.oneTimeCode");
+      if (spec.itemType === "api_key") return t("humanInputModel.apiKey");
+      if (spec.itemType === "note") return t("humanInputModel.note");
+      return t("humanInputModel.password");
+    case "username":
+    case "user name":
+      return t("humanInputModel.username");
+    case "otp":
+    case "totp":
+    case "one time code":
+    case "one time password":
+    case "verification code":
+      return t("humanInputModel.oneTimeCode");
+    case "apikey":
+    case "api key":
+      return t("humanInputModel.apiKey");
+    case "pin":
+      return t("humanInputModel.pin");
+    case "token":
+      return t("humanInputModel.token");
+    case "access token":
+      return t("humanInputModel.accessToken");
+    case "client id":
+      return t("humanInputModel.clientId");
+    case "client secret":
+      return t("humanInputModel.clientSecret");
+    default:
+      return field;
+  }
+}
+
+/** Translate the standard paired username label, not a prompt written by the agent. */
+export function secretUsernameLabel(t: OpenGeniText, prompt: string): string {
+  const name = prompt.trim().toLowerCase();
+  return name === "username" || name === "user name" ? t("humanInputModel.username") : prompt;
 }
 
 export type SecretSaveToChoice = {
@@ -356,6 +447,40 @@ export type SecretSaveToChoice = {
   /** Allowed choices in display order. */
   options: HumanInputSecretSaveTo[];
 };
+
+/**
+ * Where the card will save, when that is not where the agent asked:
+ * `unavailable` when the person can't save there, `chosen` when they picked
+ * another target. Null when it saves where the agent asked.
+ */
+export type SecretSaveToChange = {
+  requested: HumanInputSecretSaveTo;
+  actual: HumanInputSecretSaveTo;
+  reason: "unavailable" | "chosen";
+};
+
+export function secretSaveToChange(
+  choice: SecretSaveToChoice,
+  saveTo: HumanInputSecretSaveTo,
+): SecretSaveToChange | null {
+  if (saveTo === choice.requested) return null;
+  return {
+    requested: choice.requested,
+    actual: saveTo,
+    reason: choice.downgraded ? "unavailable" : "chosen",
+  };
+}
+
+/** The card's note for a changed Save to, shared by the web and native cards. */
+export function secretSaveToChangeText(t: OpenGeniText, change: SecretSaveToChange): string {
+  const names = SAVE_TO_IN_SENTENCE(t);
+  return t(
+    change.reason === "unavailable"
+      ? "humanInputModel.youCanTSaveTo"
+      : "humanInputModel.agentSuggestedSaveTo",
+    { requested: names[change.requested], actual: names[change.actual] },
+  );
+}
 
 /**
  * Filter Save to by what this person may write. A request that is not allowed
@@ -445,5 +570,14 @@ export function secretAnswerLabel(
   messageOverrides: Partial<HumanInputFormMessages> = {},
 ): string {
   const messages = { ...defaultHumanInputFormMessages(t), ...messageOverrides };
-  return messages.secretSaved(result.vaultName, result.itemName);
+  const { saveTo, vaultName, itemName } = result;
+  const displayName =
+    saveTo === "task" && vaultName === "Task"
+      ? t("humanInputModel.taskVaultName")
+      : saveTo === "user" && vaultName === "Private"
+        ? t("humanInputModel.privateVaultName")
+        : saveTo === "workspace" && vaultName === "Shared"
+          ? t("humanInputModel.sharedVaultName")
+          : vaultName;
+  return messages.secretSaved(displayName, itemName);
 }

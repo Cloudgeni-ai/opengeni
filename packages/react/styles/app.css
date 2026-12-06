@@ -53,8 +53,9 @@
   --color-brand-strong: var(--og-color-accent-deep);
   --color-brand-fg: var(--og-color-accent-fg);
 
-  /* The filled primary action ("teal wash"). `primary` is the button only;
-     brand stays the neutral mark for icons, links, focus and selection. */
+  /* The filled primary action (solid ink in light, near-white in dark).
+     `primary` is the button only; brand stays the neutral mark for icons,
+     links, focus and selection. */
   --color-primary: var(--og-color-primary);
   --color-primary-foreground: var(--og-color-primary-fg);
   --color-primary-border: var(--og-color-primary-border);
@@ -193,24 +194,17 @@
   background-image: linear-gradient(var(--color-hover), var(--color-hover));
 }
 
-/* Rail glow: a soft teal wash from the top-left and a peach wash from the
-   bottom-right over the rail color. Used by the main rail and the settings
-   rail; layered so a rail's own background utilities can still override it. */
+/* The rail surface and the signed-out page surface. Both are solid: no
+   gradients or washes anywhere (DESIGN.md "Tokens"). The class names stay
+   for existing markup; layered so a rail's own background utilities can
+   still override them. */
 @layer components {
   .og-rail-glow {
-    background:
-      radial-gradient(ellipse 130% 45% at 0 0, var(--og-glow-teal), transparent 85%),
-      radial-gradient(ellipse 140% 45% at 100% 100%, var(--og-glow-peach), transparent 85%),
-      var(--og-color-bg);
+    background: var(--og-color-bg);
   }
 
-  /* The signed-out pages: the same two washes along the left edge of the
-     canvas. */
   .og-page-glow {
-    background:
-      radial-gradient(ellipse 42% 70% at 0 20%, var(--og-glow-teal), transparent 95%),
-      radial-gradient(ellipse 42% 65% at 0 100%, var(--og-glow-peach), transparent 95%),
-      var(--og-color-canvas);
+    background: var(--og-color-canvas);
   }
 }
 
@@ -233,7 +227,7 @@
    utilities must beat these element-level defaults. */
 @layer base {
   ::selection {
-    background: color-mix(in oklch, var(--color-brand) 45%, transparent);
+    background: var(--og-color-text-selection);
     color: var(--color-fg);
   }
 
@@ -352,6 +346,18 @@
    remains readable. */
 .toaster [data-sonner-toast] > * {
   transition: none;
+}
+
+/* An unexpected failure's "Copy details" (lib/toast) is a quiet text action,
+   not the toast's call to action. */
+.toaster [data-sonner-toast] [data-button].og-toast-details {
+  background: transparent;
+  color: var(--og-color-fg-muted);
+  padding-inline: 4px;
+}
+.toaster [data-sonner-toast] [data-button].og-toast-details:hover {
+  color: var(--og-color-fg);
+  text-decoration: underline;
 }
 
 /* A theme flip swaps every token at once; no control animates through the
@@ -501,14 +507,3 @@
 .skills-panel .skill-list-row:hover, .skills-panel .skill-list-row[aria-expanded="true"] { background:var(--color-surface-2,var(--color-surface)); border:0; box-shadow:none; }
 .skills-panel .skill-list-row:focus-visible { outline:2px solid var(--color-brand); outline-offset:2px; }
 @media (max-width:640px) { .skills-panel .skill-list { grid-template-columns:minmax(0,1fr); } }
-
-/* All-results boundaries; tab-specific layouts keep their own spacing. */
-.capability-search-section {
-  margin-top: 28px;
-  padding-top: 24px;
-  border-top: 1px solid var(--color-border);
-}
-.capability-search-section > .og-plugin-discovery,
-.capability-search-section > section {
-  margin-top: 0;
-}

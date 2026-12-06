@@ -44,7 +44,7 @@ describe("public repository hygiene", () => {
       ).toBe(true);
     }
     const contacts = [...source.matchAll(/\b[\w.+-]+@gmail\.com\b/g)];
-    expect(contacts).toHaveLength(4);
+    expect(contacts).toHaveLength(5);
     for (const [contact] of contacts) {
       const altered = source.replace(contact, `x${contact.slice(1)}`);
       expect(Buffer.byteLength(altered, "utf8")).toBe(Buffer.byteLength(source, "utf8"));
@@ -100,6 +100,36 @@ describe("public repository hygiene", () => {
       expect(altered.map((finding) => finding.reason)).toContain("personal email address");
       expect(altered.map((finding) => finding.reason)).toContain("retired milestone label");
     }
+  });
+
+  test("SVG path data never reads as a retired label, but SVG text still does", () => {
+    const label = ["M", "12"].join("");
+    const file = "data/catalog/logos/example.svg";
+    const drawn = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${label} 5.5h3"/><polygon points='${label} 1 2 3'/></svg>`;
+    expect(auditPublicText(file, drawn)).toEqual([]);
+    for (const text of [
+      `<svg><title>${label}</title></svg>`,
+      `<svg><path id="${label}" d="M1 2"/></svg>`,
+    ]) {
+      expect(auditPublicText(file, text).map((finding) => finding.reason)).toEqual([
+        "retired milestone label",
+      ]);
+    }
+    // Only SVG files: the same attribute in source text is still checked.
+    expect(auditPublicText("apps/web/src/icon.tsx", drawn).map((f) => f.reason)).toEqual(
+      Array(2).fill("retired milestone label"),
+    );
+  });
+
+  test("Android vector drawable path data never reads as a retired label", () => {
+    const label = ["M", "12"].join("");
+    const drawn = `<vector><path android:pathData="${label},9c-1.6,0 -3,0.2z" /></vector>`;
+    expect(auditPublicText("android/src/main/res/drawable/end.xml", drawn)).toEqual([]);
+    // Other XML, and drawable text outside path data, are still checked.
+    expect(auditPublicText("android/src/main/res/values/strings.xml", drawn)).toHaveLength(1);
+    expect(
+      auditPublicText("android/src/main/res/drawable/end.xml", `<!-- ${label} -->${drawn}`),
+    ).toHaveLength(1);
   });
 
   test("only exempts the reviewed upstream Rust field primitive", () => {
@@ -175,6 +205,15 @@ describe("public repository hygiene", () => {
         "const roots = ['/home/user/repo', '/Users/runner/repo']; const email = 'user@example.com'; const device = 'dev-desktop';",
       ),
     ).toEqual([]);
+  });
+
+  test("allows the image's bun account only as an exact home segment", () => {
+    expect(auditPublicText("Dockerfile", "WORKDIR /home/bun/app")).toEqual([]);
+    for (const account of ["bunny", "bun-dev"]) {
+      expect(
+        auditPublicText("Dockerfile", ["/home/", account, "/app"].join("")).map((f) => f.reason),
+      ).toEqual(["non-generic home path"]);
+    }
   });
 
   test("treats dot segments as no account, but not names that merely start with dots", () => {

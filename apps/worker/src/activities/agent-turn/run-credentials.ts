@@ -1,10 +1,15 @@
 import { getSessionRootId } from "@opengeni/db";
 import {
+  assertTokenRepositoriesAttached,
+  attachedRepositoryResources,
+} from "./session-repository-authority";
+import {
   materializeRunCredentials,
   repositoryHasExplicitGitConnection,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
   refreshGitCredentialBindingTokenFiles,
+  gitSessionKey,
   refreshCodemodeTokenFile,
   codemodeTokenFileFromEnvironment,
   type GitCredentialTokenWriterSession,
@@ -13,6 +18,8 @@ import {
   type CodemodeTokenWriterSession,
   RunMcpCredentials,
   selectedSessionRemoteMcpTargets,
+  softRunCredentialWriteFailure,
+  type SoftSetupFailure,
 } from "@opengeni/runtime";
 import { codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
 import {
@@ -24,6 +31,7 @@ import {
   sandboxEnvironmentForRun,
   type GitHubTokenMintAuthorization,
   type MintedRunGitCredentials,
+  type MintedSandboxCodemodeToken,
 } from "../environment";
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
@@ -72,11 +80,6 @@ import type { ClaimTurnOk } from "./claim";
 import { turnCredentialRestriction } from "./credential-restriction";
 import type { GovernanceModelOk } from "./governance-model";
 import type { SandboxTurnRuntime } from "./sandbox-runtime";
-import {
-  currentAttemptSecretValues,
-  rememberAttemptCredential,
-  rememberRunCredentialMaterial,
-} from "./secret-values";
 import type {
   AttemptIdentityState,
   EventingState,
@@ -123,6 +126,35 @@ export type PrepareRunCredentialsDeps = {
   runWorkspaceMutationForSandbox: SandboxTurnRuntime["runWorkspaceMutationForSandbox"];
 };
 
+/**
+ * Write a turn's run credential files. The first write of an attempt
+ * (`initial`) into a box whose own disk is full, over quota or read-only does
+ * not fail the turn: every earlier generation and staging folder is cleared
+ * instead (deleting needs no free space), so no older credentials stay active
+ * that this turn no longer grants, and the soft failure is returned for the
+ * model's notice. A clear that also fails, a renewal write, and any other
+ * failure throw the write's error.
+ */
+export async function writeRunCredentialFilesSoftly(input: {
+  initial: boolean;
+  write: () => Promise<void>;
+  clear: () => Promise<void>;
+}): Promise<SoftSetupFailure | null> {
+  try {
+    await input.write();
+    return null;
+  } catch (error) {
+    const failure = input.initial ? softRunCredentialWriteFailure(error) : null;
+    if (!failure) throw error;
+    try {
+      await input.clear();
+    } catch {
+      throw error;
+    }
+    return failure;
+  }
+}
+
 export async function prepareRunCredentials(deps: PrepareRunCredentialsDeps) {
   return withSandboxStartupPhases(
     {
@@ -130,6 +162,7 @@ export async function prepareRunCredentials(deps: PrepareRunCredentialsDeps) {
       provider: deps.turnExecutionPolicy.providerId,
       backend: deps.activeSandboxBackend ?? deps.groupBoxBackend,
       publish: deps.eventing.publish,
+      publishInBackground: deps.eventing.publishInBackground,
     },
     (measure) => prepareRunCredentialsObserved(deps, measure),
   );
@@ -265,7 +298,6 @@ async function prepareRunCredentialsObserved(
   );
   renewals.runMcpCredentials = runMcpCredentials;
   runMcpCredentials.replace(initialRunCredentialMaterial);
-  rememberRunCredentialMaterial(currentAttemptSecretValues(), initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
   if (initialRunCredentialMaterial) {
     for (const payload of runCredentialAuthNeededPayloads(initialRunCredentialMaterial)) {
@@ -277,7 +309,14 @@ async function prepareRunCredentialsObserved(
     ? runCredentialModelNote(initialRunCredentialMaterial)
     : undefined;
   throwIfTurnOperationCancelled(cancellationSignal);
+  // Session membership is live repository authority. The first, lazy and
+  // renewed mints (every Git provider) narrow to the repositories still
+  // attached, so removing one repository mid-turn re-mints a token without
+  // it; the mint guard below fails closed if a removed repository still
+  // reaches a GitHub App token request.
+  const liveSession = { db, workspaceId: input.workspaceId, sessionId: input.sessionId };
   const authorizeGitHubTokenMint: GitHubTokenMintAuthorization = async (selection) => {
+    await assertTokenRepositoriesAttached(liveSession, selection.repositoryRefs);
     await assertGitHubTokenMintSelectionAuthorized(
       db,
       input.workspaceId,
@@ -370,17 +409,21 @@ async function prepareRunCredentialsObserved(
     codemodeTokenExpiresAt: sandboxCodemodeTokenExpiresAt,
   } = await measure("credential_mint", () =>
     waitForTurnOperation(
-      sandboxEnvironmentForRun(sandboxEnvironmentSettings, platformGitResources, {
-        skipGitHubToken: activeSandboxBackend === "selfhosted",
-        codemodeDelivery: activeSandboxBackend === "selfhosted" ? "transient_exec" : "managed_file",
-        deferGitHubToken: activeSandboxBackend !== "selfhosted" && establishPolicy === "on-demand",
-        scope: connectionScope,
-        ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-        gitCredentials: connectionCredentials?.gitCredentials,
-        personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-        authorizeGitHubTokenMint,
-        codemodeAuthority,
-      }),
+      attachedRepositoryResources(liveSession, platformGitResources).then((resources) =>
+        sandboxEnvironmentForRun(sandboxEnvironmentSettings, resources, {
+          skipGitHubToken: activeSandboxBackend === "selfhosted",
+          codemodeDelivery:
+            activeSandboxBackend === "selfhosted" ? "transient_exec" : "managed_file",
+          deferGitHubToken:
+            activeSandboxBackend !== "selfhosted" && establishPolicy === "on-demand",
+          scope: connectionScope,
+          ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+          gitCredentials: connectionCredentials?.gitCredentials,
+          personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+          authorizeGitHubTokenMint,
+          codemodeAuthority,
+        }),
+      ),
       cancellationSignal,
       undefined,
     ),
@@ -391,24 +434,17 @@ async function prepareRunCredentialsObserved(
   const sandboxEnvironment = sandboxArtifactRuntime.available
     ? { ...baseSandboxEnvironment, ...sandboxArtifactRuntime.environment }
     : baseSandboxEnvironment;
-  // Opengeni's own credentials in this attempt are masked wherever they
-  // appear in tool output or stored text (docs/secrets.md, Masking).
-  const secretValues = currentAttemptSecretValues();
-  rememberAttemptCredential(secretValues, sandboxCodemodeToken, "codemode token");
-  rememberAttemptCredential(secretValues, sandboxGitToken, "git token");
-  for (const [provider, token] of Object.entries(sandboxGitTokens ?? {})) {
-    rememberAttemptCredential(secretValues, token, `git token ${provider}`);
-  }
-  for (const binding of sandboxGitCredentialBindings ?? []) {
-    rememberAttemptCredential(secretValues, binding.token, `git token ${binding.provider}`);
-  }
 
   // One mutable in-memory bearer cell serves every Connected Machine route
   // in this attempt. SelfhostedSession snapshots it into each exact exec
   // request; it never enters the manifest, argv, filesystem, RunState, or
   // serialized session state. Managed renewal updates the same cell so a
-  // later mid-turn swap sees the fresh bearer too.
-  const codemodeTokenState = sandboxCodemodeToken ? { token: sandboxCodemodeToken } : undefined;
+  // later mid-turn swap sees the fresh bearer too. The cell always holds the
+  // newest bearer this attempt minted, with its signed expiry.
+  const codemodeTokenState =
+    sandboxCodemodeToken && sandboxCodemodeTokenExpiresAt
+      ? { token: sandboxCodemodeToken, expiresAt: sandboxCodemodeTokenExpiresAt }
+      : undefined;
   const transientCodemodeEnvironment = codemodeTokenState
     ? (): Readonly<Record<string, string>> => ({
         OPENGENI_CODEMODE_URL: codemodeWorkspaceUrl(runSettings, input.workspaceId),
@@ -446,19 +482,17 @@ async function prepareRunCredentialsObserved(
           backend: effectiveRunCredentialBackend,
         },
         async () => {
-          const minted = await mintRunGitCredentials(runSettings, platformGitResources, {
-            scope: connectionScope,
-            ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-            gitCredentials: connectionCredentials?.gitCredentials,
-            personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-            authorizeGitHubTokenMint,
-          });
-          for (const [provider, token] of Object.entries(minted?.gitTokens ?? {})) {
-            rememberAttemptCredential(secretValues, token, `git token ${provider}`);
-          }
-          for (const binding of minted?.bindings ?? []) {
-            rememberAttemptCredential(secretValues, binding.token, `git token ${binding.provider}`);
-          }
+          const minted = await mintRunGitCredentials(
+            runSettings,
+            await attachedRepositoryResources(liveSession, platformGitResources),
+            {
+              scope: connectionScope,
+              ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+              gitCredentials: connectionCredentials?.gitCredentials,
+              personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+              authorizeGitHubTokenMint,
+            },
+          );
           return minted;
         },
       ),
@@ -489,7 +523,7 @@ async function prepareRunCredentialsObserved(
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
             runSettings,
-            platformGitResources,
+            await attachedRepositoryResources(liveSession, platformGitResources),
             initialBinding.provider,
             initialBinding.credentialBindingId,
             {
@@ -502,7 +536,6 @@ async function prepareRunCredentialsObserved(
           );
           if (binding) {
             assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
-            rememberAttemptCredential(secretValues, binding.token, `git token ${binding.provider}`);
           }
           pendingBinding = binding;
           return binding
@@ -526,6 +559,9 @@ async function prepareRunCredentialsObserved(
             "gitCredentialRenewal",
             async () =>
               await refreshGitCredentialBindingTokenFiles(tokenSession, [pendingBinding!], {
+                // Renew into this chat's own directory; other chats on the
+                // box keep their own passes.
+                gitSessionKey: gitSessionKey(input.sessionId),
                 ...(eventing.toolCancellationFenceRef.current
                   ? {
                       commandRunner:
@@ -571,27 +607,63 @@ async function prepareRunCredentialsObserved(
     renewals.gitCredentialRenewals = controllers;
   };
 
-  const attachCodemodeTokenRenewal = async (
-    tokenSession?: CodemodeTokenWriterSession,
-    initialExpiresAt = sandboxCodemodeTokenExpiresAt,
-    initialSandbox?: ResumedTurnSandbox,
-  ): Promise<void> => {
-    if (!codemodeTokenState || !initialExpiresAt) return;
+  const mintCodemodeToken = async (): Promise<MintedSandboxCodemodeToken | undefined> =>
+    await mintSandboxCodemodeToken(runSettings, connectionScope, codemodeAuthority);
+  const rememberCodemodeToken = (material: MintedSandboxCodemodeToken): void => {
+    if (!codemodeTokenState) return;
+    if (material.expiresAt.getTime() < codemodeTokenState.expiresAt.getTime()) return;
+    codemodeTokenState.token = material.token;
+    codemodeTokenState.expiresAt = material.expiresAt;
+  };
+  const stopCodemodeTokenRenewal = async (): Promise<void> => {
     const previous = renewals.codemodeTokenRenewal;
     renewals.codemodeTokenRenewal = null;
     await previous?.stop();
-    if (renewals.codemodeTokenRenewalClosed) return;
+  };
 
-    const mint = async () => {
-      const material = await mintSandboxCodemodeToken(
-        runSettings,
-        connectionScope,
-        codemodeAuthority,
-      );
-      rememberAttemptCredential(secretValues, material?.token, "codemode token");
-      return material;
-    };
-    const write = async (material: NonNullable<Awaited<ReturnType<typeof mint>>>) => {
+  /**
+   * Choose the bearer a managed setup is about to write into the box's token
+   * file: the newest one this attempt holds, freshly minted when it is close
+   * to expiry. Renewal stops first so it cannot overwrite the file with a
+   * different bearer while the setup runs; the caller restarts it with
+   * `attachCodemodeTokenRenewal(session, seed, sandbox)` once the setup has
+   * written this exact bearer. Connected Machines receive the bearer per exec,
+   * never as a file, so they get no seed.
+   */
+  const prepareCodemodeTokenSeed = async (): Promise<MintedSandboxCodemodeToken | undefined> => {
+    if (!codemodeTokenState || activeSandboxBackend === "selfhosted") return undefined;
+    await stopCodemodeTokenRenewal();
+    if (codemodeTokenState.expiresAt.getTime() <= Date.now() + CODEMODE_TOKEN_EXPIRY_LEAD_MS) {
+      const fresh = await mintCodemodeToken();
+      if (!fresh) {
+        throw new Error("Codemode token mint became unavailable during sandbox setup");
+      }
+      rememberCodemodeToken(fresh);
+    }
+    return { token: codemodeTokenState.token, expiresAt: codemodeTokenState.expiresAt };
+  };
+
+  /**
+   * Keep the attempt's Codemode bearer alive for the whole attempt. `seeded` is
+   * the bearer the caller just delivered (the token file's current content for
+   * a managed box); it defaults to the one minted at attempt start, which every
+   * agent-built seed carries. Renewal replaces it before it expires.
+   */
+  const attachCodemodeTokenRenewal = async (
+    tokenSession?: CodemodeTokenWriterSession,
+    seeded: MintedSandboxCodemodeToken | undefined = sandboxCodemodeToken &&
+    sandboxCodemodeTokenExpiresAt
+      ? { token: sandboxCodemodeToken, expiresAt: sandboxCodemodeTokenExpiresAt }
+      : undefined,
+    initialSandbox?: ResumedTurnSandbox,
+  ): Promise<void> => {
+    if (!codemodeTokenState || !seeded) return;
+    await stopCodemodeTokenRenewal();
+    if (renewals.codemodeTokenRenewalClosed) return;
+    rememberCodemodeToken(seeded);
+
+    const mint = mintCodemodeToken;
+    const write = async (material: MintedSandboxCodemodeToken) => {
       if (tokenSession) {
         const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
         if (!targetSandbox) {
@@ -618,9 +690,9 @@ async function prepareRunCredentialsObserved(
             }),
         );
       }
-      codemodeTokenState.token = material.token;
+      rememberCodemodeToken(material);
     };
-    let renewalExpiresAt = initialExpiresAt;
+    let renewalExpiresAt = seeded.expiresAt;
     if (renewalExpiresAt.getTime() <= Date.now() + CODEMODE_TOKEN_EXPIRY_LEAD_MS) {
       const fresh = await mint();
       if (!fresh) {
@@ -671,12 +743,12 @@ async function prepareRunCredentialsObserved(
     credentialSession: RunCredentialCommandSession | undefined,
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
-  ): Promise<void> => {
-    if (!runCredentialResolver) return;
+  ): Promise<SoftSetupFailure | null> => {
+    if (!runCredentialResolver) return null;
     const previous = renewals.runCredentialRenewal;
     renewals.runCredentialRenewal = null;
     await previous?.stop();
-    if (renewals.runCredentialRenewalClosed) return;
+    if (renewals.runCredentialRenewalClosed) return null;
     renewals.runCredentialSession = credentialSession ?? null;
     initialMaterial = currentRunCredentialMaterial;
 
@@ -703,16 +775,19 @@ async function prepareRunCredentialsObserved(
               : undefined,
           ),
       );
-      return;
+      return null;
     }
-    if (!initialMaterial) return;
+    if (!initialMaterial) return null;
+    // The first write into a box whose own disk is full (or read-only) does
+    // not fail the turn: the model is told and can free space, and renewal
+    // writes the files again (sandbox-setup-soft-failure.ts).
+    let softFailure: SoftSetupFailure | null = null;
 
     const write = async (
       material: NormalizedRunCredentialMaterial | null,
       pruneOtherAttempts = false,
     ): Promise<void> => {
       throwIfTurnOperationCancelled(cancellationSignal);
-      rememberRunCredentialMaterial(secretValues, material);
       const applyMcpCredentials = runMcpCredentials.prepare(material);
       if (!material) {
         if (credentialSession)
@@ -732,31 +807,50 @@ async function prepareRunCredentialsObserved(
         return;
       }
 
-      if (credentialSession)
-        await runWorkspaceMutationForSandbox(
-          requireTargetSandbox(),
-          "runCredentialMaterialization",
-          async () =>
-            await materializeRunCredentials(credentialSession, material, {
-              sessionId: input.sessionId,
-              attemptId: input.attemptId,
-              executionGeneration: attempt.executionGeneration,
-              ...(pruneOtherAttempts ? { pruneOtherAttempts: true } : {}),
-              ...(!pruneOtherAttempts ? { pruneSupersededGenerations: true } : {}),
-              ...(material.authNeeded.length > 0 &&
-              Object.keys(material.environment).length === 0 &&
-              material.files.length === 0
-                ? { prunePreviousGenerations: true }
-                : {}),
-              ...(eventing.toolCancellationFenceRef.current
-                ? {
-                    commandRunner: eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
-                      eventing.toolCancellationFenceRef.current,
-                    ),
-                  }
-                : {}),
-            }),
-        );
+      if (credentialSession) {
+        const commandRunner = eventing.toolCancellationFenceRef.current
+          ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+              eventing.toolCancellationFenceRef.current,
+            )
+          : undefined;
+        const failure = await writeRunCredentialFilesSoftly({
+          initial: pruneOtherAttempts,
+          write: async () =>
+            await runWorkspaceMutationForSandbox(
+              requireTargetSandbox(),
+              "runCredentialMaterialization",
+              async () =>
+                await materializeRunCredentials(credentialSession, material, {
+                  sessionId: input.sessionId,
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration,
+                  ...(pruneOtherAttempts ? { pruneOtherAttempts: true } : {}),
+                  ...(!pruneOtherAttempts ? { pruneSupersededGenerations: true } : {}),
+                  ...(material.authNeeded.length > 0 &&
+                  Object.keys(material.environment).length === 0 &&
+                  material.files.length === 0
+                    ? { prunePreviousGenerations: true }
+                    : {}),
+                  ...(commandRunner ? { commandRunner } : {}),
+                }),
+            ),
+          clear: async () =>
+            await runWorkspaceMutationForSandbox(
+              requireTargetSandbox(),
+              "runCredentialClear",
+              async () =>
+                await clearRunCredentials(credentialSession, input.sessionId, commandRunner),
+            ),
+        });
+        if (failure) {
+          softFailure = failure;
+          observability.warn("Run credential files could not be written; the turn continues", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            cause: failure.cause.kind,
+          });
+        }
+      }
       throwIfTurnOperationCancelled(cancellationSignal);
       applyMcpCredentials();
       currentRunCredentialMaterial = material;
@@ -772,7 +866,7 @@ async function prepareRunCredentialsObserved(
     // refreshes are renewals, not fresh provisions that degrade to empty
     // auth-needed state on a provider transport failure.
     await write(initialMaterial, true);
-    if (renewals.runCredentialRenewalClosed) return;
+    if (renewals.runCredentialRenewalClosed) return softFailure;
     const controller = startRunCredentialRenewalLoop({
       initialExpiresAt: runCredentialRenewalExpiry(initialMaterial),
       resolve: async () =>
@@ -806,7 +900,7 @@ async function prepareRunCredentialsObserved(
     });
     if (renewals.runCredentialRenewalClosed) {
       await controller.stop();
-      return;
+      return softFailure;
     }
     renewals.runCredentialRenewal = controller;
     const initialExpiryMs = runCredentialRenewalExpiry(initialMaterial)?.getTime() ?? null;
@@ -814,6 +908,7 @@ async function prepareRunCredentialsObserved(
       await controller.refreshNow();
       throwIfTurnOperationCancelled(cancellationSignal);
     }
+    return softFailure;
   };
 
   // Remote MCP-only turns may never establish a sandbox. Start the same
@@ -845,6 +940,7 @@ async function prepareRunCredentialsObserved(
     initialGitCredentials,
     startRunGitCredentialsMint,
     attachGitCredentialRenewal,
+    prepareCodemodeTokenSeed,
     attachCodemodeTokenRenewal,
     attachRunCredentialRenewal,
   };

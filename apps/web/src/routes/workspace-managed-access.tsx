@@ -31,7 +31,7 @@ import {
 type ManagedRole = "viewer" | "member" | "admin";
 
 const ADMIN_ESCALATION =
-  "They'll be able to change this workspace's settings, integrations and who has access.";
+  "They'll be able to change this workspace's settings, connected tools and who has access.";
 
 function managedWorkspaceMemberLabel(member: OrganizationWorkspaceAccessMember): string {
   return member.name ?? member.email ?? member.subjectLabel ?? "Workspace member";
@@ -300,6 +300,7 @@ export function OrganizationManagedWorkspaceAccess({
         }
         consequences={[
           `They lose access to ${workspace.name} right away.`,
+          "Schedules they own here stop running. Each one says why on the Automations page.",
           `They stay in ${organizationName}, with their Personal workspace unchanged.`,
         ]}
         confirmLabel="Remove from workspace"

@@ -9,13 +9,14 @@ import {
   RotateCwIcon,
   SettingsIcon,
 } from "lucide-react";
-import { lazy, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "../../../ui/button";
 import { useWorkspacePanelOwnsExpand } from "../../../components/workspace-dock";
 import { useAppContext } from "../../app-context";
 import { EditableArtifactSurface, usePreloadAppSurface } from "../../lib/app-surfaces";
 import { ArtifactLibrary, type ArtifactPinAction } from "../artifacts/artifact-library";
+import { CopyArtifactLinkButton } from "../artifacts/copy-artifact-link";
 import { defaultArtifactFilters, filterArtifactCatalog } from "../../lib/artifact-catalog";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { cn } from "../../lib/utils";
@@ -29,7 +30,7 @@ const ArtifactDetailRoute = lazy(() =>
 );
 
 /** The panel's one expand for a Site, named for what it does. */
-const EXPAND_SITE = "Expand Site to full window";
+const EXPAND_SITE = "Expand app to full window";
 
 export type SessionEditableArtifactSummary = Readonly<{
   id: string;
@@ -124,6 +125,11 @@ export function SessionEditableArtifactsWorkspace({
     status,
   ]);
 
+  // Back from an artifact returns to where the list was scrolled.
+  const listScrollTop = useRef(0);
+  const restoreListScroll = useCallback((node: HTMLDivElement | null) => {
+    if (node && listScrollTop.current > 0) node.scrollTop = listScrollTop.current;
+  }, []);
   const artifact =
     artifacts.find((candidate) => matchesArtifact(candidate, selectedArtifactId)) ?? artifacts[0];
   const listShown = browsing && catalogItems.length > 0;
@@ -133,18 +139,24 @@ export function SessionEditableArtifactsWorkspace({
   useWorkspacePanelOwnsExpand(!listShown && artifact?.modality === "site" && !settingsOpen);
   if (listShown) {
     return (
-      <div className="@container h-full min-h-0 overflow-y-auto bg-bg p-3 text-fg">
-        <div className="mb-4 flex min-h-10 items-center justify-between gap-2">
-          <h2 className="text-sm font-medium">Session artifacts</h2>
-          <Button asChild variant="ghost" size="sm">
-            <Link
-              to="/workspaces/$workspaceId/artifacts"
-              params={{ workspaceId }}
-              search={sessionId ? { fromSession: sessionId } : {}}
-            >
-              All artifacts
-            </Link>
-          </Button>
+      <div
+        ref={restoreListScroll}
+        onScroll={(event) => {
+          listScrollTop.current = event.currentTarget.scrollTop;
+        }}
+        className="@container h-full min-h-0 overflow-y-auto bg-bg p-3 text-fg"
+      >
+        {/* The tab already names the list: one quiet way to the whole library. */}
+        <div className="-mt-1 mb-2 flex min-h-7 items-center justify-between gap-2">
+          <h2 className="sr-only">Session artifacts</h2>
+          <Link
+            to="/workspaces/$workspaceId/artifacts"
+            params={{ workspaceId }}
+            search={sessionId ? { fromSession: sessionId } : {}}
+            className="ml-auto rounded-sm px-1 text-xs text-fg-subtle transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-brand/55"
+          >
+            All artifacts
+          </Link>
         </div>
         <ArtifactLibrary
           workspaceId={workspaceId}
@@ -194,7 +206,7 @@ export function SessionEditableArtifactsWorkspace({
               ? "Opening the shared workspace."
               : failed
                 ? "The shared workspace could not be loaded."
-                : "Ask the agent to create or import a Site, image, document, spreadsheet, or presentation."}
+                : "Ask the agent to create or import an app, image, document, spreadsheet, or presentation."}
           </p>
           {failed ? (
             <Button type="button" variant="outline" size="sm" className="mt-4" onClick={onRetry}>
@@ -206,7 +218,7 @@ export function SessionEditableArtifactsWorkspace({
     );
   }
 
-  const settingsLabel = settingsOpen ? "Back to Site" : "Site settings";
+  const settingsLabel = settingsOpen ? "Back to app" : "App settings";
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-fg">
       <ArtifactViewerHeader
@@ -238,6 +250,10 @@ export function SessionEditableArtifactsWorkspace({
                 <RefreshCwIcon className="size-4" />
               </Button>
             ) : null}
+            <CopyArtifactLinkButton
+              workspaceId={workspaceId}
+              item={{ kind: artifact.modality, id: artifact.id }}
+            />
             {artifact.modality === "site" && !settingsOpen ? (
               <>
                 <Button
@@ -245,8 +261,8 @@ export function SessionEditableArtifactsWorkspace({
                   variant="ghost"
                   size="icon-sm"
                   className="shrink-0"
-                  aria-label="Reload Site"
-                  title="Reload Site"
+                  aria-label="Reload app"
+                  title="Reload app"
                   onClick={() => setSiteReload((value) => value + 1)}
                 >
                   <RotateCwIcon className="size-4" />

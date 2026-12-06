@@ -127,6 +127,12 @@ export async function beginPlanCreditSettlement(db: Database, accountId: string)
 
 export async function freePlanCreditEligible(db: Database, accountId: string): Promise<boolean> {
   return await withAccountRls(db, accountId, async (tx) => {
+    // Free issuance: the organization claims its verified card (and the
+    // person who verified it) for its Free credit (migration 1494).
+    // Transaction-local; admission and sweeps only read the claims.
+    await tx.execute(
+      sql`select pg_catalog.set_config('opengeni.free_credit_card_claim', 'on', true)`,
+    );
     const [row] = await rawRows<{ eligible: boolean }>(
       tx,
       sql`select free_plan_credit_eligible(${accountId}::uuid) as eligible`,
@@ -146,4 +152,23 @@ export async function getOrganizationPlanBalance(
     );
     return row!.plan;
   });
+}
+
+/**
+ * The organization's plan and its catalog monthly price: `null` for a
+ * custom-priced plan (Enterprise) or a plan the catalog no longer lists.
+ * Admission of the person's own subscriptions reads it.
+ */
+export async function getOrganizationPlanStanding(
+  db: Database,
+  accountId: string,
+): Promise<{ plan: BillingPlanBalance | null; monthlyPriceMicros: number | null }> {
+  const plan = await getOrganizationPlanBalance(db, accountId);
+  if (!plan) return { plan: null, monthlyPriceMicros: null };
+  const catalog = await readSubscriptionPlanCatalog(db);
+  return {
+    plan,
+    monthlyPriceMicros:
+      catalog.plans.find((entry) => entry.key === plan.key)?.monthlyPriceMicros ?? null,
+  };
 }

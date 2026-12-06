@@ -1,10 +1,11 @@
 import {
   Loader2Icon,
   PlugIcon,
+  PowerIcon,
+  PowerOffIcon,
   PuzzleIcon,
   RefreshCwIcon,
   SparklesIcon,
-  PowerOffIcon,
   TrashIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -30,7 +31,7 @@ import {
   CapabilityPage,
   OutcomeList,
   TechnicalDetails,
-} from "@/components/capabilities/capability-page";
+} from "@opengeni/react/ui/capability-page";
 import {
   ConnectorToolPermissions,
   hasConnectorToolPermissionTarget,
@@ -48,6 +49,7 @@ import {
 } from "@opengeni/react/app/components/capabilities/excel-addin-catalog-link";
 import {
   CatalogConnectedAccounts,
+  mcpDestinationConnectionError,
   type CatalogConnectedAccountsManagement,
   type CatalogConnectedAccountsProps,
 } from "./catalog-connected-accounts";
@@ -59,15 +61,20 @@ import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
+import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import {
   capabilityCategoryLabel,
   capabilityConnectPlan,
   capabilityReconnectPlan,
+  connectionAttentionLabel,
+  connectionRepair,
+  connectionRepairLabel,
   capabilitySourceLabel,
   capabilityStateChip,
   curatedSkillProvenance,
   defaultCapabilityConnectionOwnership,
   GENERIC_API_KEY_FIELD,
+  organizationConnectorTurnedOff,
   socialConnectionsForOwnership,
   type ConnectionHealth,
 } from "@opengeni/react/app/lib/capabilities";
@@ -96,6 +103,7 @@ export function CatalogItemPage({
   socialConnections,
   canManageSocial,
   canManageSkills,
+  canTurnOnOrOff,
   onAction,
   onConnectAccount,
   onRetryAuthInspection,
@@ -118,6 +126,11 @@ export function CatalogItemPage({
   socialConnections: SocialConnection[];
   canManageSocial: boolean;
   canManageSkills: boolean;
+  /**
+   * Turning an integration off for everyone in this workspace, or an
+   * organization connector back on, is integration admin work (capabilities:manage).
+   */
+  canTurnOnOrOff: boolean;
   onAction: (action: ConnectAction) => void;
   /** Sign-in connections run their short connect step (a popup flow) in a dialog. */
   onConnectAccount?: (() => void) | undefined;
@@ -133,7 +146,12 @@ export function CatalogItemPage({
   /** Per-account Reconnect / Remove / Add. Omit to show the accounts read-only. */
   accountManagement?: Pick<
     CatalogConnectedAccountsManagement,
-    "viewerSubjectId" | "canWrite" | "canRemoveOwnIn" | "canReconnectOwnIn" | "onRemove"
+    | "viewerSubjectId"
+    | "canWrite"
+    | "canRemoveOwnIn"
+    | "canReconnectOwnIn"
+    | "onRemove"
+    | "onRename"
   >;
   /** Only the person's own account can be connected here (a Personal
    * workspace, or no permission to connect a shared one): no ownership choice. */
@@ -143,6 +161,7 @@ export function CatalogItemPage({
 }) {
   const setupBlocked = !item.enabled && setupUnavailable !== undefined;
   const plan = useMemo(() => capabilityConnectPlan(item), [item]);
+  const organizationTurnedOff = organizationConnectorTurnedOff(item);
   const personalOnly = onlyMine || personalOnlyCapability(item);
   const personalWorkspace =
     workspaces?.find((workspace) => workspace.id === workspaceId)?.kind === "personal";
@@ -166,49 +185,69 @@ export function CatalogItemPage({
     ),
   ].slice(0, 4);
   const reconnect = capabilityReconnectPlan(item, health);
+  const destinationError =
+    health.state === "attention" && mcpDestinationConnectionError(health.connection);
+  const repair = connectionRepair(health);
   const missingPersonalAccount =
     item.enabled &&
     health.state === "attention" &&
     health.connection === null &&
     (personalOnly || item.connectionRef?.subjectScope === "subject");
-  const canDisconnect = item.enabled && item.kind === "mcp" && item.actions.includes("disconnect");
+  const canDisconnect =
+    canTurnOnOrOff && item.enabled && item.kind === "mcp" && item.actions.includes("disconnect");
   const addAccountOwnership = catalogAddAccountOwnership(item, personalOnly);
   const isSkill = item.kind === "skill";
   const signInFlow =
     item.kind === "mcp" && item.authKind === "oauth2" && !item.enabled && onConnectAccount;
   const keyPageUrl = item.installUrl ?? item.homepageUrl;
   const chip = capabilityStateChip(item, health);
-  const status = missingPersonalAccount
-    ? "Not connected"
-    : isSkill
-      ? item.enabled
-        ? item.metadata.updateAvailable === true
-          ? "Update available"
-          : "Installed"
-        : undefined
-      : item.surfaceType === "codex_apps"
-        ? item.runtime.available
-          ? "Connected"
-          : "Unavailable"
-        : plan.mode === "social_oauth"
-          ? socialConnections.some(
-              (connection) =>
-                connection.provider === plan.provider && connection.status === "needs_reauth",
-            )
-            ? "Needs attention"
-            : socialConnections.some(
-                  (connection) =>
-                    connection.provider === plan.provider && connection.status === "connected",
-                )
-              ? "Connected"
-              : undefined
-          : plan.mode === "fiken_api_token"
-            ? health.state === "connected"
-              ? "Connected"
-              : health.state === "attention"
-                ? "Needs attention"
-                : undefined
-            : chip.label;
+  // The same reason the catalog row shows, from the same health.
+  const status =
+    item.enabled &&
+    !isSkill &&
+    item.surfaceType !== "codex_apps" &&
+    plan.mode !== "social_oauth" &&
+    health.state === "attention" ? (
+      <StatusBadge status="needs_reconnect" variant="outline">
+        {connectionAttentionLabel(health.reason)}
+      </StatusBadge>
+    ) : missingPersonalAccount ? (
+      "Not connected"
+    ) : isSkill ? (
+      item.enabled ? (
+        item.metadata.updateAvailable === true ? (
+          "Update available"
+        ) : (
+          "Installed"
+        )
+      ) : undefined
+    ) : item.surfaceType === "codex_apps" ? (
+      item.runtime.available ? (
+        "Connected"
+      ) : (
+        "Unavailable"
+      )
+    ) : plan.mode === "social_oauth" ? (
+      socialConnections.some(
+        (connection) =>
+          connection.provider === plan.provider && connection.status === "needs_reauth",
+      ) ? (
+        "Needs attention"
+      ) : socialConnections.some(
+          (connection) =>
+            connection.provider === plan.provider && connection.status === "connected",
+        ) ? (
+        "Connected"
+      ) : undefined
+    ) : plan.mode === "fiken_api_token" ? (
+      health.state === "connected" ? (
+        "Connected"
+      ) : health.state === "attention" ? (
+        "Needs attention"
+      ) : undefined
+    ) : (
+      chip.label
+    );
   const spinner = <Loader2Icon className="animate-spin" aria-hidden="true" />;
   const socialAccounts =
     plan.mode === "social_oauth"
@@ -285,7 +324,21 @@ export function CatalogItemPage({
       </Button>
     ) : null;
   } else if (item.enabled) {
-    if (reconnect?.kind === "oauth") {
+    if (repair === "turn_on_here" && health.state === "attention" && health.connection) {
+      const account = health.connection;
+      primary = (
+        <Button
+          type="button"
+          size="sm"
+          className={buttonClass}
+          disabled={busy}
+          onClick={() => onAction({ type: "turn_on_here", item, connection: account })}
+        >
+          {busy ? spinner : <PowerIcon aria-hidden="true" />}
+          {connectionRepairLabel(repair, title)}
+        </Button>
+      );
+    } else if (reconnect?.kind === "oauth") {
       primary = (
         <Button
           type="button"
@@ -298,6 +351,9 @@ export function CatalogItemPage({
               item,
               connectionId: reconnect.connectionId,
               ownership: reconnect.ownership,
+              ...(reconnect.connectionWorkspaceId
+                ? { connectionWorkspaceId: reconnect.connectionWorkspaceId }
+                : {}),
             })
           }
         >
@@ -336,7 +392,35 @@ export function CatalogItemPage({
           Turn off for this workspace
         </DropdownMenuItem>,
       );
+    } else if (item.enabled && item.kind === "mcp" && item.canRemove === true) {
+      // A member removes a custom server they added; admins turn servers off.
+      menu.push(
+        <DropdownMenuItem
+          key="remove-server"
+          variant="destructive"
+          disabled={busy}
+          onSelect={() => onAction({ type: "remove_server", item })}
+        >
+          <TrashIcon />
+          Remove from this workspace
+        </DropdownMenuItem>,
+      );
     }
+  } else if (organizationTurnedOff) {
+    // Back on means the organization's setup again: no sign-in or key of its own.
+    primary = (
+      <Button
+        type="button"
+        size="sm"
+        className={buttonClass}
+        disabled={busy || !canTurnOnOrOff}
+        title={canTurnOnOrOff ? undefined : "Only workspace admins can turn it on."}
+        onClick={() => onAction({ type: "enable", item })}
+      >
+        {busy ? spinner : <PowerIcon aria-hidden="true" />}
+        Turn on for this workspace
+      </Button>
+    );
   } else if (signInFlow) {
     primary = (
       <Button type="button" size="sm" className={buttonClass} onClick={onConnectAccount}>
@@ -371,6 +455,21 @@ export function CatalogItemPage({
       </Button>
     );
   }
+  if (!item.enabled && !organizationTurnedOff && item.kind === "mcp" && item.canRemove === true) {
+    // A custom server that isn't on, for example one whose first Connect
+    // failed: an admin removes what is left of it.
+    menu.push(
+      <DropdownMenuItem
+        key="remove-server"
+        variant="destructive"
+        disabled={busy}
+        onSelect={() => onAction({ type: "remove_server", item })}
+      >
+        <TrashIcon />
+        Remove from this workspace
+      </DropdownMenuItem>,
+    );
+  }
 
   // --- The one section where you set it up, when setting it up needs input. ---
   const ownershipChoice =
@@ -392,7 +491,16 @@ export function CatalogItemPage({
 
   let setup: ReactNode = null;
   if (!isSkill && item.surfaceType !== "codex_apps") {
-    if (item.surfaceType === "first_party_excel_addin") {
+    if (organizationTurnedOff) {
+      setup = (
+        <DetailSection title="Turned off in this workspace">
+          <p className="m-0 max-w-prose text-sm leading-5 text-fg-muted">
+            {`Your organization added ${title} for this workspace, and it was turned off here. Turning it back on uses your organization's setup.`}
+            {canTurnOnOrOff ? "" : " Ask a workspace admin to turn it back on."}
+          </p>
+        </DetailSection>
+      );
+    } else if (item.surfaceType === "first_party_excel_addin") {
       setup = (
         <DetailSection title="Set up">
           <div className="max-w-md">
@@ -531,14 +639,20 @@ export function CatalogItemPage({
               title={
                 missingPersonalAccount
                   ? `Connect your ${title} account`
-                  : `Sign in again to keep using ${title}`
+                  : destinationError
+                    ? "Connector address unavailable"
+                    : `Sign in again to keep using ${title}`
               }
             >
               {missingPersonalAccount
                 ? "This connector is enabled for the workspace. Each person connects their own account."
-                : connectedScope === "personal"
-                  ? "Your connection stopped working."
-                  : "The workspace connection stopped working."}
+                : destinationError
+                  ? connectionAccounts?.connections?.some(({ id }) => id === health.connection?.id)
+                    ? "Check the affected account below before reconnecting."
+                    : destinationError
+                  : connectedScope === "personal"
+                    ? "Your connection stopped working."
+                    : "The workspace connection stopped working."}
             </Notice>
           </DetailSection>
         ) : null;
@@ -557,7 +671,10 @@ export function CatalogItemPage({
               submitLabel={`Connect ${title}`}
               submitIcon={null}
               busy={busy}
-              onSubmit={(headers) => onAction({ type: "api_key", item, ownership, headers })}
+              nameField
+              onSubmit={(headers, label) =>
+                onAction({ type: "api_key", item, ownership, headers, label })
+              }
             />
           </div>
         </DetailSection>
@@ -748,6 +865,7 @@ export function CatalogItemPage({
                     : {}),
                   ...(addAccountOwnership
                     ? {
+                        addOwnership: addAccountOwnership,
                         onAdd: () =>
                           onAction({
                             type: "add_oauth_account",

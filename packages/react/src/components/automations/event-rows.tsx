@@ -4,7 +4,10 @@
  */
 import { ExternalLinkIcon, RotateCcwIcon } from "lucide-react";
 
-import { EVENT_DELIVERY_BODY_RETENTION_DAYS } from "@opengeni/contracts/event-triggers";
+import {
+  EVENT_DELIVERY_BODY_RETENTION_DAYS,
+  type EventTypeNameSource,
+} from "@opengeni/contracts/event-triggers";
 import type { EventDelivery, InboundEvent, InboundEventSummary } from "@opengeni/sdk";
 
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
@@ -33,20 +36,29 @@ export function eventRowColumns(t: OpenGeniText): RowListColumn[] {
   ];
 }
 
-/** The quiet facts under an event: its type, who caused it and what it is about. */
-export function inboundEventMeta(t: OpenGeniText, event: InboundEventSummary): string[] {
-  return [eventTypeLabel(t, event.type), eventActorLabel(t, event.actor), event.subject].filter(
-    (part): part is string => Boolean(part),
-  );
+/** The quiet facts under an event: what happened, who caused it and what it is about. */
+export function inboundEventMeta(
+  t: OpenGeniText,
+  event: InboundEventSummary,
+  source?: EventTypeNameSource | null,
+): string[] {
+  return [
+    eventTypeLabel(t, event.type, source),
+    eventActorLabel(t, event.actor),
+    event.subject,
+  ].filter((part): part is string => Boolean(part));
 }
 
 /** One normalized event; expands to its data. */
 export function InboundEventRow({
   event,
+  source,
   expanded,
   onToggle,
 }: {
   event: InboundEvent;
+  /** The source it came from, whose kind names its type. */
+  source?: EventTypeNameSource | null | undefined;
   expanded: boolean;
   onToggle: () => void;
 }) {
@@ -54,7 +66,7 @@ export function InboundEventRow({
   return (
     <ListRow
       title={event.summary}
-      meta={inboundEventMeta(t, event)}
+      meta={inboundEventMeta(t, event, source)}
       status={
         event.gapBefore ? (
           <StatusBadge variant="dot" tone="attention" reason={t("automations.rows.gapReason")}>
@@ -113,6 +125,7 @@ export function InboundEventDetail({ event }: { event: InboundEvent }) {
 /** One delivery in a source's log; replay sits in its menu. */
 export function EventDeliveryRow({
   delivery,
+  source,
   canReplay,
   replaying = false,
   onReplay,
@@ -120,6 +133,8 @@ export function EventDeliveryRow({
   onToggle,
 }: {
   delivery: EventDelivery;
+  /** The source it came to, whose kind names its event types. */
+  source?: EventTypeNameSource | null | undefined;
   /** The viewer manages the source and the raw body is still kept. */
   canReplay: boolean;
   replaying?: boolean | undefined;
@@ -138,7 +153,7 @@ export function EventDeliveryRow({
   ].filter((part): part is string => Boolean(part));
   return (
     <ListRow
-      title={deliveryTitle(t, delivery)}
+      title={deliveryTitle(t, delivery, source)}
       description={delivery.reason ?? undefined}
       meta={meta}
       status={

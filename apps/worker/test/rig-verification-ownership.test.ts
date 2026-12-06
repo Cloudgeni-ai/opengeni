@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
+import { sandboxFleetLimits, sandboxPlanLimits } from "@opengeni/config";
 import type { Database, LeaseSnapshot } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import type { EstablishedSandboxSession } from "@opengeni/runtime";
 import {
+  assertRigVerificationComputeAdmitted,
   RIG_VERIFICATION_OWNERS_DISABLED_MESSAGE,
+  RigVerificationComputeUnavailableError,
   runWithOwnedRigVerificationSandbox,
   type RigVerificationActivityLifecycle,
   type RigVerificationOwnershipDependencies,
@@ -67,6 +70,8 @@ function established(instanceId = "sb-verifier"): EstablishedSandboxSession {
 type HarnessOptions = {
   ownersEnabled?: boolean;
   acquireRole?: "spawner" | "attached" | "rearmed" | "fenced";
+  /** Overrides the whole acquire result (for example a capacity fence). */
+  acquireResult?: Record<string, unknown>;
   establishErrorBeforeCreate?: Error;
   recordError?: Error;
   recordResult?: boolean;
@@ -77,6 +82,8 @@ type HarnessOptions = {
   markError?: Error;
   failError?: Error;
   controllerFactory?: RigVerificationOwnershipDependencies["createCancellationController"];
+  /** Lease groups minted for successive runs (default: always GROUP_ID). */
+  groupIds?: string[];
 };
 
 function harness(options: HarnessOptions = {}) {
@@ -85,6 +92,13 @@ function harness(options: HarnessOptions = {}) {
   const markEpochs: number[] = [];
   const failEpochs: number[] = [];
   const releaseGrace: number[] = [];
+  const establishInputs: Array<Parameters<RigVerificationOwnershipDependencies["establish"]>[2]> =
+    [];
+  const establishSettings: Array<Parameters<RigVerificationOwnershipDependencies["establish"]>[0]> =
+    [];
+  const acquireInputs: Array<Parameters<RigVerificationOwnershipDependencies["acquire"]>[1]> = [];
+  const acquiredGroups: string[] = [];
+  let uuidCalls = 0;
 
   const observability = {
     warn: (message: string, context: Record<string, unknown>) => {
@@ -110,19 +124,28 @@ function harness(options: HarnessOptions = {}) {
   })) as unknown as RigVerificationOwnershipDependencies["createCancellationController"];
 
   const dependencies = {
-    randomUUID: () => HOLDER_UUID,
+    // Each run mints its holder id, then its own lease group.
+    randomUUID: () => {
+      uuidCalls += 1;
+      if (uuidCalls % 2 === 1) return HOLDER_UUID;
+      return options.groupIds?.[uuidCalls / 2 - 1] ?? GROUP_ID;
+    },
     acquire: async (_db, input) => {
       events.push("acquire");
-      expect(input.sandboxGroupId).toBe(GROUP_ID);
+      acquireInputs.push(input);
+      acquiredGroups.push(input.sandboxGroupId);
       expect(input.image).toBe(settings.modalImageRef);
       expect(input.rigVersionId).toBe(VERSION_ID);
+      if (options.acquireResult) return { lease: snapshot(), ...options.acquireResult };
       return {
         role: options.acquireRole ?? "spawner",
         lease: snapshot(),
       };
     },
-    establish: async (_settings, _envelope, establishOptions) => {
+    establish: async (establishWith, _envelope, establishOptions) => {
       events.push("establish:start");
+      establishSettings.push(establishWith);
+      establishInputs.push(establishOptions);
       if (options.establishErrorBeforeCreate) throw options.establishErrorBeforeCreate;
       const created = established();
       created.session = {
@@ -211,7 +234,6 @@ function harness(options: HarnessOptions = {}) {
         observability,
         accountId: ACCOUNT_ID,
         workspaceId: WORKSPACE_ID,
-        sandboxGroupId: GROUP_ID,
         rigVersionId: VERSION_ID,
         sessionIdPrefix: "rig-verification-test",
         ...(lifecycle ? { lifecycle } : {}),
@@ -220,10 +242,109 @@ function harness(options: HarnessOptions = {}) {
       dependencies,
     );
 
-  return { run, events, warnings, markEpochs, failEpochs, releaseGrace };
+  return {
+    run,
+    events,
+    warnings,
+    markEpochs,
+    failEpochs,
+    releaseGrace,
+    establishInputs,
+    establishSettings,
+    acquireInputs,
+    acquiredGroups,
+  };
 }
 
+describe("rig verification compute bounds", () => {
+  test("the verification box is admitted under the plan, standing and fleet bounds", async () => {
+    const state = harness();
+    await expect(state.run(async () => true)).resolves.toBe(true);
+    expect(state.acquireInputs[0]!.sandboxPlanLimits).toEqual(sandboxPlanLimits(settings));
+    expect(state.acquireInputs[0]!.sandboxFleetLimits).toEqual(sandboxFleetLimits(settings));
+    // An organization of unknown or paid standing keeps the standard ceilings.
+    expect(state.establishSettings[0]!.sandboxResourceClass).toBe(settings.sandboxResourceClass);
+  });
+
+  test("a Free organization's verification box gets the unpaid resource ceilings", async () => {
+    const state = harness({ acquireResult: { role: "spawner", sandboxPlanTier: "free" } });
+    await expect(state.run(async () => true)).resolves.toBe(true);
+    expect(state.establishSettings[0]!.sandboxResourceClass).toBe("unpaid");
+    const paid = harness({
+      acquireResult: { role: "spawner", sandboxPlanTier: "free", sandboxPaidHistory: true },
+    });
+    await expect(paid.run(async () => true)).resolves.toBe(true);
+    expect(paid.establishSettings[0]!.sandboxResourceClass).toBe("standard");
+  });
+
+  test("an organization at its running-box limit fails clearly without creating a box", async () => {
+    const state = harness({
+      acquireResult: {
+        role: "fenced",
+        reason: "organization_sandbox_capacity",
+        organizationBoxLimit: 2,
+      },
+    });
+    const failure = state.run(async () => true);
+    await expect(failure).rejects.toBeInstanceOf(RigVerificationComputeUnavailableError);
+    await expect(failure).rejects.toThrow("already runs the 2 its plan allows");
+    expect(state.events[0]).toBe("acquire");
+    expect(state.events).not.toContain("establish:start");
+    expect(state.events).not.toContain("release");
+  });
+
+  test("a held or denied organization that has not paid is refused before any work", async () => {
+    const closed = async () =>
+      ({ tier: "restricted", paidHistory: false }) as Awaited<
+        ReturnType<typeof import("@opengeni/db").resolveSandboxComputeStanding>
+      >;
+    await expect(
+      assertRigVerificationComputeAdmitted(db, settings, ACCOUNT_ID, closed),
+    ).rejects.toBeInstanceOf(RigVerificationComputeUnavailableError);
+    // Free, a paid organization and a failed read are admitted
+    // (the lease admission still enforces the bounds).
+    const free = async () =>
+      ({ tier: "free", paidHistory: false }) as Awaited<
+        ReturnType<typeof import("@opengeni/db").resolveSandboxComputeStanding>
+      >;
+    const paying = async () =>
+      ({ tier: "pro", paidHistory: true }) as Awaited<
+        ReturnType<typeof import("@opengeni/db").resolveSandboxComputeStanding>
+      >;
+    const failing = async () => {
+      throw new Error("standing unavailable");
+    };
+    for (const resolve of [free, paying, failing]) {
+      await expect(
+        assertRigVerificationComputeAdmitted(db, settings, ACCOUNT_ID, resolve),
+      ).resolves.toBeUndefined();
+    }
+  });
+});
+
 describe("rig verification canonical lease ownership", () => {
+  test("every run of the same target acquires its own new lease group", async () => {
+    const second = "66666666-6666-4666-8666-666666666666";
+    const state = harness({ groupIds: [GROUP_ID, second] });
+    await expect(state.run(async () => true)).resolves.toBe(true);
+    await expect(state.run(async () => true)).resolves.toBe(true);
+    // A re-verify of the same version never re-enters the first run's lease,
+    // which is cold afterwards and could only be rearmed, not freshly spawned.
+    expect(state.acquiredGroups).toEqual([GROUP_ID, second]);
+    expect(state.acquiredGroups).not.toContain(VERSION_ID);
+  });
+
+  test("passes the exact lease scope to provider creation", async () => {
+    const state = harness();
+    await expect(state.run(async () => true)).resolves.toBe(true);
+    expect(state.establishInputs).toHaveLength(1);
+    expect(state.establishInputs[0]?.createIdentity).toEqual({
+      accountId: ACCOUNT_ID,
+      workspaceId: WORKSPACE_ID,
+      sandboxGroupId: GROUP_ID,
+    });
+  });
+
   test("the default-off rollout gate fails before lease acquire or provider create", async () => {
     const state = harness({ ownersEnabled: false });
     await expect(state.run(async () => true)).rejects.toThrow(

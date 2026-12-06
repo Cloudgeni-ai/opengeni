@@ -1,10 +1,9 @@
-import { createSubscriptionPoolTables } from "./subscription-pool-schema";
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
-  commentaryInclusiveMeaningfulSessionEventSql,
-  meaningfulSessionEventSql,
+  meaningfulAttentionIndexPredicateSql,
 } from "./session-meaningful-events";
 import type {
   OrganizationAccessPolicy,
@@ -27,12 +26,15 @@ import type {
   PromptCacheDiagnostics,
   RigProviderImages,
   SessionMcpApprovalPolicy,
+  SessionRemovedRepository,
   SessionGoalChangeKind,
   SessionGoalMutationPolicy,
   SessionGoalSnapshot,
   SlackUserLinkAccessRequest,
   SubscriptionPersonalAuthorityV2,
   TimelineAnnotation,
+  SiteAssetManifest,
+  AppServerManifest,
   ToolGatewayIdentity,
   UserResourceDelegation,
   VaultPolicy,
@@ -46,13 +48,22 @@ import {
 import { sql } from "drizzle-orm";
 export * from "./knowledge-entries-schema";
 export * from "./subscription-core-schema";
-import type { ResolvedAgentConfig, SessionAvatar, SessionToolPolicy } from "@opengeni/contracts";
+import type {
+  ApiIntegrationAuthPreview,
+  ResolvedAgentConfig,
+  SessionAvatar,
+  SessionLink,
+  SessionToolPolicy,
+  SessionWaitingOn,
+} from "@opengeni/contracts";
 import type { HumanInputQuestion, HumanInputResponse } from "@opengeni/contracts";
+import type { SessionEventPayloadTruncation } from "@opengeni/contracts";
 import {
   bigint,
   boolean,
   check,
   customType,
+  date,
   foreignKey,
   index,
   integer,
@@ -69,24 +80,22 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import {
-  conversationLosslessJsonb,
-  conversationLosslessOrderedJson,
-  conversationLosslessText,
-  conversationRunStateText,
   losslessCodecVersion,
   losslessJsonb,
   losslessOrderedJson,
   losslessText,
 } from "./lossless-columns";
 
+export * from "./agents-schema";
 export * from "./automation-templates-schema";
-export * from "./bot-templates-schema";
 export * from "./editable-artifacts-schema";
 export * from "./event-triggers-schema";
 export * from "./managed-auth-session-set-schema";
 export * from "./secret-approvals-schema";
 export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
+export * from "./mcp-connection-rate-limit-schema";
+export * from "./scheduled-task-start-pacing-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -108,6 +117,16 @@ const opengeniPrivateSchema = pgSchema("opengeni_private");
 
 /** Who asked for a pending context compaction (`sessions.compact_request_trigger`). */
 export type CompactRequestTrigger = "operator" | "proactive";
+
+/**
+ * A pending tool call's output as its agent.toolCall.output event carries it,
+ * bounded on write like the event itself; `truncation` is present only when
+ * the bound omitted part of the value.
+ */
+export type PendingToolCallEventOutput = {
+  value: unknown;
+  truncation?: SessionEventPayloadTruncation;
+};
 
 export type ConnectorActionPolicyDecision = "allow" | "ask" | "block";
 
@@ -282,6 +301,8 @@ export const workspaceArtifacts = pgTable(
       .notNull()
       .default("workspace_shared"),
     ownerSubjectId: text("owner_subject_id"),
+    // Migration 1548: the app package it was installed or last upgraded from.
+    packageId: uuid("package_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -373,6 +394,8 @@ export const siteSidebarStates = pgTable(
     siteId: uuid("site_id").notNull(),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** This person muted the app's sidebar badge (migration 1728). */
+    badgeMutedAt: timestamp("badge_muted_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -487,6 +510,63 @@ export const workspaceMemberExecutionDefaults = pgTable(
   ],
 );
 
+// Personal instructions (1723): one person's own instruction text per
+// workspace. RLS: own subject only.
+export const personalInstructionRevisions = pgTable(
+  "personal_instruction_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    content: text("content").notNull(),
+    source: text("source").$type<"human" | "agent" | "undo">().notNull(),
+    status: text("status").$type<"applied" | "pending" | "dismissed">().notNull(),
+    baseRevisionId: uuid("base_revision_id"),
+    sessionId: uuid("session_id"),
+    operationId: uuid("operation_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("personal_instruction_revisions_subject_idx").on(
+      table.workspaceId,
+      table.subjectId,
+      table.createdAt.desc(),
+    ),
+    uniqueIndex("personal_instruction_revisions_operation_idx")
+      .on(table.workspaceId, table.subjectId, table.operationId)
+      .where(sql`${table.operationId} is not null`),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const personalInstructionHeads = pgTable(
+  "personal_instruction_heads",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => personalInstructionRevisions.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    index("personal_instruction_heads_revision_idx").on(table.revisionId),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const workspaceArtifactUploads = pgTable(
   "workspace_artifact_uploads",
   {
@@ -539,6 +619,10 @@ export const workspaceArtifactVersions = pgTable(
     sourceSha256: text("source_sha256"),
     sourceSizeBytes: bigint("source_size_bytes", { mode: "number" }),
     requestedTools: jsonb("requested_tools").$type<ToolGatewayIdentity[]>().notNull().default([]),
+    /** Asset files of a multi-file build (migration 1522); null for a single-file app. */
+    assetManifest: jsonb("asset_manifest").$type<SiteAssetManifest>(),
+    /** App server code of this version (migration 1554); null without server code. */
+    serverManifest: jsonb("server_manifest").$type<AppServerManifest>(),
     operationKey: text("operation_key").notNull(),
     sourceSessionId: uuid("source_session_id"),
     sourceTurnId: uuid("source_turn_id"),
@@ -1674,115 +1758,6 @@ export const organizationApiKeyWorkspaces = pgTable(
   }),
 );
 
-export const workspaceVariableSets = pgTable(
-  "workspace_variable_sets",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    description: text("description"),
-    // Omitted creation remains workspace-owned. User ownership is anchored to
-    // the common organization-user resource authority; organization ownership
-    // has no member owner and is administered through account authority.
-    authorityScope: text("authority_scope").notNull().default("workspace"),
-    authorityId: uuid("authority_id"),
-    ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
-    originWorkspaceId: uuid("origin_workspace_id"),
-    generation: bigint("generation", { mode: "number" }).notNull().default(1),
-    status: text("status").notNull().default("active"),
-    revokedAt: timestamp("revoked_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    workspaceName: uniqueIndex("workspace_variable_sets_workspace_name_active_idx")
-      .on(table.workspaceId, table.name)
-      .where(sql`${table.authorityScope} = 'workspace' and ${table.status} = 'active'`),
-    workspaceCreated: index("workspace_variable_sets_workspace_created_idx").on(
-      table.workspaceId,
-      table.createdAt,
-    ),
-    authorityShape: check(
-      "workspace_variable_sets_authority_shape_check",
-      sql`(
-          ${table.authorityScope} in ('organization', 'workspace')
-          and ${table.authorityId} is null
-          and ${table.ownerOrganizationMembershipId} is null
-        ) or (
-          ${table.authorityScope} = 'user'
-          and ${table.authorityId} is not null
-          and ${table.ownerOrganizationMembershipId} is not null
-        )`,
-    ),
-    authorityScopeValid: check(
-      "workspace_variable_sets_authority_scope_check",
-      sql`${table.authorityScope} in ('organization', 'workspace', 'user')`,
-    ),
-    generationValid: check(
-      "workspace_variable_sets_generation_check",
-      sql`${table.generation} > 0`,
-    ),
-    statusValid: check(
-      "workspace_variable_sets_status_check",
-      sql`${table.status} in ('active', 'revoked')`,
-    ),
-    revocationValid: check(
-      "workspace_variable_sets_revocation_check",
-      sql`(${table.status} = 'revoked' and ${table.revokedAt} is not null)
-        or (${table.status} = 'active' and ${table.revokedAt} is null)`,
-    ),
-    authority: foreignKey({
-      name: "workspace_variable_sets_authority_fk",
-      columns: [table.authorityId, table.accountId, table.ownerOrganizationMembershipId],
-      foreignColumns: [
-        organizationUserResourceAuthorities.id,
-        organizationUserResourceAuthorities.accountId,
-        organizationUserResourceAuthorities.organizationMembershipId,
-      ],
-    }).onDelete("restrict"),
-    // PostgreSQL's column-subset SET NULL action preserves account_id; Drizzle
-    // cannot represent that action, so migration 0230 owns the origin FK.
-  }),
-);
-
-export const workspaceVariableSetVariables = pgTable(
-  "workspace_variable_set_variables",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    variableSetId: uuid("variable_set_id")
-      .notNull()
-      .references(() => workspaceVariableSets.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    // Format: v1:<base64 iv>:<base64 ciphertext||gcm-tag>. Never returned by any API.
-    valueEncrypted: text("value_encrypted").notNull(),
-    version: integer("version").notNull().default(1),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    variableSetName: uniqueIndex("workspace_variable_set_variables_env_name_idx").on(
-      table.workspaceId,
-      table.variableSetId,
-      table.name,
-    ),
-    variableSet: index("workspace_variable_set_variables_workspace_env_idx").on(
-      table.workspaceId,
-      table.variableSetId,
-    ),
-  }),
-);
-
 // Vaults (migration 0739). Every table is FORCE row-security with no runtime
 // role privileges: the application reads and writes only through the
 // SECURITY DEFINER routines in 0739 (see `./vaults.ts`). These definitions
@@ -1868,6 +1843,8 @@ export const vaultItems = pgTable(
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
+    secureAnswerSessionId: uuid("secure_answer_session_id"),
+    secureAnswerGeneration: bigint("secure_answer_generation", { mode: "number" }),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1982,243 +1959,6 @@ export const vaultPasskeyLeases = pgTable(
   }),
 );
 
-// Workspace- or organization-owned ChatGPT/Codex subscription credential. One
-// row per connected ChatGPT account in the owning pool. Organization rows have
-// workspace_id = NULL and are selected only for inheriting shared workspaces.
-// access/refresh/id tokens live INSIDE credential_encrypted (v1 AES-256-GCM,
-// same envelope as workspace_variable_set_variables); the other columns are
-// plaintext metadata (header value + UI). RLS-isolated per workspace.
-export const codexSubscriptionCredentials = pgTable(
-  "codex_subscription_credentials",
-  {
-    allowedModelIds: text("allowed_model_ids").array(),
-    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
-    allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(true),
-    accessPolicyVersion: integer("access_policy_version").notNull().default(1),
-    accessPolicyUpdatedBy: text("access_policy_updated_by"),
-    accessPolicyUpdatedAt: timestamp("access_policy_updated_at", { withTimezone: true }),
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id").references(() => workspaces.id, {
-      onDelete: "cascade",
-    }),
-    organizationId: uuid("organization_id").references(() => managedAccounts.id, {
-      onDelete: "cascade",
-    }),
-    authorityScope: text("authority_scope").notNull().default("workspace"),
-    ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
-    organizationUserResourceAuthorityId: uuid("organization_user_resource_authority_id"),
-    organizationUserResourceKind: text("organization_user_resource_kind"),
-    organizationUserResourceAuthorityGeneration: bigint(
-      "organization_user_resource_authority_generation",
-      { mode: "number" },
-    ),
-    // Format: v1:<base64 iv>:<base64 ciphertext||gcm-tag>. JSON {access_token, refresh_token, id_token}. Never returned by any API.
-    credentialEncrypted: text("credential_encrypted").notNull(),
-    chatgptAccountId: text("chatgpt_account_id"), // plaintext ChatGPT-Account-ID header value (non-secret)
-    scopes: text("scopes"), // space-delimited, as granted
-    planType: text("plan_type"),
-    // When a provider plan observation (connect, token refresh id_token, or
-    // /wham/usage plan_type) last confirmed plan_type. Null for legacy rows.
-    planCheckedAt: timestamp("plan_checked_at", { withTimezone: true }),
-    // The most recent plan change a provider observation recorded: the plan
-    // before it and when it was seen. An observation of the same plan never
-    // overwrites it, so it stays evidence for a later ambiguous refusal.
-    planPreviousType: text("plan_previous_type"),
-    planChangedAt: timestamp("plan_changed_at", { withTimezone: true }),
-    // {planType, models: [{modelId, excludedAt}]}: models the CURRENT plan was
-    // proven not to include. Retired once plan_type no longer matches
-    // planType; each entry expires for allocation after a TTL. Never user policy.
-    planEntitlementExclusion: jsonb("plan_entitlement_exclusion"),
-    isFedramp: boolean("is_fedramp").notNull().default(false),
-    expiresAt: timestamp("expires_at", { withTimezone: true }), // derived from access-token JWT exp
-    lastRefreshAt: timestamp("last_refresh_at", { withTimezone: true }),
-    status: text("status").notNull().default("active"), // active | needs_relogin | error
-    lastError: text("last_error"),
-    version: integer("version").notNull().default(1),
-    label: text("label"), // user-chosen nickname; null ⇒ derive from email/plan/account
-    accountEmail: text("account_email"), // email from the id_token (user's own email; non-secret)
-    // P2 usage cache (plaintext metadata; NEVER a token). Snapshotted from
-    // GET /wham/usage; drives the quota bars + the cache TTL. primary = 5h window
-    // (limit_window_seconds 18000), secondary = weekly (604800).
-    primaryUsedPercent: integer("primary_used_percent"),
-    primaryResetAt: timestamp("primary_reset_at", { withTimezone: true }),
-    secondaryUsedPercent: integer("secondary_used_percent"),
-    secondaryResetAt: timestamp("secondary_reset_at", { withTimezone: true }),
-    usageCheckedAt: timestamp("usage_checked_at", { withTimezone: true }), // snapshot freshness → cache TTL clock
-    // P3 rotation cooldown (plaintext metadata; NEVER a token). The kind keeps
-    // quota refusals distinct from generic provider backpressure. The independent
-    // revision fences a live usage response against a concurrently newer refusal;
-    // neither field participates in token-refresh OCC.
-    exhaustedUntil: timestamp("exhausted_until", { withTimezone: true }),
-    exhaustedKind: text("exhausted_kind"), // quota | rate_limit | null (legacy/cleared)
-    exhaustedRevision: bigint("exhausted_revision", { mode: "number" }).notNull().default(0),
-    // Workspace-local, server-held fairness cursor. Provider usage headers are
-    // capacity hints, never the sole allocator: live lease count is ranked first
-    // and this cursor deterministically breaks equal-load/equal-capacity ties.
-    // This flag controls NEW automatic allocations only. Credential health,
-    // refresh, encrypted material, and an already-leased in-flight turn are
-    // intentionally independent. account eligibility policy owns toggle OCC/audit and product UI.
-    extraCreditsEnabled: boolean("extra_credits_enabled").notNull().default(false),
-    extraCreditsVersion: integer("extra_credits_version").notNull().default(1),
-    extraCreditsUpdatedBySubjectId: text("extra_credits_updated_by_subject_id"),
-    extraCreditsUpdatedAt: timestamp("extra_credits_updated_at", { withTimezone: true }),
-    includedUsageUnavailableUntil: timestamp("included_usage_unavailable_until", {
-      withTimezone: true,
-    }),
-    allocatorEnabled: boolean("allocator_enabled").notNull().default(true),
-    // Independent OCC/audit sequence for the allocator toggle. Token refresh
-    // continues to own `version`; quota/cache writes own neither counter.
-    allocatorVersion: integer("allocator_version").notNull().default(1),
-    allocatorUpdatedBySubjectId: text("allocator_updated_by_subject_id"),
-    allocatorUpdatedAt: timestamp("allocator_updated_at", {
-      withTimezone: true,
-    }),
-    // Authoritative count-only summary cached from /wham/usage. Detailed rows
-    // are never persisted as redemption authority; every first POST preflights
-    // the provider's fresh detail endpoint.
-    resetCreditAvailableCount: integer("reset_credit_available_count"),
-    resetCreditsCheckedAt: timestamp("reset_credits_checked_at", {
-      withTimezone: true,
-    }),
-    // Set only by a direct Better Auth cookie connection/reconnection. Legacy,
-    // configured, delegated, API-key, and agent-created rows remain view-only.
-    connectedBySubjectId: text("connected_by_subject_id"),
-    selectionCount: integer("selection_count").notNull().default(0),
-    lastSelectedAt: timestamp("last_selected_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    // REPLACES codex_subscription_credentials_workspace_idx (the one-per-workspace cap).
-    // One row per (workspace, ChatGPT account). Partial WHERE chatgpt_account_id IS NOT NULL
-    // so degenerate null-account rows can't collide; the device-grant connect path always
-    // populates chatgpt_account_id.
-    wsAccount: uniqueIndex("codex_subscription_credentials_ws_account_idx")
-      .on(table.workspaceId, table.chatgptAccountId)
-      .where(sql`${table.chatgptAccountId} is not null`),
-    workspace: index("codex_subscription_credentials_workspace_lookup_idx").on(table.workspaceId),
-    // Composite identity is the defense-in-depth FK target for workspace-local
-    // lease references in migration 0053.
-    workspaceIdentity: uniqueIndex("codex_subscription_credentials_workspace_id_idx").on(
-      table.workspaceId,
-      table.id,
-    ),
-    workspaceAccountIdentity: uniqueIndex(
-      "codex_subscription_credentials_workspace_account_id_idx",
-    ).on(table.workspaceId, table.accountId, table.id),
-    accountIdentity: uniqueIndex("codex_subscription_credentials_account_id_idx").on(
-      table.accountId,
-      table.id,
-    ),
-    organizationAccount: uniqueIndex("codex_subscription_credentials_organization_account_idx")
-      .on(table.organizationId, table.chatgptAccountId)
-      .where(
-        sql`${table.authorityScope} = 'organization' and ${table.chatgptAccountId} is not null`,
-      ),
-    organizationLookup: index("codex_subscription_credentials_organization_lookup_idx")
-      .on(table.organizationId, table.createdAt, table.id)
-      .where(sql`${table.authorityScope} = 'organization'`),
-  }),
-);
-
-export const workspaceCodexSubscriptionPreferences = pgTable(
-  "workspace_codex_subscription_preferences",
-  {
-    workspaceId: uuid("workspace_id")
-      .primaryKey()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    mode: text("mode").notNull().default("automatic"),
-    updatedBySubjectId: text("updated_by_subject_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    workspaceAccount: foreignKey({
-      name: "workspace_codex_subscription_preferences_workspace_account_fk",
-      columns: [table.workspaceId, table.accountId],
-      foreignColumns: [workspaces.id, workspaces.accountId],
-    }).onDelete("cascade"),
-    modeValid: check(
-      "workspace_codex_subscription_preferences_mode_chk",
-      sql`${table.mode} in ('automatic', 'workspace', 'organization', 'disabled')`,
-    ),
-  }),
-);
-
-export const organizationCodexRotationSettings = pgTable(
-  "organization_codex_rotation_settings",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    activeCredentialId: uuid("active_credential_id"),
-    rotationEnabled: boolean("rotation_enabled").notNull().default(false),
-    rotationStrategy: text("rotation_strategy").notNull().default("sharded"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    account: uniqueIndex("organization_codex_rotation_settings_account_idx").on(table.accountId),
-    activeCredential: foreignKey({
-      name: "organization_codex_rotation_settings_active_fk",
-      columns: [table.activeCredentialId],
-      foreignColumns: [codexSubscriptionCredentials.id],
-    }).onDelete("set null"),
-  }),
-);
-
-// Optional workspace-level credential used only for ChatGPT connected Apps.
-// Inference selection, usage, cooldown, allocator, pins, and leases never read
-// this row. A durable null row retains the OCC sequence after designation clear.
-export const codexAppsSettings = pgTable(
-  "codex_apps_settings",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    credentialId: uuid("credential_id"),
-    version: integer("version").notNull().default(1),
-    designatedAt: timestamp("designated_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    workspaceAccount: foreignKey({
-      name: "codex_apps_settings_workspace_account_fk",
-      columns: [table.workspaceId, table.accountId],
-      foreignColumns: [workspaces.id, workspaces.accountId],
-    }).onDelete("cascade"),
-    credentialScope: foreignKey({
-      name: "codex_apps_settings_credential_scope_fk",
-      columns: [table.workspaceId, table.accountId, table.credentialId],
-      foreignColumns: [
-        codexSubscriptionCredentials.workspaceId,
-        codexSubscriptionCredentials.accountId,
-        codexSubscriptionCredentials.id,
-      ],
-    }).onDelete("cascade"),
-    workspace: uniqueIndex("codex_apps_settings_workspace_idx").on(table.workspaceId),
-    designationShape: check(
-      "codex_apps_settings_designation_shape_chk",
-      sql`${table.version} > 0 and (
-        (${table.credentialId} is null and ${table.designatedAt} is null)
-        or
-        (${table.credentialId} is not null and ${table.designatedAt} is not null)
-      )`,
-    ),
-  }),
-);
-
 // One durable logical human redemption. `processing` means the fresh provider
 // detail preflight is still owed; `provider_started` means the POST may have
 // reached upstream and every retry must reuse upstreamIdempotencyKey without
@@ -2321,8 +2061,6 @@ export const connections = pgTable(
     kind: text("kind").notNull(),
     status: text("status").notNull().default("active"),
     credentialEncrypted: text("credential_encrypted").notNull(),
-    claudeUsageSnapshot:
-      jsonb("claude_usage_snapshot").$type<import("@opengeni/contracts").ClaudeSubscriptionUsage>(),
     createOperationId: text("create_operation_id"),
     createRequestDigest: text("create_request_digest"),
     grantedScopes: jsonb("granted_scopes").$type<string[]>().notNull().default([]),
@@ -2338,6 +2076,21 @@ export const connections = pgTable(
     verifiedInstallAt: timestamp("verified_install_at", { withTimezone: true }),
     verifiedInstallVersion: integer("verified_install_version"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // Opaque key of the integration and verified provider account behind this
+    // connection (see connectionAccountIdentityKey); null when unverified. At
+    // most one live row per organization, owner and key (migration 1481).
+    accountIdentityKey: text("account_identity_key"),
+    // The person's own name for the connection, shown when the provider gives
+    // no account identity. Display only: never part of `version` or the
+    // authority generation, and never used to select credentials.
+    label: text("label"),
+    // A workspace's own OpenAI, Azure OpenAI or OpenAI-compatible model key
+    // only: what its model's usage costs, for usage estimates and spend limits
+    // (see organizationModelProviderCustomModels). The catalogue model whose
+    // list rate it shares, or the administrator's own rate; both null when
+    // unknown. Never part of `version`, so the model's id is unaffected.
+    priceBasisModelId: text("price_basis_model_id"),
+    listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),
     // Explicit execution authority. Workspace rows have no member authority;
@@ -2383,6 +2136,17 @@ export const connections = pgTable(
       table.workspaceId,
       table.expiresAt,
     ),
+    liveAccountIdentity: uniqueIndex("connections_live_account_identity_uq")
+      .on(
+        table.accountId,
+        sql`coalesce(${table.subjectId}, ${table.workspaceId}::text)`,
+        table.accountIdentityKey,
+      )
+      .where(sql`${table.accountIdentityKey} is not null and ${table.status} <> 'revoked'`),
+    accountIdentityKeyValid: check(
+      "connections_account_identity_key_check",
+      sql`${table.accountIdentityKey} is null or ${table.accountIdentityKey} ~ '^[0-9a-f]{64}$'`,
+    ),
     authorityIdentity: uniqueIndex("connections_authority_identity_uq")
       .on(table.accountId, table.authorityId)
       .where(sql`${table.authorityId} is not null`),
@@ -2425,6 +2189,10 @@ export const connections = pgTable(
       "connections_authority_generation_check",
       sql`${table.authorityGeneration} > 0`,
     ),
+    listPriceValid: check(
+      "connections_list_price_chk",
+      sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or (${table.subjectId} is null and ${table.kind} = 'api_key' and ${table.metadata} ? 'directModelProvider')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
     authority: foreignKey({
       name: "connections_authority_fk",
       columns: [table.authorityId, table.accountId, table.ownerOrganizationMembershipId],
@@ -2463,6 +2231,9 @@ export const personalGitHubRepositorySelectionHeads = pgTable(
       mode: "number",
     }).notNull(),
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
+    /** "All my repositories": null, or the access every repository the person can reach gets. */
+    allRepositoriesAccess: text("all_repositories_access"),
+    allRepositoriesGeneration: bigint("all_repositories_generation", { mode: "number" }),
     updatedBySubjectId: text("updated_by_subject_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2482,6 +2253,10 @@ export const personalGitHubRepositorySelectionHeads = pgTable(
     generationValid: check(
       "personal_github_repository_selection_heads_generation_chk",
       sql`${table.connectionAuthorityGeneration} > 0 and ${table.generation} > 0`,
+    ),
+    allAccessValid: check(
+      "personal_github_repository_selection_heads_all_access_chk",
+      sql`${table.allRepositoriesAccess} is null or ${table.allRepositoriesAccess} in ('read', 'write')`,
     ),
   }),
 );
@@ -2560,7 +2335,7 @@ export const personalGitHubRepositorySelections = pgTable(
             or ${table.permissions}->'maintain' = 'true'::jsonb)
         ))
         and octet_length(${table.ownerSubjectId}) between 1 and 512
-        and ${table.canonicalFullName} ~ '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$'
+        and ${table.canonicalFullName} ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_.-]{1,100}$'
         and octet_length(${table.canonicalFullName}) between 3 and 140
         and octet_length(${table.defaultBranch}) between 1 and 255`,
     ),
@@ -2713,6 +2488,409 @@ export const slackInstallationBindings = pgTable(
   }),
 );
 
+/** Per Slack person and agent: the one-time "next time" hint and first use. */
+export const slackAgentUserStates = pgTable(
+  "slack_agent_user_states",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE CASCADE (migration 1385).
+    slackAgentId: uuid("slack_agent_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    hintInteractionId: uuid("hint_interaction_id"),
+    /** The open-agent chat that showed this person the visibility notice. */
+    openNoticeInteractionId: uuid("open_notice_interaction_id"),
+    firstUsedAt: timestamp("first_used_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    // 1398: per installation (1440 dropped the per-agent key).
+    installUser: uniqueIndex("slack_agent_user_states_install_user_uq").on(
+      table.connectionId,
+      table.slackAgentId,
+      table.slackUserId,
+    ),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_user_states_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    user: index("slack_agent_user_states_user_idx").on(table.connectionId, table.slackUserId),
+    bounded: check(
+      "slack_agent_user_states_bounds_check",
+      sql`octet_length(${table.slackUserId}) between 1 and 64`,
+    ),
+  }),
+);
+
+/** A Slack agent a chat proposed from Slack; a workspace admin confirms it on the card. */
+export const slackAgentProposals = pgTable(
+  "slack_agent_proposals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    slackTeamId: text("slack_team_id").notNull(),
+    targetAccountId: uuid("target_account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    targetWorkspaceId: uuid("target_workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    proposedBySessionId: uuid("proposed_by_session_id").notNull(),
+    proposedBySlackUserId: text("proposed_by_slack_user_id"),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackThreadTs: text("slack_thread_ts").notNull(),
+    slackMessageTs: text("slack_message_ts"),
+    messageOperationId: uuid("message_operation_id").notNull(),
+    name: text("name").notNull(),
+    nameKey: text("name_key").notNull(),
+    description: text("description").notNull(),
+    avatar: jsonb("avatar").$type<SessionAvatar>().notNull(),
+    instructions: text("instructions").notNull().default(""),
+    status: text("status")
+      .$type<"pending" | "creating" | "created" | "cancelled">()
+      .notNull()
+      .default("pending"),
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE SET NULL (created_slack_agent_id) (migration 1386).
+    createdSlackAgentId: uuid("created_slack_agent_id"),
+    decidedBySubjectId: text("decided_by_subject_id"),
+    decidedBySlackUserId: text("decided_by_slack_user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "slack_agent_proposals_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    targetWorkspaceAccount: foreignKey({
+      name: "slack_agent_proposals_target_workspace_account_fk",
+      columns: [table.targetWorkspaceId, table.targetAccountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    workspace: index("slack_agent_proposals_workspace_idx").on(table.workspaceId),
+    target: index("slack_agent_proposals_target_idx").on(table.targetWorkspaceId),
+    createdAgent: index("slack_agent_proposals_created_agent_idx")
+      .on(table.createdSlackAgentId)
+      .where(sql`${table.createdSlackAgentId} is not null`),
+    sameAccount: check(
+      "slack_agent_proposals_same_account_check",
+      sql`${table.targetAccountId} = ${table.accountId}`,
+    ),
+    status: check(
+      "slack_agent_proposals_status_check",
+      sql`${table.status} in ('pending', 'creating', 'created', 'cancelled')`,
+    ),
+    bounded: check(
+      "slack_agent_proposals_bounds_check",
+      sql`octet_length(${table.slackTeamId}) between 1 and 64
+        and (${table.proposedBySlackUserId} is null or octet_length(${table.proposedBySlackUserId}) between 1 and 64)
+        and octet_length(${table.slackChannelId}) between 1 and 64
+        and octet_length(${table.slackThreadTs}) between 1 and 64
+        and (${table.slackMessageTs} is null or octet_length(${table.slackMessageTs}) between 1 and 64)
+        and char_length(btrim(${table.name})) between 1 and 80
+        and char_length(${table.nameKey}) between 1 and 80
+        and char_length(btrim(${table.description})) between 1 and 200
+        and jsonb_typeof(${table.avatar}) = 'object'
+        and pg_column_size(${table.avatar}) <= 4096
+        and char_length(${table.instructions}) <= 8000
+        and (${table.decidedBySubjectId} is null or octet_length(${table.decidedBySubjectId}) between 1 and 1024)
+        and (${table.decidedBySlackUserId} is null or octet_length(${table.decidedBySlackUserId}) between 1 and 64)`,
+    ),
+  }),
+);
+
+/** The message an open Ask form came from (message shortcut), until it is submitted. */
+export const slackAskForms = pgTable(
+  "slack_ask_forms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    slackTeamId: text("slack_team_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackMessageTs: text("slack_message_ts").notNull(),
+    slackThreadTs: text("slack_thread_ts"),
+    providerEventId: text("provider_event_id").notNull(),
+    messageText: text("message_text").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "slack_ask_forms_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    expiry: index("slack_ask_forms_expiry_idx").on(table.connectionId, table.expiresAt),
+    bounded: check(
+      "slack_ask_forms_bounds_check",
+      sql`octet_length(${table.slackTeamId}) between 1 and 64
+        and octet_length(${table.slackUserId}) between 1 and 64
+        and octet_length(${table.slackChannelId}) between 1 and 64
+        and octet_length(${table.slackMessageTs}) between 1 and 64
+        and (${table.slackThreadTs} is null or octet_length(${table.slackThreadTs}) between 1 and 64)
+        and octet_length(${table.providerEventId}) between 1 and 300
+        and octet_length(${table.messageText}) between 1 and 32000`,
+    ),
+  }),
+);
+
+/** Per Slack installation (HOME tenancy): the organization admin's update-message choices. */
+export const slackAgentUpdateSettings = pgTable(
+  "slack_agent_update_settings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    updatesEnabled: boolean("updates_enabled").notNull().default(false),
+    channelPostsOnly: boolean("channel_posts_only").notNull().default(false),
+    /** Where new agents are introduced by default (1235). */
+    announcementChannelId: text("announcement_channel_id"),
+    updatesEnabledAt: timestamp("updates_enabled_at", { withTimezone: true }),
+    updatedBySubjectId: text("updated_by_subject_id"),
+    sweepHolder: uuid("sweep_holder"),
+    sweepLeaseUntil: timestamp("sweep_lease_until", { withTimezone: true }),
+    lastSweptAt: timestamp("last_swept_at", { withTimezone: true }),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    connection: unique("slack_agent_update_settings_connection_uq").on(table.connectionId),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_update_settings_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    account: index("slack_agent_update_settings_account_idx").on(table.accountId),
+    bounded: check(
+      "slack_agent_update_settings_bounds_check",
+      sql`(${table.updatedBySubjectId} is null or octet_length(${table.updatedBySubjectId}) between 1 and 1024) and ${table.version} > 0`,
+    ),
+  }),
+);
+
+/** Channels a Slack agent's intro was posted in (1235). HOME-owned. */
+export const slackAgentIntroPosts = pgTable(
+  "slack_agent_intro_posts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE CASCADE (migration 1387).
+    slackAgentId: uuid("slack_agent_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    postedBySubjectId: text("posted_by_subject_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    // 1399: per installation (1441 dropped the per-agent key).
+    installChannel: uniqueIndex("slack_agent_intro_posts_install_channel_uq").on(
+      table.connectionId,
+      table.slackAgentId,
+      table.slackChannelId,
+    ),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_intro_posts_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    account: index("slack_agent_intro_posts_account_idx").on(table.accountId),
+    workspace: index("slack_agent_intro_posts_workspace_idx").on(table.workspaceId),
+    connection: index("slack_agent_intro_posts_connection_idx").on(table.connectionId),
+    bounded: check(
+      "slack_agent_intro_posts_bounds_check",
+      sql`octet_length(${table.slackChannelId}) between 1 and 64 and octet_length(${table.postedBySubjectId}) between 1 and 1024`,
+    ),
+  }),
+);
+
+/**
+ * A Slack chat suggested asking an agent after answering one Slack message
+ * (1235). HOME-owned. Delivery posts it after the answer; its button re-sends
+ * that message to the agent for whoever clicks it.
+ */
+export const slackAgentSuggestions = pgTable(
+  "slack_agent_suggestions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE CASCADE (migration 1388).
+    slackAgentId: uuid("slack_agent_id").notNull(),
+    interactionId: uuid("interaction_id").notNull(),
+    turnId: uuid("turn_id").notNull(),
+    providerEventId: text("provider_event_id").notNull(),
+    slackTeamId: text("slack_team_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    slackChannelId: text("slack_channel_id").notNull(),
+    slackThreadTs: text("slack_thread_ts").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    turn: unique("slack_agent_suggestions_turn_uq").on(table.interactionId, table.turnId),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_suggestions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    agent: index("slack_agent_suggestions_agent_idx").on(table.slackAgentId),
+    account: index("slack_agent_suggestions_account_idx").on(table.accountId),
+    workspace: index("slack_agent_suggestions_workspace_idx").on(table.workspaceId),
+    connection: index("slack_agent_suggestions_connection_idx").on(table.connectionId),
+    bounded: check(
+      "slack_agent_suggestions_bounds_check",
+      sql`octet_length(${table.providerEventId}) between 1 and 512 and octet_length(${table.slackTeamId}) between 1 and 64 and octet_length(${table.slackUserId}) between 1 and 64 and octet_length(${table.slackChannelId}) between 1 and 64 and octet_length(${table.slackThreadTs}) between 1 and 64`,
+    ),
+  }),
+);
+
+/** Per Slack person: cached profile facts and which update messages they were sent. */
+export const slackAgentUpdateRecipients = pgTable(
+  "slack_agent_update_recipients",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    slackUserId: text("slack_user_id").notNull(),
+    tz: text("tz"),
+    tzOffset: integer("tz_offset"),
+    profileState: text("profile_state").$type<
+      "eligible" | "guest" | "external" | "deactivated" | "bot"
+    >(),
+    profileCheckedAt: timestamp("profile_checked_at", { withTimezone: true }),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    lastKind: text("last_kind").$type<"welcome" | "update" | "dormant">(),
+    welcomeSentAt: timestamp("welcome_sent_at", { withTimezone: true }),
+    dormantSentAt: timestamp("dormant_sent_at", { withTimezone: true }),
+    announcedAgentIds: uuid("announced_agent_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    user: unique("slack_agent_update_recipients_user_uq").on(table.connectionId, table.slackUserId),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_update_recipients_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  }),
+);
+
+/** Each update message: what went to whom, under a deterministic post operation id. */
+export const slackAgentUpdateDeliveries = pgTable(
+  "slack_agent_update_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    slackUserId: text("slack_user_id").notNull(),
+    kind: text("kind").$type<"welcome" | "update" | "dormant">().notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    operationId: uuid("operation_id").notNull(),
+    agentIds: uuid("agent_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
+    text: text("text").notNull(),
+    blocks: jsonb("blocks").$type<unknown[]>().notNull(),
+    state: text("state").$type<"pending" | "sent" | "failed">().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    slackChannelId: text("slack_channel_id"),
+    slackMessageTs: text("slack_message_ts"),
+    errorCode: text("error_code"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (table) => ({
+    dedupe: unique("slack_agent_update_deliveries_dedupe_uq").on(
+      table.connectionId,
+      table.dedupeKey,
+    ),
+    operation: unique("slack_agent_update_deliveries_operation_uq").on(table.operationId),
+    workspaceAccount: foreignKey({
+      name: "slack_agent_update_deliveries_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    pending: index("slack_agent_update_deliveries_pending_idx")
+      .on(table.connectionId, table.nextAttemptAt)
+      .where(sql`state = 'pending'`),
+  }),
+);
+
 /**
  * Per-channel Slack workspace routing within one organization.
  *
@@ -2750,6 +2928,11 @@ export const slackChannelRoutes = pgTable(
     decidedBySubjectId: text("decided_by_subject_id").notNull(),
     decidedBySlackUserId: text("decided_by_slack_user_id").notNull(),
     source: text("source").$type<"picker" | "admin">().notNull(),
+    // Set when the channel's answer is a Slack agent rather than plain Opengeni
+    // in the target workspace. The target then equals the agent's own target.
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE CASCADE (migration 1383).
+    slackAgentId: uuid("slack_agent_id"),
     version: integer("version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -3013,6 +3196,8 @@ export const slackRoutePromptOptions = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     candidateLabel: text("candidate_label").notNull(),
+    // Set when the option is a Slack agent. Rechecked live when chosen.
+    candidateSlackAgentId: uuid("candidate_slack_agent_id"),
     position: integer("position").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -3036,10 +3221,11 @@ export const slackRoutePromptOptions = pgTable(
       columns: [table.candidateWorkspaceId, table.candidateAccountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    promptWorkspace: unique("slack_route_prompt_options_prompt_workspace_uq").on(
-      table.promptId,
-      table.candidateWorkspaceId,
-    ),
+    // An option is one choice: Opengeni in a workspace, or one Slack agent
+    // working there. The same workspace may appear once for each.
+    promptChoice: unique("slack_route_prompt_options_prompt_choice_uq")
+      .on(table.promptId, table.candidateWorkspaceId, table.candidateSlackAgentId)
+      .nullsNotDistinct(),
     promptPosition: unique("slack_route_prompt_options_prompt_position_uq").on(
       table.promptId,
       table.position,
@@ -3162,6 +3348,8 @@ export const slackBotUserLinks = pgTable(
     // The exact interaction id that won this identity's one-time onboarding
     // hint. NULL means the hint has not been shown yet.
     firstTaskHintInteractionId: uuid("first_task_hint_interaction_id"),
+    // Set when this person muted occasional update messages about new agents.
+    updatesMutedAt: timestamp("updates_muted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -3401,6 +3589,11 @@ export const slackInteractionInbox = pgTable(
     targetAccountId: uuid("target_account_id"),
     targetWorkspaceId: uuid("target_workspace_id"),
     routePromptId: uuid("route_prompt_id"),
+    // A request routed to one exact Slack agent: a handoff from another chat.
+    // Rechecked when processed, like the target columns above.
+    targetSlackAgentId: uuid("target_slack_agent_id"),
+    handoffFromInteractionId: uuid("handoff_from_interaction_id"),
+    handoffFromSlackAgentId: uuid("handoff_from_slack_agent_id"),
     routePromptExpiresAt: timestamp("route_prompt_expires_at", {
       withTimezone: true,
     }),
@@ -3558,11 +3751,24 @@ export const slackInteractions = pgTable(
     // means the interaction keeps the previous message format (bound before
     // this column existed, or by an older image).
     startMessageLine: text("start_message_line"),
+    // The Slack agent this chat was started for, frozen when the thread binds.
+    // With connection_id, a foreign key to agent_slack_installs (agent_id,
+    // connection_id) ON DELETE SET NULL (slack_agent_id) (migration 1384).
+    slackAgentId: uuid("slack_agent_id"),
+    // The agent whose chat passed this thread on, so it is never handed back.
+    handoffFromSlackAgentId: uuid("handoff_from_slack_agent_id"),
+    // The latest Slack message this chat was given and who sent it. A message
+    // that was itself passed on is never passed on again.
+    lastInboundProviderEventId: text("last_inbound_provider_event_id"),
+    lastInboundSlackUserId: text("last_inbound_slack_user_id"),
     progressCount: integer("progress_count").notNull().default(0),
     terminalDeliveryState: text("terminal_delivery_state")
       .$type<"open" | "completed" | "failed" | "cancelled" | "blocked">()
       .notNull()
       .default("open"),
+    // A wake asked to reopen the delivery while it was open: a run settling at
+    // or before this sequence leaves it open for the woken answer.
+    deliveryReopenAfterSequence: integer("delivery_reopen_after_sequence"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -3580,6 +3786,9 @@ export const slackInteractions = pgTable(
     workspaceSession: uniqueIndex("slack_interactions_workspace_session_uq")
       .on(table.workspaceId, table.sessionId)
       .where(sql`${table.sessionId} is not null`),
+    slackAgent: index("slack_interactions_slack_agent_idx")
+      .on(table.slackAgentId, table.createdAt.desc())
+      .where(sql`${table.slackAgentId} is not null`),
     delivery: index("slack_interactions_delivery_idx").on(
       table.terminalDeliveryState,
       table.deliveryRetryAt,
@@ -4446,6 +4655,10 @@ export const organizationCredentialProviders = pgTable(
     enabled: boolean("enabled").notNull().default(true),
     timeoutMs: integer("timeout_ms").notNull().default(10000),
     workspaceFilter: jsonb("workspace_filter").$type<IntegrationWorkspaceFilter | null>(),
+    /** Personal workspaces; the workspace filter applies to shared ones only. */
+    allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(false),
+    /** Shared workspaces it serves; null is every one. The filter applies on top. */
+    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4468,6 +4681,8 @@ export const organizationWebhooks = pgTable(
     enabled: boolean("enabled").notNull().default(true),
     description: text("description"),
     workspaceFilter: jsonb("workspace_filter").$type<IntegrationWorkspaceFilter | null>(),
+    /** Shared workspaces whose events it receives; null is every one. Never Personal ones. */
+    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4750,6 +4965,9 @@ export const mcpOauthRefreshTokens = pgTable(
     connectedAt: timestamp("connected_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Auto-connected: the trusted issuer that vouched for the person, and its subject. */
+    trustedIssuerId: uuid("trusted_issuer_id"),
+    assertionSubject: text("assertion_subject"),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -4762,6 +4980,11 @@ export const mcpOauthRefreshTokens = pgTable(
       table.generation,
     ),
     expires: index("mcp_oauth_refresh_tokens_expires_idx").on(table.expiresAt),
+    trustedIssuer: index("mcp_oauth_refresh_tokens_trusted_issuer_idx").on(
+      table.trustedIssuerId,
+      table.assertionSubject,
+      table.clientId,
+    ),
   }),
 );
 
@@ -4872,38 +5095,6 @@ export const toolGatewayApprovalCapabilities = pgTable(
   }),
 );
 
-// Per-workspace Codex account selection (the ACTIVE pointer) + P3 rotation
-// forward-compat. One row per workspace. The only P1-load-bearing column is
-// activeCredentialId — the account a session runs on when it has no pin. NULL ⇒
-// none selected (e.g. the active one was just disconnected). The
-// (account_id, workspace_id) pair inherits the verbatim workspace_rls_visible
-// policy. active_credential_id's FK is declared in the MIGRATION (not
-// .references()) to avoid a forward-reference on the const ordering, exactly like
-// sessions.activeSandboxId; ON DELETE SET NULL.
-export const codexRotationSettings = pgTable(
-  "codex_rotation_settings",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    activeCredentialId: uuid("active_credential_id"),
-    // User-owned account-selection policy. When false, every new turn may lease
-    // only the active credential and waits if that credential is unavailable.
-    // When true, the allocator may choose another eligible account.
-    rotationEnabled: boolean("rotation_enabled").notNull().default(false),
-    rotationStrategy: text("rotation_strategy").notNull().default("sharded"), // sharded-rotation policy: legacy residue; behavior is always sharded
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    workspace: uniqueIndex("codex_rotation_settings_workspace_idx").on(table.workspaceId),
-  }),
-);
-
 // Per-workspace model/provider availability policy — the HARD blocker deciding
 // which providers/models may serve a turn in this workspace AT ALL. NULL columns
 // mean unrestricted (today's behavior for every workspace without a row). A
@@ -4989,8 +5180,15 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
     .$type<"workspace_shared" | "user_private">()
     .notNull()
     .default("workspace_shared"),
+  // Off: only owners and admins connect new machines of their own (1148).
+  membersConnectOwnMachines: boolean("members_connect_own_machines").notNull().default(true),
   adminsSeePrivateSchedules: boolean("admins_see_private_schedules").notNull().default(true),
   personalWorkspacesEnabled: boolean("personal_workspaces_enabled").notNull().default(true),
+  // The most each person spends from the organization's credits in their own
+  // Personal workspace per calendar month, in USD micros (1147). Null: no limit.
+  personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
+    mode: "number",
+  }),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -5083,103 +5281,6 @@ export const sessionTurnAppActionGrants = pgTable("session_turn_app_action_grant
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// One workspace-local short-lived holder per running Codex turn. Selection and
-// insertion happen atomically while codex_rotation_settings is locked FOR
-// UPDATE, so concurrent replicas in the SAME workspace see one another's
-// assignments before choosing. Workspaces never share or correlate lease state.
-// The turn workspace FK is declared in migration 0053 and the account/credential
-// FK is installed in migration 0381 (sessionTurns is defined later in this
-// module).
-export const codexCredentialLeases = pgTable(
-  "codex_credential_leases",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    credentialId: uuid("credential_id").notNull(),
-    turnId: uuid("turn_id").notNull(),
-    // Durable turn-attempt fence. The worker holder includes the
-    // durable workflow turn-attempt identity; dispatchId remains a separate
-    // attempt/audit identity. A successor dispatch for the same durable turn
-    // replaces holderId and increments generation atomically; stale/zombie
-    // heartbeats and releases must match both values. Generation may restart
-    // at 1 after an expired row is reaped, so holder identity cannot be reused.
-    holderId: text("holder_id").notNull(),
-    generation: integer("generation").notNull().default(1),
-    leasedUntil: timestamp("leased_until", { withTimezone: true }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    turn: uniqueIndex("codex_credential_leases_workspace_turn_idx").on(
-      table.workspaceId,
-      table.turnId,
-    ),
-    activeCredential: index("codex_credential_leases_active_credential_idx").on(
-      table.credentialId,
-      table.leasedUntil,
-    ),
-    expiry: index("codex_credential_leases_expiry_idx").on(table.leasedUntil),
-  }),
-);
-
-// Encrypted multi-account xAI/SuperGrok credentials. Provider tokens and
-// cookies live only inside credential_encrypted; every other column is bounded
-// allocation/health metadata. User-scoped rows are created only by the
-// migration-owned lifecycle function that also creates their exact generic
-// organization_user_resource_authorities row.
-const xaiPoolTables = createSubscriptionPoolTables("xai", { managedAccounts, workspaces });
-export const {
-  credentials: xaiSubscriptionCredentials,
-  rotationSettings: xaiRotationSettings,
-  credentialLeases: xaiCredentialLeases,
-  sessionAccountPins: xaiSessionAccountPins,
-  capacityWaiters: xaiCapacityWaiters,
-} = xaiPoolTables;
-
-// Claude uses the same account allocation contract, with separate credentials
-// and complete provider-reported quota windows per account.
-const claudePoolTables = createSubscriptionPoolTables("claude", { managedAccounts, workspaces });
-export const {
-  credentials: claudeSubscriptionCredentials,
-  rotationSettings: claudeRotationSettings,
-  credentialLeases: claudeCredentialLeases,
-  sessionAccountPins: claudeSessionAccountPins,
-  capacityWaiters: claudeCapacityWaiters,
-} = claudePoolTables;
-export const claudeSubscriptionAccountUsage = pgTable(
-  "claude_subscription_account_usage",
-  {
-    credentialId: uuid("credential_id")
-      .primaryKey()
-      .references(() => claudeSubscriptionCredentials.id, { onDelete: "cascade" }),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    credentialVersion: integer("credential_version").notNull(),
-    snapshot: jsonb("snapshot")
-      .$type<import("@opengeni/contracts").ClaudeSubscriptionUsage>()
-      .notNull(),
-    modelCooldowns: jsonb("model_cooldowns").$type<Record<string, string>>().notNull().default({}),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    generationValid: check(
-      "claude_subscription_account_usage_generation_chk",
-      sql`${table.credentialVersion} > 0`,
-    ),
-    credentialAccount: foreignKey({
-      name: "claude_subscription_account_usage_account_fk",
-      columns: [table.accountId, table.credentialId],
-      foreignColumns: [claudeSubscriptionCredentials.accountId, claudeSubscriptionCredentials.id],
-    }).onDelete("cascade"),
-  }),
-);
-
 // One allocation serialization row per organization, workspace, or exact user pool.
 
 // Workspace-shared channels organize root sessions ("workstreams") by work
@@ -5203,6 +5304,14 @@ export const channels = pgTable(
     pinned: boolean("pinned").notNull().default(false),
     // Explicit user order within the pinned and unpinned project groups.
     sortOrder: integer("sort_order").notNull().default(0),
+    // Who sees it (1161): the workspace, or only its owner ("Only me"), like
+    // a chat. An Only me project holds only its owner's Only me chats and
+    // Sites; the migration owns the rule and the per-audience name indexes.
+    visibility: text("visibility")
+      .$type<"workspace_shared" | "user_private">()
+      .notNull()
+      .default("workspace_shared"),
+    ownerSubjectId: text("owner_subject_id"),
     // Attribution string: 'user:<subject>' | 'session:<id>' | 'system'.
     createdBy: text("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -5225,7 +5334,7 @@ export const sessions = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     status: text("status").notNull().default("queued"),
-    initialMessage: conversationLosslessText("initial_message").notNull(),
+    initialMessage: losslessText("initial_message").notNull(),
     initialMessageCodecVersion: losslessCodecVersion("initial_message_codec_version"),
     // Model-visible application context frozen with the winning create. The
     // initial turn copies it into the canonical user message so an idempotent
@@ -5237,6 +5346,12 @@ export const sessions = pgTable(
     // an avatar. Never part of the model's context; copied by forks.
     description: text("description"),
     avatar: jsonb("avatar").$type<SessionAvatar>(),
+    // Who the chat waits on, as the agent said (1521). `turnId` is the turn
+    // that said it: the wait shows only while that turn is the chat's latest
+    // and the chat is idle, so a reply or a new turn clears it.
+    waitingOn: jsonb("waiting_on").$type<SessionWaitingOn & { turnId: string | null }>(),
+    // The chat's Linked items (1521). NULL means none. Bounded by the contract.
+    links: jsonb("links").$type<SessionLink[]>(),
     // Per-session agent persona/system instructions supplied at create (the
     // per-agent-type prompt lever for embedding hosts). NULL ⇒ the session
     // carried none, so the composed agent instructions are byte-identical to a
@@ -5263,6 +5378,16 @@ export const sessions = pgTable(
     importedArchiveNextOffset: integer("imported_archive_next_offset"),
     /** Never move this session's content to the idle-session archive. */
     keepLive: boolean("keep_live").notNull().default(false),
+    /** Changeable unattended setting (migration 1111); null defers to the create option. */
+    unattendedSetting: text("unattended_setting").$type<
+      "unattended" | "attended" | "unattended_by_default"
+    >(),
+    /**
+     * Set once at create when the setting starts the chat unattended
+     * (migration 1111); never updated, so the instructions and tools follow
+     * how the chat started. Null when it did not.
+     */
+    startedUnattended: boolean("started_unattended"),
     /** Idle-session archive lifecycle: null (live), archiving, or archived (read-only). */
     contentArchiveState: text("content_archive_state").$type<"archiving" | "archived">(),
     contentArchiveStartedAt: timestamp("content_archive_started_at", { withTimezone: true }),
@@ -5270,10 +5395,37 @@ export const sessions = pgTable(
     /** Archive plan while archiving; verified manifest once archived. */
     contentArchive: jsonb("content_archive").$type<Record<string, unknown>>(),
     contentArchivePurgedAt: timestamp("content_archive_purged_at", { withTimezone: true }),
+    /**
+     * When the chat was archived for everyone (migration 1213). Its content
+     * moves to long-term storage once nothing runs in it; null while live, and
+     * on chats the idle archiver stored before this column existed.
+     */
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** Who archived the chat; null when the idle archiver did. */
+    archiveRequestedBy: text("archive_requested_by"),
+    /**
+     * When someone last asked to restore the chat's stored content (migration
+     * 1261). A stored chat with this set is waiting to be restored; once live
+     * again it marks the restore, which counts as activity for the idle period.
+     */
+    contentRestoreRequestedAt: timestamp("content_restore_requested_at", { withTimezone: true }),
     resources: jsonb("resources").$type<unknown[]>().notNull().default([]),
-    skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+    // Repositories a person removed from the session (migration 1140); see
+    // SessionRemovedRepository. Read with parseSessionRemovedRepositories.
+    removedRepositories: jsonb("removed_repositories")
+      .$type<SessionRemovedRepository[]>()
+      .notNull()
+      .default([]),
+    // `skills` (the Skill folders the session carries itself) is deliberately
+    // not part of this row model; see `sessionSkillColumns` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // The workspace persona this chat's system prompt is built from, pinned by
+    // its first turn (session-prompt-persona.ts); null until then.
+    promptWorkspacePersona: jsonb("prompt_workspace_persona").$type<{
+      identity: string | null;
+      template: string | null;
+    } | null>(),
     // Frozen creator fact. This is used for creation attribution and for the
     // idempotent first-turn repair only; later turns capture their own actor.
     createdByKind: text("created_by_kind").notNull().default("service"),
@@ -5364,13 +5516,6 @@ export const sessions = pgTable(
     // write the result through the epoch-fenced setActiveSandbox CAS. Legacy
     // rows may still be null/relative and are resolved at establishment.
     workingDir: text("working_dir"),
-    // Ordered low-to-high precedence source for public/session/runtime reads.
-    // session_variable_set_attachments is the FK-backed lifecycle projection;
-    // the session trigger maintains it and the legacy singular alias atomically.
-    variableSetIds: jsonb("variable_set_ids").$type<string[]>().notNull().default([]),
-    variableSetId: uuid("variable_set_id").references(() => workspaceVariableSets.id, {
-      onDelete: "set null",
-    }),
     // The rig this session rides + the exact rig version frozen at create time
     // (migration 0047). NULL ⇒ the session rides no rig (today's behavior). FKs
     // (-> rigs(id)/rig_versions(id) ON DELETE SET NULL) live in migration 0047,
@@ -5475,6 +5620,11 @@ export const sessions = pgTable(
     inputWaitUntil: timestamp("input_wait_until", { withTimezone: true }),
     inputWaitReason: text("input_wait_reason"),
     inputWaitSetAt: timestamp("input_wait_set_at", { withTimezone: true }),
+    // Open connection-card notices the agent waits on (migration 1546): their
+    // keys and when the oldest was posted. Both null when none is open.
+    // Maintained only by the session_events trigger.
+    awaitingConnectionSince: timestamp("awaiting_connection_since", { withTimezone: true }),
+    awaitingConnectionKeys: text("awaiting_connection_keys").array(),
     // Actual input tokens reported for the latest authoritative ordinary model
     // call. Compaction/context clearing invalidates it to null; local history
     // estimates must never be stored here.
@@ -5504,23 +5654,6 @@ export const sessions = pgTable(
       withTimezone: true,
     }),
     lastSequence: integer("last_sequence").notNull().default(0),
-    // The session's PINNED Codex account (manual override from the in-session
-    // switcher). NULL ⇒ follow the workspace active pointer. FK declared in the
-    // migration with ON DELETE SET NULL (a disconnected pin degrades to "follow
-    // active", never dangles), same pattern as activeSandboxId.
-    codexPinnedCredentialId: uuid("codex_pinned_credential_id"),
-    // The Codex account the session's most recent turn ACTUALLY ran on — drives
-    // the "Running on:" indicator. Written by the worker at the turn boundary. FK
-    // ON DELETE SET NULL (migration).
-    codexLastCredentialId: uuid("codex_last_credential_id"),
-    // The SOURCE of codex_pinned_credential_id (AM-2): 'manual' — the user's
-    // in-session account switcher, which is SACRED and never moved by any policy —
-    // or 'policy' — the sharded rotation strategy's deterministic per-session home
-    // assignment, which MAY be re-sharded to another account when its own account
-    // caps. NULL when there is no pin (and for every pre-existing row). CHECK
-    // (manual|policy) lives in the migration; no FK (it describes the pin, not an
-    // account).
-    codexPinSource: text("codex_pin_source"),
     // Frozen at create: remote_v2 (Codex remote compaction + Codex-only models)
     // or portable (plaintext compaction + free provider switching). Existing
     // rows backfill to portable. CHECK lives in the migration.
@@ -5531,6 +5664,32 @@ export const sessions = pgTable(
     // Frozen agent configuration (migration 0559); NULL means a legacy
     // session. Mid-session updates share the tool_policy_version CAS.
     agentConfig: jsonb("agent_config").$type<ResolvedAgentConfig>(),
+    // Migration 1244: the agent (agents.id) this chat was started for. No
+    // foreign key; recheck the agent on use. Set once from NULL, never
+    // changed (sessions_agent_id_immutable); forks copy it, child workers
+    // never set it. Unrelated to agentConfig and agentAccess.
+    agentId: uuid("agent_id"),
+    // The agent revision whose Instructions are in this chat's system prompt.
+    // NULL is a legacy chat (instructions already in `instructions`): never
+    // add the agent layer to it.
+    agentPromptRevision: integer("agent_prompt_revision"),
+    // Migration 1505: the organization agent version this chat runs (with
+    // agentId), the version whose Instructions are in its system prompt (NULL:
+    // no agent layer, a worker without shared Instructions) and what the chat
+    // changed from the version ({setting: {agent, chat}}). NULL for every
+    // other chat.
+    agentVersion: integer("agent_version"),
+    agentPromptVersion: integer("agent_prompt_version"),
+    agentOverrides:
+      jsonb("agent_overrides").$type<Record<string, { agent: unknown; chat: unknown }>>(),
+    // Migration 1124: hosted web-search records reach the model as runtime
+    // input instead of assistant messages. Set once by a worker, never reset.
+    searchRecordsAsInput: boolean("search_records_as_input").notNull().default(false),
+    // Migration 1513: which base runtime tools every request carries
+    // (CURRENT_FIRST_REQUEST_TOOLS_REVISION in @opengeni/contracts). Every
+    // older row is 0. A new row starts NULL and its first turn attempt sets it
+    // once, before any model request; forks copy their source's value.
+    firstRequestToolsRevision: integer("first_request_tools_revision"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     // Top-level xid, assigned by a BEFORE trigger in the original row write.
@@ -5548,7 +5707,7 @@ export const sessions = pgTable(
     ),
     latencyModeValid: check(
       "sessions_latency_mode_check",
-      sql`${table.latencyMode} in ('standard', 'priority', 'fast')`,
+      sql`${table.latencyMode} in ('standard', 'priority', 'fast', 'ultrafast')`,
     ),
     accountIdentity: uniqueIndex("sessions_id_account_idx").on(table.id, table.accountId),
     workspaceIdentity: uniqueIndex("sessions_workspace_id_idx").on(table.workspaceId, table.id),
@@ -5663,7 +5822,6 @@ export const sessions = pgTable(
           and ${table.forkedByOrganizationMembershipId} is not null
         )`,
     ),
-    variableSet: index("sessions_variable_set_idx").on(table.workspaceId, table.variableSetId),
     parent: index("sessions_parent_idx").on(table.workspaceId, table.parentSessionId),
     // Routing index: resolve session_id -> sandbox_group_id at every lease entry
     // point and enumerate all sessions in a group for attribution/disclosure.
@@ -5679,6 +5837,16 @@ export const sessions = pgTable(
       table.workspaceId,
       table.rootSessionId,
       table.nestedAgentDepth,
+    ),
+    // Migration 1245 (concurrent): an agent's chats, newest first.
+    agent: index("sessions_agent_idx")
+      .on(table.workspaceId, table.agentId, table.createdAt.desc())
+      .where(sql`${table.agentId} is not null`),
+    // Migration 1244 (NOT VALID; enforced for new and changed rows).
+    agentPromptRevisionValid: check(
+      "sessions_agent_prompt_revision_check",
+      sql`${table.agentPromptRevision} is null
+        or (${table.agentPromptRevision} > 0 and ${table.agentId} is not null)`,
     ),
     initialModelContextValid: check(
       "sessions_initial_model_context_check",
@@ -5703,60 +5871,55 @@ export const sessions = pgTable(
   }),
 );
 
-export const sessionVariableSetAttachments = pgTable(
-  "session_variable_set_attachments",
+/**
+ * The Skill columns of `sessions`: the Skill folders a session carries itself
+ * (every file's content, often hundreds of kilobytes) are stored once per
+ * workspace in `session_skill_sets`, and `skill_set_digest` names the set a
+ * session carries (NULL: none, or a row written before migration 1860 whose
+ * folders are still inline in `skills`). Children and repeated chats with the
+ * same folders share one set. See `session-skill-sets.ts` and
+ * docs/session-storage-lifecycle.md, "Session Skill sets".
+ *
+ * These columns are not part of the `sessions` row model above, so ordinary
+ * row reads, `RETURNING` clauses and the per-event session row locks never
+ * select them. Read the folders only where they are used (see
+ * `sessionRowWithSkillsColumns` and `readSessionSkills`), and write them only
+ * through `storeSessionSkills`.
+ */
+export const sessionSkillColumns = pgTable("sessions", {
+  id: uuid("id").primaryKey(),
+  accountId: uuid("account_id").notNull(),
+  workspaceId: uuid("workspace_id").notNull(),
+  skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+  skillSetDigest: text("skill_set_digest"),
+});
+
+/**
+ * One workspace's distinct session Skill folders, keyed by the SHA-256 of the
+ * array's jsonb text (migration 1860). Rows are immutable; a set leaves when
+ * the last session naming it is deleted or moves to other folders, or with
+ * its workspace.
+ */
+export const sessionSkillSets = pgTable(
+  "session_skill_sets",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull(),
     workspaceId: uuid("workspace_id").notNull(),
-    sessionId: uuid("session_id").notNull(),
-    variableSetId: uuid("variable_set_id")
-      .notNull()
-      .references(() => workspaceVariableSets.id, { onDelete: "cascade" }),
-    position: integer("position").notNull(),
-    sessionStatus: text("session_status").notNull(),
+    digest: text("digest").notNull(),
+    skills: jsonb("skills").$type<unknown[]>().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
+    pk: primaryKey({
+      name: "session_skill_sets_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
     workspaceAccount: foreignKey({
-      name: "session_variable_set_attachments_workspace_account_fk",
+      name: "session_skill_sets_workspace_account_fk",
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    session: foreignKey({
-      name: "session_variable_set_attachments_session_fk",
-      columns: [table.workspaceId, table.sessionId],
-      foreignColumns: [sessions.workspaceId, sessions.id],
-    }).onDelete("cascade"),
-    sessionPosition: uniqueIndex("session_variable_set_attachments_session_position_uq").on(
-      table.workspaceId,
-      table.sessionId,
-      table.position,
-    ),
-    sessionVariableSet: uniqueIndex("session_variable_set_attachments_session_set_uq").on(
-      table.workspaceId,
-      table.sessionId,
-      table.variableSetId,
-    ),
-    variableSetSessions: index("session_variable_set_attachments_set_sessions_idx").on(
-      table.variableSetId,
-      table.sessionStatus,
-      table.workspaceId,
-      table.sessionId,
-    ),
-    positionValid: check(
-      "session_variable_set_attachments_position_check",
-      sql`${table.position} >= 0 and ${table.position} < 25`,
-    ),
-    statusValid: check(
-      "session_variable_set_attachments_status_check",
-      sql`${table.sessionStatus} in (
-        'queued', 'running', 'idle', 'requires_action', 'recovering',
-        'waiting_capacity', 'failed', 'cancelled'
-      )`,
-    ),
+    digestValid: check("session_skill_sets_digest_check", sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
   }),
 );
 
@@ -5900,6 +6063,9 @@ export const sessionRealtimeModes = pgTable(
     mcpAccountBindings: jsonb("mcp_account_bindings").$type<McpConnectionAccountBinding[] | null>(),
     model: text("model").notNull(),
     state: text("state").notNull().default("active"),
+    // A non-active provider connection prepared for one ringing phone.
+    incomingCallId: uuid("incoming_call_id"),
+    incomingCallDevice: text("incoming_call_device"),
     // The voice owner's account intent, copied onto every turn this lease admits.
     connectionAccountIntent: jsonb(
       "connection_account_intent",
@@ -5946,9 +6112,17 @@ export const sessionRealtimeModes = pgTable(
     activeLease: index("session_realtime_modes_active_lease_idx")
       .on(table.leaseExpiresAt, table.workspaceId, table.sessionId)
       .where(sql`${table.state} = 'active'`),
+    incomingCall: index("session_realtime_modes_incoming_call_idx")
+      .on(table.incomingCallId)
+      .where(sql`${table.incomingCallId} is not null`),
+    incomingCallValid: check(
+      "session_realtime_modes_incoming_call_check",
+      sql`(${table.incomingCallId} is null and ${table.incomingCallDevice} is null and ${table.state} <> 'preparing')
+        or (${table.incomingCallId} is not null and ${table.incomingCallDevice} is not null and length(${table.incomingCallDevice}) between 1 and 300)`,
+    ),
     stateValid: check(
       "session_realtime_modes_state_check",
-      sql`${table.state} in ('active', 'ended')`,
+      sql`${table.state} in ('preparing', 'active', 'ended')`,
     ),
     modelValid: check(
       "session_realtime_modes_model_check",
@@ -5990,7 +6164,7 @@ export const sessionRealtimeModes = pgTable(
     ),
     terminalValid: check(
       "session_realtime_modes_terminal_check",
-      sql`(${table.state} = 'active' and ${table.endedAt} is null and ${table.endReason} is null)
+      sql`(${table.state} in ('preparing', 'active') and ${table.endedAt} is null and ${table.endReason} is null)
         or (${table.state} = 'ended' and ${table.endedAt} is not null and ${table.endReason} is not null)`,
     ),
   }),
@@ -6130,12 +6304,9 @@ export const sessionRealtimeEntries = pgTable(
     // result/error to the same ordinary turn. It never denotes a child/fork
     // session.
     turnId: uuid("turn_id"),
-    text: conversationLosslessText("text"),
+    text: losslessText("text"),
     textCodecVersion: losslessCodecVersion("text_codec_version"),
-    payload: conversationLosslessJsonb("payload")
-      .$type<Record<string, unknown>>()
-      .notNull()
-      .default({}),
+    payload: losslessJsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     payloadCodecVersion: losslessCodecVersion("payload_codec_version"),
     // Application context for an exact provider-in delegation or finalized
     // transcript. It is materialized as ordinary user-role message content.
@@ -6166,6 +6337,11 @@ export const sessionRealtimeEntries = pgTable(
     ),
     sourceUpdate: uniqueIndex("session_realtime_entries_source_update_uq")
       .on(table.realtimeId, table.sourceUpdateId)
+      .where(sql`${table.sourceUpdateId} is not null`),
+    // Deleting a machine input (archive purge) sets this to null; that check
+    // has only source_update_id, which the unique index above does not lead.
+    sourceUpdateLookup: index("session_realtime_entries_source_update_idx")
+      .on(table.sourceUpdateId)
       .where(sql`${table.sourceUpdateId} is not null`),
     // History deletion's ON DELETE SET NULL check has only history_item_id,
     // not a realtime_id. Avoid a full ledger scan for every archived item.
@@ -6487,6 +6663,12 @@ export const files = pgTable(
     ownerSubjectId: text("owner_subject_id").default(sql`coalesce(
       nullif(current_setting('opengeni.private_file_owner',true),''),
       nullif(current_setting('opengeni.initiating_human_subject_id',true),''))`),
+    // Migration 1186. An Only me file's other workspaces of the organization
+    // where it also works, besides this one and its owner's Personal
+    // workspace; null for every workspace (files from before 1186).
+    reachWorkspaceIds: uuid("reach_workspace_ids")
+      .array()
+      .default(sql`'{}'::uuid[]`),
     id: uuid("id").primaryKey().defaultRandom(),
     accountId: uuid("account_id")
       .notNull()
@@ -6508,6 +6690,44 @@ export const files = pgTable(
   },
   (table) => ({
     workspaceCreated: index("files_workspace_created_idx").on(table.workspaceId, table.createdAt),
+    // File lists read one page newest first from each of these (migrations
+    // 1409-1412): a workspace's shared files, a person's own files in one
+    // workspace, and a person's own files that may reach other workspaces or
+    // stay in their own. A private file has one owner (1431).
+    sharedCreated: index("files_shared_created_idx")
+      .on(table.workspaceId, table.status, table.createdAt, table.id)
+      .where(sql`private_owner_subject_ids IS NULL`),
+    privateWorkspaceCreated: index("files_private_workspace_created_idx")
+      .on(
+        table.workspaceId,
+        sql`(private_owner_subject_ids[1])`,
+        table.status,
+        table.createdAt,
+        table.id,
+      )
+      .where(sql`private_owner_subject_ids IS NOT NULL`),
+    privateRoamingCreated: index("files_private_roaming_created_idx")
+      .on(
+        table.accountId,
+        sql`(private_owner_subject_ids[1])`,
+        table.status,
+        table.createdAt,
+        table.id,
+      )
+      .where(
+        sql`private_owner_subject_ids IS NOT NULL AND (reach_workspace_ids IS NULL OR cardinality(reach_workspace_ids) > 0)`,
+      ),
+    privateLocalCreated: index("files_private_local_created_idx")
+      .on(
+        table.accountId,
+        sql`(private_owner_subject_ids[1])`,
+        table.status,
+        table.createdAt,
+        table.id,
+      )
+      .where(
+        sql`private_owner_subject_ids IS NOT NULL AND reach_workspace_ids IS NOT NULL AND cardinality(reach_workspace_ids) = 0`,
+      ),
     objectKey: uniqueIndex("files_object_key_idx").on(table.objectKey),
     scopeIdentity: uniqueIndex("files_scope_id_uq").on(
       table.accountId,
@@ -6881,6 +7101,42 @@ export const imageGenerationOperations = pgTable(
             or octet_length(${table.creditUsageModelId}) between 1 and 256)
           and ((${table.creditState} = 'pending' and ${table.status} <> 'completed')
             or (${table.creditState} = 'debited' and ${table.status} = 'completed')))`,
+    ),
+  }),
+);
+
+/**
+ * The maximum priced cost of a stateless Opengeni-credit model call that is
+ * still in its provider request, reserved at admission and deleted when the
+ * call settles or fails. An expired hold (its process stopped mid-call) no
+ * longer counts.
+ */
+export const modelCallCreditHolds = pgTable(
+  "model_call_credit_holds",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    /** The call's server-generated request id. */
+    requestId: uuid("request_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    amountMicros: bigint("amount_micros", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`statement_timestamp()`),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.accountId, table.requestId] }),
+    workspaceAccount: foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+      name: "model_call_credit_holds_workspace_account_fk",
+    }).onDelete("cascade"),
+    amountValid: check("model_call_credit_holds_amount_chk", sql`${table.amountMicros} > 0`),
+    expiryValid: check(
+      "model_call_credit_holds_expiry_chk",
+      sql`${table.expiresAt} > ${table.createdAt}`,
     ),
   }),
 );
@@ -7776,6 +8032,11 @@ export const sessionTurns = pgTable(
     // (`SessionTurnSurface`). Analytics only, never an authorization input.
     // Null is reserved for rolling/legacy writers (migration 0533).
     surface: text("surface"),
+    // Immutable funding origin (`BillingOrigin`: app or api), frozen when the
+    // turn is accepted and inherited by agent and machine work. Unlike
+    // `surface` it decides which credit pays; it never grants access. Null is
+    // legacy and billed as app (migration 1128).
+    billingOrigin: text("billing_origin"),
     // Immutable user-facing admission intent. Physical execution still uses
     // status=queued until a worker claims the row; this field keeps that
     // implementation queue distinct from prompts genuinely waiting behind
@@ -7783,7 +8044,7 @@ export const sessionTurns = pgTable(
     // turns, and is projected conservatively as visible queue work.
     promptRouting: text("prompt_routing"),
     position: bigint("position", { mode: "number" }).notNull(),
-    prompt: conversationLosslessText("prompt").notNull(),
+    prompt: losslessText("prompt").notNull(),
     promptCodecVersion: losslessCodecVersion("prompt_codec_version"),
     annotations: jsonb("annotations").$type<TimelineAnnotation[]>().notNull().default([]),
     // Application context for this exact user message. It is copied into the
@@ -7898,6 +8159,18 @@ export const sessionTurns = pgTable(
       table.status,
       table.position,
     ),
+    // Next turn position, max(position) + 1, as one backward probe instead of
+    // a row-security check of every earlier turn (migration 1355).
+    sessionPosition: index("session_turns_session_position_idx").on(
+      table.workspaceId,
+      table.sessionId,
+      table.position,
+    ),
+    // A session's person/API turns, for the effective-policy fallback after a
+    // settings write, without visiting every automated turn (migration 1589).
+    sessionPersonApi: index("session_turns_session_person_api_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(sql`${table.source} in ('user','api')`),
     oneCurrentInference: uniqueIndex("session_turns_one_current_inference_uq")
       .on(table.workspaceId, table.sessionId)
       .where(sql`${table.status} in ('running','requires_action','recovering','waiting_capacity')`),
@@ -7918,6 +8191,11 @@ export const sessionTurns = pgTable(
         table.createdAt.desc(),
       )
       .where(sql`${table.finishedAt} is not null`),
+    // Finished turns of a workspace by finish time, for the turn timing
+    // profile sweep's recent window (migration 1352).
+    workspaceFinished: index("session_turns_workspace_finished_idx")
+      .on(table.workspaceId, table.finishedAt)
+      .where(sql`${table.finishedAt} is not null`),
     // "Mine" session-list filter (migration 0799): prompts a person sent
     // directly, by sender, so a workstream probe is one index lookup per tree
     // session. Agent-relayed and service turns are excluded by the predicate.
@@ -7928,7 +8206,7 @@ export const sessionTurns = pgTable(
       ),
     latencyModeValid: check(
       "session_turns_latency_mode_check",
-      sql`${table.latencyMode} in ('standard', 'priority', 'fast')`,
+      sql`${table.latencyMode} in ('standard', 'priority', 'fast', 'ultrafast')`,
     ),
     modelContextValid: check(
       "session_turns_model_context_check",
@@ -8743,6 +9021,9 @@ export const sessionAttemptCodemodeCalls = pgTable(
     toolName: text("tool_name").notNull(),
     arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull(),
     callerSubjectId: text("caller_subject_id").notNull(),
+    /** 1108: the machine the calling code ran on, when it was not the session's
+     *  active sandbox (a `run_on` exec). Paths in the call resolve there. */
+    callerExecutionSandboxId: uuid("caller_execution_sandbox_id"),
     state: text("state", {
       enum: [
         "queued",
@@ -8949,6 +9230,12 @@ export const connectorActionRequests = pgTable(
     policyVersion: integer("policy_version"),
     policySource: text("policy_source").$type<"explicit" | "default" | "ambiguous">().notNull(),
     policyDecision: text("policy_decision").$type<ConnectorActionPolicyDecision>().notNull(),
+    /**
+     * The agent and Can use rule that made the call ask or blocked it; null
+     * when the connection's own settings decided (`policy_source` stays
+     * `default` for an agent rule, as before this column).
+     */
+    agentRule: jsonb("agent_rule").$type<import("@opengeni/contracts").ToolReviewAgentRule>(),
     actionFingerprint: text("action_fingerprint").notNull(),
     reviewArguments: text("review_arguments"),
     reviewContext: jsonb("review_context").$type<import("@opengeni/contracts").ToolReviewContext>(),
@@ -9116,6 +9403,13 @@ export const sessionCommandReceipts = pgTable(
       table.workspaceId,
       table.targetSessionId,
       table.createdAt,
+    ),
+    // Attempt-claim recovery-warning guards probe one action of one session
+    // (migration 1356).
+    targetAction: index("session_command_receipts_target_action_idx").on(
+      table.workspaceId,
+      table.targetSessionId,
+      table.action,
     ),
     promptActorOperation: index("session_command_receipts_prompt_actor_operation_idx")
       .on(
@@ -9324,7 +9618,7 @@ export const composerDrafts = pgTable(
     revisionValid: check("composer_drafts_revision_check", sql`${table.revision} >= 1`),
     latencyModeValid: check(
       "composer_drafts_latency_mode_check",
-      sql`${table.latencyMode} in ('standard', 'priority', 'fast')`,
+      sql`${table.latencyMode} in ('standard', 'priority', 'fast', 'ultrafast')`,
     ),
   }),
 );
@@ -9374,7 +9668,7 @@ export const newSessionDrafts = pgTable(
     revisionValid: check("new_session_drafts_revision_check", sql`${table.revision} >= 1`),
     latencyModeValid: check(
       "new_session_drafts_latency_mode_check",
-      sql`${table.latencyMode} in ('standard', 'priority', 'fast')`,
+      sql`${table.latencyMode} in ('standard', 'priority', 'fast', 'ultrafast')`,
     ),
     projectProvenanceValid: check(
       "new_session_drafts_project_provenance_check",
@@ -9400,12 +9694,9 @@ export const sessionSystemUpdates = pgTable(
     classification: text("classification").notNull().default("info"),
     sourceId: text("source_id").notNull(),
     dedupeKey: text("dedupe_key").notNull(),
-    summary: conversationLosslessText("summary").notNull(),
+    summary: losslessText("summary").notNull(),
     summaryCodecVersion: losslessCodecVersion("summary_codec_version"),
-    payload: conversationLosslessJsonb("payload")
-      .$type<Record<string, unknown>>()
-      .notNull()
-      .default({}),
+    payload: losslessJsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     payloadCodecVersion: losslessCodecVersion("payload_codec_version"),
     lineage: jsonb("lineage").$type<Record<string, unknown>>().notNull().default({}),
     // Private immutable authority frozen when this machine input is accepted.
@@ -9485,6 +9776,12 @@ export const sessionSystemUpdates = pgTable(
     deliveredTurn: index("session_system_updates_delivered_turn_idx")
       .on(table.workspaceId, table.deliveredTurnId)
       .where(sql`${table.deliveredTurnId} is not null`),
+    // Deleting a history item (archive purge, session deletion) checks the
+    // deferred session_system_updates_history_item_fk by delivered_history_item_id
+    // alone; without its own index that check scans every workspace's entries.
+    deliveredHistoryItem: index("session_system_updates_delivered_history_item_idx")
+      .on(table.deliveredHistoryItemId)
+      .where(sql`${table.deliveredHistoryItemId} is not null`),
     onePendingSteer: uniqueIndex("session_system_updates_one_pending_steer_idx")
       .on(table.workspaceId, table.sessionId)
       .where(sql`${table.kind} = 'agent_steer_instruction' and ${table.state} = 'pending'`),
@@ -9525,12 +9822,9 @@ export const sessionSystemUpdateOutbox = pgTable(
     kind: text("kind").notNull(),
     classification: text("classification").notNull(),
     sourceId: text("source_id").notNull(),
-    summary: conversationLosslessText("summary").notNull(),
+    summary: losslessText("summary").notNull(),
     summaryCodecVersion: losslessCodecVersion("summary_codec_version"),
-    payload: conversationLosslessJsonb("payload")
-      .$type<Record<string, unknown>>()
-      .notNull()
-      .default({}),
+    payload: losslessJsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     payloadCodecVersion: losslessCodecVersion("payload_codec_version"),
     lineage: jsonb("lineage").$type<Record<string, unknown>>().notNull().default({}),
     // Exact private authority copied from the causal parent turn in the source
@@ -9574,6 +9868,17 @@ export const sessionSystemUpdateOutbox = pgTable(
       table.dedupeKey,
     ),
     pending: index("session_system_update_outbox_pending_idx").on(table.status, table.createdAt),
+    // The newest terminal notice a child wrote for its parent, which decides
+    // whether that child's failure is already the parent agent's (migration 1360).
+    childTerminalSource: index("session_system_update_outbox_child_terminal_source_idx")
+      .on(
+        table.workspaceId,
+        table.sourceSessionId,
+        table.targetSessionId,
+        table.createdAt,
+        table.id,
+      )
+      .where(sql`${table.kind} = 'child_terminal_result'`),
   }),
 );
 
@@ -9652,7 +9957,7 @@ export const sessionGoals = pgTable(
     rootConstraints: jsonb("root_constraints").$type<string[]>().notNull().default([]),
     evidence: text("evidence"), // set by goal_complete
     rationale: text("rationale"), // set by goal_pause
-    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits
+    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits | GoalAdmissionPausedReason | model_plan (open text)
     createdBy: text("created_by").notNull().default("api"), // api | agent | scheduled_task
     version: integer("version").notNull().default(1), // bumped on every set/update; progress signal
     // Semantic objective changes use a separate fence. `version` remains the
@@ -9811,73 +10116,6 @@ export const sessionGoalRevisions = pgTable(
   }),
 );
 
-// credential allocator: one durable, coalescing capacity waiter per session. The row is both
-// the wait state and the commit->signal outbox: capacity mutations increment
-// wakeRevision in the SAME transaction as the mutation, while the session
-// workflow advances observedWakeRevision only after it has re-evaluated the
-// allocator. Temporal signals are therefore repairable nudges rather than the
-// source of truth. No credential material or provider response is stored here.
-//
-// The session/goal/turn foreign keys are declared in migration 0053 so the
-// table keeps the same composite workspace-integrity posture as credential
-// leases. Control is evaluated independently at admission and never changes a
-// capacity waiter's identity. policy filter supplies policyHash when accepted-turn
-// pool routing lands.
-export const codexCapacityWaiters = pgTable(
-  "codex_capacity_waiters",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => managedAccounts.id, { onDelete: "cascade" }),
-    workspaceId: uuid("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    sessionId: uuid("session_id").notNull(),
-    goalId: uuid("goal_id"),
-    blockedTurnId: uuid("blocked_turn_id").notNull(),
-    blockedTurnGeneration: integer("blocked_turn_generation").notNull(),
-    workflowId: text("workflow_id").notNull(),
-    generation: integer("generation").notNull().default(1),
-    status: text("status").notNull().default("waiting"), // waiting | resumed | superseded
-    goalVersion: integer("goal_version"),
-    policyHash: text("policy_hash"),
-    earliestResetAt: timestamp("earliest_reset_at", { withTimezone: true }),
-    nextCheckAt: timestamp("next_check_at", { withTimezone: true }).notNull(),
-    resetKind: text("reset_kind").notNull(), // authoritative | bounded_refresh | mutation_only
-    refreshAttempt: integer("refresh_attempt").notNull().default(0),
-    // Coalescing outbox generation. Every eligibility-affecting mutation bumps
-    // wakeRevision. Duplicate/lost Temporal signals are harmless because only
-    // the row-locked evaluator moves observedWakeRevision and may enqueue work.
-    wakeRevision: integer("wake_revision").notNull().default(1),
-    observedWakeRevision: integer("observed_wake_revision").notNull().default(0),
-    lastWakeReason: text("last_wake_reason").notNull().default("capacity_wait_armed"),
-    resumedUpdateId: uuid("resumed_update_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    workspaceSession: uniqueIndex("codex_capacity_waiters_workspace_session_idx").on(
-      table.workspaceId,
-      table.sessionId,
-    ),
-    workspaceId: uniqueIndex("codex_capacity_waiters_workspace_id_idx").on(
-      table.workspaceId,
-      table.id,
-    ),
-    pending: index("codex_capacity_waiters_pending_idx").on(
-      table.workspaceId,
-      table.status,
-      table.nextCheckAt,
-    ),
-    wakeRepair: index("codex_capacity_waiters_wake_repair_idx").on(
-      table.status,
-      table.wakeRevision,
-      table.observedWakeRevision,
-    ),
-  }),
-);
-
 export const sessionEventCursors = pgTable(
   "session_event_cursors",
   {
@@ -9994,7 +10232,7 @@ export const sessionEvents = pgTable(
     duplicateReason: text("duplicate_reason"),
     sequence: integer("sequence").notNull(),
     type: text("type").notNull(),
-    payload: conversationLosslessJsonb("payload").$type<unknown>().notNull().default({}),
+    payload: losslessJsonb("payload").$type<unknown>().notNull().default({}),
     payloadCodecVersion: losslessCodecVersion("payload_codec_version"),
     clientEventId: text("client_event_id"),
     producerId: text("producer_id"),
@@ -10069,11 +10307,6 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} in ('agent.toolCall.created', 'agent.toolCall.output') and (${table.toolCallId} is null or octet_length(${table.toolCallId}) > 2048)`,
       ),
-    // Pre-0527 attention probes (which still counted commentary) during a rolling
-    // deploy. Drop it in a later rolling migration once no pre-0527 API can run.
-    meaningfulAttention: index("session_events_meaningful_attention_idx")
-      .on(table.workspaceId, table.sessionId, table.sequence)
-      .where(commentaryInclusiveMeaningfulSessionEventSql("session_events")),
     // Pre-0774 attention probes (task usage-limit stops not yet meaningful)
     // during a rolling deploy. Drop it in a later rolling migration once no
     // pre-0774 API can run.
@@ -10082,7 +10315,7 @@ export const sessionEvents = pgTable(
       .where(commentaryExclusiveMeaningfulSessionEventSql("session_events")),
     meaningfulAttentionWithUsageLimitStops: index("session_events_meaningful_attention_v3_idx")
       .on(table.workspaceId, table.sessionId, table.sequence)
-      .where(meaningfulSessionEventSql("session_events")),
+      .where(meaningfulAttentionIndexPredicateSql("session_events")),
     workspaceTurnType: index("session_events_workspace_turn_type_idx")
       .on(table.workspaceId, table.turnId, table.type)
       .where(sql`${table.turnId} is not null`),
@@ -10138,6 +10371,86 @@ export const sessionEvents = pgTable(
     duplicateReasonBytes: check(
       "session_events_duplicate_reason_bytes_check",
       sql`${table.duplicateReason} is null or octet_length(${table.duplicateReason}) <= 4096`,
+    ),
+  }),
+);
+
+/**
+ * Where the wall time of one finished logical turn went (migration 1351).
+ * Computed from the session event log by a control maintenance sweep after
+ * the turn settles, never on the turn's own path. The `*_ms` segments are
+ * exclusive and add up to `wall_ms`; `steps` lists model requests, tool
+ * calls, sandbox operations and waits with their start, end and duration.
+ * Dimensions are frozen copies of the turn row. Rows outlive the turn's raw
+ * events (which an idle archive may purge) and go with the turn.
+ */
+export const turnTimingProfiles = pgTable(
+  "turn_timing_profiles",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    turnId: uuid("turn_id").notNull(),
+    version: integer("version").notNull(),
+    status: text("status").notNull(),
+    model: text("model").notNull(),
+    provider: text("provider"),
+    reasoningEffort: text("reasoning_effort").notNull(),
+    latencyMode: text("latency_mode").notNull(),
+    surface: text("surface"),
+    source: text("source").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }).notNull(),
+    wallMs: bigint("wall_ms", { mode: "number" }).notNull(),
+    queueMs: bigint("queue_ms", { mode: "number" }).notNull(),
+    turnStartMs: bigint("turn_start_ms", { mode: "number" }).notNull(),
+    dispatchMs: bigint("dispatch_ms", { mode: "number" }).notNull(),
+    modelInferenceMs: bigint("model_inference_ms", { mode: "number" }).notNull(),
+    modelProviderOtherMs: bigint("model_provider_other_ms", { mode: "number" }).notNull(),
+    modelNetworkMs: bigint("model_network_ms", { mode: "number" }).notNull(),
+    modelUnsplitMs: bigint("model_unsplit_ms", { mode: "number" }).notNull(),
+    modelStalledMs: bigint("model_stalled_ms", { mode: "number" }).notNull(),
+    compactionMs: bigint("compaction_ms", { mode: "number" }).notNull().default(0),
+    webSearchMs: bigint("web_search_ms", { mode: "number" }).notNull(),
+    mcpToolMs: bigint("mcp_tool_ms", { mode: "number" }).notNull(),
+    sandboxToolMs: bigint("sandbox_tool_ms", { mode: "number" }).notNull(),
+    ownToolMs: bigint("own_tool_ms", { mode: "number" }).notNull(),
+    sandboxSetupMs: bigint("sandbox_setup_ms", { mode: "number" }).notNull(),
+    humanWaitMs: bigint("human_wait_ms", { mode: "number" }).notNull(),
+    capacityWaitMs: bigint("capacity_wait_ms", { mode: "number" }).notNull(),
+    afterModelMs: bigint("after_model_ms", { mode: "number" }).notNull(),
+    afterToolMs: bigint("after_tool_ms", { mode: "number" }).notNull(),
+    recoveryMs: bigint("recovery_ms", { mode: "number" }).notNull(),
+    turnEndMs: bigint("turn_end_ms", { mode: "number" }).notNull(),
+    attempts: integer("attempts").notNull(),
+    modelRequests: integer("model_requests").notNull(),
+    toolCalls: integer("tool_calls").notNull(),
+    steps: jsonb("steps").$type<unknown[]>().notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true })
+      .notNull()
+      .default(sql`statement_timestamp()`),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.turnId] }),
+    workspaceAccount: foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+      name: "turn_timing_profiles_workspace_account_fk",
+    }).onDelete("cascade"),
+    workspaceTurn: foreignKey({
+      columns: [table.workspaceId, table.turnId],
+      foreignColumns: [sessionTurns.workspaceId, sessionTurns.id],
+      name: "turn_timing_profiles_workspace_turn_fk",
+    }).onDelete("cascade"),
+    workspaceFinished: index("turn_timing_profiles_workspace_finished_idx").on(
+      table.workspaceId,
+      table.finishedAt,
+    ),
+    finished: index("turn_timing_profiles_finished_idx").on(table.finishedAt),
+    stepsArray: check(
+      "turn_timing_profiles_steps_array_chk",
+      sql`jsonb_typeof(${table.steps}) = 'array'`,
     ),
   }),
 );
@@ -10236,7 +10549,7 @@ export const agentRunStates = pgTable("agent_run_states", {
     onDelete: "set null",
   }),
   stateVersion: integer("state_version").notNull(),
-  serializedRunState: conversationRunStateText("serialized_run_state").notNull(),
+  serializedRunState: losslessText("serialized_run_state").notNull(),
   serializedRunStateCodecVersion: losslessCodecVersion("serialized_run_state_codec_version"),
   pendingApprovals: losslessJsonb("pending_approvals").$type<unknown[]>().notNull().default([]),
   pendingApprovalsCodecVersion: losslessCodecVersion("pending_approvals_codec_version"),
@@ -10279,6 +10592,8 @@ export const sessionHumanInputRequests = pgTable(
     response: jsonb("response").$type<HumanInputResponse>(),
     respondedBy: text("responded_by"),
     skillReviewHumanAuthorized: boolean("skill_review_human_authorized").notNull().default(false),
+    /** With the agent that started this sub-agent, not yet the person (1553). */
+    heldForAgent: boolean("held_for_agent").notNull().default(false),
     respondedAt: timestamp("responded_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -10371,9 +10686,7 @@ export const sessionHistoryItems = pgTable(
     // positions; only the summary uses the half-step. `mode: "number"` maps the
     // postgres.js string back to a JS number so every reader stays numeric.
     position: numeric("position", { mode: "number" }).notNull(),
-    item: conversationLosslessOrderedJson("item_ordered")
-      .$type<Record<string, unknown>>()
-      .notNull(),
+    item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
@@ -10448,7 +10761,7 @@ export const sessionPendingToolCalls = pgTable(
     modelToolOutputTruncationTokens: integer("model_tool_output_truncation_tokens"),
     resultItem: losslessOrderedJson("result_item_ordered").$type<Record<string, unknown>>(),
     resultItemCodecVersion: losslessCodecVersion("result_item_codec_version"),
-    eventOutput: losslessJsonb("event_output").$type<{ value: unknown }>(),
+    eventOutput: losslessJsonb("event_output").$type<PendingToolCallEventOutput>(),
     eventOutputCodecVersion: losslessCodecVersion("event_output_codec_version"),
     resultRecordedAt: timestamp("result_recorded_at", { withTimezone: true }),
     /** Private state of an MCP server question that paused this call; never in events. */
@@ -10585,6 +10898,12 @@ export const sandboxCheckpointArtifacts = pgTable(
       table.sandboxGroupId,
       table.sourceLeaseId,
     ),
+    // Tombstone prune walk (1585).
+    state: index("sandbox_checkpoint_artifacts_state_idx").on(
+      table.state,
+      table.deletedAt,
+      table.id,
+    ),
     sourceValid: check(
       "sandbox_checkpoint_artifacts_source_check",
       sql`${table.sourceLeaseEpoch} >= 0
@@ -10687,6 +11006,9 @@ export const sandboxLeases = pgTable(
     refcount: integer("refcount").notNull().default(0),
     turnHolders: integer("turn_holders").notNull().default(0),
     viewerHolders: integer("viewer_holders").notNull().default(0),
+    // Admission elected this box for an unpaid organization (unpaid tier, no
+    // paid history): it counts toward the fleet limits (1486).
+    computeUnpaid: boolean("compute_unpaid"),
 
     instanceId: text("instance_id"),
     backend: text("backend").notNull(),
@@ -10760,6 +11082,18 @@ export const sandboxLeases = pgTable(
     archiveCaptureLastAttemptAt: timestamp("archive_capture_last_attempt_at", {
       withTimezone: true,
     }),
+    // Consecutive settled drain snapshot failures of one lease epoch (migration
+    // 1253). Valid only while drain_capture_failure_epoch equals lease_epoch,
+    // so a new box starts from zero without every epoch writer resetting it.
+    // Drives the drain retry backoff and the snapshot-failure alerts.
+    drainCaptureFailures: integer("drain_capture_failures").notNull().default(0),
+    drainCaptureFailureEpoch: integer("drain_capture_failure_epoch"),
+    drainCaptureFirstFailedAt: timestamp("drain_capture_first_failed_at", {
+      withTimezone: true,
+    }),
+    drainCaptureLastFailedAt: timestamp("drain_capture_last_failed_at", {
+      withTimezone: true,
+    }),
     // The reaper's idle checkpoint sweep last tried this box, whatever the
     // outcome, so refused or failing boxes yield the batch to others.
     idleCheckpointAttemptedAt: timestamp("idle_checkpoint_attempted_at", {
@@ -10819,12 +11153,19 @@ export const sandboxLeases = pgTable(
     rotationReason: text("rotation_reason", {
       enum: ["provider_deadline", "operator", "teardown_claim"],
     }),
+    // The reaper released this box's viewers because nobody used the page for
+    // the viewer idle window (1477). A viewer attach that reports no newer
+    // interaction is refused until a person or a turn uses the session again.
+    viewerIdleDrainedAt: timestamp("viewer_idle_drained_at", { withTimezone: true }),
     // A chat or workspace deletion ended this compute lease's group: its
     // sandbox is deleted without a workspace capture (0861).
     groupEndRequestedAt: timestamp("group_end_requested_at", { withTimezone: true }),
     // The agent gateway reported the current compute sandbox asleep since then;
     // warm time does not accrue while it sleeps (0861).
     computeAsleepSince: timestamp("compute_asleep_since", { withTimezone: true }),
+    // The agent gateway reported the current compute sandbox's host handing
+    // it off since then; it may refuse wakes for a short while (1281).
+    computeHandingOffSince: timestamp("compute_handing_off_since", { withTimezone: true }),
     // The SQL migration owns the two DEFERRABLE foreign keys and deferred
     // scope/state constraint triggers. Drizzle does not model deferrability, so
     // these remain bare UUIDs here rather than generating a stricter wrong FK.
@@ -10884,6 +11225,13 @@ export const sandboxLeases = pgTable(
           and ${table.liveness} in ('warming', 'warm')
           and ${table.rotationRequestedAt} is null`,
       ),
+    // Checkpoint GC and the artifact reference validator probe these (1583, 1584).
+    currentCheckpoint: index("sandbox_leases_current_checkpoint_idx")
+      .on(table.currentCheckpointArtifactId)
+      .where(sql`${table.currentCheckpointArtifactId} is not null`),
+    previousCheckpoint: index("sandbox_leases_previous_checkpoint_idx")
+      .on(table.previousCheckpointArtifactId)
+      .where(sql`${table.previousCheckpointArtifactId} is not null`),
     workspaceGenerationValid: check(
       "sandbox_leases_workspace_generation_check",
       sql`${table.workspaceGeneration} >= 0`,
@@ -10994,6 +11342,9 @@ export const sandboxLeaseHolders = pgTable(
     viewerSubjectId: text("viewer_subject_id"),
     viewerAuthorityEpoch: integer("viewer_authority_epoch"),
     lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+    // Viewer holders only (1476): the last real user interaction the viewer
+    // reported on a heartbeat. Null when never reported (older clients).
+    lastInteractionAt: timestamp("last_interaction_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -11136,6 +11487,12 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     // instead of probing every attempt the session ever ran (migration 0879).
     unsettledSession: index("sandbox_workspace_mutation_admissions_unsettled_session_idx")
       .on(table.workspaceId, table.sessionId)
+      .where(sql`${table.settledAt} is null`),
+    // A lease's open requests for the lost-provider session lookup (1696).
+    // Without it a generic plan read every settled request of the lease
+    // through the scoped id index (39k rows on the busiest production lease).
+    unsettledLease: index("sandbox_workspace_mutation_admissions_unsettled_lease_idx")
+      .on(table.accountId, table.workspaceId, table.leaseId)
       .where(sql`${table.settledAt} is null`),
     attempt: index("sandbox_workspace_mutation_admissions_attempt_idx").on(
       table.workspaceId,
@@ -11622,6 +11979,9 @@ export const sessionBackgroundCommands = pgTable(
     opId: text("op_id"),
     commandPreview: text("command_preview").notNull().default(""),
     commandText: text("command_text"),
+    // Turn shell marker path of an unsupervised managed command, written at
+    // adoption so a later stop can signal its process group (migration 1560).
+    processGroupMarker: text("process_group_marker"),
     cancelRequestedAt: timestamp("cancel_requested_at", { withTimezone: true }),
     cancelRequestedBy: text("cancel_requested_by"),
     exitCode: integer("exit_code"),
@@ -12084,6 +12444,13 @@ export const enrollments = pgTable(
     ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
     originWorkspaceId: uuid("origin_workspace_id"),
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
+    // Where an organization machine works besides the workspace it was
+    // connected from (migration 1190): every shared workspace (null) or the
+    // listed ones, and members' Personal workspaces when the switch is on.
+    // Unused for workspace and personal machines.
+    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
+    allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(true),
+    allowManagedWorkspaces: boolean("allow_managed_workspaces").notNull().default(false),
     // 'machine' is a Connected Machine. 'sandbox' is the agent inside one
     // Opengeni compute sandbox (migration 0858): bound to its sandbox group,
     // reached through the agent gateway, with no key or bearer, and never
@@ -12200,6 +12567,20 @@ export const enrollments = pgTable(
       withTimezone: true,
     }),
     agentUpdateCompletedAt: timestamp("agent_update_completed_at", {
+      withTimezone: true,
+    }),
+    /** When the current run of unsuccessful updates first postponed the
+     * update for managed browsers in use; bounds that wait (migration 1270). */
+    agentUpdateBrowsersWaitSince: timestamp("agent_update_browsers_wait_since", {
+      withTimezone: true,
+    }),
+    /** Attempts of the current run for the current target that failed for a
+     * reason other than a busy machine, before the current operation.
+     * Automatic retries back off from it (migration 1270). */
+    agentUpdateFailedAttempts: integer("agent_update_failed_attempts").notNull().default(0),
+    /** The announced time at which an automatic update closes an older
+     * agent's managed browsers; kept through busy refusals (migration 1270). */
+    agentUpdateBrowsersCloseAt: timestamp("agent_update_browsers_close_at", {
       withTimezone: true,
     }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -12633,6 +13014,9 @@ export const scheduledTasks = pgTable(
       .$type<Record<string, unknown>>()
       .notNull()
       .default({ backfill: true }),
+    // Funding origin of whoever set the task up (`BillingOrigin`), frozen at
+    // creation and inherited by every run. Null is legacy and billed as app.
+    billingOrigin: text("billing_origin"),
     personalConnectionDelegations: jsonb("personal_connection_delegations")
       .$type<McpPersonalConnectionDelegation[]>()
       .notNull()
@@ -12659,9 +13043,6 @@ export const scheduledTasks = pgTable(
     reusableSessionId: uuid("reusable_session_id").references(() => sessions.id, {
       onDelete: "set null",
     }),
-    variableSetId: uuid("variable_set_id").references(() => workspaceVariableSets.id, {
-      onDelete: "restrict",
-    }),
     // The rig this task's runs ride; the active version is resolved per fire
     // (migration 0047). NULL ⇒ no rig. FK (-> rigs(id) ON DELETE SET NULL) lives
     // in migration 0047 (forward-reference pattern). Consumed in M3.
@@ -12681,6 +13062,10 @@ export const scheduledTasks = pgTable(
       scopeSubjectId: string | null;
       memoryScope: string | null;
     }>(),
+    // Opt-in at creation (migration 1100): only the frozen creator principal
+    // may change, run, resume or delete the task; agent attempts never may.
+    // Mutation authority, not execution configuration: excluded from the digest.
+    creatorLocked: boolean("creator_locked").notNull().default(false),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -12694,10 +13079,6 @@ export const scheduledTasks = pgTable(
       .on(table.workspaceId, table.reusableSessionId)
       .where(sql`${table.deletedAt} is null`),
     status: index("scheduled_tasks_workspace_status_idx").on(table.workspaceId, table.status),
-    variableSet: index("scheduled_tasks_variable_set_idx").on(
-      table.workspaceId,
-      table.variableSetId,
-    ),
   }),
 );
 
@@ -12884,6 +13265,8 @@ export const scheduledTaskRuns = pgTable(
     actionKind: text("action_kind").notNull().default("agent_turn"),
     knowledgeSyncRunId: uuid("knowledge_sync_run_id"),
     knowledgeSummary: jsonb("knowledge_summary").$type<Record<string, unknown>>(),
+    // App data sync runs: what the run read and wrote (1520).
+    syncSummary: jsonb("sync_summary").$type<Record<string, unknown>>(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     // Stable Temporal producer identity. Activity replay/re-dispatch returns
     // the exact run instead of allocating a second schedule source row.
@@ -13043,6 +13426,50 @@ export const githubInstallationRepositories = pgTable(
   }),
 );
 
+/**
+ * Repositories GitHub recently reported removed from a bound installation.
+ * GitHub's list can lag its webhook: a list read within the hold window never
+ * adds such a repository back (migration 1293).
+ */
+export const githubInstallationRepositoryRemovals = pgTable(
+  "github_installation_repository_removals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    installationId: integer("installation_id").notNull(),
+    repositoryId: bigint("repository_id", { mode: "number" }).notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    repository: uniqueIndex("github_installation_repository_removals_repo_uq").on(
+      table.workspaceId,
+      table.installationId,
+      table.repositoryId,
+    ),
+    account: index("github_installation_repository_removals_account_idx").on(table.accountId),
+    workspaceAccount: foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+      name: "github_installation_repository_removals_workspace_account_fk",
+    }).onDelete("cascade"),
+    installationBinding: foreignKey({
+      columns: [table.workspaceId, table.installationId],
+      foreignColumns: [githubInstallations.workspaceId, githubInstallations.installationId],
+      name: "github_installation_repository_removals_installation_fk",
+    }).onDelete("cascade"),
+    ids: check(
+      "github_installation_repository_removals_ids_check",
+      sql`${table.installationId} > 0 AND ${table.repositoryId} > 0`,
+    ),
+  }),
+);
+
 export const usageEvents = pgTable(
   "usage_events",
   {
@@ -13128,6 +13555,10 @@ export const usageEvents = pgTable(
       table.sessionId,
       table.occurredAt,
     ),
+    // A turn's charges, summed onto its terminal event (migrations 1496, 1497).
+    workspaceTurn: index("usage_events_workspace_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.turnId} is not null`),
     contextHierarchy: check(
       "usage_events_context_hierarchy_check",
       sql`(${table.turnId} is null or ${table.sessionId} is not null)
@@ -13610,6 +14041,10 @@ export const creditLedgerEntries = pgTable(
     sourceId: text("source_id"),
     // Immutable execution-origin attribution, not an allocated platform charge.
     siteId: uuid("site_id"),
+    // Funding origin of a usage debit (`BillingOrigin`). API debits never
+    // count against the monthly plan allowance (plan_period_usage). Null is
+    // legacy or non-usage and treated as app.
+    usageOrigin: text("usage_origin"),
     idempotencyKey: text("idempotency_key").notNull(),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
@@ -13621,6 +14056,13 @@ export const creditLedgerEntries = pgTable(
     scopedGrants: index("credit_ledger_scoped_grants_idx")
       .on(table.accountId, table.createdAt, table.id)
       .where(sql`${table.eligibleModelIds} is not null`),
+    // Rows that can carry a paid-credit receipt (credit-balances.ts reads
+    // paid credit and own-key fee debt from these alone).
+    receiptRows: index("credit_ledger_receipt_rows_idx")
+      .on(table.accountId, table.createdAt)
+      .where(
+        sql`${table.amountMicros} > 0 or ${table.type} in ('credit_refund', 'credit_dispute_hold', 'byok_platform_fee')`,
+      ),
     scopeValid: check(
       "credit_ledger_scope_valid",
       sql`${table.eligibleModelIds} is null or (
@@ -13632,6 +14074,11 @@ export const creditLedgerEntries = pgTable(
     ),
     modelDebitPeriod: index("credit_ledger_entries_model_debit_period_idx")
       .on(table.accountId, table.occurredAt, table.workspaceId)
+      .where(
+        sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
+      ),
+    modelDebitSource: index("credit_ledger_entries_model_debit_source_idx")
+      .on(table.accountId, table.sourceId)
       .where(
         sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
       ),
@@ -13681,6 +14128,77 @@ export const billingSubscriptionOperations = pgTable(
     pending: uniqueIndex("billing_subscription_operations_pending_idx")
       .on(table.accountId)
       .where(sql`${table.completedAt} is null`),
+  }),
+);
+
+export const billingAutoTopUpSettings = pgTable("billing_auto_top_up_settings", {
+  accountId: uuid("account_id")
+    .primaryKey()
+    .references(() => managedAccounts.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  thresholdMicros: bigint("threshold_micros", { mode: "number" }).notNull().default(10000000),
+  amountMicros: bigint("amount_micros", { mode: "number" }).notNull().default(25000000),
+  monthlyCapMicros: bigint("monthly_cap_micros", { mode: "number" }).notNull().default(100000000),
+  consentSubject: text("consent_subject"),
+  consentVersion: text("consent_version"),
+  consentAt: timestamp("consent_at", { withTimezone: true }),
+  provider: text("provider"),
+  customerId: text("customer_id"),
+  paymentMethodId: text("payment_method_id"),
+  paymentMethodBrand: text("payment_method_brand"),
+  paymentMethodLast4: text("payment_method_last4"),
+  setupKey: uuid("setup_key"),
+  setupSubject: text("setup_subject"),
+  failureReason: text("failure_reason"),
+  capRequiredMicros: bigint("cap_required_micros", { mode: "number" }),
+  revision: uuid("revision").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`),
+});
+export const billingAutoTopUpMutations = pgTable(
+  "billing_auto_top_up_mutations",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    operationKey: uuid("operation_key").notNull(),
+    actorSubject: text("actor_subject").notNull(),
+    request: jsonb("request").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (table) => ({ pk: primaryKey({ columns: [table.accountId, table.operationKey] }) }),
+);
+export const billingAutoTopUpOperations = pgTable(
+  "billing_auto_top_up_operations",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    operationKey: uuid("operation_key").notNull(),
+    state: text("state").notNull().default("pending"),
+    reservationMonth: date("reservation_month").notNull(),
+    creditMicros: bigint("credit_micros", { mode: "number" }).notNull(),
+    chargeMicros: bigint("charge_micros", { mode: "number" }).notNull(),
+    intent: jsonb("intent").$type<import("./billing-auto-top-up").AutoTopUpIntent>().notNull(),
+    paymentIntentId: text("payment_intent_id").unique(),
+    confirmationStartedAt: timestamp("confirmation_started_at", { withTimezone: true }),
+    chargedAt: timestamp("charged_at", { withTimezone: true }),
+    failureReason: text("failure_reason"),
+    notificationDeliveredAt: timestamp("notification_delivered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.accountId, table.operationKey] }),
+    pending: uniqueIndex("billing_auto_top_up_one_pending")
+      .on(table.accountId)
+      .where(sql`${table.state} = 'pending'`),
+    month: index("billing_auto_top_up_month").on(table.accountId, table.reservationMonth),
   }),
 );
 
@@ -13779,7 +14297,9 @@ export const usageAllowanceAttributionReceipts = opengeniPrivateSchema.table(
   {
     accountId: uuid("account_id").notNull(),
     workspaceId: uuid("workspace_id").notNull(),
-    sourceKind: text("source_kind").$type<"turn" | "schedule" | "knowledge_query">().notNull(),
+    sourceKind: text("source_kind")
+      .$type<"turn" | "schedule" | "knowledge_query" | "voice_transcription" | "voice_realtime">()
+      .notNull(),
     sourceId: text("source_id").notNull(),
     sessionId: uuid("session_id"),
     attribution: jsonb("attribution")
@@ -14053,10 +14573,6 @@ export const auditEvents = pgTable(
       table.workspaceId,
       table.occurredAt,
     ),
-    // Earlier secret uses of a session tree, for known-value masking (1023).
-    secretUsed: index("audit_events_secret_used_idx")
-      .on(table.workspaceId, table.occurredAt)
-      .where(sql`${table.action} = 'vault.secret.used'`),
   }),
 );
 
@@ -14173,6 +14689,9 @@ export const capabilityInstallations = pgTable(
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     enabledAt: timestamp("enabled_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Who turned it on or last changed it; null (every row from before 1228)
+     * counts as installed by an admin. A member removes only their own. */
+    installedBySubjectId: text("installed_by_subject_id"),
   },
   (table) => ({
     kindAuthority: check("capability_installations_kind_authority_chk", sql`${table.kind} = 'mcp'`),
@@ -14187,6 +14706,205 @@ export const capabilityInstallations = pgTable(
     ),
   }),
 );
+
+/**
+ * An organization's connector, added once by an organization owner or admin
+ * and served to the workspaces its reach selects: every shared workspace
+ * (`allowedWorkspaceIds` null) or the listed ones, plus members' Personal
+ * workspaces when `allowPersonalWorkspaces` is on. A workspace's own setup of
+ * the same capability, on or off, wins (resolved by readers).
+ *
+ * `kind` "mcp": a remote MCP server. `config` has the shape of a workspace
+ * installation's config; `customDefinition` holds a custom server's name and
+ * endpoint and is null for a catalog connector.
+ * `kind` "api": an API integration. `customDefinition` is the reviewed,
+ * compiled definition every reached workspace runs; `config` holds how turns
+ * sign in and the tools that are on.
+ */
+export type OrganizationMcpServerDefinition = {
+  name: string;
+  description?: string | null;
+  endpointUrl: string;
+};
+
+/** What an organization admin reviewed when adding an API integration. */
+export type OrganizationApiIntegrationDefinition = {
+  kind: "api";
+  name: string;
+  description: string | null;
+  definitionId: string;
+  definitionProvenance: "curated" | "workspace";
+  protocol: "openapi" | "graphql";
+  pluginKey: string;
+  /** The base server id a workspace installation of it would use. */
+  serverId: string;
+  provider: string | null;
+  providerDomain: string;
+  baseUrl: string;
+  sourceUrl: string | null;
+  /** The source it was compiled from, as a preview echoes it (never an inline document's text). */
+  source: Record<string, unknown>;
+  requiredScopes: string[];
+  /** How the API authenticates, as the preview showed it: what each person or the key provides. */
+  auth: ApiIntegrationAuthPreview;
+  authScheme: Record<string, unknown>;
+  revision: StoredApiIntegrationRevision;
+};
+
+export const organizationConnectors = pgTable(
+  "organization_connectors",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    capabilityId: text("capability_id").notNull(),
+    kind: text("kind").$type<"mcp" | "api">().notNull().default("mcp"),
+    customDefinition: jsonb("custom_definition").$type<
+      OrganizationMcpServerDefinition | OrganizationApiIntegrationDefinition
+    >(),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull().default({}),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    status: text("status").$type<"active" | "disabled">().notNull().default("active"),
+    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
+    allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(false),
+    generation: integer("generation").notNull().default(1),
+    createdBySubjectId: text("created_by_subject_id").notNull(),
+    updatedBySubjectId: text("updated_by_subject_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    capability: unique("organization_connectors_capability_key").on(
+      table.accountId,
+      table.capabilityId,
+    ),
+    statusCheck: check(
+      "organization_connectors_status_chk",
+      sql`${table.status} in ('active', 'disabled')`,
+    ),
+    kindCheck: check(
+      "organization_connectors_kind_chk",
+      sql`${table.kind} in ('mcp', 'api') and (${table.kind} = 'mcp' or ${table.customDefinition} is not null)`,
+    ),
+  }),
+);
+
+// --- MCP auto-connect (1263) -------------------------------------------------
+// Inbound: issuers an organization trusts to vouch for its members (ID-JAG).
+export const organizationMcpTrustedIssuers = pgTable(
+  "organization_mcp_trusted_issuers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    provider: text("provider").$type<"claude" | "okta" | "other">().notNull(),
+    issuer: text("issuer").notNull(),
+    jwksUri: text("jwks_uri"),
+    allowedClientIds: jsonb("allowed_client_ids").$type<string[]>(),
+    organizationAccess: jsonb("organization_access").$type<OrganizationAccessPolicy>().notNull(),
+    status: text("status").$type<"active" | "disabled">().notNull().default("active"),
+    createdBySubjectId: text("created_by_subject_id").notNull(),
+    updatedBySubjectId: text("updated_by_subject_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    issuerKey: unique("organization_mcp_trusted_issuers_issuer_key").on(
+      table.accountId,
+      table.issuer,
+    ),
+    issuerLookup: index("organization_mcp_trusted_issuers_issuer_idx").on(table.issuer),
+  }),
+);
+
+export const organizationMcpTrustedIssuerSubjects = pgTable(
+  "organization_mcp_trusted_issuer_subjects",
+  {
+    trustedIssuerId: uuid("trusted_issuer_id")
+      .notNull()
+      .references(() => organizationMcpTrustedIssuers.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    assertionSubject: text("assertion_subject").notNull(),
+    subjectId: text("subject_id").notNull(),
+    email: text("email"),
+    firstConnectedAt: timestamp("first_connected_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.trustedIssuerId, table.assertionSubject] }),
+    account: index("organization_mcp_trusted_issuer_subjects_account_idx").on(
+      table.accountId,
+      table.trustedIssuerId,
+    ),
+  }),
+);
+
+export const organizationMcpTrustedIssuerEvents = pgTable(
+  "organization_mcp_trusted_issuer_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    trustedIssuerId: uuid("trusted_issuer_id")
+      .notNull()
+      .references(() => organizationMcpTrustedIssuers.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    outcome: text("outcome").$type<"connected" | "refused">().notNull(),
+    reason: text("reason"),
+    subjectId: text("subject_id"),
+    email: text("email"),
+    clientId: text("client_id"),
+    clientName: text("client_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    recent: index("organization_mcp_trusted_issuer_events_recent_idx").on(
+      table.trustedIssuerId,
+      table.createdAt,
+    ),
+  }),
+);
+
+export const organizationMcpAssertionReplays = pgTable(
+  "organization_mcp_assertion_replays",
+  {
+    trustedIssuerId: uuid("trusted_issuer_id")
+      .notNull()
+      .references(() => organizationMcpTrustedIssuers.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    jtiHash: text("jti_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.trustedIssuerId, table.jtiHash] }),
+    expires: index("organization_mcp_assertion_replays_expires_idx").on(
+      table.accountId,
+      table.expiresAt,
+    ),
+  }),
+);
+
+// Outbound: the organization's own ID-JAG signing key (Opengeni as the issuer).
+export const organizationIdentityIssuers = pgTable("organization_identity_issuers", {
+  accountId: uuid("account_id")
+    .primaryKey()
+    .references(() => managedAccounts.id, { onDelete: "cascade" }),
+  keyId: text("key_id").notNull(),
+  algorithm: text("algorithm").$type<"RS256" | "ES256">().notNull(),
+  publicJwk: jsonb("public_jwk").$type<Record<string, unknown>>().notNull(),
+  privateKeyEncrypted: text("private_key_encrypted").notNull(),
+  createdBySubjectId: text("created_by_subject_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // --- Capabilities platform ---------------------------------------------------
 // Authoritative Plugin, immutable Version, Facet, installation, and ownership
@@ -14788,6 +15506,11 @@ export const rigs = pgTable(
     originWorkspaceId: uuid("origin_workspace_id"),
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
     status: text("status").notNull().default("active"),
+    // Where an organization rig works besides the workspace it was made in
+    // (migration 1190), as for organization machines. Unused otherwise.
+    allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
+    allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(true),
+    allowManagedWorkspaces: boolean("allow_managed_workspaces").notNull().default(false),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -14864,11 +15587,6 @@ export const rigVersions = pgTable(
     checks: jsonb("checks").$type<Array<{ name: string; command: string }>>().notNull().default([]),
     // Registered credential-hook names (resolved to hook implementations in M3).
     credentialHooks: jsonb("credential_hooks").$type<string[]>().notNull().default([]),
-    // Variable-set ids layered below the session's variable set at run time (M3).
-    defaultVariableSetIds: jsonb("default_variable_set_ids")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
     changelog: text("changelog"),
     // Build-once provider-native image state, keyed by sandbox backend. This is
     // operational metadata bound to the exact immutable version definition;
@@ -15047,19 +15765,36 @@ export const organizationModelProviderConnections = pgTable(
         | "elevenlabs"
         | "openai"
         | "azure_openai"
+        | "openai_compatible"
       >()
       .notNull(),
     status: text("status").$type<"active" | "revoked">().notNull().default("active"),
     credentialEncrypted: text("credential_encrypted").notNull(),
-    /** Azure OpenAI only: non-secret `https://<resource>.openai.azure.com/openai/v1`. */
+    /**
+     * Non-secret base URL: Azure OpenAI's `https://<resource>.openai.azure.com/openai/v1`,
+     * or an OpenAI-compatible endpoint's base URL; null for every other kind.
+     */
     endpoint: text("endpoint"),
+    /** OpenAI-compatible endpoints only: the API format they follow. */
+    compatibleApi: text("compatible_api").$type<"chat" | "responses">(),
+    /** OpenAI-compatible endpoints only: an optional display name. */
+    label: text("label"),
+    /**
+     * Anthropic API connections only: the organization's further API keys.
+     * The connection's own key is the first member.
+     */
+    apiKeyMembers: jsonb("api_key_members").$type<StoredAnthropicApiKeyMember[]>(),
+    /**
+     * Anthropic API connections only: member id to the time Anthropic refused
+     * that key for lack of credits (the connection's own key is
+     * `primary-v<version>`).
+     */
+    apiKeyCreditRefusals: jsonb("api_key_credit_refusals").$type<Record<string, string>>(),
     /** How the connection signs in; Microsoft Entra ID methods are Azure OpenAI only. */
     authMethod: text("auth_method")
       .$type<OrganizationModelProviderAuthMethod>()
       .notNull()
       .default("api_key"),
-    claudeUsageSnapshot:
-      jsonb("claude_usage_snapshot").$type<import("@opengeni/contracts").ClaudeSubscriptionUsage>(),
     version: integer("version").notNull().default(1),
     operationId: uuid("operation_id").notNull(),
     requestHash: text("request_hash").notNull(),
@@ -15068,9 +15803,13 @@ export const organizationModelProviderConnections = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    accountProvider: uniqueIndex("organization_model_provider_connections_account_provider_uq").on(
+    // One connection per kind, except OpenAI-compatible endpoints (several each).
+    accountProvider: uniqueIndex("organization_model_provider_connections_account_provider_uq")
+      .on(table.accountId, table.providerKind)
+      .where(sql`${table.providerKind} <> 'openai_compatible'`),
+    idAccount: unique("organization_model_provider_connections_id_account_key").on(
+      table.id,
       table.accountId,
-      table.providerKind,
     ),
     operation: uniqueIndex("organization_model_provider_connections_operation_uq").on(
       table.accountId,
@@ -15079,7 +15818,7 @@ export const organizationModelProviderConnections = pgTable(
     ),
     providerKindCheck: check(
       "organization_model_provider_connections_provider_kind_chk",
-      sql`${table.providerKind} in ('vercel_gateway', 'openrouter', 'anthropic', 'claude_subscription', 'opper', 'elevenlabs', 'openai', 'azure_openai')`,
+      sql`${table.providerKind} in ('vercel_gateway', 'openrouter', 'anthropic', 'claude_subscription', 'opper', 'elevenlabs', 'openai', 'azure_openai', 'openai_compatible')`,
     ),
     statusCheck: check(
       "organization_model_provider_connections_status_chk",
@@ -15099,14 +15838,41 @@ export const organizationModelProviderConnections = pgTable(
     ),
     endpointCheck: check(
       "organization_model_provider_connections_endpoint_chk",
-      sql`(${table.providerKind} = 'azure_openai') = (${table.endpoint} is not null) and (${table.endpoint} is null or ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$')`,
+      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 8 and 2048 and ${table.endpoint} ~ '^https?://[!-~]+$'))`,
+    ),
+    compatibleApiCheck: check(
+      "organization_model_provider_connections_compatible_api_chk",
+      sql`(${table.providerKind} = 'openai_compatible') = (${table.compatibleApi} is not null) and (${table.compatibleApi} is null or ${table.compatibleApi} in ('chat', 'responses'))`,
+    ),
+    labelCheck: check(
+      "organization_model_provider_connections_label_chk",
+      sql`${table.label} is null or (${table.providerKind} = 'openai_compatible' and octet_length(${table.label}) between 1 and 128 and ${table.label} !~ '[\r\n|]')`,
     ),
     authMethodCheck: check(
       "organization_model_provider_connections_auth_method_chk",
       sql`${table.authMethod} in ('api_key', 'entra_client_secret', 'entra_deployment_identity') and (${table.authMethod} = 'api_key' or ${table.providerKind} = 'azure_openai')`,
     ),
+    apiKeyMembersCheck: check(
+      "organization_model_provider_connections_api_key_members_chk",
+      sql`${table.apiKeyMembers} is null or (${table.providerKind} = 'anthropic' and jsonb_typeof(${table.apiKeyMembers}) = 'array' and jsonb_array_length(${table.apiKeyMembers}) <= 63)`,
+    ),
+    apiKeyRefusalsCheck: check(
+      "organization_model_provider_connections_api_key_refusals_chk",
+      sql`${table.apiKeyCreditRefusals} is null or (${table.providerKind} = 'anthropic' and jsonb_typeof(${table.apiKeyCreditRefusals}) = 'object')`,
+    ),
   }),
 );
+
+/** One further API key of an organization's Anthropic API connection. */
+export type StoredAnthropicApiKeyMember = {
+  id: string;
+  label: string;
+  credentialEncrypted: string;
+  credentialDigest: string;
+  anthropicOrganizationId: string | null;
+  createdAt: string;
+  createdBySubjectId: string;
+};
 
 export const organizationModelProviderConnectionOperations = pgTable(
   "organization_model_provider_connection_operations",
@@ -15199,10 +15965,34 @@ export const organizationModelProviderCustomModels = pgTable(
         | "opper"
         | "openai"
         | "azure_openai"
+        | "openai_compatible"
       >()
       .notNull(),
+    /** OpenAI-compatible endpoints only: the endpoint connection serving this model. */
+    connectionId: uuid("connection_id"),
     upstreamModelId: text("upstream_model_id").notNull(),
     label: text("label"),
+    /** OpenAI-compatible endpoint models only: accepted reasoning levels, lowest first. */
+    reasoningEfforts: text("reasoning_efforts")
+      .array()
+      .$type<("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")[]>(),
+    /** OpenAI-compatible endpoint models only: the declared default level. */
+    defaultReasoningEffort: text("default_reasoning_effort").$type<
+      "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    >(),
+    /**
+     * OpenAI, Azure OpenAI and OpenAI-compatible models only: the catalogue
+     * model whose list rate prices this model's usage estimates (an Azure
+     * deployment's base model). Null when unknown or `list_pricing` is set.
+     */
+    priceBasisModelId: text("price_basis_model_id"),
+    /** The administrator's own list rate for the model, in USD micros per 1M tokens. */
+    listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    /**
+     * `chat` for a model agents and chat completions use; `embedding`
+     * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
+     */
+    kind: text("kind").$type<"chat" | "embedding">().notNull().default("chat"),
     version: integer("version").notNull().default(1),
     createOperationId: uuid("create_operation_id").notNull(),
     createRequestHash: text("create_request_hash").notNull(),
@@ -15215,8 +16005,32 @@ export const organizationModelProviderCustomModels = pgTable(
   },
   (table) => ({
     accountUpstream: uniqueIndex("organization_model_provider_custom_models_active_uq")
-      .on(table.accountId, table.providerKind, table.upstreamModelId)
+      .on(
+        table.accountId,
+        table.providerKind,
+        sql`coalesce(${table.connectionId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+        table.upstreamModelId,
+      )
       .where(sql`${table.retiredAt} is null`),
+    connection: index("organization_model_provider_custom_models_connection_idx")
+      .on(table.connectionId)
+      .where(sql`${table.connectionId} is not null`),
+    connectionReference: foreignKey({
+      name: "organization_model_provider_custom_models_connection_fk",
+      columns: [table.connectionId, table.accountId],
+      foreignColumns: [
+        organizationModelProviderConnections.id,
+        organizationModelProviderConnections.accountId,
+      ],
+    }).onDelete("cascade"),
+    connectionCheck: check(
+      "organization_model_provider_custom_models_connection_chk",
+      sql`(${table.providerKind} = 'openai_compatible') = (${table.connectionId} is not null)`,
+    ),
+    reasoningCheck: check(
+      "organization_model_provider_custom_models_reasoning_chk",
+      sql`(${table.reasoningEfforts} is null) = (${table.defaultReasoningEffort} is null) and (${table.reasoningEfforts} is null or (${table.providerKind} = 'openai_compatible' and cardinality(${table.reasoningEfforts}) between 1 and 7 and ${table.reasoningEfforts} <@ array['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']::text[] and ${table.defaultReasoningEffort} = any (${table.reasoningEfforts})))`,
+    ),
     createOperation: uniqueIndex(
       "organization_model_provider_custom_models_create_operation_uq",
     ).on(table.accountId, table.providerKind, table.createOperationId),
@@ -15225,7 +16039,7 @@ export const organizationModelProviderCustomModels = pgTable(
       .where(sql`${table.deleteOperationId} is not null`),
     providerKindCheck: check(
       "organization_model_provider_custom_models_provider_kind_chk",
-      sql`${table.providerKind} in ('vercel_gateway', 'openrouter', 'anthropic', 'claude_subscription', 'opper', 'openai', 'azure_openai')`,
+      sql`${table.providerKind} in ('vercel_gateway', 'openrouter', 'anthropic', 'claude_subscription', 'opper', 'openai', 'azure_openai', 'openai_compatible')`,
     ),
     upstreamCheck: check(
       "organization_model_provider_custom_models_upstream_chk",
@@ -15251,8 +16065,24 @@ export const organizationModelProviderCustomModels = pgTable(
       "organization_model_provider_custom_models_delete_receipt_chk",
       sql`(${table.deleteOperationId} is null and ${table.deleteRequestHash} is null) or (${table.deleteOperationId} is not null and ${table.deleteRequestHash} ~ '^[a-f0-9]{64}$' and ${table.retiredAt} is not null)`,
     ),
+    listPriceCheck: check(
+      "organization_model_provider_custom_models_list_price_chk",
+      sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or ${table.providerKind} in ('openai', 'azure_openai', 'openai_compatible')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
+    kindCheck: check(
+      "organization_model_provider_custom_models_kind_chk",
+      sql`${table.kind} in ('chat', 'embedding') and (${table.kind} = 'chat' or ${table.providerKind} in ('openai', 'azure_openai'))`,
+    ),
   }),
 );
+
+/** An administrator's own list rate for a connected model, in USD micros per 1M tokens. */
+export type ConnectedModelListPricing = {
+  inputMicrosPerMillionTokens: number;
+  cachedInputMicrosPerMillionTokens?: number | undefined;
+  cacheWriteMicrosPerMillionTokens?: number | undefined;
+  outputMicrosPerMillionTokens: number;
+};
 
 export * from "./workspace-instruction-policies-schema";
 export * from "./company-profile-schema";
@@ -15267,7 +16097,6 @@ export * from "./work-claims-schema";
 export * from "./company-brain-context-selection-schema";
 export * from "./governed-learning-evaluator-schema";
 export * from "./governed-learning-activation-schema";
-export * from "./knowledge-source-sync-schema";
 export * from "./recordings-schema";
 export * from "./interaction-schema";
 export * from "./site-data-schema";
@@ -15291,6 +16120,8 @@ export const feedbackSubmissions = pgTable(
     context: jsonb("context").$type<Record<string, unknown>>(),
     /** Screenshot metadata in send order (FeedbackScreenshot); bytes are in object storage. */
     screenshots: jsonb("screenshots").$type<unknown[]>().notNull().default([]),
+    /** What the server knew when the report arrived (FeedbackDiagnostics); never sent to clients. */
+    diagnostics: jsonb("diagnostics").$type<Record<string, unknown>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -15324,6 +16155,68 @@ export const feedbackSubmissions = pgTable(
       table.id,
     ),
   }),
+);
+
+/**
+ * An agent ringing a person's phones (1107): one row per call, from ringing
+ * to its outcome. Answering opens the chat's voice call.
+ */
+export const agentCalls = pgTable(
+  "agent_calls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    calleeSubjectId: text("callee_subject_id").notNull(),
+    callerSubjectId: text("caller_subject_id"),
+    callerLabel: text("caller_label"),
+    reason: text("reason").notNull(),
+    state: text("state").notNull().default("ringing"),
+    devices: integer("devices").notNull().default(0),
+    ringUntil: timestamp("ring_until", { withTimezone: true }).notNull(),
+    answeredBy: text("answered_by"),
+    realtimeId: uuid("realtime_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (table) => ({
+    session: index("agent_calls_session_idx").on(
+      table.workspaceId,
+      table.sessionId,
+      table.createdAt.desc(),
+    ),
+    ringingCallee: index("agent_calls_ringing_callee_idx")
+      .on(table.calleeSubjectId)
+      .where(sql`${table.state} = 'ringing'`),
+    ringingDeadline: index("agent_calls_ringing_deadline_idx")
+      .on(table.ringUntil)
+      .where(sql`${table.state} = 'ringing'`),
+    stateCheck: check(
+      "agent_calls_state_chk",
+      sql`${table.state} in ('ringing', 'answered', 'declined', 'missed', 'cancelled')`,
+    ),
+  }),
+);
+
+/**
+ * Phones a product embedding Opengeni rings for agent calls itself (1143_agent_call_host_phones):
+ * how many of the person's phones, and whether teammates' agents may ring them.
+ */
+export const agentCallHostPhones = pgTable(
+  "agent_call_host_phones",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    subjectId: text("subject_id").notNull(),
+    phones: integer("phones").notNull(),
+    teammates: boolean("teammates").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({ identity: primaryKey({ columns: [table.accountId, table.subjectId] }) }),
 );
 
 /** Promotion eligibility is separate from account access and paid funding. */

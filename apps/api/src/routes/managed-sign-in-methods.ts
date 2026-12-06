@@ -6,6 +6,7 @@ import {
   ManagedPasskeyRemoveMutation,
   ManagedSignInMethods,
   ManagedSignInPasswordMutation,
+  ManagedSignInProvider,
   ManagedSignInProviderMutation,
   ManagedSignInMutationResponse,
 } from "@opengeni/contracts/managed-sign-in-methods";
@@ -29,10 +30,17 @@ import { getCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  findManagedAuthOAuthState,
   isolatedManagedAuthOAuthCallbackRequest,
   hashManagedAuthPassword,
   verifyManagedAuthPassword,
 } from "../auth/managed-auth";
+import {
+  MANAGED_AUTH_PASSWORD_COMPROMISED_CODE,
+  MANAGED_AUTH_PASSWORD_COMPROMISED_MESSAGE,
+  managedAuthBreachedPasswordCheckEnabled,
+  managedAuthPasswordBreached,
+} from "../auth/password-breach";
 import { ApiHttpError } from "../http/api-error";
 import { trustedBrowserOrigins } from "../http/browser-mutation-origin";
 import { runManagedSignInConnect } from "../auth/managed-auth-attempt-context";
@@ -41,6 +49,7 @@ import { managedAuthSelectedProofHeaders } from "../auth/managed-auth-session-ad
 import {
   consumeManagedPasskeyCeremony,
   listManagedPasskeyCredentials,
+  MANAGED_PASSKEY_LIMIT,
   ManagedPasskeyError,
   managedPasskeyRelyingParty,
   startManagedPasskeyRegistration,
@@ -49,11 +58,12 @@ import {
 import { admitManagedPasskeyAttempt, managedPasskeySignInOffered } from "./managed-passkeys";
 import { scrubManagedAuthProviderResponse } from "./managed-auth-session-sets";
 import { parseRequestBody } from "../http/request-body";
+import { managedSocialClientId } from "../auth/apple-sign-in";
 
 const ConnectState = z.object({
   opengeniSignInMethod: z.object({
     intentId: z.string().uuid(),
-    provider: z.enum(["google", "github"]),
+    provider: ManagedSignInProvider,
   }),
   link: z.object({ userId: z.string().min(1), email: z.string().email() }),
   callbackURL: z.string().url(),
@@ -146,7 +156,9 @@ export async function admitManagedSignInMutation(context: Context, deps: ApiRout
   }
 }
 
-type MethodProvider = "credential" | "google" | "github" | "passkey";
+type MethodProvider = "credential" | ManagedSignInProvider | "passkey";
+const ACCOUNT_METHODS = ["credential", "google", "github", "apple", "microsoft"] as const;
+const ALL_METHODS = [...ACCOUNT_METHODS, "passkey"] as const;
 
 /**
  * Whether the deployment offers a sign-in method to this account. An account
@@ -157,22 +169,11 @@ type MethodProvider = "credential" | "google" | "github" | "passkey";
 function configured(deps: ApiRouteDeps, provider: MethodProvider, passkeyOnly = false) {
   if (provider === "passkey") return managedPasskeySignInOffered(deps);
   if (passkeyOnly) return false;
-  return (
-    provider === "credential" ||
-    (provider === "google"
-      ? Boolean(
-          deps.settings.managedAuthGoogleClientId && deps.settings.managedAuthGoogleClientSecret,
-        )
-      : Boolean(
-          deps.settings.managedAuthGithubClientId && deps.settings.managedAuthGithubClientSecret,
-        ))
-  );
+  return provider === "credential" || Boolean(managedSocialClientId(deps.settings, provider));
 }
 
 function usableProviders(deps: ApiRouteDeps, passkeyOnly: boolean): MethodProvider[] {
-  return (["credential", "google", "github", "passkey"] as const).filter((p) =>
-    configured(deps, p, passkeyOnly),
-  );
+  return ALL_METHODS.filter((p) => configured(deps, p, passkeyOnly));
 }
 
 function mutationError(context: Context, error: unknown): Response {
@@ -241,7 +242,7 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
       accounts.some((a) => a.provider === provider && a.usable) &&
       (provider !== "passkey" || passkeys.length > 0) &&
       projection.loginBindings.some((b) => b.providerId === provider && b.status === "active");
-    const count = (["credential", "google", "github", "passkey"] as const).filter(
+    const count = ALL_METHODS.filter(
       (p) => connected(p) && configured(deps, p, passkeyOnly),
     ).length;
     const passkeysAvailable = configured(deps, "passkey");
@@ -251,7 +252,12 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
         identityId: projection.activeIdentity.id,
         identityRevision: projection.activeIdentity.identityRevision,
         freshAuthenticationRequired: !user.fresh,
-        methods: (["credential", "google", "github"] as const).map((provider) => ({
+        methods: ACCOUNT_METHODS.filter(
+          (provider) =>
+            (provider !== "apple" && provider !== "microsoft") ||
+            configured(deps, provider) ||
+            connected(provider),
+        ).map((provider) => ({
           provider,
           connected: connected(provider),
           available: configured(deps, provider, passkeyOnly),
@@ -313,6 +319,17 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
           403,
         );
       const label = isPasskeyOnlyAccountEmail(user.email) ? user.name : user.email;
+      const existing = await listManagedPasskeyCredentials(deps.db, actor.authUserId);
+      // Refuse before the browser makes a passkey this account can't hold;
+      // saving it is refused at the same limit.
+      if (existing.length >= MANAGED_PASSKEY_LIMIT)
+        return context.json(
+          {
+            code: "SIGN_IN_METHOD_PASSKEY_LIMIT",
+            message: `An account can have at most ${MANAGED_PASSKEY_LIMIT} passkeys`,
+          },
+          403,
+        );
       return context.json(
         ManagedPasskeyCeremony.parse(
           await startManagedPasskeyRegistration(deps.managedAuth!, {
@@ -321,7 +338,7 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
             userId: actor.authUserId,
             userName: label,
             displayName: user.name || label,
-            exclude: await listManagedPasskeyCredentials(deps.db, actor.authUserId),
+            exclude: existing,
           }),
         ),
       );
@@ -544,6 +561,21 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
             403,
           );
         }
+        if (
+          await managedAuthPasswordBreached(body.newPassword, {
+            enabled: managedAuthBreachedPasswordCheckEnabled(deps.settings),
+            onUnavailable: (reason) =>
+              deps.observability?.warn("Breached-password lookup unavailable", { reason }),
+          })
+        ) {
+          return context.json(
+            {
+              code: MANAGED_AUTH_PASSWORD_COMPROMISED_CODE,
+              message: MANAGED_AUTH_PASSWORD_COMPROMISED_MESSAGE,
+            },
+            422,
+          );
+        }
         request.expectedPasswordHash = credential?.password ?? null;
         request.passwordHash = await hashManagedAuthPassword(body.newPassword);
       }
@@ -600,13 +632,12 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
 export async function handleManagedSignInConnectCallback(
   context: Context,
   deps: ApiRouteDeps,
-  provider: "google" | "github",
+  provider: ManagedSignInProvider,
+  providerRequest: Request = context.req.raw,
 ): Promise<Response | null> {
   const state = context.req.query("state");
   if (!state || !deps.managedAuth) return null;
-  const verification = await (
-    await deps.managedAuth.$context
-  ).internalAdapter.findVerificationValue(state);
+  const verification = await findManagedAuthOAuthState(deps.managedAuth, state);
   if (!verification?.value) return null;
   let rawState: unknown;
   try {
@@ -663,7 +694,7 @@ export async function handleManagedSignInConnectCallback(
     throw new HTTPException(403);
   if (value.link?.userId !== request.authUserId || value.link?.email === undefined)
     throw new HTTPException(403);
-  const isolated = await isolatedManagedAuthOAuthCallbackRequest(deps.managedAuth, context.req.raw);
+  const isolated = await isolatedManagedAuthOAuthCallbackRequest(deps.managedAuth, providerRequest);
   const response = await runManagedSignInConnect(proof.intentId, () =>
     deps.managedAuth!.handler(isolated.request),
   );

@@ -2,7 +2,15 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { SKILL_MAX_FILES } from "./skill-files";
-export { parseSkillFrontmatter, readSkillMetadata } from "./skill-metadata";
+export {
+  parseLenientSkillFrontmatter,
+  parseSkillFrontmatter,
+  readSkillMetadata,
+  SKILL_DECLARED_TOOLS_MAX,
+  skillDeclaredTools,
+  SkillFrontmatterError,
+  type LenientSkillFrontmatter,
+} from "./skill-metadata";
 export * from "./skill-files";
 
 /** Files are UTF-8 text, relative to the Skill root. No executable authority. */
@@ -21,6 +29,11 @@ export const SkillActor = /* @__PURE__ */ defineSchema(() =>
       kind: z.literal("human"),
       subjectId: primitives.nonEmptyString,
       principalKind: z.literal("human_session"),
+    }),
+    z.object({
+      kind: z.literal("organization_api_key"),
+      subjectId: primitives.nonEmptyString,
+      principalKind: z.literal("api_key"),
     }),
     z.object({
       kind: z.literal("agent"),
@@ -83,6 +96,13 @@ export type SkillSaveInput = SkillWriteContext & {
   files: SkillFile[];
   scope?: SkillScope;
   reason: string;
+  /**
+   * "follow": a person's save that takes the mode Agent learning gives its
+   * destination, as an agent's save does (Review first leaves it pending, Off
+   * refuses it). Sent for Skills a connected agent uploads.
+   */
+  learningPolicy?: "follow";
+  initialReach?: OrganizationSkillReach;
 };
 export type SkillRevisionInput = SkillWriteContext & {
   removalOperationId?: string | undefined;
@@ -172,6 +192,34 @@ export const SkillSourceReleaseReceipt = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type SkillSourceReleaseReceipt = z.infer<typeof SkillSourceReleaseReceipt>;
+/**
+ * Where an organization Skill works: every shared workspace of the
+ * organization (`allowedWorkspaceIds: null`, new ones too) or the listed ones,
+ * and members' Personal workspaces when `allowPersonalWorkspaces` is on.
+ */
+export const OrganizationSkillReach = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      allowedWorkspaceIds: z.array(primitives.uuid).max(500).nullable(),
+      allowPersonalWorkspaces: primitives.boolean,
+    })
+    .strict(),
+);
+export type OrganizationSkillReach = z.infer<typeof OrganizationSkillReach>;
+/** Direct backend requests only; the agent-facing Skill save contract is unchanged. */
+export const SaveOrganizationSkillRequest = /* @__PURE__ */ defineSchema(() =>
+  SaveWorkspaceSkillRequest.omit({ scope: true }).extend({
+    initialReach: OrganizationSkillReach.optional(),
+  }),
+);
+export type SaveOrganizationSkillRequest = z.infer<typeof SaveOrganizationSkillRequest>;
+/** `PUT .../skills/content/:skillId/reach`: organization Skills only. */
+export const UpdateOrganizationSkillReachRequest = OrganizationSkillReach;
+export type UpdateOrganizationSkillReachRequest = OrganizationSkillReach;
+export const OrganizationSkillReachResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ reach: OrganizationSkillReach }).strict(),
+);
+export type OrganizationSkillReachResponse = z.infer<typeof OrganizationSkillReachResponse>;
 export type SkillRecord = {
   removalOperationId?: string | null;
   activationMode: "workspace_managed" | "session_selected";
@@ -188,4 +236,12 @@ export type SkillRecord = {
   contentHash: string | null;
   files: SkillFile[];
   source: { pluginId: string; facetKey: string; skillFacetId: string } | null;
+  /** Where an organization Skill works; null for workspace and personal Skills. */
+  reach?: OrganizationSkillReach | null;
+  /**
+   * Whether agents in the workspace that was asked use it. False only for an
+   * organization Skill that doesn't work there, which people's Skills pages
+   * still list so its managers can change that.
+   */
+  availableHere?: boolean;
 };

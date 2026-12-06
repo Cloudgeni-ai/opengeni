@@ -9,13 +9,18 @@ import {
   formatClock,
   formatDuration,
   groupTranscriptTurns,
+  interleaveUnrecordedMarks,
   meetingHereStatus,
   meetingPhase,
   meetingTitle,
+  recordingTranscriptImported,
   speakerDisplayName,
   speakerIsNamed,
+  trackSpeakerName,
   transcribingText,
   transcriptErrorText,
+  transcriptUnrecordedMarks,
+  unrecordedMarkText,
   useRecording,
   useRecordingModels,
   useRecordingPeople,
@@ -23,6 +28,7 @@ import {
   versionSummary,
   type RecordingsClientOverride,
   type TranscriptTurn,
+  type TranscriptUnrecordedMark,
 } from "@opengeni/react/recordings";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -37,9 +43,20 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BottomSheet, Button, fontStyle, Icon, useNativeTimelineTheme } from "../timeline";
+import {
+  BottomSheet,
+  BottomSheetScrollView,
+  Button,
+  fontStyle,
+  Icon,
+  useNativeTimelineTheme,
+} from "../timeline";
+import { useTextFieldSelectionColors } from "../timeline/theme";
+import { LabelText } from "../timeline/label-text";
+import { WholeWordText } from "../timeline/whole-word-text";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
+import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "../timeline/touch-target";
 
 export type MeetingActionId = "rename" | "visibility" | "rerun" | "delete";
 
@@ -147,12 +164,16 @@ export function useMeetingView({
   // A failed transcript names its model too, to say which provider it needs.
   const models = useRecordingModels({ ...scope, enabled: ready || phase?.kind === "failed" });
   const version = recording?.transcript ?? null;
-  const modelName = version
-    ? (models.models.find(
-        (candidate) =>
-          candidate.providerId === version.providerId && candidate.model === version.model,
-      )?.name ?? null)
-    : null;
+  // Imported as text: no audio, so nothing to transcribe again, and no model.
+  const imported = recordingTranscriptImported(version);
+  const modelName = imported
+    ? msg("meetings.detailPage.importedTranscript")
+    : version
+      ? (models.models.find(
+          (candidate) =>
+            candidate.providerId === version.providerId && candidate.model === version.model,
+        )?.name ?? null)
+      : null;
   const failedVersion = phase?.kind === "failed" ? (phase.version ?? null) : null;
   const failedModel = failedVersion
     ? (models.models.find(
@@ -169,7 +190,24 @@ export function useMeetingView({
   const [sheet, setSheet] = useState<Sheet>(null);
   const [pulling, setPulling] = useState(false);
   const tracks = recording?.tracks ?? [];
-  const turns = useMemo(() => groupTranscriptTurns(transcript.segments), [transcript.segments]);
+  const length =
+    recording?.durationMilliseconds ??
+    Math.max(0, ...tracks.map((track) => track.durationMilliseconds));
+  const recordingTracks = recording?.tracks;
+  const marks = useMemo(
+    () => transcriptUnrecordedMarks(recordingTracks ?? [], length),
+    [recordingTracks, length],
+  );
+  // No turn runs across a stretch without audio, so its line sits between them.
+  const turns = useMemo(
+    () =>
+      groupTranscriptTurns(
+        transcript.segments,
+        undefined,
+        marks.map((mark) => mark.startMilliseconds),
+      ),
+    [transcript.segments, marks],
+  );
   const tryAgain = msg("native.meetings.meetingView.tryAgainInAMoment");
   const viewerSubjectId = viewer?.subjectId ?? null;
   const people = useRecordingPeople({ ...scope, enabled: sheet?.kind === "speaker" });
@@ -321,7 +359,7 @@ export function useMeetingView({
               : msg("native.meetings.meetingView.makePrivate"),
           systemImage: recording.visibility === "private" ? "person.2" : "lock",
         },
-        ...(phase?.kind === "ready" || phase?.kind === "failed"
+        ...((phase?.kind === "ready" || phase?.kind === "failed") && !imported
           ? [
               {
                 id: "rerun" as const,
@@ -352,7 +390,9 @@ export function useMeetingView({
     if (id === "rerun") {
       Alert.alert(
         msg("native.meetings.meetingView.transcribeAgainQuestion"),
-        msg("native.meetings.meetingView.aNewTranscriptIsMadeFromTheFullAudio"),
+        // This screen shows no notes, so it promises none (the web page says
+        // which notes a re-run writes again).
+        msg("native.meetings.meetingView.aNewTranscriptFromTheAudio"),
         [
           { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
           {
@@ -425,12 +465,12 @@ export function useMeetingView({
               accessibilityHint={msg("meetings.detailPage.rename")}
               onPress={() => setSheet({ kind: "title" })}
             >
-              <Text
+              <WholeWordText
                 accessibilityRole="header"
                 style={{ ...fontStyle(theme, 600), fontSize: 24, lineHeight: 30, color: c.fg }}
               >
                 {meetingTitle(recording, msg)}
-              </Text>
+              </WholeWordText>
             </Pressable>
             <MetaLine recording={recording} />
             {details ? <View style={{ marginTop: 10 }}>{details}</View> : null}
@@ -475,27 +515,45 @@ export function useMeetingView({
                 {transcript.loading && turns.length === 0 ? (
                   <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
                 ) : turns.length === 0 ? (
-                  <Text
-                    style={{
-                      ...fontStyle(theme),
-                      fontSize: 15,
-                      color: c["fg-muted"],
-                      marginTop: 20,
-                    }}
-                  >
-                    {msg("meetings.detailPage.noSpeechWasFoundIn")}
-                  </Text>
+                  <View style={{ marginTop: 20, gap: 12, alignItems: "flex-start" }}>
+                    <Text style={{ ...fontStyle(theme), fontSize: 15, color: c["fg-muted"] }}>
+                      {msg("meetings.detailPage.noSpeechWasFoundIn")}
+                    </Text>
+                    {viewerSubjectId === null || recording.ownerSubjectId === viewerSubjectId ? (
+                      <Button
+                        icon="trash-2"
+                        label={msg("meetings.detailPage.deleteMeeting")}
+                        onPress={() => runAction("delete")}
+                      />
+                    ) : null}
+                  </View>
                 ) : (
                   <View style={{ marginTop: 8 }}>
-                    {turns.map((turn) => (
-                      <Turn
-                        key={turn.key}
-                        turn={turn}
-                        speakers={transcript.speakers}
-                        tracks={tracks}
-                        onSpeaker={(label) => setSheet({ kind: "speaker", label })}
-                      />
-                    ))}
+                    {interleaveUnrecordedMarks(turns, marks).map((item) =>
+                      item.kind === "unrecorded" ? (
+                        <UnrecordedLine
+                          key={`unrecorded-${item.mark.key}`}
+                          mark={item.mark}
+                          speakerName={
+                            item.mark.trackNumber === null
+                              ? null
+                              : trackSpeakerName(
+                                  item.mark.trackNumber,
+                                  transcript.segments,
+                                  transcript.speakers,
+                                )
+                          }
+                        />
+                      ) : (
+                        <Turn
+                          key={item.turn.key}
+                          turn={item.turn}
+                          speakers={transcript.speakers}
+                          tracks={tracks}
+                          onSpeaker={(label) => setSheet({ kind: "speaker", label })}
+                        />
+                      ),
+                    )}
                   </View>
                 )}
               </>
@@ -562,6 +620,7 @@ function MetaLine({ recording }: { recording: Recording }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
       <Icon
+        scaleWithText
         name={recording.visibility === "private" ? "lock" : "globe"}
         size={12}
         color={c["fg-subtle"]}
@@ -620,7 +679,7 @@ function TranscriptFacts(props: {
   return (
     <View style={{ marginTop: 20, gap: 10 }}>
       <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-subtle"] }}>
-        {versionSummary(version, props.modelName, msg.locale).join(" · ")}
+        {versionSummary(version, props.modelName, msg.locale, msg).join(" · ")}
       </Text>
       {props.speakers.length > 0 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -636,6 +695,7 @@ function TranscriptFacts(props: {
             const suggested = speaker.source === "suggested" && Boolean(speaker.personId);
             return (
               <Pressable
+                hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 32)}
                 key={speaker.label}
                 accessibilityRole="button"
                 accessibilityLabel={
@@ -650,7 +710,10 @@ function TranscriptFacts(props: {
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 6,
-                  height: 32,
+                  // At least 32 pt, taller when larger text wraps the name.
+                  minHeight: 32,
+                  maxWidth: "100%",
+                  paddingVertical: 4,
                   paddingHorizontal: 12,
                   borderRadius: 16,
                   borderWidth: 1,
@@ -659,18 +722,67 @@ function TranscriptFacts(props: {
                   backgroundColor: pressed ? c.hover : c["surface-1"],
                 })}
               >
-                <Icon name="user-round" size={13} color={c["fg-muted"]} />
-                <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c.fg }}>{name}</Text>
+                <Icon scaleWithText name="user-round" size={13} color={c["fg-muted"]} />
+                <LabelText
+                  style={{ ...fontStyle(theme, 500), fontSize: 13, color: c.fg, flexShrink: 1 }}
+                >
+                  {name}
+                </LabelText>
                 {suggested ? (
                   <Text style={{ ...fontStyle(theme), fontSize: 12, color: c["fg-muted"] }}>?</Text>
                 ) : !named ? (
-                  <Icon name="pencil" size={11} color={c["fg-subtle"]} />
+                  <Icon scaleWithText name="pencil" size={11} color={c["fg-subtle"]} />
                 ) : null}
               </Pressable>
             );
           })}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * A quiet line where a track recorded nothing, as on the web:
+ * lined up with the speaker names, wrapping evenly when it is long.
+ */
+function UnrecordedLine({
+  mark,
+  speakerName,
+}: {
+  mark: TranscriptUnrecordedMark;
+  speakerName: string | null;
+}) {
+  const msg = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <View
+      accessible
+      accessibilityRole="text"
+      style={{ marginTop: 18, flexDirection: "row", alignItems: "flex-start", gap: 6 }}
+    >
+      <View style={{ marginTop: 1.5 }}>
+        <Icon
+          scaleWithText
+          name={mark.source === "microphone" ? "mic-off" : "volume-x"}
+          size={13}
+          color={c["fg-muted"]}
+        />
+      </View>
+      <Text
+        textBreakStrategy="balanced"
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+          fontVariant: ["tabular-nums"],
+        }}
+      >
+        {unrecordedMarkText(mark, msg, speakerName)}
+      </Text>
     </View>
   );
 }
@@ -702,7 +814,7 @@ function Turn(props: {
           }
           disabled={!turn.speakerLabel}
           onPress={() => turn.speakerLabel && props.onSpeaker(turn.speakerLabel)}
-          hitSlop={8}
+          hitSlop={TEXT_CONTROL_SLOP}
           style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
         >
           <Text style={{ ...fontStyle(theme, 600), fontSize: 14, color: c.fg }}>{name}</Text>
@@ -769,9 +881,11 @@ function SheetInput(props: {
   autoFocus?: boolean;
 }) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   return (
     <TextInput
+      {...textFieldColors}
       accessibilityLabel={props.accessibilityLabel}
       value={props.value}
       onChangeText={props.onChangeText}
@@ -945,7 +1059,7 @@ function SpeakerSheet(props: {
       onClose={props.onClose}
       accessibilityLabel={msg("native.meetings.meetingView.nameSpeaker")}
     >
-      <ScrollView
+      <BottomSheetScrollView
         keyboardShouldPersistTaps="handled"
         style={{ flexGrow: 0 }}
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12 }}
@@ -1079,7 +1193,7 @@ function SpeakerSheet(props: {
           </View>
         ) : null}
         {saving ? <ActivityIndicator style={{ marginTop: 8 }} color={c["fg-muted"]} /> : null}
-      </ScrollView>
+      </BottomSheetScrollView>
     </BottomSheet>
   );
 }
@@ -1110,7 +1224,7 @@ function SheetRow(props: {
         backgroundColor: pressed ? c.hover : "transparent",
       })}
     >
-      <Icon name={props.icon} size={15} color={props.strong ? c.fg : c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={15} color={props.strong ? c.fg : c["fg-muted"]} />
       <Text
         style={{
           ...fontStyle(theme, props.strong ? 500 : 400),
@@ -1121,7 +1235,7 @@ function SheetRow(props: {
       >
         {props.label}
       </Text>
-      {props.checked ? <Icon name="check" size={15} color={c.fg} /> : null}
+      {props.checked ? <Icon scaleWithText name="check" size={15} color={c.fg} /> : null}
     </Pressable>
   );
 }
@@ -1188,6 +1302,7 @@ function VoiceNoteCard(props: {
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
           <View style={{ paddingTop: 2 }}>
             <Icon
+              scaleWithText
               name={note.kind === "done" ? "check" : "audio-lines"}
               size={16}
               color={c["fg-muted"]}
@@ -1214,7 +1329,7 @@ function VoiceNoteCard(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={msg("native.timeline.sheet.close")}
-              hitSlop={10}
+              hitSlop={touchTargetSlop(16)}
               onPress={props.onDismiss}
             >
               <Icon name="x" size={16} color={c["fg-subtle"]} />

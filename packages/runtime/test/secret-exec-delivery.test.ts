@@ -22,6 +22,7 @@ import {
   wrapCapabilityToolsForTurnCancellation,
 } from "../src/sandbox/turn-tool-cancellation";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { withSandboxProviderCapture } from "../src/sandbox/provider-operation-gate";
 import { parseExecResponseBanner } from "../src/sandbox/exec-banner";
 import {
   SECRET_FILE_ROOT,
@@ -56,7 +57,17 @@ const sha256 = (value: string) => createHash("sha256").update(value).digest("hex
 
 const sessions: LocalSession[] = [];
 const shellTempRoot = mkdtempSync(join(tmpdir(), "opengeni-secret-exec-test-"));
-afterAll(() => rmSync(shellTempRoot, { recursive: true, force: true }));
+// The local backend's sandbox is this host: its secret leak guard writes
+// ledger files there, which these tests remove again.
+const LEDGER_DIRECTORY = "/tmp/opengeni-private/secret-ledger";
+const ledgerFiles = () => (existsSync(LEDGER_DIRECTORY) ? readdirSync(LEDGER_DIRECTORY) : []);
+const ledgerBefore = new Set(ledgerFiles());
+afterAll(() => {
+  for (const name of ledgerFiles()) {
+    if (!ledgerBefore.has(name)) rmSync(join(LEDGER_DIRECTORY, name), { force: true });
+  }
+  rmSync(shellTempRoot, { recursive: true, force: true });
+});
 afterEach(async () => {
   await Promise.all(sessions.splice(0).map(async (session) => await session.close()));
   // Tests that never reach attempt-end cleanup leave the stub attempt's
@@ -344,6 +355,7 @@ describe("secret exec delivery on the local backend", () => {
       JSON.stringify({
         cmd: 'IFS= read -r v; printf %s "$v" | sha256sum',
         tty: false,
+        background: true,
         yield_time_ms: 300,
       }),
     )) as string;
@@ -380,7 +392,7 @@ describe("secret exec delivery on the local backend", () => {
     const command = `sleep 2; printf %s "{{secret:Canary}}" > '${out}'`;
     const first = (await h.exec.invoke(
       runContext,
-      JSON.stringify({ cmd: command, tty: false, yield_time_ms: 300 }),
+      JSON.stringify({ cmd: command, tty: false, background: true, yield_time_ms: 300 }),
       { toolCall: { callId: "call_bg" } } as never,
     )) as string;
     expect(first).toContain("session ID");
@@ -489,9 +501,176 @@ describe("apply_patch and view_image wrappers", () => {
       { type: "create_file", path: "{{secret:Plain}}", diff: `+v=${VALUES.Plain}\n` },
     ]);
   });
+
+  test("apply_patch resolves only added lines; context and removed lines stay text", async () => {
+    const resolver = createStaticSecretResolver(VALUES);
+    const controller = createTurnToolCancellationController(undefined, {
+      secretResolver: resolver,
+    });
+    const { tools, seen } = fakeTools(["apply_patch"]);
+    const wrapped = controller.wrapTools(tools) as typeof tools;
+    // The file already documents a reference literally; the edit keeps it as
+    // context, removes another, and adds one escaped and one real reference.
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: README.md",
+      "@@ Usage: {{secret:Plain}}",
+      " TOKEN={{secret:Plain}}",
+      "-OLD={{secret:Canary}}",
+      "+DOC=\\{{secret:Plain}}",
+      "*** End Patch",
+    ].join("\n");
+    expect(
+      await wrapped[0]!.invoke(runContext, JSON.stringify({ patch }), undefined as never),
+    ).toBe("ok");
+    const sent = JSON.parse(seen.apply_patch![0]!) as { patch: string };
+    expect(sent.patch).toContain("@@ Usage: {{secret:Plain}}");
+    expect(sent.patch).toContain(" TOKEN={{secret:Plain}}");
+    expect(sent.patch).toContain("-OLD={{secret:Canary}}");
+    expect(sent.patch).toContain("+DOC={{secret:Plain}}");
+    expect(resolver.calls).toEqual([]);
+
+    const added = [
+      "*** Begin Patch",
+      "*** Update File: README.md",
+      " TOKEN=\\{{secret:Plain}}",
+      "+TOKEN2={{secret:Plain}}",
+      "*** End Patch",
+    ].join("\n");
+    await wrapped[0]!.invoke(runContext, JSON.stringify({ patch: added }), undefined as never);
+    const second = JSON.parse(seen.apply_patch![1]!) as { patch: string };
+    expect(second.patch).toContain(" TOKEN={{secret:Plain}}");
+    expect(second.patch).toContain(`+TOKEN2=${VALUES.Plain}`);
+    expect(resolver.calls.map((call) => call.refs)).toEqual([["{{secret:Plain}}"]]);
+  });
 });
 
 describe("connected-machine secretfile cleanup through the routing session", () => {
+  test("private cleanup does not wait for workspace capture and covers a partial delivery", async () => {
+    const cleared: string[] = [];
+    const machine = {
+      writePlacementPrivate: async () => {
+        throw new Error("partial delivery");
+      },
+      clearSecretFilesForAttempt: async (scope?: string) => {
+        cleared.push(scope!);
+      },
+    };
+    const routing = new RoutingSandboxSession({
+      readPointer: async () => ({ activeSandboxId: "machine", activeEpoch: 0 }),
+      resolveActiveBackend: async () => ({
+        session: machine as never,
+        sandboxId: "machine",
+        kind: "selfhosted",
+      }),
+    });
+    await expect(
+      routing.writeSecretFiles("partial-scope", [
+        {
+          path: `${SECRET_FILE_ROOT}/partial-scope/value`,
+          content: new Uint8Array([1]),
+        },
+      ]),
+    ).rejects.toThrow("partial delivery");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const capture = withSandboxProviderCapture(machine, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const cleanup = routing.clearSecretFilesForAttempt();
+    try {
+      expect(
+        await Promise.race([cleanup.then(() => "done"), Bun.sleep(50).then(() => "blocked")]),
+      ).toBe("done");
+      expect(cleared).toEqual(["partial-scope"]);
+    } finally {
+      release.resolve();
+      await Promise.all([capture, cleanup]);
+    }
+  });
+
+  test("cleanup stays on every original recipient without waiting for route recovery", async () => {
+    const cleared: string[] = [];
+    const blockedRoute = Promise.withResolvers<void>();
+    let ended = false;
+    let route = "first";
+    let reads = 0;
+    const machines = Object.fromEntries(
+      ["first", "second"].map((name) => [
+        name,
+        {
+          exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+          clearSecretFilesForAttempt: async (scope?: string) => {
+            cleared.push(`${name}:${scope}`);
+          },
+        },
+      ]),
+    );
+    const routing = new RoutingSandboxSession({
+      readPointer: async () => {
+        reads += 1;
+        if (ended) await blockedRoute.promise;
+        return { activeSandboxId: route, activeEpoch: route === "first" ? 0 : 1 };
+      },
+      resolveActiveBackend: async () => ({
+        session: machines[route] as never,
+        sandboxId: route,
+        kind: "selfhosted",
+      }),
+    });
+    const prepared = (await prepareSecretExec("cat {{secretfile:Plain}}", {
+      resolver: createStaticSecretResolver(VALUES),
+      dialect: null,
+      use: { surface: "shell", toolName: "exec_command" },
+    }))!;
+    for (const name of ["first", "second"]) {
+      route = name;
+      await runWithSecretCarry(prepared.carry, () => routing.execCommand({ cmd: prepared.text }));
+    }
+    ended = true;
+    const readsBeforeCleanup = reads;
+    const cleanup = routing.clearSecretFilesForAttempt();
+    try {
+      expect(
+        await Promise.race([cleanup.then(() => "done"), Bun.sleep(50).then(() => "blocked")]),
+      ).toBe("done");
+      expect(reads).toBe(readsBeforeCleanup);
+      expect(cleared.sort()).toEqual([
+        `first:${prepared.carry.scope}`,
+        `second:${prepared.carry.scope}`,
+      ]);
+      await routing.clearSecretFilesForAttempt();
+      expect(cleared).toHaveLength(2);
+    } finally {
+      blockedRoute.resolve();
+      await cleanup;
+    }
+  });
+
+  test("an unavailable cleanup target does not prevent other recipients from being cleaned", async () => {
+    const controller = createTurnToolCancellationController(undefined, {
+      secretResolver: createStaticSecretResolver(VALUES),
+    });
+    const pending = Promise.withResolvers<void>();
+    let cleared = false;
+    controller.wrapTools([], { clearSecretFilesForAttempt: () => pending.promise });
+    controller.wrapTools([], {
+      clearSecretFilesForAttempt: async () => {
+        cleared = true;
+      },
+    });
+    const cleanup = controller.clearSecretFiles!();
+    try {
+      await Bun.sleep(0);
+      expect(cleared).toBe(true);
+    } finally {
+      pending.resolve();
+      await cleanup;
+    }
+  });
+
   test("a selfhosted secretfile scope is remembered and cleared by the backend natively", async () => {
     const execs: string[] = [];
     const cleared: Array<string | undefined> = [];

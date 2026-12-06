@@ -76,6 +76,12 @@ export interface NativeAudioCapture {
   activeRecordingId(): string | null;
   /** Start or stop sending the live transcript's copy of the audio as `onPcm`. Older builds lack it. */
   setLivePcm?(enabled: boolean): void;
+  /**
+   * Keep a folder (created if missing) and its contents off iCloud backups.
+   * iOS only; Android leaves the folder out through the config plugin's
+   * backup rules. Older builds lack it.
+   */
+  excludeFromBackup?(path: string): void;
   addListener(
     event: "onChunk",
     listener: (event: NativeAudioChunkEvent) => void,
@@ -145,6 +151,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       isCaptureActive: async (id) => native.activeRecordingId() === id,
     });
   let unsubscribe: (() => void) | null = null;
+  let titleIsGuess = true;
   let subscriptions: Array<{ remove(): void }> = [];
   let ticker: ReturnType<typeof setInterval> | null = null;
   let live: LiveTranscriber | null = null;
@@ -243,10 +250,13 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         return;
       }
       const recordingId = options.randomUUID();
+      // Until someone names it, a name the server found replaces the guess shown.
+      titleIsGuess = !options.title || options.titleSource === "app";
       unsubscribe ??= uploader.subscribe((status: RecordingUploadStatus) => {
         if (status.recordingId !== snapshot.recordingId) return;
         emit({
           upload: status,
+          ...(status.serverTitle && titleIsGuess ? { title: status.serverTitle } : {}),
           ...(status.failed
             ? { error: { code: "upload_failed" as const, message: status.failed.message } }
             : {}),
@@ -256,11 +266,13 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       emit({ recordingId, title: options.title ?? null, live: null });
       await uploader.begin({
         workspaceId: options.workspaceId,
+        ...(options.ownerId ? { ownerId: options.ownerId } : {}),
         recordingId,
         create: {
           recordingId,
           ...(options.purpose ? { purpose: options.purpose } : {}),
           ...(options.title ? { title: options.title } : {}),
+          ...(options.title && options.titleSource ? { titleSource: options.titleSource } : {}),
           ...(options.visibility ? { visibility: options.visibility } : {}),
           startedAt: new Date().toISOString(),
           ...(options.externalRef ? { externalRef: options.externalRef } : {}),
@@ -279,12 +291,14 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         native.addListener("onState", (event) => {
           if (event.recordingId !== recordingId) return;
           if (event.state === "interrupted" && snapshot.state === "recording") {
+            live?.setPaused(true);
             emit({ state: "paused", pauseReason: "interruption" });
           } else if (
             event.state === "recording" &&
             snapshot.state === "paused" &&
             snapshot.pauseReason === "interruption"
           ) {
+            live?.setPaused(false);
             emit({ state: "recording", pauseReason: null });
           }
         }),
@@ -324,6 +338,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
     pause() {
       if (snapshot.state !== "recording") return;
       native.pause();
+      // The live transcript reports the pause, so its time isn't counted as streamed.
+      live?.setPaused(true);
       emit({
         state: "paused",
         pauseReason: "person",
@@ -334,7 +350,10 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
     resume() {
       if (snapshot.state !== "paused") return;
       void native.resume().then(
-        () => emit({ state: "recording", pauseReason: null }),
+        () => {
+          live?.setPaused(false);
+          emit({ state: "recording", pauseReason: null });
+        },
         (error: unknown) => fail("capture_failed", message(error)),
       );
     },
@@ -391,6 +410,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       const recordingId = snapshot.recordingId;
       if (!recordingId) throw new Error("Nothing is being recorded to rename.");
       await uploader.rename(options.workspaceId, recordingId, title);
+      titleIsGuess = false;
       if (snapshot.recordingId === recordingId) emit({ title });
     },
 

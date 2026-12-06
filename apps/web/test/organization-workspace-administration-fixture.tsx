@@ -1,3 +1,4 @@
+import "../src/navigation-host";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
   createHashHistory,
@@ -13,6 +14,8 @@ import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
+import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
+import { iosAppContext } from "../src/lib/ios-app-context-boot";
 import { OrganizationDirectoryProvider } from "../src/components/organization/organization-directory";
 import { OrganizationPeoplePage } from "../src/components/organization/people-page";
 import { OrganizationWorkspacesPage } from "../src/components/organization/workspaces-page";
@@ -172,6 +175,8 @@ const initialOverview: OrganizationAdministrationOverview = {
     updatedAt: timestamp,
   },
   roles: roleDefinitions,
+  workspaceCount: 1,
+  nextCursor: null,
   workspaces: [
     {
       id: workspaceId,
@@ -179,6 +184,8 @@ const initialOverview: OrganizationAdministrationOverview = {
       slug: "product-engineering",
       createdAt: timestamp,
       updatedAt: timestamp,
+      memberCount: 2,
+      membersNextCursor: null,
       members: [
         accessMember(people[0]!, "viewer", [...roleDefinitions[0]!.permissions]),
         // A legacy hand-picked grant made through the API.
@@ -284,8 +291,25 @@ function createFixtureClient(setReceipt: (receipt: Receipt) => void): OpenGeniBr
       ),
     }));
 
+  // Counts follow the grants the fixture changes.
+  const counted = () => ({
+    ...structuredClone(overview),
+    workspaceCount: overview.workspaces.length,
+    workspaces: overview.workspaces.map((workspace) => ({
+      ...structuredClone(workspace),
+      memberCount: workspace.members.length,
+    })),
+  });
+
   return {
-    getOrganizationAdministrationOverview: async () => structuredClone(overview),
+    getOrganizationAdministrationOverview: async () => counted(),
+    getOrganizationWorkspace: async (_organizationId: string, id: string) => {
+      const workspace = counted().workspaces.find((candidate) => candidate.id === id);
+      if (!workspace) {
+        throw Object.assign(new Error("organization resource not found"), { status: 404 });
+      }
+      return workspace;
+    },
     listOrganizationAdministrationMembers: async () => ({
       members: structuredClone(membersWithAccess()),
     }),
@@ -594,4 +618,8 @@ const router = createRouter({
   history: createHashHistory(),
 });
 
-createRoot(document.getElementById("root")!).render(<RouterProvider router={router} />);
+createRoot(document.getElementById("root")!).render(
+  <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
+    <RouterProvider router={router} />
+  </PurchasePresentationProvider>,
+);

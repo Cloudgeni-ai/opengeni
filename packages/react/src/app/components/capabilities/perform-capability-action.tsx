@@ -1,4 +1,5 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import type { CapabilityCatalogItem, ConnectionMetadata, SkillUninstallPreview } from "../../types";
 import type { ConnectAction } from "./capability-detail-sheet";
 import {
@@ -18,6 +19,7 @@ import {
 import { beginDriveConnect, DRIVE_MCP_URL } from "../../lib/drive-connect-return";
 import { startMcpOAuthWithTimeout } from "../../lib/mcp-oauth";
 import { toast } from "../../lib/toast";
+import { turnOnOwnLoginHere } from "./own-login-turned-on";
 
 type PerformCapabilityActionOptions = Parameters<typeof performCapabilityActionUntracked>[0];
 
@@ -79,6 +81,35 @@ export async function performCapabilityAction(
   }
 }
 
+/** The organization connector behind an item that connects people automatically. */
+export function autoConnectOrganizationConnectorId(item: CapabilityCatalogItem): string | null {
+  const connector = item.metadata.organizationConnector;
+  if (item.lifecycle.managedBy !== "organization" || !connector || typeof connector !== "object")
+    return null;
+  const { id, login } = connector as { id?: unknown; login?: unknown };
+  return login === "auto_connect" && typeof id === "string" ? id : null;
+}
+
+/** Connects the viewer without a sign-in screen; false when the app refused or it failed. */
+async function connectedAutomatically({
+  client,
+  workspaceId,
+  item,
+}: {
+  client: ChatClient<OpenGeniBrowserClient>;
+  workspaceId: string;
+  item: CapabilityCatalogItem;
+}): Promise<boolean> {
+  const connectorId = autoConnectOrganizationConnectorId(item);
+  if (!connectorId) return false;
+  try {
+    const result = await client.connectWorkspaceOrganizationConnector(workspaceId, connectorId);
+    return result.status === "connected";
+  } catch {
+    return false;
+  }
+}
+
 /** One connection lifecycle for catalog sheets and conversation cards. The caller
  * resolves the live item and owns busy/error state; credentials never enter chat. */
 async function performCapabilityActionUntracked(
@@ -97,7 +128,7 @@ async function performCapabilityActionUntracked(
     connectReturnUrl,
     redirect,
   }: {
-    client: OpenGeniBrowserClient;
+    client: ChatClient<OpenGeniBrowserClient>;
     workspaceId: string;
     item: CapabilityCatalogItem;
     registry?: boolean | undefined;
@@ -219,6 +250,21 @@ async function performCapabilityActionUntracked(
     return;
   }
 
+  if (action.type === "remove_server") {
+    if (item.canRemove !== true) {
+      throw new Error(`Ask a workspace admin to remove ${item.name}.`);
+    }
+    // A server that is not on (one that never connected, say) has nothing to
+    // turn off: its entry is deleted instead.
+    if (item.enabled) await client.removeCapabilityInstallation(workspaceId, item.id);
+    else await client.deleteCustomMcpServer(workspaceId, item.id);
+    await refresh();
+    onRuntimeChanged();
+    await onComplete();
+    toast.success(`Removed ${item.name}`, { description: "Connected accounts are kept." });
+    return;
+  }
+
   if (action.type === "social_oauth" && plan.mode === "social_oauth") {
     if (connectReturnUrl) {
       const response = await client.beginConnect(workspaceId, {
@@ -299,6 +345,19 @@ async function performCapabilityActionUntracked(
   // mints a fresh row and the return handler re-enables against it. API-key
   // reactivates the surviving row in place, or mints + re-enables if gone.
   if (action.type === "reconnect_oauth") {
+    // An organization connector that connects people automatically connects
+    // them here at once; when the app refuses, they sign in as usual.
+    if (
+      action.ownership === "personal" &&
+      !action.connectionId &&
+      (await connectedAutomatically({ client, workspaceId, item }))
+    ) {
+      await refresh();
+      onRuntimeChanged();
+      await onComplete();
+      toast.success(`Connected ${item.name}`);
+      return;
+    }
     // Trust the installation's connectionRef.kind (the sheet already chose this
     // branch from it), not the catalog plan - on drift plan.mode can read
     // "enable", so fall back to the ref's domain and the item's own MCP URL.
@@ -317,6 +376,9 @@ async function performCapabilityActionUntracked(
         // re-enables against it.
         ...(action.connectionId ? { connectionId: action.connectionId } : {}),
         ownership: action.ownership,
+        // The callback finishes setup here; an account kept in another
+        // workspace is signed in there, and this page finishes it.
+        ...(action.connectionWorkspaceId ? {} : { capabilityId: item.id }),
         returnPath,
       },
     );
@@ -337,6 +399,7 @@ async function performCapabilityActionUntracked(
       ...(providerDomain ? { providerDomain } : {}),
       newAccount: true,
       ownership: action.ownership,
+      capabilityId: item.id,
       returnPath: returnPathFor(item.id),
     });
     if (!response.authorizationUrl) {
@@ -354,6 +417,29 @@ async function performCapabilityActionUntracked(
     onRuntimeChanged();
     await onComplete();
     toast.success(`Removed the ${item.name} account`);
+    return;
+  }
+
+  if (action.type === "turn_on_here") {
+    // The same standing grant as the account list's switch; the API checks
+    // that the account is the caller's own.
+    await turnOnOwnLoginHere(client, workspaceId, action.connection);
+    await refresh();
+    onRuntimeChanged();
+    await onComplete();
+    return;
+  }
+
+  if (action.type === "rename_connection") {
+    // The account's own workspace owns the row, as for removal. A rename
+    // changes only the name people and agents see when the service can't
+    // say which account it is.
+    await client.updateConnection(action.connection.workspaceId, action.connection.id, {
+      label: action.label,
+    });
+    await refresh();
+    await onComplete();
+    toast.success(action.label ? "Account renamed" : "Account name removed");
     return;
   }
 
@@ -404,6 +490,9 @@ async function performCapabilityActionUntracked(
       ...(plan.mcpUrl ? { mcpUrl: plan.mcpUrl } : {}),
       ...(plan.providerDomain ? { providerDomain: plan.providerDomain } : {}),
       ownership: action.ownership,
+      // The callback turns the capability on, so setup is done even when no
+      // page loads after the sign-in (a closed tab, the desktop app).
+      capabilityId: persisted.id,
       returnPath,
     });
     if (!response.authorizationUrl) {
@@ -424,6 +513,7 @@ async function performCapabilityActionUntracked(
       plan.providerDomain,
       action.ownership,
     );
+    const label = action.label?.trim() || null;
     const connection = reuseId
       ? await client.updateConnection(workspaceId, reuseId, {
           credential: { headers: action.headers },
@@ -434,7 +524,10 @@ async function performCapabilityActionUntracked(
           kind: "api_key",
           ownership: action.ownership,
           credential: { headers: action.headers },
+          ...(label ? { label } : {}),
         });
+    // A rename goes on its own request; it never rides with a credential.
+    if (reuseId && label) await client.updateConnection(workspaceId, reuseId, { label });
     // Build the enable ref from the connection row the API returns, never the
     // catalog domain - the API may canonicalize providerDomain, and the row
     // is the authoritative match the enable path validates against.

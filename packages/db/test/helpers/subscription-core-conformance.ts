@@ -40,6 +40,7 @@ import {
   type SubscriptionQuota,
 } from "@opengeni/subscriptions";
 import { checkPlacementDecision } from "@opengeni/subscriptions/reference";
+import { evaluateWorkspaceModelPolicy } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
   appendSessionEventsForTurnAttempt,
@@ -78,11 +79,7 @@ import {
   setSubjectRlsContext,
   withWorkspaceSubjectSessionActivityRls,
 } from "../../src/database";
-import {
-  CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT,
-  CODEX_CAPACITY_RECOVERY_KEY,
-  SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES,
-} from "../../src/codex-capacity-recovery";
+import { CODEX_CAPACITY_RECOVERY_KEY } from "../../src/codex-capacity-recovery";
 import { encryptEnvironmentValue } from "../../src/environment-crypto";
 import {
   subscriptionAuthorityV2ForAcceptanceInTransaction,
@@ -122,6 +119,7 @@ import { listSubscriptionCoreServingConnections } from "../../src/subscription-c
 import { subscriptionCoreRequests } from "../../src/subscription-core/requests";
 import { subscriptionCoreSettlement } from "../../src/subscription-core/settlement";
 import { wakeSubscriptionCoreCapacityWaiters } from "../../src/subscription-core/waiters";
+import { projectSubscriptionCoreWait } from "../../src/subscription-core/wait-reason";
 import {
   subscriptionCoreConnectionKind,
   type SubscriptionCoreProvider,
@@ -383,10 +381,6 @@ export function describeSubscriptionCoreConformance<Credential>(
         account_id, organization_membership_id, personal_fallback_opt_in
       ) values (${accountId}::uuid, ${membership!.id}::uuid, true)
       on conflict do nothing`;
-    await admin()`
-      insert into subscription_provider_cutovers (account_id, provider, enabled)
-      values (${accountId}::uuid, ${providerId}, true)
-      on conflict (account_id, provider) do update set enabled = true`;
     // Another provider's connections in the same organization and pool: the
     // quarantined one recovers sooner and is exhausted until sooner than
     // anything this suite creates, so any read that lost its provider filter
@@ -707,6 +701,11 @@ export function describeSubscriptionCoreConformance<Credential>(
       personalAuthority?: boolean | { authorityGeneration: number };
       /** The membership the frozen personal entry names (default: the owner's). */
       personalMembershipId?: string;
+      /**
+       * The person's own account they turned on in this workspace (D-53): the
+       * frozen entry is restricted to this session and that connection.
+       */
+      turnedOn?: string;
       model?: { productModelId: string; upstreamModelId: string };
       frozenUpstreamModel?: boolean;
       /** The next turn of this idle session instead of a new session (see `nextTurn`). */
@@ -822,6 +821,14 @@ export function describeSubscriptionCoreConformance<Credential>(
                       input.personalAuthority === true
                         ? 1
                         : input.personalAuthority.authorityGeneration,
+                    ...(input.turnedOn
+                      ? {
+                          sharedSessionChoice: {
+                            sessionId: session.id,
+                            connectionId: input.turnedOn,
+                          },
+                        }
+                      : {}),
                   },
                 ],
         })}::jsonb
@@ -877,6 +884,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       initiator?: "owner" | "service" | { subjectId: string };
       model?: { productModelId: string; upstreamModelId: string };
       personalAuthority?: boolean;
+      turnedOn?: string;
       /** Runs while the session is idle between the two turns. */
       between?: () => Promise<void>;
     } = {},
@@ -920,6 +928,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       ...(next.personalAuthority !== undefined
         ? { personalAuthority: next.personalAuthority }
         : {}),
+      ...(next.turnedOn ? { turnedOn: next.turnedOn } : {}),
       model:
         next.model ??
         subject.models.find((model) => model.productModelId === previous.productModelId)!,
@@ -971,6 +980,14 @@ export function describeSubscriptionCoreConformance<Credential>(
     if (result.status !== "completed") throw new Error("placement world was not visible");
     const world = result.value;
     const binding = world.session.binding;
+    const providerConnections = world.connections.filter(
+      (connection) => connection.provider === providerId,
+    );
+    const catalogDecides =
+      upstreamModelId !== null &&
+      providerConnections.some(
+        (connection) => connection.observedModelSlugs?.includes(upstreamModelId) === true,
+      );
     return {
       ...world,
       session: {
@@ -984,18 +1001,17 @@ export function describeSubscriptionCoreConformance<Credential>(
         }),
       },
       settings: { ...world.settings, crossProviderFailover: false, fallbackOrder: {} },
-      connections: world.connections
-        .filter((connection) => connection.provider === providerId)
-        .map((connection) =>
-          upstreamModelId !== null && connection.observedModelSlugs != null
-            ? {
-                ...connection,
-                entitledModelIds: connection.observedModelSlugs.includes(upstreamModelId)
-                  ? [turn.productModelId]
-                  : [],
-              }
-            : connection,
-        ),
+      connections: providerConnections.map((connection) =>
+        // A fresh catalog decides only when some account lists the model.
+        catalogDecides && connection.observedModelSlugs != null
+          ? {
+              ...connection,
+              entitledModelIds: connection.observedModelSlugs.includes(upstreamModelId!)
+                ? [turn.productModelId]
+                : [],
+            }
+          : connection,
+      ),
     } satisfies PlacementInput;
   }
 
@@ -1003,20 +1019,20 @@ export function describeSubscriptionCoreConformance<Credential>(
    * The pure decision on the core's own world, checked against the
    * independent reference model; the caller compares it with the core's.
    */
-  async function referenceDecision(
-    turn: Turn,
-    now: Date,
-    upstreamModelId: string | null = null,
-  ): Promise<PlacementDecision> {
+  async function referencePlacement(turn: Turn, now: Date, upstreamModelId: string | null = null) {
     const input = await strictWorld(turn, now, upstreamModelId);
     const decision = decidePlacement(input);
     expect(checkPlacementDecision(input, decision)).toEqual([]);
-    return decision;
+    return { input, decision };
+  }
+
+  async function referenceDecision(turn: Turn, now: Date): Promise<PlacementDecision> {
+    return (await referencePlacement(turn, now)).decision;
   }
 
   /** Place, and require the core to agree with the pure policy and the reference model. */
   async function placeChecked(turn: Turn, now = new Date(), upstreamModelId: string | null = null) {
-    const expected = await referenceDecision(turn, now, upstreamModelId);
+    const { input, decision: expected } = await referencePlacement(turn, now, upstreamModelId);
     const placed = await place(turn, { now });
     if (expected.kind === "run") {
       expect(placed).toMatchObject({
@@ -1026,14 +1042,16 @@ export function describeSubscriptionCoreConformance<Credential>(
         personal: expected.personal,
       });
     } else {
-      expect(placed).toMatchObject({ kind: "wait", reason: expected.reason });
-      expect(instantOf(placed, "earliestResetAt")).toBe(expected.earliestResetAt);
+      expect(placed).toMatchObject({
+        kind: "wait",
+        ...projectSubscriptionCoreWait(input, expected, provider),
+      });
     }
     return placed;
   }
 
   async function evaluateChecked(turn: Turn, now: Date) {
-    const expected = await referenceDecision(turn, now);
+    const { input, decision: expected } = await referencePlacement(turn, now);
     const evaluated = await runtime().evaluateSubscriptionCorePlacement(db(), {
       identity: turn.identity,
       productModelId: turn.productModelId,
@@ -1043,8 +1061,10 @@ export function describeSubscriptionCoreConformance<Credential>(
     if (expected.kind === "run")
       expect(evaluated).toMatchObject({ kind: "run", connectionId: expected.connectionId });
     else {
-      expect(evaluated).toMatchObject({ kind: "wait", reason: expected.reason });
-      expect(instantOf(evaluated, "earliestResetAt")).toBe(expected.earliestResetAt);
+      expect(evaluated).toMatchObject({
+        kind: "wait",
+        ...projectSubscriptionCoreWait(input, expected, provider),
+      });
     }
     return evaluated;
   }
@@ -1534,9 +1554,15 @@ export function describeSubscriptionCoreConformance<Credential>(
       await foreignPersonalConnection(org);
       const cases: Array<[string, Parameters<typeof runningTurn>[1], "run" | "wait"]> = [
         [
-          "private session with frozen authority",
-          { visibility: "user_private", personalAuthority: true },
+          "private session with the account turned on here",
+          { visibility: "user_private", personalAuthority: true, turnedOn: personal },
           "run",
+        ],
+        [
+          // In a shared workspace the owner entry serves explicit pins only.
+          "private session with the owner entry but not turned on here",
+          { visibility: "user_private", personalAuthority: true },
+          "wait",
         ],
         [
           "Personal workspace with frozen authority",
@@ -1550,7 +1576,11 @@ export function describeSubscriptionCoreConformance<Credential>(
         ],
         [
           "private session with a future authority generation",
-          { visibility: "user_private", personalAuthority: { authorityGeneration: 2 } },
+          {
+            visibility: "user_private",
+            personalAuthority: { authorityGeneration: 2 },
+            turnedOn: personal,
+          },
           "wait",
         ],
         [
@@ -1559,8 +1589,18 @@ export function describeSubscriptionCoreConformance<Credential>(
           "wait",
         ],
         [
+          "the owner's own turn in a shared session with the account turned on here",
+          { visibility: "workspace_shared", personalAuthority: true, turnedOn: personal },
+          "run",
+        ],
+        [
           "service turn in the owner's private session",
-          { visibility: "user_private", personalAuthority: true, initiator: "service" },
+          {
+            visibility: "user_private",
+            personalAuthority: true,
+            turnedOn: personal,
+            initiator: "service",
+          },
           "wait",
         ],
         ["ownerless session", { owner: "none" }, "wait"],
@@ -1629,7 +1669,11 @@ export function describeSubscriptionCoreConformance<Credential>(
     test("SUB-ACCESS-05 SUB-ACCESS-06: offboarding stops a leased personal turn before its next credential read", async () => {
       const org = await organization();
       const connectionId = await personalConnection(org, `offboard-${crypto.randomUUID()}`);
-      const turn = await runningTurn(org, { visibility: "user_private", personalAuthority: true });
+      const turn = await runningTurn(org, {
+        visibility: "user_private",
+        personalAuthority: true,
+        turnedOn: connectionId,
+      });
       expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId, personal: true });
       // Shared capacity exists, but must not resurrect a turn whose owner lost access.
       await sharedConnection(org, `offboard-shared-${crypto.randomUUID()}`);
@@ -1655,23 +1699,43 @@ export function describeSubscriptionCoreConformance<Credential>(
             ? `wait:${placed.reason}`
             : placed.kind;
       };
-      const privateTurn = (org: Org, extra: Parameters<typeof runningTurn>[1] = {}) =>
-        runningTurn(org, { visibility: "user_private", personalAuthority: true, ...extra });
+      // Each of the owner's accounts is turned on in the shared workspace (D-53).
+      const privateTurn = (
+        org: Org,
+        turnedOn: string,
+        extra: Parameters<typeof runningTurn>[1] = {},
+      ) =>
+        runningTurn(org, {
+          visibility: "user_private",
+          personalAuthority: true,
+          turnedOn,
+          ...extra,
+        });
       // Exact owner membership: an entry naming any other membership is not this connection's.
       const named = await organization();
-      await personalConnection(named, `named-${crypto.randomUUID()}`);
-      expect(await outcome(await privateTurn(named))).toBe("run:personal");
+      const namedConnection = await personalConnection(named, `named-${crypto.randomUUID()}`);
+      expect(await outcome(await privateTurn(named, namedConnection))).toBe("run:personal");
       expect(
-        await outcome(await privateTurn(named, { personalMembershipId: crypto.randomUUID() })),
+        await outcome(
+          await privateTurn(named, namedConnection, { personalMembershipId: crypto.randomUUID() }),
+        ),
       ).toBe("wait:no_eligible_capacity");
       // Current authority generation: the connection moved to generation 2.
       const moved = await organization();
-      await personalConnection(moved, `moved-${crypto.randomUUID()}`, 2);
+      const movedConnection = await personalConnection(moved, `moved-${crypto.randomUUID()}`, 2);
       expect(
-        await outcome(await privateTurn(moved, { personalAuthority: { authorityGeneration: 1 } })),
+        await outcome(
+          await privateTurn(moved, movedConnection, {
+            personalAuthority: { authorityGeneration: 1 },
+          }),
+        ),
       ).toBe("wait:no_eligible_capacity");
       expect(
-        await outcome(await privateTurn(moved, { personalAuthority: { authorityGeneration: 2 } })),
+        await outcome(
+          await privateTurn(moved, movedConnection, {
+            personalAuthority: { authorityGeneration: 2 },
+          }),
+        ),
       ).toBe("run:personal");
       // A revoked resource authority.
       const revoked = await organization();
@@ -1680,14 +1744,18 @@ export function describeSubscriptionCoreConformance<Credential>(
         update organization_user_resource_authorities
         set status = 'revoked', revoked_at = clock_timestamp()
         where account_id = ${revoked.accountId}::uuid and resource_id = ${revokedConnection}::uuid`;
-      expect(await outcome(await privateTurn(revoked))).toBe("wait:no_eligible_capacity");
+      expect(await outcome(await privateTurn(revoked, revokedConnection))).toBe(
+        "wait:no_eligible_capacity",
+      );
       // The organization turned personal connections off.
       const off = await organization();
-      await personalConnection(off, `off-${crypto.randomUUID()}`);
+      const offConnection = await personalConnection(off, `off-${crypto.randomUUID()}`);
       await admin()`
         update subscription_settings set personal_connections_allowed = false
         where account_id = ${off.accountId}::uuid and workspace_id is null`;
-      expect(await outcome(await privateTurn(off))).toBe("wait:no_eligible_capacity");
+      expect(await outcome(await privateTurn(off, offConnection))).toBe(
+        "wait:no_eligible_capacity",
+      );
     });
 
     test("spreads across connections, and a primary is honoured or refused by the binding", async () => {
@@ -2093,10 +2161,15 @@ export function describeSubscriptionCoreConformance<Credential>(
         org,
         `stick-shared-${crypto.randomUUID()}`,
       );
-      // Only the owner's personal account can serve the private session at first.
+      // Only the owner's personal account, turned on in this workspace, can
+      // serve the private session at first.
       await admin()`update subscription_connections set allocator_enabled = false
         where id = ${organizationAccount}::uuid`;
-      const first = await runningTurn(org, { visibility: "user_private", personalAuthority: true });
+      const first = await runningTurn(org, {
+        visibility: "user_private",
+        personalAuthority: true,
+        turnedOn: personal,
+      });
       expect(await placeChecked(first)).toMatchObject({
         kind: "run",
         connectionId: personal,
@@ -2105,15 +2178,16 @@ export function describeSubscriptionCoreConformance<Credential>(
       await admin()`update subscription_connections set allocator_enabled = true
         where id = ${organizationAccount}::uuid`;
       // Still private and warm: the session keeps the personal account.
-      const second = await nextTurn(org, first, { personalAuthority: true });
+      const second = await nextTurn(org, first, { personalAuthority: true, turnedOn: personal });
       expect(await placeChecked(second)).toMatchObject({
         kind: "run",
         connectionId: personal,
         switch: "sticky",
         reselection: null,
       });
-      // Shared while its cache is warm: the personal account is out of scope
-      // for the session now, whatever authority the turn carries.
+      // Shared while its cache is warm: the owner entry no longer reaches the
+      // personal account. Only a turn whose sender froze their own account
+      // turned on here would keep it (D-53).
       const share = async () => {
         const [session] = await admin()<{ authority_epoch: number }[]>`
           select authority_epoch::int as authority_epoch from sessions
@@ -3141,7 +3215,8 @@ export function describeSubscriptionCoreConformance<Credential>(
       );
       expect(localAccess).toMatchObject({
         allowedModels: null,
-        allowedWorkspaces: null,
+        // The workspace route reads the workspaces its own account serves.
+        allowedWorkspaces: [org.sharedWorkspaceId],
         allowPersonalWorkspaces: false,
       });
       expect(
@@ -3304,6 +3379,26 @@ export function describeSubscriptionCoreConformance<Credential>(
       expect(leasedOther).toMatchObject({ status: "completed", value: expect.anything() });
       expect(
         await runtime().loadSubscriptionCoreCredential(db(), settings, turn.identity, otherLease),
+      ).toEqual({ kind: "unavailable" });
+    });
+
+    test("a disconnected source lends its live lease no credential", async () => {
+      const org = await organization();
+      const connectionId = await sharedConnection(org, `disconnected-${crypto.randomUUID()}`);
+      const turn = await runningTurn(org);
+      expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId });
+      const lease = leaseOf(turn, connectionId);
+      expect(
+        await runtime().loadSubscriptionCoreCredential(db(), settings, turn.identity, lease),
+      ).toMatchObject({ kind: "loaded" });
+      // A disconnected row is disabled and scrubbed (a table check), so the
+      // read itself refuses it: a turn needs no separate source read first.
+      await admin()`update subscription_connections set disconnected_at = clock_timestamp(),
+          status = 'disabled', credential_encrypted = '', provider_account_id = null,
+          allocator_enabled = false
+        where id = ${connectionId}::uuid`;
+      expect(
+        await runtime().loadSubscriptionCoreCredential(db(), settings, turn.identity, lease),
       ).toEqual({ kind: "unavailable" });
     });
 
@@ -4372,7 +4467,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       await expectForeignUntouched(org);
     });
 
-    test("a forbidden connection is quarantined, excluded, and recovers when its retry time passes", async () => {
+    test("a forbidden connection stays excluded according to the adapter's recovery policy", async () => {
       const org = await organization();
       const a = await sharedConnection(org, `a-${crypto.randomUUID()}`);
       const b = await sharedConnection(org, `b-${crypto.randomUUID()}`);
@@ -4386,8 +4481,18 @@ export function describeSubscriptionCoreConformance<Credential>(
       });
       const quarantined = await connectionRow(refused);
       expect(quarantined.status).toBe("error");
+      const quarantineMs = provider.adapter.health.forbiddenQuarantineMs;
+      if (quarantineMs === null) {
+        expect(quarantined.health_retry_at).toBeNull();
+        expect(await runtime().recoverSubscriptionCoreConnectionHealth(db(), turn.identity)).toBe(
+          0,
+        );
+        expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: other });
+        await expectForeignUntouched(org);
+        return;
+      }
       // Quarantined for the adapter's forbidden quarantine, not longer or shorter.
-      const quarantineEnd = refusedAt + provider.adapter.health.forbiddenQuarantineMs;
+      const quarantineEnd = refusedAt + quarantineMs;
       expect(
         Math.abs(new Date(quarantined.health_retry_at!).getTime() - quarantineEnd),
       ).toBeLessThan(5_000);
@@ -4642,7 +4747,8 @@ export function describeSubscriptionCoreConformance<Credential>(
         ),
       ).toEqual({ kind: "rate_limited", retryAfterMs: 600_000, modelId: m0.productModelId });
       // The limited model waits for its own end; another model still runs here.
-      expect(await placeChecked(limited, new Date(now))).toMatchObject({ kind: "wait" });
+      const waiting = await placeChecked(limited, new Date(now));
+      expect(waiting).toMatchObject({ kind: "wait", earliestResetAt: new Date(now + 600_000) });
       expect(
         await placeChecked(await runningTurn(org, { model: m1 }), new Date(now)),
       ).toMatchObject({ kind: "run", connectionId });
@@ -4730,16 +4836,61 @@ export function describeSubscriptionCoreConformance<Credential>(
       };
       await catalog(broad, [m0.upstreamModelId, m1.upstreamModelId]);
       await catalog(single, [m1.upstreamModelId]);
-      // No connection lists the third vendor's model: the turn waits.
-      const unserved = await runningTurn(org, { model: m2, frozenUpstreamModel: true });
-      expect(await placeChecked(unserved, new Date(), m2.upstreamModelId)).toMatchObject({
-        kind: "wait",
-      });
       // Only the connection whose catalog lists the model serves it.
       const served = await runningTurn(org, { model: m0, frozenUpstreamModel: true });
       expect(await placeChecked(served, new Date(), m0.upstreamModelId)).toMatchObject({
         kind: "run",
         connectionId: broad,
+      });
+    });
+
+    test("a model no fresh catalog lists runs on capacity and the provider's answer decides", async () => {
+      // A provider can hide a model from every account at once, for example
+      // when it gates the model above the client version this deployment
+      // presents. The catalog then cannot choose an account; the turn must
+      // not wait behind another account's unrelated reset.
+      const org = await organization();
+      const healthy = await sharedConnection(org, `healthy-${crypto.randomUUID()}`);
+      const exhausted = await sharedConnection(org, `exhausted-${crypto.randomUUID()}`);
+      const operations = subscriptionCoreOperations(provider);
+      const scope = {
+        kind: "workspace" as const,
+        accountId: org.accountId,
+        workspaceId: org.sharedWorkspaceId,
+        subjectId: org.ownerSubjectId,
+      };
+      const [row] = await admin()<{ refresh_generation: string }[]>`
+        select refresh_generation::text as refresh_generation from subscription_connections
+        where id = ${healthy}::uuid`;
+      // The healthy account's fresh catalog lists other models, not this one.
+      expect(
+        await operations.recordSubscriptionCoreModelCatalog(db(), scope, healthy, {
+          slugs: [m1.upstreamModelId],
+          refreshGeneration: Number(row!.refresh_generation),
+          observedAt: Date.now() - 1_000,
+        }),
+      ).toBe(true);
+      // The other account has no fresh catalog and is exhausted for days.
+      const resetAt = Date.now() + 4 * 24 * 60 * 60 * 1000;
+      await admin()`
+        insert into subscription_connection_quota (
+          account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
+        ) values (
+          ${org.accountId}::uuid, ${exhausted}::uuid, ${admin().json({
+            windows: [
+              { id: "fixture_weekly", usedPercent: 100, resetsAt: resetAt, status: "exhausted" },
+            ],
+            modelCooldowns: {},
+            exhaustedUntil: resetAt,
+            exhaustedKind: "quota",
+            source: "refusal",
+          })}::jsonb, 1, 1, clock_timestamp()
+        )
+        on conflict (connection_id) do update set quota = excluded.quota`;
+      const hidden = await runningTurn(org, { model: m0, frozenUpstreamModel: true });
+      expect(await placeChecked(hidden, new Date(), m0.upstreamModelId)).toMatchObject({
+        kind: "run",
+        connectionId: healthy,
       });
     });
 
@@ -5108,7 +5259,7 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect(await placeChecked(second)).toMatchObject({ kind: "run", personal: false });
       });
 
-      test("SUB-SEL-02: a person reads and changes only their own fallback opt-in, and placement honours it", async () => {
+      test("SUB-SEL-02: a person reads and changes only their own deprecated fallback opt-in, and placement ignores it", async () => {
         const org = await organization();
         const member = await workspaceMember(org);
         const owner = { accountId: org.accountId, subjectId: org.ownerSubjectId };
@@ -5209,8 +5360,9 @@ export function describeSubscriptionCoreConformance<Credential>(
           ).outcome,
         ).toBe("not_member");
 
-        // Placement: with only a personal account, the owner's private turn
-        // waits while they have not opted in, and runs on it once they have.
+        // Placement ignores the opt-in (D-53): with only a personal account,
+        // the owner's private turn in a shared workspace waits either way, and
+        // a turn runs on it once the account is turned on here.
         const fallback = await organization();
         const personal = await personalConnection(fallback, `opt-in-${crypto.randomUUID()}`);
         const fallbackOwner = { accountId: fallback.accountId, subjectId: fallback.ownerSubjectId };
@@ -5227,12 +5379,19 @@ export function describeSubscriptionCoreConformance<Credential>(
           ...fallbackOwner,
           personalFallbackOptIn: true,
         });
-        expect(await placeChecked(waiting)).toMatchObject({
+        expect(await placeChecked(waiting)).toMatchObject({ kind: "wait" });
+        const turnedOn = await runningTurn(fallback, {
+          visibility: "user_private",
+          personalAuthority: true,
+          turnedOn: personal,
+        });
+        expect(await placeChecked(turnedOn)).toMatchObject({
           kind: "run",
           connectionId: personal,
           personal: true,
         });
-        // The picker reports the opt-in and the effective settings.
+        // The picker still reports the stored opt-in and the effective
+        // settings, for API compatibility.
         expect((await picker(waiting, fallback.ownerSubjectId))!.personal).toEqual({
           connectionsAllowed: true,
           fallbackAllowed: true,
@@ -5293,7 +5452,7 @@ export function describeSubscriptionCoreConformance<Credential>(
         }
       });
 
-      test("SUB-WAIT-02, SUB-SEL-04: a choice for a waiting turn wakes it, and turning the fallback opt-in on wakes only the person's own waiting turns", async () => {
+      test("SUB-WAIT-02, SUB-SEL-04: a choice for a waiting turn wakes it; the deprecated fallback opt-in wakes nothing", async () => {
         const armWaiter = async (org: Org, turn: Turn): Promise<string> => {
           const tenant = { accountId: org.accountId, workspaceId: org.sharedWorkspaceId };
           const waiter = await withRlsContext(db(), tenant, (tx) =>
@@ -5337,59 +5496,19 @@ export function describeSubscriptionCoreConformance<Credential>(
         await deliverSubscriptionCoreProviderWakes(db(), chosen.wakes);
         expect(await revisionOf(waiter)).toBe(2);
 
-        // Only a personal account, and the owner has not opted in: the
-        // owner's private turn waits. Turning the opt-in on wakes it.
+        // Only a personal account, not turned on here: the owner's private
+        // turn waits. The opt-in no longer changes placement (D-53), so
+        // saving it wakes nothing and the turn keeps waiting.
         const fallback = await organization();
-        const personal = await personalConnection(fallback, `wake-personal-${crypto.randomUUID()}`);
+        await personalConnection(fallback, `wake-personal-${crypto.randomUUID()}`);
         const owner = { accountId: fallback.accountId, subjectId: fallback.ownerSubjectId };
-        await writeSubscriptionPersonPreferences(db(), { ...owner, personalFallbackOptIn: false });
         const waiting = await runningTurn(fallback, {
           visibility: "user_private",
           personalAuthority: true,
         });
         expect(await placeChecked(waiting)).toMatchObject({ kind: "wait" });
         const fallbackWaiter = await armWaiter(fallback, waiting);
-        // Waiting turns that the person's accounts can never serve: an
-        // ownerless session and a colleague's session. Placement offers a
-        // personal account only to its owner's sessions, so the opt-in wake
-        // leaves them alone.
-        const ownerless = await runningTurn(fallback, { owner: "none" });
-        const ownerlessWaiter = await armWaiter(fallback, ownerless);
-        const colleague = await workspaceMember(fallback);
-        const [colleagueMembership] = await admin()<{ id: string }[]>`
-          select id::text as id from organization_memberships
-          where account_id = ${fallback.accountId}::uuid and subject_id = ${colleague}`;
-        const theirs = await runningTurn(fallback, { visibility: "workspace_shared" });
-        // Fixture only: hand the session to the colleague. Session authority
-        // is guarded by triggers, which this superuser transaction skips.
-        await admin().begin(async (fixture) => {
-          await fixture`set local session_replication_role = replica`;
-          await fixture`update sessions
-            set owner_subject_id = ${colleague},
-              owner_organization_membership_id = ${colleagueMembership!.id}::uuid
-            where id = ${theirs.identity.sessionId}::uuid`;
-        });
-        const colleagueWaiter = await armWaiter(fallback, theirs);
-        const on = await writeSubscriptionPersonPreferences(
-          db(),
-          { ...owner, personalFallbackOptIn: true },
-          providers,
-        );
-        expect(on.outcome).toBe("written");
-        const wakes = on.outcome === "written" ? on.wakes : [];
-        expect(wakes.map((wake) => wake.provider)).toEqual([providerId]);
-        expect(wakes.map((wake) => wake.ownerMembershipId)).toEqual([fallback.ownerMembershipId]);
-        await deliverSubscriptionCoreProviderWakes(db(), wakes);
-        expect(await revisionOf(fallbackWaiter)).toBe(2);
-        expect(await revisionOf(ownerlessWaiter)).toBe(1);
-        expect(await revisionOf(colleagueWaiter)).toBe(1);
-        expect(await placeChecked(waiting)).toMatchObject({
-          kind: "run",
-          connectionId: personal,
-          personal: true,
-        });
-        // Saving the same value again, or turning it off, wakes nothing (D-27).
-        for (const optIn of [true, false]) {
+        for (const optIn of [true, true, false]) {
           const again = await writeSubscriptionPersonPreferences(
             db(),
             { ...owner, personalFallbackOptIn: optIn },
@@ -5397,6 +5516,8 @@ export function describeSubscriptionCoreConformance<Credential>(
           );
           expect(again.outcome === "written" ? again.wakes : null).toEqual([]);
         }
+        expect(await revisionOf(fallbackWaiter)).toBe(1);
+        expect(await placeChecked(waiting)).toMatchObject({ kind: "wait" });
       });
 
       test("concurrent choices and placements serialize on the binding and never lose a choice", async () => {
@@ -5580,9 +5701,6 @@ export function describeSubscriptionCoreConformance<Credential>(
         await closeBindingRollingWindow();
         const org = await organization();
         const own = await sharedConnection(org, `two-choices-${crypto.randomUUID()}`);
-        await admin()`insert into subscription_provider_cutovers (account_id, provider, enabled)
-          values (${org.accountId}::uuid, ${subject.foreignProvider}, true)
-          on conflict (account_id, provider) do update set enabled = true`;
         const turn = await runningTurn(org);
         const input = { ...turn.identity, subjectId: org.ownerSubjectId };
         const both = [provider, choicePeer!];
@@ -5659,16 +5777,28 @@ export function describeSubscriptionCoreConformance<Credential>(
           async (_tx, input) => input.workspace.allowedModelIds,
         );
       };
+      // Allowed exactly when workspace model policy allows every identity the
+      // model carries. Policy may treat several identities as one provider
+      // (all Claude subscription ids), so this asks the policy itself.
+      const allowedBy = (allowedProviders: readonly string[], model: { productModelId: string }) =>
+        policyIds(model).every(
+          (identity) =>
+            evaluateWorkspaceModelPolicy(
+              { allowedProviders: [...allowedProviders], allowedModels: null },
+              { providerId: identity, modelId: model.productModelId, chargesCredits: false },
+            ).allowed,
+        );
       const expected = (allowedProviders: readonly string[]) => ({
         status: "completed" as const,
         value: [m0, m1, m2]
-          .filter((model) => policyIds(model).every((id) => allowedProviders.includes(id)))
+          .filter((model) => allowedBy(allowedProviders, model))
           .map((model) => model.productModelId),
       });
-      // A model's first identity alone never admits a model that also carries another.
+      // A model's first identity alone admits it only when the policy allows
+      // every identity it carries under that one entry; otherwise it is never placed.
       const first = [policyIds(m2)[0]!];
       expect(await allowedUnder(first)).toEqual(expected(first));
-      if (policyIds(m2).length > 1) {
+      if (!allowedBy(first, m2)) {
         expect(expected(first).value).not.toContain(m2.productModelId);
         expect(await place(turn, { now: new Date() })).not.toMatchObject({ kind: "run" });
       }
@@ -5739,9 +5869,11 @@ export function describeSubscriptionCoreConformance<Credential>(
             expect(armed.waiter).toMatchObject({ resetKind: "authoritative", refreshAttempt: 0 });
             expect(armedCheckAt).toBe(resetAt);
           }
+          // An hour-long wait is long, so this top-level chat's person is told at once.
           expect(armed.events.map((event): string => event.type)).toEqual([
             waits.events.waiting,
             "session.status.changed",
+            "session.notification.posted",
           ]);
           const [row] = await admin()<{ provider: string }[]>`
           select provider from subscription_capacity_waiters
@@ -5868,6 +6000,7 @@ export function describeSubscriptionCoreConformance<Credential>(
           expect(resumed.events.map((event): string => event.type)).toEqual([
             waits.events.resumed,
             "session.status.changed",
+            "session.notification.withdrawn",
           ]);
           const [state] = await admin()<{ session_status: string; turn_status: string }[]>`
           select session.status as session_status, turn.status as turn_status
@@ -5885,7 +6018,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       );
     }
     test.skipIf(!sessionWaits)(
-      "a false resumption counts toward the shared breaker; at its limit the turn stops with this provider's code",
+      "a false resumption backs the next resume off but never ends the turn; progress resets it",
       async () => {
         const waits = sessionWaits!;
         const org = await organization();
@@ -5949,22 +6082,28 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect(counted.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY]).toMatchObject({
           falseResumptions: 4,
         });
-        const productive = await arm(CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT - 1, true);
+        const productive = await arm(9, true);
         expect(productive.armed.action).toBe("waiting");
         expect(productive.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY]).toMatchObject({
           falseResumptions: 0,
           retryNotBefore: null,
         });
-        const stopped = await arm(CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT - 1);
-        expect(stopped.armed.action).toBe("stopped");
-        expect(stopped.turn.status).toBe("failed");
-        expect(stopped.armed.events[0]).toMatchObject({
-          type: "turn.failed",
-          payload: {
-            code: SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES[waits.provider],
-            recoveryExhausted: true,
-          },
-        });
+        // The tenth, and any later, false resumption keeps the message
+        // queued for capacity: the turn waits on, with the capped backoff.
+        for (const before of [9, 40]) {
+          const kept = await arm(before);
+          expect(kept.armed.action).toBe("waiting");
+          expect(kept.turn.status).toBe("waiting_capacity");
+          expect(kept.armed.events.map((event) => event.type)).not.toContain("turn.failed");
+          const recovery = kept.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY] as {
+            falseResumptions: number;
+            retryNotBefore: string;
+          };
+          expect(recovery.falseResumptions).toBe(before + 1);
+          const delay = Date.parse(recovery.retryNotBefore) - Date.now();
+          expect(delay).toBeGreaterThan(0);
+          expect(delay).toBeLessThanOrEqual(15 * 60_000);
+        }
       },
     );
 
@@ -6185,9 +6324,11 @@ export function describeSubscriptionCoreConformance<Credential>(
           evaluation: { kind: "revoked" },
         });
         expect(superseded.action).toBe("superseded");
+        // A wait with no known reset is long; its notice is withdrawn with it.
         expect(superseded.events.map((event): string => event.type)).toEqual([
           waits.events.superseded,
           "session.status.changed",
+          "session.notification.withdrawn",
         ]);
         expect(superseded.events[0]!.payload).toMatchObject({
           waiterId: revoked.waiter.waiterId,

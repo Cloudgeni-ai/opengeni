@@ -16,7 +16,7 @@
 // closed the authorization window), `abandoned` (best effort: the setup
 // dialog was closed, the page was left, or the person came back from a
 // provider redirect without an outcome), and `outcome_unknown`.
-import type { PRODUCT_LIFECYCLE_FACT_ATTRIBUTES } from "@opengeni/contracts";
+import { nangoConnectionClass, type PRODUCT_LIFECYCLE_FACT_ATTRIBUTES } from "@opengeni/contracts";
 import { useCallback, useEffect, useRef } from "react";
 
 import { captureAnalyticsEvent } from "./analytics-observer";
@@ -60,6 +60,7 @@ export const MODEL_CONNECTION_CLASSES = [
   "elevenlabs",
   "openai",
   "azure_openai",
+  "openai_compatible",
 ] as const satisfies readonly ModelClass[];
 
 export type IntegrationClass = ConnectionClass | ModelClass;
@@ -107,6 +108,8 @@ const DOMAIN_CLASSES: ReadonlyArray<readonly [ConnectionClass, readonly string[]
  */
 export function integrationClassFromDomain(domain: string | null | undefined): ConnectionClass {
   let host = (domain ?? "").trim().toLowerCase();
+  // A Nango-backed connection's domain is `nango:<integration key>`.
+  if (host.startsWith("nango:")) return nangoConnectionClass(host.slice("nango:".length));
   try {
     if (host.includes("/")) host = new URL(host).hostname;
   } catch {
@@ -149,6 +152,7 @@ export function modelConnectionClass(provider: string): ModelClass | null {
     case "opper":
     case "openai":
     case "azure_openai":
+    case "openai_compatible":
     case "anthropic":
     case "claude_subscription":
     case "elevenlabs":

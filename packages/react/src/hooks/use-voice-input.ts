@@ -1,4 +1,9 @@
-import type { ClientVoiceInputConfig, RecordingTranscriptVersion } from "@opengeni/contracts";
+import type {
+  ClientVoiceInputConfig,
+  RecordingClientTimings,
+  RecordingTranscriptVersion,
+} from "@opengeni/contracts";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient } from "@opengeni/sdk";
 import {
   OpenGeniRecordingsClient,
@@ -39,7 +44,8 @@ export type VoiceInputRecordingsClient = Pick<
   | "listRecordingTranscriptVersions"
   | "getRecordingTranscript"
   | "createRecordingTranscript"
->;
+> &
+  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
 
 export type UseVoiceInputOptions = {
   /**
@@ -64,6 +70,12 @@ export type UseVoiceInputOptions = {
    * 100, each up to 50 characters. Each dictation keeps the ones it started with.
    */
   keyterms?: readonly string[] | undefined;
+  /**
+   * The speech-to-text model to transcribe with, as the workspace's voice
+   * input lists it (`capability.models`). Omitted or null: the workspace's
+   * voice input model. Each dictation keeps the model it was started with.
+   */
+  model?: { providerId: string; model: string } | null | undefined;
   /**
    * Asked before each new dictation takes the microphone, such as a host's
    * consent prompt. Resolving false (or throwing) keeps the microphone off.
@@ -100,8 +112,8 @@ export type UseVoiceInputOptions = {
   automaticRetryDelayMilliseconds?: number | undefined;
 };
 
-type VoiceInputClient = Pick<OpenGeniClient, "transcribeAudio"> &
-  Partial<Pick<OpenGeniClient, "requestJson">>;
+type VoiceInputClient = Pick<ChatClient<OpenGeniClient>, "transcribeAudio"> &
+  Partial<Pick<ChatClient<OpenGeniClient>, "requestJson">>;
 
 /** A dictation's speech, as recorded. */
 export type VoiceInputAudio = {
@@ -143,7 +155,7 @@ export type UseVoiceInputResult = {
   /** Insert a saved transcript into the draft. */
   insertSavedTranscript: () => Promise<void>;
   /**
-   * The person's Cancel or Escape: delete the dictation under way, recording
+   * The person's Cancel: delete the dictation under way, recording
    * or transcribing, so nothing offers it again. Its speech goes to `onAudio`
    * first, marked cancelled, for a host that keeps it. A saved dictation an
    * earlier page left only stops being retried and stays offered.
@@ -172,7 +184,8 @@ export type UseVoiceInputResult = {
   transcribe: (audio: Blob, options?: { durationMilliseconds?: number }) => Promise<boolean>;
 };
 
-export const VOICE_RECORDING_TIMESLICE_MILLISECONDS = 1_000;
+/** A dictation is uploaded in pieces this long, like a meeting. */
+export const VOICE_RECORDING_TIMESLICE_MILLISECONDS = 5_000;
 /** @deprecated Dictations no longer use owner heartbeats. */
 export const VOICE_RECORDING_OWNER_HEARTBEAT_MILLISECONDS = 5_000;
 /** @deprecated Dictations no longer use owner heartbeats. */
@@ -185,6 +198,8 @@ export const VOICE_RECORDING_RESUMABLE_CLIENT_MAX_DURATION_SECONDS = 8 * 60 * 60
 const ACCIDENTAL_START_MAX_MILLISECONDS = 3_000;
 const DEFAULT_POLL_MILLISECONDS = 1_000;
 const MAX_POLL_MILLISECONDS = 15_000;
+/** How long one check holds on the server for the text to be ready. */
+const TRANSCRIPT_WAIT_SECONDS = 20;
 const TAKEN_STORAGE_KEY = "opengeni.voice-input.taken.v1";
 const MIME_PREFERENCES = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 const currentDate = () => new Date();
@@ -235,7 +250,25 @@ type Dictation = {
   /** Dictated here and now, not one an earlier page left: Cancel deletes it. */
   fresh: boolean;
   text: string | null;
+  /** Only for a Stop observed on this page, never a recovered recording. */
+  stoppedAtMs?: number;
 };
+
+async function reportDictationTimings(
+  client: VoiceInputRecordingsClient | null | undefined,
+  workspaceId: string,
+  recordingId: string,
+  timings: Omit<RecordingClientTimings, "purpose">,
+): Promise<void> {
+  try {
+    await client?.reportRecordingTimings?.(workspaceId, recordingId, {
+      purpose: "dictation",
+      ...timings,
+    });
+  } catch {
+    // Diagnostics must not hold the composer or fail a dictation.
+  }
+}
 
 /**
  * Dictation for a composer: record the microphone, transcribe it with the
@@ -330,6 +363,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       createRecordingUploads: (...args) => current().createRecordingUploads(...args),
       completeRecordingChunks: (...args) => current().completeRecordingChunks(...args),
       finalizeRecording: (...args) => current().finalizeRecording(...args),
+      reportRecordingTimings: async (...args) => current().reportRecordingTimings?.(...args),
       deleteRecording: (...args) => current().deleteRecording(...args),
     };
   }, []);
@@ -409,7 +443,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   }, []);
 
   /** Look for a dictation an earlier page, tab or device left with this workspace. */
-  const loadSaved = useCallback(
+  const offerSaved = useCallback(
     async (generation: number): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
@@ -428,10 +462,17 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       } catch {
         return;
       }
+      // A host's own recordings client, or a proxy answering this route with
+      // something else, may resolve without a list: there is nothing to offer.
+      const saved: unknown = listed?.recordings;
+      if (!Array.isArray(saved)) return;
       if (generation !== generationRef.current || dictationRef.current) return;
       const taken = readTaken();
-      const listedIds = new Set(listed.recordings.map((recording) => recording.id));
-      for (const recording of listed.recordings) {
+      const offered = (saved as typeof listed.recordings).filter(
+        (recording) => recording !== null && typeof recording?.id === "string",
+      );
+      const listedIds = new Set(offered.map((recording) => recording.id));
+      for (const recording of offered) {
         if (taken.has(recording.id)) {
           // Its text went into a draft while the delete couldn't reach the server.
           void client.deleteRecording(workspace, recording.id).then(
@@ -494,11 +535,25 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     },
     [hold, settleIdle, uploader],
   );
+  /**
+   * `offerSaved`, quietly: recovery runs in the background, so whatever goes
+   * wrong leaves the composer as it is, and any saved dictation stays on the
+   * server for the next composer to offer.
+   */
+  const loadSaved = useCallback(
+    (generation: number): Promise<void> => offerSaved(generation).catch(() => undefined),
+    [offerSaved],
+  );
   loadSavedRef.current = loadSaved;
 
   /** Take the text: delete the dictation, then insert it once. */
   const take = useCallback(
-    async (dictation: Dictation, text: string, generation: number): Promise<void> => {
+    async (
+      dictation: Dictation,
+      text: string,
+      generation: number,
+      timing?: { stoppedAtMs: number; transcriptWaitMs: number; stopToTranscriptMs: number },
+    ): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
       let insert = true;
@@ -520,6 +575,15 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         return;
       }
       if (insert && text.trim()) insertText(text);
+      if (timing) {
+        const stopToComposerMs =
+          insert && text.trim() ? performance.now() - timing.stoppedAtMs : undefined;
+        void reportDictationTimings(client, workspace, dictation.recordingId, {
+          transcriptWaitMs: timing.transcriptWaitMs,
+          stopToTranscriptMs: timing.stopToTranscriptMs,
+          stopToComposerMs,
+        });
+      }
       settleIdle();
       void loadSaved(generation);
     },
@@ -532,14 +596,18 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
       if (!client) return;
+      const waitingStarted = performance.now();
       let delay = latest.current.pollIntervalMilliseconds ?? DEFAULT_POLL_MILLISECONDS;
       for (;;) {
         if (generation !== generationRef.current) return;
         let version: RecordingTranscriptVersion | undefined;
+        const asked = Date.now();
         try {
+          // The server answers the moment the text is ready.
           const versions = await client.listRecordingTranscriptVersions(
             workspace,
             dictation.recordingId,
+            { waitSeconds: TRANSCRIPT_WAIT_SECONDS, ...(versionId ? { waitFor: versionId } : {}) },
           );
           version = versionId
             ? versions.find((item) => item.id === versionId)
@@ -563,14 +631,29 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           if (text === null) {
             delay = Math.min(MAX_POLL_MILLISECONDS, delay * 2);
           } else {
+            const ready = performance.now();
+            const timing =
+              dictation.stoppedAtMs === undefined
+                ? undefined
+                : {
+                    stoppedAtMs: dictation.stoppedAtMs,
+                    transcriptWaitMs: ready - waitingStarted,
+                    stopToTranscriptMs: ready - dictation.stoppedAtMs,
+                  };
             const current = dictationRef.current;
             const automatic =
               current?.recordingId === dictation.recordingId &&
               current.autoInsert &&
               !latest.current.disabled;
             if (automatic) {
-              await take(dictation, text, generation);
+              await take(dictation, text, generation, timing);
             } else {
+              if (timing) {
+                void reportDictationTimings(client, workspace, dictation.recordingId, {
+                  transcriptWaitMs: timing.transcriptWaitMs,
+                  stopToTranscriptMs: timing.stopToTranscriptMs,
+                });
+              }
               // Set aside, recovered, or a send holds the composer: keep it,
               // and insert it once the send is done unless it was set aside.
               const waitingForSend =
@@ -580,7 +663,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
             return;
           }
         }
-        await sleep(delay);
+        // A server that answered at once (one that doesn't wait, or a hiccup)
+        // is asked again after the usual pause; one that waited, right away.
+        await sleep(Math.max(0, delay - (Date.now() - asked)));
       }
     },
     [hold, settleIdle, take],
@@ -643,6 +728,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
 
   const finishCapture = useCallback(
     async (autoInsert: boolean) => {
+      const stoppedAtMs = performance.now();
       const generation = generationRef.current;
       clearStopTimer();
       const oneShot = oneShotRef.current;
@@ -696,7 +782,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const versionId = uploader().finalized.get(id)?.transcript.id ?? null;
       if (dictation.autoInsert) setStatus("transcribing");
       else hold(dictation, "recovered");
-      await watch(dictation, versionId, generation);
+      await watch({ ...dictation, stoppedAtMs }, versionId, generation);
     },
     [finishOneShot, giveAudio, hold, settleIdle, uploader, watch],
   );
@@ -775,7 +861,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       beginCapture(capture.stream, null);
       return true;
     }
-    const transcription = dictationTranscription(language, current.keyterms);
+    const transcription = dictationTranscription(language, current.keyterms, current.model);
     // One dictation at a time: a copy left by an earlier one is dropped.
     audioCopies.current.clear();
     const copying = Boolean(current.onAudio);
@@ -1009,7 +1095,11 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
       const generation = ++generationRef.current;
       const newId = crypto.randomUUID();
-      const transcription = dictationTranscription(current.language || null, current.keyterms);
+      const transcription = dictationTranscription(
+        current.language || null,
+        current.keyterms,
+        current.model,
+      );
       // Held like a recorded dictation from here on.
       const dictation: Dictation = {
         recordingId: newId,
@@ -1079,28 +1169,6 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     if (durable) void loadSaved(generation);
   }, [workspaceId, durable, loadSaved, settleIdle]);
 
-  useEffect(() => {
-    // No document (React Native): there is no Escape key to listen for.
-    if (typeof document === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        // A dialog, menu, or popover that handled Escape owns it.
-        !event.defaultPrevented &&
-        (status === "requesting-permission" ||
-          status === "recording" ||
-          status === "saving" ||
-          status === "transcribing" ||
-          status === "retrying")
-      ) {
-        event.preventDefault();
-        cancel();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [cancel, status]);
-
   const level = useCallback((): number | null => {
     const levels = recorderRef.current?.levels();
     const first = levels?.[0];
@@ -1161,14 +1229,16 @@ function takeCopy(copies: Map<string, AudioCopy>, recordingId: string): Blob | n
   return new Blob(parts as BlobPart[], copy.mimeType ? { type: copy.mimeType } : {});
 }
 
-/** The recording options a dictation sends: its language and the words to listen for. */
+/** The recording options a dictation sends: its model, its language and the words to listen for. */
 function dictationTranscription(
   language: string | null,
   keyterms: readonly string[] | undefined,
-): { language?: string; keyterms?: string[] } | null {
+  model: { providerId: string; model: string } | null | undefined,
+): { providerId?: string; model?: string; language?: string; keyterms?: string[] } | null {
   const terms = (keyterms ?? []).map((term) => term.trim()).filter(Boolean);
-  if (!language && terms.length === 0) return null;
+  if (!model && !language && terms.length === 0) return null;
   return {
+    ...(model ? { providerId: model.providerId, model: model.model } : {}),
     ...(language ? { language } : {}),
     ...(terms.length > 0 ? { keyterms: terms.slice(0, 100) } : {}),
   };
@@ -1312,6 +1382,8 @@ function chooseMimeType(accepted: string[]): string | undefined {
 function voiceInputCode(code: string | null): string {
   if (!code) return "unknown";
   if (code.startsWith("voice_")) return voiceInputCode(code.slice("voice_".length));
+  // An account out of credit needs someone to top it up, not a retry.
+  if (code === "provider_quota_exceeded") return code;
   if (code.startsWith("provider_")) return "provider";
   switch (code) {
     case "insufficient_credits":

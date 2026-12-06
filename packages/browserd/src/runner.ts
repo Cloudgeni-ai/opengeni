@@ -17,6 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { browserCacheDirectory } from "./browser-cache";
 import {
   BROWSER_SHARED_NETWORK_NOTICE,
   browserNetworkIsolationScript,
@@ -550,9 +551,23 @@ export function managedChromeArguments(input: {
   sandboxUnavailable?: boolean;
   smallSharedMemory?: boolean;
 }): string[] {
+  // Chromium honors only the last --blink-settings switch, so an additional
+  // one is folded after the desktop pointer and overrides it key by key.
+  const blinkSettings = input.windowed ? [] : [HEADLESS_DESKTOP_POINTER_SETTINGS];
+  const additional = (input.additional ?? []).filter((argument) => {
+    // An invalid one stays for browserLaunchArguments to refuse.
+    if (!argument.startsWith("--blink-settings=") || /[\r\n\0]/u.test(argument)) return true;
+    blinkSettings.push(argument.slice("--blink-settings=".length));
+    return false;
+  });
   return [
     "--remote-debugging-port=0",
     `--user-data-dir=${resolve(input.profileDirectory)}`,
+    // Chromium's HTTP and code caches go next to the profile, inside the
+    // session directory, so they are removed with it and can be dropped when
+    // the browser stops. Unnamed, Linux puts them under ~/.cache for a profile
+    // under ~/.config, where nothing ever removed them.
+    `--disk-cache-dir=${browserCacheDirectory(input.profileDirectory)}`,
     "--no-first-run",
     "--no-default-browser-check",
     // Background services of a person's browser that an agent's must not run:
@@ -567,11 +582,17 @@ export function managedChromeArguments(input: {
     "--disable-backgrounding-occluded-windows",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
+    // A tab on the browser's error page stays there until the agent or the
+    // person loads it again. Chromium otherwise reloads a shown error page by
+    // itself, which changes the tab under the agent, and while a reload waits
+    // on a server that never answers, every read of the tab is held.
+    "--disable-auto-reload",
     ...(input.windowed ? [] : ["--headless=new", "--window-size=1280,720"]),
     // Headless Chrome elsewhere keeps WebGL through SwiftShader, as on Linux.
     ...(!input.windowed && input.platform !== "linux" ? ["--enable-unsafe-swiftshader"] : []),
     ...(input.proxyServer ? [`--proxy-server=${input.proxyServer}`] : []),
-    ...browserLaunchArguments(input.platform, input.additional),
+    ...browserLaunchArguments(input.platform, additional),
+    ...(blinkSettings.length > 0 ? [`--blink-settings=${blinkSettings.join(",")}`] : []),
     // Chrome's sandbox cannot start as root or inside most containers.
     ...(input.sandboxUnavailable ? ["--no-sandbox"] : []),
     ...(input.smallSharedMemory ? ["--disable-dev-shm-usage"] : []),
@@ -977,6 +998,15 @@ async function chromeStderrDrainWrapper(
     throw error;
   }
 }
+
+/** The pointer a headless or offscreen Chrome presents to pages: a desktop
+ * mouse (primary and available hover "hover", pointer "fine"). Headless
+ * Chrome sees no input device, so pages would otherwise match
+ * (hover: none) and (pointer: none) and never apply hover styles, unlike
+ * every desktop Chrome. Values are Blink's HoverType and PointerType bits.
+ * Mobile viewport emulation still turns these into a touch screen. */
+const HEADLESS_DESKTOP_POINTER_SETTINGS =
+  "primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4";
 
 /** Arguments that make an offscreen (new headless) real Chrome on macOS
  * present like the person's ordinary windowed Chrome. Headless Chrome names
@@ -1493,6 +1523,34 @@ async function readLinuxProcessCommandLines(): Promise<LinuxProcessCommandLines>
   return inventory;
 }
 
+/** One process inventory for a sweep over many profiles: whether any process
+ * names an exact private profile, by the same command-line evidence as
+ * assertManagedBrowserProfileUnused. Null where no inventory is available. */
+export async function managedProfileUseInventory(): Promise<
+  ((profileDirectory: string) => boolean) | null
+> {
+  let commandLines: Buffer[];
+  if (process.platform === "linux") {
+    commandLines = (await readLinuxProcessCommandLines()).map((entry) =>
+      Buffer.from(entry.commandLine),
+    );
+  } else if (process.platform === "darwin") {
+    const listing = await boundedProcessOutput(
+      "/bin/ps",
+      ["-axww", "-o", "command="],
+      PROCESS_INVENTORY_LIMITS,
+    );
+    if (!listing.trim()) return null;
+    commandLines = listing.split("\n").map((line) => Buffer.from(line));
+  } else {
+    return null;
+  }
+  return (profileDirectory) => {
+    const profileArgument = Buffer.from(`--user-data-dir=${resolve(profileDirectory)}`);
+    return commandLines.some((commandLine) => commandLine.includes(profileArgument));
+  };
+}
+
 async function findLinuxManagedBrowserProcess(
   profileDirectory: string,
   executablePath: string | null,
@@ -1666,6 +1724,13 @@ function launchEnvironment(
   }
   Object.assign(environment, options.environment);
   if (options.timezone) environment.TZ = supportedTimezone(options.timezone);
+  // The desktop image's browser wrapper adds a default profile of its own
+  // unless this names one. A wrapper from an image older than its fix adds it
+  // even next to the controller's own --user-data-dir, and a sandbox keeps the
+  // image it was created from, so name the controller's profile: every
+  // profile switch then names the same directory and the browser stays
+  // provably this controller's.
+  environment.OPENGENI_BROWSER_PROFILE = resolve(options.profileDirectory);
   if (browserLaunch?.backgroundBrowserExecutable) {
     environment.OPENGENI_BACKGROUND_BROWSER_EXECUTABLE = browserLaunch.backgroundBrowserExecutable;
     environment.OPENGENI_BACKGROUND_BROWSER_PID_FILE = browserPidFile;

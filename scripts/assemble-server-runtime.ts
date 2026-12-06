@@ -1,6 +1,17 @@
 #!/usr/bin/env bun
 
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { copyRuntimeDependencies } from "./copy-runtime-dependencies";
 
@@ -31,6 +42,35 @@ export const WORKER_RUNTIME_EXTERNALS = [
   "@temporalio/worker",
   "@temporalio/workflow",
 ];
+
+/**
+ * Worker dependencies that production never loads. @temporalio/worker needs
+ * webpack, SWC and their loaders only to compile workflow source
+ * (bundleWorkflowCode, or Worker.create with workflowsPath). The published
+ * worker runs the prebuilt workflow-bundle.js beside its entry
+ * (resolveOpenGeniWorkflowDefinition), and our @temporalio/worker patch loads
+ * the bundler only when it is called, so these are never required there.
+ */
+export const WORKER_UNLOADED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
+  "@temporalio/worker": [
+    "@swc/core",
+    "swc-loader",
+    "webpack",
+    "source-map-loader",
+    "memfs",
+    "unionfs",
+  ],
+};
+
+/**
+ * LiteParse ships an x64 glibc native build (and its PDFium) in its main
+ * package as a fallback, alongside the per-platform package its loader tries
+ * first. Keep the platform package's copy, the one it resolves; the fallback is
+ * never reached there, and on arm64 it is the wrong architecture anyway.
+ */
+export const WORKER_UNLOADED_FILES: Readonly<Record<string, (path: string) => boolean>> = {
+  "@llamaindex/liteparse": (path) => !path.includes("/") && /\.(?:node|so(?:\.\d+)*)$/u.test(path),
+};
 
 const databaseCommands = [
   "migrate",
@@ -122,6 +162,43 @@ export const API_RUNTIME_COMMAND_ENTRIES: readonly (readonly [command: string, p
   ...API_RUNTIME_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),
 ];
 
+/** Where the API bundle carries the agents baked into the image (apps/api/src/routes/install.ts). */
+export const BAKED_AGENT_DIRECTORY = "apps/api/dist/process/assets/agent-install/baked";
+
+/**
+ * Moves the baked agents and their checksums out of the API runtime into
+ * `<root>/.release/agent-bake`, at the same path below it, which the API image
+ * copies as a layer of its own. Their modes and timestamps are fixed, so the
+ * layer's bytes are those of the agents alone: a bake reused for unchanged
+ * agent inputs (scripts/bake-agent.sh) yields the same layer in every image.
+ * Signatures stay behind; every signing step writes them anew.
+ */
+export async function separateBakedAgents(root: string, runtime: string): Promise<string> {
+  const layer = join(root, ".release/agent-bake");
+  await rm(layer, { recursive: true, force: true });
+  const target = join(layer, BAKED_AGENT_DIRECTORY);
+  await mkdir(target, { recursive: true });
+  const source = join(runtime, BAKED_AGENT_DIRECTORY);
+  const names = await readdir(source).catch(() => [] as string[]);
+  for (const name of names.sort()) {
+    if (!name.startsWith("opengeni-agent-") || name.endsWith(".minisig")) continue;
+    if (!(await lstat(join(source, name))).isFile()) {
+      throw new Error(`baked agent file ${name} is not a regular file`);
+    }
+    await rename(join(source, name), join(target, name));
+    await chmod(join(target, name), name.endsWith(".sha256") ? 0o644 : 0o755);
+  }
+  // Deepest first: placing an entry changes its directory's timestamp.
+  const directories = [layer];
+  for (let path = target; path !== layer; path = resolve(path, "..")) directories.push(path);
+  for (const name of await readdir(target)) await utimes(join(target, name), 0, 0);
+  for (const directory of directories.sort((a, b) => b.length - a.length)) {
+    await chmod(directory, 0o755);
+    await utimes(directory, 0, 0);
+  }
+  return layer;
+}
+
 export async function assembleServerRuntime(root: string, role: "api" | "worker") {
   const destination = join(root, ".release/server-runtime", role);
   await rm(destination, { recursive: true, force: true });
@@ -131,6 +208,9 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
     destination,
     `apps/${role}`,
     role === "api" ? API_RUNTIME_EXTERNALS : WORKER_RUNTIME_EXTERNALS,
+    role === "worker"
+      ? { unloadedDependencies: WORKER_UNLOADED_DEPENDENCIES, unloadedFiles: WORKER_UNLOADED_FILES }
+      : {},
   );
   if (role === "api") {
     // The byte-verified native bootstrap uses bare package imports at runtime.
@@ -218,6 +298,7 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
         ),
       }),
     );
+    await separateBakedAgents(root, destination);
   }
   await writeFile(
     join(destination, "runtime-dependencies.json"),

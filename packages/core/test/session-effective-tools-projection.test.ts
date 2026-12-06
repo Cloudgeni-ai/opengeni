@@ -23,11 +23,17 @@ const settings = testSettings({ openaiModel: "gpt-6-astra", lazyToolSearchEnable
 
 // The workspace's EU-only setting: off unless a test says otherwise.
 let euOnly: ReturnType<typeof spyOn<typeof db, "isWorkspaceEuOnly">>;
+// The sessions whose first-request tools revision searches for list_models and
+// privacy_facts: none (every session existing before migration 1513) unless a
+// test says otherwise.
+let rarelyUsed: ReturnType<typeof spyOn<typeof db, "sessionsWithSearchableRarelyUsedTools">>;
 beforeEach(() => {
   euOnly = spyOn(db, "isWorkspaceEuOnly").mockResolvedValue(false);
+  rarelyUsed = spyOn(db, "sessionsWithSearchableRarelyUsedTools").mockResolvedValue(new Set());
 });
 afterEach(() => {
   euOnly.mockRestore();
+  rarelyUsed.mockRestore();
 });
 
 function session(capabilities: AgentCapabilities = "all", overrides: Partial<Session> = {}) {
@@ -646,6 +652,12 @@ describe("server effectiveTools environment projection", () => {
     }
   });
 
+  test("goal_resume is projected with the other goal tools, as the worker attaches it", () => {
+    const names = projected(session(), context()).effectiveTools!.tools.map((tool) => tool.name);
+    expect(names).toContain("opengeni__goal_set");
+    expect(names).toContain("opengeni__goal_resume");
+  });
+
   test("configured all reports availability without inventing media or sandbox tools", () => {
     const result = projected();
     const names = result.effectiveTools!.tools.map((tool) => tool.name);
@@ -815,7 +827,9 @@ describe("server effectiveTools environment projection", () => {
   test("model-facing names and visibility match progressive disclosure", () => {
     const tools = projected().effectiveTools!.tools;
     const named = (name: string) => tools.find((tool) => tool.name === name);
-    expect(named("opengeni__goal_set")?.visibility).toBe("search");
+    // Harness control tools are in the first request on every path.
+    expect(named("opengeni__goal_set")?.visibility).toBe("upfront");
+    expect(named("opengeni__knowledge_search")?.visibility).toBe("search");
     expect(named("request_human_input")?.visibility).toBe("upfront");
     expect(named("skill_read")?.visibility).toBe("upfront");
     expect(named("skill_save")?.visibility).toBe("search");
@@ -827,6 +841,39 @@ describe("server effectiveTools environment projection", () => {
       }),
     ).effectiveTools!.tools;
     expect(eager.find((tool) => tool.name === "opengeni__goal_set")?.visibility).toBe("upfront");
+  });
+
+  test("list_models and privacy_facts follow the session's first-request tools revision", async () => {
+    const row = session();
+    const visibility = (env: SessionEffectiveToolsContext) => {
+      const tools = projected(row, env).effectiveTools!.tools;
+      return ["list_models", "privacy_facts"].map(
+        (name) => tools.find((tool) => tool.name === name)?.visibility,
+      );
+    };
+    // An existing session (revision 0) keeps them in every request.
+    expect(visibility(context())).toEqual(["upfront", "upfront"]);
+    // A new session finds them through search while the router is present.
+    const searchable = new Set([row.id]);
+    expect(visibility(context({ rarelyUsedToolsSearchableSessionIds: searchable }))).toEqual([
+      "search",
+      "search",
+    ]);
+    // Without the router they stay up front: they never bring it on their own.
+    expect(
+      visibility(
+        context({
+          settings: { ...settings, lazyToolSearchEnabled: false },
+          rarelyUsedToolsSearchableSessionIds: searchable,
+        }),
+      ),
+    ).toEqual(["upfront", "upfront"]);
+    // The page context reads the revision for the page's configured sessions.
+    rarelyUsed.mockResolvedValue(searchable);
+    await withPageContext([row], settings, (env) => {
+      expect(env.rarelyUsedToolsSearchableSessionIds).toEqual(searchable);
+    });
+    expect(rarelyUsed.mock.calls.at(-1)?.slice(1)).toEqual([row.workspaceId, [row.id]]);
   });
 
   test("no router for none without deferred enabled MCPs or retained router", () => {
@@ -864,6 +911,20 @@ describe("server effectiveTools environment projection", () => {
     ).toEqual([]);
   });
 
+  test("media on predicts the router before any media provider is attached, as the worker does", () => {
+    const row = session(
+      { from: "none", humanInput: false, skills: false, media: true },
+      { firstPartyMcpTools: [] },
+    );
+    const input = sessionEffectiveToolProjectionInput(
+      row,
+      [{ kind: "mcp", id: "opengeni", eager: true }],
+      context(),
+    );
+    expect(input.environment.hasDeferredTools).toBe(true);
+    expect(input.routerToolNames.length).toBeGreaterThan(0);
+  });
+
   test("configured recovery tools exist even with no first-party selection", () => {
     const row = session("none", { firstPartyMcpTools: [], sandboxBackend: "local" });
     const names = projected(row).effectiveTools!.tools.map((tool) => tool.name);
@@ -877,7 +938,8 @@ describe("server effectiveTools environment projection", () => {
     for (const capabilities of ["none", "all"] as const) {
       const detached = projected(session(capabilities, { sandboxBackend: "none" }));
       const detachedNames = detached.effectiveTools!.tools.map((tool) => tool.name);
-      expect(detachedNames).toContain("opengeni__wait_for_input");
+      // Without compute, a "none" agent has nothing that could resume a wait.
+      expect(detachedNames.includes("opengeni__wait_for_input")).toBe(capabilities === "all");
       expect(detachedNames).not.toContain("opengeni__command_read");
       expect(detachedNames).not.toContain("opengeni__command_wait");
 
@@ -1036,5 +1098,37 @@ describe("provider web search projection", () => {
       model: "acme/no-search",
     });
     expect(names(disabled, context({ settings: providerSettings() }))).toEqual([]);
+  });
+
+  test("a credit-billed model on a billed deployment is shown the billed tools, not hosted search", () => {
+    // The default model is credit-billed and has hosted search.
+    const billed = providerSettings({ billingMode: "stripe" });
+    expect(names(session(), context({ settings: billed }))).toEqual([
+      ["web_search", "runtime", "upfront"],
+      ["web_fetch", "runtime", "upfront"],
+    ]);
+    expect(
+      projected(session(), context({ settings: billed })).effectiveTools!.capabilities,
+    ).toMatchObject({ webSearch: true });
+    const hosted = [["web_search", "hosted", "upfront"]];
+    // CloudGeni's host account (a legacy billing account) keeps hosted search.
+    expect(
+      names(
+        session("all", { accountId: "25eacc5d-f383-4f79-910a-b3d11dbf1310" }),
+        context({ settings: billed }),
+      ),
+    ).toEqual(hosted);
+    // So does every account when the operator turned the charges off.
+    expect(
+      names(
+        session(),
+        context({
+          settings: providerSettings({
+            billingMode: "stripe",
+            paidHostedToolsCreditBilling: false,
+          }),
+        }),
+      ),
+    ).toEqual(hosted);
   });
 });

@@ -10,8 +10,11 @@
 //! sent again, and ownership is always read from the store.
 //!
 //! Placement passes over a host this replica has read no renewal from for
-//! its lease's term: the host runs no VM by then, and the leader may wait
-//! a while longer before giving up on it while it holds sandboxes.
+//! three renewal intervals, or its lease's term if that is shorter
+//! ([`compute_fleet::LeaseTerms::silent_after`]): a host that missed three
+//! is most likely cut off, though its VMs may run until its deadline, and
+//! the leader gives up on it only after the term and margin, or later
+//! while it holds sandboxes.
 //!
 //! A replica that has itself read nothing for that long cannot tell which
 //! hosts renew, so it places nothing and says so ([`Unplaced::Blind`]),
@@ -25,6 +28,20 @@
 //! is not chosen for them, and logged, until a number is free when it is
 //! next read. A sandbox's reach is numbered as it is placed, under the
 //! same lock, so a number given back never stands for the name it had.
+//!
+//! A host that refuses a sandbox as full is not asked about it again
+//! until what it reports could have changed ([`View::refused`]): its
+//! next report that differs from the one it refused under, or
+//! [`FULL_FOR`] at most, whichever comes first. Placement passes it over
+//! for anything at least as large as what it refused, of the same kind,
+//! meanwhile. Without this, a fleet with no room asks the same full host
+//! the same thing four times a second per waiting caller, and each ask
+//! writes the sandbox's row first.
+//!
+//! The view also tallies, for each host it holds, what its metrics report
+//! ([`Tally`]): how often the host registered afresh while this replica
+//! held it, which is a reboot or its lease lapsing, and
+//! how often it refused a wake or a placement as full.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -35,6 +52,7 @@ use compute_fleet::{
     Rng, ShapeKey, ZoneId,
 };
 use compute_protocol::fleet::{Capacity as Reported, HostInfo as Described};
+use compute_protocol::host::Id;
 
 use crate::store::{HostRow, Store};
 
@@ -51,6 +69,14 @@ const FULL_EVERY: u32 = 40;
 /// How many offer names placement tells apart: one bit of
 /// [`compute_fleet::Offers`] each.
 const MAX_OFFERS: usize = 64;
+
+/// The longest a host's refusal as full is believed while its reports
+/// stay the same: a report need not show every reason its admission
+/// refused, so the host is asked again after this anyway.
+pub const FULL_FOR: Duration = Duration::from_secs(10);
+
+/// How many refusals a host's entry keeps; the oldest go first.
+const REFUSALS_KEPT: usize = 32;
 
 /// A kind of new sandbox, for ready clones: its image and shape.
 #[must_use]
@@ -95,6 +121,71 @@ pub struct Known {
     pub info: Described,
     pub state: HostState,
     pub capacity: Reported,
+    /// Times its agent started again, as the store counts the runs it
+    /// told of ([`HostRow::restarts`]).
+    pub restarts: u64,
+    /// When the leader drained it to remove it, while it does
+    /// ([`HostRow::leader_drained_ms`]).
+    pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back as too slow to drain
+    /// ([`HostRow::taken_back_ms`]).
+    pub taken_back_ms: Option<u64>,
+    /// What this replica counted of it while it held it.
+    pub tally: Tally,
+}
+
+/// What a replica counted of one host since it first read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Fresh registrations it read, each under a new host epoch: the
+    /// host rebooted, or it was given up on (its lease lapsed) and
+    /// registered once more; an agent restarted in place keeps its lease.
+    /// The first read of a host is not counted.
+    pub registrations: u64,
+    /// Wakes of its sandboxes it refused as full.
+    pub refused_wakes: u64,
+    /// Sandboxes placed on it, created or adopted, it refused as full.
+    pub refused_places: u64,
+}
+
+/// What a host refused as full ([`View::refused`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A sandbox placed on it, created or adopted, needing this. It also
+    /// refuses anything of the same preference that needs at least as
+    /// much of everything.
+    Place(Demand),
+    /// A wake of this sandbox, which it owns.
+    Wake(Id),
+}
+
+impl Refused {
+    /// Whether a host that refused `self` would refuse `asked` too.
+    fn covers(&self, asked: &Self) -> bool {
+        match (self, asked) {
+            (Self::Place(refused), Self::Place(asked)) => {
+                refused.prefer == asked.prefer
+                    && asked.memory_mib >= refused.memory_mib
+                    && asked.memory_max_mib >= refused.memory_max_mib
+                    && asked.cpu_millis >= refused.cpu_millis
+                    && asked.disk_mib >= refused.disk_mib
+            }
+            (Self::Wake(refused), Self::Wake(asked)) => refused == asked,
+            _ => false,
+        }
+    }
+}
+
+/// What a host reported as it refused: a later report that differs could
+/// have room.
+type Report = (HostEpoch, HostState, Capacity);
+
+/// What a host refused as full under one report.
+#[derive(Debug)]
+struct Full {
+    report: Report,
+    /// Each refusal and when it came.
+    refused: Vec<(Refused, Instant)>,
 }
 
 #[derive(Debug)]
@@ -115,6 +206,8 @@ struct Inner {
     rng: Rng,
     /// When this replica last read host rows from the store.
     read_at: Option<Instant>,
+    /// What each host refused as full since its last report that changed.
+    full: HashMap<HostId, Full>,
 }
 
 /// An offer name some host makes.
@@ -125,6 +218,16 @@ struct Offered {
 }
 
 impl Inner {
+    /// Whether host `host` refused `asked`, or something it covers, under
+    /// the report the view holds now, within [`FULL_FOR`].
+    fn refuses(&self, host: HostId, asked: &Refused) -> bool {
+        self.full.get(&host).is_some_and(|full| {
+            full.refused
+                .iter()
+                .any(|(refused, at)| at.elapsed() < FULL_FOR && refused.covers(asked))
+        })
+    }
+
     /// The offers named `names`, as numbered now.
     fn reach(&self, names: &[String]) -> Result<Offers, Unplaced> {
         names.iter().try_fold(Offers::NONE, |offers, name| {
@@ -201,8 +304,9 @@ pub enum Unplaced {
 pub struct View {
     inner: RwLock<Inner>,
     /// How long a host may go without a renewal this replica reads before
-    /// placement passes it over: its lease's term, after which it runs no
-    /// VM, so a create sent to it could only wait for it to come back.
+    /// placement passes it over ([`compute_fleet::LeaseTerms::silent_after`]):
+    /// one cut off that long would most likely only hold a create sent to
+    /// it until it comes back.
     silent_after: Duration,
 }
 
@@ -221,8 +325,14 @@ fn capacity(info: &Described, reported: &Reported) -> Capacity {
         memory_mib: info.memory_mib,
         free_memory_mib: reported.memory_free_mib,
         reclaimable_memory_mib: reported.memory_reclaimable_mib,
+        cpu_millis: reported.cpu_millis,
         free_cpu_millis: reported.cpu_free_millis,
-        free_disk_mib: reported.disk_free_mib,
+        vcpus_awake: reported.vcpus_awake,
+        // What the host frees by disk relief is room as much as what is
+        // free (ADR 30).
+        free_disk_mib: reported
+            .disk_free_mib
+            .saturating_add(reported.disk_reclaimable_mib),
         ready: reported
             .ready
             .iter()
@@ -251,6 +361,7 @@ impl View {
                 offered_by: HashMap::new(),
                 rng: Rng::new(seed),
                 read_at: None,
+                full: HashMap::new(),
             }),
             silent_after,
         }
@@ -293,9 +404,28 @@ impl View {
                 huge_pages: row.info.profile == "nested",
                 offers,
             };
-            inner
-                .fleet
-                .upsert(row.id, info, row.state, capacity(&row.info, &row.capacity));
+            let capacity = capacity(&row.info, &row.capacity);
+            // A report that changed could have room for what it refused.
+            if inner
+                .full
+                .get(&row.id)
+                .is_some_and(|full| full.report != (row.epoch, row.state, capacity.clone()))
+            {
+                inner.full.remove(&row.id);
+            }
+            inner.fleet.upsert(row.id, info, row.state, capacity);
+            // A later epoch is a fresh registration: the host rebooted, or
+            // its lease lapsed. The first read is not one.
+            let tally = inner
+                .hosts
+                .get(&row.id)
+                .map_or_else(Tally::default, |known| {
+                    let mut tally = known.tally;
+                    if row.epoch > known.target.epoch {
+                        tally.registrations += 1;
+                    }
+                    tally
+                });
             inner.hosts.insert(
                 row.id,
                 Known {
@@ -310,6 +440,10 @@ impl View {
                     info: row.info.clone(),
                     state: row.state,
                     capacity: row.capacity.clone(),
+                    restarts: row.restarts,
+                    leader_drained_ms: row.leader_drained_ms,
+                    taken_back_ms: row.taken_back_ms,
+                    tally,
                 },
             );
         }
@@ -331,9 +465,56 @@ impl View {
         for host in gone {
             inner.hosts.remove(&host);
             inner.heard.remove(&host);
+            inner.full.remove(&host);
             inner.fleet.remove(host);
             inner.give_back(host);
         }
+    }
+
+    /// Notes that host `host` refused `refused` as full: placement passes
+    /// it over for that, and for anything it covers, and
+    /// [`Self::refuses`] says so, until the host reports anything other
+    /// than what the view holds of it now, or [`FULL_FOR`] at most. Each
+    /// refusal is counted in the host's [`Tally`].
+    pub fn refused(&self, host: HostId, refused: Refused) {
+        let mut inner = self.write();
+        let inner = &mut *inner;
+        let Some(known) = inner.hosts.get_mut(&host) else {
+            return;
+        };
+        match refused {
+            Refused::Wake(_) => known.tally.refused_wakes += 1,
+            Refused::Place(_) => known.tally.refused_places += 1,
+        }
+        let report = (
+            known.target.epoch,
+            known.state,
+            capacity(&known.info, &known.capacity),
+        );
+        let full = inner.full.entry(host).or_insert_with(|| Full {
+            report: report.clone(),
+            refused: Vec::new(),
+        });
+        if full.report != report {
+            *full = Full {
+                report,
+                refused: Vec::new(),
+            };
+        }
+        full.refused
+            .retain(|(kept, at)| at.elapsed() < FULL_FOR && *kept != refused);
+        if full.refused.len() >= REFUSALS_KEPT {
+            full.refused.remove(0);
+        }
+        full.refused.push((refused, Instant::now()));
+    }
+
+    /// Whether host `host` refused `asked` as full, or something that
+    /// covers it, and has reported nothing new since, within
+    /// [`FULL_FOR`].
+    #[must_use]
+    pub fn refuses(&self, host: HostId, asked: &Refused) -> bool {
+        self.read().refuses(host, asked)
     }
 
     /// Where a request to `host` goes, while it is not given up on.
@@ -353,6 +534,15 @@ impl View {
             .hosts
             .get(&host)
             .map(|known| known.target.name.clone())
+    }
+
+    /// Whether host `host` is given up on, as the view last heard.
+    #[must_use]
+    pub fn lost(&self, host: HostId) -> bool {
+        self.read()
+            .hosts
+            .get(&host)
+            .is_some_and(|known| known.state == HostState::Lost)
     }
 
     /// Whether host `host` is draining ahead of its removal.
@@ -391,7 +581,8 @@ impl View {
 
     /// Places `demand`, reaching the offers named `reach` (its own
     /// `reach` is not read), on a live host not in `exclude`, and heard
-    /// renewing within the view's `silent_after`, and books it there until
+    /// renewing within the view's `silent_after`, that has not just
+    /// refused it as full ([`Self::refused`]), and books it there until
     /// the host next reports. Places nothing while this replica has read
     /// no host rows within `silent_after` ([`Unplaced::Blind`]). The names
     /// are numbered under the lock placement holds, as hosts' offers are.
@@ -407,31 +598,95 @@ impl View {
         exclude: &HashSet<HostId>,
     ) -> Result<Placement, Unplaced> {
         let mut inner = self.write();
-        let inner = &mut *inner;
+        let (placement, demand) =
+            Self::choose(&mut inner, self.silent_after, demand, reach, exclude)?;
+        inner.fleet.reserve(placement, &demand);
+        Ok(placement)
+    }
+
+    /// Whether [`Self::place`] would place `demand` now, booking nothing:
+    /// what a caller waiting for room checks.
+    #[must_use]
+    pub fn has_room(&self, demand: &Demand, reach: &[String], exclude: &HashSet<HostId>) -> bool {
+        let mut inner = self.write();
+        Self::choose(&mut inner, self.silent_after, demand, reach, exclude).is_ok()
+    }
+
+    /// Where [`Self::place`] would place `demand`, and the demand with its
+    /// reach numbered.
+    fn choose(
+        inner: &mut Inner,
+        silent_after: Duration,
+        demand: &Demand,
+        reach: &[String],
+        exclude: &HashSet<HostId>,
+    ) -> Result<(Placement, Demand), Unplaced> {
         match inner.read_at.map(|at| at.elapsed()) {
-            Some(since) if since <= self.silent_after => {}
+            Some(since) if since <= silent_after => {}
             since => return Err(Unplaced::Blind(since)),
         }
-        let demand = &Demand {
+        let demand = Demand {
             reach: inner.reach(reach)?,
             ..*demand
         };
-        let silent: Vec<HostId> = inner
-            .heard
-            .iter()
-            .filter(|(_, (_, at))| at.elapsed() > self.silent_after)
-            .map(|(host, _)| *host)
-            .collect();
-        let placement = if silent.is_empty() {
-            inner.fleet.place(demand, exclude, &mut inner.rng)
+        let passed = Self::passed(inner, silent_after, &demand);
+        let placement = if passed.is_empty() {
+            inner.fleet.place(&demand, exclude, &mut inner.rng)
         } else {
             let mut exclude = exclude.clone();
-            exclude.extend(silent);
-            inner.fleet.place(demand, &exclude, &mut inner.rng)
+            exclude.extend(passed);
+            inner.fleet.place(&demand, &exclude, &mut inner.rng)
         }
         .ok_or(Unplaced::NoRoom)?;
-        inner.fleet.reserve(placement, demand);
-        Ok(placement)
+        Ok((placement, demand))
+    }
+
+    /// Whether a host outside `exclude` that [`Self::place`] may choose
+    /// could take `demand`, reaching `reach`, at once by what it last
+    /// reported, booking nothing. Unlike [`Self::has_room`], a host whose
+    /// memory could hold it only once it makes room does not count.
+    #[must_use]
+    pub fn has_room_now(
+        &self,
+        demand: &Demand,
+        reach: &[String],
+        exclude: &HashSet<HostId>,
+    ) -> bool {
+        let mut inner = self.write();
+        let inner = &mut *inner;
+        if inner
+            .read_at
+            .is_none_or(|at| at.elapsed() > self.silent_after)
+        {
+            return false;
+        }
+        let Ok(reach) = inner.reach(reach) else {
+            return false;
+        };
+        let demand = Demand { reach, ..*demand };
+        let mut exclude = exclude.clone();
+        exclude.extend(Self::passed(inner, self.silent_after, &demand));
+        inner.fleet.fits_now(&demand, &exclude)
+    }
+
+    /// The hosts placement passes over for `demand`: those not heard
+    /// renewing within `silent_after`, and those that just refused it as
+    /// full.
+    fn passed(inner: &Inner, silent_after: Duration, demand: &Demand) -> Vec<HostId> {
+        let refused = Refused::Place(*demand);
+        inner
+            .heard
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() > silent_after)
+            .map(|(host, _)| *host)
+            .chain(
+                inner
+                    .full
+                    .keys()
+                    .copied()
+                    .filter(|host| inner.refuses(*host, &refused)),
+            )
+            .collect()
     }
 
     /// Every host, by name.
@@ -459,6 +714,11 @@ impl View {
                         .capacity
                         .memory_free_mib
                         .saturating_add(known.capacity.memory_reclaimable_mib),
+                    unreclaimed_free_mib: known.capacity.memory_free_mib,
+                    sandboxes: known.capacity.sandboxes,
+                    leader_drained_ms: known.leader_drained_ms,
+                    taken_back_ms: known.taken_back_ms,
+                    keeps_memory: known.info.keeps_memory,
                     cpu_millis: known.capacity.cpu_millis,
                     free_cpu_millis: known.capacity.cpu_free_millis,
                     registered_cpu_millis: known.info.cpu_millis,
@@ -479,6 +739,20 @@ pub struct GroupHost {
     /// Memory in MiB it can still promise, counting what it frees at once
     /// for a wake by ending idle VM processes whose state is saved.
     pub free_memory_mib: u64,
+    /// Memory in MiB it has free without ending any VM process: what is
+    /// left once each sandbox it holds in memory, idle or not, has gone.
+    pub unreclaimed_free_mib: u64,
+    /// Sandboxes it holds, as it last said.
+    pub sandboxes: u32,
+    /// When the leader drained it to remove it, by the service's clock in
+    /// milliseconds, while it does.
+    pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back as too slow to drain, by the service's
+    /// clock in milliseconds: it is not drained again for as long.
+    pub taken_back_ms: Option<u64>,
+    /// Whether it keeps an idle sandbox's memory in a hand-off that asks it
+    /// to ([`compute_protocol::fleet::HostInfo::keeps_memory`]).
+    pub keeps_memory: bool,
     /// Processor time in millicores it guarantees sandboxes now.
     pub cpu_millis: u64,
     /// Processor time in millicores it can still promise.
@@ -544,6 +818,7 @@ mod tests {
             memory_mib: 1024,
             memory_max_mib: 1024,
             cpu_millis: 1000,
+            vcpus: 0,
             disk_mib: 1024,
             reach: Offers::NONE,
             prefer: Prefer::Any,
@@ -564,6 +839,7 @@ mod tests {
                 disk_mib: 100 * 1024,
                 offers: Vec::new(),
                 boot: None,
+                keeps_memory: false,
             },
             epoch: HostEpoch(1),
             state: HostState::Live,
@@ -573,10 +849,15 @@ mod tests {
                 memory_free_mib: 16 * 1024,
                 cpu_millis: 8000,
                 cpu_free_millis: 8000,
+                vcpus_awake: 0,
                 disk_free_mib: 100 * 1024,
                 ..Reported::default()
             },
+            run: None,
+            restarts: 0,
             changed: renewals,
+            leader_drained_ms: None,
+            taken_back_ms: None,
         }
     }
 
@@ -615,6 +896,34 @@ mod tests {
                 .map(|placed| placed.host),
             Ok(HostId(1))
         );
+    }
+
+    /// Disk a host frees by disk relief counts as free: a host whose free
+    /// disk is short of a sandbox's fits it now once relief covers the
+    /// rest, ahead of a host that does not fit now.
+    #[test]
+    fn disk_a_host_frees_by_relief_counts_as_free() {
+        let mut short = host(1);
+        short.capacity.disk_free_mib = 512;
+        let free = |row: &HostRow| capacity(&row.info, &row.capacity).free_disk_mib;
+        assert_eq!(free(&short), 512);
+        short.capacity.disk_reclaimable_mib = 512;
+        assert_eq!(free(&short), 1024);
+        // The other host has no memory free now, so only the host that
+        // frees disk fits now.
+        let mut busy = host(1);
+        busy.id = HostId(2);
+        busy.info.name = "host-2".to_owned();
+        busy.capacity.memory_free_mib = 0;
+        let view = View::new(1, SILENT_AFTER);
+        view.apply_all(&[short, busy]);
+        for _ in 0..16 {
+            assert_eq!(
+                view.place(&demand(), &[], &HashSet::new())
+                    .map(|placed| placed.host),
+                Ok(HostId(1))
+            );
+        }
     }
 
     #[test]
@@ -739,5 +1048,113 @@ mod tests {
             view.place(&demand(), &names(&["previews"]), &HashSet::new()),
             Err(Unplaced::Unoffered("previews".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_host_that_refused_as_full_is_passed_over_until_its_report_changes() {
+        let view = View::new(1, Duration::from_secs(60));
+        view.apply_all(&[host(1)]);
+        let none = HashSet::new();
+        let placed = view.place(&demand(), &[], &none).unwrap();
+        view.refused(placed.host, Refused::Place(demand()));
+        // Passed over for as much or more, though by its report it fits.
+        assert_eq!(view.place(&demand(), &[], &none), Err(Unplaced::NoRoom));
+        let more = Demand {
+            memory_mib: 2048,
+            memory_max_mib: 2048,
+            ..demand()
+        };
+        assert!(!view.has_room(&more, &[], &none));
+        // Not for less, nor for another kind of request.
+        let less = Demand {
+            disk_mib: 512,
+            ..demand()
+        };
+        assert!(view.has_room(&less, &[], &none));
+        let create = Demand {
+            prefer: Prefer::ReadyClone(ShapeKey(1)),
+            ..demand()
+        };
+        assert!(view.has_room(&create, &[], &none));
+        // A renewal that reports the same leaves it refused.
+        view.apply(&[host(2)]);
+        assert!(!view.has_room(&demand(), &[], &none));
+        assert!(view.refuses(HostId(1), &Refused::Place(more)));
+        // One that reports otherwise could have room.
+        let mut changed = host(3);
+        changed.capacity.disk_free_mib -= 1;
+        view.apply(&[changed]);
+        assert!(view.has_room(&demand(), &[], &none));
+        assert!(!view.refuses(HostId(1), &Refused::Place(demand())));
+
+        // A wake refused is that sandbox's alone.
+        let refused = Id(compute_fleet::SandboxId(7));
+        view.refused(HostId(1), Refused::Wake(refused));
+        assert!(view.refuses(HostId(1), &Refused::Wake(refused)));
+        assert!(!view.refuses(HostId(1), &Refused::Wake(Id(compute_fleet::SandboxId(8)))));
+        assert!(view.has_room(&demand(), &[], &none));
+        // A host forgotten forgets what it refused.
+        view.apply_all(&[]);
+        assert!(!view.refuses(HostId(1), &Refused::Wake(refused)));
+    }
+
+    fn tally(view: &View) -> Tally {
+        view.hosts()
+            .into_iter()
+            .find(|known| known.target.host == HostId(1))
+            .map(|known| known.tally)
+            .unwrap()
+    }
+
+    /// A host's fresh registrations, which a rebooted host makes, are
+    /// counted as the view reads them under a later epoch, renewals and
+    /// reports under the same one are not, and neither is the first
+    /// read; each refusal as full is counted by its kind.
+    #[test]
+    fn a_host_s_fresh_registrations_and_refusals_are_tallied() {
+        let view = View::new(1, Duration::from_secs(60));
+        // Read first under a later epoch than 1: not a registration.
+        let mut first = host(1);
+        first.epoch = HostEpoch(5);
+        view.apply_all(&[first.clone()]);
+        assert_eq!(tally(&view), Tally::default());
+
+        // Renewals and reports under the same epoch.
+        for renewals in 2..5 {
+            let mut row = host(renewals);
+            row.epoch = HostEpoch(5);
+            view.apply(&[row]);
+        }
+        assert_eq!(tally(&view).registrations, 0);
+
+        // The host registers afresh: a new epoch, twice.
+        let mut again = host(5);
+        again.epoch = HostEpoch(9);
+        view.apply(&[again.clone()]);
+        // Read again, as the next read's overlap or a full read does.
+        view.apply_all(&[again]);
+        let mut third = host(6);
+        third.epoch = HostEpoch(12);
+        view.apply(&[third]);
+        assert_eq!(tally(&view).registrations, 2);
+
+        view.refused(HostId(1), Refused::Wake(Id(compute_fleet::SandboxId(7))));
+        view.refused(HostId(1), Refused::Wake(Id(compute_fleet::SandboxId(8))));
+        view.refused(HostId(1), Refused::Place(demand()));
+        // A host the view does not hold counts nothing.
+        view.refused(HostId(2), Refused::Place(demand()));
+        assert_eq!(
+            tally(&view),
+            Tally {
+                registrations: 2,
+                refused_wakes: 2,
+                refused_places: 1,
+            }
+        );
+
+        // A host forgotten and read again starts its tally afresh.
+        view.apply_all(&[]);
+        view.apply_all(&[first]);
+        assert_eq!(tally(&view), Tally::default());
     }
 }

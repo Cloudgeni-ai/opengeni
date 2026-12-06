@@ -13,8 +13,13 @@ export type LabScenarioId =
   | "media"
   | "previewing"
   | "math"
+  | "links"
+  | "voice"
   | "options"
-  | "writing-options";
+  | "writing-options"
+  | "updates"
+  | "connect"
+  | "questions";
 
 export interface LabScenario {
   id: LabScenarioId;
@@ -420,6 +425,88 @@ function math(): LabScenario {
   return { id: "math", title: "Math", events: r.events, running: false };
 }
 
+/** Every kind of link a reply carries, inline, on its own line, in a list and in a table. */
+function links(): LabScenario {
+  const r = recorder("lab-links");
+  const t = "turn-links";
+  r.push(
+    "user.message",
+    { text: "Build a small dashboard for the Q3 revenue numbers and share it." },
+    t,
+  );
+  r.push("turn.started", {}, t, 400);
+  const text = [
+    "I published the dashboard and kept the data and script behind it.",
+    "",
+    "[Open Q3 revenue dashboard](artifact:5b0f3c1e-8a7d-4e2b-9c41-2f6d8e1a7b30)",
+    "",
+    "- Data: [q3-revenue.csv](artifact:9d2e4f60-1b3c-4a5d-8e7f-0a1b2c3d4e5f)",
+    "- Script: [build_dashboard.py](sandbox:/workspace/build_dashboard.py:12)",
+    "- Earlier review: [Q2 revenue review](session:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f)",
+    "",
+    "The totals match the [finance export notes](https://example.com/finance/q3) and the published rates at https://example.com/rates.",
+    "",
+    "| Region | Revenue | Source |",
+    "| --- | --- | --- |",
+    "| North | 1.2M | [ledger](https://example.com/north) |",
+    "| South | 0.9M | [ledger](https://example.com/south) |",
+  ].join("\n");
+  r.push("agent.message.delta", { text }, t, 2_500);
+  r.push("agent.message.completed", { text }, t, 300);
+  r.push("turn.completed", { output: text }, t, 200);
+  return { id: "links", title: "Links", events: r.events, running: false };
+}
+
+/** A request spoken in a realtime voice call, then the call's handoff when it ends. */
+function voice(): LabScenario {
+  const r = recorder("lab-voice");
+  const a = "turn-voice-1";
+  const b = "turn-voice-2";
+  r.push(
+    "user.message",
+    {
+      text: "Check whether the nightly export finished and tell me how many rows it wrote.",
+      presentation: {
+        kind: "realtime_voice",
+        context: [
+          "<realtime_delegation>",
+          "  <input>Check whether the nightly export finished and tell me how many rows it wrote.</input>",
+          "  <transcript_delta>user: did the export run last night?</transcript_delta>",
+          "</realtime_delegation>",
+        ].join("\n"),
+      },
+    },
+    a,
+  );
+  r.push("turn.started", {}, a, 400);
+  const text = "The nightly export finished at 02:14 and wrote 48 210 rows.";
+  r.push("agent.message.delta", { text }, a, 2_500);
+  r.push("agent.message.completed", { text }, a, 300);
+  r.push("turn.completed", { output: text }, a, 200);
+  r.push(
+    "user.message",
+    {
+      text: "Voice session ended. Remaining conversation context was sent to the agent.",
+      presentation: {
+        kind: "realtime_voice_handoff",
+        context: [
+          "<realtime_delegation>",
+          "  <transcript_delta>user: thanks, and send the row count to the team channel</transcript_delta>",
+          "</realtime_delegation>",
+        ].join("\n"),
+      },
+    },
+    b,
+    20_000,
+  );
+  r.push("turn.started", {}, b, 400);
+  const handoffText = "Posted the row count to the team channel.";
+  r.push("agent.message.delta", { text: handoffText }, b, 2_000);
+  r.push("agent.message.completed", { text: handoffText }, b, 300);
+  r.push("turn.completed", { output: handoffText }, b, 200);
+  return { id: "voice", title: "Voice call", events: r.events, running: false };
+}
+
 const OPTIONS_BODY = JSON.stringify(
   {
     title: "Light laptops for travel",
@@ -514,7 +601,312 @@ export function labScenarios(): LabScenario[] {
     media(),
     previewing(),
     math(),
+    links(),
+    voice(),
     options(),
     writingOptions(),
+    updates(),
+    connect(),
+    questions(),
   ];
+}
+
+const LAB_WORKER_A = "6f1c2a9e-3b7d-4e21-9a55-0c8d1e2f3a41";
+const LAB_WORKER_B = "9d0e7b64-12aa-4c3f-8e19-5b6a7c8d9e02";
+
+/**
+ * The landmarks and updates a long agent chat collects: goals, compaction,
+ * waits, worker reports and other agents' updates, as recorded events.
+ */
+function updates(): LabScenario {
+  const r = recorder("lab-updates");
+  const a = "turn-updates-1";
+  r.push("user.message", { text: "Research the three vendors and keep going until it's done." }, a);
+  r.push(
+    "goal.set",
+    {
+      actor: "user",
+      text: "Compare the three payroll vendors on price, EU data location and API quality.",
+    },
+    a,
+    300,
+  );
+  r.push("turn.started", {}, a, 400);
+  r.push(
+    "session.context.compaction.started",
+    { trigger: "auto", estimatedTokensBefore: 182_400 },
+    a,
+    1_000,
+  );
+  r.push(
+    "session.context.compacted",
+    { trigger: "auto", estimatedTokensBefore: 182_400, estimatedTokensAfter: 21_300 },
+    a,
+    6_000,
+  );
+  r.push(
+    "agent.message.completed",
+    { text: "I've asked two workers to research the vendors in parallel." },
+    a,
+    1_500,
+  );
+  r.push(
+    "session.wait.started",
+    {
+      actor: "agent",
+      reason: "Waiting for the two research workers to report back.",
+      deadlineAt: "2026-10-03T10:00:00Z",
+    },
+    a,
+    300,
+  );
+  r.push("turn.completed", { output: "" }, a, 200);
+  const b = "turn-updates-2";
+  r.push(
+    "system.update.delivered",
+    {
+      count: 3,
+      members: [
+        {
+          id: "upd-1",
+          kind: "child_terminal_result",
+          classification: "success",
+          sourceId: LAB_WORKER_A,
+          summary: "A worker session you spawned has finished its work and gone idle.",
+        },
+        {
+          id: "upd-2",
+          kind: "agent_message",
+          classification: "info",
+          sourceId: LAB_WORKER_B,
+          summary:
+            "Halfway through: Vendor C's API docs are behind a sales call, so I'm using their public SDK instead.",
+        },
+        {
+          id: "upd-3",
+          kind: "session_wait_timeout",
+          classification: "info",
+          sourceId: "wait-1",
+          summary: "Your wait reached its deadline.",
+        },
+      ],
+    },
+    b,
+    60_000,
+  );
+  r.push("turn.started", {}, b, 300);
+  r.push(
+    "user.message",
+    {
+      text: "Vendor A and B are both EU-hosted; A is cheaper per seat, B has the better API.",
+      childCompletion: {
+        childSessionId: LAB_WORKER_A,
+        status: "idle",
+        goal: {
+          status: "complete",
+          text: "Research Vendor A and Vendor B: pricing per seat, where data is stored, and API quality.",
+          evidence: "Read both pricing pages and DPAs on 3 Oct; called both sandbox APIs.",
+        },
+      },
+    },
+    b,
+    500,
+  );
+  r.push(
+    "session.context.compaction.skipped",
+    {
+      trigger: "auto",
+      reason: "summarization_failed",
+      estimatedTokensBefore: 190_100,
+      providerStatus: 400,
+      providerErrorType: "invalid_request_error",
+    },
+    b,
+    2_000,
+  );
+  r.push(
+    "session.context.compaction.started",
+    { trigger: "operator", implementation: "portable_model_switch" },
+    b,
+    2_000,
+  );
+  r.push(
+    "session.context.compacted",
+    { trigger: "operator", implementation: "portable_model_switch" },
+    b,
+    4_000,
+  );
+  r.push("goal.paused", { actor: "user", text: "Compare the three payroll vendors." }, b, 1_000);
+  r.push("goal.resumed", { actor: "user", text: "Compare the three payroll vendors." }, b, 30_000);
+  const text = "All three are compared below. **Vendor B** is the best fit for the API work.";
+  r.push("agent.message.completed", { text }, b, 2_000);
+  r.push("goal.completed", { actor: "user", text: "Compare the three payroll vendors." }, b, 300);
+  r.push("turn.completed", { output: text }, b, 200);
+  return { id: "updates", title: "Updates", events: r.events, running: false };
+}
+
+/** Agents' requests to connect something: a computer, a Chrome, an account. */
+function connect(): LabScenario {
+  const r = recorder("lab-connect");
+  const t = "turn-connect";
+  r.push("user.message", { text: "Grab the meeting recording from my server and file it." }, t);
+  r.push("turn.started", {}, t, 400);
+  const machine = {
+    id: "api:connected-machine",
+    kind: "api",
+    name: "Connected Machine",
+    action: "connect",
+    source: "built_in",
+    rationale: "Let your agents use your computer in this workspace.",
+    requiredVariables: [],
+  };
+  r.push(
+    "tool.auth_needed",
+    {
+      reason: "missing_connection",
+      serverId: "opengeni",
+      toolName: "run_on",
+      capability: machine,
+      providerDomain: "opengeni.ai",
+      requestedSandboxId: "lab-machine-server",
+    },
+    t,
+    1_500,
+  );
+  r.push(
+    "agent.message.completed",
+    { text: "I need to use your server for this. Allow it above and I'll continue." },
+    t,
+    500,
+  );
+  r.push(
+    "tool.auth_needed",
+    {
+      reason: "missing_connection",
+      serverId: "opengeni",
+      toolName: "capability_authorization_request",
+      capability: { ...machine, rationale: "Lets the agent work on files on your computer." },
+      providerDomain: "opengeni.ai",
+    },
+    t,
+    1_500,
+  );
+  r.push(
+    "tool.auth_needed",
+    {
+      reason: "missing_connection",
+      serverId: "opengeni",
+      toolName: "capability_authorization_request",
+      capability: { ...machine, rationale: "Lets the agent use your signed-in Chrome." },
+      providerDomain: "opengeni.ai",
+      purpose: "chrome",
+    },
+    t,
+    1_500,
+  );
+  r.push(
+    "tool.auth_needed",
+    {
+      reason: "missing_connection",
+      serverId: "opengeni",
+      toolName: "capability_authorization_request",
+      capability: {
+        id: "plugin:marketplace/example/calendar",
+        kind: "plugin",
+        name: "Example Calendar",
+        action: "enable",
+        source: "public_registry",
+        rationale: "Lets the agent add the meeting to your calendar.",
+        requiredVariables: [],
+      },
+      providerDomain: "calendar.example.com",
+    },
+    t,
+    1_500,
+  );
+  r.push(
+    "tool.auth_needed",
+    {
+      reason: "refresh_failed",
+      serverId: "mcp_tracker",
+      toolName: "list_issues",
+      providerDomain: "tracker.example.com",
+      connectionId: "lab-connection-1",
+    },
+    t,
+    1_500,
+  );
+  const text = "Waiting for access to your server.";
+  r.push("agent.message.completed", { text }, t, 500);
+  r.push("turn.completed", { output: text }, t, 200);
+  return { id: "connect", title: "Connect requests", events: r.events, running: false };
+}
+
+/** Every kind of question an agent can ask, waiting for the answers. */
+function questions(): LabScenario {
+  const r = recorder("lab-questions");
+  const t = "turn-questions";
+  r.push("user.message", { text: "Set up the staging deploy for me." }, t);
+  r.push("turn.started", {}, t, 400);
+  r.push(
+    "session.humanInput.requested",
+    {
+      request: {
+        id: "hi-questions",
+        allowSkip: false,
+        questions: [
+          {
+            id: "go",
+            kind: "single_select",
+            prompt: "Deploy the current main to staging now?",
+            required: true,
+            confirm: true,
+            allowOther: false,
+            options: [
+              { id: "deploy", label: "Deploy" },
+              { id: "wait", label: "Not now" },
+            ],
+          },
+          {
+            id: "checks",
+            kind: "multi_select",
+            prompt: "Which checks should run after it's up?",
+            required: true,
+            allowOther: true,
+            options: [
+              { id: "smoke", label: "Smoke tests", description: "About 2 minutes" },
+              { id: "e2e", label: "End-to-end", description: "About 15 minutes" },
+              { id: "load", label: "Load test" },
+            ],
+          },
+          {
+            id: "note",
+            kind: "text",
+            prompt: "Anything the release note should mention?",
+            required: false,
+            allowOther: false,
+            options: [],
+          },
+          {
+            id: "token",
+            kind: "secret",
+            prompt: "Paste the staging deploy token.",
+            required: true,
+            allowOther: false,
+            options: [],
+            secret: {
+              item: "Staging deploy token",
+              field: "credential",
+              fieldKind: "concealed",
+              itemType: "api_key",
+              saveTo: "workspace",
+            },
+          },
+        ],
+      },
+    },
+    t,
+    1_200,
+  );
+  return { id: "questions", title: "Questions", events: r.events, running: true };
 }

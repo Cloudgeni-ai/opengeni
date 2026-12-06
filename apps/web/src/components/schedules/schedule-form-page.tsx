@@ -4,16 +4,22 @@ import { Link } from "@tanstack/react-router";
  * New automation, Edit automation and Duplicate: one full page with a back
  * link and a sticky footer. What (a composer-style field with chips) -> When
  * (the cadence sentence and its next runs, and the events that start a run)
- * -> an optional Name -> one closed Settings section. Knowledge source syncs
- * keep a small editor of their own.
+ * -> an optional Name -> one closed Settings section.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CommonAgentTrigger,
+  commonAgentTriggers,
+  SCHEDULED_TASK_AGENT_CHAT_CHANGE_METADATA_KEY,
+} from "@opengeni/contracts";
+import type { Agent, AgentChat, AgentTemplate } from "@opengeni/sdk";
 import { LaptopIcon, LockIcon, MessageSquareIcon, ServerIcon, UsersIcon } from "lucide-react";
 import { toast } from "sonner";
 import { MACHINES_COMPOSER_POLL_MS } from "@opengeni/react/machines";
 import { t } from "@opengeni/react/app/lib/console-text";
 import {
   AutomationWhenField,
+  automationEventsPatch,
   automationTemplateOfSaved,
   automationTemplatesFor,
   emptyEventTriggersDraft,
@@ -49,6 +55,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { SegmentedControl, type SegmentedControlProps } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import {
   apiErrorAdvice,
   apiErrorDetails,
@@ -66,6 +73,12 @@ import {
   scheduledLearningDestinationKey,
 } from "@/lib/scheduled-tasks";
 import { sessionDisplayTitle } from "@opengeni/react/app/lib/session-rename";
+import { listAgentChats } from "@opengeni/react/app/lib/agent-chats";
+import { useAgents } from "@opengeni/react/app/lib/agents";
+import {
+  ComposerAgentChip,
+  composerAgentSelectionFor,
+} from "@opengeni/react/app/components/agents/composer-agent-chip";
 import { useWorkspaceMachines } from "@opengeni/react/app/lib/use-workspace-machines";
 import { useWorkspaceModelCatalog } from "@opengeni/react/app/lib/use-workspace-model-catalog";
 import { cn } from "@opengeni/react/app/lib/utils";
@@ -87,7 +100,6 @@ import {
   draftForEventSource,
   draftFromTemplate,
   hasEventTriggers,
-  isKnowledgeSync,
   mergeSchedulePinnedAccounts,
   nextRunOf,
   newScheduleDraft,
@@ -102,7 +114,6 @@ import {
   type ScheduleDraft,
 } from "./schedule-model";
 import { useScheduleAccess, useScheduleNavigation } from "./schedule-parts";
-import { KnowledgeSyncFormPage } from "./knowledge-sync-form-page";
 import {
   useEventSourceLogo,
   useEventSources,
@@ -119,8 +130,73 @@ export type ScheduleFormMode =
       sourceSessionId?: string;
       /** Start with a trigger on this event source. */
       eventSourceId?: string;
+      /** Each run is a chat with this agent (its "Starts when"). */
+      agentId?: string;
+      /** Start from this one of the agent's suggested triggers. */
+      agentTrigger?: number;
+      /** Start from this common trigger, named for the agent. */
+      agentCommonTrigger?: CommonAgentTrigger["key"] | undefined;
+      /** Cancel and Save go back to the agent's page (its "Starts when"). */
+      returnTo?: "agent";
+      /** What Add trigger had when it opened this form: its note and chat choice. */
+      agentTriggerStart?: AgentTriggerStart;
     }
   | { kind: "edit"; scheduleId: string };
+
+/** Add trigger's note and chat choice, carried into the full form. */
+export type AgentTriggerStart = {
+  note?: string | undefined;
+  chat?:
+    | { mode: "new_session_per_run" | "reusable_session" }
+    | { mode: "existing_session"; sessionId: string }
+    | undefined;
+};
+
+/** The agent a new automation starts chats with, and its suggested trigger. */
+type AgentBinding =
+  | { status: "none" }
+  | { status: "loading" }
+  | { status: "error"; error: Error }
+  | { status: "ready"; agent: Agent; template: AutomationTemplate | undefined };
+
+/** An agent's suggested trigger as the template a new automation starts from. */
+export function agentTriggerTemplate(
+  agent: Pick<Agent, "name" | "templateKey">,
+  templates: readonly AgentTemplate[],
+  index: number | undefined,
+  common?: CommonAgentTrigger["key"] | undefined,
+): AutomationTemplate | undefined {
+  if (common) {
+    const found = commonAgentTriggers({ agentName: agent.name }).find(
+      (entry) => entry.key === common,
+    );
+    if (!found) return undefined;
+    const suggestion = found.trigger;
+    return {
+      id: `agent-common-${common}`,
+      name: `${agent.name}: ${suggestion.name}`,
+      description: suggestion.name,
+      instructions: suggestion.instructions,
+      schedule: suggestion.schedule,
+      triggers: suggestion.triggers,
+      when: suggestion.name,
+    };
+  }
+  if (index === undefined || !agent.templateKey) return undefined;
+  const suggestion = templates.find((entry) => entry.key === agent.templateKey)?.suggestedTriggers[
+    index
+  ];
+  if (!suggestion) return undefined;
+  return {
+    id: `agent-${agent.templateKey}-${index}`,
+    name: `${agent.name}: ${suggestion.name}`,
+    description: suggestion.name,
+    instructions: suggestion.instructions,
+    schedule: suggestion.schedule,
+    triggers: suggestion.triggers,
+    when: suggestion.name,
+  };
+}
 
 type Source =
   | { status: "none" }
@@ -134,6 +210,14 @@ type SavedTemplate =
   | { status: "loading" }
   | { status: "error"; error: Error }
   | { status: "ready"; template: AutomationTemplate | undefined };
+
+/**
+ * The agent whose page Cancel and Save go back to: a new automation opened
+ * from an agent's page ("Open full form" on Add trigger) returns there.
+ */
+export function scheduleFormReturnAgent(mode: ScheduleFormMode): string | undefined {
+  return mode.kind === "create" && mode.returnTo === "agent" ? mode.agentId : undefined;
+}
 
 export function ScheduleFormPage({
   workspaceId,
@@ -157,6 +241,47 @@ export function ScheduleFormPage({
   const [saved, setSaved] = useState<SavedTemplate>(() =>
     savedTemplateId ? { status: "loading" } : { status: "none" },
   );
+  const agentId = mode.kind === "create" ? mode.agentId : undefined;
+  const agentTrigger = mode.kind === "create" ? mode.agentTrigger : undefined;
+  const agentCommonTrigger = mode.kind === "create" ? mode.agentCommonTrigger : undefined;
+  const [agentBinding, setAgentBinding] = useState<AgentBinding>(() =>
+    agentId ? { status: "loading" } : { status: "none" },
+  );
+
+  useEffect(() => {
+    if (!agentId) {
+      setAgentBinding({ status: "none" });
+      return;
+    }
+    let live = true;
+    setAgentBinding({ status: "loading" });
+    void (async () => {
+      const agent = await client.getAgent(workspaceId, agentId);
+      const templates =
+        agentTrigger !== undefined && agent.templateKey
+          ? await client.listAgentTemplates(workspaceId)
+          : [];
+      return {
+        agent,
+        template: agentTriggerTemplate(agent, templates, agentTrigger, agentCommonTrigger),
+      };
+    })().then(
+      (ready) => {
+        if (live) setAgentBinding({ status: "ready", ...ready });
+      },
+      (error: unknown) => {
+        if (live) {
+          setAgentBinding({
+            status: "error",
+            error: error instanceof Error ? error : new Error(String(error)),
+          });
+        }
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [agentId, agentTrigger, agentCommonTrigger, attempt, client, workspaceId]);
 
   useEffect(() => {
     if (!savedTemplateId) {
@@ -211,10 +336,49 @@ export function ScheduleFormPage({
     };
   }, [attempt, client, sourceId, workspaceId]);
 
+  const returnAgentId = scheduleFormReturnAgent(mode);
   const back =
     mode.kind === "edit"
       ? { label: "Automation", onClick: () => go.detail(mode.scheduleId) }
-      : { label: "Automations", onClick: go.list };
+      : returnAgentId
+        ? {
+            label: agentBinding.status === "ready" ? agentBinding.agent.name : "Agent",
+            onClick: () => go.agent(returnAgentId),
+          }
+        : { label: "Automations", onClick: go.list };
+
+  if (agentBinding.status === "loading" || agentBinding.status === "error") {
+    return (
+      <FormPage
+        title="New automation"
+        submitLabel="Create automation"
+        back={back}
+        onCancel={back.onClick}
+        loading={agentBinding.status === "loading"}
+        loadingFields={4}
+        submitDisabled
+      >
+        {agentBinding.status === "error" ? (
+          <ErrorMessage
+            title="Couldn't load the agent"
+            {...apiErrorDetails(agentBinding.error)}
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAttempt((n) => n + 1)}
+              >
+                Try again
+              </Button>
+            }
+          >
+            {userErrorText(agentBinding.error)}
+          </ErrorMessage>
+        ) : null}
+      </FormPage>
+    );
+  }
 
   if (saved.status === "loading" || saved.status === "error") {
     return (
@@ -293,23 +457,15 @@ export function ScheduleFormPage({
   const chosen =
     mode.kind !== "create"
       ? undefined
-      : saved.status === "ready"
-        ? saved.template
-        : templateById(mode.template, eventTriggers);
+      : agentBinding.status === "ready" && agentBinding.template
+        ? agentBinding.template
+        : saved.status === "ready"
+          ? saved.template
+          : templateById(mode.template, eventTriggers);
   // A template on events opens blank where events don't run.
   const template = chosen
     ? automationTemplatesFor([chosen], { eventTriggers, workspaceEvents: true })[0]
     : undefined;
-  if (mode.kind === "edit" && task && isKnowledgeSync(task)) {
-    return (
-      <KnowledgeSyncFormPage
-        workspaceId={workspaceId}
-        task={task}
-        onCancel={back.onClick}
-        onSaved={() => go.detail(task.id, { replace: true })}
-      />
-    );
-  }
   return (
     <AgentScheduleForm
       key={`${mode.kind}-${task?.id ?? "new"}-${mode.kind === "create" ? (mode.template ?? mode.sourceSessionId ?? mode.eventSourceId ?? "") : ""}`}
@@ -317,6 +473,8 @@ export function ScheduleFormPage({
       mode={mode}
       task={task}
       template={template}
+      agent={agentBinding.status === "ready" ? agentBinding.agent : undefined}
+      onCreated={returnAgentId ? () => go.agent(returnAgentId, { replace: true }) : undefined}
       back={
         mode.kind === "edit" && task
           ? { label: task.name, onClick: back.onClick }
@@ -332,6 +490,16 @@ export function ScheduleFormPage({
    The agent schedule form.
    -------------------------------------------------------------------------- */
 
+const NOT_AGENT_CHAT = "Not a chat with this agent.";
+
+/** The chat an automation left when its agent changed, as the server recorded it. */
+function agentChatChangeOf(task: ScheduledTask | null | undefined): { sessionId: string } | null {
+  const value = task?.metadata[SCHEDULED_TASK_AGENT_CHAT_CHANGE_METADATA_KEY];
+  if (!value || typeof value !== "object") return null;
+  const sessionId = (value as { sessionId?: unknown }).sessionId;
+  return typeof sessionId === "string" ? { sessionId } : null;
+}
+
 function scheduledLearningScope(
   form: ScheduleDraft,
   sessions: Session[],
@@ -345,9 +513,7 @@ function scheduledLearningScope(
     form.runMode === "existing_session"
       ? sessions.find((session) => session.id === form.targetSessionId)
       : null;
-  return form.knowledgeSource?.destination.kind === "personal" ||
-    target?.tenancy?.visibility === "private" ||
-    target?.memoryScope === "user"
+  return target?.tenancy?.visibility === "private" || target?.memoryScope === "user"
     ? "personal"
     : "workspace";
 }
@@ -400,7 +566,9 @@ function AgentScheduleForm({
   mode,
   task,
   template,
+  agent,
   back,
+  onCreated,
 }: {
   workspaceId: string;
   mode: ScheduleFormMode;
@@ -408,7 +576,11 @@ function AgentScheduleForm({
   task: ScheduledTask | null;
   /** The template a new automation starts from. */
   template: AutomationTemplate | undefined;
+  /** A new automation whose runs are chats with this agent. */
+  agent?: Agent | undefined;
   back: { label: string; onClick: () => void };
+  /** Where a created automation goes instead of its own page. */
+  onCreated?: ((task: ScheduledTask) => void) | undefined;
 }) {
   const context = useAppContext();
   const { client } = context;
@@ -468,15 +640,40 @@ function AgentScheduleForm({
     context.managedSelfContext,
   );
 
+  const { simplified, productName } = useSimplifiedInterface();
   // The draft is built once. New schedules follow the workspace's resolved
   // default model until someone picks one, and are then saved without a model
   // so each run resolves the default afresh.
   const [initial] = useState<ScheduleDraft>(() => {
+    const base = initialDraft();
+    // An agent's trigger starts a new chat with the agent on every run,
+    // unless Add trigger chose another chat; its note is the message.
+    const start = mode.kind === "create" ? mode.agentTriggerStart : undefined;
+    const note = start?.note?.trim();
+    return agent
+      ? {
+          ...base,
+          agentId: agent.id,
+          runMode: start?.chat?.mode ?? "new_session_per_run",
+          ...(start?.chat?.mode === "existing_session"
+            ? { targetSessionId: start.chat.sessionId }
+            : {}),
+          ...(note ? { prompt: note } : {}),
+          name: base.name || agent.name,
+          ...(agent.visibility === "private" ? { visibility: "private" as const } : {}),
+        }
+      : base;
+  });
+  function initialDraft(): ScheduleDraft {
     const defaults: DraftDefaults = {
       includeOpenGeniTool: canAttachOpenGeniTool,
-      model: modelCatalog.defaultSelection?.model ?? context.model,
-      reasoningEffort: modelCatalog.defaultSelection?.reasoningEffort ?? context.reasoningEffort,
-      modelFollowsDefault: true,
+      // The simplified interface has one model policy: a new schedule names it instead of
+      // following a default that could resolve to something else later.
+      model: simplified ? context.model : (modelCatalog.defaultSelection?.model ?? context.model),
+      reasoningEffort: simplified
+        ? context.reasoningEffort
+        : (modelCatalog.defaultSelection?.reasoningEffort ?? context.reasoningEffort),
+      modelFollowsDefault: !simplified,
       defaultSandboxBackend: context.clientConfig.defaultSandboxBackend,
       defaultMachineSandboxId,
       workspaceDefaultToolIds: context.workspaceDefaultToolIds,
@@ -484,7 +681,7 @@ function AgentScheduleForm({
     const formDefaults = {
       model: defaults.model,
       reasoningEffort: defaults.reasoningEffort,
-      modelFollowsDefault: true,
+      modelFollowsDefault: !simplified,
       defaultSandboxBackend: context.clientConfig.defaultSandboxBackend,
       defaultMachineSandboxId,
       workspaceDefaultToolIds: context.workspaceDefaultToolIds,
@@ -500,13 +697,11 @@ function AgentScheduleForm({
       };
       if (editing) return fromTask;
       // Duplicate: a new automation you own. Someone else's connected accounts
-      // don't come with it, and the Knowledge source stays with the original.
-      // One that only events start stays that way.
+      // don't come with it. One that only events start stays that way.
       const own = ownsSchedule(task, access.viewerSubjectId);
       return {
         ...fromTask,
         name: `${task.name} (copy)`.slice(0, NAME_MAX_LENGTH),
-        knowledgeSource: undefined,
         pinnedAccounts: own ? fromTask.pinnedAccounts : [],
         cadence: fromTask.cadence ?? (hasEventTriggers(task) ? null : defaultCadence()),
       };
@@ -525,7 +720,14 @@ function AgentScheduleForm({
     }
     if (template) return draftFromTemplate(template, defaults);
     return newScheduleDraft(defaults);
-  });
+  }
+  // Only a blank new automation's default schedule gives way to its first event.
+  const startsBlank =
+    mode.kind === "create" &&
+    !task &&
+    !template &&
+    !mode.sourceSessionId &&
+    !(mode.eventSourceId && eventTriggers);
   const [draft, setDraft] = useState<ScheduleDraft>(() => {
     const workspaceDefaultToolIds =
       initial.workspaceDefaultToolIds ??
@@ -545,6 +747,7 @@ function AgentScheduleForm({
     editing && task?.runMode === "reusable_session" ? task.reusableSessionId : null;
   const materializedSessionId =
     draft.runMode === "reusable_session" ? savedReusableSessionId : null;
+  const agentChatChange = editing ? agentChatChangeOf(task) : null;
   const inheritsChatSettings =
     draft.runMode === "existing_session" || Boolean(materializedSessionId);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -645,20 +848,29 @@ function AgentScheduleForm({
   }, [draft.executionTarget, draft.machineSandboxId, inheritsChatSettings, sharedMachines]);
 
   /* ----- destination chats */
+  const workspaceAgents = useAgents(workspaceId);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [sessionsError, setSessionsError] = useState<unknown>(null);
+  // An agent's automation posts only into that agent's chats, read filtered by
+  // the server; the chosen chat is always read in full into `sessions`.
+  const [agentChats, setAgentChats] = useState<AgentChat[]>([]);
+  const [chatListLoading, setChatListLoading] = useState(false);
+  const [chatListError, setChatListError] = useState<unknown>(null);
+  const [agentChatsLoading, setAgentChatsLoading] = useState(false);
+  const [agentChatsError, setAgentChatsError] = useState<unknown>(null);
   const [sessionsRetry, setSessionsRetry] = useState(0);
   const needsSessions = inheritsChatSettings && access.canTargetSessions;
   const sourceSessionId = mode.kind === "create" ? mode.sourceSessionId : undefined;
   const targetSessionId = materializedSessionId ?? draft.targetSessionId;
+  const chatAgentId = draft.agentId;
+  const sessionsLoading = chatListLoading || agentChatsLoading;
+  const sessionsError = chatListError ?? agentChatsError;
   useEffect(() => {
     if (!needsSessions) return;
     let live = true;
-    setSessionsLoading(true);
-    setSessionsError(null);
+    setChatListLoading(true);
+    setChatListError(null);
     void Promise.allSettled([
-      materializedSessionId
+      materializedSessionId || chatAgentId
         ? Promise.resolve([] as Session[])
         : client.listSessions(workspaceId, { limit: 100 }),
       targetSessionId
@@ -679,19 +891,54 @@ function AgentScheduleForm({
           ),
         ].filter((session) => session.status !== "cancelled"),
       );
-      setSessionsError(
+      setChatListError(
         exactResult.status === "rejected"
           ? exactResult.reason
           : listResult.status === "rejected"
             ? listResult.reason
             : null,
       );
-      setSessionsLoading(false);
+      setChatListLoading(false);
     });
     return () => {
       live = false;
     };
-  }, [client, materializedSessionId, needsSessions, targetSessionId, workspaceId, sessionsRetry]);
+  }, [
+    chatAgentId,
+    client,
+    materializedSessionId,
+    needsSessions,
+    targetSessionId,
+    workspaceId,
+    sessionsRetry,
+  ]);
+  // The agent's chats, read once per agent: choosing a chat doesn't reread them.
+  useEffect(() => {
+    if (!needsSessions || materializedSessionId || !chatAgentId) {
+      setAgentChats([]);
+      setAgentChatsLoading(false);
+      setAgentChatsError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setAgentChats([]);
+    setAgentChatsLoading(true);
+    setAgentChatsError(null);
+    listAgentChats(client, workspaceId, chatAgentId, { signal: controller.signal }).then(
+      (chats) => {
+        if (controller.signal.aborted) return;
+        setAgentChats(chats);
+        setAgentChatsLoading(false);
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setAgentChats([]);
+        setAgentChatsError(error);
+        setAgentChatsLoading(false);
+      },
+    );
+    return () => controller.abort();
+  }, [chatAgentId, client, materializedSessionId, needsSessions, workspaceId, sessionsRetry]);
 
   /* ----- who can see it */
   const [canCreatePrivate, setCanCreatePrivate] = useState<boolean | null>(null);
@@ -728,20 +975,11 @@ function AgentScheduleForm({
     draft.runMode === "existing_session"
       ? sessions.find((session) => session.id === draft.targetSessionId)
       : undefined;
-  // A schedule that posts into an Only me chat, or saves to personal
-  // knowledge, is always Only me; the server enforces the same rule.
-  const personalMachineChosen =
-    !inheritsChatSettings &&
-    draft.executionTarget === "machine" &&
-    personalMachines.some((machine) => machine.sandboxId === draft.machineSandboxId);
+  // A schedule that posts into an Only me chat is always Only me; the server
+  // enforces the same rule. One on your own machine can be shared: it runs as
+  // you either way.
   const privateReason =
-    audienceTarget?.tenancy?.visibility === "private"
-      ? "It posts into an Only me chat."
-      : draft.knowledgeSource?.destination.kind === "personal"
-        ? "It saves to your personal knowledge."
-        : personalMachineChosen
-          ? "It runs on your own machine."
-          : null;
+    audienceTarget?.tenancy?.visibility === "private" ? "It posts into an Only me chat." : null;
   useEffect(() => {
     if (privateReason)
       setDraft((current) =>
@@ -888,13 +1126,9 @@ function AgentScheduleForm({
   }, [baselineDestinationKey, client, learningRetry, taskId, workspaceId]);
 
   /* ----- where it runs */
-  // Your own machines are offered whenever the schedule can be Only me.
-  const offerPersonalMachines =
-    personalMachines.length > 0 &&
-    (personal || canCreatePrivate === true || draft.visibility === "private");
-  const scheduledMachines = offerPersonalMachines
-    ? [...sharedMachines, ...personalMachines]
-    : sharedMachines;
+  // Your own machines run your own schedules, Only me or shared: a schedule
+  // runs as its owner.
+  const scheduledMachines = [...sharedMachines, ...personalMachines];
   const selectableMachines = scheduledMachines.filter((machine) =>
     isMachineComputeSelectable(machine.state),
   );
@@ -983,7 +1217,7 @@ function AgentScheduleForm({
       }`,
       description:
         machine.scope === "user"
-          ? "Runs on your own computer. Only you can see this automation and its chats."
+          ? "Runs on your own computer, as you."
           : "Runs on this computer, in its code folder.",
       leading: <LaptopIcon className="size-4 text-fg-subtle" />,
       disabled: !isMachineComputeSelectable(machine.state),
@@ -1052,6 +1286,12 @@ function AgentScheduleForm({
     }
     if (draft.runMode === "existing_session" && !draft.targetSessionId) {
       next.target = "Pick the chat each run posts into.";
+    } else if (
+      draft.runMode === "existing_session" &&
+      draft.agentId &&
+      sessions.find((session) => session.id === draft.targetSessionId)?.agentId !== draft.agentId
+    ) {
+      next.target = NOT_AGENT_CHAT;
     }
     if (!inheritsChatSettings && draft.executionTarget === "machine" && !draft.machineSandboxId) {
       next.machine = "Pick a connected machine.";
@@ -1182,7 +1422,8 @@ function AgentScheduleForm({
             }
           : undefined,
     });
-    go.detail(created.id, { replace: true });
+    if (onCreated) onCreated(created);
+    else go.detail(created.id, { replace: true });
     return true;
   };
 
@@ -1250,8 +1491,57 @@ function AgentScheduleForm({
       value: session.id,
       label: sessionDisplayTitle(session),
       meta: session.status,
+      // An agent's automation posts only into that agent's chats.
+      ...(draft.agentId && session.agentId !== draft.agentId
+        ? { disabled: true, disabledReason: NOT_AGENT_CHAT }
+        : {}),
     })),
+    // The agent's other chats; choosing one reads it in full.
+    ...agentChats
+      .filter(
+        (chat) =>
+          chat.sessionId !== draft.targetSessionId &&
+          !sessions.some((session) => session.id === chat.sessionId),
+      )
+      .map((chat) => ({
+        value: chat.sessionId,
+        label: chat.title?.trim() || "Untitled chat",
+      })),
   ];
+
+  // Who each run's chat is with: the chat composer's agent picker, shown once
+  // there is an agent to pick (or the automation already has one).
+  const agentSelection = composerAgentSelectionFor(draft.agentId, workspaceAgents.agents, {
+    message: "This agent isn't available to you.",
+    name: agent?.id === draft.agentId ? agent?.name : undefined,
+  });
+  const agentChip =
+    agentSelection !== null ||
+    (workspaceAgents.supported && (workspaceAgents.agents?.length ?? 0) > 0) ? (
+      <ComposerAgentChip
+        workspaceId={workspaceId}
+        agents={workspaceAgents.agents}
+        selection={agentSelection}
+        disabled={noAccess}
+        onlyMeUnavailable={canCreatePrivate === false}
+        onSelect={(agentId) => {
+          const picked = workspaceAgents.agents?.find((entry) => entry.id === agentId);
+          setDraft((current) => {
+            const { agentId: previous, ...rest } = current;
+            const changed = (agentId ?? undefined) !== previous;
+            return {
+              ...rest,
+              ...(agentId ? { agentId } : {}),
+              // An existing chat keeps its agent, so a new agent needs one of its chats.
+              ...(changed && rest.runMode === "existing_session" ? { targetSessionId: "" } : {}),
+              // An Only me agent's automations are Only me too.
+              ...(picked?.visibility === "private" ? { visibility: "private" as const } : {}),
+            };
+          });
+          setErrors((current) => ({ ...current, target: undefined }));
+        }}
+      />
+    ) : null;
 
   return (
     <>
@@ -1260,9 +1550,14 @@ function AgentScheduleForm({
         description={
           editing ? (
             task?.name
+          ) : agent ? (
+            // Only while it's true: the chip or the chat choice can change it.
+            draft.agentId === agent.id && draft.runMode !== "existing_session" ? (
+              `Each run starts a chat with ${agent.name}.`
+            ) : undefined
           ) : offerAgent ? (
             <>
-              Rather describe it? <HelpLink onClick={ask.open}>Create with Opengeni</HelpLink>
+              Rather describe it? <HelpLink onClick={ask.open}>Create with {productName}</HelpLink>
             </>
           ) : undefined
         }
@@ -1299,32 +1594,35 @@ function AgentScheduleForm({
             </Notice>
           ) : null}
           <Field label="Chat">
-            <SelectMenu
-              value={eachRun}
-              onValueChange={(runMode) => update({ runMode: runMode as EachRun })}
-              options={[
-                {
-                  value: "existing_session",
-                  label: "Use an existing chat",
-                  description: "Continue a conversation with its current settings.",
-                  disabled: !access.canTargetSessions,
-                  disabledReason: "You need permission to open chats in this workspace.",
-                },
-                {
-                  value: "reusable_session",
-                  label: savedReusableSessionId
-                    ? "Use this automation's chat"
-                    : "Create a chat for this automation",
-                  description: "Keep the results together in one conversation.",
-                },
-                {
-                  value: "new_session_per_run",
-                  label: "Create a chat each run",
-                  description: "Start each run with a fresh conversation.",
-                },
-              ]}
-              className="max-w-full"
-            />
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
+              {agentChip}
+              <SelectMenu
+                value={eachRun}
+                onValueChange={(runMode) => update({ runMode: runMode as EachRun })}
+                options={[
+                  {
+                    value: "existing_session",
+                    label: "Use an existing chat",
+                    description: "Continue a conversation with its current settings.",
+                    disabled: !access.canTargetSessions,
+                    disabledReason: "You need permission to open chats in this workspace.",
+                  },
+                  {
+                    value: "reusable_session",
+                    label: savedReusableSessionId
+                      ? "Use this automation's chat"
+                      : "Create a chat for this automation",
+                    description: "Keep the results together in one conversation.",
+                  },
+                  {
+                    value: "new_session_per_run",
+                    label: "Create a chat each run",
+                    description: "Start each run with a fresh conversation.",
+                  },
+                ]}
+                className="min-w-0 max-w-full flex-1"
+              />
+            </div>
             {materializedSessionId ? (
               <p className="m-0 text-xs leading-4.5 text-fg-muted">
                 {access.canTargetSessions ? (
@@ -1341,6 +1639,20 @@ function AgentScheduleForm({
                 to change its model, tools or machine.
               </p>
             ) : null}
+            {eachRun === "reusable_session" && agentChatChange ? (
+              <p className="m-0 text-xs leading-4.5 text-fg-muted">
+                Its agent changed, so it has a new chat.{" "}
+                {access.canTargetSessions ? (
+                  <Link
+                    className="underline underline-offset-2"
+                    to="/workspaces/$workspaceId/sessions/$sessionId"
+                    params={{ workspaceId, sessionId: agentChatChange.sessionId }}
+                  >
+                    Previous chat
+                  </Link>
+                ) : null}
+              </p>
+            ) : null}
           </Field>
           {eachRun === "existing_session" ? (
             <Field label="Send to" error={errors.target}>
@@ -1352,12 +1664,12 @@ function AgentScheduleForm({
                 placeholder={
                   sessionsLoading
                     ? "Loading chats…"
-                    : sessions.length
+                    : sessionOptions.length
                       ? "Choose a chat"
                       : "No chats available"
                 }
                 searchPlaceholder="Search recent chats"
-                loading={sessionsLoading && sessions.length === 0}
+                loading={sessionsLoading && sessionOptions.length === 0}
                 disabled={!access.canTargetSessions}
                 disabledReason="You need permission to open chats in this workspace."
                 invalid={Boolean(errors.target)}
@@ -1502,7 +1814,9 @@ function AgentScheduleForm({
             cadence={draft.cadence}
             onCadenceChange={(cadence) => update({ cadence })}
             events={draft.events}
-            onEventsChange={(events) => update({ events })}
+            onEventsChange={(events) =>
+              update(automationEventsPatch(draft, events, initial, startsBlank))
+            }
             eventTriggers={eventTriggers}
             sources={formSources}
             loadEventTypes={standIns.loadEventTypes}

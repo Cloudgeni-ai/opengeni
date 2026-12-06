@@ -8,6 +8,12 @@ export const ArtifactCatalogKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type ArtifactCatalogKind = z.infer<typeof ArtifactCatalogKind>;
 
+/** A file format an editable artifact can be downloaded as. */
+export const ArtifactExportFormat = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["xlsx", "docx", "pptx", "pdf", "png", "webp"]),
+);
+export type ArtifactExportFormat = z.infer<typeof ArtifactExportFormat>;
+
 /** Metadata only: native domain IDs, never content, storage keys or credentials. */
 export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
   z
@@ -20,10 +26,22 @@ export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
       status: z.enum(["active", "archived"]),
       /** Shared workspace metadata, not content-access authority. */
       pinned: primitives.optionalBoolean,
-      /** Sites and files: "private" when only its owner (the viewer) can see it. */
+      /**
+       * Sites, files, documents, spreadsheets and presentations: "private"
+       * when only its owner (the viewer) can see it.
+       */
       visibility: z.enum(["private", "workspace"]).optional(),
-      /** Files only: the viewer owns the file, so they can share or limit it. */
+      /**
+       * Files, documents, spreadsheets and presentations: the viewer owns it,
+       * so they can share or limit it.
+       */
       ownedByViewer: primitives.optionalBoolean,
+      /**
+       * Documents, spreadsheets and presentations: the file formats a download
+       * can produce on this deployment. Empty when it can't be downloaded;
+       * absent from older servers.
+       */
+      exportFormats: z.array(ArtifactExportFormat).max(6).optional(),
       sourceSessionId: primitives.optionalUuid,
       versionId: z.string().min(1).max(128).optional(),
       file: RetainedArtifactReferenceSchema.optional(),
@@ -56,6 +74,8 @@ export const ArtifactCatalogListQuery = /* @__PURE__ */ defineSchema(() =>
         .refine((value) => !value.includes("\0"))
         .optional(),
       kind: ArtifactCatalogKind.optional(),
+      /** Leaves one kind out (Artifacts lists everything but apps, which have their own page). */
+      excludeKind: ArtifactCatalogKind.optional(),
       sort: z.enum(["updated", "newest", "title"]).default("updated"),
       status: z.enum(["active", "archived"]).default("active"),
       limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -77,6 +97,12 @@ export const ArtifactCatalogListResponse = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ArtifactCatalogListResponse = z.infer<typeof ArtifactCatalogListResponse>;
+
+/** Exact UUID link resolution; content still uses the kind's normal read route. */
+export const ArtifactLinkResolution = /* @__PURE__ */ defineSchema(() =>
+  z.object({ artifactId: primitives.uuid, kind: z.enum(["file", "site"]) }).strict(),
+);
+export type ArtifactLinkResolution = z.infer<typeof ArtifactLinkResolution>;
 
 export const UpdateArtifactPinRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({ pinned: primitives.boolean }).strict(),

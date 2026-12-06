@@ -71,7 +71,10 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-function services(settings: Settings = SETTINGS): () => Promise<ActivityServices> {
+function services(
+  settings: Settings = SETTINGS,
+  observability = createObservability(settings, { component: "worker-test" }),
+): () => Promise<ActivityServices> {
   return async () => ({
     settings,
     db,
@@ -79,7 +82,7 @@ function services(settings: Settings = SETTINGS): () => Promise<ActivityServices
     runtime: null as never,
     objectStorage: null,
     documentServices: null as never,
-    observability: createObservability(settings, { component: "worker-test" }),
+    observability,
     wakeSessionWorkflow: null,
   });
 }
@@ -372,10 +375,13 @@ async function idleFor(fixture: Pick<Fixture, "workspaceId" | "leaseId">, minute
     where id = ${fixture.leaseId}`;
 }
 
-async function drain(fixture: Pick<Fixture, "workspaceId" | "sandboxGroupId" | "instanceId">) {
+async function drain(
+  fixture: Pick<Fixture, "workspaceId" | "sandboxGroupId" | "instanceId">,
+  observability?: ReturnType<typeof createObservability>,
+) {
   const spy = terminateSpy();
   const probes: string[] = [];
-  const activities = createSandboxLeaseActivities(services(), {
+  const activities = createSandboxLeaseActivities(services(SETTINGS, observability), {
     terminateBox: spy.fn,
     // The provider is alive: only a capture may lead to termination.
     probeDrainableProvider: async () => {
@@ -723,9 +729,37 @@ describe("requests left by a crashed worker", () => {
 
   test("a tar-style capture of a running box keeps a dead API request as a blocker", async () => {
     const fixture = await deadApiRequestFixture({ persistence: "tar" });
-    const { result, persisted } = await drain(fixture);
+    const observability = createObservability(SETTINGS, { component: "worker-test" });
+    const logged: { message: string; attributes: Record<string, unknown> }[] = [];
+    const counted: { name: string; labels?: Record<string, string> }[] = [];
+    const info = observability.info.bind(observability);
+    const incrementCounter = observability.incrementCounter.bind(observability);
+    observability.info = (message, attributes) => {
+      logged.push({ message, attributes: { ...attributes } });
+      info(message, attributes);
+    };
+    observability.incrementCounter = (input) => {
+      counted.push({ name: input.name, ...(input.labels ? { labels: input.labels } : {}) });
+      incrementCounter(input);
+    };
+    const { result, persisted } = await drain(fixture, observability);
     expect(persisted).toEqual([]);
-    expect(result.status).toBe("skipped");
+    // A drain that leaves the box running says why, on every pass.
+    expect(result).toEqual({ status: "skipped", reason: "mutation_in_progress" });
+    const skipLog = logged.find((entry) => entry.message === "sandbox reaper: drain skipped");
+    expect(skipLog?.attributes).toMatchObject({
+      sandboxGroupId: fixture.sandboxGroupId,
+      leaseEpoch: EPOCH,
+      backend: "modal",
+      reason: "mutation_in_progress",
+      blocker: "open_request",
+      openRequestCount: 1,
+      openRequestIds: fixture.orphanId,
+    });
+    expect(counted).toContainEqual({
+      name: "opengeni_sandbox_drain_skipped_total",
+      labels: { backend: "modal", reason: "mutation_in_progress" },
+    });
     expect((await orphanRow(fixture)).settled_at).toBeNull();
   }, 60_000);
 });

@@ -14,6 +14,7 @@ import {
 import { DICTATION_RETENTION_MILLISECONDS } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
+  chargeBillingOrigin,
   completeRecordingTranscriptVersion,
   createDb,
   createRecording,
@@ -25,24 +26,36 @@ import {
   listRecordingTranscriptVersions,
   markRecordingChunksUploaded,
   markRecordingDeleting,
+  recordingSpeakerScanObjectKey,
   rememberRecordingPersonVoice,
   reserveRecordingChunks,
   setRecordingTrackPrepared,
   updateWorkspaceSettings,
+  upsertOrganizationPlan,
   type DbClient,
+  type CreditDebitAttribution,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { textModelCapabilities } from "@opengeni/core/transcription-service";
+import {
+  createSpeechToTextDeployment,
+  createTranscriptionService,
+  textModelCapabilities,
+} from "@opengeni/core/transcription-service";
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import { createHash } from "node:crypto";
+import { sql } from "drizzle-orm";
 import {
   createRecordingActivities,
+  recordingPieceRequestKey,
   recordingTranscriptBudgetMilliseconds,
+  speakerScanDue,
+  speakerScanMilliseconds,
   type RecordingActivityOptions,
 } from "../src/activities/recordings";
+import { RecordingSpeakersError } from "../src/activities/recording-speakers";
 import type { ControlActivityServices } from "../src/activities/types";
-import { ffmpegPath, hasFfmpeg, opusWebm } from "./recording-audio-fixtures";
+import { ffmpegPath, gatedOpusWebm, hasFfmpeg, opusWebm } from "./recording-audio-fixtures";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -110,12 +123,20 @@ function fakeProvider(
 
 async function capturedRecording(
   storage: ReturnType<typeof memoryStorage>,
-  transcription: { providerId: string; model: string; options: Record<string, unknown> } = {
+  transcription: {
+    providerId: string;
+    model: string;
+    options: Record<string, unknown>;
+    creditAttribution?: CreditDebitAttribution;
+  } = {
     providerId: "elevenlabs",
     model: "scribe_v2",
     options: { language: "en" },
   },
   sources: ReadonlyArray<"microphone" | "system"> = ["microphone", "system"],
+  silentTracks: ReadonlyArray<number> = [],
+  /** Still being recorded: its chunks are uploaded but it isn't finalized. */
+  capturing = false,
 ) {
   const db = client!.db;
   const suffix = crypto.randomUUID();
@@ -145,7 +166,9 @@ async function capturedRecording(
     })),
   });
   for (const trackNumber of sources.keys()) {
-    const audio = opusWebm(2, trackNumber === 0 ? 440 : 660);
+    const audio = silentTracks.includes(trackNumber)
+      ? gatedOpusWebm(2, [])
+      : opusWebm(2, trackNumber === 0 ? 440 : 660);
     const half = Math.ceil(audio.length / 2);
     const parts = [audio.slice(0, half), audio.slice(half)];
     const chunks = parts.map((bytes, chunkNumber) => ({
@@ -153,7 +176,8 @@ async function capturedRecording(
       byteLength: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       startMilliseconds: chunkNumber * 1_000,
-      durationMilliseconds: 1_000,
+      // Still recording, it says it is past a minute long, enough to scan.
+      durationMilliseconds: capturing && chunkNumber === 1 ? 64_000 : 1_000,
     }));
     const reserved = await reserveRecordingChunks(db, {
       ...actor,
@@ -175,14 +199,17 @@ async function capturedRecording(
     });
   }
   const versionId = crypto.randomUUID();
-  await finalizeRecording(db, {
-    ...actor,
-    recordingId,
-    versionId,
-    tracks: sources.map((_, trackNumber) => ({ trackNumber, chunkCount: 2 })),
-    transcription,
-  });
+  const finalize = async () =>
+    await finalizeRecording(db, {
+      ...actor,
+      recordingId,
+      versionId,
+      tracks: sources.map((_, trackNumber) => ({ trackNumber, chunkCount: 2 })),
+      transcription,
+    });
+  if (!capturing) await finalize();
   return {
+    finalize,
     actor,
     input: {
       accountId: grant.accountId,
@@ -203,13 +230,15 @@ function activities(
   aligner: RecordingWordAligner | null = null,
   now?: () => number,
   startMeetingSummary?: RecordingActivityOptions["startMeetingSummary"],
+  settingsOverrides: Parameters<typeof testSettings>[0] = {},
+  leaseCheckMilliseconds?: number,
 ) {
   const warnings: string[] = [];
   const services = async () =>
     ({
       db: client!.db,
       objectStorage: storage.storage,
-      settings: testSettings({ voiceInputFfmpegPath: ffmpegPath }),
+      settings: testSettings({ voiceInputFfmpegPath: ffmpegPath, ...settingsOverrides }),
       observability: { warn: (message: string) => warnings.push(message), info: () => undefined },
       startRecordingWorkflow: null,
     }) as unknown as ControlActivityServices;
@@ -224,9 +253,35 @@ function activities(
       aligner: () => aligner,
       ...(now ? { now } : {}),
       ...(startMeetingSummary ? { startMeetingSummary } : {}),
+      ...(leaseCheckMilliseconds ? { leaseCheckMilliseconds } : {}),
     }),
   };
 }
+
+test("a kept piece answers only the same question: model, options, piece and audio", () => {
+  const asked = {
+    model: "scribe_v2",
+    request: { language: "en", diarize: true, maxSpeakers: undefined, keyterms: ["Vista"] },
+    audioSha256: "a".repeat(64),
+    startMilliseconds: 0,
+    endMilliseconds: 60_000,
+    whole: false,
+    format: null,
+  } as const;
+  const key = recordingPieceRequestKey(asked);
+  expect(key).toMatch(/^[0-9a-f]{64}$/u);
+  expect(recordingPieceRequestKey({ ...asked })).toBe(key);
+  for (const changed of [
+    { ...asked, model: "scribe_v1" },
+    { ...asked, request: { ...asked.request, language: "nb" } },
+    { ...asked, request: { ...asked.request, keyterms: [] } },
+    { ...asked, audioSha256: "b".repeat(64) },
+    { ...asked, startMilliseconds: 30_000 },
+    { ...asked, format: "flac" as const },
+  ]) {
+    expect(recordingPieceRequestKey(changed)).not.toBe(key);
+  }
+});
 
 test("a transcript's time budget grows with the audio, up to twelve hours", () => {
   const minutes = (value: number) => value * 60_000;
@@ -238,6 +293,111 @@ test("a transcript's time budget grows with the audio, up to twelve hours", () =
 });
 
 describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
+  test.each(["app", "api"] as const)(
+    "queued %s subscription recordings preserve actionable refusals before provider dispatch",
+    async (origin) => {
+      if (!client) return;
+      const storage = memoryStorage();
+      const recording = await capturedRecording(
+        storage,
+        {
+          providerId: "elevenlabs",
+          model: "scribe_v2",
+          options: {},
+          creditAttribution: { kind: "service", billingOrigin: origin },
+        },
+        ["microphone"],
+      );
+      const plan = {
+        accountId: recording.input.accountId,
+        planKey: "pro",
+        stripeSubscriptionId: `sub_${crypto.randomUUID()}`,
+        currentPeriodStart: new Date(Date.now() - 1000),
+        currentPeriodEnd: new Date(Date.now() + 3_600_000),
+      };
+      await upsertOrganizationPlan(client.db, { ...plan, status: "active" });
+      if (origin === "app")
+        await upsertOrganizationPlan(client.db, { ...plan, status: "past_due" });
+      let providerCalls = 0;
+      const provider = {
+        ...fakeProvider(async () => {
+          providerCalls++;
+          throw new Error("must not dispatch");
+        }),
+        funding: "workspace_subscription" as const,
+      };
+      const { activities: run } = activities(
+        storage,
+        provider,
+        "key",
+        null,
+        null,
+        undefined,
+        undefined,
+        { billingMode: "stripe", subscriptionPlansEnabled: true, byokPlatformFeeBps: 0 },
+      );
+      const code = origin === "api" ? "subscription_api_unavailable" : "subscription_plan_required";
+      expect(await run.transcribeRecordingVersion(recording.input)).toEqual({
+        outcome: "failed",
+        errorCode: code,
+      });
+      const versions = await listRecordingTranscriptVersions(client.db, {
+        ...recording.actor,
+        recordingId: recording.input.recordingId,
+      });
+      expect(versions.find((version) => version.id === recording.input.versionId)).toMatchObject({
+        state: "failed",
+        errorCode: code,
+      });
+      expect(providerCalls).toBe(0);
+    },
+  );
+  test("API-origin recordings preserve funding origin through transcription and meeting notes", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(
+      storage,
+      {
+        providerId: "elevenlabs",
+        model: "scribe_v2",
+        options: {},
+        creditAttribution: { kind: "service", billingOrigin: "api" },
+      },
+      ["microphone"],
+    );
+    const origins: string[] = [];
+    const provider = fakeProvider(async () => {
+      origins.push(chargeBillingOrigin());
+      return {
+        languages: ["eng"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [
+          {
+            text: "Hello.",
+            startMilliseconds: 100,
+            endMilliseconds: 400,
+            speaker: null,
+            spaceBefore: false,
+          },
+        ],
+      };
+    });
+    const { activities: run } = activities(
+      storage,
+      provider,
+      "key",
+      null,
+      null,
+      undefined,
+      async () => {
+        origins.push(chargeBillingOrigin());
+        return { started: false, reason: "no_subscription" };
+      },
+    );
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    expect(origins).toEqual(["api", "api"]);
+  });
   test("a meeting's ready transcript starts its summary once; a failure is only logged", async () => {
     if (!client) return;
     const storage = memoryStorage();
@@ -335,6 +495,142 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     });
     expect(version).toMatchObject({ state: "failed", errorCode: "timed_out" });
   });
+
+  test("a newer version replaces one still being made: its worker stops and saves nothing", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    let asked!: () => void;
+    const askedOnce = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let aborted = false;
+    let answer!: () => void;
+    // It answers only when told to, long after the version was replaced.
+    const provider = fakeProvider(async (request) => {
+      request.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      asked();
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return {
+        languages: ["en"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [
+          {
+            text: "Late.",
+            startMilliseconds: 100,
+            endMilliseconds: 400,
+            speaker: null,
+            spaceBefore: false,
+          },
+        ],
+      };
+    });
+    const run = activities(
+      storage,
+      provider,
+      "key",
+      null,
+      null,
+      undefined,
+      undefined,
+      {},
+      50,
+    ).activities.transcribeRecordingVersion(recording.input);
+    await askedOnce;
+    const newer = crypto.randomUUID();
+    const created = await createRecordingTranscriptVersion(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+      versionId: newer,
+      transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+    });
+    expect(created).toMatchObject({ versionNumber: 2, state: "queued" });
+    expect(await run).toEqual({ outcome: "skipped" });
+    // Its provider request was told to stop; a late answer changes nothing.
+    expect(aborted).toBe(true);
+    answer();
+    const versions = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(
+      Object.fromEntries(versions.map((version) => [version.versionNumber, version])),
+    ).toMatchObject({
+      1: {
+        id: recording.input.versionId,
+        state: "failed",
+        errorCode: "superseded",
+        isCurrent: false,
+      },
+      2: { id: newer, state: "queued" },
+    });
+    // The replaced version's worker can't take it back.
+    expect(
+      await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "skipped" });
+  }, 60_000);
+
+  test("a replace while a version is being charged and saved is refused: the charged version is kept", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    const services = async () =>
+      ({
+        db: client!.db,
+        objectStorage: storage.storage,
+        settings: testSettings({ voiceInputFfmpegPath: ffmpegPath }),
+        observability: { warn: () => undefined, info: () => undefined, error: () => undefined },
+        startRecordingWorkflow: null,
+      }) as unknown as ControlActivityServices;
+    let refused: unknown;
+    const run = createRecordingActivities(services, {
+      registry: createRecordingTranscriptionProviderRegistry([
+        fakeProvider(async () => ({
+          languages: ["en"],
+          audioMilliseconds: 2_000,
+          diarized: false,
+          words: [
+            {
+              text: "Kept.",
+              startMilliseconds: 100,
+              endMilliseconds: 400,
+              speaker: null,
+              spaceBefore: false,
+            },
+          ],
+        })),
+      ]),
+      loadApiKey: async () => "key",
+      heartbeat: () => undefined,
+      cancellationSignal: () => undefined,
+      diarizer: () => null,
+      aligner: () => null,
+      startMeetingSummary: async () => ({ started: false, reason: "test" }),
+      // Someone presses "Transcribe again" once it is charged, before it is saved.
+      saveTranscript: async (db, version) => {
+        refused = await createRecordingTranscriptVersion(client!.db, {
+          ...recording.actor,
+          recordingId: recording.input.recordingId,
+          versionId: crypto.randomUUID(),
+          transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+        }).catch((error: unknown) => error);
+        return completeRecordingTranscriptVersion(db, version);
+      },
+    });
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    expect(refused).toMatchObject({ name: "RecordingConflictError", code: "transcript_pending" });
+    const versions = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).toMatchObject({ state: "complete", isCurrent: true });
+  }, 60_000);
 
   test("a provider still working when the budget runs out fails the version as timed_out", async () => {
     if (!client) return;
@@ -607,6 +903,15 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       recordingId: recording.input.recordingId,
     });
     expect(version?.state).not.toBe("failed");
+    // Waiting for that retry, it may already be charged, so it can't be replaced.
+    await expect(
+      createRecordingTranscriptVersion(client.db, {
+        ...recording.actor,
+        recordingId: recording.input.recordingId,
+        versionId: crypto.randomUUID(),
+        transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+      }),
+    ).rejects.toMatchObject({ name: "RecordingConflictError", code: "transcript_pending" });
   }, 60_000);
 
   test("prepares each track, diarizes every track and names the microphone's one voice after the person recording", async () => {
@@ -614,9 +919,13 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     const storage = memoryStorage();
     const recording = await capturedRecording(storage);
     const calls: RecordingTranscriptionRequest[] = [];
+    const piecesAtCall: number[] = [];
     const provider = fakeProvider(async (request) => {
       calls.push(request);
-      const microphone = request.audio.fileName === "track-0.webm";
+      piecesAtCall.push(
+        [...storage.objects.keys()].filter((key) => !key.includes("/prepared/")).length,
+      );
+      const microphone = request.audio.fileName === "track-0.flac";
       return {
         languages: ["eng"],
         audioMilliseconds: 2_000,
@@ -659,15 +968,22 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     const { activities: run } = activities(storage, provider);
     expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
 
-    expect(calls.map((call) => [call.audio.fileName, call.diarize, call.language])).toEqual([
-      ["track-0.webm", true, "en"],
-      ["track-1.webm", true, "en"],
+    expect(calls.map((call) => [call.audio.fileName, call.diarize, call.language]).sort()).toEqual([
+      ["track-0.flac", true, "en"],
+      ["track-1.flac", true, "en"],
     ]);
+    // Each track is heard as speech PCM decoded from its uploaded pieces,
+    // sent as lossless FLAC, while the pieces stay until the transcript is
+    // settled; the compact kept copy is written beside it and never waited for.
+    expect(calls.map((call) => call.audio.mimeType)).toEqual(["audio/flac", "audio/flac"]);
+    expect(piecesAtCall.every((count) => count > 0)).toBe(true);
     const prepared = [...storage.objects.keys()].filter((key) => key.includes("/prepared/"));
     expect(prepared.sort()).toEqual([
-      `workspaces/${recording.actor.workspaceId}/recordings/${recording.input.recordingId}/prepared/track-0.timeline.webm`,
-      `workspaces/${recording.actor.workspaceId}/recordings/${recording.input.recordingId}/prepared/track-1.timeline.webm`,
+      `workspaces/${recording.actor.workspaceId}/recordings/${recording.input.recordingId}/prepared/track-0.opus16.m4a`,
+      `workspaces/${recording.actor.workspaceId}/recordings/${recording.input.recordingId}/prepared/track-1.opus16.m4a`,
     ]);
+    // The kept files hold the meeting: the uploaded pieces are gone.
+    expect([...storage.objects.keys()].filter((key) => !key.includes("/prepared/"))).toEqual([]);
     const stored = await getRecording(client.db, {
       ...recording.actor,
       recordingId: recording.input.recordingId,
@@ -698,17 +1014,17 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       source: "track",
     });
 
-    // A file prepared under the old name (before tracks kept their timeline)
-    // is built again, and the old file is removed.
+    // A file kept under an older name is written again in the kept format
+    // from itself, its pieces being gone, and the old file is removed.
     const prefix = `workspaces/${recording.actor.workspaceId}/recordings/${recording.input.recordingId}/prepared/`;
-    const current = storage.objects.get(`${prefix}track-1.timeline.webm`)!;
-    storage.objects.delete(`${prefix}track-1.timeline.webm`);
-    storage.objects.set(`${prefix}track-1.webm`, current);
+    const current = storage.objects.get(`${prefix}track-1.opus16.m4a`)!;
+    storage.objects.delete(`${prefix}track-1.opus16.m4a`);
+    storage.objects.set(`${prefix}track-1.timeline.m4a`, current);
     await setRecordingTrackPrepared(client.db, {
       ...recording.actor,
       recordingId: recording.input.recordingId,
       trackNumber: 1,
-      objectKey: `${prefix}track-1.webm`,
+      objectKey: `${prefix}track-1.timeline.m4a`,
       bytes: current.bytes.byteLength,
       durationMilliseconds: 2_000,
     });
@@ -727,8 +1043,8 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       }),
     ).toEqual({ outcome: "complete" });
     expect([...storage.objects.keys()].filter((key) => key.startsWith(prefix)).sort()).toEqual([
-      `${prefix}track-0.timeline.webm`,
-      `${prefix}track-1.timeline.webm`,
+      `${prefix}track-0.opus16.m4a`,
+      `${prefix}track-1.opus16.m4a`,
     ]);
 
     // A re-run reuses the prepared audio rather than rebuilding it.
@@ -739,9 +1055,6 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       versionId: second,
       transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
     });
-    for (const key of storage.objects.keys()) {
-      if (!key.includes("/prepared/")) storage.objects.delete(key);
-    }
     expect(
       await run.transcribeRecordingVersion({
         ...recording.input,
@@ -750,6 +1063,43 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       }),
     ).toEqual({ outcome: "complete" });
     expect(calls).toHaveLength(6);
+  });
+
+  test("the computer's audio, silent through a room meeting, is never sent or billed", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, undefined, ["microphone", "system"], [1]);
+    const sent: string[] = [];
+    const provider = fakeProvider(async (request) => {
+      sent.push(request.audio.fileName);
+      return {
+        languages: ["eng"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [
+          {
+            text: "Hello.",
+            startMilliseconds: 100,
+            endMilliseconds: 400,
+            speaker: null,
+            spaceBefore: false,
+          },
+        ],
+      };
+    });
+    const { activities: run } = activities(storage, provider);
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    expect(sent).toEqual(["track-0.flac"]);
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(page.segments.map((segment) => [segment.trackNumber, segment.text])).toEqual([
+      [0, "Hello."],
+    ]);
+    // The model is paid for the microphone's two seconds, not the silent track's.
+    expect(page.version.costUsd).toBeGreaterThan(0);
+    expect(page.version.costUsd!).toBeLessThan((0.22 * 3) / 3_600);
   });
 
   test("a microphone alone may be a whole room, so its speakers are told apart and nobody is assumed", async () => {
@@ -790,6 +1140,102 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(await listRecordingPeople(client.db, recording.actor)).toEqual([]);
   });
 
+  test("a meeting still being recorded has its speakers scanned ahead, and its transcript reuses the scan", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(
+      storage,
+      {
+        providerId: "elevenlabs",
+        model: "scribe_v2",
+        options: { language: "en", diarizer: "ours" },
+      },
+      ["microphone"],
+      [],
+      true,
+    );
+    const scanKey = recordingSpeakerScanObjectKey({
+      workspaceId: recording.input.workspaceId,
+      recordingId: recording.input.recordingId,
+      trackNumber: 0,
+    });
+    /** A scan's bytes: its header says how far it reached, at 16 kHz. */
+    const scanReaching = (milliseconds: number) => {
+      const bytes = new Uint8Array(40);
+      new DataView(bytes.buffer).setBigUint64(16, BigInt(milliseconds * 16), true);
+      return bytes;
+    };
+    const scans: Array<{ fileName: string; cache: Uint8Array | null }> = [];
+    const caches: Array<Uint8Array | null> = [];
+    const ours: RecordingDiarizer = {
+      id: "test",
+      scan: async (audio, options) => {
+        scans.push({ fileName: audio.fileName, cache: options.cache ?? null });
+        return scanReaching(64_000);
+      },
+      diarize: async (_audio, options) => {
+        caches.push(options.cache ?? null);
+        return {
+          turns: [{ startMilliseconds: 0, endMilliseconds: 1_500, speaker: "S0" }],
+          voices: [],
+          voiceModel: "test-voices",
+        };
+      },
+    };
+    const provider = fakeProvider(async () => ({
+      languages: ["eng"],
+      audioMilliseconds: 2_000,
+      diarized: false,
+      words: [
+        {
+          text: "Hello.",
+          startMilliseconds: 100,
+          endMilliseconds: 400,
+          speaker: null,
+          spaceBefore: false,
+        },
+      ],
+    }));
+    const { activities: run } = activities(storage, provider, "key", ours);
+    const work = {
+      accountId: recording.input.accountId,
+      workspaceId: recording.input.workspaceId,
+      recordingId: recording.input.recordingId,
+      ownerSubjectId: recording.input.ownerSubjectId,
+    };
+
+    expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
+    expect(scans).toEqual([{ fileName: "track-0.wav", cache: null }]);
+    expect(speakerScanMilliseconds(storage.objects.get(scanKey)!.bytes)).toBe(64_000);
+    // Nothing new since: no scan.
+    expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
+    expect(scans).toHaveLength(1);
+
+    await recording.finalize();
+    expect(await run.scanRecordingSpeakers(work)).toEqual({ again: false });
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    expect(caches).toEqual([scanReaching(64_000)]);
+    // Used, it is gone: voice features aren't kept beside the audio.
+    expect(storage.objects.has(scanKey)).toBe(false);
+  });
+
+  test("a speaker scan is due after a minute of new audio, or a tenth of a long meeting's", () => {
+    const minutes = (value: number) => value * 60_000;
+    expect(speakerScanDue({ audioMilliseconds: minutes(0.9), scannedMilliseconds: 0 })).toBe(false);
+    expect(speakerScanDue({ audioMilliseconds: minutes(1), scannedMilliseconds: 0 })).toBe(true);
+    expect(
+      speakerScanDue({ audioMilliseconds: minutes(21), scannedMilliseconds: minutes(20) }),
+    ).toBe(false);
+    expect(
+      speakerScanDue({ audioMilliseconds: minutes(22), scannedMilliseconds: minutes(20) }),
+    ).toBe(true);
+    // Never more than five minutes behind, however long the meeting.
+    expect(
+      speakerScanDue({ audioMilliseconds: minutes(185), scannedMilliseconds: minutes(180) }),
+    ).toBe(true);
+    expect(speakerScanMilliseconds(new Uint8Array(8))).toBe(0);
+  });
+
   test("our diarizer names the speakers when asked, and the model's stay if it fails", async () => {
     if (!client) return;
     const storage = memoryStorage();
@@ -806,7 +1252,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       audioMilliseconds: 2_000,
       diarized: request.diarize,
       words:
-        request.audio.fileName === "track-0.webm"
+        request.audio.fileName === "track-0.flac"
           ? [word("Hello", 100, null)]
           : [word("Hi", 900, "speaker_0"), word("Yes", 1_300, "speaker_0")],
     }));
@@ -857,7 +1303,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(
       await activities(storage, provider, "key", ours).activities.transcribeRecordingVersion(first),
     ).toEqual({ outcome: "complete" });
-    expect(diarized.sort()).toEqual(["track-0.webm", "track-1.webm"]);
+    expect(diarized.sort()).toEqual(["track-0.wav", "track-1.wav"]);
     const mine = await page(first.versionId);
     expect(mine.version.diarization).toBe("ours");
     expect(mine.segments.map((segment) => [segment.speakerLabel, segment.text])).toEqual([
@@ -910,7 +1356,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
         processingOwner: fourth,
       }),
     ).toEqual({ outcome: "complete" });
-    expect(diarized.sort()).toEqual(["track-0.webm", "track-1.webm"]);
+    expect(diarized.sort()).toEqual(["track-0.wav", "track-1.wav"]);
     expect(await stored(fourth)).toEqual([
       { label: "speaker_0", channel: "call", model: "test-voices" },
       { label: "speaker_1", channel: "call", model: "test-voices" },
@@ -938,7 +1384,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       audioMilliseconds: 2_000,
       diarized: false,
       words:
-        request.audio.fileName === "track-0.webm"
+        request.audio.fileName === "track-0.flac"
           ? [word("Hei.", 100, 300), word("Velkommen", 600, 1_100), word("hit.", 1_150, 1_500)]
           : [word("Hallo.", 1_600, 1_900)],
     }));
@@ -946,7 +1392,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     const ours: RecordingDiarizer = {
       id: "test",
       diarize: async (audio) =>
-        audio.fileName === "track-0.webm"
+        audio.fileName === "track-0.wav"
           ? {
               turns: [
                 { startMilliseconds: 0, endMilliseconds: 400, speaker: "A" },
@@ -1047,7 +1493,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       audioMilliseconds: 4_000,
       diarized: false,
       words:
-        request.audio.fileName === "track-0.webm"
+        request.audio.fileName === "track-0.flac"
           ? [
               word("Takk.", 100, 400),
               word("vi", 1_100, 1_600),
@@ -1068,7 +1514,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     const ours: RecordingDiarizer = {
       id: "test",
       diarize: async (audio) =>
-        audio.fileName === "track-0.webm"
+        audio.fileName === "track-0.wav"
           ? {
               turns: [
                 { startMilliseconds: 0, endMilliseconds: 500, speaker: "A" },
@@ -1140,6 +1586,71 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(version).toMatchObject({ state: "failed", errorCode: "missing_provider_key" });
   });
 
+  test("a worker stopping mid-transcript is retried, never failed", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, {
+      providerId: "elevenlabs",
+      model: "scribe_v2",
+      options: { language: "en", diarizer: "ours" },
+    });
+    const provider = fakeProvider(async () => ({
+      languages: ["eng"],
+      audioMilliseconds: 1_000,
+      diarized: false,
+      words: [],
+    }));
+    // The speaker models killed with the worker: our speakers aren't
+    // quietly dropped for the model's, the attempt is run again.
+    const killed: RecordingDiarizer = {
+      id: "test-cpu",
+      diarize: async () => {
+        throw new RecordingSpeakersError("speaker detection was stopped", true);
+      },
+    };
+    await expect(
+      activities(storage, provider, "key", killed).activities.transcribeRecordingVersion(
+        recording.input,
+      ),
+    ).rejects.toMatchObject({ type: "interrupted", nonRetryable: false });
+    // Temporal cancelled the attempt for the worker's shutdown: whatever that
+    // broke (here the provider call), it is an interruption.
+    const stopping = new AbortController();
+    stopping.abort(new Error("WORKER_SHUTDOWN"));
+    const services = async () =>
+      ({
+        db: client!.db,
+        objectStorage: storage.storage,
+        settings: testSettings({ voiceInputFfmpegPath: ffmpegPath }),
+        observability: { warn: () => undefined, info: () => undefined },
+        startRecordingWorkflow: null,
+      }) as unknown as ControlActivityServices;
+    const cancelled = createRecordingActivities(services, {
+      registry: createRecordingTranscriptionProviderRegistry([
+        fakeProvider(async () => {
+          throw new RecordingTranscriptionError("aborted", "invalid_audio", false);
+        }),
+      ]),
+      loadApiKey: async () => "key",
+      heartbeat: () => undefined,
+      cancellationSignal: () => stopping.signal,
+      diarizer: () => null,
+      aligner: () => null,
+    });
+    // Another meeting: the first attempt above already kept both tracks' answers.
+    const other = await capturedRecording(storage);
+    await expect(cancelled.transcribeRecordingVersion(other.input)).rejects.toMatchObject({
+      type: "interrupted",
+    });
+    for (const meeting of [recording, other]) {
+      const versions = await listRecordingTranscriptVersions(client.db, {
+        ...meeting.actor,
+        recordingId: meeting.input.recordingId,
+      });
+      expect(versions.map((version) => version.state)).not.toContain("failed");
+    }
+  });
+
   test("a retry asks the provider afresh, under a request identity no attempt used", async () => {
     if (!client) return;
     const storage = memoryStorage();
@@ -1177,11 +1688,91 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(
       await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
     ).toEqual({ outcome: "complete" });
-    expect([...sent]).toEqual([
+    // The tracks are asked side by side, both again on the retry.
+    expect([...sent].sort()).toEqual([
       `${recording.input.versionId}:a1:0`,
+      `${recording.input.versionId}:a1:1`,
       `${recording.input.versionId}:a2:0`,
       `${recording.input.versionId}:a2:1`,
     ]);
+  });
+
+  test("a provider that keeps timing out fails the version at once instead of being retried for hours", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    let asked = 0;
+    const provider = fakeProvider(async () => {
+      asked += 1;
+      throw new RecordingTranscriptionError("Fake took too long", "timeout", true);
+    });
+    expect(
+      await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "failed", errorCode: "provider_timeout" });
+    expect(asked).toBeGreaterThan(0);
+    const [version] = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(version).toMatchObject({ state: "failed", errorCode: "provider_timeout" });
+  });
+
+  test("a retry reuses each track an earlier attempt was already answered for, and pays once", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    const sent: string[] = [];
+    let lost = true;
+    const provider = fakeProvider(async (request) => {
+      const identity = request.scope!.requestId;
+      sent.push(identity);
+      // The worker goes away after the first track came back.
+      if (lost && identity.endsWith(":1")) {
+        throw new RecordingTranscriptionError("lost", "network", true);
+      }
+      return {
+        languages: ["eng"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [
+          {
+            text: identity.endsWith(":0") ? "First." : "Second.",
+            startMilliseconds: 100,
+            endMilliseconds: 400,
+            speaker: null,
+            spaceBefore: false,
+          },
+        ],
+      };
+    });
+    const first = activities(storage, provider);
+    await expect(
+      first.activities.transcribeRecordingVersion(recording.input),
+    ).rejects.toMatchObject({
+      type: "provider_network",
+    });
+    // The failed request is logged with what the provider said, nothing else.
+    expect(first.warnings).toEqual(["Transcription provider request failed"]);
+    lost = false;
+    expect(
+      await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "complete" });
+    // The first track was heard once; only the lost one is asked again.
+    expect(sent.sort()).toEqual([
+      `${recording.input.versionId}:a1:0`,
+      `${recording.input.versionId}:a1:1`,
+      `${recording.input.versionId}:a2:1`,
+    ]);
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(page.segments.map((segment) => segment.text).sort()).toEqual(["First.", "Second."]);
+    // A finished version keeps nothing for retries.
+    const kept = await client.db.execute(
+      sql`SELECT count(*)::int AS kept FROM recording_transcript_piece_results WHERE version_id = ${recording.input.versionId}`,
+    );
+    expect(kept).toEqual([{ kept: 0 }]);
   });
 
   test("a meeting can't use a model that returns only text, and sends it no audio", async () => {
@@ -1245,7 +1836,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
         audioMilliseconds: null,
         diarized: false,
         words: [],
-        text: request.audio.fileName === "track-0.webm" ? " Hello there " : "Hi. Yes!",
+        text: request.audio.fileName === "track-0.flac" ? " Hello there " : "Hi. Yes!",
       }),
     };
     const aligned: Array<{ fileName: string; words: readonly string[] }> = [];
@@ -1271,7 +1862,7 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       diarize: async (audio) => ({
         voiceModel: "test-voices",
         turns:
-          audio.fileName === "track-0.webm"
+          audio.fileName === "track-0.wav"
             ? [{ startMilliseconds: 0, endMilliseconds: 2_000, speaker: "A" }]
             : [
                 { startMilliseconds: 0, endMilliseconds: 700, speaker: "A" },
@@ -1282,9 +1873,9 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     };
     const run = activities(storage, subscription, null, ours, aligner).activities;
     expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
-    expect(aligned).toEqual([
-      { fileName: "track-0.webm", words: ["Hello", "there"] },
-      { fileName: "track-1.webm", words: ["Hi.", "Yes!"] },
+    expect(aligned.sort((left, right) => left.fileName.localeCompare(right.fileName))).toEqual([
+      { fileName: "track-0.flac", words: ["Hello", "there"] },
+      { fileName: "track-1.flac", words: ["Hi.", "Yes!"] },
     ]);
     const transcript = await getRecordingTranscriptPage(client.db, {
       ...recording.actor,
@@ -1304,6 +1895,81 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     ]);
   });
 
+  test("a text-only model's answer is kept before its words are placed, so a lost aligner doesn't ask again", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, {
+      providerId: "codex-subscription",
+      model: "chatgpt-dictation",
+      options: {},
+    });
+    const asked: string[] = [];
+    const subscription: RecordingTranscriptionProvider = {
+      id: "codex-subscription",
+      name: "ChatGPT subscription",
+      funding: "workspace_subscription",
+      available: () => true,
+      models: [
+        {
+          model: "chatgpt-dictation",
+          name: "ChatGPT dictation",
+          usdPerHour: 0,
+          capabilities: textModelCapabilities({ maxDurationSeconds: 600, maxFileBytes: null }),
+        },
+      ],
+      transcribe: async (request) => {
+        asked.push(request.audio.fileName);
+        return {
+          languages: [],
+          audioMilliseconds: null,
+          diarized: false,
+          words: [],
+          text: "Hello there",
+        };
+      },
+    };
+    let lost = true;
+    const aligner: RecordingWordAligner = {
+      id: "test-aligner",
+      align: async (_audio, words) => {
+        // The worker goes away while it places the first track's words.
+        if (lost) throw new Error("worker lost");
+        return {
+          words: words.map((_, index) => ({
+            startMilliseconds: 200 + index * 600,
+            endMilliseconds: 600 + index * 600,
+            score: -1,
+          })),
+          anchoredWords: 0,
+          spreadWords: 0,
+          untimedWords: 0,
+        };
+      },
+    };
+    await expect(
+      activities(storage, subscription, null, null, aligner).activities.transcribeRecordingVersion(
+        recording.input,
+      ),
+    ).rejects.toThrow("worker lost");
+    lost = false;
+    expect(
+      await activities(
+        storage,
+        subscription,
+        null,
+        null,
+        aligner,
+      ).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "complete" });
+    // Each track was asked once; the retry placed their kept words.
+    expect(asked.sort()).toEqual(["track-0.flac", "track-1.flac"]);
+    const transcript = await getRecordingTranscriptPage(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(transcript.segments.every((segment) => segment.startMilliseconds === 200)).toBe(true);
+  });
+
   test("deletion removes every object of the recording, then its rows", async () => {
     if (!client) return;
     const storage = memoryStorage();
@@ -1318,13 +1984,16 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       })),
     );
     await run.transcribeRecordingVersion(recording.input);
-    expect(storage.objects.size).toBe(6);
+    // One kept file per track; the uploaded pieces are already gone.
+    expect(storage.objects.size).toBe(2);
     expect(await run.deleteRecordingMedia(recording.input)).toEqual({ deleted: 0, purged: false });
     await markRecordingDeleting(client.db, {
       ...recording.actor,
       recordingId: recording.input.recordingId,
     });
-    expect(await run.deleteRecordingMedia(recording.input)).toEqual({ deleted: 6, purged: true });
+    // Deleting a missing object succeeds, so the gone pieces count too, and
+    // so does each audio track's speaker scan, which may still exist.
+    expect(await run.deleteRecordingMedia(recording.input)).toEqual({ deleted: 8, purged: true });
     expect(storage.objects.size).toBe(0);
     expect(await run.deleteRecordingMedia(recording.input)).toEqual({ deleted: 0, purged: false });
   });
@@ -1334,6 +2003,8 @@ async function capturedDictation(
   storage: ReturnType<typeof memoryStorage>,
   seconds = 3,
   options: { language?: string; keyterms?: string[] } = {},
+  /** The provider and model the dictation named, such as a desktop shortcut's own. */
+  named?: { providerId: string; model: string },
 ) {
   const db = client!.db;
   const suffix = crypto.randomUUID();
@@ -1357,6 +2028,7 @@ async function capturedDictation(
     // Asking to share is ignored: a dictation is only ever its owner's.
     visibility: "workspace",
     tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm;codecs=opus" }],
+    ...(named ? { transcription: named } : {}),
   });
   const audio = opusWebm(seconds, 440);
   const [row] = await reserveRecordingChunks(db, {
@@ -1387,8 +2059,8 @@ async function capturedDictation(
     versionId,
     tracks: [{ trackNumber: 0, chunkCount: 1 }],
     transcription: {
-      providerId: "voice-one",
-      model: "voice-input",
+      providerId: named?.providerId ?? "voice-one",
+      model: named?.model ?? "voice-input",
       options,
       creditAttribution: { kind: "human", initiatingHumanSubjectId: actor.subjectId },
     },
@@ -1410,6 +2082,17 @@ function dictationActivities(
   storage: ReturnType<typeof memoryStorage>,
   transcribe: TranscriptionService["transcribe"],
 ) {
+  return dictationActivitiesWith(storage, {
+    limits: () => ({ maxDurationSeconds: 600, maxSizeBytes: 25_000_000, acceptedMimeTypes: [] }),
+    available: () => true,
+    transcribe,
+  });
+}
+
+function dictationActivitiesWith(
+  storage: ReturnType<typeof memoryStorage>,
+  service: TranscriptionService,
+) {
   const services = async () =>
     ({
       db: client!.db,
@@ -1418,11 +2101,6 @@ function dictationActivities(
       observability: { warn: () => undefined, info: () => undefined },
       startRecordingWorkflow: null,
     }) as unknown as ControlActivityServices;
-  const service: TranscriptionService = {
-    limits: () => ({ maxDurationSeconds: 600, maxSizeBytes: 25_000_000, acceptedMimeTypes: [] }),
-    available: () => true,
-    transcribe,
-  };
   return createRecordingActivities(services, {
     registry: createRecordingTranscriptionProviderRegistry([]),
     loadApiKey: async () => null,
@@ -1434,6 +2112,32 @@ function dictationActivities(
 }
 
 describe.skipIf(!hasFfmpeg)("dictation transcription activity", () => {
+  test("a dictation that named its model is heard by exactly that model, never another", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const named = { providerId: "voice-two", model: "voice-two-english" };
+    const dictation = await capturedDictation(storage, 3, { language: "en" }, named);
+    const calls: TranscriptionRequest[] = [];
+    const run = dictationActivities(storage, async (request) => {
+      calls.push(request);
+      return {
+        text: "Hello",
+        languages: ["en"],
+        providerId: "voice-two",
+        audioSeconds: 3,
+        latencyMs: 5,
+        creditCostMicros: 0,
+      };
+    });
+    expect(await run.transcribeRecordingVersion(dictation.input)).toMatchObject({
+      outcome: "complete",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ ...named, language: "en" });
+    // Not the workspace's preference, and no fallback.
+    expect(calls[0]!.preferredProvider).toBeUndefined();
+  });
+
   test("voice input hears a dictation once per piece, billed to who asked, then it expires", async () => {
     if (!client) return;
     const storage = memoryStorage();
@@ -1456,7 +2160,8 @@ describe.skipIf(!hasFfmpeg)("dictation transcription activity", () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
-      mimeType: "audio/wav",
+      // Short enough to be heard whole: sent as recorded, compressed.
+      mimeType: "audio/webm",
       preferredProvider: "voice-one",
       subjectId: dictation.actor.subjectId,
       billing: {
@@ -1465,6 +2170,8 @@ describe.skipIf(!hasFfmpeg)("dictation transcription activity", () => {
       },
     });
     expect(calls[0]!.billing!.trustedDurationSeconds).toBeGreaterThan(2);
+    // Opus, not 16-bit PCM: well under the 32 kB a second of WAV takes.
+    expect(calls[0]!.audio.byteLength).toBeLessThan(3 * 32_000);
     // No language was named, so the provider detects it.
     expect(calls[0]!.language).toBeUndefined();
 
@@ -1494,6 +2201,130 @@ describe.skipIf(!hasFfmpeg)("dictation transcription activity", () => {
     ).rejects.toThrow();
     // Already gone is done.
     expect(await run.expireDictation(dictation.input)).toEqual({ deleted: 0, purged: false });
+  });
+
+  test("a provider request that hangs for a short dictation is dropped and sent again at once, and the dictation completes", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const dictation = await capturedDictation(storage);
+    const settings = testSettings({ voiceInputFfmpegPath: ffmpegPath });
+    const sent: Array<{ requestId: string | undefined; signal: AbortSignal }> = [];
+    const provider: RecordingTranscriptionProvider = {
+      id: "voice-one",
+      name: "Voice one",
+      funding: "deployment",
+      // Documents answering in a tenth of the audio's length and retrying
+      // after 20 ms; the real provider documents real time and seconds.
+      requestTiming: { realTimeFactor: 0.1, retryDelaysMilliseconds: [20] },
+      models: [
+        {
+          model: "voice-input",
+          name: "Voice input",
+          capabilities: textModelCapabilities({
+            maxDurationSeconds: 600,
+            maxFileBytes: 25_000_000,
+          }),
+          usdPerHour: null,
+        },
+      ],
+      async transcribe(request) {
+        const signal = request.signal!;
+        sent.push({ requestId: request.scope?.requestId, signal });
+        if (sent.length === 1) {
+          // Accepted and never answered: only an abort ends it.
+          return await new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        return {
+          languages: ["en"],
+          audioMilliseconds: 3_000,
+          diarized: false,
+          words: [],
+          text: "Send the numbers.",
+        };
+      },
+    };
+    const warnings: Array<{ message: string; attributes: Record<string, string | number> }> = [];
+    const run = dictationActivitiesWith(
+      storage,
+      createTranscriptionService({
+        settings,
+        db: client.db,
+        deployment: createSpeechToTextDeployment(
+          { settings },
+          { providers: [provider], isEuOnly: async () => false },
+        ),
+        maxDurationSeconds: 600,
+        warn: (message, attributes) => warnings.push({ message, attributes }),
+      }),
+    );
+    const startedAt = performance.now();
+    expect(await run.transcribeRecordingVersion(dictation.input)).toEqual({
+      outcome: "complete",
+      expireAfterMilliseconds: DICTATION_RETENTION_MILLISECONDS,
+    });
+    // Three seconds of audio is ready in well under three seconds, though
+    // its first request never answered.
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    const attempt = `${dictation.input.versionId}:a1:0`;
+    expect(sent.map((request) => request.requestId)).toEqual([attempt, `${attempt}:r1`]);
+    expect(sent[0]!.signal.aborted).toBe(true);
+    expect(warnings).toEqual([
+      {
+        message: "Transcription provider request failed",
+        attributes: expect.objectContaining({
+          provider: "voice-one",
+          model: "voice-input",
+          attempt: 1,
+          outcome: "retrying",
+          reason: "overdue",
+          delayMs: 20,
+          correlationId: attempt,
+        }),
+      },
+    ]);
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...dictation.actor,
+      recordingId: dictation.input.recordingId,
+    });
+    expect(page.segments.map((segment) => segment.text)).toEqual(["Send the numbers."]);
+  });
+
+  test("a dictation over two minutes is cut into WAV pieces, heard at once and in order", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const dictation = await capturedDictation(storage, 150);
+    const calls: TranscriptionRequest[] = [];
+    const run = dictationActivities(storage, async (request) => {
+      calls.push(request);
+      const piece = request.billing!.sourceId.split(":").at(-1);
+      return {
+        text: `piece ${piece}`,
+        languages: ["en"],
+        providerId: "voice-one",
+        audioSeconds: request.durationSeconds ?? 0,
+        latencyMs: 5,
+      };
+    });
+    expect(await run.transcribeRecordingVersion(dictation.input)).toMatchObject({
+      outcome: "complete",
+    });
+    expect(calls.length).toBeGreaterThan(1);
+    let heard = 0;
+    for (const call of calls) {
+      expect(call.mimeType).toBe("audio/wav");
+      expect(call.durationSeconds!).toBeLessThanOrEqual(120);
+      heard += call.durationSeconds!;
+    }
+    expect(Math.abs(heard - 150)).toBeLessThan(1);
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...dictation.actor,
+      recordingId: dictation.input.recordingId,
+    });
+    expect(page.segments.map((segment) => segment.text)).toEqual(
+      calls.map((_, index) => `piece ${index}`),
+    );
   });
 
   test("a dictation started in a language is heard in it, listening for the vocabulary", async () => {
@@ -1571,6 +2402,24 @@ describe.skipIf(!hasFfmpeg)("dictation transcription activity", () => {
     expect(await run.transcribeRecordingVersion(dictation.input)).toEqual({
       outcome: "failed",
       errorCode: "insufficient_credits",
+      expireAfterMilliseconds: DICTATION_RETENTION_MILLISECONDS,
+    });
+  });
+
+  test("a speech service out of credit fails the dictation with the provider's reason", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const dictation = await capturedDictation(storage);
+    const run = dictationActivities(storage, async () => {
+      throw new TranscriptionServiceError({
+        code: "unavailable",
+        message: "Transcription is unavailable.",
+        providerCode: "quota_exceeded",
+      });
+    });
+    expect(await run.transcribeRecordingVersion(dictation.input)).toEqual({
+      outcome: "failed",
+      errorCode: "provider_quota_exceeded",
       expireAfterMilliseconds: DICTATION_RETENTION_MILLISECONDS,
     });
   });
@@ -1665,6 +2514,89 @@ describe("stalled recording recovery", () => {
 
 // Last: it grants the EXECUTE 0946 withholds.
 describe.skipIf(!hasFfmpeg)("recording retention", () => {
+  test("the sweep brings a meeting kept the earlier way to one compact file per track", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    const pieces = new Map(storage.objects);
+    const { recordingId, workspaceId } = recording.input;
+    const { activities: run } = activities(
+      storage,
+      fakeProvider(async () => ({
+        languages: ["en"],
+        audioMilliseconds: 1_000,
+        diarized: false,
+        words: [],
+      })),
+    );
+    await run.transcribeRecordingVersion(recording.input);
+    // As an earlier worker left it: a `timeline` file with the pieces beside it.
+    const prefix = `workspaces/${workspaceId}/recordings/${recordingId}/prepared/`;
+    for (const trackNumber of [0, 1]) {
+      const kept = storage.objects.get(`${prefix}track-${trackNumber}.opus16.m4a`)!;
+      storage.objects.delete(`${prefix}track-${trackNumber}.opus16.m4a`);
+      storage.objects.set(`${prefix}track-${trackNumber}.timeline.webm`, kept);
+      await setRecordingTrackPrepared(db, {
+        ...recording.actor,
+        recordingId,
+        trackNumber,
+        objectKey: `${prefix}track-${trackNumber}.timeline.webm`,
+        bytes: kept.bytes.byteLength,
+        durationMilliseconds: 2_000,
+      });
+    }
+    for (const [key, value] of pieces) storage.objects.set(key, value);
+    await shared.admin`
+      UPDATE recording_tracks SET chunk_objects_deleted_at = NULL WHERE recording_id = ${recordingId}
+    `;
+    // Meetings other tests left mid-retry, with their pieces kept for the
+    // next attempt, are not this sweep's to find.
+    await shared.admin`
+      UPDATE recording_tracks SET chunk_objects_deleted_at = now()
+      WHERE recording_id <> ${recordingId} AND chunk_objects_deleted_at IS NULL
+    `;
+    expect(storage.objects.size).toBe(6);
+    const swept = await run.applyRecordingRetention();
+    expect(swept.compaction).toMatchObject({
+      found: 2,
+      compacted: 2,
+      failed: 0,
+    });
+    expect(swept.compaction.bytesAfter).toBeGreaterThan(0);
+    expect([...storage.objects.keys()].sort()).toEqual([
+      `${prefix}track-0.opus16.m4a`,
+      `${prefix}track-1.opus16.m4a`,
+    ]);
+    expect((await getRecording(db, { ...recording.actor, recordingId })).tracks).toMatchObject([
+      { playable: true },
+      { playable: true },
+    ]);
+    // Done: the next sweep finds nothing, and a re-run hears the kept files.
+    expect((await run.applyRecordingRetention()).compaction).toMatchObject({
+      found: 0,
+    });
+    const again = crypto.randomUUID();
+    await createRecordingTranscriptVersion(db, {
+      ...recording.actor,
+      recordingId,
+      versionId: again,
+      transcription: {
+        providerId: "elevenlabs",
+        model: "scribe_v2",
+        options: {},
+      },
+    });
+    expect(
+      await run.transcribeRecordingVersion({
+        ...recording.input,
+        versionId: again,
+        processingOwner: again,
+      }),
+    ).toEqual({ outcome: "complete" });
+    expect(storage.objects.size).toBe(2);
+  });
+
   test("retention deletes old audio and keeps the transcript, then hands old meetings to deletion", async () => {
     if (!client || !shared) return;
     const db = client.db;
@@ -1681,7 +2613,7 @@ describe.skipIf(!hasFfmpeg)("recording retention", () => {
       })),
     );
     await transcribe.transcribeRecordingVersion(recording.input);
-    expect(storage.objects.size).toBe(6);
+    expect(storage.objects.size).toBe(2);
     await shared.admin`
       UPDATE recordings
       SET started_at = now() - interval '10 days', capture_ended_at = now() - interval '10 days'

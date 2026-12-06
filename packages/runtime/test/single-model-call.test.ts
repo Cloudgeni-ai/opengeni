@@ -204,7 +204,7 @@ describe("runSingleModelCall on Responses", () => {
     expect(result).toMatchObject({ text: '{"text":"Ver', finishReason: "length" });
   });
 
-  test("Azure deployments omit store", async () => {
+  test("Azure deployments are storeless too", async () => {
     const { client, bodies } = fakeClient({
       responses: () => ({ status: "completed", output: [] }),
     });
@@ -212,7 +212,70 @@ describe("runSingleModelCall on Responses", () => {
       { client, provider: provider("responses", "azure", "azure-openai"), modelId: "d" },
       { messages: [{ role: "user", content: "Hi" }] },
     );
-    expect(bodies[0]).not.toHaveProperty("store");
+    expect(bodies[0]).toHaveProperty("store", false);
+  });
+
+  test("an organization Azure deployment gets image parts as input_image and json_schema as text.format", async () => {
+    const { client, bodies } = fakeClient({
+      responses: () => ({
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: '{"caption":"A roof"}' }],
+          },
+        ],
+        usage: { input_tokens: 120, output_tokens: 8, total_tokens: 128 },
+      }),
+    });
+    const result = await runSingleModelCall(
+      {
+        client,
+        provider: provider("responses", "direct-azure-organization", "azure-openai"),
+        modelId: "captions",
+      },
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Caption this." },
+              { type: "image", url: "data:image/png;base64,AAAA", detail: "low" },
+            ],
+          },
+        ],
+        outputFormat: {
+          type: "json_schema",
+          name: "caption",
+          schema: { type: "object", properties: { caption: { type: "string" } } },
+          strict: true,
+        },
+      },
+    );
+    expect(bodies[0]).toMatchObject({
+      model: "captions",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "Caption this." },
+            { type: "input_image", image_url: "data:image/png;base64,AAAA", detail: "low" },
+          ],
+        },
+      ],
+      text: {
+        format: {
+          type: "json_schema",
+          name: "caption",
+          schema: { type: "object", properties: { caption: { type: "string" } } },
+          strict: true,
+        },
+      },
+      store: false,
+    });
+    expect(result.text).toBe('{"caption":"A roof"}');
+    expect(result.usage?.usage).toMatchObject({ inputTokens: 120, outputTokens: 8 });
   });
 
   test("subscription backends always stream and parse raw events", async () => {

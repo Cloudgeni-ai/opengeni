@@ -8,6 +8,7 @@ import { fixtureUsage } from "./usage-fixtures";
 import type { UsageSearch } from "./usage-search";
 
 let nextUsage: UsageResponse;
+let nextAutomationPage: Pick<UsageResponse, "automations" | "automationNextCursor"> | null = null;
 let nextError: unknown = null;
 let nextCalls: unknown[] = [];
 const requests: Array<{ path: string; query: Record<string, string> }> = [];
@@ -17,6 +18,7 @@ const requestJson = mock(
     requests.push({ path, query });
     if (nextError) throw nextError;
     if (path.endsWith("/calls")) return { calls: nextCalls, nextCursor: null };
+    if (query.automationCursor && nextAutomationPage) return nextAutomationPage;
     return nextUsage;
   },
 );
@@ -62,6 +64,7 @@ afterAll(() => {
 
 beforeEach(() => {
   nextUsage = fixtureUsage();
+  nextAutomationPage = null;
   nextError = null;
   nextCalls = [];
   resetUsageSourceMemo();
@@ -124,6 +127,22 @@ function rowAction(container: HTMLElement, title: string): HTMLButtonElement | n
   );
 }
 
+/** The browser's local YYYY-MM-DDTHH:MM for an instant, as a datetime-local input shows it. */
+function localInput(iso: string): string {
+  const date = new Date(iso);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Types into a controlled input; happy-dom's input events do not reach React, so call its handler. */
+function typeInto(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  const key = Object.keys(input).find((property) => property.startsWith("__reactProps$"))!;
+  (input as unknown as Record<string, { onChange: (event: { target: HTMLInputElement }) => void }>)[
+    key
+  ]!.onChange({ target: input });
+}
+
 describe("Insights usage dashboard", () => {
   test("asks the usage API with the selection and shows KPIs with token classes", async () => {
     const view = await render({
@@ -184,6 +203,34 @@ describe("Insights usage dashboard", () => {
     }
   });
 
+  test("spend says how many calls in the period have no price, past ones included", async () => {
+    const totals = nextUsage.totals;
+    nextUsage = {
+      ...nextUsage,
+      totals: {
+        ...totals,
+        calls: totals.calls + 360,
+        byPayer: {
+          ...totals.byPayer,
+          own_key: {
+            calls: (totals.byPayer?.own_key?.calls ?? 0) + 360,
+            chargedMicros: totals.byPayer?.own_key?.chargedMicros ?? 0,
+            listMicros: totals.byPayer?.own_key?.listMicros ?? 0,
+          },
+        },
+      },
+    };
+    const unpriced = nextUsage.totals.calls - nextUsage.totals.pricedCalls;
+    const view = await render();
+    try {
+      expect(view.container.textContent).toContain(
+        `estimated · ${unpriced.toLocaleString("en-US")} calls not priced`,
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("selecting a row filters to it and drills one level down", async () => {
     const view = await render();
     try {
@@ -216,6 +263,82 @@ describe("Insights usage dashboard", () => {
       );
       expect(menu).not.toBeNull();
     } finally {
+      await view.unmount();
+    }
+  });
+
+  test("agent rows show each agent's own avatar, and initials only without one", async () => {
+    nextUsage = fixtureUsage({ groupBy: "agent" });
+    const listAgents = mock(async (workspaceId: string) => [
+      {
+        id: "66666666-0000-4000-8000-000000000001",
+        workspaceId,
+        name: "PR reviewer",
+        avatar: { kind: "icon", icon: "bot", hue: 210 },
+      },
+      {
+        id: "66666666-0000-4000-8000-000000000002",
+        workspaceId,
+        name: "Release notes",
+        avatar: null,
+      },
+    ]);
+    (context.client as Record<string, unknown>).listAgents = listAgents;
+    const view = await render({ group: "agent" });
+    try {
+      expect(listAgents).toHaveBeenCalledWith(WORKSPACE.workspaceId);
+      const kinds = [
+        ...view.container.querySelectorAll('[role="table"] [role="row"] [data-session-avatar]'),
+      ].map((tile) => tile.getAttribute("data-session-avatar"));
+      expect(kinds.sort()).toEqual(["icon", "letters"]);
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
+      await view.unmount();
+    }
+  });
+
+  test("organization agent rows show avatars from the workspaces the usage covers", async () => {
+    const ORG = {
+      kind: "organization" as const,
+      accountId: "22222222-2222-4222-8222-222222222222",
+      workspaceId: null,
+    };
+    nextUsage = fixtureUsage({ groupBy: "agent", scope: ORG });
+    const orgAgents = mock(async (workspaceId: string) =>
+      workspaceId === "33333333-0000-4000-8000-000000000001"
+        ? [
+            {
+              id: "66666666-0000-4000-8000-000000000001",
+              workspaceId,
+              name: "PR reviewer",
+              avatar: { kind: "icon", icon: "bot", hue: 210 },
+            },
+          ]
+        : [],
+    );
+    (context.client as Record<string, unknown>).listAgents = orgAgents;
+    // Across an organization the rows carry no workspace: the covered workspaces are read.
+    const org = await render({ group: "agent" }, ORG);
+    try {
+      expect(orgAgents).toHaveBeenCalledWith("33333333-0000-4000-8000-000000000001");
+      const kinds = [
+        ...org.container.querySelectorAll('[role="table"] [role="row"] [data-session-avatar]'),
+      ].map((tile) => tile.getAttribute("data-session-avatar"));
+      expect(kinds).toContain("icon");
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
+      await org.unmount();
+    }
+  });
+
+  test("other groupings read no agents", async () => {
+    const listAgents = mock(async () => []);
+    (context.client as Record<string, unknown>).listAgents = listAgents;
+    const view = await render({ group: "model" });
+    try {
+      expect(listAgents).not.toHaveBeenCalled();
+    } finally {
+      delete (context.client as Record<string, unknown>).listAgents;
       await view.unmount();
     }
   });
@@ -297,6 +420,218 @@ describe("Insights usage dashboard", () => {
     } finally {
       await view.unmount();
     }
+  });
+
+  test("a period from More checks no Period option, and every option stays one click away", async () => {
+    nextUsage = { ...fixtureUsage(), range: "today" };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "24 hours",
+        "7 days",
+        "30 days",
+        "90 days",
+      ]);
+      expect(options.filter((option) => option.getAttribute("aria-checked") === "true")).toEqual(
+        [],
+      );
+      await act(async () => options[0]!.click());
+      expect(view.changes.at(-1)).toMatchObject({ range: "24h" });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a few periods are all in the Period control, with no More menu", async () => {
+    const base = fixtureUsage();
+    nextUsage = {
+      ...base,
+      range: "today",
+      capabilities: { ...base.capabilities, ranges: ["today", "week", "month", "ytd"] },
+    };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Today",
+        "7 days",
+        "Month",
+        "Year",
+      ]);
+      expect(options[0]!.getAttribute("aria-checked")).toBe("true");
+      expect(view.container.querySelector('[aria-label="More periods"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("the last hour charts 5-minute buckets and compares with the hour before", async () => {
+    const base = fixtureUsage();
+    const start = Date.parse("2026-10-30T10:25:00Z");
+    nextUsage = {
+      ...base,
+      range: "1h",
+      bucket: "five_minutes",
+      windowStart: new Date(start).toISOString(),
+      windowEnd: new Date(start + 59 * 60_000).toISOString(),
+      priorWindowStart: new Date(start - 59 * 60_000).toISOString(),
+      priorWindowEnd: new Date(start).toISOString(),
+      series: Array.from({ length: 12 }, (_, index) => ({
+        start: new Date(start + index * 300_000).toISOString(),
+        measures: base.totals,
+      })),
+    };
+    const view = await render({ range: "1h" });
+    try {
+      expect(requests[0]?.query).toMatchObject({ range: "1h" });
+      expect(requests[0]?.query.from).toBeUndefined();
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("per 5 minutes");
+      expect(text).toContain("vs the hour before");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a custom range sends exact instants and keeps its edges in order", async () => {
+    const view = await render({
+      range: "custom",
+      start: "2026-10-30T09:00Z",
+      end: "2026-10-30T11:00Z",
+    });
+    try {
+      expect(requests[0]?.query).toMatchObject({
+        range: "custom",
+        from: "2026-10-30T09:00Z",
+        to: "2026-10-30T11:00Z",
+      });
+      const startInput = view.container.querySelector<HTMLInputElement>(
+        'input[aria-label="Start"]',
+      );
+      const endInput = view.container.querySelector<HTMLInputElement>('input[aria-label="End"]');
+      expect(startInput?.getAttribute("type")).toBe("datetime-local");
+      expect(startInput?.value).toBe(localInput("2026-10-30T09:00:00Z"));
+      expect(endInput?.value).toBe(localInput("2026-10-30T11:00:00Z"));
+      // A start after the end moves the end, keeping the window's length.
+      await act(async () => typeInto(startInput!, localInput("2026-10-30T12:00:00Z")));
+      expect(view.changes.at(-1)).toEqual({
+        range: "custom",
+        start: "2026-10-30T12:00Z",
+        end: "2026-10-30T14:00Z",
+      });
+      await act(async () => typeInto(endInput!, localInput("2026-10-30T10:30:00Z")));
+      expect(view.changes.at(-1)).toEqual({
+        range: "custom",
+        start: "2026-10-30T09:00Z",
+        end: "2026-10-30T10:30Z",
+      });
+      // A half-typed value is ignored.
+      await act(async () => typeInto(endInput!, ""));
+      expect(view.changes).toHaveLength(2);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("Organization Insights shows zero-use automations even with no model calls", async () => {
+    const scope = {
+      kind: "organization",
+      accountId: WORKSPACE.accountId!,
+      workspaceId: null,
+    } as const;
+    const usage = fixtureUsage({ scope, groupBy: "workspace" });
+    nextUsage = {
+      ...usage,
+      totals: { ...usage.totals, calls: 0 },
+      automationNextCursor: "fixture-cursor",
+      automations: [
+        {
+          id: "first",
+          name: "Waiting for an event",
+          workspaceId: WORKSPACE.workspaceId,
+          workspaceName: "Support",
+          fires: 0,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
+        },
+        {
+          id: "second",
+          name: "Daily summary",
+          workspaceId: WORKSPACE.workspaceId,
+          workspaceName: "Support",
+          fires: 3,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
+        },
+      ],
+    };
+    const view = await render({ group: "workspace" }, scope);
+    const inventory = view.container.querySelector('section[aria-label="Automations"]');
+    expect(inventory?.textContent).toContain("Daily summary");
+    expect(inventory?.textContent).toContain("Waiting for an event");
+    expect(inventory?.textContent).toContain("Support");
+    expect(inventory?.textContent).toContain("0");
+    expect(inventory?.textContent?.indexOf("Daily summary")).toBeLessThan(
+      inventory?.textContent?.indexOf("Waiting for an event") ?? -1,
+    );
+    nextAutomationPage = {
+      automations: [
+        {
+          id: "third",
+          name: "Export reports",
+          workspaceId: WORKSPACE.workspaceId,
+          workspaceName: "Support",
+          fires: 1,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
+        },
+      ],
+      automationNextCursor: null,
+    };
+    const button = (label: string) =>
+      Array.from(inventory!.querySelectorAll("button")).find((b) => b.textContent === label)!;
+    await act(async () => button("Next").click());
+    expect(requests.at(-1)?.query.automationCursor).toBe("fixture-cursor");
+    expect(inventory?.textContent).toContain("Export reports");
+    expect(inventory?.textContent).not.toContain("Waiting for an event");
+    expect(button("Next").disabled).toBe(true);
+    await act(async () => button("Previous").click());
+    expect(inventory?.textContent).toContain("Waiting for an event");
+    await view.unmount();
   });
 
   test("organization scope groups by workspace with Personal workspaces as amounts", async () => {

@@ -74,7 +74,11 @@ import {
   type ScheduleNavigation,
 } from "./schedule-parts";
 import { scheduleErrorText } from "./schedule-model";
-import { PastedWebhookSteps, StandardWebhookHelp, WebhookUrlField } from "./event-source-setup";
+import {
+  SourcePastedWebhookSteps,
+  StandardWebhookHelp,
+  WebhookUrlField,
+} from "./event-source-setup";
 import { useEventSourceLogo } from "./use-event-sources";
 
 const NAME_MAX_LENGTH = 120;
@@ -779,6 +783,7 @@ function EventsTab({ workspaceId, source }: { workspaceId: string; source: Event
           <InboundEventRow
             key={event.id}
             event={event}
+            source={source}
             expanded={expanded === event.id}
             onToggle={() => setExpanded((current) => (current === event.id ? null : event.id))}
           />
@@ -847,6 +852,7 @@ function DeliveriesTab({
           <EventDeliveryRow
             key={delivery.id}
             delivery={delivery}
+            source={source}
             canReplay={canReplay && delivery.bodyRetained}
             replaying={replaying === delivery.id}
             onReplay={() => void replay(delivery)}
@@ -963,7 +969,7 @@ function PasteSecretDialog({
         return true;
       }}
     >
-      <PastedWebhookSteps
+      <SourcePastedWebhookSteps
         source={source}
         secret={secret}
         error={error}

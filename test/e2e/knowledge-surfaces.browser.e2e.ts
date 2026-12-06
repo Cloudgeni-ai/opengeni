@@ -116,8 +116,12 @@ describe("responsive knowledge surfaces (real API + PostgreSQL)", () => {
     }
     shared = acquired;
     dbClient = createDb(shared.appUrl);
+    const webPort = await freePort();
+    webBaseUrl = `http://127.0.0.1:${webPort}`;
     const app = createApp({
-      settings: { ...browserTestSettings, databaseUrl: shared.appUrl },
+      // The web app calls the unauthenticated local-mode API from its own
+      // origin, which local mode grants CORS only when configured.
+      settings: { ...browserTestSettings, databaseUrl: shared.appUrl, webBaseUrl },
       db: dbClient.db,
       bus: new MemoryEventBus(),
       workflowClient,
@@ -130,8 +134,6 @@ describe("responsive knowledge surfaces (real API + PostgreSQL)", () => {
     });
     apiBaseUrl = `http://127.0.0.1:${api.port}`;
 
-    const webPort = await freePort();
-    webBaseUrl = `http://127.0.0.1:${webPort}`;
     web = await startProcess(
       [
         "bun",
@@ -1514,13 +1516,14 @@ function lastLibraryRow(page: Page): Locator {
     .locator("[data-row-action]");
 }
 
-/** An entry or collection returns to its Library tab, not a page named Knowledge. */
+/** An entry or collection's back link, named for the section ("Knowledge"),
+ *  returns to the Library tab it came from. */
 async function returnToLibraryFromEntry(page: Page): Promise<void> {
   const detailUrl = new URL(page.url());
   expect(detailUrl.searchParams.get("entry")).not.toBeNull();
   const back = page
     .locator(contentPageSelector)
-    .getByRole("button", { name: "Library", exact: true });
+    .getByRole("button", { name: "Knowledge", exact: true });
   expect(await back.count()).toBe(1);
   await back.click();
   await page.getByRole("heading", { level: 1, name: "Knowledge", exact: true }).waitFor();

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  connectionCardNotice,
   FIKEN_CREDENTIAL_LABEL,
   FIKEN_CREDENTIAL_ROLE,
   FIKEN_PROVIDER_DOMAIN,
@@ -21,6 +22,7 @@ import {
   encryptEnvironmentValue,
   listSessionSystemUpdatesForTurn,
   peekSessionWork,
+  reconcileAttachedBrowserInventory,
 } from "@opengeni/db";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -509,5 +511,307 @@ describe("capability continuation API", () => {
     expect(delivered.map((update) => update.summary)).toEqual([
       "The person finished setting up Outlook Mail from your request. Its tools are now available, so continue the request that needed it.",
     ]);
+  });
+
+  test("an account's own card continues once the account holds the access it asked for", async () => {
+    const f = await fixture();
+    const created = await f.app.request(sessionsPath(f), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({ initialMessage: "reply to Anna", model: "scripted-model" }),
+    });
+    expect(created.status, await created.clone().text()).toBe(202);
+    const session = (await created.json()) as Session;
+    const subjectId = (session.createdBy as { subjectId: string }).subjectId;
+    const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+    const compose = "https://www.googleapis.com/auth/gmail.compose";
+    // The person's own mailbox, connected with read access only.
+    const connection = await createConnection(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      subjectId,
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        Buffer.from(ENCRYPTION_KEY, "base64"),
+        JSON.stringify({ accessToken: "gmail-test" }),
+      ),
+      grantedScopes: [readonly],
+      expiresAt: null,
+      metadata: {},
+      createdBySubjectId: subjectId,
+    });
+    const continueAccount = async (connectionId: string) =>
+      await f.app.request(sessionsPath(f, `/${session.id}/capability-continuations`), {
+        method: "POST",
+        headers: f.host,
+        body: JSON.stringify({ connectionId }),
+      });
+
+    // No card for this account in the chat yet.
+    expect(await (await continueAccount(connection.id)).json()).toEqual({
+      outcome: "not_needed",
+      reason: "no_card",
+    });
+
+    // A draft needed compose access: the bridge showed the account's own card.
+    const first = await claim(f, session.id);
+    await settle(f, session.id, first, true);
+    await appendSessionEventsForTurnAttempt(
+      client.db,
+      f.workspaceId,
+      session.id,
+      first.turn.id,
+      first.turn.executionGeneration,
+      first.attemptId,
+      [
+        {
+          type: "tool.auth_needed",
+          payload: {
+            serverId: "gmail",
+            toolName: "create_draft",
+            providerDomain: "gmailmcp.googleapis.com",
+            connectionId: connection.id,
+            reason: "insufficient_scope",
+            scopes: [compose],
+          },
+        },
+      ],
+    );
+    await settle(f, session.id, first, false);
+    const wakes = () => f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+    const wakesBefore = wakes();
+
+    // The person unticked the permission on the provider's screen: the next
+    // call would only stop again, so nothing is sent.
+    const declined = await continueAccount(connection.id);
+    expect(declined.status, await declined.clone().text()).toBe(200);
+    expect(await declined.json()).toEqual({ outcome: "not_needed", reason: "not_ready" });
+    // An inactive account is not ready either.
+    await shared.admin`
+      UPDATE connections SET status = 'needs_reauth', granted_scopes = jsonb_build_array(${readonly}::text, ${compose}::text)
+      WHERE id = ${connection.id}`;
+    expect(await (await continueAccount(connection.id)).json()).toEqual({
+      outcome: "not_needed",
+      reason: "not_ready",
+    });
+    expect(wakes()).toBe(wakesBefore);
+
+    // Allowed: the agent is woken once and carries on.
+    await shared.admin`UPDATE connections SET status = 'active' WHERE id = ${connection.id}`;
+    const queued = await continueAccount(connection.id);
+    expect(queued.status, await queued.clone().text()).toBe(200);
+    const body = (await queued.json()) as { outcome: string; updateId: string };
+    expect(body.outcome).toBe("queued");
+    expect(wakes()).toBe(wakesBefore + 1);
+    expect(await (await continueAccount(connection.id)).json()).toEqual({
+      outcome: "already_queued",
+      updateId: body.updateId,
+    });
+    expect(wakes()).toBe(wakesBefore + 1);
+    // Another account's id finds no card in this chat.
+    expect(await (await continueAccount(crypto.randomUUID())).json()).toEqual({
+      outcome: "not_needed",
+      reason: "no_card",
+    });
+
+    const resumed = await claim(f, session.id);
+    const delivered = await listSessionSystemUpdatesForTurn(
+      client.db,
+      f.workspaceId,
+      session.id,
+      resumed.turn.id,
+    );
+    expect(delivered.map((update) => update.summary)).toEqual([
+      "The person finished setting up gmailmcp.googleapis.com from your request, so continue the request that needed it.",
+    ]);
+  });
+
+  test("an account continuation needs the account's own person and a card", async () => {
+    const f = await fixture();
+    const created = await f.app.request(sessionsPath(f), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({ initialMessage: "reply to Anna", model: "scripted-model" }),
+    });
+    expect(created.status, await created.clone().text()).toBe(202);
+    const session = (await created.json()) as Session;
+    const other = await createConnection(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      subjectId: "user:someone-else",
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        Buffer.from(ENCRYPTION_KEY, "base64"),
+        JSON.stringify({ accessToken: "gmail-other" }),
+      ),
+      grantedScopes: [],
+      expiresAt: null,
+      metadata: {},
+      createdBySubjectId: "user:someone-else",
+    });
+    // A card naming someone else's account, as a shared chat could show.
+    const first = await claim(f, session.id);
+    await settle(f, session.id, first, true);
+    await appendSessionEventsForTurnAttempt(
+      client.db,
+      f.workspaceId,
+      session.id,
+      first.turn.id,
+      first.turn.executionGeneration,
+      first.attemptId,
+      [
+        {
+          type: "tool.auth_needed",
+          payload: {
+            serverId: "gmail",
+            providerDomain: "gmailmcp.googleapis.com",
+            connectionId: other.id,
+            reason: "expired",
+          },
+        },
+      ],
+    );
+    await settle(f, session.id, first, false);
+    const response = await f.app.request(
+      sessionsPath(f, `/${session.id}/capability-continuations`),
+      { method: "POST", headers: f.host, body: JSON.stringify({ connectionId: other.id }) },
+    );
+    expect(await response.json()).toEqual({ outcome: "not_needed", reason: "not_ready" });
+    // Both names at once, or neither, are refused.
+    const both = await f.app.request(sessionsPath(f, `/${session.id}/capability-continuations`), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({ capabilityId: "api:fiken", connectionId: other.id }),
+    });
+    expect(both.status).toBe(400);
+  });
+
+  test("a Chrome card stops waiting on the person once their Chrome is linked", async () => {
+    const f = await fixture();
+    const chromeCard = { id: "api:connected-machine", name: "Connected Machine" };
+    // The notice the Chrome card posted when the agent asked for the person's Chrome.
+    const notice = connectionCardNotice({
+      providerDomain: "opengeni.ai",
+      reason: "missing_connection",
+      capability: chromeCard,
+    })!;
+    const machineCard = (purpose?: "chrome") => ({
+      type: "tool.auth_needed" as const,
+      payload: {
+        serverId: "opengeni",
+        toolName: "browser_open",
+        providerDomain: "",
+        reason: "missing_connection",
+        capability: { ...chromeCard, kind: "api", action: "connect", rationale: "Connect." },
+        ...(purpose ? { purpose } : {}),
+      },
+    });
+    // A chat whose agent posted these machine cards, in order, and the notice.
+    const waitingChat = async (cards: Array<ReturnType<typeof machineCard>>) => {
+      const created = await f.app.request(sessionsPath(f), {
+        method: "POST",
+        headers: f.host,
+        body: JSON.stringify({ initialMessage: "use my Chrome", model: "scripted-model" }),
+      });
+      expect(created.status, await created.clone().text()).toBe(202);
+      const session = (await created.json()) as Session;
+      const wait = await claim(f, session.id);
+      await settle(f, session.id, wait, true);
+      await appendSessionEventsForTurnAttempt(
+        client.db,
+        f.workspaceId,
+        session.id,
+        wait.turn.id,
+        wait.turn.executionGeneration,
+        wait.attemptId,
+        [...cards, { type: "session.notification.posted", payload: notice }],
+      );
+      await settle(f, session.id, wait, false);
+      return session;
+    };
+    const waitingIn = async (sessionId: string) => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${sessionId}`;
+      return row!.since !== null;
+    };
+    const session = await waitingChat([machineCard("chrome")]);
+    // A Chrome card followed by a newer request for a computer: that one
+    // still needs the person after Chrome links.
+    const computerAfter = await waitingChat([machineCard("chrome"), machineCard()]);
+    const waiting = () => waitingIn(session.id);
+    expect(await waiting()).toBe(true);
+    const wakesBefore = f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+
+    // No Chrome yet: the card still needs the person.
+    const early = await continueAfterSetup(f, session.id, chromeCard.id);
+    expect(await early.json()).toEqual({ outcome: "not_needed", reason: "not_applicable" });
+    expect(await waiting()).toBe(true);
+
+    // The person's Chrome links up on a workspace computer.
+    const enrollment = (await shared.admin.begin(async (tx) => {
+      await tx`select
+        set_config('opengeni.account_id', ${f.accountId}, true),
+        set_config('opengeni.workspace_id', ${f.workspaceId}, true),
+        set_config('opengeni.subject_id', 'user:chrome-owner', true)`;
+      const [row] = await tx<Array<{ id: string }>>`
+        select enrollment_id as id from finalize_scoped_enrollment(
+          ${f.accountId}::uuid, ${f.workspaceId}::uuid, 'workspace',
+          ${`ed25519:chrome-${crypto.randomUUID()}`}, true, false, 'macos', 'arm64', 'Laptop', false
+        )`;
+      return row!;
+    })) as { id: string };
+    await shared.admin`
+      update enrollments set connection_instance_id = 'connection-1',
+        connection_lease_expires_at = now() + interval '1 hour', workspace_root = '/srv/workspace'
+      where id = ${enrollment.id}`;
+    await reconcileAttachedBrowserInventory(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      enrollmentId: enrollment.id,
+      snapshot: {
+        bridgeGeneration: "bridge-1",
+        revision: 1,
+        devices: [
+          {
+            id: crypto.randomUUID(),
+            name: "Chrome",
+            profileLabel: "Work",
+            browserName: "Google Chrome",
+            browserVersion: "151.0.7922.108",
+            extensionVersion: "1.0.0",
+            platform: "macos",
+            architecture: "arm64",
+            connectionGeneration: "extension-1",
+            inventoryRevision: 1,
+            tabCount: 1,
+            capabilities: {
+              tabInventory: true,
+              debuggerAttachment: true,
+              semanticObservation: true,
+              screenshots: true,
+              liveFrames: true,
+              humanInput: true,
+              diagnostics: true,
+              rawCdp: false,
+              linkedComputer: true,
+            },
+          },
+        ],
+      },
+    });
+    const linked = await continueAfterSetup(f, session.id, chromeCard.id);
+    expect(linked.status, await linked.clone().text()).toBe(200);
+    // Still nothing for the agent: the card continues through its own message.
+    expect(await linked.json()).toEqual({ outcome: "not_needed", reason: "not_applicable" });
+    expect(await waiting()).toBe(false);
+    expect(f.workflow.calls.filter((call) => call === "wakeSessionWorkflow")).toHaveLength(
+      wakesBefore,
+    );
+    expect(await waitingIn(computerAfter.id)).toBe(true);
+    const computer = await continueAfterSetup(f, computerAfter.id, chromeCard.id);
+    expect(await computer.json()).toEqual({ outcome: "not_needed", reason: "not_applicable" });
+    expect(await waitingIn(computerAfter.id)).toBe(true);
   });
 });

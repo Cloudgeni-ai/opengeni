@@ -362,6 +362,9 @@ export function buildGitHubAppManifest(input: {
     "pull_request_review_comment",
     "push",
     "release",
+    // New repositories of an "All repositories" installation, which no
+    // installation event reports: workspace allowlists follow them.
+    "repository",
   ];
   if (input.includeCiPermissions) {
     permissions.actions = "read";
@@ -540,10 +543,13 @@ export async function getGitHubAppInstallationSummary(
   settings: Settings,
   installationId: number,
 ): Promise<GitHubAppInstallationSummary | null> {
-  const installations = await listGitHubAppInstallationSummaries(settings);
-  return (
-    installations.find((installation) => installation.installationId === installationId) ?? null
-  );
+  const missing = githubAppMissingSettings(settings);
+  if (missing.length > 0) {
+    throw new GitHubAppConfigurationError(missing);
+  }
+  const jwt = await createGitHubAppJwt(settings);
+  const installation = await getInstallation(jwt, installationId);
+  return installation ? installationSummaryFromPayload(installation) : null;
 }
 
 export async function verifyGitHubInstallationAccessForUser(
@@ -794,28 +800,46 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
     return [];
   }
   const jwt = await createGitHubAppJwt(settings);
-  const installations = await listInstallations(jwt);
-  const repositories: GitHubRepository[] = [];
-  for (const installation of installations) {
-    if (installation.suspended_at) {
-      continue;
-    }
-    const installationId = asInt(installation.id);
-    if (installationId === null) {
-      continue;
-    }
-    if (allowedInstallations && !allowedInstallations.has(installationId)) {
-      continue;
-    }
-    const account =
-      typeof installation.account === "object" && installation.account
-        ? (installation.account as Record<string, unknown>)
-        : {};
-    const token = await createInstallationToken(jwt, { installationId });
-    repositories.push(
-      ...(await listInstallationRepositories(token.token, installationId, account)),
-    );
-  }
+  // One cap on GitHub requests in flight for the whole listing, shared by
+  // every installation (the no-IDs path lists all of the App's installations).
+  // Only leaf requests take a slot, so tasks waiting on each other never hold one.
+  const limit = createRequestLimiter(GITHUB_LISTING_REQUEST_CONCURRENCY);
+  // Named installations are read one by one rather than paging through every
+  // installation of the App.
+  const installations = allowedInstallations
+    ? (
+        await Promise.all(
+          [...allowedInstallations].map(async (installationId) =>
+            Number.isSafeInteger(installationId) && installationId > 0
+              ? await limit(() => getInstallation(jwt, installationId))
+              : null,
+          ),
+        )
+      ).filter((installation): installation is Record<string, unknown> => installation !== null)
+    : await listInstallations(jwt);
+  // Installations are independent, so they are listed concurrently; the
+  // result is sorted, so it does not depend on which answers first.
+  const lists = await Promise.all(
+    installations.map(async (installation): Promise<GitHubRepository[]> => {
+      if (installation.suspended_at) {
+        return [];
+      }
+      const installationId = asInt(installation.id);
+      if (installationId === null) {
+        return [];
+      }
+      if (allowedInstallations && !allowedInstallations.has(installationId)) {
+        return [];
+      }
+      const account =
+        typeof installation.account === "object" && installation.account
+          ? (installation.account as Record<string, unknown>)
+          : {};
+      const token = await limit(() => createInstallationToken(jwt, { installationId }));
+      return await listInstallationRepositories(token.token, installationId, account, limit);
+    }),
+  );
+  const repositories = lists.flat();
   repositories.sort((left, right) => left.fullName.localeCompare(right.fullName));
   return repositories;
 }
@@ -923,8 +947,9 @@ export function createGitHubAppInstallationRepositoryLookup(
  */
 export async function findInaccessibleGitHubAppInstallationRepositories(
   settings: Settings,
-  input: { installationId: number; repositoryIds: number[] },
+  input: { installationId: number; repositoryIds: number[]; signal?: AbortSignal },
 ): Promise<number[]> {
+  input.signal?.throwIfAborted();
   const missing = githubAppMissingSettings(settings);
   if (missing.length > 0) {
     throw new GitHubAppConfigurationError(missing);
@@ -940,15 +965,18 @@ export async function findInaccessibleGitHubAppInstallationRepositories(
   if (repositoryIds.length === 0) return [];
   const jwt = await createGitHubAppJwt(settings);
   const probe = async (ids: number[]): Promise<"accessible" | "inaccessible" | "gone"> => {
+    input.signal?.throwIfAborted();
     try {
       await createInstallationToken(jwt, {
         installationId: input.installationId,
         repositoryIds: ids,
         permissions: { metadata: "read" },
         timeoutMs: githubRepositoryLookupTimeoutMs,
+        ...(input.signal ? { signal: input.signal } : {}),
       });
       return "accessible";
     } catch (error) {
+      input.signal?.throwIfAborted();
       if (error instanceof GitHubAppApiError) {
         // 422: at least one repository does not exist or is not accessible to
         // the installation. 404: the installation itself no longer exists.
@@ -961,9 +989,31 @@ export async function findInaccessibleGitHubAppInstallationRepositories(
   const all = await probe(repositoryIds);
   if (all === "accessible") return [];
   if (all === "gone" || repositoryIds.length === 1) return repositoryIds;
-  const outcomes = await Promise.all(
-    repositoryIds.map(async (id) => ({ id, outcome: await probe([id]) })),
+  // Healthy installations still take exactly one batch probe. A 422 is the
+  // expensive exceptional path: admit individual probes lazily, stop admitting
+  // after cancellation/outage, and join every request already sent.
+  const outcomes: Array<{ id: number; outcome: "accessible" | "inaccessible" | "gone" }> = [];
+  let next = 0;
+  let failed = false;
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(8, repositoryIds.length) }, async () => {
+      while (!failed && next < repositoryIds.length) {
+        const index = next++;
+        const id = repositoryIds[index]!;
+        try {
+          outcomes[index] = { id, outcome: await probe([id]) };
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    }),
   );
+  const failure = settled.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failure) throw failure.reason;
+  input.signal?.throwIfAborted();
   if (outcomes.some(({ outcome }) => outcome === "gone")) return repositoryIds;
   return outcomes.flatMap(({ id, outcome }) => (outcome === "accessible" ? [] : [id]));
 }
@@ -1373,6 +1423,24 @@ async function listInstallations(token: string): Promise<Array<Record<string, un
   }
 }
 
+/** One installation of the App, or null when GitHub does not know it. */
+async function getInstallation(
+  jwt: string,
+  installationId: number,
+): Promise<Record<string, unknown> | null> {
+  let payload: unknown;
+  try {
+    payload = await githubGet(`/app/installations/${installationId}`, jwt);
+  } catch (error) {
+    if (error instanceof GitHubAppApiError && error.status === 404) return null;
+    throw error;
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new GitHubAppApiError("GitHub returned an invalid installation payload");
+  }
+  return payload as Record<string, unknown>;
+}
+
 async function exchangeGitHubOAuthCodeForUserToken(
   settings: Settings,
   code: string,
@@ -1548,6 +1616,7 @@ async function createInstallationToken(
     /** Narrow the token below the installation's granted permissions. */
     permissions?: Record<string, "read" | "write">;
     timeoutMs?: number;
+    signal?: AbortSignal;
   },
 ): Promise<GitHubAppInstallationToken> {
   const body: Record<string, unknown> = {};
@@ -1567,7 +1636,12 @@ async function createInstallationToken(
         ...(scoped ? { "Content-Type": "application/json" } : {}),
       },
       redirect: "manual",
-      signal: AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs),
+      signal: input.signal
+        ? AbortSignal.any([
+            input.signal,
+            AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs),
+          ])
+        : AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs),
       ...(scoped ? { body: JSON.stringify(body) } : {}),
     },
   );
@@ -1603,13 +1677,15 @@ async function listInstallationRepositories(
   token: string,
   installationId: number,
   account: Record<string, unknown>,
+  limit: RequestLimiter = (request) => request(),
 ): Promise<GitHubRepository[]> {
-  const out: GitHubRepository[] = [];
-  for (let page = 1; ; page += 1) {
-    const payload = await githubGet("/installation/repositories", token, {
-      per_page: "100",
-      page: String(page),
-    });
+  const readPage = async (page: number) => {
+    const payload = await limit(() =>
+      githubGet("/installation/repositories", token, {
+        per_page: String(INSTALLATION_REPOSITORY_PAGE_SIZE),
+        page: String(page),
+      }),
+    );
     if (
       !payload ||
       typeof payload !== "object" ||
@@ -1618,15 +1694,77 @@ async function listInstallationRepositories(
     ) {
       throw new GitHubAppApiError("GitHub returned an invalid repositories payload");
     }
+    const repositories: GitHubRepository[] = [];
     for (const repo of payload.repositories) {
       if (repo && typeof repo === "object" && !Array.isArray(repo)) {
-        out.push(repositoryFromPayload(repo as Record<string, unknown>, installationId, account));
+        repositories.push(
+          repositoryFromPayload(repo as Record<string, unknown>, installationId, account),
+        );
       }
     }
-    if (payload.repositories.length < 100) {
-      return out;
+    const totalCount = asInt(payload.total_count);
+    return {
+      repositories,
+      full: payload.repositories.length >= INSTALLATION_REPOSITORY_PAGE_SIZE,
+      totalCount,
+    };
+  };
+  const first = await readPage(1);
+  const out = [...first.repositories];
+  if (!first.full) return out;
+  // The first page says how many pages there are: read the rest concurrently
+  // (a few at a time) instead of one round trip after another. The same pages
+  // are read either way; if the count grew meanwhile, keep paging after them.
+  const knownPages =
+    first.totalCount !== null ? Math.ceil(first.totalCount / INSTALLATION_REPOSITORY_PAGE_SIZE) : 1;
+  let page = 2;
+  let lastFull = true;
+  while (page <= knownPages && lastFull) {
+    const batch = Array.from(
+      { length: Math.min(INSTALLATION_REPOSITORY_PAGE_CONCURRENCY, knownPages - page + 1) },
+      (_, index) => page + index,
+    );
+    const results = await Promise.all(batch.map(readPage));
+    for (const result of results) {
+      out.push(...result.repositories);
+      lastFull = result.full;
+      if (!lastFull) break;
     }
+    page += batch.length;
   }
+  while (lastFull) {
+    const result = await readPage(page);
+    out.push(...result.repositories);
+    lastFull = result.full;
+    page += 1;
+  }
+  return out;
+}
+
+const INSTALLATION_REPOSITORY_PAGE_SIZE = 100;
+const INSTALLATION_REPOSITORY_PAGE_CONCURRENCY = 8;
+const GITHUB_LISTING_REQUEST_CONCURRENCY = 8;
+
+type RequestLimiter = <T>(request: () => Promise<T>) => Promise<T>;
+
+/** At most `max` requests run at once; the rest start in arrival order. */
+function createRequestLimiter(max: number): RequestLimiter {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(request: () => Promise<T>): Promise<T> => {
+    if (active >= max) {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    } else {
+      active += 1;
+    }
+    try {
+      return await request();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active -= 1;
+    }
+  };
 }
 
 function installationSummaryFromPayload(

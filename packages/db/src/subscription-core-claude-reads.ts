@@ -48,6 +48,7 @@ import { subscriptionCoreProvider } from "./subscription-core-providers";
 import { SUBSCRIPTION_CORE_CLAUDE_PROVIDER } from "./subscription-core-claude-adapter";
 import {
   projectSubscriptionCoreClaudeUsage,
+  subscriptionCoreClaudeUsageErrorKind,
   subscriptionCoreClaudeUsageVersion,
   type SubscriptionCoreClaudeUsageReading,
   type SubscriptionCoreClaudeUsageRefresh,
@@ -267,7 +268,13 @@ function unreadableClaudeUsage(
  * reading younger than the interval answers first; else this replica's
  * remembered attempt, when it is younger than the interval and newer than
  * the stored reading. A reading the core did not apply (the generation
- * fence, or a failed write) is reported `unavailable`, never `available`.
+ * fence, or a failed write) is reported `unavailable`, never `available`;
+ * one a newer stored observation superseded (a turn's response headers that
+ * arrived meanwhile) is a successful check of an account whose stored quota
+ * is at least as current. Every check that ends `unavailable` is logged with
+ * its cause (`logClaudeUsageCheckFailure`).
+ * `deps.force` reads live whatever the throttle says: a limit reset claim
+ * has just changed the provider's answer.
  */
 export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
   db: Database,
@@ -280,14 +287,17 @@ export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
   },
   deps: Pick<SubscriptionCoreConnectionProbeDeps, "fetchImpl" | "requestFetch" | "resolver"> & {
     now?: () => number;
+    force?: boolean;
   } = {},
 ): Promise<{ usage: ClaudeSubscriptionUsage; recovered: boolean }> {
   const { target } = input;
   const binding = claudeBinding();
   return await refreshClaudeUsage({
     key: [input.accountId, input.workspaceId, target.connectionId],
+    log: { route: "workspace", accountId: input.accountId, connectionId: target.connectionId },
     row: target.row,
     now: deps.now ?? Date.now,
+    force: deps.force === true,
     probe: async () => {
       const modelIds = await listSubscriptionCoreClaudeCatalogModelIds(db, input);
       if (target.scope === "user")
@@ -346,17 +356,24 @@ export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
  * workspace's own models get their cooldowns from that workspace's reads,
  * and a stored cooldown is never shortened by a later reading). When the
  * administrator's model list cannot be read, nothing is read live.
+ * `deps.force` reads live whatever the throttle says.
  */
 export async function refreshSubscriptionCoreClaudeOrganizationUsage(
   db: Database,
   settings: Settings,
   input: { organizationId: string; subjectId: string; row: SubscriptionCoreConnectionRow },
-  deps: { fetchImpl?: SubscriptionCoreConnectionProbeDeps["fetchImpl"]; now?: () => number } = {},
+  deps: {
+    fetchImpl?: SubscriptionCoreConnectionProbeDeps["fetchImpl"];
+    now?: () => number;
+    force?: boolean;
+  } = {},
 ): Promise<{ usage: ClaudeSubscriptionUsage; recovered: boolean }> {
   return await refreshClaudeUsage({
     key: [input.organizationId, "organization", input.row.id],
+    log: { route: "organization", accountId: input.organizationId, connectionId: input.row.id },
     row: input.row,
     now: deps.now ?? Date.now,
+    force: deps.force === true,
     probe: async () => {
       const models = await listOrganizationModelProviderCustomModels(db, {
         organizationId: input.organizationId,
@@ -392,12 +409,60 @@ export async function refreshSubscriptionCoreClaudeOrganizationUsage(
   });
 }
 
+/** Where a live check ran, for its failure log. */
+type ClaudeUsageCheckContext = {
+  route: "organization" | "workspace";
+  accountId: string;
+  connectionId: string;
+};
+
+/**
+ * One operator log line for a live usage check that ended `unavailable`:
+ * the probe's outcome, Claude's HTTP status or the transport error's kind,
+ * or why a reading was not stored. Never a token, header, message or body.
+ */
+function logClaudeUsageCheckFailure(
+  context: ClaudeUsageCheckContext,
+  probe: SubscriptionCoreUsageProbe,
+  durationMs: number,
+): void {
+  const reading =
+    probe.kind === "read" ? (probe.response as SubscriptionCoreClaudeUsageReading | null) : null;
+  const failure = reading?.failure;
+  const cause =
+    probe.kind === "token_error" || probe.kind === "fetch_error"
+      ? { reason: probe.kind, error: subscriptionCoreClaudeUsageErrorKind(probe.error) }
+      : probe.kind !== "read"
+        ? { reason: probe.kind }
+        : failure?.kind === "http_status"
+          ? { reason: "http_status", httpStatus: failure.status }
+          : failure?.kind === "fetch_error"
+            ? { reason: "fetch_error", error: failure.error }
+            : failure?.kind === "no_reading"
+              ? { reason: "no_reading" }
+              : {
+                  reason: "not_applied",
+                  notApplied: probe.notApplied ?? "unknown",
+                  ...(probe.writeError !== undefined
+                    ? { error: subscriptionCoreClaudeUsageErrorKind(probe.writeError) }
+                    : {}),
+                };
+  console.warn("[claude-usage] live usage check failed", {
+    ...context,
+    ...cause,
+    durationMs: Math.round(durationMs),
+  });
+}
+
 /** The throttled live read, its projection and the committed read-back, for either route. */
 async function refreshClaudeUsage(plan: {
   /** The throttle key's scope: organization, workspace (or the organization route) and connection. */
   key: readonly string[];
+  log: ClaudeUsageCheckContext;
   row: SubscriptionCoreConnectionRow;
   now: () => number;
+  /** Read live even within the throttle interval. */
+  force: boolean;
   probe: () => Promise<SubscriptionCoreUsageProbe>;
   /** The connection as the caller sees it after the read (null: no longer visible). */
   readBack: () => Promise<SubscriptionCoreConnectionRow | null>;
@@ -411,10 +476,15 @@ async function refreshClaudeUsage(plan: {
     stored.refreshStatus === "available" && stored.refreshCheckedAt !== null
       ? Date.parse(stored.refreshCheckedAt)
       : null;
-  if (storedAt !== null && now() - storedAt < SUBSCRIPTION_CORE_CLAUDE_USAGE_REFRESH_INTERVAL_MS)
+  if (
+    !plan.force &&
+    storedAt !== null &&
+    now() - storedAt < SUBSCRIPTION_CORE_CLAUDE_USAGE_REFRESH_INTERVAL_MS
+  )
     return { usage: stored, recovered: false };
   const last = lastAttempts.get(key);
   if (
+    !plan.force &&
     last &&
     now() - last.at < SUBSCRIPTION_CORE_CLAUDE_USAGE_REFRESH_INTERVAL_MS &&
     (storedAt === null || last.at > storedAt)
@@ -423,28 +493,39 @@ async function refreshClaudeUsage(plan: {
       usage: projectSubscriptionCoreClaudeUsage(plan.row, last.refresh, { now: now() }),
       recovered: false,
     };
+  const startedAt = performance.now();
   const probe = await plan.probe();
   // A seam that refuses (not visible here: another scope, maintenance, a
   // revoked authority, personal connections switched off) or cannot read
   // reads nothing: the stored projection, `unavailable` with no check time
   // unless the row itself needs a new sign-in or the usage scope. Nothing
   // was sent, so the refusal is not remembered and never outlives its cause.
-  if (probe.kind === "not_visible" || probe.kind === "unsupported")
-    return { usage: unreadableClaudeUsage(plan.row, now()), recovered: false };
+  if (probe.kind === "not_visible" || probe.kind === "unsupported") {
+    const usage = unreadableClaudeUsage(plan.row, now());
+    if (usage.refreshStatus === "unavailable")
+      logClaudeUsageCheckFailure(plan.log, probe, performance.now() - startedAt);
+    return { usage, recovered: false };
+  }
   const checkedAt = new Date(now()).toISOString();
   const reading =
     probe.kind === "read" ? (probe.response as SubscriptionCoreClaudeUsageReading) : null;
   const refresh: SubscriptionCoreClaudeUsageRefresh =
     reading !== null && probe.kind === "read"
       ? {
-          // An available reading the core did not record is not reported as read.
-          status: reading.status === "available" && !probe.applied ? "unavailable" : reading.status,
+          // An available reading the core did not record is not reported as
+          // read, unless the stored quota already holds a newer observation.
+          status:
+            reading.status === "available" && !probe.applied && probe.notApplied !== "superseded"
+              ? "unavailable"
+              : reading.status,
           checkedAt: reading.checkedAt,
         }
       : probe.kind === "relogin"
         ? { status: "reconnect", checkedAt }
         : // A credential or transport failure: a remembered failed attempt.
           { status: "unavailable", checkedAt };
+  if (refresh.status === "unavailable")
+    logClaudeUsageCheckFailure(plan.log, probe, performance.now() - startedAt);
   rememberAttempt(key, { at: now(), refresh });
   // The reading (or a relogin the refresh seam recorded) is read back as
   // committed. When the read-back fails (or the connection is no longer
@@ -463,31 +544,27 @@ async function refreshClaudeUsage(plan: {
   };
 }
 
-/** Claude catalog readiness on the core, by the legacy model id prefixes. */
+/**
+ * Claude catalog readiness on the core. One answer for every Claude
+ * subscription model id form (docs/design/subscription-model-ids-without-pools.md):
+ * the forms name the same models, served by the same connections, so each
+ * field below repeats the same rule under the name its callers read.
+ */
 export type SubscriptionCoreClaudeCatalogReadiness = {
-  /** `workspace-claude-subscription/` models: the workspace pool or an own personal connection. */
+  /** `workspace-claude-subscription/` models: some serving connection here. */
   workspace: boolean;
-  /** `organization-claude-subscription/` models: the organization inference pool. */
+  /** `organization-claude-subscription/` models: the same answer. */
   organization: boolean;
   /**
-   * Each prefix's model restriction: the union of its serving allowlists
-   * (null: every model).
+   * Each id form's model restriction: the union of the serving allowlists
+   * in every id form (null: every model), the same under every key.
    */
   restrictions: {
+    readonly "claude/": readonly string[] | null;
     readonly "organization-claude-subscription/": readonly string[] | null;
     readonly "workspace-claude-subscription/": readonly string[] | null;
   };
 };
-
-/** Whether a serving connection serves the organization inference pool here. */
-function servesOrganizationPool(connection: SubscriptionCoreServingConnection): boolean {
-  return connection.ownership === "shared" && connection.pools.includes("organization");
-}
-
-/** Whether a serving connection serves workspace-prefixed models here. */
-function servesWorkspacePool(connection: SubscriptionCoreServingConnection): boolean {
-  return connection.ownership === "personal" || connection.pools.includes("workspace");
-}
 
 function allowlistUnion(connections: readonly SubscriptionCoreServingConnection[]) {
   const allowlists = connections.map(subscriptionCoreConnectionAllowlist);
@@ -502,6 +579,7 @@ export const SUBSCRIPTION_CORE_CLAUDE_NOT_READY: SubscriptionCoreClaudeCatalogRe
     workspace: false,
     organization: false,
     restrictions: Object.freeze({
+      "claude/": Object.freeze([] as string[]),
       "organization-claude-subscription/": Object.freeze([] as string[]),
       "workspace-claude-subscription/": Object.freeze([] as string[]),
     }),
@@ -509,48 +587,55 @@ export const SUBSCRIPTION_CORE_CLAUDE_NOT_READY: SubscriptionCoreClaudeCatalogRe
 
 /**
  * Claude readiness for new work of `subjectId` in this workspace on the core:
- * the core eligibility projection (shared pools; the subject's own personal
- * connections only in their own Personal workspace) split by the legacy
- * prefixes. Frozen v1 Claude snapshots are not read.
+ * the core eligibility projection (shared connections reaching the
+ * workspace; the subject's own personal connections only in their own
+ * Personal workspace), the same connections placement considers. Every id
+ * form gets the same answer; who manages a connection is not read. Frozen
+ * v1 Claude snapshots are not read.
  */
 export async function readSubscriptionCoreClaudeCatalogReadiness(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string | null },
 ): Promise<SubscriptionCoreClaudeCatalogReadiness> {
   const serving = await listSubscriptionCoreServingConnections(db, claudeBinding(), input);
-  const organization = serving.filter(servesOrganizationPool);
-  const workspace = serving.filter(servesWorkspacePool);
+  const ready = serving.length > 0;
+  const restriction = ready ? allowlistUnion(serving) : [];
   return {
-    workspace: workspace.length > 0,
-    organization: organization.length > 0,
+    workspace: ready,
+    organization: ready,
     restrictions: {
-      "organization-claude-subscription/":
-        organization.length > 0 ? allowlistUnion(organization) : [],
-      "workspace-claude-subscription/": workspace.length > 0 ? allowlistUnion(workspace) : [],
+      "claude/": restriction,
+      "organization-claude-subscription/": restriction,
+      "workspace-claude-subscription/": restriction,
     },
   };
 }
 
 /**
- * Organization custom-model admission on the core: an active, allocatable
- * organization-pool shared connection reaching the workspace admits the
- * model. Shared
- * capacity only: no person (and no session creator) is read or inferred.
+ * Organization custom-model admission on the core: a connection that serves
+ * this workspace for the established subject (the same connections catalog
+ * readiness counts) and allows the model, in any id form, admits it. A
+ * subject without a Personal workspace here (a service actor, a borrowed
+ * subject) sees shared capacity only; no session creator is read or
+ * inferred.
  */
 export async function subscriptionCoreClaudeOrganizationModelAdmitted(
   db: Database,
-  input: { accountId: string; workspaceId: string; upstreamModelId: string },
+  input: {
+    accountId: string;
+    workspaceId: string;
+    upstreamModelId: string;
+    subjectId: string | null;
+  },
 ): Promise<boolean> {
   const productModelId = `${ORGANIZATION_PREFIX}/${input.upstreamModelId}`;
   const serving = await listSubscriptionCoreServingConnections(db, claudeBinding(), {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
-    subjectId: null,
+    subjectId: input.subjectId,
   });
-  return serving.some(
-    (connection) =>
-      servesOrganizationPool(connection) &&
-      subscriptionCoreConnectionAllowsModel(connection, productModelId),
+  return serving.some((connection) =>
+    subscriptionCoreConnectionAllowsModel(connection, productModelId),
   );
 }
 
@@ -580,7 +665,9 @@ export type SubscriptionCoreClaudeAdmissionCarrier =
  * model for it:
  *
  * - a compatibility record (a carrier accepted before the cutover) admits
- *   only when its shared pool is the organization's;
+ *   when it accepted shared capacity at all (`sharedPool` `workspace` or
+ *   `organization`): both pools are now the same shared connections that
+ *   reach the workspace, so the pool it named no longer narrows them;
  * - a carrier accepted after the cutover (`v2` or `none`: it has no record)
  *   follows the same source rule as new work;
  * - anything else (not visible, `missing`, `v1`, an unknown answer, or a
@@ -591,7 +678,8 @@ export function subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization(
 ): boolean {
   if (compat === null || typeof compat !== "object" || Array.isArray(compat)) return false;
   const value = compat as { authority?: unknown; sharedPool?: unknown };
-  if (value.authority === "record") return value.sharedPool === "organization";
+  if (value.authority === "record")
+    return value.sharedPool === "organization" || value.sharedPool === "workspace";
   return value.authority === "v2" || value.authority === "none";
 }
 
@@ -676,8 +764,10 @@ async function readSubscriptionCoreClaudeAcceptedAuthority(
  *   agent-submitted work, a scheduled task) first reads that accepted
  *   authority (`subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization`);
  *   without the reader nothing is admitted;
- * - then the workspace's effective Claude source must admit organization
- *   connections and a live organization-pool connection must admit the model.
+ * - then a connection serving this workspace for that subject must allow
+ *   the model (`subscriptionCoreClaudeOrganizationModelAdmitted`). Work with
+ *   a carrier keeps its own accepted personal authority, which this check
+ *   does not re-read, so it counts shared connections only, as before.
  */
 export async function subscriptionCoreClaudeCustomModelAdmitted(
   tx: Database,
@@ -703,5 +793,10 @@ export async function subscriptionCoreClaudeCustomModelAdmitted(
     )
   )
     return false;
-  return await subscriptionCoreClaudeOrganizationModelAdmitted(tx, input);
+  return await subscriptionCoreClaudeOrganizationModelAdmitted(tx, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    upstreamModelId: input.upstreamModelId,
+    subjectId: input.carrier === null ? scope.subjectId : null,
+  });
 }

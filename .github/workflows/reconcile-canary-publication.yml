@@ -29,7 +29,7 @@ permissions:
 jobs:
   reconcile:
     name: Reconcile acknowledged canary receipts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Admit protected recovery controller
@@ -51,14 +51,14 @@ jobs:
           [[ "$PUBLISHER_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
 
       - name: Check out controller
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
 
@@ -75,7 +75,7 @@ jobs:
 
       - name: Retain linked reconciliation receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: canary-publication-reconciliation-${{ inputs.source_sha }}-${{ inputs.publisher_run_id }}-${{ inputs.publisher_attempt }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .release/canary-reconciliation
@@ -84,7 +84,7 @@ jobs:
           retention-days: 7
 
       - name: Retain explicitly reconciled Site pins
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: reconciled-site-package-versions-${{ inputs.source_sha }}-${{ inputs.publisher_run_id }}-${{ inputs.publisher_attempt }}
           path: .release/canary-reconciliation/*.pins

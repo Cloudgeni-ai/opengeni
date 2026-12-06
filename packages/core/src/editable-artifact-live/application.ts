@@ -1,3 +1,4 @@
+import { EditableArtifactDomainError } from "../domain/editable-artifacts/errors";
 import type { EditableArtifactService } from "../domain/editable-artifacts/service";
 import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
 import {
@@ -11,6 +12,7 @@ import {
   type EditableArtifactId,
   type EditableArtifactModality,
   type EditableArtifactOriginalImport,
+  type EditableArtifactAudience,
   type EditableArtifactScope,
   type ImportEditableArtifactRequest,
 } from "../domain/editable-artifacts/types";
@@ -56,6 +58,8 @@ export type CreateEditableArtifactApplicationInput = Readonly<{
   idempotencyKey: EditableArtifactClientTransactionId;
   modality: EditableArtifactModality;
   title: string;
+  /** Who can open it; absent means the whole workspace with no owner. */
+  audience?: EditableArtifactAudience;
   signal?: AbortSignal;
 }>;
 
@@ -67,6 +71,8 @@ export type ImportEditableArtifactApplicationInput = Readonly<{
   title: string;
   originalImport: EditableArtifactOriginalImport;
   snapshot: ImportEditableArtifactRequest["snapshot"];
+  /** Who can open it; absent means the whole workspace with no owner. */
+  audience?: EditableArtifactAudience;
   signal?: AbortSignal;
 }>;
 
@@ -129,6 +135,7 @@ export class EditableArtifactApplication implements EditableArtifactApplicationP
         idempotencyKey: editableArtifactClientTransactionId(input.idempotencyKey),
         modality: input.modality,
         title: input.title,
+        ...(input.audience ? { audience: input.audience } : {}),
       },
       ...(input.signal ? { signal: input.signal } : {}),
     });
@@ -147,6 +154,7 @@ export class EditableArtifactApplication implements EditableArtifactApplicationP
         title: input.title,
         originalImport: input.originalImport,
         snapshot: input.snapshot,
+        ...(input.audience ? { audience: input.audience } : {}),
       },
       ...(input.signal ? { signal: input.signal } : {}),
     });
@@ -180,6 +188,9 @@ export class EditableArtifactApplication implements EditableArtifactApplicationP
     input: MintEditableArtifactApplicationTicketInput,
   ): Promise<EditableArtifactLiveTicket> {
     const artifact = await this.readArtifact(input);
+    // An archived artifact is removed and no longer opens.
+    if (artifact.lifecycle !== "active")
+      throw new EditableArtifactDomainError("not_found", "Editable artifact was archived");
     await this.dependencies.compatibility.assertCompatible({
       artifact,
       modality: input.modality,

@@ -4,13 +4,16 @@
 //! API. It does not execute tools, hold a second catalog, or own authority: the
 //! API's durable operation journal and the worker's exact attempt executor remain
 //! the only execution path. The worker injects a short-lived bearer into each
-//! child process; this module never persists or logs it.
+//! child process; this module never persists or logs it. It only keeps a
+//! domain-separated hash of a bearer the API refused for good, so a script that
+//! runs this client in a loop stops reaching the API (`RefusedBearers`).
 
 use std::{fmt::Write as _, path::PathBuf, time::Duration};
 
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::time::{sleep, Instant};
 use uuid::Uuid;
@@ -19,6 +22,8 @@ use crate::cli::{
     CodemodeAction, CodemodeArgs, CodemodeCallArgs, CodemodeListArgs, DocumentIdKind,
 };
 use opengeni_agent_proto::v1::{self, ControlRequest, ExecRequest};
+
+mod connection_failure;
 
 const URL_ENV: &str = "OPENGENI_CODEMODE_URL";
 const TOKEN_ENV: &str = "OPENGENI_CODEMODE_TOKEN";
@@ -33,6 +38,10 @@ pub const NATIVE_CLIENT_ENV: &str = "OPENGENI_CODEMODE_NATIVE_CLIENT";
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A connection (TCP and TLS) that is not up by then is blocked or dropped;
+/// failing here names that instead of waiting out the whole request timeout
+/// and reporting a server that did not answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const QUEUED_RENOTIFY_INTERVAL: Duration = Duration::from_secs(2);
@@ -143,8 +152,17 @@ pub enum CodemodeError {
     InvalidArguments(String),
     #[error("Codemode request failed: {0}")]
     Transport(String),
+    /// A request got no HTTP answer for a known network reason; the message
+    /// names it and what to check.
+    #[error("{0}")]
+    Unreachable(String),
     #[error("Codemode request failed with HTTP {status}: {message}")]
-    Http { status: StatusCode, message: String },
+    Http {
+        status: StatusCode,
+        /// The API's typed `details.code`, when it sent one.
+        code: Option<String>,
+        message: String,
+    },
     #[error("Codemode response was invalid: {0}")]
     InvalidResponse(String),
     #[error("Codemode operation {operation_id} did not settle before the client deadline")]
@@ -238,7 +256,7 @@ pub async fn run(args: CodemodeArgs) -> Result<(), CodemodeError> {
             }
         }
         CodemodeAction::Show(args) => {
-            print!("{}", client.catalog().await?.show_output(&args.tool)?);
+            print!("{}", client.catalog().await?.show_output(&args.tools)?);
         }
         CodemodeAction::Call(args) => run_call(&client, args).await?,
         CodemodeAction::Read { operation_id } => {
@@ -654,6 +672,9 @@ impl From<serde_json::Error> for CodemodeError {
 struct CodemodeClient {
     base_url: Url,
     token: String,
+    /// Marker name for this bearer at this API base; a hash, never the bearer.
+    refusal_key: String,
+    refused_bearers: Option<RefusedBearers>,
     http: Client,
 }
 
@@ -662,7 +683,8 @@ impl CodemodeClient {
         let base_url = environment_value(URL_ENV)
             .ok_or_else(|| CodemodeError::Configuration(format!("{URL_ENV} is required")))?;
         let token = configured_token()?;
-        Self::new(&base_url, token)
+        Ok(Self::new(&base_url, token)?
+            .with_refused_bearers(RefusedBearers::in_temporary_directory()))
     }
 
     fn new(base_url: &str, token: String) -> Result<Self, CodemodeError> {
@@ -686,17 +708,68 @@ impl CodemodeClient {
                 reqwest::header::HeaderValue::from_static(API_CONTRACT_REVISION),
             )]))
             .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
             .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| CodemodeError::Transport(error.to_string()))?;
         Ok(Self {
             base_url: parsed,
+            refusal_key: refused_bearer_key(base_url, &token),
             token,
+            refused_bearers: None,
             http,
         })
     }
 
+    fn with_refused_bearers(mut self, refused_bearers: RefusedBearers) -> Self {
+        self.refused_bearers = Some(refused_bearers);
+        self
+    }
+
+    /// A bearer the API already refused for good fails here, unsent, with the
+    /// same refusal. A renewed bearer has another key and is sent normally.
+    fn refuse_known_dead_bearer(&self) -> Result<(), CodemodeError> {
+        match self
+            .refused_bearers
+            .as_ref()
+            .and_then(|store| store.read(&self.refusal_key))
+        {
+            Some(refusal) => Err(CodemodeError::Http {
+                status: StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::UNAUTHORIZED),
+                code: refusal.code,
+                message: refusal.message,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn remember_dead_bearer<T>(
+        &self,
+        result: Result<T, CodemodeError>,
+    ) -> Result<T, CodemodeError> {
+        if let (
+            Err(CodemodeError::Http {
+                status,
+                code,
+                message,
+            }),
+            Some(store),
+        ) = (&result, &self.refused_bearers)
+        {
+            store.record(
+                &self.refusal_key,
+                &BearerRefusal {
+                    status: status.as_u16(),
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+            );
+        }
+        result
+    }
+
     async fn catalog(&self) -> Result<Catalog, CodemodeError> {
+        self.refuse_known_dead_bearer()?;
         let response = self
             .http
             .get(self.url("catalog")?)
@@ -704,7 +777,7 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
-        decode_json_response(response).await
+        self.remember_dead_bearer(decode_json_response(response).await)
     }
 
     #[cfg(test)]
@@ -721,7 +794,7 @@ impl CodemodeClient {
     ) -> Result<Value, CodemodeError> {
         let arguments = read_arguments(&args.arguments).await?;
         let catalog = self.catalog().await?;
-        let entry = catalog.resolve(&args.tool)?;
+        let entry = catalog.resolve_for_call(&args.tool)?;
         let request = CallRequest {
             operation_id: operation_id.clone(),
             catalog_digest: catalog.digest.clone(),
@@ -799,6 +872,7 @@ impl CodemodeClient {
     }
 
     async fn submit(&self, request: &CallRequest) -> Result<Operation, CodemodeError> {
+        self.refuse_known_dead_bearer()?;
         let response = self
             .http
             .post(self.url("calls")?)
@@ -807,11 +881,13 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
-        let submission: Submission = decode_json_response(response).await?;
+        let submission: Submission =
+            self.remember_dead_bearer(decode_json_response(response).await)?;
         Ok(submission.operation)
     }
 
     async fn read(&self, operation_id: &str) -> Result<Operation, CodemodeError> {
+        self.refuse_known_dead_bearer()?;
         let response = self
             .http
             .get(self.url(&format!("calls/{operation_id}"))?)
@@ -820,13 +896,207 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
-        decode_json_response(response).await
+        self.remember_dead_bearer(decode_json_response(response).await)
     }
 
     fn url(&self, path: &str) -> Result<Url, CodemodeError> {
         self.base_url
             .join(path)
             .map_err(|error| CodemodeError::Configuration(error.to_string()))
+    }
+}
+
+/// Bearers the API refused for good, remembered across processes.
+///
+/// Every `codemode` command is its own process, so a script that calls it in a
+/// loop would otherwise send a dead bearer on every iteration. A 401, or a 403
+/// `agent_attempt_caller_stale` (the bearer's turn attempt ended), can never
+/// clear for that bearer. Markers live in one private (0700) per-user directory
+/// under the temporary directory and hold only the refusal's status, code and
+/// message under a domain-separated hash of the API base and bearer. The
+/// JavaScript clients (packages/codemode/src/refused-bearers.ts) share the
+/// exact format. Any file-system problem only disables the memory.
+struct RefusedBearers {
+    directory: PathBuf,
+}
+
+const REFUSED_BEARER_DIRECTORY_PREFIX: &str = "opengeni-codemode-refused-";
+/// Delegated bearers live at most 24 hours; an older marker names nothing usable.
+const REFUSED_BEARER_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_REFUSAL_MARKER_BYTES: u64 = 8 * 1024;
+const MAX_REFUSAL_MESSAGE_CHARS: usize = 2048;
+const MAX_REFUSAL_MARKERS_PRUNED: usize = 64;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct BearerRefusal {
+    status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    message: String,
+}
+
+impl BearerRefusal {
+    /// Only a well-formed refusal that can never clear is remembered or replayed.
+    fn validated(self) -> Option<Self> {
+        if let Some(code) = &self.code {
+            if code.is_empty()
+                || code.len() > 128
+                || !code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return None;
+            }
+        }
+        let status = StatusCode::from_u16(self.status).ok()?;
+        if !is_terminal_bearer_refusal(status, self.code.as_deref()) {
+            return None;
+        }
+        Some(Self {
+            message: self
+                .message
+                .chars()
+                .take(MAX_REFUSAL_MESSAGE_CHARS)
+                .collect(),
+            ..self
+        })
+    }
+}
+
+fn is_terminal_bearer_refusal(status: StatusCode, code: Option<&str>) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        || (status == StatusCode::FORBIDDEN && code == Some("agent_attempt_caller_stale"))
+}
+
+/// Marker name for one bearer at one API base (trailing slashes ignored).
+fn refused_bearer_key(base_url: &str, token: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"opengeni:codemode-refused-bearer:v1\0");
+    digest.update(base_url.trim().trim_end_matches('/').as_bytes());
+    digest.update(b"\0");
+    digest.update(token.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+fn is_refusal_key(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl RefusedBearers {
+    fn in_temporary_directory() -> Self {
+        Self::in_root(&std::env::temp_dir())
+    }
+
+    fn in_root(root: &std::path::Path) -> Self {
+        #[cfg(unix)]
+        let user = nix::unistd::getuid().as_raw().to_string();
+        #[cfg(not(unix))]
+        let user = "user".to_string();
+        Self {
+            directory: root.join(format!("{REFUSED_BEARER_DIRECTORY_PREFIX}{user}")),
+        }
+    }
+
+    fn owned(metadata: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            metadata.uid() == nix::unistd::getuid().as_raw()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            true
+        }
+    }
+
+    fn private_directory(&self, create: bool) -> bool {
+        if create {
+            let _ = create_private_directory(&self.directory);
+        }
+        // lstat: a symlink in its place is never followed or trusted.
+        let Ok(metadata) = std::fs::symlink_metadata(&self.directory) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.mode() & 0o077 != 0 {
+                return false;
+            }
+        }
+        metadata.is_dir() && Self::owned(&metadata)
+    }
+
+    fn expired(metadata: &std::fs::Metadata) -> bool {
+        metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= REFUSED_BEARER_MAX_AGE)
+    }
+
+    fn read(&self, key: &str) -> Option<BearerRefusal> {
+        if !is_refusal_key(key) || !self.private_directory(false) {
+            return None;
+        }
+        let path = self.directory.join(key);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_file()
+            || !Self::owned(&metadata)
+            || metadata.len() > MAX_REFUSAL_MARKER_BYTES
+        {
+            return None;
+        }
+        if Self::expired(&metadata) {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        serde_json::from_slice::<BearerRefusal>(&std::fs::read(&path).ok()?)
+            .ok()?
+            .validated()
+    }
+
+    fn record(&self, key: &str, refusal: &BearerRefusal) {
+        let Some(refusal) = refusal.clone().validated() else {
+            return;
+        };
+        if !is_refusal_key(key) || !self.private_directory(true) {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(&refusal) else {
+            return;
+        };
+        // Exclusive create never follows or replaces an existing path.
+        if write_new_file(&self.directory.join(key), &bytes).is_ok() {
+            self.prune_expired();
+        }
+    }
+
+    fn prune_expired(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            if !entry.file_name().to_str().is_some_and(is_refusal_key) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_file()
+                && Self::owned(&metadata)
+                && Self::expired(&metadata)
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+                if removed >= MAX_REFUSAL_MARKERS_PRUNED {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -935,15 +1205,29 @@ fn unescape_secret_references(raw: &str) -> String {
 }
 
 fn transport_error(error: &reqwest::Error) -> CodemodeError {
+    transport_error_for(error, None)
+}
+
+/// `request_url` names the host when reqwest leaves the URL off the error,
+/// as it does for failures while reading a body.
+fn transport_error_for(error: &reqwest::Error, request_url: Option<&Url>) -> CodemodeError {
     // reqwest's display omits Authorization headers. The URL is non-secret; the
     // attempt bearer never becomes part of it.
-    CodemodeError::Transport(error.to_string())
+    match connection_failure::describe_connection_failure(
+        error,
+        request_url,
+        std::time::SystemTime::now(),
+    ) {
+        Some(message) => CodemodeError::Unreachable(message),
+        None => CodemodeError::Transport(error.to_string()),
+    }
 }
 
 async fn decode_json_response<T: for<'de> Deserialize<'de>>(
     mut response: Response,
 ) -> Result<T, CodemodeError> {
     let status = response.status();
+    let url = response.url().clone();
     let limit = if status.is_success() {
         MAX_RESPONSE_BYTES
     } else {
@@ -953,7 +1237,7 @@ async fn decode_json_response<T: for<'de> Deserialize<'de>>(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| transport_error(&error))?
+        .map_err(|error| transport_error_for(&error, Some(&url)))?
     {
         if bytes.len().saturating_add(chunk.len()) > limit {
             return Err(CodemodeError::InvalidResponse(format!(
@@ -963,8 +1247,9 @@ async fn decode_json_response<T: for<'de> Deserialize<'de>>(
         bytes.extend_from_slice(&chunk);
     }
     if !status.is_success() {
-        let message = serde_json::from_slice::<Value>(&bytes)
-            .ok()
+        let body = serde_json::from_slice::<Value>(&bytes).ok();
+        let message = body
+            .as_ref()
             .and_then(|value| {
                 value
                     .pointer("/error/message")
@@ -973,7 +1258,27 @@ async fn decode_json_response<T: for<'de> Deserialize<'de>>(
                     .map(ToOwned::to_owned)
             })
             .unwrap_or_else(|| "request rejected".to_string());
-        return Err(CodemodeError::Http { status, message });
+        let code = body
+            .as_ref()
+            .and_then(|value| {
+                value
+                    .pointer("/error/details/code")
+                    .or_else(|| value.pointer("/details/code"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|code| {
+                !code.is_empty()
+                    && code.len() <= 128
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+            .map(ToOwned::to_owned);
+        return Err(CodemodeError::Http {
+            status,
+            code,
+            message,
+        });
     }
     serde_json::from_slice(&bytes)
         .map_err(|error| CodemodeError::InvalidResponse(error.to_string()))
@@ -1084,36 +1389,145 @@ impl Catalog {
         Ok(output)
     }
 
-    fn show_output(&self, name: &str) -> Result<String, CodemodeError> {
-        let entry = self.resolve(name)?;
-        let single = Catalog {
+    /// One tool prints its object; several print an array in the order asked.
+    fn show_output(&self, names: &[String]) -> Result<String, CodemodeError> {
+        let entries = names
+            .iter()
+            .map(|name| self.resolve(name).cloned())
+            .collect::<Result<Vec<_>, _>>()?;
+        let shown = Catalog {
             attempt_id: self.attempt_id.clone(),
             digest: self.digest.clone(),
-            entries: vec![entry.clone()],
+            entries,
         };
-        let output = serde_json::to_string_pretty(&single.list_projection()["tools"][0])?;
+        let tools = shown.list_projection()["tools"].clone();
+        let value = if names.len() == 1 {
+            tools[0].clone()
+        } else {
+            tools
+        };
+        let output = serde_json::to_string_pretty(&value)?;
         Ok(format!("{output}\n"))
     }
 
+    /// Resolve the name an agent uses to ask for a tool, as `resolveCatalogTool`
+    /// in `@opengeni/codemode` does: the exact path, model name or
+    /// `serverId.tool`; then the namespace or server with the tool's own name
+    /// (`.` or `__`); then the tool's own name when one tool has it. The first
+    /// level with any match decides; a miss suggests the closest paths.
     fn resolve(&self, name: &str) -> Result<&CatalogEntry, CodemodeError> {
-        let matches: Vec<_> = self
+        self.resolve_name(name, true)
+    }
+
+    /// Resolve the tool a call names. The tool's own name alone does not
+    /// name its server or account, and could mean another account's tool in a
+    /// later turn, so a call by it runs nothing and is told the path instead.
+    fn resolve_for_call(&self, name: &str) -> Result<&CatalogEntry, CodemodeError> {
+        self.resolve_name(name, false)
+    }
+
+    fn resolve_name(&self, name: &str, allow_plain: bool) -> Result<&CatalogEntry, CodemodeError> {
+        let plain = |entry: &CatalogEntry| {
+            entry.identity.tool_name == name
+                || entry.codemode_path.last().is_some_and(|last| last == name)
+        };
+        let levels: [&dyn Fn(&CatalogEntry) -> bool; 3] = [
+            &|entry| {
+                entry.codemode_path.join(".") == name
+                    || entry.model_name == name
+                    || format!("{}.{}", entry.identity.server_id, entry.identity.tool_name) == name
+            },
+            &|entry| {
+                [
+                    entry.codemode_path.first().map_or("", String::as_str),
+                    entry.identity.server_id.as_str(),
+                ]
+                .iter()
+                .any(|prefix| {
+                    format!("{prefix}.{}", entry.identity.tool_name) == name
+                        || format!("{prefix}__{}", entry.identity.tool_name) == name
+                })
+            },
+            &|entry| allow_plain && plain(entry),
+        ];
+        for matches in levels {
+            let found: Vec<_> = self.entries.iter().filter(|entry| matches(entry)).collect();
+            match found.as_slice() {
+                [] => {}
+                [entry] => return Ok(entry),
+                _ => {
+                    let mut paths: Vec<_> = found
+                        .iter()
+                        .map(|entry| entry.codemode_path.join("."))
+                        .collect();
+                    paths.sort();
+                    return Err(CodemodeError::InvalidArguments(format!(
+                        "Ambiguous tool: {name} matches {}. Use one of these paths.",
+                        paths.join(", ")
+                    )));
+                }
+            }
+        }
+        if !allow_plain {
+            let mut paths: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|entry| plain(entry))
+                .map(|entry| entry.codemode_path.join("."))
+                .collect();
+            if !paths.is_empty() {
+                paths.sort();
+                return Err(CodemodeError::InvalidArguments(format!(
+                    "Call a tool by its path, not its own name alone: {}.",
+                    paths.join(", ")
+                )));
+            }
+        }
+        let closest = self.closest_paths(name);
+        Err(CodemodeError::InvalidArguments(if closest.is_empty() {
+            format!("Unknown Codemode tool: {name}")
+        } else {
+            format!(
+                "Unknown Codemode tool: {name}. Closest: {}.",
+                closest.join(", ")
+            )
+        }))
+    }
+
+    fn closest_paths(&self, name: &str) -> Vec<String> {
+        fn words(value: &str) -> std::collections::BTreeSet<String> {
+            let mut spaced = String::new();
+            let mut previous: Option<char> = None;
+            for character in value.chars() {
+                if character.is_ascii_uppercase()
+                    && previous.is_some_and(|before| {
+                        before.is_ascii_lowercase() || before.is_ascii_digit()
+                    })
+                {
+                    spaced.push(' ');
+                }
+                spaced.push(character.to_ascii_lowercase());
+                previous = Some(character);
+            }
+            spaced
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+                .collect()
+        }
+        let wanted = words(name);
+        let mut scored: Vec<(usize, String)> = self
             .entries
             .iter()
-            .filter(|entry| {
-                entry.model_name == name
-                    || entry.codemode_path.join(".") == name
-                    || format!("{}.{}", entry.identity.server_id, entry.identity.tool_name) == name
+            .map(|entry| {
+                let path = entry.codemode_path.join(".");
+                let have = words(&format!("{path} {}", entry.identity.tool_name));
+                (wanted.intersection(&have).count(), path)
             })
+            .filter(|(score, _)| *score > 0)
             .collect();
-        match matches.as_slice() {
-            [entry] => Ok(entry),
-            [] => Err(CodemodeError::InvalidArguments(format!(
-                "Unknown Codemode tool: {name}"
-            ))),
-            _ => Err(CodemodeError::InvalidArguments(format!(
-                "Ambiguous Codemode tool: {name}"
-            ))),
-        }
+        scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        scored.into_iter().take(5).map(|(_, path)| path).collect()
     }
 
     fn list_projection(&self) -> Value {
@@ -1589,6 +2003,79 @@ mod tests {
     }
 
     #[test]
+    fn shows_several_tools_by_short_reference_names_and_suggests_on_a_miss() {
+        let catalog = catalog(vec![
+            entry("docs", "search", "docs__search", &["docs", "search"]),
+            entry(
+                "account-0123abcd",
+                "records_get-line",
+                "records_0123ab__records_get_line",
+                &["records_0123ab", "records_get_line_9f00aa11"],
+            ),
+            entry(
+                "account-0123abcd",
+                "records_swap",
+                "records_0123ab__records_swap",
+                &["records_0123ab", "records_swap"],
+            ),
+        ]);
+        let names = [
+            "docs.search",
+            "records_0123ab.records_get-line",
+            "records_swap",
+        ]
+        .map(str::to_string);
+        let shown: Value = serde_json::from_str(&catalog.show_output(&names).unwrap()).unwrap();
+        let paths: Vec<_> = shown
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "docs.search",
+                "records_0123ab.records_get_line_9f00aa11",
+                "records_0123ab.records_swap"
+            ]
+        );
+        assert_eq!(
+            catalog
+                .resolve("records_0123ab__records_swap")
+                .unwrap()
+                .identity
+                .tool_name,
+            "records_swap"
+        );
+        let plain_call = catalog
+            .resolve_for_call("records_swap")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            plain_call.contains("by its path")
+                && plain_call.contains("records_0123ab.records_swap"),
+            "{plain_call}"
+        );
+        assert_eq!(
+            catalog
+                .resolve_for_call("records_0123ab.records_swap")
+                .unwrap()
+                .identity
+                .tool_name,
+            "records_swap"
+        );
+        let miss = catalog
+            .resolve("records_swap_line")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            miss.contains("Closest: ") && miss.contains("records_0123ab.records_swap"),
+            "{miss}"
+        );
+    }
+
+    #[test]
     fn call_output_omits_only_exact_structured_content_text_duplicates() {
         let structured = json!({ "items": [{ "id": 1, "title": "Bug \"quoted\"" }], "total": 1 });
         let pretty = serde_json::to_string_pretty(&structured).expect("pretty");
@@ -2020,15 +2507,16 @@ mod tests {
             entry("other", "tool", "other__tool", &["other", "tool"]),
         ]);
         for name in ["server.tool", "server__tool"] {
-            let shown: Value = serde_json::from_str(&catalog.show_output(name).unwrap()).unwrap();
+            let shown: Value =
+                serde_json::from_str(&catalog.show_output(&[name.to_string()]).unwrap()).unwrap();
             assert_eq!(shown, catalog.list_projection()["tools"][0]);
         }
-        assert!(catalog.show_output("missing").is_err());
+        assert!(catalog.show_output(&["missing".to_string()]).is_err());
         catalog
             .entries
             .push(entry("alias", "tool", "server.tool", &["alias", "tool"]));
         assert!(catalog
-            .show_output("server.tool")
+            .show_output(&["server.tool".to_string()])
             .unwrap_err()
             .to_string()
             .contains("Ambiguous"));
@@ -2036,7 +2524,7 @@ mod tests {
         catalog.entries[0].input_schema = json!({"type": "object", "description": ""});
         catalog.entries[0].input_schema =
             json!({"type": "object", "description": "😀".repeat(17_000)});
-        let output = catalog.show_output("server.tool").unwrap();
+        let output = catalog.show_output(&["server.tool".to_string()]).unwrap();
         assert!(output.len() > 65_536);
         let shown: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(shown["inputSchema"], catalog.entries[0].input_schema);
@@ -2306,6 +2794,181 @@ mod tests {
         server.await.expect("server");
     }
 
+    /// packages/codemode/test/client.test.ts pins the same vector.
+    #[test]
+    fn refused_bearer_markers_share_the_javascript_key() {
+        let expected = "13e7038274c51ab79fbb2cb6d04668e68bd7ffbb177d983532b526691d4ae784";
+        for base in [
+            "https://api.example.test/v1/workspaces/ws/codemode",
+            "https://api.example.test/v1/workspaces/ws/codemode/",
+            " https://api.example.test/v1/workspaces/ws/codemode// ",
+        ] {
+            assert_eq!(refused_bearer_key(base, "attempt-bearer"), expected);
+        }
+        assert_ne!(
+            refused_bearer_key(
+                "https://api.example.test/v1/workspaces/ws/codemode",
+                "other"
+            ),
+            expected
+        );
+    }
+
+    async fn refuse_once(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_request(&mut stream).await;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("response");
+            // The listener closes here: any later request cannot reach a server.
+        });
+        (
+            format!("http://{address}/v1/workspaces/ws/codemode"),
+            server,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_dead_bearer_reaches_the_api_once_across_processes() {
+        for (status_line, body, code) in [
+            (
+                "401 Unauthorized",
+                r#"{"error":{"code":"unauthenticated","message":"authentication required","details":{"code":"credential_invalid"}}}"#,
+                "credential_invalid",
+            ),
+            (
+                "403 Forbidden",
+                r#"{"error":{"code":"forbidden","message":"This process's tool access belongs to a turn attempt that is no longer active.","details":{"code":"agent_attempt_caller_stale"}}}"#,
+                "agent_attempt_caller_stale",
+            ),
+        ] {
+            let root = tempfile::tempdir().expect("temporary directory");
+            let (url, server) = refuse_once(status_line, body).await;
+            // Each client stands for a separate `codemode` process.
+            let process = || {
+                CodemodeClient::new(&url, "dead-bearer".to_string())
+                    .expect("client")
+                    .with_refused_bearers(RefusedBearers::in_root(root.path()))
+            };
+            let refused = process().catalog().await.expect_err("refused");
+            server.await.expect("server");
+            assert!(
+                matches!(&refused, CodemodeError::Http { code: Some(c), .. } if c == code),
+                "{refused:?}"
+            );
+            for again in [
+                process().catalog().await.expect_err("refused locally"),
+                process()
+                    .read("operation")
+                    .await
+                    .expect_err("refused locally"),
+                process()
+                    .call(CodemodeCallArgs {
+                        tool: "demo.lookup".to_string(),
+                        arguments: "{}".to_string(),
+                        full: false,
+                        save_image: None,
+                    })
+                    .await
+                    .expect_err("refused locally"),
+            ] {
+                // The same refusal, not a connection failure: nothing was sent.
+                assert_eq!(again.to_string(), refused.to_string());
+            }
+            let store = RefusedBearers::in_root(root.path());
+            for entry in std::fs::read_dir(&store.directory)
+                .expect("markers")
+                .flatten()
+            {
+                let marker = std::fs::read_to_string(entry.path()).expect("marker");
+                assert!(!marker.contains("dead-bearer"));
+            }
+            // A renewed bearer is not refused.
+            assert!(store
+                .read(&refused_bearer_key(&url, "renewed-bearer"))
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_can_clear_is_not_remembered() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let body = r#"{"error":{"code":"forbidden","message":"missing permission","details":{"code":"missing_permission"}}}"#;
+        let (url, server) = refuse_once("403 Forbidden", body).await;
+        let client = CodemodeClient::new(&url, "live-bearer".to_string())
+            .expect("client")
+            .with_refused_bearers(RefusedBearers::in_root(root.path()));
+        client.catalog().await.expect_err("refused");
+        server.await.expect("server");
+        assert!(RefusedBearers::in_root(root.path())
+            .read(&refused_bearer_key(&url, "live-bearer"))
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refusal_memory_trusts_only_its_own_private_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("temporary directory");
+        let store = RefusedBearers::in_root(root.path());
+        let key = refused_bearer_key("https://api.example.test", "bearer");
+        let refusal = BearerRefusal {
+            status: 401,
+            code: None,
+            message: "authentication required".to_string(),
+        };
+        store.record(&key, &refusal);
+        assert_eq!(store.read(&key), Some(refusal.clone()));
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&store.directory), 0o700);
+        assert_eq!(mode(&store.directory.join(&key)), 0o600);
+        std::fs::set_permissions(&store.directory, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        assert_eq!(store.read(&key), None);
+        std::fs::set_permissions(&store.directory, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        // A refusal that can clear is never written.
+        let other = refused_bearer_key("https://api.example.test", "other");
+        store.record(
+            &other,
+            &BearerRefusal {
+                status: 403,
+                code: Some("missing_permission".to_string()),
+                message: "missing permission".to_string(),
+            },
+        );
+        assert!(!store.directory.join(&other).exists());
+        // A symlink in the directory's place is never followed.
+        let linked_root = tempfile::tempdir().expect("temporary directory");
+        let target = tempfile::tempdir().expect("temporary directory");
+        std::fs::set_permissions(target.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let linked = RefusedBearers::in_root(linked_root.path());
+        std::os::unix::fs::symlink(target.path(), &linked.directory).expect("symlink");
+        linked.record(&key, &refusal);
+        assert_eq!(std::fs::read_dir(target.path()).expect("target").count(), 0);
+        assert_eq!(linked.read(&key), None);
+    }
+
     #[tokio::test]
     async fn native_client_recovers_a_committed_post_by_operation_id() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
@@ -2445,6 +3108,133 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("connection closed"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_names_its_cause_instead_of_a_bare_send_error() {
+        // Keep the port reserved without a listener. Linux refuses the dial;
+        // macOS can leave it pending until the client's connect timeout.
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+        let address = reserved.local_addr().expect("address");
+        let mut client =
+            CodemodeClient::new(&format!("http://{address}/codemode"), "fixture".into()).unwrap();
+        client.http = Client::builder()
+            .connect_timeout(Duration::from_millis(100))
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let message = client.catalog().await.unwrap_err().to_string();
+        drop(reserved);
+        assert!(
+            ["was refused", "timed out"].iter().any(|cause| message == format!(
+                "Can't reach Opengeni: the connection to {address} {cause}. Check this machine's network, firewall and proxy settings."
+            )),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_dns_lookup_names_the_host_and_the_resolver() {
+        let client = CodemodeClient::new(
+            "http://opengeni-codemode-test.invalid/codemode",
+            "fixture".into(),
+        )
+        .unwrap();
+        let message = client.catalog().await.unwrap_err().to_string();
+        assert!(
+            message.starts_with(
+                "Can't reach Opengeni: DNS lookup for opengeni-codemode-test.invalid failed"
+            ),
+            "{message}"
+        );
+        let hint = if cfg!(target_os = "linux") {
+            "Check /etc/resolv.conf."
+        } else {
+            "Check this machine's DNS settings."
+        };
+        assert!(message.ends_with(hint), "{message}");
+        assert!(!message.contains("fixture"));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_loses_opengeni_after_the_catalog_names_the_cause_and_its_operation() {
+        // Keep one listener owning the port throughout. Sharing a port with a
+        // non-listening SO_REUSEPORT socket is platform-dependent and can keep
+        // the catalog from reaching this listener on macOS.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("catalog");
+            read_request(&mut stream).await;
+            write_response(
+                &mut stream,
+                &json!({
+                    "attemptId": "11111111-1111-4111-8111-111111111111",
+                    "digest": "d".repeat(64), "entries": [{
+                        "identity": {"serverId":"demo","toolName":"write"},
+                        "modelName":"demo__write", "codemodePath":["demo","write"],
+                        "inputSchema":{"type":"object"}, "source":"mcp", "approval":"none"
+                    }]
+                }),
+            )
+            .await;
+            drop(stream);
+            // Both submission and observation lose their response to a TCP
+            // reset. Unlike a graceful HTTP EOF, this has a named I/O cause.
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("failed request");
+                read_request(&mut stream).await;
+                // Zero linger deliberately sends RST on drop. The deprecation
+                // warns about blocking with positive linger, which is not used.
+                #[allow(deprecated)]
+                stream
+                    .set_linger(Some(Duration::ZERO))
+                    .expect("reset on drop");
+                drop(stream);
+            }
+        });
+        let client =
+            CodemodeClient::new(&format!("http://{address}/codemode"), "fixture".into()).unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.call_as(
+                CodemodeCallArgs {
+                    tool: "demo.write".into(),
+                    arguments: "{}".into(),
+                    full: false,
+                    save_image: None,
+                },
+                "operation-refused".to_string(),
+            ),
+        )
+        .await
+        .expect("connection loss is observed promptly")
+        .unwrap_err();
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("fixture served submission and observation")
+            .unwrap();
+        let message = error.to_string();
+        let prefix = format!(
+            "Codemode operation operation-refused: Can't reach Opengeni: the connection to {address} "
+        );
+        assert!(
+            [
+                "was refused. Check this machine's network, firewall and proxy settings.",
+                "closed unexpectedly. If it keeps happening, check this machine's network and proxy settings.",
+            ]
+            .iter()
+            .any(|cause| message == format!("{prefix}{cause}")),
+            "{message}"
+        );
+        let receipt = error.receipt();
+        assert_eq!(receipt["error"]["operationId"], "operation-refused");
+        assert!(receipt["error"]["state"].is_null());
+        assert!(receipt["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("Do not automatically start another call"));
     }
 
     async fn read_request(stream: &mut TcpStream) -> String {

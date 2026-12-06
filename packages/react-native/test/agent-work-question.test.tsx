@@ -1,12 +1,24 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
-import type { SessionEvent } from "@opengeni/sdk";
-import { registerDom, renderComponent } from "../../react/test/render-hook";
+import {
+  SESSION_EVENT_CONTENT_STEP_TYPES,
+  type SessionEvent,
+  type SessionEventListOptions,
+} from "@opengeni/sdk";
+import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
+import { fakeClient, SESSION_ID, WORKSPACE_ID } from "../../react/test/fake-client";
+import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
+import { useSessionEvents } from "@opengeni/react/session";
+import { labScenarios } from "@opengeni/react/testing";
 
 /*
  * The native timeline draws a question the parent agent answered as one quiet
  * row inside the turn's work, and keeps a person's answer in the conversation.
- * Host components are DOM stand-ins.
+ * An automation run is one plain line and its answer: never its instructions,
+ * nothing for a run with nothing to say, and no work row for a reader who
+ * never sees the agent's work. A message spoken in a voice call carries the
+ * same voice marker as on web. A turn read back from history keeps its work
+ * row before its steps are read. Host components are DOM stand-ins.
  */
 type Recorded = { props: Record<string, unknown>; clears: number };
 const inputs = new Map<string, Recorded>();
@@ -30,6 +42,8 @@ type ScrollProps = {
 let scrollProps: ScrollProps;
 let promptLayout: ((event: Layout) => void) | undefined;
 const scrollOffsets: number[] = [];
+/** The system text size a test reads with. */
+let fontScale = 1;
 
 function host(tag: string) {
   return function Host(props: {
@@ -154,14 +168,19 @@ mock.module("react-native", () => {
     Image: host("img"),
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
-    default: nothing,
+    // Only the drawing surface is a DOM stand-in, so a test can find the orb.
+    default: (props: { testID?: string; width?: number }) =>
+      createElement("svg", { "data-testid": props.testID, width: props.width }),
     Circle: nothing,
     Defs: nothing,
     Line: nothing,
@@ -190,7 +209,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -369,6 +389,8 @@ test("startup disappears on first useful output, not just on turn completion", a
   const view = await renderComponent(<MessageTimeline events={events} />);
   try {
     expect(view.container.textContent).toContain("Working");
+    // The animated orb is the default visual while the reply is prepared.
+    expect(view.container.querySelector('[data-testid="thinking-orb"]')).not.toBeNull();
     await view.rerender(
       <MessageTimeline
         events={[
@@ -380,6 +402,7 @@ test("startup disappears on first useful output, not just on turn completion", a
     expect(view.container.textContent).toContain("Start with a short walk.");
     expect(view.container.textContent).not.toContain("Working");
     expect(view.container.textContent).not.toContain("Waiting for a response");
+    expect(view.container.querySelector('[data-testid="thinking-orb"]')).toBeNull();
   } finally {
     await view.unmount();
   }
@@ -420,6 +443,192 @@ test("useful output does not hide a failed preparation row", async () => {
   } finally {
     await view.unmount();
   }
+});
+
+/**
+ * A turn as a session stores it: startup phases, a progress note, a hosted web
+ * search (written again after the answer, as the SDK does), the answer, and
+ * model bookkeeping between them.
+ */
+function searchedTurn(): SessionEvent[] {
+  sequence = 0;
+  const search = (status: string) => ({
+    id: "ws_1",
+    name: "web_search_call",
+    arguments: null,
+    raw: {
+      id: "ws_1",
+      name: "web_search_call",
+      type: "hosted_tool_call",
+      status,
+      providerData: { id: "ws_1", type: "web_search_call", action: { type: "search", query: "q" } },
+    },
+  });
+  return [
+    event("user.message", { text: "Find the opening hours." }, null),
+    event("turn.queued", { source: "user" }),
+    event("turn.started", {}),
+    event("turn.startup.phase.completed", { phase: "credential_mint", durationMs: 1 }),
+    event("turn.startup.phase.started", { phase: "tools" }),
+    event("turn.startup.phase.completed", { phase: "tools", durationMs: 100 }),
+    event("agent.model.request", { phase: "started", requestId: "r1" }),
+    event("agent.model.request", { phase: "first_byte", requestId: "r1" }),
+    event("agent.reasoning.delta", { text: "Checking the site." }),
+    event("agent.message.completed", { messageId: "m0", phase: "commentary", text: "Looking." }),
+    event("agent.model.usage", { inputTokens: 1 }),
+    event("agent.toolCall.created", search("in_progress")),
+    event("agent.toolCall.created", search("completed")),
+    event("agent.message.completed", {
+      messageId: "m1",
+      phase: "final_answer",
+      text: "Open nine to five.",
+    }),
+    event("agent.model.usage", { inputTokens: 1 }),
+    event("agent.toolCall.created", search("completed")),
+    event("turn.completed", {}),
+  ];
+}
+
+/**
+ * A server's conversation read: steps stay out (they load per turn when the
+ * reader opens it), and a turn's model requests up to its first response stay in.
+ */
+function conversationRead(store: readonly SessionEvent[], options: SessionEventListOptions = {}) {
+  const content = new Set<string>(SESSION_EVENT_CONTENT_STEP_TYPES);
+  let responded = false;
+  const kept = new Set<string>();
+  for (const each of store) {
+    if (each.type !== "agent.model.request" || responded) continue;
+    kept.add(each.id);
+    responded = (each.payload as { phase?: string }).phase === "first_byte";
+  }
+  const include = options.includeTypes ? new Set<string>(options.includeTypes) : null;
+  const exclude = new Set<string>(options.excludeTypes ?? []);
+  const filtered =
+    options.presentedToolCalls === "include" && exclude.has("agent.toolCall.created");
+  const events = store.filter(
+    (each) =>
+      each.sequence > (options.after ?? 0) &&
+      each.sequence < (options.before ?? Number.MAX_SAFE_INTEGER) &&
+      (!include || include.has(each.type)) &&
+      (!exclude.has(each.type) || (filtered && !content.has(each.type) && kept.has(each.id))),
+  );
+  return { events, hasMore: false, conversationFilter: filtered ? 2 : null };
+}
+
+test("a turn read back from history keeps its work row before its steps are read", async () => {
+  const store = searchedTurn();
+  const facets = {
+    replace: [
+      {
+        id: "searched",
+        summarize: ({ toolCalls }: { toolCalls: readonly unknown[] }) =>
+          toolCalls.length > 0 ? { content: "Searched the web" } : null,
+      },
+    ],
+  };
+  const live = await renderComponent(<MessageTimeline events={store} facets={facets} />);
+  try {
+    expect(live.container.textContent).toContain("Worked for 15s · Searched the web");
+  } finally {
+    await live.unmount();
+  }
+
+  const client = fakeClient({
+    getSession: async () => ({ lastSequence: store.at(-1)!.sequence, activeTurnId: null }) as never,
+    listEvents: async (_workspaceId, _sessionId, options) =>
+      conversationRead(store, options).events,
+    // Paged reads, as current clients make them (an optional client method).
+    ...{
+      listEventPage: async (
+        _workspaceId: string,
+        _sessionId: string,
+        options: SessionEventListOptions = {},
+      ) => conversationRead(store, options),
+    },
+    streamEvents: (_workspaceId, _sessionId, options = {}) =>
+      (async function* () {
+        options.onOpen?.();
+        // History only: nothing arrives live.
+        yield* [];
+        await new Promise<void>((resolve) =>
+          options.signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      })(),
+  });
+  function Reloaded() {
+    const feed = useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID });
+    return (
+      <MessageTimeline
+        items={feed.timeline}
+        events={feed.events}
+        facets={facets}
+        agentSignals={{ goal: false, commands: false }}
+      />
+    );
+  }
+  const reloaded = await renderComponent(<Reloaded />);
+  try {
+    await flush(20);
+    await flush(20);
+    const collapsed = reloaded.container.textContent ?? "";
+    expect(collapsed).toContain("Open nine to five.");
+    // The steps are not read yet, so only what the window knows: the span.
+    expect(collapsed).toContain("Worked for 15s");
+    expect(collapsed).not.toContain("Searched the web");
+
+    // Opening the row reads its steps, and the summary is whole again.
+    await pressLabelled(reloaded.container, /Worked for/);
+    await flush(20);
+    await flush(20);
+    expect(reloaded.container.textContent).toContain("Worked for 15s · Searched the web");
+    expect(reloaded.container.querySelector('[aria-label="Searched the web"]')).not.toBeNull();
+  } finally {
+    await reloaded.unmount();
+  }
+});
+
+test("an open work group draws its web search row when the host's renderer declines it", async () => {
+  // A host renderer draws its own tools and returns null for the rest, which
+  // keep the shared row (plain details here, as a host may ask for).
+  const view = await renderComponent(
+    <MessageTimeline events={searchedTurn()} renderTool={() => null} toolDetails="plain" />,
+  );
+  try {
+    await pressLabelled(view.container, /Worked for/);
+    const row = view.container.querySelector('[aria-label="Searched the web"]');
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Searched the web");
+    expect(view.container.textContent).toContain("Looking.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a work group's chevrons and icons grow with the system text size", async () => {
+  const widths = async (scale: number) => {
+    fontScale = scale;
+    const view = await renderComponent(<MessageTimeline events={searchedTurn()} />);
+    try {
+      const header = [...view.container.querySelectorAll("button")].find((button) =>
+        /Worked for/.test(button.textContent ?? ""),
+      )!;
+      const headerChevron = Number(header.querySelector("svg")?.getAttribute("width"));
+      await pressLabelled(view.container, /Worked for/);
+      const search = view.container.querySelector('[aria-label="Searched the web"]')!;
+      // The row's chevron, then its tool icon.
+      const rowIcons = [...search.querySelectorAll("svg")].map((svg) =>
+        Number(svg.getAttribute("width")),
+      );
+      return { headerChevron, rowIcons };
+    } finally {
+      await view.unmount();
+      fontScale = 1;
+    }
+  };
+  expect(await widths(1)).toEqual({ headerChevron: 14, rowIcons: [14, 14] });
+  // The largest accessibility text size is about 3.1 times the default.
+  expect(await widths(3.1)).toEqual({ headerChevron: 43, rowIcons: [43, 43] });
 });
 
 test("layout and programmatic momentum keep the answer start; a reader's scroll releases it", async () => {
@@ -467,6 +676,314 @@ test("layout and programmatic momentum keep the answer start; a reader's scroll 
     // Sending resumes answer-start following rather than tail following.
     await view.rerender(<MessageTimeline events={events} followLatestSignal={1} />);
     expect(scrollOffsets.at(-1)).toBe(24);
+  } finally {
+    await view.unmount();
+  }
+});
+
+const INSTRUCTIONS = "Continue this conversation when a ticket is assigned to the signed-in user.";
+
+// An empty chat at the largest text size (1 Dec 2026): a host's tall empty
+// state opened scrolled to its end, with Jump to latest showing.
+test("an empty timeline opens at its top, with no jump to latest", async () => {
+  scrollOffsets.length = 0;
+  fontScale = 3.12;
+  const view = await renderComponent(
+    <MessageTimeline events={[]} emptyState={<div aria-label="empty-state" />} />,
+  );
+  const atTop: Scroll = {
+    nativeEvent: {
+      contentOffset: { y: 0 },
+      contentSize: { height: 1600 },
+      layoutMeasurement: { height: 420 },
+    },
+  };
+  try {
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 420 } } });
+      scrollProps.onContentSizeChange(375, 1600);
+      scrollProps.onScroll(atTop);
+    });
+    expect(view.container.querySelector('[aria-label="empty-state"]')).not.toBeNull();
+    expect(scrollOffsets.length).toBeGreaterThan(0);
+    expect(scrollOffsets.every((offset) => offset === 0)).toBe(true);
+    expect(view.container.querySelector('[aria-label="Jump to latest"]')).toBeNull();
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+function automationRun(member: Record<string, unknown>, answer: string): SessionEvent[] {
+  sequence = 0;
+  return [
+    event(
+      "system.update.delivered",
+      {
+        members: [
+          {
+            id: "update-1",
+            kind: "scheduled_occurrence",
+            sourceId: "run-1",
+            classification: "info",
+            ...member,
+          },
+        ],
+      },
+      "run",
+    ),
+    event("turn.started", {}, "run"),
+    event("agent.toolCall.created", { id: "call-1", name: "get_ticket", arguments: {} }, "run"),
+    event("agent.toolCall.output", { id: "call-1", output: "{}" }, "run"),
+    event("agent.message.completed", { messageId: "m1", phase: "final", text: answer }, "run"),
+    event("turn.completed", {}, "run"),
+  ];
+}
+
+const named = {
+  summary: "Ticket assigned to you",
+  automation: {
+    name: "Ticket assigned to you",
+    eventSummaries: ["T-4907 Refund request"],
+    eventCount: 1,
+  },
+};
+
+const workRow = (container: HTMLElement) =>
+  [...container.querySelectorAll("button")].find((button) =>
+    /Worked for|Steps/.test(button.getAttribute("aria-label") ?? button.textContent ?? ""),
+  );
+
+test("an automation run reads as one line saying what happened, then the answer", async () => {
+  const view = await renderComponent(
+    <MessageTimeline events={automationRun(named, "Contoso wants a refund.")} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Ticket assigned to you: T-4907 Refund request");
+    expect(text).toContain("Contoso wants a refund.");
+    expect(text).not.toContain("Continue this conversation");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an older run never shows its instructions", async () => {
+  const view = await renderComponent(
+    <MessageTimeline events={automationRun({ summary: INSTRUCTIONS }, "Done.")} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Automation run");
+    expect(text).not.toContain("Continue this conversation");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a run with nothing for the person is not drawn", async () => {
+  const view = await renderComponent(<MessageTimeline events={automationRun(named, "NO_REPLY")} />);
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("Ticket assigned to you");
+    expect(text).not.toContain("NO_REPLY");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("without agent signals there is no work row under the line", async () => {
+  const events = automationRun(named, "Contoso wants a refund.");
+  const full = await renderComponent(<MessageTimeline events={events} />);
+  try {
+    expect(workRow(full.container)).toBeDefined();
+  } finally {
+    await full.unmount();
+  }
+  const simple = await renderComponent(<MessageTimeline events={events} agentSignals={false} />);
+  try {
+    expect(workRow(simple.container)).toBeUndefined();
+    const text = simple.container.textContent ?? "";
+    expect(text).toContain("Ticket assigned to you: T-4907 Refund request");
+    expect(text).toContain("Contoso wants a refund.");
+  } finally {
+    await simple.unmount();
+  }
+});
+
+test("only agentSignals' turnDetail switch replaces the host's facets with the status", async () => {
+  sequence = 0;
+  const events = [
+    event("user.message", { text: "Update the records." }, null),
+    event("turn.started", {}),
+    event("agent.toolCall.created", { id: "call-1", name: "update_records", arguments: {} }),
+    event("agent.toolCall.output", { id: "call-1", output: "{}" }),
+    event("agent.message.completed", { messageId: "m1", phase: "final", text: "Done." }),
+    event("turn.completed", {}),
+  ];
+  const facets = {
+    replace: [{ id: "records", summarize: () => ({ content: "2 records updated" }) }],
+  };
+  const rowText = async (agentSignals: Parameters<typeof MessageTimeline>[0]["agentSignals"]) => {
+    const view = await renderComponent(
+      <MessageTimeline events={events} facets={facets} agentSignals={agentSignals} />,
+    );
+    try {
+      return view.container.textContent ?? "";
+    } finally {
+      await view.unmount();
+    }
+  };
+  expect(await rowText(undefined)).toContain("2 records updated");
+  expect(await rowText({ goal: false, agents: false, commands: false })).toContain(
+    "2 records updated",
+  );
+  expect(await rowText({ turnDetail: false })).not.toContain("2 records updated");
+  expect(await rowText(false)).not.toContain("2 records updated");
+});
+
+test("an ID in what the event says goes with its label, never leaving it dangling", async () => {
+  const withId = {
+    summary: "Ticket assigned to you",
+    automation: {
+      name: "Ticket assigned to you",
+      eventSummaries: [
+        "T-4907 Refund request. Organisation: 3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c.",
+      ],
+      eventCount: 1,
+    },
+  };
+  const view = await renderComponent(
+    <MessageTimeline events={automationRun(withId, "Contoso wants a refund.")} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Ticket assigned to you: T-4907 Refund request.");
+    expect(text).not.toContain("Organisation");
+    expect(text).not.toContain("3f2b8c1e");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function voiceEvents(): SessionEvent[] {
+  return labScenarios().find((scenario) => scenario.id === "voice")!.events;
+}
+
+test("a message spoken in a voice call carries the voice marker, and a typed one does not", async () => {
+  const typed = subSession("human");
+  const view = await renderComponent(<MessageTimeline events={[...voiceEvents()]} />);
+  const plain = await renderComponent(<MessageTimeline events={typed} />);
+  try {
+    const markers = [...view.container.querySelectorAll("[data-testid='user-message-voice']")];
+    expect(markers.map((marker) => marker.textContent)).toEqual(["Voice request", "Voice handoff"]);
+    expect(plain.container.querySelector("[data-testid='user-message-voice']")).toBeNull();
+    expect(plain.container.querySelector("[data-testid='user-message-voice-context']")).toBeNull();
+
+    // The context the call sent stays closed until asked for.
+    const contexts = view.container.querySelectorAll("[data-testid='user-message-voice-context']");
+    expect(contexts).toHaveLength(2);
+    expect(view.container.textContent).not.toContain("did the export run last night?");
+    const toggle = contexts[0]!.querySelector("button")!;
+    expect(toggle.textContent).toBe("Context sent to agent");
+    await act(async () => toggle.click());
+    expect(contexts[0]!.textContent).toContain("did the export run last night?");
+    // Each message's context opens on its own.
+    expect(contexts[1]!.textContent).not.toContain("send the row count");
+  } finally {
+    await view.unmount();
+    await plain.unmount();
+  }
+});
+
+test("the voice marker reads in the host's language", async () => {
+  const view = await renderComponent(
+    <OpenGeniMessagesProvider
+      locale="nb"
+      messages={{
+        "messageTimeline.voiceRequest": "Taleforespørsel",
+        "messageTimeline.voiceHandoff": "Taleoverlevering",
+        "messageTimeline.voiceContextSent": "Kontekst sendt til agenten",
+      }}
+    >
+      <MessageTimeline events={[...voiceEvents()]} />
+    </OpenGeniMessagesProvider>,
+  );
+  try {
+    const markers = [...view.container.querySelectorAll("[data-testid='user-message-voice']")];
+    expect(markers.map((marker) => marker.textContent)).toEqual([
+      "Taleforespørsel",
+      "Taleoverlevering",
+    ]);
+    expect(view.container.textContent).toContain("Kontekst sendt til agenten");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function failedCommandTurn(): SessionEvent[] {
+  sequence = 0;
+  return [
+    event("user.message", { text: "Find the estimate." }, null),
+    event("turn.started", {}),
+    event("agent.toolCall.created", {
+      id: "c1",
+      name: "exec_command",
+      arguments: { cmd: "rg -n estimate .opengeni/skills" },
+    }),
+    event("agent.toolCall.output", {
+      id: "c1",
+      output:
+        "Process exited with code 2\nOutput:\nrg: .opengeni/skills: No such file or directory",
+    }),
+    event("agent.message.completed", { messageId: "m1", phase: "final_answer", text: "Found it." }),
+    event("turn.completed", {}),
+  ];
+}
+
+test("a host's plain tool details reach the timeline's rows", async () => {
+  // The host asks for plain details; a failed command then reads as failed,
+  // without its command, its output or its exit code.
+  const plain = await renderComponent(
+    <MessageTimeline events={failedCommandTurn()} toolDetails="plain" />,
+  );
+  const full = await renderComponent(<MessageTimeline events={failedCommandTurn()} />);
+  try {
+    await pressLabelled(plain.container, /Worked for|Running a command|Ran a command/);
+    const text = plain.container.textContent ?? "";
+    expect(text).toContain("Running a command");
+    expect(text).toContain("failed");
+    expect(text).not.toContain(".opengeni");
+    expect(text).not.toContain("exit 2");
+    await pressLabelled(full.container, /Worked for|Running|Searching|Ran/);
+    expect(full.container.textContent).toContain("exit 2");
+  } finally {
+    await plain.unmount();
+    await full.unmount();
+  }
+});
+
+test("a message sent with only attachments shows them, not the stand-in text", async () => {
+  sequence = 0;
+  const events = [
+    event(
+      "user.message",
+      {
+        text: "(see attached context)",
+        resources: [{ kind: "file", fileId: "f1", name: "capture.m4a", mimeType: "audio/mp4" }],
+      },
+      null,
+    ),
+    event("user.message", { text: "(see attached context)" }, null),
+  ];
+  const view = await renderComponent(
+    <MessageTimeline events={events} renderUserAttachments={() => <p>attachment</p>} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("attachment");
+    // The message without attachments keeps its words.
+    expect(text.split("(see attached context)").length - 1).toBe(1);
   } finally {
     await view.unmount();
   }

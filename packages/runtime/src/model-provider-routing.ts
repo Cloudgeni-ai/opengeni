@@ -1,9 +1,15 @@
-import { isDirectModelId } from "@opengeni/contracts";
+import {
+  isDirectModelId,
+  REASONING_EFFORT_LEVELS,
+  type ReasoningEffort,
+} from "@opengeni/contracts";
 import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
 import {
+  BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
+  organizationCompatibleConnectionIdOf,
   resolveModelProvider,
 } from "@opengeni/config";
 import {
@@ -23,9 +29,17 @@ import OpenAI, { APIError } from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
+  opaqueReasoningFingerprint,
+  rejectedOpaqueReasoningFilter,
+  rememberRefusedOpaqueReasoning,
+} from "./opaque-reasoning-replay";
+import {
   chatRouteHoistsSystemMessages,
   projectHistoryForProvider,
   responsesRouteDeclaresAdditionalTools,
+  responsesRouteHoistsSystemMessages,
+  withArtifactOrigin,
+  withToolCallArtifactOrigin,
 } from "./provider-history-adapter";
 import {
   appendChatReasoningDetails,
@@ -37,7 +51,7 @@ import {
   type ChatReasoning,
 } from "./chat-reasoning";
 import { instrumentedModelFetch } from "./model-provider-client";
-import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex";
+import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
@@ -51,6 +65,7 @@ import {
 import { buildProviderClient } from "./model-provider-client";
 import {
   CodexSubscriptionUnavailableError,
+  IncompleteChatCompletionError,
   UnknownModelFinishReasonError,
   XaiSubscriptionUnavailableError,
 } from "./model-provider-errors";
@@ -71,12 +86,76 @@ function chatCompletionFinishReason(value: unknown): unknown {
     : undefined;
 }
 
-function chatRequest(request: ModelRequest, modelId: string): ModelRequest {
+/**
+ * The reasoning levels a model on a workspace's or organization's own
+ * OpenAI-compatible endpoint declares. Its requests carry only one of them,
+ * and no reasoning at all when it declares none: such an endpoint may refuse
+ * a parameter its model does not take.
+ */
+export type DeclaredModelReasoning = {
+  runnable: boolean;
+  efforts: readonly ReasoningEffort[];
+  defaultEffort: ReasoningEffort | null;
+};
+
+const EFFORT_RANK = new Map<string, number>(
+  REASONING_EFFORT_LEVELS.map((level, index) => [level, index]),
+);
+
+/** The declared level to send for a requested one: itself, the nearest below, or the default. */
+export function declaredReasoningEffort(
+  declared: DeclaredModelReasoning,
+  requested: ReasoningEffort,
+): ReasoningEffort | null {
+  if (!declared.runnable || declared.efforts.length === 0) return null;
+  if (declared.efforts.includes(requested)) return requested;
+  const ceiling = EFFORT_RANK.get(requested) ?? -1;
+  const below = declared.efforts.filter((effort) => (EFFORT_RANK.get(effort) ?? 0) <= ceiling);
+  return (
+    below.at(-1) ??
+    (declared.defaultEffort && declared.efforts.includes(declared.defaultEffort)
+      ? declared.defaultEffort
+      : declared.efforts[0]!)
+  );
+}
+
+/** Keep a request's reasoning to what the model declares (see {@link DeclaredModelReasoning}). */
+export function withDeclaredReasoning(
+  request: ModelRequest,
+  declared: DeclaredModelReasoning | undefined,
+): ModelRequest {
+  const reasoning = request.modelSettings?.reasoning;
+  if (!declared || !reasoning) return request;
+  const requested = reasoning.effort;
+  const effort =
+    typeof requested === "string" && EFFORT_RANK.has(requested)
+      ? declaredReasoningEffort(declared, requested as ReasoningEffort)
+      : null;
+  if (effort === null) {
+    const { reasoning: _reasoning, ...modelSettings } = request.modelSettings;
+    return { ...request, modelSettings };
+  }
+  return effort === requested
+    ? request
+    : {
+        ...request,
+        modelSettings: { ...request.modelSettings, reasoning: { ...reasoning, effort } },
+      };
+}
+
+function chatRequest(
+  request: ModelRequest,
+  modelId: string,
+  declaredReasoning?: DeclaredModelReasoning,
+  artifactScope?: string,
+): ModelRequest {
+  request = withDeclaredReasoning(request, declaredReasoning);
   const input =
     typeof request.input === "string"
       ? request.input
       : (projectHistoryForProvider(request.input, "chat", {
           hoistsSystemMessages: chatRouteHoistsSystemMessages(modelId),
+          ...(artifactScope !== undefined ? { artifactScope } : {}),
         }) as ModelRequest["input"]);
   return projectChatReasoning(
     projectChatToolImages(input === request.input ? request : { ...request, input }),
@@ -117,12 +196,38 @@ function withOpperReportedCost<T extends { providerData?: Record<string, any> | 
 }
 
 function chatInputTokenDetails(usage: unknown): Record<string, unknown> | undefined {
-  const details = (usage as { prompt_tokens_details?: unknown } | undefined)?.prompt_tokens_details;
+  const raw = usage as
+    | {
+        prompt_tokens_details?: unknown;
+        cache_read_input_tokens?: unknown;
+        cache_creation_input_tokens?: unknown;
+        prompt_cache_hit_tokens?: unknown;
+      }
+    | undefined;
+  const reported =
+    raw?.prompt_tokens_details &&
+    typeof raw.prompt_tokens_details === "object" &&
+    !Array.isArray(raw.prompt_tokens_details)
+      ? (raw.prompt_tokens_details as Record<string, unknown>)
+      : undefined;
+  // Compatible servers that front Claude or DeepSeek can report cache reads
+  // only in their native top-level fields (both counted inside prompt_tokens).
+  const cacheRead = modelUsageTokenCountOrNull(
+    raw?.cache_read_input_tokens ?? raw?.prompt_cache_hit_tokens,
+  );
+  const cacheWrite = modelUsageTokenCountOrNull(raw?.cache_creation_input_tokens);
+  if (cacheRead === null && cacheWrite === null) return reported;
+  const details: Record<string, unknown> = { ...reported };
+  // A server that zero-fills the OpenAI field keeps its native count.
+  const larger = (native: number | null, current: unknown) => {
+    const known = modelUsageTokenCountOrNull(current);
+    return native !== null && (known === null || native > known);
+  };
+  if (larger(cacheRead, details.cached_tokens)) details.cached_tokens = cacheRead;
+  if (larger(cacheWrite, details.cache_write_tokens)) details.cache_write_tokens = cacheWrite;
   // The SDK projects only cached_tokens, dropping cache writes and other input
   // details. Keep the provider evidence separate from the SDK's numeric schema.
-  return details && typeof details === "object" && !Array.isArray(details)
-    ? (details as Record<string, unknown>)
-    : undefined;
+  return Object.keys(details).length > 0 ? details : reported;
 }
 
 function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<string, number> {
@@ -138,25 +243,62 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
 /** Reject ambiguous completion before the SDK can commit output or execute tools. */
 export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   private readonly modelId: string;
+  private readonly declaredReasoning: DeclaredModelReasoning | undefined;
+  /**
+   * The serving provider's id. Tool calls carrying that provider's own fields
+   * record it, so only this provider receives those fields again.
+   */
+  private readonly artifactScope: string | undefined;
 
-  constructor(...args: ConstructorParameters<typeof OpenAIChatCompletionsModel>) {
-    super(...args);
-    this.modelId = args[1];
+  constructor(
+    client: ConstructorParameters<typeof OpenAIChatCompletionsModel>[0],
+    model: ConstructorParameters<typeof OpenAIChatCompletionsModel>[1],
+    declaredReasoning?: DeclaredModelReasoning,
+    artifactScope?: string,
+  ) {
+    super(client, model);
+    this.modelId = model;
+    this.declaredReasoning = declaredReasoning;
+    this.artifactScope = artifactScope;
+  }
+
+  private request(request: ModelRequest): ModelRequest {
+    return chatRequest(request, this.modelId, this.declaredReasoning, this.artifactScope);
+  }
+
+  private withToolCallOrigins<T>(output: T[]): T[] {
+    const scope = this.artifactScope;
+    if (scope === undefined) return output;
+    let changed = false;
+    const tagged = output.map((item) => {
+      const next = withToolCallArtifactOrigin(item, scope);
+      changed ||= next !== item;
+      return next;
+    });
+    return changed ? tagged : output;
   }
 
   override async getResponse(request: ModelRequest): Promise<ModelResponse> {
-    const response = await super.getResponse(chatRequest(request, this.modelId));
+    const response = await super.getResponse(this.request(request));
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
       throw new UnknownModelFinishReasonError();
     }
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
-    if (inputTokensDetails)
+    if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
+      // Telemetry reads this evidence; keep a native cache count the
+      // provider reported outside prompt_tokens_details.
+      if (response.providerData?.usage)
+        response.providerData = {
+          ...response.providerData,
+          usage: { ...response.providerData.usage, prompt_tokens_details: inputTokensDetails },
+        };
+    }
     return withOpperReportedCost(
       {
         ...response,
         output: withChatReasoning(
-          response.output,
+          this.withToolCallOrigins(response.output),
           chatReasoning(primaryChatChoice(response.providerData)?.message),
           chatReasoningDetails(primaryChatChoice(response.providerData)?.message),
         ),
@@ -171,7 +313,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     let reasoningDetails: Record<string, unknown>[] | undefined;
     let reportedCostUsd: string | undefined;
     let inputTokensDetails: Record<string, unknown> | undefined;
-    for await (const event of super.getStreamedResponse(chatRequest(request, this.modelId))) {
+    for await (const event of super.getStreamedResponse(this.request(request))) {
       if (event.type === "model") {
         const rawUsage = (event.event as { usage?: unknown } | undefined)?.usage;
         // Mirror the SDK's last non-null usage snapshot, not a sum of chunks.
@@ -192,9 +334,22 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
             text: (reasoning?.text ?? "") + delta.text,
           };
       }
-      if (event.type === "response_done" && isUnknownFinishReason(finishReason)) {
-        throw new UnknownModelFinishReasonError();
+      if (event.type === "response_done") {
+        // OpenAI may swallow AbortError and let the SDK synthesize completion.
+        // Intentional cancellation retains its caller-owned reason, not a
+        // misleading provider failure (the Runner handles AbortError itself).
+        request.signal?.throwIfAborted();
+        // The SDK emits response_done even when the iterator simply ends.
+        // Require the primary choice's terminal evidence before releasing
+        // assembled tool calls or treating partial text as a complete answer.
+        if (typeof finishReason !== "string" || !finishReason.trim()) {
+          throw new IncompleteChatCompletionError();
+        }
+        if (isUnknownFinishReason(finishReason)) throw new UnknownModelFinishReasonError();
       }
+      // An output-limit stop carries the Responses `incomplete` shape, as the
+      // Claude adapter's does, so the run can tell it from a finished response.
+      const outputLimited = finishReason === "length";
       yield event.type === "response_done"
         ? {
             ...event,
@@ -207,16 +362,32 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
                         ...event.response.usage,
                         inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails),
                       },
-                      // Match non-streaming Chat's providerData.usage evidence so
-                      // telemetry retains invalid-field diagnostics and unknowns
-                      // rather than mistaking SDK sanitization for provider zero.
+                    }
+                  : {}),
+                ...(inputTokensDetails || outputLimited
+                  ? {
                       providerData: {
                         ...event.response.providerData,
-                        usage: { prompt_tokens_details: inputTokensDetails },
+                        // Match non-streaming Chat's providerData.usage evidence so
+                        // telemetry retains invalid-field diagnostics and unknowns
+                        // rather than mistaking SDK sanitization for provider zero.
+                        ...(inputTokensDetails
+                          ? { usage: { prompt_tokens_details: inputTokensDetails } }
+                          : {}),
+                        ...(outputLimited
+                          ? {
+                              status: "incomplete",
+                              incomplete_details: { reason: "max_output_tokens" },
+                            }
+                          : {}),
                       },
                     }
                   : {}),
-                output: withChatReasoning(event.response.output, reasoning, reasoningDetails),
+                output: withChatReasoning(
+                  this.withToolCallOrigins(event.response.output),
+                  reasoning,
+                  reasoningDetails,
+                ),
               },
               reportedCostUsd,
             ),
@@ -226,13 +397,100 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   }
 }
 
+function hasNativeOpaqueReasoning(item: unknown): item is Record<string, unknown> {
+  if (!item || typeof item !== "object") return false;
+  const record = item as Record<string, unknown>;
+  if (record.type !== "reasoning") return false;
+  const metadata =
+    record.providerData && typeof record.providerData === "object"
+      ? (record.providerData as Record<string, unknown>)
+      : undefined;
+  return [
+    record.encrypted_content,
+    record.encryptedContent,
+    metadata?.encrypted_content,
+    metadata?.encryptedContent,
+  ].some((value) => typeof value === "string" && value.length > 0);
+}
+
 export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
+  /** Opaque reasoning the last built request sent natively to this provider. */
+  private lastNativeOpaqueArtifacts: Record<string, unknown>[] = [];
+  /** See responsesRouteHoistsSystemMessages. */
+  private readonly hoistsSystemMessages: boolean;
+
   constructor(
     client: OpenAI,
     model: string,
     protected readonly provider: ResolvedModelProvider,
+    private readonly declaredReasoning?: DeclaredModelReasoning,
   ) {
     super(client, model);
+    this.hoistsSystemMessages = responsesRouteHoistsSystemMessages(provider.kind, model);
+  }
+
+  /**
+   * Opaque reasoning can be decrypted only by the provider that issued it.
+   * Record that provider on each such output item so a later request to any
+   * other provider replays it as readable text (see projectHistoryForProvider).
+   */
+  private withArtifactOrigins<T extends { output: unknown[] }>(response: T): T {
+    let changed = false;
+    const output = response.output.map((item) => {
+      const tagged = withArtifactOrigin(item, this.provider.id);
+      changed ||= tagged !== item;
+      return tagged;
+    });
+    return changed ? { ...response, output } : response;
+  }
+
+  /**
+   * A provider refused ciphertext the request carried (for example opaque
+   * reasoning another provider issued before origins were recorded). Remember
+   * those items as unreadable for this provider so the retry, and every later
+   * request in this process, sends their readable text instead. Codex has its
+   * own account-aware recovery and keeps it.
+   */
+  private refusedNativeArtifacts(error: unknown): boolean {
+    if (this.provider.kind === "codex-subscription") return false;
+    if (!classifyEncryptedArtifactRejection(error)) return false;
+    const sent = this.lastNativeOpaqueArtifacts;
+    if (sent.length === 0) return false;
+    rememberRefusedOpaqueReasoning(this.provider.id, sent.map(opaqueReasoningFingerprint));
+    this.lastNativeOpaqueArtifacts = [];
+    return true;
+  }
+
+  override async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    let response: ModelResponse;
+    try {
+      response = await super.getResponse(request);
+    } catch (error) {
+      if (!this.refusedNativeArtifacts(error)) throw error;
+      response = await super.getResponse(request);
+    }
+    return this.withArtifactOrigins(response);
+  }
+
+  override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
+    for (let attempt = 0; ; attempt += 1) {
+      let started = false;
+      try {
+        for await (const event of this.preemptibleStream(request)) {
+          started = true;
+          if (event.type !== "response_done") {
+            yield event;
+            continue;
+          }
+          const response = this.withArtifactOrigins(event.response);
+          yield response === event.response ? event : { ...event, response };
+        }
+        return;
+      } catch (error) {
+        // Only a request refused before any output is resent.
+        if (started || attempt > 0 || !this.refusedNativeArtifacts(error)) throw error;
+      }
+    }
   }
 
   /**
@@ -241,7 +499,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
    * (`response.output_item.done`) instead of failing the request. Usage is
    * unknown: Responses reports it only on the terminal event.
    */
-  override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
+  private async *preemptibleStream(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let responseId: string | undefined;
     const completed: unknown[] = [];
     try {
@@ -360,12 +618,20 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     const startedAt = performance.now();
     let outcome: "completed" | "failed" = "completed";
     try {
+      request = withDeclaredReasoning(request, this.declaredReasoning);
+      const scope = this.provider.id;
+      const isRejectedArtifact = rejectedOpaqueReasoningFilter(scope);
       const input =
         typeof request.input === "string"
           ? request.input
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
+              ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
+              artifactScope: scope,
+              ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);
+      this.lastNativeOpaqueArtifacts =
+        typeof input === "string" ? [] : (input as unknown[]).filter(hasNativeOpaqueReasoning);
       return super._buildResponsesCreateRequest(
         input === request.input ? request : { ...request, input },
         stream,
@@ -390,6 +656,7 @@ export function buildModelInstance(
   client: OpenAI,
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
+  declaredReasoning?: DeclaredModelReasoning,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
@@ -398,8 +665,23 @@ export function buildModelInstance(
       instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
     );
   return provider.api === "chat"
-    ? new OpenGeniChatCompletionsModel(client, modelId)
-    : new OpenGeniResponsesModel(client, modelId, provider);
+    ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
+    : new OpenGeniResponsesModel(client, modelId, provider, declaredReasoning);
+}
+
+/**
+ * A workspace's or organization's own OpenAI-compatible endpoint, and Bedrock's
+ * Chat Completions route, send only the reasoning their model declares.
+ */
+function declaredReasoningFor(
+  provider: ResolvedModelProvider,
+  configured: ConfiguredModel,
+): DeclaredModelReasoning | undefined {
+  return provider.kind === "direct-compatible-workspace" ||
+    provider.kind === "direct-compatible-organization" ||
+    (provider.bedrock && provider.api === "chat")
+    ? configured.capabilities.reasoning
+    : undefined;
 }
 
 /**
@@ -441,6 +723,7 @@ export function resolveTurnModel(
       client,
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
+      declaredReasoningFor(resolved.provider, resolved.model),
     ),
     configured: resolved.model,
   };
@@ -487,7 +770,9 @@ export class MultiProviderModelProvider implements ModelProvider {
    * this to call the provider directly instead of the runner-facing
    * `Model.getResponse()`, which requires an active trace.
    */
-  resolveBinding(modelName?: string): ModelProviderBinding {
+  resolveBinding(requestedModel?: string): ModelProviderBinding {
+    // An omitted name is the deployment default, routed and guarded like any other.
+    const modelName = requestedModel || this.settings.openaiModel;
     if (modelName) {
       const resolved = resolveTurnModel(
         settingsForRunScopedModelResolution(this.settings, modelName),
@@ -514,6 +799,10 @@ export class MultiProviderModelProvider implements ModelProvider {
         ) {
           throw new XaiSubscriptionUnavailableError(modelName);
         }
+        // A `bedrock/` model never runs on the built-in OpenAI or Azure client.
+        if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX) && resolved.provider.builtin) {
+          throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+        }
         return {
           provider: resolved.provider,
           client: resolved.client,
@@ -539,9 +828,17 @@ export class MultiProviderModelProvider implements ModelProvider {
       if (modelName.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) {
         throw new XaiSubscriptionUnavailableError(modelName);
       }
+      // Bedrock is off or no longer offers the model: never fall back to the
+      // default provider, which would send the prompt to another host.
+      if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
+        throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+      }
     }
-    if (modelName && isDirectModelId(modelName)) {
-      throw new Error("The selected OpenAI or Azure OpenAI connection is unavailable");
+    if (
+      modelName &&
+      (isDirectModelId(modelName) || organizationCompatibleConnectionIdOf(modelName) !== null)
+    ) {
+      throw new Error("The selected model connection is unavailable");
     }
     // Preserve the legacy unlisted-model fallback, but bind it through the same
     // typed request-policy model as every configured Responses call. This keeps
@@ -549,7 +846,7 @@ export class MultiProviderModelProvider implements ModelProvider {
     // JSON parse/stringify transport wrapper on the fallback path.
     const builtin = configuredProviders(this.settings)[0];
     if (!builtin) throw new Error("Built-in model provider is unavailable");
-    const modelId = modelName ?? this.settings.openaiModel;
+    const modelId = modelName;
     const residency = builtinModelResidency(this.settings, modelId);
     if (!modelRouteMeetsResidencyRequirement(this.settings, residency)) {
       throw new InferenceRegionRestrictedError(modelId);

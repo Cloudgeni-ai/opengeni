@@ -1,4 +1,3 @@
-import { ArchiveConfirmationProvider } from "@opengeni/react/app/lib/archive-session";
 import { SiteToolConsentProvider } from "@opengeni/react/app/lib/site-tool-consent";
 import { AppContext } from "@opengeni/react/app/app-context";
 import {
@@ -13,14 +12,27 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 // setup. Everything below the workspace shell consumes the state through
 // `useAppContext`.
 import { DESKTOP_APP_RETURN_PATH } from "@opengeni/contracts";
+import { onConsoleHost, socialProvidersForHost } from "@/lib/console-route";
+import {
+  consoleSignInReturnFor,
+  consoleSignInStartUrl,
+  readConsoleSignInMemory,
+  rememberConsoleSignInStarted,
+} from "@/lib/console-sign-in";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
-import { Outlet, useRouterState } from "@tanstack/react-router";
+import {
+  leaveOnboardingPathWithoutPage,
+  useLeaveSignInPathWithoutPage,
+} from "@/lib/onboarding-return";
+import type { OnboardingDestination } from "@/components/onboarding/developer-setup-step";
+import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { CheckIcon, LockIcon } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
+  apiBaseUrl,
   clearStoredAccessKey,
   configureManagedActorEpoch,
   createOpenGeniClient,
@@ -36,6 +48,7 @@ import {
   signUpEmail,
   signUpPasskey,
   startManagedSocialSignIn,
+  subscribeSignInLost,
 } from "@/api";
 import { LoadingPanel, ProblemPanel, WaitingPanel } from "@opengeni/react/app/components/common";
 import { DesktopSignedOutRecovery } from "@/components/desktop/desktop-signed-out";
@@ -45,8 +58,10 @@ import { SecureContextWarning } from "@/components/secure-context-warning";
 import type { SignedOutPitch } from "@/components/signed-out-page";
 import { Button } from "@opengeni/react/ui/button";
 import { SignInCallbackNotice } from "@/components/sign-in-callback-notice";
+import { RouteRecoveryNotice } from "@/components/route-recovery-notice";
 import { NativeSignInProvider } from "@/lib/native-sign-in-context";
 import { PersonalSecurityProvider } from "@/lib/personal-security-context";
+import { renderedRoutePathname } from "@/lib/rendered-route-pathname";
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";
 import { Toaster } from "@opengeni/react/app/components/toaster";
@@ -68,10 +83,35 @@ export {
   preserveSlackLinkForManagedAuth,
   type SlackLinkPreparePhase,
 } from "@opengeni/react/app/app-state";
+import { desktopCapability } from "@opengeni/react/app/lib/desktop";
+import { passkeysNeedBrowser } from "@/lib/passkeys";
+import { AppearanceAccountSync } from "@/lib/appearance-account-sync";
 
 const AnalyticsManager = lazy(() =>
   import("@/components/analytics-consent").then((module) => ({
     default: module.AnalyticsManager,
+  })),
+);
+// Only the desktop app has a dictation shortcut, so other pages never load it.
+const DesktopDictationRoot = lazy(() =>
+  import("@/components/desktop/dictation-host").then((module) => ({
+    default: module.DesktopDictationRoot,
+  })),
+);
+
+// Loaded right after the shell renders, off the eager graph. Until it mounts,
+// a sign-out with recordings still uploading discards them without asking.
+const SignOutRecordingsDialog = lazy(() =>
+  import("@/components/sign-out-recordings-dialog").then((module) => ({
+    default: module.SignOutRecordingsDialog,
+  })),
+);
+
+// Loaded right after the shell renders, off the eager graph. A refusal that
+// arrives before it mounts is shown as the plain error it is.
+const AdminStepUpDialog = lazy(() =>
+  import("@/components/admin-step-up-dialog").then((module) => ({
+    default: module.AdminStepUpDialog,
   })),
 );
 
@@ -91,6 +131,23 @@ const ManagedAuthPanel = lazy(() =>
     default: module.ManagedAuthPanel,
   })),
 );
+
+const ConsoleSignedOutPanel = lazy(() =>
+  import("@/components/console-signed-out-panel").then((module) => ({
+    default: module.ConsoleSignedOutPanel,
+  })),
+);
+
+/** Console's sign-in handoff: on to the app host's sign-in, back to this page. */
+function startConsoleSignIn(): void {
+  rememberConsoleSignInStarted();
+  window.location.assign(
+    consoleSignInStartUrl(
+      apiBaseUrl,
+      consoleSignInReturnFor(window.location.pathname, window.location.search),
+    ),
+  );
+}
 
 const SignedOutPage = lazy(() =>
   import("@/components/signed-out-page").then((module) => ({
@@ -155,6 +212,7 @@ const webAppStateHost: AppStateHost = {
   startManagedSocialSignIn,
   signInPasskey,
   signUpPasskey,
+  subscribeSignInLost,
   configureManagedActorEpoch,
   getStoredAccessKey,
   setStoredAccessKey,
@@ -166,9 +224,10 @@ const webAppStateHost: AppStateHost = {
 };
 
 export function RootRouteComponent() {
-  const pathname = useRouterState({
-    select: (state) => state.location.pathname,
-  });
+  // Providers wrap the rendered page, so they follow the rendered route.
+  const pathname = useRouterState({ select: renderedRoutePathname });
+  // Analytics reports the address the person is on, not the route still shown.
+  const locationPathname = useRouterState({ select: (state) => state.location.pathname });
   const hasSearchParameters = useRouterState({
     select: (state) => Object.keys(state.location.search).length > 0,
   });
@@ -180,7 +239,9 @@ export function RootRouteComponent() {
       /^\/native-sign-in\/?$/.test(state.location.pathname) &&
       new URLSearchParams(state.location.searchStr).get("platform") === "office"
         ? "excel"
-        : "product",
+        : onConsoleHost() || /^\/console-sign-in\/?$/.test(state.location.pathname)
+          ? "console"
+          : "general",
   });
   // Public surfaces render ahead of auth/config gates. `/reset-password` and
   // shared chats (`/share/<id>`) are always public; DEV visual harnesses are public and need no session.
@@ -189,10 +250,14 @@ export function RootRouteComponent() {
     (pathname === "/dev/composer-chrome" ||
       pathname === "/dev/composer-stack" ||
       pathname === "/dev/onboarding" ||
+      pathname === "/dev/connect-return" ||
+      pathname === "/dev/own-subscription-plan" ||
+      pathname === "/dev/subscription-plans" ||
       pathname === "/dev/session-timeline" ||
       pathname === "/dev/ui-kit");
   const isPublicAuthRoute =
     pathname === "/reset-password" ||
+    pathname === "/account-deletion-requested" ||
     pathname.startsWith("/share/") ||
     pathname === "/setup-account" ||
     pathname === "/account-auth" ||
@@ -234,6 +299,7 @@ export function RootRouteComponent() {
     revalidatePrincipalAccess,
     defaultWorkspaceId,
     slackLinkContinuationWorkspaceId,
+    slackLinkLinkedWorkspaceId,
     routedWorkspace,
     creditRequired,
     setCreditRequired,
@@ -243,6 +309,21 @@ export function RootRouteComponent() {
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
   );
+  const router = useRouter();
+  // Sign-in shows on whatever path a signed-out visitor opened. Once signed
+  // in, leave a path that has no page (a `/sign-in` link would otherwise end
+  // on Page not found); deep links and sign-in handoffs have pages and stay.
+  useLeaveSignInPathWithoutPage(router, {
+    signedOut: managedAuthRequired && !isPublicAuthRoute && authSession === null,
+    signedIn: managedAuthRequired && !isPublicAuthRoute && Boolean(authSession),
+  });
+  // Onboarding shows on whatever path a signed-out visitor opened. Without a
+  // destination of its own it finishes in place, so leave a path that has no
+  // page first (a `/sign-in` link would otherwise end on Page not found).
+  const finishOrganizationOnboarding = async (destination?: OnboardingDestination) => {
+    if (!destination) await leaveOnboardingPathWithoutPage(router);
+    await completeOrganizationOnboarding(destination);
+  };
   // "Add AI agents to my product" left its developer setup step unfinished
   // (reload, closed tab, another device): show it again until it is done.
   const [developerSetupRevision, setDeveloperSetupRevision] = useState(0);
@@ -314,6 +395,11 @@ export function RootRouteComponent() {
                     onSubmit={async (_mode, input) => await handleManagedSessionSetSignup(input)}
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
+                    heedeo={
+                      clientConfig?.auth.mode === "managedSession"
+                        ? clientConfig.auth.heedeo
+                        : undefined
+                    }
                     signupChallengeSiteKey={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.signupChallengeSiteKey
@@ -321,6 +407,45 @@ export function RootRouteComponent() {
                     }
                   />
                 ) : undefined
+              }
+            />
+          ) : onConsoleHost() && !organizationInvitationContinuation ? (
+            // Console's own host signs in with the person's Opengeni account
+            // on the app host; its own email and Google sign-in stay below.
+            <ConsoleSignedOutPanel
+              search={window.location.search}
+              {...readConsoleSignInMemory()}
+              onContinue={startConsoleSignIn}
+              fallback={
+                <ManagedAuthPanel
+                  presentation="embedded"
+                  search={window.location.search}
+                  onSubmit={handleManagedAuth}
+                  emailVerificationRequired={managedEmailVerificationRequired}
+                  newSignupsEnabled={managedNewSignupsEnabled}
+                  heedeo={
+                    clientConfig?.auth.mode === "managedSession"
+                      ? clientConfig.auth.heedeo
+                      : undefined
+                  }
+                  signupChallengeSiteKey={
+                    clientConfig?.auth.mode === "managedSession"
+                      ? clientConfig.auth.signupChallengeSiteKey
+                      : undefined
+                  }
+                  signInChallengeRequired={
+                    clientConfig?.auth.mode === "managedSession" &&
+                    clientConfig.auth.signInChallengeRequired === true
+                  }
+                  socialProviders={socialProvidersForHost(
+                    window.location.hostname,
+                    managedSocialProviders,
+                  )}
+                  onSocialSubmit={handleManagedSocialAuth}
+                  passkeySignIn={managedPasskeySignIn && !passkeysNeedBrowser()}
+                  passkeySignUp={managedPasskeySignUp && !passkeysNeedBrowser()}
+                  onPasskeySubmit={handleManagedPasskeyAuth}
+                />
               }
             />
           ) : (
@@ -332,22 +457,33 @@ export function RootRouteComponent() {
               onSubmit={handleManagedAuth}
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
+              heedeo={
+                clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
+              }
               signupChallengeSiteKey={
                 clientConfig?.auth.mode === "managedSession"
                   ? clientConfig.auth.signupChallengeSiteKey
                   : undefined
               }
-              socialProviders={managedSocialProviders}
+              signInChallengeRequired={
+                clientConfig?.auth.mode === "managedSession" &&
+                clientConfig.auth.signInChallengeRequired === true
+              }
+              socialProviders={socialProvidersForHost(
+                window.location.hostname,
+                managedSocialProviders,
+              )}
               onSocialSubmit={handleManagedSocialAuth}
-              passkeySignIn={managedPasskeySignIn}
-              passkeySignUp={managedPasskeySignUp}
+              // Passkey prompts can't open inside the desktop app.
+              passkeySignIn={managedPasskeySignIn && !passkeysNeedBrowser()}
+              passkeySignUp={managedPasskeySignUp && !passkeysNeedBrowser()}
               onPasskeySubmit={handleManagedPasskeyAuth}
             />
           )}
         </SignedOutPage>
       </Suspense>
     </DesktopSignedOutRecovery>
-  ) : /^\/(?:native-sign-in|site-auth\/authorize)\/?$/.test(pathname) &&
+  ) : /^\/(?:native-sign-in|console-sign-in|site-auth\/authorize)\/?$/.test(pathname) &&
     managedAuthRequired &&
     authSession &&
     clientConfig ? (
@@ -408,7 +544,8 @@ export function RootRouteComponent() {
     !accessLoading &&
     accessContext &&
     !defaultWorkspaceId &&
-    !slackLinkContinuationWorkspaceId ? (
+    !slackLinkContinuationWorkspaceId &&
+    !slackLinkLinkedWorkspaceId ? (
     browserAccountsEnabled ? (
       <BrowserAccountsOrganizationOnboardingPanel
         client={client}
@@ -421,7 +558,7 @@ export function RootRouteComponent() {
         activeEmail={authSession?.user.email ?? null}
         activeName={authSession?.user.name ?? null}
         invitation={organizationInvitationContinuation}
-        onComplete={completeOrganizationOnboarding}
+        onComplete={finishOrganizationOnboarding}
       />
     ) : (
       <Suspense fallback={<LoadingPanel />}>
@@ -442,13 +579,13 @@ export function RootRouteComponent() {
             );
           }}
           onSignOut={handleManagedSignOut}
-          onComplete={completeOrganizationOnboarding}
+          onComplete={finishOrganizationOnboarding}
         />
       </Suspense>
     )
   ) : accessLoading || !appContext ? (
     <LoadingPanel />
-  ) : !defaultWorkspaceId && !slackLinkContinuationWorkspaceId ? (
+  ) : !defaultWorkspaceId && !slackLinkContinuationWorkspaceId && !slackLinkLinkedWorkspaceId ? (
     <ProblemPanel
       title="No workspace access"
       description="You don't have access to any workspace yet."
@@ -468,7 +605,7 @@ export function RootRouteComponent() {
           clearPendingDeveloperSetup();
           // Reach the destination before the app's routes return: the home
           // route would otherwise redirect to the landing workspace first.
-          void completeOrganizationOnboarding(destination).finally(() =>
+          void finishOrganizationOnboarding(destination).finally(() =>
             setDeveloperSetupRevision((revision) => revision + 1),
           );
         }}
@@ -476,19 +613,32 @@ export function RootRouteComponent() {
     </Suspense>
   ) : (
     <AppContext.Provider value={appContext}>
-      <ArchiveConfirmationProvider>
-        <SiteToolConsentProvider>
-          <Outlet />
-        </SiteToolConsentProvider>
-        <CreditRequiredGate
-          creditRequired={creditRequired}
-          setCreditRequired={setCreditRequired}
-          accessContext={accessContext}
+      <SiteToolConsentProvider>
+        <Outlet />
+      </SiteToolConsentProvider>
+      {/* A signed-in person's appearance follows them to every device. */}
+      {managedAuthRequired && authSession ? (
+        <AppearanceAccountSync
+          key={authSession.user.id}
+          accountId={authSession.user.id}
+          client={client}
         />
-        {import.meta.env.DEV && import.meta.env.VITE_OPENGENI_ROUTER_DEVTOOLS === "true" ? (
-          <TanStackRouterDevtools position="bottom-right" />
-        ) : null}
-      </ArchiveConfirmationProvider>
+      ) : null}
+      {/* The dictation shortcut works in every app, so it records here, above
+      the workspace pages: switching workspace never stops a dictation. */}
+      {desktopCapability("dictation") ? (
+        <Suspense fallback={null}>
+          <DesktopDictationRoot />
+        </Suspense>
+      ) : null}
+      <CreditRequiredGate
+        creditRequired={creditRequired}
+        setCreditRequired={setCreditRequired}
+        accessContext={accessContext}
+      />
+      {import.meta.env.DEV && import.meta.env.VITE_OPENGENI_ROUTER_DEVTOOLS === "true" ? (
+        <TanStackRouterDevtools position="bottom-right" />
+      ) : null}
     </AppContext.Provider>
   );
 
@@ -506,11 +656,19 @@ export function RootRouteComponent() {
     : keyAuthRequired && !hasAccessKey
       ? null
       : (accessContext?.subjectId ?? undefined);
+  // Their recordings on this device carry their sign-in email, the one key a
+  // browser account's sign-out knows them by.
+  const recorderOwner = managedAuthRequired
+    ? authSession === undefined
+      ? undefined
+      : (authSession?.user.email ?? null)
+    : null;
   const recordSurface = (surface: ReactNode, key?: number) => (
     <ConsoleMeetingRecorderProvider
       key={key}
       workspaceId={routedWorkspace?.id ?? null}
       person={recorderPerson}
+      owner={recorderOwner}
       fallbackWorkspaceId={defaultWorkspaceId}
       client={client}
     >
@@ -546,6 +704,11 @@ export function RootRouteComponent() {
     // main grow past the viewport when a child mis-owned scroll.
     <main data-window-frame className="flex h-dvh max-h-dvh flex-col overflow-hidden bg-bg text-fg">
       <Toaster />
+      <RouteRecoveryNotice ready={accessContext !== null} />
+      <Suspense fallback={null}>
+        <SignOutRecordingsDialog />
+        <AdminStepUpDialog />
+      </Suspense>
       <div ref={mountApiUpdateNotice} className="shrink-0" />
       <SignInCallbackNotice
         userId={authSession?.user.id ?? null}
@@ -573,7 +736,7 @@ export function RootRouteComponent() {
             config={clientConfig.analytics}
             hasSearchParameters={hasSearchParameters}
             isPublicAuthRoute={isPublicAuthRoute}
-            pathname={pathname}
+            pathname={locationPathname}
             search={analyticsSearch}
           />
         </Suspense>

@@ -38,8 +38,18 @@ export { canStartRecording } from "./recorder-state";
 
 export type MeetingRecorder = UseRecorderResult;
 
-/** A recording someone asked for outside the recorder, such as from a desktop call notification. */
-export type MeetingStartRequest = { title: string };
+/**
+ * A recording someone asked for outside the recorder, such as from a desktop
+ * call notification. An empty title leaves the name to Opengeni; `app` marks
+ * a title the app guessed (the call app's name), which a calendar event or
+ * the conversation replaces. `calendarEvent` is the owner's calendar event
+ * the meeting is of, such as one joined from a reminder; it names the meeting.
+ */
+export type MeetingStartRequest = {
+  title: string;
+  titleSource?: "person" | "app";
+  calendarEvent?: { provider: "google" | "microsoft"; id: string };
+};
 
 export type MeetingRecorderStore = {
   get: () => MeetingRecorder | null;
@@ -142,6 +152,7 @@ async function hasLocalRecordings(): Promise<boolean> {
 export function MeetingRecorderProvider({
   workspaceId,
   scope,
+  ownerId,
   client,
   onOpenMeetings,
   onOpenMeeting,
@@ -156,6 +167,12 @@ export function MeetingRecorderProvider({
    * Omit it when the host remounts the provider when the person changes.
    */
   scope?: string | null | undefined;
+  /**
+   * The recording person's key for their recordings on this device, such as
+   * their sign-in email (see `recordingOwnerKey`), so signing them out finds
+   * and removes what is still here. Absent: recordings carry no owner.
+   */
+  ownerId?: string | null | undefined;
   /**
    * The SDK client the recorder uploads with, for a host that mounts this
    * above its routes without an <OpenGeniProvider> there. The provider's
@@ -232,6 +249,7 @@ export function MeetingRecorderProvider({
             key={`${scope ?? ""}:${hostWorkspaceId}`}
             store={store}
             workspaceId={hostWorkspaceId}
+            ownerId={ownerId ?? null}
             client={client}
           />
         </Suspense>
@@ -275,13 +293,44 @@ function useDesktopMeetingRequests(
         // Nobody signed in: a start kept for later would record, for whoever
         // signs in next, a call that may be long over.
         if (latest.current.signedOut) return;
-        // Already recording shows that recording rather than start a second one.
-        if (canStartRecording(recorder?.state)) store.requestStart({ title: request.title });
+        // The call app's name is only a guess at the meeting's; the calendar
+        // event a reminder joined names it.
+        const start: MeetingStartRequest = {
+          title: request.title,
+          titleSource: "app",
+          ...(request.calendarEvent ? { calendarEvent: request.calendarEvent } : {}),
+        };
+        // Already recording shows that recording rather than start a second
+        // one, unless the person chose to switch to recording the next meeting:
+        // this one stops and is kept, then the next starts.
+        if (canStartRecording(recorder?.state)) {
+          store.requestStart(start);
+        } else if (
+          request.replace === true &&
+          recorder &&
+          (recorder.state === "recording" || recorder.state === "paused")
+        ) {
+          // A stop that fails leaves that recording showing its error, and starts nothing.
+          void recorder.stop().then(
+            () => store.requestStart(start),
+            () => undefined,
+          );
+        }
         latest.current.onOpenMeetings?.();
         return;
       }
       const recordingId = recorder?.recordingId ?? null;
       const recordingWorkspaceId = store.workspaceId?.() ?? null;
+      if (request.kind === "open") {
+        // The app's menu: show the meeting this page records, its live transcript.
+        const opened =
+          recordingId && recordingWorkspaceId && capturing(recorder?.state)
+            ? store.openMeeting?.(recordingId, recordingWorkspaceId)
+            : false;
+        if (!opened) latest.current.onOpenMeetings?.();
+        return;
+      }
+      if (request.kind !== "stop") return;
       if (!recorder || (recorder.state !== "recording" && recorder.state !== "paused")) return;
       void recorder.stop().then(() => {
         if (recordingId && recordingWorkspaceId) {
@@ -346,6 +395,42 @@ export function useMeetingRecorderState(): MeetingRecorder["state"] | null {
     () => store?.get()?.state ?? null,
     () => null,
   );
+}
+
+/** A track whose source went away while recording: which, and whether it comes back by itself. */
+export type MeetingRecorderLostTrack = {
+  source: MeetingRecorder["tracks"][number]["source"];
+  lost: NonNullable<MeetingRecorder["tracks"][number]["lost"]>;
+  systemAudioKind: MeetingRecorder["systemAudioKind"];
+};
+
+/**
+ * The first track that records nothing because its source went away, while
+ * recording or paused; null otherwise, or before the capture code loads. For
+ * a sign outside the recorder, such as the tab's title. Doesn't load the
+ * capture code, and re-renders only when it changes.
+ */
+export function useMeetingRecorderLostTrack(): MeetingRecorderLostTrack | null {
+  const store = useContext(MeetingRecorderContext);
+  const key = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    () => {
+      const recorder = store?.get();
+      if (recorder?.state !== "recording" && recorder?.state !== "paused") return null;
+      const track = recorder.tracks.find((item) => item.lost);
+      return track?.lost ? `${track.source}|${track.lost}|${recorder.systemAudioKind ?? ""}` : null;
+    },
+    () => null,
+  );
+  return useMemo(() => {
+    if (!key) return null;
+    const [source, lost, kind] = key.split("|");
+    return {
+      source: source as MeetingRecorderLostTrack["source"],
+      lost: lost as MeetingRecorderLostTrack["lost"],
+      systemAudioKind: (kind || null) as MeetingRecorderLostTrack["systemAudioKind"],
+    };
+  }, [key]);
 }
 
 /**

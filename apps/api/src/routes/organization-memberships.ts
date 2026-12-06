@@ -1,3 +1,4 @@
+import { managedAuthPublicBaseUrls } from "../auth/managed-auth";
 import { signupCreditModelIds } from "@opengeni/config";
 import { ApiHttpError } from "../http/api-error";
 import {
@@ -23,7 +24,11 @@ import {
   ListOrganizationInvitationsPageQuery,
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
+  ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersQuery,
+  ListOrganizationProductUsersResponse,
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
   OrganizationInferenceResidency,
   OrganizationInvitation,
   OrganizationUserSetupDelivery,
@@ -34,6 +39,7 @@ import {
   OrganizationSummary,
   OrganizationWorkspaceAccess,
   OrganizationWorkspaceAccessMember,
+  OrganizationWorkspaceAccessQuery,
   PutOrganizationWorkspaceMemberRequest,
   RevokeOrganizationInvitationRequest,
   RetryOrganizationUserSetupDeliveryRequest,
@@ -57,19 +63,26 @@ import {
   requireAccessContext,
   organizationMembershipHttpStatus,
   requireCanonicalLocalAccountAdministrator,
+  assertOrganizationNotSuspended,
   updateExternalIdentityMembershipForRequest,
+  releaseAdmissionBlocksAfterAccessChange,
+  releaseMembershipBlocksInOrganization,
+  ClassifiedRefusal,
+  type AdmissionReleaseDependencies,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
   acceptOrganizationInvitation,
   bindPendingOrganizationInvitationsForVerifiedEmail,
   claimOrganizationUserSetupDelivery,
-  createAdditionalManagedOrganization,
-  createManagedOrganization,
+  createAdditionalManagedOrganizationWithSignupNetwork,
+  createManagedOrganizationWithSignupNetwork,
   createOrganizationWorkspace,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
   getOrganizationAdministrationOverview,
+  getOrganizationAdministrationWorkspace,
+  InvalidOrganizationDirectoryCursorError,
   getOrganizationInferenceResidency,
   InferenceResidencyChangeRefusedError,
   type InferenceResidencyActorKind,
@@ -83,14 +96,19 @@ import {
   requireWorkspace,
   listOrganizationAdministrationMembers,
   listOrganizationInvitations,
+  listOrganizationMemberNames,
+  listOrganizationProductUsers,
   listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
+  nestedPostgresDetail,
   nestedPostgresSqlState,
   prepareOrganizationUserSetupDelivery,
+  readSubscriptionPlanCatalog,
   revokeOrganizationInvitation,
   settleOrganizationUserSetupDelivery,
   putOrganizationWorkspaceMember,
   revokeOrganizationWorkspaceMember,
+  SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE,
   updateOrganizationWorkspace,
   updateOrganizationSharedWorkspaceSettings,
   updateOrganizationMember,
@@ -108,19 +126,41 @@ import {
   isAgentActingAsPerson,
   organizationSettingsPermission,
 } from "../http/acting-person";
+import { consoleRolesEnabled, requireConsoleAccess } from "./console-roles";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { hasRecentManagedSignIn } from "./managed-sign-in-methods";
+import {
+  seatLimitFacts,
+  seatLimitHttpError,
+  seatLimitInviteeHttpError,
+} from "../seat-limit-refusal";
 
 import {
   assertOrganizationUserSetupDeliveryConfigured,
   resolveOrganizationUserSetupDeliveryEmail,
 } from "../auth/organization-user-setup";
+import {
+  evaluateSignupNetworkAccountsAfterSetup,
+  requestSignupMailSignal,
+  requestSignupNetworkSource,
+  signupNetworkRateLimitError,
+} from "../auth/signup-network";
 import { parseRequestBody, parseRequestQuery, readRequestJson } from "../http/request-body";
 
 const OrganizationId = z.string().uuid();
 const WorkspaceId = z.string().uuid();
 const MembershipId = z.string().uuid();
 const InvitationId = z.string().uuid();
+
+/** Start saved messages that waited on access, now rather than on the dispatcher's next pass. */
+function admissionReleaseDeps(deps: ApiRouteDeps): AdmissionReleaseDependencies {
+  return {
+    db: deps.db,
+    requestSessionWorkflowWakeDispatch: async () => {
+      await deps.workflowClient?.requestSessionWorkflowWakeDispatch();
+    },
+  };
+}
 
 // Organization keys administer settings, not another person's session contents.
 // The database independently fences current key authority, including on replay.
@@ -182,7 +222,11 @@ async function requireOrganizationKeyWorkspaceDeletion(
     });
   }
   if (!organizationWorkspaceInScope(key.workspaceScope, workspaceId))
-    throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
 }
 
 async function requireManagedHuman(context: Context, deps: ApiRouteDeps) {
@@ -356,7 +400,6 @@ const INFERENCE_RESIDENCY_REFUSAL_STATUS = {
   version_conflict: 409,
   operation_reused: 409,
   invalid: 422,
-  unavailable: 503,
 } as const;
 
 async function parseBody<S extends z.ZodType>(context: Context, schema: S): Promise<z.infer<S>> {
@@ -373,20 +416,74 @@ function parseId(schema: z.ZodString, value: string, label: string): string {
   return parsed.data;
 }
 
-function rethrowMembershipError(error: unknown, resourceLimitMessage?: string): never {
-  const sqlState = nestedPostgresSqlState(error);
-  if (sqlState === "P0S01") {
-    throw new ApiHttpError(402, {
-      code: "seat_limit_reached",
-      message: "Organization seat limit reached. Upgrade your plan to add people.",
-      retryable: false,
-      outcomeUnknown: false,
-      details: { action: { type: "upgrade", href: "/billing" } },
+/** Whether the caller holds billing:manage in the organization; unknown keeps the upgrade copy. */
+async function callerLacksBillingManage(context: Context, deps: ApiRouteDeps): Promise<boolean> {
+  const organizationId = context.req.param("organizationId");
+  if (!organizationId) return false;
+  try {
+    const access = await requireAccessContext(context, deps);
+    const grant = access.accountGrants.find((candidate) => candidate.accountId === organizationId);
+    return Boolean(
+      grant &&
+      !grant.permissions.includes("billing:manage") &&
+      !grant.permissions.includes("account:admin"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Reads the live plan catalog so a seat refusal can name the plan that adds the seat. */
+async function rethrowMembershipErrorWithPlans(
+  context: Context,
+  deps: ApiRouteDeps,
+  error: unknown,
+  resourceLimitMessage?: string,
+): Promise<never> {
+  if (nestedPostgresSqlState(error) === "P0S01") {
+    const facts = seatLimitFacts(nestedPostgresDetail(error, "P0S01"));
+    const plans =
+      facts && deps.settings.subscriptionPlansEnabled && deps.settings.billingMode === "stripe"
+        ? await readSubscriptionPlanCatalog(deps.db).then(
+            (catalog) => catalog.plans,
+            () => null,
+          )
+        : null;
+    throw seatLimitHttpError(facts, plans, {
+      askOwner: await callerLacksBillingManage(context, deps),
     });
   }
+  rethrowMembershipError(error, resourceLimitMessage);
+}
+
+/**
+ * Maps an organization membership database error to its HTTP refusal. Every
+ * designed refusal is a classified 4xx; exported for its tests.
+ */
+export function rethrowMembershipError(error: unknown, resourceLimitMessage?: string): never {
+  if (error instanceof InvalidOrganizationDirectoryCursorError) {
+    throw new ApiHttpError(422, {
+      code: "validation_failed",
+      message: "This page link is no longer valid. Start from the first page.",
+      retryable: false,
+      details: { code: "invalid_organization_directory_cursor" },
+    });
+  }
+  const sqlState = nestedPostgresSqlState(error);
+  if (sqlState === "P0S01") {
+    throw seatLimitHttpError(seatLimitFacts(nestedPostgresDetail(error, "P0S01")), null);
+  }
+  // The database's designed size refusals (for example more than 1000
+  // members in one people list) are a classified limit, never a 500.
   if (sqlState === "54000" && resourceLimitMessage) {
-    throw new HTTPException(409, {
-      message: resourceLimitMessage,
+    throw new HTTPException(409, { message: resourceLimitMessage });
+  }
+  if (sqlState === "54000") {
+    throw new ApiHttpError(422, {
+      code: "limit_exceeded",
+      message: "This organization is too large to list here.",
+      retryable: false,
+      details: { code: "organization_directory_too_large" },
     });
   }
   const status = organizationMembershipHttpStatus(sqlState);
@@ -441,49 +538,71 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       );
     } catch (error) {
       if (error instanceof HTTPException) throw error;
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
   app.post("/v1/organizations", async (context) => {
     const { session, subjectId } = await requireManagedHuman(context, deps);
+    // Started now, awaited at setup: bounded and never throws (migration 1493).
+    const signupMailSignal = requestSignupMailSignal(session.user.email, deps.settings);
     const payload = await parseBody(context, CreateOrganizationRequest);
+    // This legacy first-organization route writes the same self-serve setup
+    // receipt and Free eligibility as organization onboarding, so it records
+    // the signup network, applies its rate limit and evaluates the new
+    // organization the same way (migration 1354).
+    let created: Awaited<ReturnType<typeof createManagedOrganizationWithSignupNetwork>>;
     try {
-      return context.json(
-        CreateOrganizationResponse.parse(
-          await createManagedOrganization(deps.db, {
-            subjectId,
-            subjectLabel: accountContactEmail(session.user.email) || session.user.name,
-            ...payload,
-            trialCreditModelIds: signupCreditModelIds(deps.settings),
-            trialCreditsEnabled:
-              deps.settings.productAccessMode === "managed" &&
-              deps.settings.verifiedSignupTrialCreditsEnabled,
-          }),
-        ),
-        201,
-      );
+      created = await createManagedOrganizationWithSignupNetwork(deps.db, {
+        subjectId,
+        subjectLabel: accountContactEmail(session.user.email) || session.user.name,
+        ...payload,
+        trialCreditModelIds: signupCreditModelIds(deps.settings),
+        trialCreditsEnabled:
+          deps.settings.productAccessMode === "managed" &&
+          deps.settings.verifiedSignupTrialCreditsEnabled,
+        signupNetwork: requestSignupNetworkSource(context, deps.settings),
+        signupMailSignal: await signupMailSignal,
+      });
     } catch (error) {
-      rethrowMembershipError(error);
+      if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
+        throw signupNetworkRateLimitError();
+      }
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
+    const organization = CreateOrganizationResponse.parse(created.organization);
+    await evaluateSignupNetworkAccountsAfterSetup(deps.db, created.evaluateAccountIds);
+    return context.json(organization, 201);
   });
 
   app.post("/v1/organizations/additional", async (context) => {
     const { session, subjectId } = await requireManagedHuman(context, deps);
+    // Started now, awaited at setup: bounded and never throws (migration 1493).
+    const signupMailSignal = requestSignupMailSignal(session.user.email, deps.settings);
     const payload = await parseBody(context, CreateAdditionalOrganizationRequest);
+    // An additional organization records the signup network, applies its
+    // rate limit and is evaluated like a first organization (migration 1484).
+    let created: Awaited<ReturnType<typeof createAdditionalManagedOrganizationWithSignupNetwork>>;
     try {
-      return context.json(
-        CreateAdditionalOrganizationResponse.parse(
-          await createAdditionalManagedOrganization(deps.db, {
-            subjectId,
-            subjectLabel: accountContactEmail(session.user.email) || session.user.name,
-            ...payload,
-          }),
-        ),
-        201,
-      );
+      created = await createAdditionalManagedOrganizationWithSignupNetwork(deps.db, {
+        subjectId,
+        subjectLabel: accountContactEmail(session.user.email) || session.user.name,
+        ...payload,
+        signupNetwork: requestSignupNetworkSource(context, deps.settings),
+        signupMailSignal: await signupMailSignal,
+      });
     } catch (error) {
-      rethrowMembershipError(error, "additional organization limit reached");
+      if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
+        throw signupNetworkRateLimitError();
+      }
+      return await rethrowMembershipErrorWithPlans(
+        context,
+        deps,
+        error,
+        "additional organization limit reached",
+      );
     }
+    await evaluateSignupNetworkAccountsAfterSetup(deps.db, created.evaluateAccountIds);
+    return context.json(CreateAdditionalOrganizationResponse.parse(created.organization), 201);
   });
 
   app.get("/v1/organization-memberships", async (context) => {
@@ -537,7 +656,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           message: "organization membership is not active",
         });
       }
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -564,7 +683,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -575,18 +694,62 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       "organization id",
     );
     const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const query = parseRequestQuery(OrganizationAdministrationOverviewQuery, context.req.query(), {
+      status: 422,
+      message: "invalid organization overview query",
+    });
     try {
       return context.json(
         OrganizationAdministrationOverview.parse(
           await getOrganizationAdministrationOverview(deps.db, {
             organizationId,
             actorSubjectId: subjectId,
+            page: {
+              ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+              ...(query.limit === undefined ? {} : { limit: query.limit }),
+              ...(query.query ? { query: query.query } : {}),
+              ...(query.memberLimit === undefined ? {} : { memberLimit: query.memberLimit }),
+              ...(query.organizationMembershipId === undefined
+                ? {}
+                : { organizationMembershipId: query.organizationMembershipId }),
+            },
           }),
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
+  });
+
+  app.get("/v1/organizations/:organizationId/workspaces/:workspaceId", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+    const query = parseRequestQuery(OrganizationWorkspaceAccessQuery, context.req.query(), {
+      status: 422,
+      message: "invalid organization workspace query",
+    });
+    let workspace: OrganizationWorkspaceAccess | null;
+    try {
+      workspace = await getOrganizationAdministrationWorkspace(deps.db, {
+        organizationId,
+        actorSubjectId: subjectId,
+        workspaceId,
+        ...(query.memberCursor === undefined ? {} : { memberCursor: query.memberCursor }),
+        ...(query.memberLimit === undefined ? {} : { memberLimit: query.memberLimit }),
+        ...(query.organizationMembershipId === undefined
+          ? {}
+          : { organizationMembershipId: query.organizationMembershipId }),
+      });
+    } catch (error) {
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+    if (!workspace) throw new HTTPException(404, { message: "organization resource not found" });
+    return context.json(OrganizationWorkspaceAccess.parse(workspace));
   });
 
   app.patch("/v1/organizations/:organizationId", async (context) => {
@@ -608,7 +771,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -635,7 +798,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -660,7 +823,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         201,
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -715,7 +878,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           ),
         );
       } catch (error) {
-        rethrowMembershipError(error);
+        return await rethrowMembershipErrorWithPlans(context, deps, error);
       }
     },
   );
@@ -737,19 +900,24 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       );
       const payload = await parseBody(context, PutOrganizationWorkspaceMemberRequest);
       try {
-        return context.json(
-          OrganizationWorkspaceAccessMember.parse(
-            await putOrganizationWorkspaceMember(deps.db, {
-              organizationId,
-              workspaceId,
-              actorSubjectId: subjectId,
-              targetOrganizationMembershipId: membershipId,
-              access: payload,
-            }),
-          ),
+        const member = OrganizationWorkspaceAccessMember.parse(
+          await putOrganizationWorkspaceMember(deps.db, {
+            organizationId,
+            workspaceId,
+            actorSubjectId: subjectId,
+            targetOrganizationMembershipId: membershipId,
+            access: payload,
+          }),
         );
+        // Access to this workspace may be what that person's saved messages wait for.
+        await releaseAdmissionBlocksAfterAccessChange(admissionReleaseDeps(deps), {
+          accountId: organizationId,
+          workspaceId,
+          change: "membership",
+        });
+        return context.json(member);
       } catch (error) {
-        rethrowMembershipError(error);
+        return await rethrowMembershipErrorWithPlans(context, deps, error);
       }
     },
   );
@@ -814,7 +982,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           ),
         );
       } catch (error) {
-        rethrowMembershipError(error);
+        return await rethrowMembershipErrorWithPlans(context, deps, error);
       }
     },
   );
@@ -839,7 +1007,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         }),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -865,7 +1033,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -891,7 +1059,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -903,6 +1071,11 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     );
     const { subjectId } = await requirePrivateSessionAdministrator(context, deps, organizationId);
     const request = await parseBody(context, UpdateOrganizationPrivacySettingsRequest);
+    // The Personal workspace limit is a usage allowance: like workspace
+    // budgets, people and organization keys set it, never agents.
+    if (request.personalWorkspaceMonthlyCredits !== undefined && isAgentActingAsPerson(context)) {
+      throw new HTTPException(403, { message: "Agents cannot change usage allowances" });
+    }
     try {
       return context.json(
         OrganizationPrivacySettings.parse(
@@ -917,7 +1090,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       if (error instanceof OrganizationPrivacyLockedError) {
         throw new HTTPException(409, { message: error.message });
       }
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -975,7 +1148,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           message: error.message,
         });
       }
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
     return context.json(
       OrganizationInferenceResidency.parse({
@@ -998,7 +1171,34 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       context.req.param("organizationId"),
       "organization id",
     );
+    // A suspended organization cannot invite (docs/deployment.md,
+    // "Free compute bounds").
+    await assertOrganizationNotSuspended(deps.db, { accountId: organizationId, subjectId });
     const payload = await parseBody(context, CreateOrganizationInvitationRequest);
+    // A Console role on an invitation is set by an owner or admin signed in
+    // as themselves (docs/opengeni-console.md, "Roles"), for a member.
+    const consoleRole =
+      payload.consoleRole === undefined || payload.consoleRole === "none"
+        ? null
+        : payload.consoleRole;
+    if (consoleRole) {
+      // Console roles exist only where Console agents are on for the organization.
+      if (!consoleRolesEnabled(deps, organizationId)) {
+        throw new ApiHttpError(422, {
+          code: "validation_failed",
+          message: "Console roles are not available for this organization",
+          details: { code: "console_roles_unavailable" },
+        });
+      }
+      await requireConsoleAccess(context, deps, organizationId, "full");
+      if (payload.role !== "member") {
+        throw new ApiHttpError(422, {
+          code: "validation_failed",
+          message: "Owners and admins always have full Console access",
+          details: { code: "console_role_not_applicable" },
+        });
+      }
+    }
     // `.invalid` addresses (RFC 2606) reach no one, and one is the stored
     // placeholder of an account without an email address.
     if (payload.email.trim().toLowerCase().endsWith(".invalid")) {
@@ -1025,6 +1225,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           initialWorkspaceIds: payload.initialWorkspaceIds,
           role: payload.role,
           expiresAt: payload.expiresAt,
+          ...(consoleRole ? { consoleRole } : {}),
         }),
       );
       await deliverOrganizationUserSetup(deps, {
@@ -1033,6 +1234,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         invitationId: invitation.id,
         invitationOperationId: payload.operationId,
         operationId: payload.operationId,
+        request: context.req.raw,
       });
       return context.json(
         OrganizationInvitation.parse(
@@ -1046,7 +1248,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       );
     } catch (error) {
       if (error instanceof HTTPException) throw error;
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -1073,7 +1275,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -1107,11 +1309,12 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
               actorSubjectId: subjectId,
               invitationId,
               operationId: payload.operationId,
+              request: context.req.raw,
             }),
           ),
         );
       } catch (error) {
-        rethrowMembershipError(error);
+        return await rethrowMembershipErrorWithPlans(context, deps, error);
       }
     },
   );
@@ -1138,13 +1341,20 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         invitationId,
         expectedRevision: payload.expectedRevision,
       });
+      // A returning member's saved messages may be waiting for this.
+      await releaseMembershipBlocksInOrganization(admissionReleaseDeps(deps), {
+        accountId: invitation.organizationId,
+        personalWorkspaceId: result.membership.personalWorkspaceId,
+      });
       return context.json({
         invitation: OrganizationInvitation.parse(result.invitation),
         membership: OrganizationMember.parse(result.membership),
       });
     } catch (error) {
       if (error instanceof HTTPException) throw error;
-      rethrowMembershipError(error);
+      // An accepted invitation already holds its seat, so this is a safety net.
+      if (nestedPostgresSqlState(error) === "P0S01") throw seatLimitInviteeHttpError();
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -1176,7 +1386,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           ),
         );
       } catch (error) {
-        rethrowMembershipError(error);
+        return await rethrowMembershipErrorWithPlans(context, deps, error);
       }
     },
   );
@@ -1198,7 +1408,72 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         }),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+  });
+
+  // An embedding product's end users, which the member list leaves out: one
+  // page by source and then name, for owners and admins (migration 1716).
+  app.get("/v1/organizations/:organizationId/product-users", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const query = parseRequestQuery(ListOrganizationProductUsersQuery, context.req.query(), {
+      status: 422,
+      message: "invalid product users page",
+    });
+    try {
+      return context.json(
+        ListOrganizationProductUsersResponse.parse(
+          await listOrganizationProductUsers(deps.db, {
+            organizationId,
+            actorSubjectId: subjectId,
+            limit: query.limit,
+            ...(query.q ? { query: query.q } : {}),
+            ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+          }),
+        ),
+      );
+    } catch (error) {
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+  });
+
+  // Who is in the organization, by name only, for any of its members: the
+  // person in their browser or an agent acting as them with account:read.
+  // The database checks the person's active membership in this organization.
+  app.get("/v1/organizations/:organizationId/member-names", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationPerson(context, deps, "account:read");
+    try {
+      const members = await listOrganizationMemberNames(deps.db, {
+        organizationId,
+        actorSubjectId: subjectId,
+      });
+      return context.json(
+        ListOrganizationMemberNamesResponse.parse(
+          members === null ? { available: false, members: [] } : { available: true, members },
+        ),
+      );
+    } catch (error) {
+      if (nestedPostgresSqlState(error) === "42501") {
+        throw new HTTPException(403, {
+          message: "only members of this organization can see who is in it",
+        });
+      }
+      return await rethrowMembershipErrorWithPlans(
+        context,
+        deps,
+        error,
+        "this organization has more members than the list shows",
+      );
     }
   });
 
@@ -1212,19 +1487,25 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     const membershipId = parseId(MembershipId, context.req.param("membershipId"), "membership id");
     const payload = await parseBody(context, UpdateOrganizationMemberRequest);
     try {
-      return context.json(
-        OrganizationMember.parse(
-          await updateOrganizationMember(deps.db, {
-            organizationId,
-            actorSubjectId: subjectId,
-            operationId: payload.operationId,
-            membershipId,
-            transition: payload,
-          }),
-        ),
+      const member = OrganizationMember.parse(
+        await updateOrganizationMember(deps.db, {
+          organizationId,
+          actorSubjectId: subjectId,
+          operationId: payload.operationId,
+          membershipId,
+          transition: payload,
+        }),
       );
+      if (payload.kind === "reactivate") {
+        // Reactivated: their saved messages start by themselves.
+        await releaseMembershipBlocksInOrganization(admissionReleaseDeps(deps), {
+          accountId: organizationId,
+          personalWorkspaceId: member.personalWorkspaceId,
+        });
+      }
+      return context.json(member);
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -1245,7 +1526,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 
@@ -1271,7 +1552,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ),
       );
     } catch (error) {
-      rethrowMembershipError(error);
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
   });
 }
@@ -1284,6 +1565,8 @@ async function deliverOrganizationUserSetup(
     invitationId: string;
     invitationOperationId?: string;
     operationId: string;
+    /** The browser request that sent it: its link opens on that public host. */
+    request: Request;
   },
 ) {
   const claim = await claimOrganizationUserSetupDelivery(deps.db, input);
@@ -1300,6 +1583,7 @@ async function deliverOrganizationUserSetup(
     providerIdempotencyScope: deps.managedEmailTransport.idempotency.scope,
     frozenTransport: claim.setupTokenTransport,
     frozenPayloadDigest: claim.payloadDigest,
+    setupBaseUrls: managedAuthPublicBaseUrls(deps.settings, input.request),
   });
   await prepareOrganizationUserSetupDelivery(deps.db, {
     organizationId: input.organizationId,

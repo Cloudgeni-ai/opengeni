@@ -1,3 +1,4 @@
+import type { ChatClient } from "@opengeni/sdk";
 import {
   DEFAULT_FILE_RESOURCE_MOUNT_ROOT,
   type ComposerDraft,
@@ -17,13 +18,12 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
 import {
-  COMPOSER_MODEL_UNAVAILABLE_MESSAGE,
-  COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE,
   ComposerReconciliationRequiredError,
   ComposerStateError,
   ComposerWorkspaceControlUnavailableError,
   composerSubmissionCanRetry,
   composerSubmissionErrorMessage,
+  isComposerSelectionRefusalMessage,
 } from "../lib/format";
 import { normalizeError, useErrorMessage } from "../lib/error-message";
 import { notifyObserver as notifyComposerObserver } from "../lib/notify-observer";
@@ -36,6 +36,8 @@ import {
 } from "../lib/transient-retry";
 import { useSessionEventTrigger, type SessionEventFeedOptions } from "./internal";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
+import type { StoredFileClientLike, StoredFileSource } from "../stored-file-preview";
 
 export type ComposerPolicy = {
   model: string;
@@ -63,8 +65,13 @@ export type InitialComposerDraft = {
  */
 export type ComposerBusySend = "queue" | "steer";
 
-export type UseComposerOptions = EmbeddedSessionClientOverride &
+export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
   SessionEventFeedOptions & {
+    /**
+     * Whether the viewer can buy credits or upgrade the plan. When false, a
+     * credit refusal tells them to ask an organization owner. Defaults to true.
+     */
+    canBuyCredits?: boolean | undefined;
     /** Called synchronously after local submission. Observer errors never change delivery. */
     onSubmitted?: ((text: string, input: SendMessageInput) => void) | undefined;
     /** Called with the accepted wire input. Observer errors never turn acceptance into failure. */
@@ -72,6 +79,18 @@ export type UseComposerOptions = EmbeddedSessionClientOverride &
     /** Called with the exact wire input after a delivery failure. */
     onDeliveryError?:
       | ((error: Error, input: SendMessageInput, delivery: "send" | "steer") => void)
+      | undefined;
+    /**
+     * Asked once per send when the server refuses its connector accounts
+     * (for example one stopped working after the chat loaded). Returns the
+     * accounts to send again with, which may only leave picks out, or null to
+     * keep the refusal. The send then goes again on its own, at most once.
+     */
+    reviseRefusedAccounts?:
+      | ((
+          error: Error,
+          input: SendMessageInput,
+        ) => Promise<SendMessageInput["connectionAccounts"] | null>)
       | undefined;
     /**
      * Non-policy message fields merged into every send. Durable policy belongs
@@ -142,13 +161,30 @@ function initialComposerShadow(
 
 type PendingComposerOperation = {
   delivery: "send" | "steer";
+  /**
+   * Sent as `steer_or_send` (Send under `busySend: "steer"`): the server
+   * decides, atomically with the turn state, whether it steers or sends.
+   * Kept with the operation so a retry repeats the exact request.
+   */
+  steerOrSend?: boolean | undefined;
   input: SendMessageInput;
   draftAtSend: string;
   resourcesAtSend: ResourceRef[];
   annotationsAtSend: DraftTimelineAnnotation[];
   /** Latest local text/resources that must survive an uncertain delivery. */
   newerShadow: ComposerDraftShadow;
+  /** The send takes the box's text (not an explicit `text` argument). */
   clearDraftOnAccept: boolean;
+  /**
+   * The send took what it carries out of the box when it was sent (the
+   * text when `clearDraftOnAccept`, its files and annotations), so the box
+   * already shows what comes next. An answer later never clears the box;
+   * a definitive refusal gives the content back. Absent on operations kept
+   * from before this, which still hold their text in the box until accepted.
+   */
+  emptiedAtSend?: boolean | undefined;
+  /** The draft as sent, for a server that needs it saved first. */
+  draftPayload?: SaveComposerDraftRequest | null | undefined;
   /** False after remount when the original input carried secret credentials. */
   canRetry: boolean;
 };
@@ -180,7 +216,15 @@ export type ComposerOptimisticMessage = {
 
 type OptimisticSendOperation = ComposerOptimisticMessage & {
   input: SendMessageInput;
+  /** As on `PendingComposerOperation`. */
+  steerOrSend?: boolean | undefined;
   draftPayload: SaveComposerDraftRequest | null;
+  /**
+   * The draft revision this send's first attempt went ahead from. A retry of
+   * the same `clientEventId` repeats it, so the server replays the accepted
+   * send instead of seeing a different request under the same key.
+   */
+  expectedDraftRevision?: number | undefined;
   /** Latest unsent local draft that must survive this operation and remounts. */
   newerShadow: ComposerDraftShadow;
   canRetry: boolean;
@@ -215,6 +259,32 @@ function pendingComposerStorage(): Storage | null {
   }
 }
 
+/**
+ * Forget every in-flight composer operation in this tab, in memory and in
+ * session storage. Called when nobody is signed in any more, so the next person
+ * in the tab never sees another person's unsent message.
+ */
+export function forgetAllComposerOperations(): void {
+  pendingComposerOperations.clear();
+  optimisticSendOperations.clear();
+  const storage = pendingComposerStorage();
+  if (!storage) return;
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (
+        key?.startsWith(PENDING_COMPOSER_STORAGE_PREFIX) ||
+        key?.startsWith(OPTIMISTIC_SEND_STORAGE_PREFIX)
+      )
+        keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // A blocked store holds nothing to forget.
+  }
+}
+
 function pendingComposerStorageKey(key: string): string {
   return `${PENDING_COMPOSER_STORAGE_PREFIX}${encodeURIComponent(key)}`;
 }
@@ -226,6 +296,8 @@ function optimisticSendStorageKey(key: string): string {
 function restoreOptimisticSendOperations(
   t: OpenGeniText,
   key: string | null,
+  canBuyCredits = true,
+  showPurchasePrompts = true,
 ): OptimisticSendOperation[] {
   if (!key) return [];
   let stored = optimisticSendOperations.get(key);
@@ -255,6 +327,7 @@ function restoreOptimisticSendOperations(
   return stored.map(({ hasMcpCredentialUpdates, ...operation }) => ({
     ...operation,
     delivery: "send",
+    steerOrSend: operation.steerOrSend === true,
     destination: operation.destination === "queue" ? "queue" : "chat",
     newerShadow: operation.newerShadow ?? { text: "", resources: [], annotations: [] },
     state:
@@ -274,7 +347,12 @@ function restoreOptimisticSendOperations(
           : operation.outcomeUnknown
             ? t("hooks.useComposer.theRequestCouldNotBe")
             : operation.error
-              ? composerSubmissionErrorMessage(t, new Error(operation.error))
+              ? composerSubmissionErrorMessage(
+                  t,
+                  new Error(operation.error),
+                  canBuyCredits,
+                  showPurchasePrompts,
+                )
               : undefined,
     ),
     retryable:
@@ -291,6 +369,19 @@ function restoredCorrelationId(value: unknown): string | undefined {
   return typeof value === "string" && /^[\w.:-]{1,128}$/u.test(value) ? value : undefined;
 }
 
+/**
+ * A server older than `steer_or_send` refuses it as an unknown request field
+ * or value, naming `delivery`, before accepting anything. The composer then
+ * falls back to choosing Send or Steer from its own view of the session.
+ */
+function rejectsSteerOrSend(error: unknown): boolean {
+  return (
+    error instanceof OpenGeniApiError &&
+    (error.status === 400 || error.status === 422) &&
+    /\bdelivery\b/u.test(`${error.message}\n${error.body}`)
+  );
+}
+
 function restoredErrorReference(
   t: OpenGeniText,
   reference: unknown,
@@ -299,9 +390,8 @@ function restoredErrorReference(
   const correlationId = restoredCorrelationId(reference);
   return message &&
     correlationId &&
-    message !== COMPOSER_MODEL_UNAVAILABLE_MESSAGE &&
+    !isComposerSelectionRefusalMessage(message) &&
     message !== t("lib.format.modelUnavailable") &&
-    message !== COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE &&
     message !== t("lib.format.accountUnavailable")
     ? t("hooks.useComposer.messageReferenceCorrelationid", { message, correlationId })
     : message;
@@ -433,6 +523,7 @@ function readStoredPendingComposerOperation(
     }
     return {
       ...(record as StoredPendingComposerOperation),
+      steerOrSend: record.steerOrSend === true,
       annotationsAtSend: timelineAnnotationList(record.annotationsAtSend)
         ? record.annotationsAtSend
         : [],
@@ -634,8 +725,21 @@ export type ComposerState = {
   resolveDraftConflict: (choice: "keep_mine" | "use_remote") => Promise<void>;
   restoredResources: ResourceRef[];
   removeRestoredResource: (index: number) => void;
+  /**
+   * Where this chat's stored files are read from, so files restored into the
+   * composer (a draft from another device or a reload, a queued message taken
+   * back for editing) show as the files they are, images with their picture.
+   * Absent before a chat exists.
+   */
+  fileSource?: StoredFileSource | undefined;
   error: Error | null;
   clearError: () => void;
+  /**
+   * Whether the person can fix a credit refusal themselves (the
+   * `canBuyCredits` option). Surfaces that word `error` use it to pick the
+   * ask-an-owner text for members.
+   */
+  canBuyCredits?: boolean | undefined;
   /**
    * True while a send is held because Opengeni is updating or briefly
    * unreachable. The message stays queued here with its idempotency key and
@@ -816,7 +920,9 @@ export function useComposer(
   options: UseComposerOptions = {},
 ): ComposerControllerState {
   const t = useOpenGeniText();
-  const { client, workspaceId, registerSessionReconciler } = useEmbeddedSession(options);
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const { client, workspaceId, registerSessionReconciler, workspaceDraftsEvent } =
+    useEmbeddedSession(options);
   const formatError = useErrorMessage();
   const durableDrafts = options.draftPersistence !== "disabled";
   if (!durableDrafts && !options.initialPolicy) {
@@ -825,7 +931,12 @@ export function useComposer(
   const targetKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${durableDrafts ? "durable" : "disabled"}`;
   const pendingOperationKey = pendingComposerOperationKey(workspaceId, sessionId);
   const initialPendingOperation = restorePendingComposerOperation(pendingOperationKey);
-  const initialOptimisticSends = restoreOptimisticSendOperations(t, pendingOperationKey);
+  const initialOptimisticSends = restoreOptimisticSendOperations(
+    t,
+    pendingOperationKey,
+    options.canBuyCredits ?? true,
+    showPurchasePrompts,
+  );
   const initialShadow =
     initialPendingOperation?.newerShadow ??
     initialOptimisticSends.at(-1)?.newerShadow ??
@@ -912,6 +1023,9 @@ export function useComposer(
   const targetGeneration = useRef(0);
   const draftReadGeneration = useRef(0);
   const draftReadInFlightRef = useRef<string | null>(null);
+  // A soft reload asked for while a read was running: that read may predate
+  // the change that prompted it, so one more read follows it.
+  const draftRereadPendingRef = useRef<string | null>(null);
   const draftReadAbortRef = useRef<AbortController | null>(null);
   const draftReadRetryRef = useRef<{
     targetKey: string;
@@ -919,21 +1033,57 @@ export function useComposer(
     timer: ReturnType<typeof setTimeout> | null;
   }>({ targetKey, failures: 0, timer: null });
   const lastSavedSignature = useRef<string | null>(null);
+  // The newest draft revision whose content this page saved or showed. A
+  // read while someone types here moves the save base (`draftRef`) to another
+  // device's newer draft without showing it; Send then goes ahead from this
+  // revision instead, so the server keeps that draft (`sendDraftBasis`).
+  const sendBasisRef = useRef<number | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
-  const onSent = useCallback(
-    (text: string, input: SendMessageInput) => {
-      notifyComposerObserver(options.onSent, text, input);
-    },
-    [options.onSent],
-  );
-  const onSubmitted = useCallback(
-    (text: string, input: SendMessageInput) => {
-      notifyComposerObserver(options.onSubmitted, text, input);
-    },
-    [options.onSubmitted],
-  );
+  // A model, effort or speed pick is one deliberate click, not typing: it is
+  // saved without the typing pause, so clicking another chat right after it
+  // still keeps it.
+  const savePickPromptlyRef = useRef(false);
+  // The edit autosave has not saved yet (it waits for the typing pause).
+  // Leaving the chat, for another chat or by unmounting, saves it instead of
+  // dropping it.
+  const unsavedDraftRef = useRef<UnsavedComposerDraft | null>(null);
+  // This composer's latest accepted save per chat, so a save on leaving can
+  // follow one still under way.
+  const settledWritesRef = useRef(new Map<string, SettledDraftWrite>());
+  // Set once the server refuses a Send because it is not the saved draft.
+  // Only a server older than "Send wins" does that; for it a durable Send
+  // saves the draft before it submits.
+  const draftFencedSendRef = useRef(false);
+  // A draft save of this page's went out and no answer came back: the server
+  // may hold it as a revision this page never saw. Until a save is answered,
+  // Send saves first, so that write is taken as this page's own and not kept
+  // as another device's newer draft.
+  const draftWriteUnconfirmedRef = useRef(false);
+  // A send kept as the draft (see `keepUndeliveredSendInDraft`) whose write
+  // got no answer, to try again when the connection is back.
+  const unkeptSendRef = useRef<{
+    payload: SaveComposerDraftRequest;
+    basis: number;
+    owner: { targetKey: string; generation: number };
+  } | null>(null);
+  // Read through refs: hosts pass these inline, so they are new on every
+  // render. Callbacks and effects built on them must not change (or run
+  // again) with each render; a draft read in such an effect re-rendered the
+  // host, which made a new callback and read again, about twice a second.
+  const onSentRef = useRef(options.onSent);
+  onSentRef.current = options.onSent;
+  const onSubmittedRef = useRef(options.onSubmitted);
+  onSubmittedRef.current = options.onSubmitted;
+  const onSent = useCallback((text: string, input: SendMessageInput) => {
+    notifyComposerObserver(onSentRef.current, text, input);
+  }, []);
+  const onSubmitted = useCallback((text: string, input: SendMessageInput) => {
+    notifyComposerObserver(onSubmittedRef.current, text, input);
+  }, []);
   const onDeliveryErrorRef = useRef(options.onDeliveryError);
   onDeliveryErrorRef.current = options.onDeliveryError;
+  const reviseRefusedAccountsRef = useRef(options.reviseRefusedAccounts);
+  reviseRefusedAccountsRef.current = options.reviseRefusedAccounts;
   useLayoutEffect(() => {
     steeringRef.current = steering;
   }, [steering]);
@@ -946,9 +1096,16 @@ export function useComposer(
   const busySend: ComposerBusySend = options.busySend ?? "queue";
   const busySendRef = useRef(busySend);
   busySendRef.current = busySend;
+  // Set once the server refuses `steer_or_send` (older than it).
+  const steerOrSendUnsupportedRef = useRef(false);
   const singleSend = busySend === "steer" && options.offerQueue !== true;
   const sendBlockedRef = useRef(options.sendBlocked);
   sendBlockedRef.current = options.sendBlocked;
+  // Who is viewing decides a credit refusal's fix, without invalidating `send`.
+  const canBuyCreditsRef = useRef(options.canBuyCredits ?? true);
+  canBuyCreditsRef.current = options.canBuyCredits ?? true;
+  const showPurchasePromptsRef = useRef(showPurchasePrompts);
+  showPurchasePromptsRef.current = showPurchasePrompts;
   const effectiveControlRef = useRef<EffectiveSessionControl | null>(
     acceptedControl ?? options.effectiveControl ?? null,
   );
@@ -960,6 +1117,7 @@ export function useComposer(
   const targetKeyRef = useRef(targetKey);
   useLayoutEffect(() => {
     if (targetKeyRef.current === targetKey) return;
+    saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
     if (draftReadRetryRef.current.timer !== null) {
       clearTimeout(draftReadRetryRef.current.timer);
     }
@@ -970,7 +1128,12 @@ export function useComposer(
     targetGeneration.current += 1;
     draftReadGeneration.current += 1;
     pendingOperationRef.current = restorePendingComposerOperation(pendingOperationKey);
-    const restoredOptimisticSends = restoreOptimisticSendOperations(t, pendingOperationKey);
+    const restoredOptimisticSends = restoreOptimisticSendOperations(
+      t,
+      pendingOperationKey,
+      canBuyCreditsRef.current,
+      showPurchasePromptsRef.current,
+    );
     optimisticSendsRef.current = restoredOptimisticSends;
     optimisticProcessorBusyRef.current = false;
     serviceWaitRef.current = new Map();
@@ -991,8 +1154,11 @@ export function useComposer(
     policyPickedRef.current = !durableDrafts || shadow?.policy !== undefined;
     setPolicyPicked(policyPickedRef.current);
     draftRef.current = null;
+    sendBasisRef.current = null;
+    draftWriteUnconfirmedRef.current = false;
     restoredResourcesRef.current = shadow?.resources ?? [];
     lastSavedSignature.current = null;
+    savePickPromptlyRef.current = false;
     // Old saves may still be awaiting the network. Their generation fence
     // prevents settlement, and a fresh chain avoids blocking this target.
     saveChain.current = Promise.resolve();
@@ -1038,6 +1204,7 @@ export function useComposer(
   ]);
   useEffect(
     () => () => {
+      saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
       if (draftReadRetryRef.current.timer !== null) {
         clearTimeout(draftReadRetryRef.current.timer);
       }
@@ -1046,6 +1213,7 @@ export function useComposer(
       targetGeneration.current += 1;
       draftReadGeneration.current += 1;
       draftReadInFlightRef.current = null;
+      draftRereadPendingRef.current = null;
       draftReadAbortRef.current?.abort();
       draftReadAbortRef.current = null;
     },
@@ -1082,6 +1250,7 @@ export function useComposer(
         policyRef.current = nextPolicy;
         restoredResourcesRef.current = next.resources;
         draftRef.current = null;
+        sendBasisRef.current = null;
         lastSavedSignature.current = null;
         setDraft(null);
         setValue(next.text);
@@ -1120,6 +1289,7 @@ export function useComposer(
       policyPickedRef.current = !next.policyFollowsSession;
       setPolicyPicked(policyPickedRef.current);
       draftRef.current = next;
+      sendBasisRef.current = next.revision;
       restoredResourcesRef.current = next.resources;
       lastSavedSignature.current = draftSignature(draftPayload(next));
       localEditRevision.current += 1;
@@ -1155,6 +1325,36 @@ export function useComposer(
     [durableDrafts, pendingOperationKey, setOptimisticDraftShadow, targetKey],
   );
 
+  /**
+   * A Send that goes ahead from an older revision leaves another device's
+   * newer draft in place. The box the Send emptied is not an edit, so
+   * autosave must not save it over that draft, even if the Send then fails.
+   * Typing here afterwards is saved as usual.
+   */
+  const keepNewerDraftAfterSend = useCallback((): void => {
+    const base = draftRef.current;
+    if (
+      !base ||
+      !policyRef.current ||
+      valueRef.current !== "" ||
+      restoredResourcesRef.current.length > 0 ||
+      annotationsRef.current.length > 0
+    ) {
+      return;
+    }
+    // From the refs: a Send runs from an older render's callbacks.
+    lastSavedSignature.current = draftSignature(
+      composerDraftPayload(
+        base,
+        valueRef.current,
+        restoredResourcesRef.current,
+        annotationsRef.current,
+        pickedPolicy(policyPickedRef, policyRef),
+        resolveSendExtras(sendExtrasRef.current).resources ?? [],
+      ),
+    );
+  }, []);
+
   const loadDraft = useCallback(
     async (replaceLocal: boolean): Promise<void> => {
       if (targetKeyRef.current !== targetKey) return;
@@ -1182,7 +1382,10 @@ export function useComposer(
         );
       };
       if (!replaceLocal && retry.timer !== null) return;
-      if (draftReadInFlightRef.current === targetKey) return;
+      if (draftReadInFlightRef.current === targetKey) {
+        if (!replaceLocal) draftRereadPendingRef.current = targetKey;
+        return;
+      }
       if (retry.timer !== null) {
         clearTimeout(retry.timer);
         retry.timer = null;
@@ -1222,6 +1425,10 @@ export function useComposer(
         setDraftLoading(true);
       }
       try {
+        // A save from the composer that just left this chat goes first, so
+        // coming straight back reads the edit it carries.
+        const leftSave = leftDraftSaves.get(`${workspaceId}\u0000${sessionId}`);
+        if (leftSave) await Promise.race([leftSave, delay(LEFT_DRAFT_SAVE_WAIT_MS)]);
         const fetched = await client.getComposerDraft(workspaceId, sessionId, {
           signal: requestAbort.signal,
         });
@@ -1254,6 +1461,18 @@ export function useComposer(
         // its freshly decoded object back into React creates a response -> render
         // -> read feedback loop. Hard reload remains the explicit exception.
         if (replaceLocal || fetched.revision > currentRevision) {
+          // A fetched draft that is empty or holds this page's own write has
+          // nothing of another device's that a Send from it could clear
+          // unseen. Neither does the first read in the usual case; if
+          // something is typed before it lands, autosave saves over it
+          // anyway (last-writer-wins).
+          const fetchedIsSendBasis =
+            currentRevision === -1 ||
+            !composerDraftHasContent(fetched) ||
+            isPageDraftWrite(
+              `${workspaceId}\u0000${sessionId}`,
+              draftContentKey(draftPayload(fetched)),
+            );
           draftRef.current = fetched;
           setDraft(fetched);
           setDraftConflict(null);
@@ -1263,6 +1482,7 @@ export function useComposer(
           if (shadow) {
             // The server can only know the original operation. Never replace
             // newer local edits while that operation is still uncertain.
+            if (fetchedIsSendBasis) sendBasisRef.current = fetched.revision;
             valueRef.current = shadow.text;
             restoredResourcesRef.current = shadow.resources;
             annotationsRef.current = shadow.annotations;
@@ -1278,10 +1498,22 @@ export function useComposer(
             setRestoredResources(shadow.resources);
             setAnnotations(shadow.annotations);
             if (shadow.policy) setPolicy(shadow.policy);
+            // A box a Send emptied while it runs is not an edit: never let
+            // autosave save it over the newer draft just read, even if the
+            // Send then fails, nor over a draft that keeps a send not yet
+            // delivered (see `keepUndeliveredSendInDraft`), which may be
+            // this page's own write from before it remounted.
+            const fetchedContent = draftContentKey(draftPayload(fetched));
+            const fetchedKeepsSend = [
+              pendingOperationRef.current?.draftPayload,
+              ...optimisticSendsRef.current.map((operation) => operation.draftPayload),
+            ].some((payload) => payload && draftContentKey(payload) === fetchedContent);
+            if (!fetchedIsSendBasis || fetchedKeepsSend) keepNewerDraftAfterSend();
           } else if (
             replaceLocal ||
             (!localWasDirtyAtStart && localAtStart === localEditRevision.current)
           ) {
+            sendBasisRef.current = fetched.revision;
             valueRef.current = fetched.text;
             restoredResourcesRef.current = fetched.resources;
             annotationsRef.current = fetched.annotations ?? [];
@@ -1297,8 +1529,12 @@ export function useComposer(
             // Keep the in-flight edit, but the fetched row is still the OCC
             // base. First hydrate has no local policy until this read lands;
             // without it autosave cannot persist the typed text.
+            // Unless it is a send basis, Send does not name it (see
+            // `sendBasisRef`).
+            if (fetchedIsSendBasis) sendBasisRef.current = fetched.revision;
             lastSavedSignature.current = draftSignature(draftPayload(fetched));
             if (!policyRef.current || !policyPickedRef.current) adoptFetchedPolicy();
+            if (!fetchedIsSendBasis) keepNewerDraftAfterSend();
           }
         } else if (
           fetched.revision === currentRevision &&
@@ -1356,9 +1592,19 @@ export function useComposer(
         if (draftReadAbortRef.current === requestAbort) {
           draftReadAbortRef.current = null;
         }
+        if (draftRereadPendingRef.current === targetKey) {
+          draftRereadPendingRef.current = null;
+          if (
+            targetKeyRef.current === targetKey &&
+            draftReadInFlightRef.current === null &&
+            retry.timer === null
+          ) {
+            void loadDraft(false);
+          }
+        }
       }
     },
-    [client, durableDrafts, sessionId, targetKey, workspaceId, t],
+    [client, durableDrafts, keepNewerDraftAfterSend, sessionId, targetKey, workspaceId, t],
   );
 
   useEffect(() => {
@@ -1368,6 +1614,21 @@ export function useComposer(
     }
     void loadDraft(false);
   }, [durableDrafts, loadDraft, sessionId]);
+  // This person's draft here changed on another of their devices. Read it
+  // again: a composer that isn't being typed in shows it, one being typed in
+  // keeps its text and saves on top of it (see `loadDraft`).
+  useEffect(() => {
+    if (
+      !sessionId ||
+      !durableDrafts ||
+      !workspaceDraftsEvent ||
+      workspaceDraftsEvent.workspaceId !== workspaceId ||
+      !workspaceDraftsEvent.sessionIds.includes(sessionId)
+    ) {
+      return;
+    }
+    void loadDraft(false);
+  }, [durableDrafts, loadDraft, sessionId, workspaceDraftsEvent, workspaceId]);
   // After long background / sleep the in-memory revision is often stale while
   // a prior autosave already advanced the server. Soft-reload on wake so the
   // next keystroke does not OCC against a dead revision.
@@ -1466,12 +1727,23 @@ export function useComposer(
     }
     setAcceptedControl((current) => (current === acceptedControl ? null : current));
   }, [acceptedControl, options.effectiveControl]);
+  // The accepted receipt is newer than the authoritative control only until
+  // that control catches up; derive it per render so a caught-up snapshot wins
+  // in the same frame instead of after the clearing effect.
+  const pendingAcceptedControl =
+    acceptedControl &&
+    (!options.effectiveControl ||
+      options.effectiveControl.controlVersion < acceptedControl.controlVersion)
+      ? acceptedControl
+      : null;
 
   const currentDraftPayload = useCallback((): SaveComposerDraftRequest | null => {
     if (!durableDrafts || targetKeyRef.current !== targetKey) return null;
     const base = draftRef.current;
     const currentPolicy = policyRef.current;
     if (!base || !currentPolicy) return null;
+    // The pick comes from the refs, so a Send in the same tick as a pick
+    // saves and submits that pick.
     return composerDraftPayload(
       base,
       value,
@@ -1483,9 +1755,11 @@ export function useComposer(
   }, [annotations, durableDrafts, restoredResources, targetKey, value]);
 
   const adoptDraftBase = useCallback(
-    (next: ComposerDraft): void => {
+    // `written` is false for a draft this page neither saved nor shows.
+    (next: ComposerDraft, written = true): void => {
       if (targetKeyRef.current !== targetKey) return;
       draftRef.current = next;
+      if (written) sendBasisRef.current = next.revision;
       setDraft(next);
       const nextPolicy = policyFromDraft(next);
       if (next.policyFollowsSession) {
@@ -1509,71 +1783,418 @@ export function useComposer(
     [targetKey],
   );
 
-  const persistPayload = useCallback(
-    async (
-      payload: SaveComposerDraftRequest,
-      // Receives this call's own failure (never a later autosave's), so a send
-      // blocked by it keeps its real cause.
-      onFailure?: (problem: Error) => void,
-    ): Promise<boolean> => {
-      const ownedTargetKey = targetKey;
-      const ownedGeneration = targetGeneration.current;
-      if (!sessionId || !durableDrafts || targetKeyRef.current !== ownedTargetKey) {
-        return false;
-      }
-      let success = false;
-      let failure: Error | null = null;
-      const run = async () => {
+  /**
+   * Take the draft an accepted Send left. The server clears the draft only
+   * while it still holds what was sent; a newer draft saved on another device
+   * stays, and this composer shows it once the sent message has left the box,
+   * unless something new is being typed here.
+   */
+  const followAcceptedDraft = useCallback(
+    (next: ComposerDraft): void => {
+      // A kept newer draft becomes a send basis only once it is shown.
+      adoptDraftBase(next, !composerDraftHasContent(next));
+      if (!composerDraftHasContent(next)) return;
+      setTimeout(() => {
         if (
-          targetKeyRef.current !== ownedTargetKey ||
-          targetGeneration.current !== ownedGeneration
+          targetKeyRef.current !== targetKey ||
+          draftRef.current?.revision !== next.revision ||
+          valueRef.current !== "" ||
+          restoredResourcesRef.current.length > 0 ||
+          annotationsRef.current.length > 0
         ) {
           return;
         }
-        const current = draftRef.current;
-        if (!current) return;
-        const request = { ...payload, expectedRevision: current.revision };
-        const signature = draftSignature(request);
-        if (signature === lastSavedSignature.current) {
-          success = true;
+        applyDraft(next);
+      }, 0);
+    },
+    [adoptDraftBase, applyDraft, targetKey],
+  );
+
+  /**
+   * Take the session's one draft slot. Everything that writes the draft
+   * waits its turn here, in order. A durable send holds it through its
+   * submit: a save of this page's already under way lands first, so the
+   * send names the revision that save made, and no autosave or other send
+   * writes the draft before the server has cleared it. Call the returned
+   * function to let the next one in; it is safe to call more than once.
+   */
+  const acquireDraftSlot = useCallback(async (): Promise<() => void> => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const previous = saveChain.current;
+    saveChain.current = previous.then(
+      () => released,
+      () => released,
+    );
+    await previous.catch(() => undefined);
+    return release;
+  }, []);
+
+  /**
+   * Save the draft now. The caller holds the draft slot.
+   *
+   * A save refused as made against an old revision re-reads the draft and
+   * saves again on top of it. A composer saves only what is being typed in
+   * it, so the latest typing wins, wherever it happened; a composer that is
+   * not being typed in follows the latest draft instead (see `loadDraft`).
+   * Only a draft that keeps changing through every re-read is reported.
+   *
+   * Send's own save (`overNewer: false`) never lands on top of another
+   * device's newer draft: it takes that draft as the save base without
+   * making it a send basis, so Send goes ahead from the revision it last saw
+   * and the server keeps the newer draft. A newer draft holding this page's
+   * own earlier write (a lost reply, a save that landed after a remount) is
+   * still saved over. Own writes are recognised by content alone, so another
+   * device's draft that repeats one of this page's last few saves counts as
+   * this page's; that is rare, and the cost is the plain last-writer-wins
+   * result.
+   */
+  const saveDraftInSlot = useCallback(
+    async (
+      payload: SaveComposerDraftRequest,
+      owner: { targetKey: string; generation: number },
+      // Receives this call's own failure (never a later autosave's), so a send
+      // blocked by it keeps its real cause.
+      onFailure?: (problem: Error) => void,
+      overNewer = true,
+    ): Promise<boolean> => {
+      const owned = () =>
+        targetKeyRef.current === owner.targetKey && targetGeneration.current === owner.generation;
+      if (!sessionId || !durableDrafts || !owned()) return false;
+      const current = draftRef.current;
+      if (!current) return false;
+      // This content is being saved now, so leaving the chat has nothing
+      // left to save for it. Until here (for example while it waits for the
+      // slot) leaving still saves it.
+      const unsaved = unsavedDraftRef.current;
+      if (unsaved && draftContentKey(unsaved.payload) === draftContentKey(payload)) {
+        unsavedDraftRef.current = null;
+      }
+      let request = { ...payload, expectedRevision: current.revision };
+      if (draftSignature(request) === lastSavedSignature.current) return true;
+      const writesKey = `${workspaceId}\u0000${sessionId}`;
+      const fail = (problem: Error): false => {
+        if (owned()) {
+          // The conflict choice says what happened; a generic "conflicts with
+          // the current state" line under it would only repeat it vaguely.
+          if (isDraftConflictError(problem)) setDraftConflict(problem);
+          else setError(problem);
+          onFailure?.(problem);
+        }
+        return false;
+      };
+      setDraftSaving(true);
+      try {
+        for (let reread = 0; ; reread += 1) {
+          let problem: Error;
+          try {
+            rememberPageDraftWrite(writesKey, draftContentKey(request));
+            const saved = await client.saveComposerDraft(workspaceId, sessionId, request);
+            draftWriteUnconfirmedRef.current = false;
+            settledWritesRef.current.set(writesKey, {
+              revision: saved.revision,
+              content: draftContentKey(request),
+            });
+            if (!owned()) return false;
+            adoptDraftBase(saved);
+            return true;
+          } catch (cause) {
+            problem = asError(cause);
+            // No answer: the server may hold this write all the same.
+            if (isOutcomeUnknownError(cause) || isTransientServiceFailure(cause)) {
+              draftWriteUnconfirmedRef.current = true;
+            }
+          }
+          if (!owned()) return false;
+          if (!isDraftConflictError(problem) || reread >= DRAFT_CONFLICT_REREADS) {
+            return fail(problem);
+          }
+          let remote: ComposerDraft;
+          try {
+            remote = await client.getComposerDraft(workspaceId, sessionId);
+          } catch (cause) {
+            return fail(asError(cause));
+          }
+          if (!owned()) return false;
+          const remoteContent = draftContentKey(draftPayload(remote));
+          if (remoteContent === draftContentKey(request)) {
+            draftWriteUnconfirmedRef.current = false;
+            adoptDraftBase(remote);
+            return true;
+          }
+          if (!overNewer && !isPageDraftWrite(writesKey, remoteContent)) {
+            draftRef.current = remote;
+            setDraft(remote);
+            return true;
+          }
+          draftRef.current = remote;
+          setDraft(remote);
+          request = { ...request, expectedRevision: remote.revision };
+        }
+      } finally {
+        if (owned()) setDraftSaving(false);
+      }
+    },
+    [adoptDraftBase, client, durableDrafts, sessionId, workspaceId],
+  );
+
+  /**
+   * The draft revision a durable send names. The caller holds the draft
+   * slot. The server never refuses a send over the draft: it carries its own
+   * content, and afterwards the server clears the draft only while it is
+   * still at this revision or holds exactly what was sent, and keeps a newer
+   * one from another device. So a send saves nothing first, except when this
+   * page may have written a revision it never saw (a save that got no
+   * answer), when it carries a model, effort or speed pick the draft does
+   * not hold yet (the server makes a pick the chat's setting only from the
+   * saved draft), or when the server is older and still needs the saved
+   * content.
+   * `blocked` is an outage that stopped that save: nothing was sent.
+   */
+  const resolveSendDraftRevision = useCallback(
+    async (
+      payload: SaveComposerDraftRequest | null,
+      owner: { targetKey: string; generation: number },
+    ): Promise<{ revision: number | undefined; saved: boolean; blocked: Error | null }> => {
+      let saved = false;
+      if (
+        payload &&
+        (draftFencedSendRef.current ||
+          draftWriteUnconfirmedRef.current ||
+          pickNotSaved(payload, draftRef.current)) &&
+        // A save base that is another device's draft this page never showed
+        // is not saved over: the send goes ahead from the send basis.
+        !sendDraftBasis(draftRef.current, sendBasisRef.current).behind
+      ) {
+        let failure = null as Error | null;
+        saved = await saveDraftInSlot(
+          payload,
+          owner,
+          (problem) => {
+            failure = problem;
+          },
+          false,
+        );
+        if (!saved && failure) {
+          // Only an outage holds the message; otherwise it is sent from the
+          // draft as last seen, carrying what is in the box.
+          if (isTransientServiceFailure(failure)) {
+            return { revision: undefined, saved, blocked: failure };
+          }
+          setError(null);
+          setDraftConflict(null);
+        }
+      }
+      const basis = sendDraftBasis(draftRef.current, sendBasisRef.current);
+      if (basis.behind) keepNewerDraftAfterSend();
+      return { revision: basis.revision, saved, blocked: null };
+    },
+    [keepNewerDraftAfterSend, saveDraftInSlot],
+  );
+
+  /**
+   * A durable send that did not go through, or got no definitive answer (no
+   * reply, or held while Opengeni is updating), saved nothing first: the
+   * message is only in this page's failed or unconfirmed bubble. Keep what
+   * it carries as the draft, so it survives this page closing and shows on
+   * the person's other devices. Only while the draft is still at the
+   * revision the send went ahead from: an accepted send has moved the draft
+   * past that revision, so the write is refused and the sent text never
+   * comes back, and another device's newer draft is never written over. A
+   * send that lands later clears a draft holding exactly what it sent, and
+   * removing its bubble clears it too. Typing since the send waits as
+   * autosave does while a send is unsettled, then saves over this as usual.
+   * A write that got no answer is tried again when the connection comes
+   * back. The caller holds the draft slot.
+   */
+  const keepUndeliveredSendInDraft = useCallback(
+    async (
+      payload: SaveComposerDraftRequest | null | undefined,
+      basis: number | undefined,
+      owner: { targetKey: string; generation: number },
+    ): Promise<void> => {
+      const owned = () =>
+        targetKeyRef.current === owner.targetKey && targetGeneration.current === owner.generation;
+      unkeptSendRef.current = null;
+      const current = draftRef.current;
+      if (!sessionId || !durableDrafts || !payload || basis === undefined || !owned() || !current) {
+        return;
+      }
+      if (current.revision !== basis) {
+        // Another device's newer draft is here already: leave it.
+        keepNewerDraftAfterSend();
+        return;
+      }
+      const content = draftContentKey(payload);
+      if (draftContentKey(draftPayload(current)) === content) {
+        // Already the draft (saved before the send): the emptied box is not
+        // an edit, so autosave leaves it.
+        keepNewerDraftAfterSend();
+        return;
+      }
+      const writesKey = `${workspaceId}\u0000${sessionId}`;
+      try {
+        rememberPageDraftWrite(writesKey, content);
+        const saved = await client.saveComposerDraft(workspaceId, sessionId, {
+          ...payload,
+          expectedRevision: basis,
+        });
+        settledWritesRef.current.set(writesKey, { revision: saved.revision, content });
+        if (!owned()) return;
+        adoptDraftBase(saved);
+        // The emptied box is not an edit: autosave leaves the kept message.
+        keepNewerDraftAfterSend();
+      } catch (cause) {
+        // Refused: the send was accepted after all, or another device saved
+        // something newer; the draft stays as it is. With no answer the
+        // server may hold this write, so the next send saves first, and it
+        // is tried again once the connection is back.
+        if (isOutcomeUnknownError(cause) || isTransientServiceFailure(cause)) {
+          draftWriteUnconfirmedRef.current = true;
+          if (owned()) unkeptSendRef.current = { payload, basis, owner };
+        }
+        // Either way the emptied box is not an edit: autosave never saves it
+        // over whatever the draft holds now.
+        if (owned()) keepNewerDraftAfterSend();
+      }
+    },
+    [adoptDraftBase, client, durableDrafts, keepNewerDraftAfterSend, sessionId, workspaceId],
+  );
+  /**
+   * The person removed a message that was not delivered. If the draft still
+   * holds exactly that message (kept above, or saved before the send) and
+   * nothing is typed here, clear it, so the removed message does not come
+   * back in the box after a reload or on another device. Fenced on the
+   * revision this page holds: a newer draft from anywhere is left as it is.
+   */
+  const forgetRemovedSendDraft = useCallback(
+    async (payload: SaveComposerDraftRequest): Promise<void> => {
+      if (!sessionId || !durableDrafts) return;
+      const owner = { targetKey, generation: targetGeneration.current };
+      const owned = () =>
+        targetKeyRef.current === owner.targetKey && targetGeneration.current === owner.generation;
+      // A kept-send write still waiting to go out is not wanted any more.
+      const unkept = unkeptSendRef.current;
+      if (unkept && draftContentKey(unkept.payload) === draftContentKey(payload)) {
+        unkeptSendRef.current = null;
+      }
+      const release = await acquireDraftSlot();
+      try {
+        const base = draftRef.current;
+        if (
+          !owned() ||
+          !base ||
+          !policyRef.current ||
+          valueRef.current !== "" ||
+          restoredResourcesRef.current.length > 0 ||
+          annotationsRef.current.length > 0 ||
+          draftContentKey(draftPayload(base)) !== draftContentKey(payload)
+        ) {
           return;
         }
-        setDraftSaving(true);
+        const cleared = composerDraftPayload(
+          base,
+          "",
+          [],
+          [],
+          pickedPolicy(policyPickedRef, policyRef),
+          resolveSendExtras(sendExtrasRef.current).resources ?? [],
+        );
+        const content = draftContentKey(cleared);
+        const writesKey = `${workspaceId}\u0000${sessionId}`;
+        rememberPageDraftWrite(writesKey, content);
+        const saved = await client.saveComposerDraft(workspaceId, sessionId, {
+          ...cleared,
+          expectedRevision: base.revision,
+        });
+        settledWritesRef.current.set(writesKey, { revision: saved.revision, content });
+        if (owned()) adoptDraftBase(saved);
+      } catch {
+        // Refused (something newer is the draft now) or no answer: the
+        // draft stays as it is, like any other draft the person can edit.
+      } finally {
+        release();
+      }
+    },
+    [acquireDraftSlot, adoptDraftBase, client, durableDrafts, sessionId, targetKey, workspaceId],
+  );
+  // A kept-send write that got no answer goes out again once the browser is
+  // back online or the page wakes, under the same revision fence.
+  useEffect(() => {
+    if (!sessionId || !durableDrafts) return;
+    const retry = () => {
+      const unkept = unkeptSendRef.current;
+      if (!unkept) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void (async () => {
+        const release = await acquireDraftSlot();
         try {
-          const saved = await client.saveComposerDraft(workspaceId, sessionId, request);
-          if (
-            targetKeyRef.current !== ownedTargetKey ||
-            targetGeneration.current !== ownedGeneration
-          ) {
-            return;
-          }
-          adoptDraftBase(saved);
-          success = true;
-        } catch (cause) {
-          if (
-            targetKeyRef.current === ownedTargetKey &&
-            targetGeneration.current === ownedGeneration
-          ) {
-            const problem = asError(cause);
-            failure = problem;
-            if (isDraftConflictError(problem)) setDraftConflict(problem);
-            setError(problem);
+          if (unkeptSendRef.current === unkept) {
+            await keepUndeliveredSendInDraft(unkept.payload, unkept.basis, unkept.owner);
           }
         } finally {
-          if (
-            targetKeyRef.current === ownedTargetKey &&
-            targetGeneration.current === ownedGeneration
-          ) {
-            setDraftSaving(false);
-          }
+          release();
         }
-      };
-      saveChain.current = saveChain.current.then(run, run);
-      await saveChain.current;
-      if (!success && failure) onFailure?.(failure);
-      return success;
+      })();
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    window.addEventListener("pageshow", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+      window.removeEventListener("pageshow", retry);
+    };
+  }, [acquireDraftSlot, durableDrafts, keepUndeliveredSendInDraft, sessionId]);
+
+  /**
+   * Submit a durable send at `first.revision`. A server older than "Send
+   * wins" refuses a send that is not the saved draft. Then this saves the
+   * draft once, remembers that the server needs it, and submits again under
+   * the same client event ID, which the refusal did not use up.
+   */
+  const submitDurableSend = useCallback(
+    async <T>(
+      payload: SaveComposerDraftRequest | null,
+      owner: { targetKey: string; generation: number },
+      first: { revision: number; saved: boolean },
+      submit: (revision: number) => Promise<T>,
+      onRevision: (revision: number) => void,
+    ): Promise<T> => {
+      try {
+        return await submit(first.revision);
+      } catch (cause) {
+        if (first.saved || !payload || !isDraftConflictError(asError(cause))) throw cause;
+        draftFencedSendRef.current = true;
+        const next = await resolveSendDraftRevision(payload, owner);
+        if (next.blocked) throw next.blocked;
+        if (!next.saved || next.revision === undefined) throw cause;
+        onRevision(next.revision);
+        return await submit(next.revision);
+      }
     },
-    [adoptDraftBase, client, durableDrafts, sessionId, targetKey, workspaceId],
+    [resolveSendDraftRevision],
+  );
+
+  const persistPayload = useCallback(
+    async (
+      payload: SaveComposerDraftRequest,
+      onFailure?: (problem: Error) => void,
+    ): Promise<boolean> => {
+      const owner = { targetKey, generation: targetGeneration.current };
+      if (!sessionId || !durableDrafts || targetKeyRef.current !== owner.targetKey) {
+        return false;
+      }
+      const release = await acquireDraftSlot();
+      try {
+        return await saveDraftInSlot(payload, owner, onFailure);
+      } finally {
+        release();
+      }
+    },
+    [acquireDraftSlot, durableDrafts, saveDraftInSlot, sessionId, targetKey],
   );
 
   const flushDraft = useCallback(async (): Promise<void> => {
@@ -1623,6 +2244,13 @@ export function useComposer(
         item.operation !== optimisticSendsRef.current[index] &&
         !settledIds.has(item.operation.clientEventId),
     );
+    // The server took a send this page did not hear back about: read the
+    // draft once, as it moved past the revision the send went ahead from.
+    // Only when an admission is new here, not each time this runs while one
+    // waits for its turn.
+    const newlyAdmitted = reconciled.some(
+      (item, index) => item.admitted && item.operation !== optimisticSendsRef.current[index],
+    );
     for (const item of reconciled) {
       if (item.admitted && !optimisticCallbackIdsRef.current.has(item.operation.clientEventId)) {
         optimisticCallbackIdsRef.current.add(item.operation.clientEventId);
@@ -1641,7 +2269,7 @@ export function useComposer(
           .filter((operation) => !settledIds.has(operation.clientEventId)),
       );
     }
-    if (durableDrafts && reconciled.some((item) => item.admitted)) void loadDraft(false);
+    if (durableDrafts && newlyAdmitted) void loadDraft(false);
   }, [
     durableDrafts,
     loadDraft,
@@ -1682,6 +2310,8 @@ export function useComposer(
       // The draft save failed before anything was submitted.
       let notSubmitted = false;
       let holding = false;
+      // Held from this send's draft save through its submit.
+      let releaseDraftSlot: (() => void) | null = null;
       /**
        * Keep a send that failed only because Opengeni is updating: it stays
        * "sending" with the same client event ID and is retried with backoff.
@@ -1741,7 +2371,12 @@ export function useComposer(
                             reference: problem.correlationId,
                           })
                         : t("hooks.useComposer.notConfirmedCheckStatus")
-                      : composerSubmissionErrorMessage(t, problem),
+                      : composerSubmissionErrorMessage(
+                          t,
+                          problem,
+                          canBuyCreditsRef.current,
+                          showPurchasePromptsRef.current,
+                        ),
                   ),
                   retryable: outcomeUnknown || composerSubmissionCanRetry(problem),
                   outcomeUnknown,
@@ -1814,22 +2449,42 @@ export function useComposer(
           }
         }
         let expectedDraftRevision: number | undefined;
+        // True when this send saved the draft first (see `resolveSendDraftRevision`).
+        let savedFirst = false;
         if (durableDrafts && operation.draftPayload) {
-          let persistFailure = null as Error | null;
-          if (
-            !(await persistPayload(operation.draftPayload, (problem) => {
-              persistFailure = problem;
-            }))
-          ) {
+          releaseDraftSlot = await acquireDraftSlot();
+          // A retry repeats its first attempt's revision, so the server
+          // replays that send instead of seeing a different request.
+          expectedDraftRevision = operation.expectedDraftRevision;
+          if (expectedDraftRevision === undefined) {
+            const resolved = await resolveSendDraftRevision(operation.draftPayload, {
+              targetKey: ownedTargetKey,
+              generation: ownedGeneration,
+            });
             // An update that blocks the draft save holds the send like any
             // other transient failure; nothing was submitted yet.
-            if (persistFailure && isTransientServiceFailure(persistFailure)) {
+            if (resolved.blocked) {
               notSubmitted = true;
-              throw persistFailure;
+              throw resolved.blocked;
             }
-            throw new ComposerStateError(t("hooks.useComposer.theMessageDraftCouldNot"));
+            expectedDraftRevision = resolved.revision;
+            savedFirst = resolved.saved;
+          } else if (sendDraftBasis(draftRef.current, sendBasisRef.current).behind) {
+            keepNewerDraftAfterSend();
           }
-          expectedDraftRevision = draftRef.current?.revision;
+          if (
+            expectedDraftRevision !== undefined &&
+            operation.expectedDraftRevision !== expectedDraftRevision
+          ) {
+            const firstBasis = expectedDraftRevision;
+            replaceOptimisticSends((current) =>
+              current.map((candidate) =>
+                candidate.clientEventId === operation.clientEventId
+                  ? { ...candidate, expectedDraftRevision: firstBasis }
+                  : candidate,
+              ),
+            );
+          }
         }
         if (
           targetKeyRef.current !== ownedTargetKey ||
@@ -1837,60 +2492,145 @@ export function useComposer(
         ) {
           return;
         }
-        const wireInput = {
+        let wireInput = {
           ...operation.input,
           ...(expectedDraftRevision !== undefined ? { expectedDraftRevision } : {}),
         };
-        let acceptedResult: SubmitComposerDraftResponse | null = null;
-        let acceptedEvent: SessionEvent | null = null;
-        if (durableDrafts) {
-          if (!operation.draftPayload || expectedDraftRevision === undefined) {
-            throw new ComposerStateError(t("hooks.useComposer.theDurableComposerDraftIs"));
+        // Assigned inside `submit`, so the declared types must not narrow.
+        let acceptedResult = null as Pick<
+          SubmitComposerDraftResponse,
+          "accepted" | "turn" | "receipt" | "routing"
+        > | null;
+        let acceptedEvent = null as SessionEvent | null;
+        // Under `busySend: "steer"` the server decides Steer or Send
+        // (`steer_or_send`); its `routing` places the message below.
+        let steerOrSend = operation.steerOrSend === true;
+        const submit = async (): Promise<void> => {
+          if (durableDrafts) {
+            const sendPayload = operation.draftPayload;
+            if (!sendPayload || expectedDraftRevision === undefined) {
+              throw new ComposerStateError(t("hooks.useComposer.theDurableComposerDraftIs"));
+            }
+            const result = await submitDurableSend(
+              sendPayload,
+              { targetKey: ownedTargetKey, generation: ownedGeneration },
+              { revision: expectedDraftRevision, saved: savedFirst },
+              (revision) =>
+                client
+                  .submitComposerDraft(workspaceId, sessionId, {
+                    text: sendPayload.text,
+                    annotations: sendPayload.annotations,
+                    resources: sendPayload.resources,
+                    // Absent while the draft follows the chat's settings.
+                    ...(sendPayload.model !== undefined ? { model: sendPayload.model } : {}),
+                    ...(sendPayload.reasoningEffort !== undefined
+                      ? { reasoningEffort: sendPayload.reasoningEffort }
+                      : {}),
+                    ...(sendPayload.latencyMode !== undefined
+                      ? { latencyMode: sendPayload.latencyMode }
+                      : {}),
+                    expectedDraftRevision: revision,
+                    clientEventId: operation.clientEventId,
+                    delivery: steerOrSend ? "steer_or_send" : "send",
+                    ...(wireInput.controlEtag ? { controlEtag: wireInput.controlEtag } : {}),
+                    ...(wireInput.modelContext ? { modelContext: wireInput.modelContext } : {}),
+                    ...(wireInput.mcpCredentialUpdates
+                      ? { mcpCredentialUpdates: wireInput.mcpCredentialUpdates }
+                      : {}),
+                    ...(wireInput.connectionAccounts
+                      ? { connectionAccounts: wireInput.connectionAccounts }
+                      : {}),
+                    ...(wireInput.personalResourceAttachment
+                      ? { personalResourceAttachment: wireInput.personalResourceAttachment }
+                      : {}),
+                  })
+                  .catch((cause: unknown) => {
+                    mutationFailureObserved = true;
+                    throw cause;
+                  }),
+              (revision) => {
+                // The send now goes ahead from the draft it saved; a retry
+                // repeats this revision.
+                expectedDraftRevision = revision;
+                savedFirst = true;
+                wireInput = { ...wireInput, expectedDraftRevision: revision };
+                replaceOptimisticSends((current) =>
+                  current.map((candidate) =>
+                    candidate.clientEventId === operation.clientEventId
+                      ? { ...candidate, expectedDraftRevision: revision }
+                      : candidate,
+                  ),
+                );
+              },
+            );
+            acceptedResult = result;
+            followAcceptedDraft(result.draft);
+            releaseDraftSlot?.();
+          } else if (steerOrSend) {
+            acceptedResult = await client
+              .steerMessage(workspaceId, sessionId, wireInput, { delivery: "steer_or_send" })
+              .catch((cause: unknown) => {
+                mutationFailureObserved = true;
+                throw cause;
+              });
+          } else {
+            acceptedEvent = await client
+              .sendMessage(workspaceId, sessionId, wireInput)
+              .catch((cause: unknown) => {
+                mutationFailureObserved = true;
+                throw cause;
+              });
           }
-          const result = await client
-            .submitComposerDraft(workspaceId, sessionId, {
-              text: operation.draftPayload.text,
-              annotations: operation.draftPayload.annotations,
-              resources: operation.draftPayload.resources,
-              // Absent while the draft follows the chat's settings.
-              ...(operation.draftPayload.model !== undefined
-                ? { model: operation.draftPayload.model }
-                : {}),
-              ...(operation.draftPayload.reasoningEffort !== undefined
-                ? { reasoningEffort: operation.draftPayload.reasoningEffort }
-                : {}),
-              ...(operation.draftPayload.latencyMode !== undefined
-                ? { latencyMode: operation.draftPayload.latencyMode }
-                : {}),
-              expectedDraftRevision,
-              clientEventId: operation.clientEventId,
-              delivery: "send",
-              ...(wireInput.controlEtag ? { controlEtag: wireInput.controlEtag } : {}),
-              ...(wireInput.modelContext ? { modelContext: wireInput.modelContext } : {}),
-              ...(wireInput.mcpCredentialUpdates
-                ? { mcpCredentialUpdates: wireInput.mcpCredentialUpdates }
-                : {}),
-              ...(wireInput.connectionAccounts
-                ? { connectionAccounts: wireInput.connectionAccounts }
-                : {}),
-
-              ...(wireInput.personalResourceAttachment
-                ? { personalResourceAttachment: wireInput.personalResourceAttachment }
-                : {}),
-            })
-            .catch((cause: unknown) => {
-              mutationFailureObserved = true;
-              throw cause;
-            });
-          acceptedResult = result;
-          adoptDraftBase(result.draft);
-        } else {
-          acceptedEvent = await client
-            .sendMessage(workspaceId, sessionId, wireInput)
-            .catch((cause: unknown) => {
-              mutationFailureObserved = true;
-              throw cause;
-            });
+        };
+        const submitOrFallBack = async (): Promise<void> => {
+          try {
+            await submit();
+          } catch (cause) {
+            // Refused before anything was accepted by a server older than
+            // `steer_or_send`: send as this view chose, as before it.
+            if (!steerOrSend || !rejectsSteerOrSend(cause)) throw cause;
+            steerOrSendUnsupportedRef.current = true;
+            steerOrSend = false;
+            replaceOptimisticSends((current) =>
+              current.map((candidate) =>
+                candidate.clientEventId === operation.clientEventId
+                  ? { ...candidate, steerOrSend: false }
+                  : candidate,
+              ),
+            );
+            await submit();
+          }
+        };
+        try {
+          await submitOrFallBack();
+        } catch (cause) {
+          // Refused over accounts that stopped working since the chat
+          // loaded: the host leaves them out and the message goes again once,
+          // on its own, with no failed bubble. A second refusal stands.
+          const revise = reviseRefusedAccountsRef.current;
+          if (!revise || isOutcomeUnknownError(cause)) throw cause;
+          let accounts: SendMessageInput["connectionAccounts"] | null = null;
+          try {
+            accounts = await revise(asError(cause), wireInput);
+          } catch {
+            accounts = null;
+          }
+          if (
+            !accounts ||
+            targetKeyRef.current !== ownedTargetKey ||
+            targetGeneration.current !== ownedGeneration
+          ) {
+            throw cause;
+          }
+          wireInput = { ...wireInput, connectionAccounts: accounts };
+          replaceOptimisticSends((current) =>
+            current.map((candidate) =>
+              candidate.clientEventId === operation.clientEventId
+                ? { ...candidate, input: { ...candidate.input, connectionAccounts: accounts } }
+                : candidate,
+            ),
+          );
+          await submitOrFallBack();
         }
         if (
           targetKeyRef.current !== ownedTargetKey ||
@@ -1950,10 +2690,20 @@ export function useComposer(
             ? true
             : !notSubmitted && isOutcomeUnknownError(cause);
         // A send held for an update is not a delivery failure (yet).
-        if (!markFailed(cause, outcomeUnknown)) {
+        const heldForService = markFailed(cause, outcomeUnknown);
+        if (!heldForService) {
           notifyComposerObserver(onDeliveryErrorRef.current, problem, operation.input, "send");
         }
+        if (releaseDraftSlot) {
+          // Refused, held for an update, or no answer: either way the
+          // message is not delivered yet, and its bubble is the only copy.
+          await keepUndeliveredSendInDraft(operation.draftPayload, current.expectedDraftRevision, {
+            targetKey: ownedTargetKey,
+            generation: ownedGeneration,
+          });
+        }
       } finally {
+        releaseDraftSlot?.();
         optimisticProcessorBusyRef.current = false;
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -1977,7 +2727,10 @@ export function useComposer(
       }
     })();
   }, [
-    adoptDraftBase,
+    acquireDraftSlot,
+    followAcceptedDraft,
+    keepNewerDraftAfterSend,
+    keepUndeliveredSendInDraft,
     client,
     durableDrafts,
     formatError,
@@ -1985,9 +2738,10 @@ export function useComposer(
     loadDraft,
     onSent,
     options.events,
-    persistPayload,
     replaceOptimisticSends,
+    resolveSendDraftRevision,
     sessionId,
+    submitDurableSend,
     targetKey,
     workspaceId,
     t,
@@ -2016,6 +2770,11 @@ export function useComposer(
   // Private durable autosave. A newer local edit is never replaced by an older
   // response; saves serialize and each reads the latest acknowledged revision.
   useEffect(() => {
+    // Only an edit this run schedules below is left to save on leaving, and
+    // only a pick it schedules skips the typing pause.
+    const savePromptly = savePickPromptlyRef.current;
+    savePickPromptlyRef.current = false;
+    unsavedDraftRef.current = null;
     const pending = pendingOperationRef.current;
     if (pending) {
       const shadow = {
@@ -2079,20 +2838,37 @@ export function useComposer(
       return;
     const payload = currentDraftPayload();
     if (!payload || draftSignature(payload) === lastSavedSignature.current) return;
-    const timer = window.setTimeout(() => void persistPayload(payload), 500);
+    unsavedDraftRef.current = { client, workspaceId, sessionId, payload };
+    savePickPromptlyRef.current = savePromptly;
+    const timer = window.setTimeout(
+      () => {
+        savePickPromptlyRef.current = false;
+        void persistPayload(payload);
+      },
+      savePromptly ? 0 : 500,
+    );
     return () => window.clearTimeout(timer);
   }, [
     autosaveRetry,
+    client,
     currentDraftPayload,
     durableDrafts,
     draftConflict,
     draftLoading,
     liveExtrasVersion,
+    // A send settling lets an edit made while it ran be saved.
+    optimisticSends,
     pendingOperationKey,
     persistPayload,
+    // The pick is part of the draft like its text: a model, effort or speed
+    // chosen without typing is saved too, so it survives opening another
+    // chat or reloading before the next Send.
+    policy,
+    policyPicked,
     setOptimisticDraftShadow,
     sending,
     sessionId,
+    workspaceId,
   ]);
 
   // An update or brief outage left a draft save error on the composer. Check
@@ -2132,17 +2908,24 @@ export function useComposer(
   }, [client, durableDrafts, error, sessionId, targetKey, workspaceId]);
 
   const dispatch = useCallback(
-    async (delivery: "send" | "steer", explicit?: string): Promise<boolean> => {
+    async (
+      delivery: "send" | "steer",
+      explicit?: string,
+      steerOrSend = false,
+    ): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
+      const owner = { targetKey: ownedTargetKey, generation: ownedGeneration };
       const operationKey = pendingComposerOperationKey(workspaceId, sessionId);
       const pending = pendingOperationRef.current ?? restorePendingComposerOperation(operationKey);
       if (pending && !pendingOperationRef.current) {
         pendingOperationRef.current = pending;
         pendingClientEventId.current = pending.input.clientEventId ?? null;
       }
-      const draftAtSend = value;
-      const annotationsAtSend = annotations;
+      // From the refs: the box as it is now, whichever render this runs from.
+      const draftAtSend = valueRef.current;
+      const annotationsAtSend = cloneAnnotations(annotationsRef.current);
+      const resourcesAtSend = [...restoredResourcesRef.current];
       const rawText = explicit ?? draftAtSend;
       const hasText = rawText.trim().length > 0;
       const hasAnnotations = annotationsAtSend.length > 0;
@@ -2153,7 +2936,7 @@ export function useComposer(
       // Resolve the extras once: a file-only message (empty text + ≥1 ready
       // resource) is legitimate, so we must not bail on empty text alone.
       const extras = pending ? {} : resolveSendExtras(sendExtrasRef.current);
-      const hasResources = restoredResources.length > 0 || (extras.resources?.length ?? 0) > 0;
+      const hasResources = resourcesAtSend.length > 0 || (extras.resources?.length ?? 0) > 0;
       if (
         (!pending && (!annotationsComplete || (!hasText && !hasResources && !hasAnnotations))) ||
         !sessionId ||
@@ -2170,84 +2953,350 @@ export function useComposer(
         pendingClientEventId.current = null;
         forgetPendingComposerOperation(operationKey);
       };
+      const owned = (): boolean =>
+        targetKeyRef.current === ownedTargetKey && targetGeneration.current === ownedGeneration;
+      /** Record a change to this send's own operation, wherever it is kept. */
+      const updatePending = (
+        operation: PendingComposerOperation,
+        update: (current: PendingComposerOperation) => PendingComposerOperation,
+      ): PendingComposerOperation => {
+        const current = pendingOperationRef.current;
+        const kept =
+          current !== null &&
+          owned() &&
+          current.input.clientEventId === operation.input.clientEventId;
+        const next = update(kept ? current : operation);
+        if (kept) pendingOperationRef.current = next;
+        rememberPendingComposerOperation(operationKey, next);
+        return next;
+      };
 
       let keepSteering = pending?.delivery === "steer";
+      // Held from deciding this send's draft revision through its submit.
+      // Assigned inside `resolveRevision`, so the declared type must not narrow.
+      let releaseDraftSlot = null as (() => void) | null;
 
       const settleAccepted = (operation: PendingComposerOperation): void => {
         clearPending();
-        const draftWasUnchanged = valueRef.current === operation.draftAtSend;
-        const resourcesWereUnchanged =
-          JSON.stringify(restoredResourcesRef.current) ===
-          JSON.stringify(operation.resourcesAtSend);
-        const annotationsWereUnchanged =
-          JSON.stringify(annotationsRef.current) === JSON.stringify(operation.annotationsAtSend);
-        if (resourcesWereUnchanged) {
-          restoredResourcesRef.current = [];
-          setRestoredResources([]);
-        }
-        if (annotationsWereUnchanged) {
-          annotationsRef.current = [];
-          setAnnotations([]);
-          setAnnotationReviewTargetId(null);
-        }
-        if (operation.clearDraftOnAccept && draftWasUnchanged) {
-          valueRef.current = "";
-          setValue("");
+        // A send that emptied the box when it was sent leaves the box alone:
+        // whatever is there now came after it.
+        if (!operation.emptiedAtSend) {
+          const draftWasUnchanged = valueRef.current === operation.draftAtSend;
+          const resourcesWereUnchanged =
+            JSON.stringify(restoredResourcesRef.current) ===
+            JSON.stringify(operation.resourcesAtSend);
+          const annotationsWereUnchanged =
+            JSON.stringify(annotationsRef.current) === JSON.stringify(operation.annotationsAtSend);
+          if (resourcesWereUnchanged) {
+            restoredResourcesRef.current = [];
+            setRestoredResources([]);
+          }
+          if (annotationsWereUnchanged) {
+            annotationsRef.current = [];
+            setAnnotations([]);
+            setAnnotationReviewTargetId(null);
+          }
+          if (operation.clearDraftOnAccept && draftWasUnchanged) {
+            valueRef.current = "";
+            setValue("");
+          }
         }
         onSent?.(operation.input.text, operation.input);
       };
+      /**
+       * A send refused for good gives back what it took out of the box: into
+       * the box when nothing new was put there meanwhile, otherwise as a
+       * failed message beside the others (Retry, Restore, Remove), so nothing
+       * typed is lost. Returns true when it went back into the box. Only for
+       * an operation that `emptiedAtSend`.
+       */
+      const giveBack = (operation: PendingComposerOperation, cause: unknown): boolean => {
+        const textTaken = operation.clearDraftOnAccept;
+        const boxUntouched =
+          (!textTaken || valueRef.current === "") &&
+          annotationsRef.current.length === 0 &&
+          restoredResourcesRef.current.length === 0 &&
+          (resolveSendExtras(sendExtrasRef.current).resources?.length ?? 0) === 0;
+        if (owned() && boxUntouched) {
+          localEditRevision.current += 1;
+          if (textTaken) {
+            valueRef.current = operation.draftAtSend;
+            setValue(operation.draftAtSend);
+          }
+          // Files the host held for the send come back as the files they are.
+          restoredResourcesRef.current = [...(operation.input.resources ?? [])];
+          annotationsRef.current = cloneAnnotations(operation.annotationsAtSend);
+          setRestoredResources(restoredResourcesRef.current);
+          setAnnotations(annotationsRef.current);
+          return true;
+        }
+        const problem = asError(cause);
+        const failed: OptimisticSendOperation = {
+          clientEventId: operation.input.clientEventId ?? generateClientEventId(),
+          delivery: operation.delivery,
+          // Retried, it still goes to the running turn when there is one.
+          ...(operation.steerOrSend ||
+          (operation.delivery === "steer" && !steerOrSendUnsupportedRef.current)
+            ? { steerOrSend: true }
+            : {}),
+          destination: "chat",
+          text: operation.input.text,
+          annotations: cloneAnnotations(operation.annotationsAtSend),
+          resources: [...(operation.input.resources ?? [])],
+          occurredAt: steeringOccurredAtRef.current,
+          state: "failed",
+          error: formatError(
+            cause,
+            composerSubmissionErrorMessage(
+              t,
+              problem,
+              canBuyCreditsRef.current,
+              showPurchasePromptsRef.current,
+            ),
+          ),
+          retryable: composerSubmissionCanRetry(problem),
+          outcomeUnknown: false,
+          ...(problem instanceof OpenGeniApiError && problem.correlationId
+            ? { correlationId: problem.correlationId }
+            : {}),
+          input: operation.input,
+          draftPayload: operation.draftPayload ?? null,
+          newerShadow: operation.newerShadow,
+          canRetry: operation.canRetry,
+        };
+        if (owned()) {
+          replaceOptimisticSends((current) => [...current, failed]);
+        } else {
+          rememberOptimisticSendOperations(operationKey, [
+            ...restoreOptimisticSendOperations(
+              t,
+              operationKey,
+              canBuyCreditsRef.current,
+              showPurchasePromptsRef.current,
+            ),
+            failed,
+          ]);
+        }
+        return false;
+      };
+      /** The draft revision a send that never reached the server goes ahead from. */
+      const resolveRevision = async (
+        operation: PendingComposerOperation,
+      ): Promise<{
+        operation: PendingComposerOperation;
+        saved: boolean;
+        blocked: Error | null;
+      }> => {
+        releaseDraftSlot = await acquireDraftSlot();
+        const resolved = await resolveSendDraftRevision(operation.draftPayload ?? null, owner);
+        if (resolved.blocked || resolved.revision === undefined) {
+          return { operation, saved: resolved.saved, blocked: resolved.blocked };
+        }
+        const revision = resolved.revision;
+        return {
+          operation: updatePending(operation, (current) => ({
+            ...current,
+            input: { ...current.input, expectedDraftRevision: revision },
+          })),
+          saved: resolved.saved,
+          blocked: null,
+        };
+      };
 
-      const deliver = async (operation: PendingComposerOperation) => {
+      const deliver = async (operation: PendingComposerOperation, savedFirst: boolean) => {
+        const wireDelivery = operation.steerOrSend ? "steer_or_send" : operation.delivery;
         if (durableDrafts) {
           const input = operation.input;
-          if (input.expectedDraftRevision === undefined || input.clientEventId === undefined) {
+          const clientEventId = input.clientEventId;
+          if (input.expectedDraftRevision === undefined || clientEventId === undefined) {
             throw new ComposerStateError(t("hooks.useComposer.theDurableComposerDraftIs"));
           }
-          const result = await client.submitComposerDraft(workspaceId, sessionId, {
-            text: input.text,
-            annotations: input.annotations ?? [],
-            resources: input.resources ?? [],
-            // Absent while the draft follows the chat's settings.
-            ...(input.model ? { model: input.model } : {}),
-            ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
-            ...(input.latencyMode ? { latencyMode: input.latencyMode } : {}),
-            expectedDraftRevision: input.expectedDraftRevision,
-            clientEventId: input.clientEventId,
-            delivery: operation.delivery,
-            ...(input.controlEtag ? { controlEtag: input.controlEtag } : {}),
-            ...(input.modelContext ? { modelContext: input.modelContext } : {}),
-            ...(input.mcpCredentialUpdates
-              ? { mcpCredentialUpdates: input.mcpCredentialUpdates }
-              : {}),
-            ...(input.connectionAccounts ? { connectionAccounts: input.connectionAccounts } : {}),
-            ...(input.personalResourceAttachment
-              ? { personalResourceAttachment: input.personalResourceAttachment }
-              : {}),
-          });
-          adoptDraftBase(result.draft);
+          const result = await submitDurableSend(
+            operation.draftPayload ?? null,
+            owner,
+            { revision: input.expectedDraftRevision, saved: savedFirst },
+            async (revision) =>
+              await client.submitComposerDraft(workspaceId, sessionId, {
+                text: input.text,
+                annotations: input.annotations ?? [],
+                resources: input.resources ?? [],
+                // Absent while the draft follows the chat's settings.
+                ...(input.model ? { model: input.model } : {}),
+                ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+                ...(input.latencyMode ? { latencyMode: input.latencyMode } : {}),
+                expectedDraftRevision: revision,
+                clientEventId,
+                delivery: wireDelivery,
+                ...(input.controlEtag ? { controlEtag: input.controlEtag } : {}),
+                ...(input.modelContext ? { modelContext: input.modelContext } : {}),
+                ...(input.mcpCredentialUpdates
+                  ? { mcpCredentialUpdates: input.mcpCredentialUpdates }
+                  : {}),
+                ...(input.connectionAccounts
+                  ? { connectionAccounts: input.connectionAccounts }
+                  : {}),
+                ...(input.personalResourceAttachment
+                  ? { personalResourceAttachment: input.personalResourceAttachment }
+                  : {}),
+              }),
+            (revision) => {
+              // A retry repeats the revision this send went ahead from.
+              updatePending(operation, (current) => ({
+                ...current,
+                input: { ...current.input, expectedDraftRevision: revision },
+              }));
+            },
+          );
+          followAcceptedDraft(result.draft);
           return result;
         }
         if (operation.delivery === "steer") {
-          return await client.steerMessage(workspaceId, sessionId, operation.input);
+          return await client.steerMessage(
+            workspaceId,
+            sessionId,
+            operation.input,
+            operation.steerOrSend ? { delivery: "steer_or_send" } : {},
+          );
         }
         await client.sendMessage(workspaceId, sessionId, operation.input);
         return null;
       };
+      // Before anything is accepted, a server without `steer_or_send` names it
+      // in its refusal; this composer then chooses from its own view instead.
+      const deliverOrFallBackOnce = async (
+        operation: PendingComposerOperation,
+        savedFirst = false,
+      ) => {
+        try {
+          return await deliver(operation, savedFirst);
+        } catch (cause) {
+          if (!operation.steerOrSend || !rejectsSteerOrSend(cause)) throw cause;
+          steerOrSendUnsupportedRef.current = true;
+          const chosen = updatePending(operation, (current) => ({
+            ...current,
+            steerOrSend: false,
+          }));
+          return await deliver(chosen, true);
+        }
+      };
+      // A refusal naming accounts that stopped working since the chat loaded
+      // is fixed by the host leaving them out; the message then goes again
+      // once, on its own, without a failed bubble. A second refusal stands.
+      const deliverOrFallBack = async (operation: PendingComposerOperation, savedFirst = false) => {
+        try {
+          return await deliverOrFallBackOnce(operation, savedFirst);
+        } catch (cause) {
+          const revise = reviseRefusedAccountsRef.current;
+          if (!revise || isOutcomeUnknownError(cause)) throw cause;
+          const kept = pendingOperationRef.current;
+          const latest =
+            kept && kept.input.clientEventId === operation.input.clientEventId ? kept : operation;
+          let accounts: SendMessageInput["connectionAccounts"] | null = null;
+          try {
+            accounts = await revise(asError(cause), latest.input);
+          } catch {
+            accounts = null;
+          }
+          if (!accounts || !owned()) throw cause;
+          const revised = updatePending(latest, (current) => ({
+            ...current,
+            input: { ...current.input, connectionAccounts: accounts },
+          }));
+          return await deliverOrFallBackOnce(revised, true);
+        }
+      };
+      // A `steer_or_send` the server resolved to a Send is an ordinary message:
+      // it shows from the session's events, not as a Steer.
+      const steered = (
+        operation: PendingComposerOperation,
+        result: Awaited<ReturnType<typeof deliver>>,
+      ): result is NonNullable<typeof result> =>
+        result !== null && (!operation.steerOrSend || result.routing === "accepted_for_steering");
 
+      // A new message: it leaves the box now, in the same render that shows
+      // it as sending. The operation holds its exact content from here on, so
+      // a refusal can give it back and a retry repeats it byte for byte.
+      let fresh: PendingComposerOperation | null = null;
+      if (!pending) {
+        // Trimming is only an emptiness check. A non-blank prompt is
+        // submitted byte-for-byte; the wire contract requires non-empty text
+        // (z.string().min(1)) and the worker rejects whitespace-only text, so
+        // a file-only message carries a minimal default and its attachments
+        // still get delivered.
+        const sendText = hasText ? rawText : hasAnnotations ? "" : FILE_ONLY_MESSAGE_TEXT(t);
+        pendingClientEventId.current ??= generateClientEventId();
+        const effectiveControl = effectiveControlRef.current;
+        const policyPick = pickedPolicy(policyPickedRef, policyRef);
+        const input = composeSendInput(sendText, pendingClientEventId.current, extras, {
+          ...policyPick,
+          ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
+          resources: mergeResources(resourcesAtSend, extras.resources ?? []),
+          annotations: cloneAnnotations(annotationsAtSend),
+        });
+        const takesText = explicit === undefined;
+        const draftBase = draftRef.current;
+        fresh = {
+          delivery,
+          ...(delivery === "steer" && steerOrSend && !steerOrSendUnsupportedRef.current
+            ? { steerOrSend: true }
+            : {}),
+          input,
+          draftAtSend,
+          resourcesAtSend,
+          annotationsAtSend: cloneAnnotations(annotationsAtSend),
+          // What stays in the box while this send runs.
+          newerShadow: {
+            text: takesText ? "" : draftAtSend,
+            resources: [],
+            annotations: [],
+            ...(policyPick ? { policy: policyPick } : {}),
+          },
+          clearDraftOnAccept: takesText,
+          emptiedAtSend: true,
+          draftPayload:
+            durableDrafts && draftBase && currentPolicy
+              ? composerDraftPayload(
+                  draftBase,
+                  sendText,
+                  resourcesAtSend,
+                  annotationsAtSend,
+                  policyPick,
+                  extras.resources ?? [],
+                )
+              : null,
+          canRetry: true,
+        };
+        pendingOperationRef.current = fresh;
+        rememberPendingComposerOperation(operationKey, fresh);
+        localEditRevision.current += 1;
+        if (takesText) {
+          valueRef.current = "";
+          setValue("");
+        }
+        annotationsRef.current = [];
+        restoredResourcesRef.current = [];
+        setAnnotations([]);
+        setAnnotationReviewTargetId(null);
+        setRestoredResources([]);
+      }
+      const shown = pending ?? fresh;
       if (delivery === "steer") {
         if (steeringRef.current?.clientEventId !== pending?.input.clientEventId) {
           steeringOccurredAtRef.current = new Date().toISOString();
         }
         setSteering({
           phase: "submitting",
-          text: rawText,
-          clientEventId: pending?.input.clientEventId ?? pendingClientEventId.current,
+          text: shown?.input.text ?? rawText,
+          clientEventId: shown?.input.clientEventId ?? pendingClientEventId.current,
           triggerEventId: null,
           turnId: null,
         });
       }
       setSending(true);
       setError(null);
+      // As for a queued Send: the host lets go of what this message carries
+      // (its ready files) as the box empties.
+      if (fresh) onSubmitted?.(fresh.input.text, fresh.input);
       try {
         if (pending) {
           let acceptedEvent: SessionEvent | null = null;
@@ -2310,9 +3359,21 @@ export function useComposer(
             setError(new ComposerReconciliationRequiredError());
             return false;
           }
+          let retried = pending;
           try {
-            const result = await deliver(pending);
-            if (pending.delivery === "steer" && result) {
+            let savedFirst = false;
+            if (durableDrafts && pending.input.expectedDraftRevision === undefined) {
+              // It never reached the server (the page went away before it
+              // was submitted), so it goes ahead from the draft as it is now.
+              const resolved = await resolveRevision(pending);
+              if (resolved.blocked) throw resolved.blocked;
+              retried = resolved.operation;
+              savedFirst = resolved.saved;
+            } else if (durableDrafts) {
+              releaseDraftSlot = await acquireDraftSlot();
+            }
+            const result = await deliverOrFallBack(retried, savedFirst);
+            if (pending.delivery === "steer" && steered(pending, result)) {
               keepSteering = true;
               setSteering({
                 phase: "accepted",
@@ -2323,6 +3384,8 @@ export function useComposer(
                 stoppingPreviousAttempt:
                   result.replay !== true && (result.interruptionCount ?? 0) > 0,
               });
+            } else {
+              keepSteering = false;
             }
           } catch (cause) {
             const problem = asError(cause);
@@ -2336,17 +3399,30 @@ export function useComposer(
             if (!outcomeUnknown) {
               clearPending();
               keepSteering = false;
-            } else if (pending.delivery === "steer") {
-              keepSteering = true;
-              setSteering({
-                phase: "failed",
-                text: pending.input.text,
-                clientEventId: pending.input.clientEventId ?? null,
-                triggerEventId: null,
-                turnId: null,
-                error: t("hooks.useComposer.notConfirmedRetry"),
-                outcomeUnknown: true,
-              });
+              if (retried.emptiedAtSend && !giveBack(retried, cause)) {
+                // It is shown as a failed message instead; no second notice.
+                return false;
+              }
+            } else {
+              if (releaseDraftSlot && retried.emptiedAtSend) {
+                await keepUndeliveredSendInDraft(
+                  retried.draftPayload,
+                  retried.input.expectedDraftRevision,
+                  owner,
+                );
+              }
+              if (pending.delivery === "steer") {
+                keepSteering = true;
+                setSteering({
+                  phase: "failed",
+                  text: pending.input.text,
+                  clientEventId: pending.input.clientEventId ?? null,
+                  triggerEventId: null,
+                  turnId: null,
+                  error: t("hooks.useComposer.notConfirmedRetry"),
+                  outcomeUnknown: true,
+                });
+              }
             }
             if (
               targetKeyRef.current === ownedTargetKey &&
@@ -2366,68 +3442,33 @@ export function useComposer(
           return true;
         }
 
-        // Trimming is only an emptiness check. A non-blank prompt is persisted
-        // and submitted byte-for-byte, while file-only sends use the same
-        // placeholder for both operations so the server content fence cannot
-        // reject its own client.
-        const sendText = hasText ? rawText : hasAnnotations ? "" : FILE_ONLY_MESSAGE_TEXT(t);
-        const currentPayload = currentDraftPayload();
-        const payload = currentPayload ? { ...currentPayload, text: sendText } : null;
-        if (payload && !(await persistPayload(payload))) return false;
-        if (
-          targetKeyRef.current !== ownedTargetKey ||
-          targetGeneration.current !== ownedGeneration
-        ) {
-          return false;
+        if (!fresh) return false;
+        let operation: PendingComposerOperation = fresh;
+        let savedFirst = false;
+        if (durableDrafts) {
+          // The slot first: a save of this page's that is still under way
+          // lands before the send names its revision. No save is made here
+          // in the usual case (see `resolveSendDraftRevision`).
+          const resolved = await resolveRevision(operation);
+          if (resolved.blocked) {
+            // An outage stopped the save this send needed: nothing was sent.
+            // The save already reported it.
+            clearPending();
+            giveBack(operation, resolved.blocked);
+            return false;
+          }
+          operation = resolved.operation;
+          savedFirst = resolved.saved;
         }
-        // The wire contract requires non-empty text (z.string().min(1)) and the
-        // worker rejects whitespace-only text; a file-only message therefore
-        // carries a minimal default so the attachments still get delivered.
-        pendingClientEventId.current ??= generateClientEventId();
-        const effectiveControl = effectiveControlRef.current;
-        const input = composeSendInput(sendText, pendingClientEventId.current, extras, {
-          ...pickedPolicy(policyPickedRef, policyRef),
-          ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
-          ...(durableDrafts && draftRef.current
-            ? { expectedDraftRevision: draftRef.current.revision }
-            : {}),
-          resources: mergeResources(restoredResources, extras.resources ?? []),
-          annotations: cloneAnnotations(annotationsAtSend),
-        });
-        const operation: PendingComposerOperation = {
-          delivery,
-          input,
-          draftAtSend,
-          resourcesAtSend: [...restoredResources],
-          annotationsAtSend: cloneAnnotations(annotationsAtSend),
-          newerShadow: {
-            text: draftAtSend,
-            resources: mergeResources(restoredResources, extras.resources ?? []),
-            annotations: cloneAnnotations(annotationsAtSend),
-            policy: pickedPolicy(policyPickedRef, policyRef),
-          },
-          clearDraftOnAccept: explicit === undefined,
-          canRetry: true,
-        };
-        pendingOperationRef.current = operation;
-        rememberPendingComposerOperation(operationKey, operation);
-        if (delivery === "steer") {
-          setSteering({
-            phase: "submitting",
-            text: sendText,
-            clientEventId: input.clientEventId ?? null,
-            triggerEventId: null,
-            turnId: null,
-          });
-        }
+        if (!owned()) return false;
         try {
-          const result = await deliver(operation);
-          if (delivery === "steer" && result) {
+          const result = await deliverOrFallBack(operation, savedFirst);
+          if (delivery === "steer" && steered(operation, result)) {
             keepSteering = true;
             setSteering({
               phase: "accepted",
-              text: sendText,
-              clientEventId: input.clientEventId ?? null,
+              text: operation.input.text,
+              clientEventId: operation.input.clientEventId ?? null,
               triggerEventId: result.accepted.id,
               turnId: result.turn.id,
               stoppingPreviousAttempt:
@@ -2443,17 +3484,30 @@ export function useComposer(
           );
           if (!isOutcomeUnknownError(cause)) {
             clearPending();
-          } else if (delivery === "steer") {
-            keepSteering = true;
-            setSteering({
-              phase: "failed",
-              text: operation.input.text,
-              clientEventId: operation.input.clientEventId ?? null,
-              triggerEventId: null,
-              turnId: null,
-              error: t("hooks.useComposer.notConfirmedRetry"),
-              outcomeUnknown: true,
-            });
+            if (!giveBack(operation, cause)) {
+              // It is shown as a failed message instead; no second notice.
+              return false;
+            }
+          } else {
+            if (releaseDraftSlot && operation.emptiedAtSend) {
+              await keepUndeliveredSendInDraft(
+                operation.draftPayload,
+                operation.input.expectedDraftRevision,
+                owner,
+              );
+            }
+            if (delivery === "steer") {
+              keepSteering = true;
+              setSteering({
+                phase: "failed",
+                text: operation.input.text,
+                clientEventId: operation.input.clientEventId ?? null,
+                triggerEventId: null,
+                turnId: null,
+                error: t("hooks.useComposer.notConfirmedRetry"),
+                outcomeUnknown: true,
+              });
+            }
           }
           if (
             targetKeyRef.current === ownedTargetKey &&
@@ -2472,6 +3526,7 @@ export function useComposer(
         settleAccepted(operation);
         return true;
       } finally {
+        releaseDraftSlot?.();
         if (
           targetKeyRef.current === ownedTargetKey &&
           targetGeneration.current === ownedGeneration
@@ -2482,18 +3537,20 @@ export function useComposer(
       }
     },
     [
+      acquireDraftSlot,
       client,
-      currentDraftPayload,
       durableDrafts,
+      formatError,
       onSent,
-      persistPayload,
-      restoredResources,
-      annotations,
-      adoptDraftBase,
+      onSubmitted,
+      followAcceptedDraft,
+      keepUndeliveredSendInDraft,
+      replaceOptimisticSends,
+      resolveSendDraftRevision,
       sending,
       sessionId,
+      submitDurableSend,
       targetKey,
-      value,
       workspaceId,
       loadDraft,
       t,
@@ -2501,7 +3558,7 @@ export function useComposer(
   );
 
   const sendToQueue = useCallback(
-    async (explicit?: string): Promise<boolean> => {
+    async (explicit?: string, steerOrSend = false): Promise<boolean> => {
       if (pendingOperationRef.current?.delivery === "send") {
         return await dispatch("send", explicit);
       }
@@ -2542,6 +3599,7 @@ export function useComposer(
       const operation: OptimisticSendOperation = {
         clientEventId,
         delivery: "send",
+        ...(steerOrSend && !steerOrSendUnsupportedRef.current ? { steerOrSend: true } : {}),
         destination:
           effectiveControl?.state === "paused" || hasEarlierUnsettledSend
             ? "queue"
@@ -2607,17 +3665,20 @@ export function useComposer(
   const send = useCallback(
     async (explicit?: string): Promise<boolean> => {
       // A retained uncertain Send keeps its own delivery; only fresh input
-      // follows the busy-send preference.
+      // follows the busy-send preference. Under `steer` the server makes the
+      // real choice (`steer_or_send`), atomically with the turn state: this
+      // view only picks how the message shows until it answers, so a stale
+      // view can never queue a message meant for the running turn.
       if (
         busySendRef.current === "steer" &&
         pendingOperationRef.current?.delivery !== "send" &&
         takesBusyPath()
       ) {
-        return await steer(explicit);
+        return await dispatch("steer", explicit, true);
       }
-      return await sendToQueue(explicit);
+      return await sendToQueue(explicit, busySendRef.current === "steer");
     },
-    [sendToQueue, steer, takesBusyPath],
+    [dispatch, sendToQueue, takesBusyPath],
   );
   const sendAlternate = useCallback(
     async (explicit?: string): Promise<boolean> =>
@@ -2670,6 +3731,8 @@ export function useComposer(
             clientEventId: nextClientEventId,
             input: retryInput,
             draftPayload: operation.draftPayload,
+            // A new key goes ahead from the draft as it is now.
+            expectedDraftRevision: undefined,
             occurredAt: new Date().toISOString(),
             state: "sending",
             error: undefined,
@@ -2694,11 +3757,17 @@ export function useComposer(
         setError(null);
         return;
       }
+      const removed = optimisticSendsRef.current.find(
+        (operation) => operation.clientEventId === clientEventId,
+      );
       replaceOptimisticSends((current) =>
         current.filter((operation) => operation.clientEventId !== clientEventId),
       );
+      if (removed?.state === "failed" && removed.draftPayload) {
+        void forgetRemovedSendDraft(removed.draftPayload);
+      }
     },
-    [replaceOptimisticSends, sessionId, workspaceId],
+    [forgetRemovedSendDraft, replaceOptimisticSends, sessionId, workspaceId],
   );
 
   // A send is possible with non-empty text OR with ≥1 attached resource (a
@@ -2992,6 +4061,7 @@ export function useComposer(
       localEditRevision.current += 1;
       policyRef.current = next;
       policyPickedRef.current = true;
+      savePickPromptlyRef.current = true;
       setPolicyPicked(policyPickedRef.current);
       const shadow = {
         text: valueRef.current,
@@ -3131,7 +4201,9 @@ export function useComposer(
       setDraftConflict(null);
       setError(null);
       const payload = currentDraftPayload();
-      if (payload) await persistPayload({ ...payload, expectedRevision: remote.revision });
+      if (payload) {
+        await persistPayload({ ...payload, expectedRevision: remote.revision }, undefined);
+      }
     },
     [
       applyDraft,
@@ -3228,10 +4300,16 @@ export function useComposer(
     removeOptimisticMessage,
     steer,
     steering: visibleSteering,
+    // Receipt-backed: an accepted Steer stops the previous attempt, and an
+    // accepted Pause whose receipt still reports physical settlement stops the
+    // current one. Once the authoritative control catches up, the queue
+    // snapshot owns this projection.
     stoppingAttempt: identityMatches
       ? visibleSteering?.phase === "accepted" && visibleSteering.stoppingPreviousAttempt === true
         ? "previous"
-        : null
+        : pendingAcceptedControl?.state === "paused" && pendingAcceptedControl.settlement !== null
+          ? "current"
+          : null
       : null,
     sending: identityMatches ? sending : false,
     canSend:
@@ -3274,8 +4352,20 @@ export function useComposer(
     resolveDraftConflict,
     restoredResources: identityMatches ? restoredResources : [],
     removeRestoredResource,
+    ...(sessionId
+      ? {
+          fileSource: {
+            // The SDK client reads files; a narrower session proxy without
+            // those reads shows restored files as named chips.
+            client: client as StoredFileClientLike,
+            workspaceId,
+            sessionId,
+          },
+        }
+      : {}),
     error: identityMatches ? (error ?? draftReadError) : null,
     clearError,
+    canBuyCredits: options.canBuyCredits ?? true,
     reconnecting: identityMatches ? serviceWaiting : false,
   };
 }
@@ -3459,19 +4549,152 @@ function draftSignature(payload: SaveComposerDraftRequest): string {
   return JSON.stringify(content);
 }
 
+/** Whether `payload` carries a model, effort or speed pick `saved` does not hold. */
+function pickNotSaved(payload: SaveComposerDraftRequest, saved: ComposerDraft | null): boolean {
+  if (payload.model === undefined) return false;
+  return (
+    !saved ||
+    saved.policyFollowsSession ||
+    saved.model !== payload.model ||
+    saved.reasoningEffort !== payload.reasoningEffort ||
+    saved.latencyMode !== payload.latencyMode
+  );
+}
+
+/** Whether a draft holds anything to show in the composer. */
+function composerDraftHasContent(draft: ComposerDraft): boolean {
+  return (
+    draft.text.length > 0 ||
+    (draft.annotations ?? []).length > 0 ||
+    draft.resources.length > 0 ||
+    draft.sourceTurnId !== null
+  );
+}
+
+/** Re-reads a save makes after "draft changed" before giving up on it. */
+const DRAFT_CONFLICT_REREADS = 3;
+
+/** The revision and content of a composer's latest accepted save. */
+type SettledDraftWrite = { revision: number; content: string };
+
+/** Saves of an edit whose composer left the chat, per chat, while they run. */
+const leftDraftSaves = new Map<string, Promise<void>>();
+
+/**
+ * Draft content this page asked the server to save, per chat, newest last.
+ * A newer draft holding one of these is this page's own write (a lost reply,
+ * or a save that landed after a remount), not another device's.
+ */
+const pageDraftWrites = new Map<string, string[]>();
+const PAGE_DRAFT_WRITES_PER_CHAT = 8;
+const PAGE_DRAFT_WRITE_CHATS = 64;
+
+function rememberPageDraftWrite(chatKey: string, content: string): void {
+  const writes = (pageDraftWrites.get(chatKey) ?? []).filter((write) => write !== content);
+  writes.push(content);
+  pageDraftWrites.delete(chatKey);
+  pageDraftWrites.set(chatKey, writes.slice(-PAGE_DRAFT_WRITES_PER_CHAT));
+  if (pageDraftWrites.size > PAGE_DRAFT_WRITE_CHATS) {
+    const oldest = pageDraftWrites.keys().next().value;
+    if (oldest !== undefined) pageDraftWrites.delete(oldest);
+  }
+}
+
+function isPageDraftWrite(chatKey: string, content: string): boolean {
+  return pageDraftWrites.get(chatKey)?.includes(content) ?? false;
+}
+
+/**
+ * The draft revision a Send names, from the save base and the send basis
+ * (the newest revision this page saved or showed). A save base newer than
+ * the basis is another device's draft this page never showed (`behind`):
+ * Send goes ahead from the basis without saving, so the server keeps that
+ * draft. The basis is 0 when this page has only seen that no draft exists.
+ */
+function sendDraftBasis(
+  base: ComposerDraft | null,
+  basis: number | null,
+): { revision: number | undefined; behind: boolean } {
+  if (!base) return { revision: undefined, behind: false };
+  if (basis !== null && basis < base.revision) return { revision: basis, behind: true };
+  return { revision: base.revision, behind: false };
+}
+
+/** How long reading a chat's draft waits for such a save before reading anyway. */
+const LEFT_DRAFT_SAVE_WAIT_MS = 3_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type UnsavedComposerDraft = {
+  client: Pick<ReturnType<typeof useEmbeddedSession>["client"], "saveComposerDraft">;
+  workspaceId: string;
+  sessionId: string;
+  payload: SaveComposerDraftRequest;
+};
+
+/**
+ * Save the edit a composer had not saved yet as it leaves a chat. It runs
+ * after the saves already under way, on the revision the last of them left,
+ * so it never needs to overwrite anything: a draft that moved on meanwhile
+ * (a Send, another tab) keeps what it has.
+ */
+function saveLeftDraft(
+  unsaved: { current: UnsavedComposerDraft | null },
+  settledWrites: Map<string, SettledDraftWrite>,
+  previousSaves: Promise<void>,
+): void {
+  const left = unsaved.current;
+  unsaved.current = null;
+  if (!left) return;
+  const chatKey = `${left.workspaceId}\u0000${left.sessionId}`;
+  const content = draftContentKey(left.payload);
+  const save = previousSaves
+    .catch(() => undefined)
+    .then(async () => {
+      // Revisions only grow: a newer one here is this composer's own save
+      // that landed after the edit was made.
+      const settled = settledWrites.get(chatKey);
+      const base = left.payload.expectedRevision;
+      if (settled && settled.revision >= base && settled.content === content) return;
+      const request = {
+        ...left.payload,
+        expectedRevision: Math.max(settled?.revision ?? base, base),
+      };
+      rememberPageDraftWrite(chatKey, content);
+      const saved = await left.client.saveComposerDraft(left.workspaceId, left.sessionId, request);
+      settledWrites.set(chatKey, { revision: saved.revision, content });
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      if (leftDraftSaves.get(chatKey) === save) leftDraftSaves.delete(chatKey);
+    });
+  leftDraftSaves.set(chatKey, save);
+}
+
+/** Draft content as the server stores it, for comparing a save with a read. */
+function draftContentKey(payload: SaveComposerDraftRequest): string {
+  const { expectedRevision: _revision, resources, ...content } = payload;
+  return JSON.stringify({ ...content, resources: resources.map(resourceIdentity) });
+}
+
+function resourceIdentity(resource: ResourceRef): string {
+  // Reconnect reconciliation can restore the canonical server form while
+  // the still-mounted upload card supplies the same ready file without its
+  // default mount. Treat those two wire shapes as one selected attachment.
+  return resource.kind === "file"
+    ? `file:${resource.fileId}\u0000${resource.mountPath ?? `${DEFAULT_FILE_RESOURCE_MOUNT_ROOT}/${resource.fileId}`}`
+    : JSON.stringify(resource);
+}
+
 function mergeResources(base: ResourceRef[], additions: ResourceRef[]): ResourceRef[] {
   const seen = new Set<string>();
   return [...base, ...additions].filter((resource) => {
-    // Reconnect reconciliation can restore the canonical server form while
-    // the still-mounted upload card supplies the same ready file without its
-    // default mount. Treat those two wire shapes as one selected attachment;
-    // preserving the first representation keeps custom mounts and ordering
+    // Preserving the first representation keeps custom mounts and ordering
     // intact while preventing the draft and command paths from seeing
     // different duplicate counts after server normalization.
-    const key =
-      resource.kind === "file"
-        ? `file:${resource.fileId}\u0000${resource.mountPath ?? `${DEFAULT_FILE_RESOURCE_MOUNT_ROOT}/${resource.fileId}`}`
-        : JSON.stringify(resource);
+    const key = resourceIdentity(resource);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

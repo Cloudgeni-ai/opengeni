@@ -28,13 +28,16 @@ const CURATED_ARTIFACT_BROWSER_E2E = [
   "test/e2e/editable-artifacts.browser.e2e.ts",
 ] as const;
 const AI_GATEWAY_CONNECTION_E2E = "test/e2e/ai-gateway-connection.browser.e2e.ts";
-/** The only root browser e2e that drives the real browserd (BR-7). */
+const BROWSER_VIEWER_FIT_E2E = "test/e2e/browser-viewer-fit.browser.e2e.ts";
 const SECRETS_FAKE_LOGIN_E2E = "test/e2e/secrets-fake-login.browser.e2e.ts";
+const EMBEDDED_INTERACTION_VIEWER_E2E = "test/e2e/embedded-interaction-viewer.browser.e2e.ts";
 const CLAUDE_SUBSCRIPTION_E2E = "test/e2e/claude-subscription.browser.e2e.ts";
+const IOS_PURCHASE_PRESENTATION_E2E = "test/e2e/ios-purchase-presentation.browser.e2e.ts";
 const COMPACT_SESSION_VIEW_E2E = "test/e2e/compact-session-view.browser.e2e.ts";
 const FAILED_SESSION_RECOVERY_E2E = "test/e2e/failed-session-recovery.browser.e2e.ts";
 const SESSION_LOADING_STARTUP_E2E = "test/e2e/session-loading-startup.browser.e2e.ts";
 const COMPOSER_MENUS_E2E = "test/e2e/composer-menus.browser.e2e.ts";
+const MODAL_LAYER_E2E = "test/e2e/modal-layer.browser.e2e.ts";
 const COMPOSER_KEYBOARD_E2E = "test/e2e/composer-keyboard.browser.e2e.ts";
 const COMPOSER_FOCUS_HANDOFF_E2E = "test/e2e/composer-focus-handoff.browser.e2e.ts";
 const CONNECTOR_ACCOUNTS_E2E = "test/e2e/connector-accounts.browser.e2e.ts";
@@ -48,6 +51,7 @@ const PERSONAL_GITHUB_IDENTITY_E2E = "test/e2e/personal-github-identity.browser.
 const CRYPTO_RANDOM_UUID_E2E = "test/e2e/crypto-random-uuid.browser.e2e.ts";
 const WORKSPACE_SWITCHER_TRIGGER_E2E = "test/e2e/workspace-switcher-trigger.browser.e2e.ts";
 const SESSION_RAIL_ROW_METADATA_E2E = "test/e2e/session-rail-row-metadata.browser.e2e.ts";
+const SESSION_RELAY_HEADERS_E2E = "test/e2e/session-relay-headers.browser.e2e.ts";
 const SESSION_SIDEBAR_E2E = "test/e2e/session-sidebar.browser.e2e.ts";
 const SESSION_SKILL_REVIEW_E2E = "test/e2e/session-skill-review.browser.e2e.ts";
 const SITE_CONVERSATIONS_E2E = "test/e2e/site-conversations.browser.e2e.ts";
@@ -61,6 +65,22 @@ const ARTIFACT_LIBRARY_E2E = "test/e2e/artifact-library.browser.e2e.ts";
 const PREVIEW_LOADING_E2E = "test/e2e/preview-loading.browser.e2e.ts";
 
 describe("fail-closed change impact", () => {
+  test("relay header browser coverage follows SDK and header contracts without widening browserd plans", () => {
+    for (const path of [
+      "packages/sdk/src/client.ts",
+      "packages/contracts/src/browser-response-headers.ts",
+      SESSION_RELAY_HEADERS_E2E,
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.e2eTests, path).toContain(SESSION_RELAY_HEADERS_E2E);
+      expect(plan.unitTests, path).not.toContain(SESSION_RELAY_HEADERS_E2E);
+      expect(plan.integrationTests, path).not.toContain(SESSION_RELAY_HEADERS_E2E);
+    }
+    expect(createImpactPlan(["packages/browserd/src/index.ts"]).e2eTests).not.toContain(
+      SESSION_RELAY_HEADERS_E2E,
+    );
+    expect(usesBrowserRunner(SESSION_RELAY_HEADERS_E2E)).toBe(true);
+  });
   test("loading/startup is CI-discovered for its web, React, SDK and test-helper dependencies", () => {
     expect(discoverTestFiles().e2e).toContain(SESSION_LOADING_STARTUP_E2E);
     expect(usesBrowserRunner(SESSION_LOADING_STARTUP_E2E)).toBe(true);
@@ -221,6 +241,15 @@ describe("fail-closed change impact", () => {
     }
   });
 
+  test("the unscoped opengeni CLI package is built, typechecked and tested when it changes", () => {
+    const plan = createImpactPlan(["packages/cli/src/index.ts"]);
+    expect(plan.mode).toBe("focused");
+    expect(plan.affectedPackages).toContain("opengeni");
+    expect(plan.buildPackages).toContain("opengeni");
+    expect(plan.typecheckProjects).toContain("packages/cli");
+    expect(plan.unitTests).toContain("packages/cli/test/cli.test.ts");
+  });
+
   test("documentation-only changes retain every non-runtime public guard", () => {
     const plan = createImpactPlan(["docs/artifact-engine.md", "README.md"]);
     expect(plan.mode).toBe("docs");
@@ -234,6 +263,7 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toEqual([
       "format",
       "docs-refs",
+      "doc-snippets",
       "generated-fonts",
       "public-hygiene",
       "subscription-contract",
@@ -262,6 +292,7 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-deployment-mode");
     expect(plan.guards).toContain("migration-online-safety");
     expect(plan.guards).toContain("migration-immutability");
+    expect(plan.guards).toContain("migration-previous-release");
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
     expect(plan.guards).toContain("public-api");
@@ -296,6 +327,32 @@ describe("fail-closed change impact", () => {
     expect(web.guards).not.toContain("public-api");
   });
 
+  test("published SDK compatibility runs in the service tier for every relevant producer and fixture", () => {
+    const suite = "test/integration/sdk-compatibility.integration.ts";
+    for (const path of [
+      "apps/api/src/app.ts",
+      "packages/sdk/src/client.ts",
+      "packages/contracts/src/index.ts",
+      "packages/core/src/domain/sessions.ts",
+      "packages/db/src/index.ts",
+      "packages/events/src/index.ts",
+      "packages/runtime/src/index.ts",
+      "apps/worker/src/activities.ts",
+      "packages/react/src/index.ts",
+      "packages/storage/src/index.ts",
+      "packages/testing/src/settings.ts",
+      "test/integration/sdk-compatibility/consumer.ts",
+      "test/integration/sdk-compatibility/versions.json",
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.integrationTests, path).toContain(suite);
+      expect(plan.unitTests, path).not.toContain(suite);
+    }
+    expect(createImpactPlan(["test/integration/sdk-compatibility/versions.json"]).guards).toContain(
+      "public-api",
+    );
+  });
+
   test("the subscription contract guard runs on docs-only and focused plans", () => {
     const contract = createImpactPlan(["docs/subscription-accounts.md"]);
     expect(contract.mode).toBe("docs");
@@ -326,11 +383,16 @@ describe("fail-closed change impact", () => {
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "test/e2e/admin-step-up-page-load.browser.e2e.ts",
+      "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-room.browser.e2e.ts",
+      "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
       ARTIFACT_LIBRARY_E2E,
+      BROWSER_VIEWER_FIT_E2E,
       "test/e2e/capability-catalog.browser.e2e.ts",
       "test/e2e/capability-details.browser.e2e.ts",
       "test/e2e/chat-media-entry.browser.e2e.ts",
@@ -350,12 +412,17 @@ describe("fail-closed change impact", () => {
       "test/e2e/desktop-rail.browser.e2e.ts",
       "test/e2e/developer-settings.browser.e2e.ts",
       "test/e2e/embedded-artifact-viewer.browser.e2e.ts",
+      EMBEDDED_INTERACTION_VIEWER_E2E,
       "test/e2e/error-branding.browser.e2e.ts",
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
+      "test/e2e/form-page-footer.browser.e2e.ts",
+      IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
+      "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
+      MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",
       "test/e2e/onepassword-catalog.browser.e2e.ts",
       ORGANIZATION_RECOVERY_E2E,
@@ -378,6 +445,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/session-lazy-panels.browser.e2e.ts",
       SESSION_LOADING_STARTUP_E2E,
       SESSION_RAIL_ROW_METADATA_E2E,
+      SESSION_RELAY_HEADERS_E2E,
       SESSION_SIDEBAR_E2E,
       SESSION_SKILL_REVIEW_E2E,
       "test/e2e/session-usage-limit.browser.e2e.ts",
@@ -385,6 +453,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/signed-out-page.browser.e2e.ts",
       SITE_CONVERSATIONS_E2E,
       "test/e2e/site-navigation.browser.e2e.ts",
+      "test/e2e/site-ui-visual-quality.browser.e2e.ts",
       "test/e2e/skill-review.browser.e2e.ts",
       "test/e2e/slack-access-link.browser.e2e.ts",
       "test/e2e/slack-installation-binding.browser.e2e.ts",
@@ -647,9 +716,50 @@ describe("fail-closed change impact", () => {
     const plan = createImpactPlan(["packages/browserd/src/index.ts"]);
     expect(plan.mode).toBe("focused");
     for (const path of CURATED_ARTIFACT_BROWSER_E2E) expect(plan.e2eTests).not.toContain(path);
-    expect(plan.e2eTests).toEqual([SECRETS_FAKE_LOGIN_E2E]);
+    expect(plan.e2eTests).toEqual([EMBEDDED_INTERACTION_VIEWER_E2E, SECRETS_FAKE_LOGIN_E2E]);
     expect(plan.browserAcceptanceLanes).toEqual([]);
     expect(plan.artifactRuntimeRequired).toBe(false);
+  });
+
+  test("modal layering coverage follows the React layer, styles, and fixture", () => {
+    expect(usesBrowserRunner(MODAL_LAYER_E2E)).toBe(true);
+    for (const path of [
+      MODAL_LAYER_E2E,
+      "packages/react/src/lib/modal-layer.tsx",
+      "packages/react/styles/index.css",
+      "packages/react/test/fixtures/modal-layer/main.tsx",
+      "packages/testing/src/process.ts",
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.mode, path).toBe("focused");
+      expect(plan.e2eTests, path).toContain(MODAL_LAYER_E2E);
+    }
+    expect(createImpactPlan(["packages/browserd/src/index.ts"]).e2eTests).not.toContain(
+      MODAL_LAYER_E2E,
+    );
+  });
+
+  test("browser viewer fitting follows the React demo and its dependencies", () => {
+    expect(usesBrowserRunner(BROWSER_VIEWER_FIT_E2E)).toBe(true);
+    expect(readFileSync("scripts/run-browser-e2e.ts", "utf8")).toContain(
+      `"./${BROWSER_VIEWER_FIT_E2E}"`,
+    );
+    for (const path of [
+      BROWSER_VIEWER_FIT_E2E,
+      "packages/react/demo/browser-harness.tsx",
+      "packages/react/src/components/browser-viewer.tsx",
+      "packages/sdk/src/interaction.ts",
+      "packages/testing/src/process.ts",
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.mode, path).toBe("focused");
+      expect(plan.e2eTests, path).toContain(BROWSER_VIEWER_FIT_E2E);
+      expect(plan.unitTests, path).not.toContain(BROWSER_VIEWER_FIT_E2E);
+      expect(plan.integrationTests, path).not.toContain(BROWSER_VIEWER_FIT_E2E);
+    }
+    expect(createImpactPlan(["packages/browserd/src/index.ts"]).e2eTests).not.toContain(
+      BROWSER_VIEWER_FIT_E2E,
+    );
   });
 
   test("error presentation coverage follows its fixture and shared client dependencies", () => {
@@ -755,7 +865,10 @@ describe("fail-closed change impact", () => {
     for (const path of ["packages/browserd/src/index.ts"]) {
       const plan = createImpactPlan([path]);
       expect(plan.mode, path).toBe("focused");
-      expect(plan.e2eTests, path).toEqual([SECRETS_FAKE_LOGIN_E2E]);
+      expect(plan.e2eTests, path).toEqual([
+        EMBEDDED_INTERACTION_VIEWER_E2E,
+        SECRETS_FAKE_LOGIN_E2E,
+      ]);
     }
   });
 
@@ -817,6 +930,7 @@ describe("fail-closed change impact", () => {
       expect(plan.integrationTests, path).not.toContain(COMPOSER_FOCUS_HANDOFF_E2E);
     }
     expect(createImpactPlan(["packages/browserd/src/index.ts"]).e2eTests).toEqual([
+      EMBEDDED_INTERACTION_VIEWER_E2E,
       SECRETS_FAKE_LOGIN_E2E,
     ]);
   });
@@ -938,11 +1052,16 @@ describe("fail-closed change impact", () => {
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "test/e2e/admin-step-up-page-load.browser.e2e.ts",
+      "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-room.browser.e2e.ts",
+      "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
       ARTIFACT_LIBRARY_E2E,
+      BROWSER_VIEWER_FIT_E2E,
       "test/e2e/capability-catalog.browser.e2e.ts",
       "test/e2e/capability-details.browser.e2e.ts",
       "test/e2e/chat-media-entry.browser.e2e.ts",
@@ -962,12 +1081,17 @@ describe("fail-closed change impact", () => {
       "test/e2e/desktop-rail.browser.e2e.ts",
       "test/e2e/developer-settings.browser.e2e.ts",
       "test/e2e/embedded-artifact-viewer.browser.e2e.ts",
+      EMBEDDED_INTERACTION_VIEWER_E2E,
       "test/e2e/error-branding.browser.e2e.ts",
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
+      "test/e2e/form-page-footer.browser.e2e.ts",
+      IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
+      "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
+      MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",
       "test/e2e/onepassword-catalog.browser.e2e.ts",
       ORGANIZATION_RECOVERY_E2E,
@@ -990,6 +1114,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/session-lazy-panels.browser.e2e.ts",
       SESSION_LOADING_STARTUP_E2E,
       SESSION_RAIL_ROW_METADATA_E2E,
+      SESSION_RELAY_HEADERS_E2E,
       SESSION_SIDEBAR_E2E,
       SESSION_SKILL_REVIEW_E2E,
       "test/e2e/session-usage-limit.browser.e2e.ts",
@@ -997,6 +1122,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/signed-out-page.browser.e2e.ts",
       SITE_CONVERSATIONS_E2E,
       "test/e2e/site-navigation.browser.e2e.ts",
+      "test/e2e/site-ui-visual-quality.browser.e2e.ts",
       "test/e2e/skill-review.browser.e2e.ts",
       "test/e2e/slack-access-link.browser.e2e.ts",
       "test/e2e/slack-installation-binding.browser.e2e.ts",
@@ -1553,7 +1679,8 @@ describe("workflow fail-closed contracts", () => {
   });
 
   test("CI runs the compact session-search header regression with real database evidence", () => {
-    const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+    // ci.yml and pr-ci.yml both call this reusable browser acceptance job.
+    const ci = readFileSync(".github/workflows/ci-browser-acceptance.yml", "utf8");
     const step = ci.slice(
       ci.indexOf("      - name: Compact session-search header browser acceptance"),
       ci.indexOf("      - name: Queue surface browser acceptance"),
@@ -1575,7 +1702,10 @@ describe("workflow fail-closed contracts", () => {
     expect(ci).toContain("name: Admit automation Version PR");
     expect(ci).toContain("name: Report exact-head automation CI");
     expect(ci).toContain("name: Deployment artifacts");
-    expect(ci).toContain("name: Browser and visual acceptance");
+    expect(ci).toContain("uses: ./.github/workflows/ci-browser-acceptance.yml");
+    expect(readFileSync(".github/workflows/ci-browser-acceptance.yml", "utf8")).toContain(
+      "name: Browser and visual acceptance",
+    );
     expect(ci).toContain("name: Real-service and recovery tests");
     expect(ci).toContain("name: Package and bundle contracts");
     expect(ci).toContain("name: React Native Metro to Hermes session bundle");

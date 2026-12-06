@@ -1,8 +1,7 @@
 // Shared tool classification and bounded search ranking for lazy-tool-transport.ts.
 import { type Tool } from "@openai/agents";
-import type { FirstPartyMcpToolName } from "@opengeni/contracts";
+import { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "@opengeni/contracts";
 import { ToolSearchIndex } from "./tool-discovery-ranking";
-import { ALIASED_MCP_TOOL_LEAF_LENGTH, isAliasedMcpToolName } from "./mcp-model-tool-name";
 import {
   MCP_MAX_TOOL_DEFINITION_BYTES,
   MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES,
@@ -10,7 +9,7 @@ import {
 } from "./mcp-network";
 
 const DEFAULT_SEARCH_LIMIT = 8;
-const MAX_SEARCH_LIMIT = 20;
+export const MAX_SEARCH_LIMIT = 20;
 
 const MCP_TOOL_NAME_SEPARATOR = "__";
 const NO_MCP_SERVER_IDS: ReadonlySet<string> = new Set();
@@ -65,31 +64,9 @@ export function isSearchableMcpFunctionTool(
 /** The first-party server that hosts the harness control tools. */
 export const HARNESS_CONTROL_MCP_SERVER_ID = "opengeni";
 
-/**
- * First-party tools the harness itself relies on: goal lifecycle, background
- * command polling, and the session-level wait, plus sandbox_file_publish, the
- * last step of every task that hands the person a file. Hiding any of them
- * behind search spends a model round trip to rediscover the same schema (for
- * a document or spreadsheet the person asked for, one of every six requests).
- * Tools that only some chats can use stay behind search: excel_run, loaded up
- * front in every chat, made agents in chats with no workbook read "here" as
- * an open workbook and probe Excel; an add-in message names the tool, so the
- * agent loads it by exact name when a workbook is there. This is an exact
- * per-tool exception, never the whole `opengeni` catalog, and it never widens
- * authority: only a tool the attempt's prepared server actually listed
- * (selection and permissions already applied) can be visible.
- */
-export const HARNESS_CONTROL_FIRST_PARTY_TOOLS = [
-  "goal_set",
-  "goal_update",
-  "goal_complete",
-  "goal_pause",
-  "goal_resume",
-  "command_read",
-  "command_wait",
-  "wait_for_input",
-  "sandbox_file_publish",
-] as const satisfies readonly FirstPartyMcpToolName[];
+// The always-visible harness control tools; the list lives in contracts so the
+// effective-tools projection reports them as the runtime attaches them.
+export { HARNESS_CONTROL_FIRST_PARTY_TOOLS };
 
 const HARNESS_CONTROL_MODEL_TOOL_NAMES: ReadonlySet<string> = new Set(
   HARNESS_CONTROL_FIRST_PARTY_TOOLS.map(
@@ -337,22 +314,14 @@ function toolShortName(name: string): string {
 
 /**
  * Whether a plain name an agent uses denotes this model tool by its name after
- * the server separator: exactly, as the name its server publishes
- * (`projects.search` or `projects-search` for `…__projects_search`), or, for an
- * aliased MCP name whose part was shortened, a longer name that part begins.
- * Skills, descriptions and other tools' results often name tools that way.
+ * the server separator: exactly, or as the name its server publishes
+ * (`projects.search` for `…__projects_search`). Skills, descriptions and
+ * other tools' results often name tools that way.
  */
 function shortNameMatches(toolName: string, name: string): boolean {
   const short = toolShortName(toolName);
   if (short === name) return true;
-  const plain = name.replace(/[^A-Za-z0-9_]/g, "_");
-  if (short === plain) return true;
-  return (
-    isAliasedMcpToolName(toolName) &&
-    short.length === ALIASED_MCP_TOOL_LEAF_LENGTH &&
-    plain.length > short.length &&
-    plain.startsWith(short)
-  );
+  return short === name.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
 /**
@@ -388,8 +357,8 @@ function toolsWithShortName<T extends Tool & { name: string }>(
  * name or its dotted form, or else one tool whose name after its server
  * separator that name denotes (see shortNameMatches). Agents often load a
  * tool by the name it has in a description, a Skill or another tool's result
- * (`sandboxes_list` for `opengeni__sandboxes_list`, `projects.search` for an
- * aliased `mcp_<digest>__projects_search`), and a lookup that matched only
+ * (`sandboxes_list` for `opengeni__sandboxes_list`, `projects.search` for
+ * `records__projects_search`), and a lookup that matched only
  * full names returned nothing for it. When several servers share the short
  * name, Opengeni's own tool (else the first) is the one loaded;
  * shortNameAlternatives names the others.

@@ -4,7 +4,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::ids::{BalloonRequest, HoldId, LoanId, OpId, SandboxId, ShrinkRequest};
+use crate::ids::{BalloonRequest, CacheId, HoldId, LoanId, OpId, SandboxId, ShrinkRequest};
 use crate::level::{Level, Priority, State, Step};
 use crate::policy::{HostPolicy, PolicyError, SleepPolicy};
 use crate::sandbox::{Health, InFlight, QueueKey, Sandbox, Wake};
@@ -13,15 +13,19 @@ use crate::time::At;
 mod admission;
 mod disk;
 pub(crate) mod outgrowth;
+mod restart;
 mod spare;
 mod squeeze;
+mod view;
 
 use admission::FirstWake;
 pub(crate) use admission::WakeRoom;
 pub use admission::{Capacity, CpuCapacity, CreateRoom, Size};
 pub use disk::{DiskCapacity, DiskSpace, Resource};
-pub use outgrowth::MemoryLevels;
+pub use outgrowth::{MemoryLevels, ShrinkCause};
+pub use spare::Claims;
 pub(crate) use squeeze::{Balloon, Squeeze};
+pub use view::SandboxView;
 
 /// Something that happened, fed to [`Host::handle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +64,9 @@ pub enum Input {
         sandbox: SandboxId,
         /// What it may take of host memory.
         size: Size,
+        /// How it will sleep: its first wake books its next save only if
+        /// the host may save it unasked ([`SleepPolicy::saves`]).
+        policy: SleepPolicy,
         /// Whether its first wake fetches it from object storage, as an
         /// adopted sandbox's does, and so books its fetch too.
         remote: bool,
@@ -98,6 +105,54 @@ pub enum Input {
         /// Names the work; any id no other work uses.
         key: SandboxId,
         /// What it may still write.
+        disk: DiskSpace,
+    },
+    /// Work named `key` that has written nothing yet, such as a create,
+    /// waits for `disk` of local disk that is free only once disk relief
+    /// is in (see [`CreateRoom::AwaitsReading`]): it is booked from now
+    /// on, so nothing else takes the room relief frees for it, and is
+    /// given back to the same key's own checks ([`Host::create_room`],
+    /// [`Host::disk_room_for`]). Reported again with nothing once the
+    /// work goes on, together with what it books then, or is refused:
+    /// since it wrote nothing, that ends the booking at once.
+    Wants {
+        /// Names the work, as its other bookings do.
+        key: SandboxId,
+        /// What it waits for.
+        disk: DiskSpace,
+    },
+    /// Something the host keeps on local disk only to go faster, such as
+    /// a template or a cached image, that nothing uses now: removing it
+    /// loses nothing, and frees at least `disk`. It counts as disk relief
+    /// ([`Host::reclaimable_disk`]), and the core may ask for its removal
+    /// with [`Action::RemoveCache`], least recently used first among it
+    /// and idle sandboxes' local copies. Reported again when it changes;
+    /// with nothing, it is forgotten, as when it went or is in use again.
+    Cache {
+        /// Names it.
+        cache: CacheId,
+        /// What removing it frees at least.
+        disk: DiskSpace,
+        /// When it was last used.
+        last_used: At,
+    },
+    /// [`Action::RemoveCache`] removed `cache`: what it held counts as
+    /// freed until the next [`Input::Disk`] reading, which shows it. One
+    /// that could not be removed, as when it was in use after all, is
+    /// reported with [`Input::Cache`] and nothing instead.
+    CacheRemoved {
+        /// The cache.
+        cache: CacheId,
+    },
+    /// What giving up the sandbox's local copy frees at least, measured
+    /// while it sleeps with no VM: counted as disk relief while its copy
+    /// is archived in object storage and it is idle (see
+    /// [`Host::reclaimable_disk`]). Forgotten when it wakes or its copy
+    /// goes, until measured again.
+    LocalCopy {
+        /// The sandbox.
+        sandbox: SandboxId,
+        /// What its local copy holds alone.
         disk: DiskSpace,
     },
     /// The sandbox is needed: wake it if it sleeps, and count it as activity.
@@ -223,6 +278,15 @@ pub enum Input {
         /// The sandbox.
         sandbox: SandboxId,
     },
+    /// The sandbox's guest did not say it wrote its files out as its VM
+    /// was paused: writes may live in its memory alone. Until it runs
+    /// again its VM does not end unsaved, whatever its rules say: where
+    /// they would end it, its memory is saved first, as for a sandbox
+    /// whose memory is kept. Ignored unless its VM is paused.
+    Unsynced {
+        /// The sandbox.
+        sandbox: SandboxId,
+    },
     /// The sandbox's VM did not take the [`Action::Balloon`] of `request`,
     /// or it was not asked, as when the VM had paused or ended: what its
     /// balloon takes is not known. It is asked again after a backoff.
@@ -270,8 +334,8 @@ pub enum Input {
         millis: u64,
     },
     /// Bytes the sandbox's disk may still grow by, measured: what its
-    /// awake VM books for its disk from now on instead of its size's
-    /// `disk`. Send it before the [`Input::Disk`] reading taken after it,
+    /// awake VM or next local wake books for its disk instead of its
+    /// size's `disk`. Send it before the [`Input::Disk`] reading taken after it,
     /// in the same batch, since that reading shows what the disk grew by.
     DiskGrowth {
         /// The sandbox.
@@ -329,6 +393,12 @@ pub enum Input {
         /// kernel could not bring the VM down to it; `None` for none or
         /// unknown.
         high: Option<u64>,
+        /// Whether the engine is still bringing the VM down toward that
+        /// bound: the kernel is at work on it and has not shown that it
+        /// can take no more. Before it compresses a VM that has just
+        /// written gigabytes, the kernel may age its pages for many
+        /// seconds of a busy host's time.
+        bringing_down: bool,
     },
     /// The guest of the sandbox answered the [`Action::Shrink`] of
     /// `request`: it freed `freed` bytes, and `spent` says whether it has
@@ -364,6 +434,26 @@ pub enum Input {
         sandbox: SandboxId,
         /// The least depth to reach.
         level: Level,
+        /// Whether its programs are to be kept on the way: a VM whose
+        /// memory is not saved is then saved before its process ends,
+        /// whatever its rules say, as for a sandbox moved while in use.
+        /// Without it the sandbox goes as its rules say, so one whose
+        /// memory is never saved ([`crate::SleepRules::keep_memory`]) has
+        /// its process ended unsaved.
+        keep: bool,
+    },
+    /// Boot the sandbox afresh from its disk where it is: any step under
+    /// way that would keep or bring back its running programs is
+    /// cancelled, its VM, if it has one, ends without being saved
+    /// ([`Action::EndForRestart`]), and its saved memory image, here and in
+    /// object storage, is forgotten ([`Step::Forget`]) before anything
+    /// wakes it, so its next wake boots from its files. Its files, and the
+    /// copy of them in object storage, stay as they are. A wake asked
+    /// meanwhile waits for that, then boots it. Done once
+    /// [`Host::restarting`] is false. Ignored for a broken sandbox.
+    Restart {
+        /// The sandbox.
+        sandbox: SandboxId,
     },
     /// Time passed. Call at [`Host::next_deadline`].
     Tick,
@@ -458,6 +548,14 @@ pub enum Action {
         /// Names the VM.
         sandbox: SandboxId,
     },
+    /// Remove `cache` (see [`Input::Cache`]) to free local disk; report
+    /// it with [`Input::CacheRemoved`] once removed, or with
+    /// [`Input::Cache`] and nothing if it is in use and stays. Comes once
+    /// per report of it.
+    RemoveCache {
+        /// The cache.
+        cache: CacheId,
+    },
     /// Report a change to the control plane.
     Notify {
         /// The sandbox.
@@ -493,18 +591,30 @@ pub enum Action {
         keep: u64,
         /// Which request this is.
         request: ShrinkRequest,
+        /// Why the host asks it.
+        cause: ShrinkCause,
     },
-    /// End the sandbox's running VM: its guest could not be shrunk and the
-    /// host is still short with every running sandbox held to its request.
-    /// Report it with [`Input::Lost`] once it has ended; it is then
-    /// restored from its last copy as any lost VM is.
+    /// End the sandbox's running VM: its guest could not be shrunk, and
+    /// the host is still short with every running sandbox held to its
+    /// request, or the kernel still cannot hold it to its bound. Report it
+    /// with [`Input::Lost`] once it has ended; it is then restored from its
+    /// last copy as any lost VM is.
     EndForMemory {
         /// The sandbox.
         sandbox: SandboxId,
+        /// Why the host ends it.
+        cause: ShrinkCause,
     },
-    /// Set the sandbox's running VM's `memory.low` to `low` and its
-    /// `memory.high` to `high` (`None` for none). A VM starts, resumes and
-    /// is adopted with its request as `memory.low` and no `memory.high`;
+    /// End the sandbox's running VM without saving it, for an
+    /// [`Input::Restart`]. Report it with [`Input::Lost`] once it has
+    /// ended. Comes again after each [`Input::Restart`] while it runs.
+    EndForRestart {
+        /// The sandbox.
+        sandbox: SandboxId,
+    },
+    /// Set the sandbox's running VM's `memory.min` (ADR 44) to `low` and
+    /// its `memory.high` to `high` (`None` for none). A VM starts, resumes
+    /// and is adopted with its request as `memory.min` and no `memory.high`;
     /// this comes only when that or the last setting changes, or when the
     /// kernel holds the VM above it and the VM has since come down
     /// (ADR 24). The engine never sets a high below what the VM holds: it
@@ -564,61 +674,6 @@ pub enum Notice {
     PausedForMemory(Option<u64>),
 }
 
-/// A read-only snapshot of one sandbox's state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SandboxView {
-    /// Where its state is.
-    pub state: State,
-    /// The step in flight, if any.
-    pub step: Option<Step>,
-    /// Whether something currently needs it awake.
-    pub wants_awake: bool,
-    /// Number of active holds.
-    pub holds: usize,
-    /// Its last activity.
-    pub last_activity: At,
-    /// The depth memory pressure demands; [`Level::Running`] means none.
-    pub floor: Level,
-    /// The depth asked for by [`Input::Sleep`]; [`Level::Running`] means
-    /// none.
-    pub requested: Level,
-    /// Whether no copy of its VM process can be trusted; see
-    /// [`Failure::Unsavable`].
-    pub unsavable: bool,
-    /// Whether it is beyond recovery on this host.
-    pub broken: bool,
-    /// Bytes of host memory its VM held when an earlier release paused it,
-    /// or began pausing and saving it, for memory while it was in use
-    /// above its request; it wakes again by itself once there is room.
-    pub paused_for_memory: Option<u64>,
-    /// Bytes its VM's balloon takes back from its guest for the host.
-    pub balloon: u64,
-    /// Bytes its running VM's compressed pages take in host memory, part
-    /// of its resident size (see [`Input::MemoryUse`]).
-    pub compressed: u64,
-    /// Bytes of its running VM's memory out of RAM at their original size.
-    pub swapped: u64,
-    /// Thousandths of the last ten seconds all its VM's threads were
-    /// stalled on memory.
-    pub stall: u16,
-    /// The `memory.high` last asked of its running VM, if any (ADR 24).
-    pub memory_high: Option<u64>,
-    /// Bytes of host memory it requested.
-    pub request: u64,
-    /// Bytes its running VM holds uncompressed above its request: what it
-    /// borrowed. None for a sandbox whose request is its whole size.
-    pub borrowed: u64,
-}
-
-impl SandboxView {
-    /// Whether its VM runs with nothing stopping it: no step in flight, or
-    /// a checkpoint, which pauses it only while its state is captured.
-    #[must_use]
-    pub fn runs(&self) -> bool {
-        self.state.level == Level::Running && self.step.is_none_or(|step| step == Step::Checkpoint)
-    }
-}
-
 /// The decision core for one host.
 ///
 /// Feed it every [`Input`] with the current time; execute the [`Action`]s it
@@ -674,6 +729,13 @@ pub struct Host {
     /// Bookings that steps finished since that reading gave up: what they
     /// wrote shows only in the next one.
     disk_spent: DiskSpace,
+    /// What disk relief freed since that reading: local copies given up
+    /// and caches removed, which only the next one shows.
+    disk_freed: DiskSpace,
+    /// Things kept on local disk only to go faster; see [`Input::Cache`].
+    caches: HashMap<CacheId, disk::Cache>,
+    /// Local disk that work waits for; see [`Input::Wants`].
+    wants: HashMap<SandboxId, DiskSpace>,
     /// Whether it decides nothing of its own; see [`Host::suspend`].
     suspended: bool,
     /// Local disk that work outside any step may still write; see
@@ -719,6 +781,9 @@ impl Host {
             disk: None,
             disk_fresh: false,
             disk_spent: DiskSpace::default(),
+            disk_freed: DiskSpace::default(),
+            caches: HashMap::new(),
+            wants: HashMap::new(),
             suspended: false,
             writes: HashMap::new(),
             removed_disk: HashMap::new(),
@@ -793,6 +858,7 @@ impl Host {
             self.reconcile_dirty(now, out);
         }
         self.discard_spares(out);
+        self.remove_caches(out);
         self.bound_memory(now, out);
         self.bound_outgrowth(now, out);
     }
@@ -808,37 +874,6 @@ impl Host {
             .chain(lapses)
             .chain(self.outgrowth_deadline())
             .min()
-    }
-
-    /// The state of one sandbox.
-    #[must_use]
-    pub fn sandbox(&self, id: SandboxId) -> Option<SandboxView> {
-        self.sandboxes.get(&id).map(|sandbox| SandboxView {
-            state: sandbox.state,
-            step: sandbox.in_flight.map(|flight| flight.step),
-            wants_awake: sandbox.wants_awake(),
-            holds: sandbox.holds.len(),
-            last_activity: sandbox.last_activity,
-            floor: sandbox.floor,
-            requested: sandbox.requested,
-            unsavable: sandbox.health == Health::Unsavable,
-            broken: sandbox.is_broken(),
-            paused_for_memory: match sandbox.squeeze {
-                Squeeze::None | Squeeze::Returning { .. } => None,
-                Squeeze::Waiting { bytes } => Some(bytes),
-            },
-            balloon: sandbox.balloon_sent.unwrap_or(0),
-            compressed: sandbox.paging.compressed,
-            swapped: sandbox.paging.swapped,
-            stall: sandbox.paging.stall,
-            memory_high: sandbox.bound.and_then(|bound| bound.high),
-            request: sandbox.size.request,
-            borrowed: if sandbox.state.level == Level::Running {
-                sandbox.borrowed()
-            } else {
-                0
-            },
-        })
     }
 
     /// Whether sandbox `id` holds its request of the host's memory and
@@ -873,6 +908,14 @@ impl Host {
         self.in_flight[step.index()]
     }
 
+    /// Takes a sleep request for `sandbox`; see [`Input::Sleep`].
+    fn asked_to_sleep(&mut self, sandbox: SandboxId, level: Level, keep: bool) {
+        if let Some(slot) = self.sandboxes.get_mut(&sandbox) {
+            slot.request_sleep(level, keep);
+            self.mark(sandbox);
+        }
+    }
+
     fn apply(&mut self, now: At, input: Input, out: &mut Vec<Action>) {
         match input {
             Input::Add {
@@ -888,17 +931,10 @@ impl Host {
             Input::Creating {
                 sandbox,
                 size,
+                policy,
                 remote,
                 until,
-            } => self.creating(
-                now,
-                sandbox,
-                FirstWake {
-                    size,
-                    remote,
-                    until,
-                },
-            ),
+            } => self.creating(now, sandbox, FirstWake::new(size, policy, remote, until)),
             Input::Remove { sandbox } => self.remove(sandbox, out),
             Input::Spare {
                 sandbox,
@@ -913,6 +949,10 @@ impl Host {
                 cpu,
             } => self.unmanaged(sandbox, bytes, cpu),
             Input::Writes { key, disk } => self.writes(key, disk),
+            input @ (Input::Wants { .. }
+            | Input::Cache { .. }
+            | Input::CacheRemoved { .. }
+            | Input::LocalCopy { .. }) => self.relief_input(input),
             Input::Touch { sandbox, priority } => self.touch(now, sandbox, priority, out),
             Input::Hold {
                 sandbox,
@@ -946,6 +986,7 @@ impl Host {
                     self.unsavable(sandbox, out);
                 }
             }
+            Input::Unsynced { sandbox } => self.unsynced(sandbox),
             Input::Memory { available } => self.memory_read(now, available),
             Input::Disk { available } => self.disk_read(available),
             Input::CpuBudget { millis } => self.set_cpu_budget(millis),
@@ -966,12 +1007,12 @@ impl Host {
             | Input::ShrinkFailed { .. }) => {
                 self.outgrowth_input(now, input);
             }
-            Input::Sleep { sandbox, level } => {
-                if let Some(slot) = self.sandboxes.get_mut(&sandbox) {
-                    slot.request_sleep(level);
-                    self.mark(sandbox);
-                }
-            }
+            Input::Sleep {
+                sandbox,
+                level,
+                keep,
+            } => self.asked_to_sleep(sandbox, level, keep),
+            Input::Restart { sandbox } => self.restart(sandbox),
             Input::Tick => {}
         }
     }
@@ -1004,8 +1045,8 @@ impl Host {
 
     /// Takes in [`Input::Busy`].
     fn busy(&mut self, now: At, sandbox: SandboxId) {
-        // A checkpoint pauses the VM only while it captures it: its guest
-        // runs, and works, through the rest.
+        // A checkpoint never pauses the VM: its guest runs, and works,
+        // throughout.
         if let Some(slot) = self.sandboxes.get_mut(&sandbox)
             && slot.state.level == Level::Running
             && slot
@@ -1094,13 +1135,22 @@ impl Host {
             let (state, lost) = slot.state.without_process();
             slot.state = state;
             slot.renew();
-            if lost {
+            // Without its process it is as deep as a sleep asked of it may
+            // have wanted, as after a sleep step that got it there.
+            if !slot.wants_awake() && slot.state.level >= slot.requested {
+                slot.requested = Level::Running;
+            }
+            // A restart ends its programs on purpose.
+            if lost && slot.restart.is_none() {
                 out.push(Action::Notify {
                     sandbox,
                     notice: Notice::MemoryLost,
                 });
             }
             out.push(state_notice(sandbox, slot));
+        }
+        if let Some(restart) = &mut slot.restart {
+            restart.ending = false;
         }
         self.mark(sandbox);
     }
@@ -1163,18 +1213,20 @@ impl Host {
         // What a step wrote stays booked until a reading shows it. A
         // failed save or fetch may leave what it wrote, such as a failed
         // copy kept in quarantine, while a retry books its writes afresh.
-        // A checkpoint leaves its sandbox running, booking its next save as
-        // before, so what it wrote, its new memory image, is booked here
-        // whatever it came to: one cancelled while it uploads has written
-        // it too, and one cancelled while its guest wrote its disks out may
-        // have had the guest trim them. A step that certainly wrote
-        // nothing, such as one cancelled before it began, books nothing: a
-        // checkpoint cancelled so, and due again at once, would otherwise
-        // book an image each time it is tried.
+        // A checkpoint leaves nothing of its own behind: it copies the disk
+        // alone and removes its clone as it ends. What its guest's disk
+        // took meanwhile, through the clone's shared blocks or a trim it
+        // took back, which one cancelled while the guest wrote its disks
+        // out may also have had, stays booked until a reading measures it,
+        // as anything a booking stops standing for does. A step that
+        // certainly wrote nothing, such as one cancelled before it began,
+        // books nothing.
         let written = match (flight.step, outcome) {
             _ if !wrote => DiskSpace::default(),
-            (Step::Checkpoint, _) | (Step::Save, Outcome::Failed(_)) => slot.save_space(),
-            (Step::Fetch, Outcome::Failed(_)) => DiskSpace::save(slot.size.fetch),
+            (Step::Save, Outcome::Failed(_)) => slot.save_space(),
+            (Step::Fetch, Outcome::Failed(_)) => {
+                DiskSpace::save(slot.size.fetch.saturating_add(slot.size.disk))
+            }
             _ => DiskSpace::default(),
         };
         self.disk_spent = self.disk_spent.add(written);
@@ -1188,9 +1240,9 @@ impl Host {
                 .local_disk
                 .booked
                 .saturating_sub(slot.checkpoint_need());
-        } else if flight.step == Step::Pause {
-            // Its guest trimmed its disk: until a reading measures the disk
-            // again, it may grow by its whole bound, also once it wakes.
+        } else if matches!(flight.step, Step::Pause | Step::Fetch) {
+            // A pause trimmed the disk; a fetch replaced it. Until measured
+            // again, either may grow by its whole bound, also once it wakes.
             slot.local_disk.growth = slot.size.disk;
         }
         let before = slot.state;
@@ -1221,12 +1273,32 @@ impl Host {
         if !slot.state.level.has_process() {
             slot.renew();
         }
+        // What its local copy held is freed once the copy is gone, which
+        // only the next reading shows, and is unknown once it wakes, until
+        // measured again.
+        if !matches!(slot.state.level, Level::Saved | Level::Archived) {
+            let copy = core::mem::take(&mut slot.local_disk.copy);
+            if slot.state.level == Level::Remote && before.level != Level::Remote {
+                self.disk_freed = self.disk_freed.add(copy);
+            }
+        }
+        // A restart whose memory image cannot be forgotten, as while the
+        // store is out of reach, ends: the sandbox wakes from its last
+        // save rather than not at all.
+        if flight.step == Step::Forget
+            && matches!(outcome, Outcome::Failed(_))
+            && slot.state.memory_saved
+        {
+            slot.restart = None;
+        }
         if lost {
             slot.retry = None;
-            out.push(Action::Notify {
-                sandbox: id,
-                notice: Notice::MemoryLost,
-            });
+            if slot.restart.is_none() {
+                out.push(Action::Notify {
+                    sandbox: id,
+                    notice: Notice::MemoryLost,
+                });
+            }
         }
         if slot.floor != Level::Running && slot.state.level >= slot.floor {
             self.pending_relief = self.pending_relief.saturating_sub(slot.floor_relief);
@@ -1338,6 +1410,7 @@ impl Host {
         slot.dirty = false;
         slot.expire_holds(now);
         self.settle_squeeze(id, out);
+        self.settle_restart(id, out);
         let Some(slot) = self.sandboxes.get_mut(&id) else {
             return;
         };
@@ -1368,6 +1441,8 @@ impl Host {
             if let Some(flight) = &mut slot.in_flight
                 && !flight.step.wakes()
                 && flight.step != Step::Checkpoint
+                // A restart forgets its memory image before it wakes.
+                && !(slot.restart.is_some() && flight.step == Step::Forget)
                 && !flight.cancel_sent
             {
                 flight.cancel_sent = true;

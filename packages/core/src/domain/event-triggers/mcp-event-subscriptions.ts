@@ -20,6 +20,7 @@ import {
   wakeMcpEventSubscription,
   type EventSourceRecord,
   type EventStatusReason,
+  type McpEventSubscriptionPollReason,
   type McpEventSubscriptionRecord,
   type StoredEventInput,
 } from "@opengeni/db";
@@ -37,6 +38,7 @@ import {
   mcpSourceEventTypes,
   mcpEventTypeUnavailableReason,
   mcpWebhookBaseUrl,
+  type McpEventTypesMemo,
 } from "./mcp-event-types";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
 import {
@@ -49,9 +51,10 @@ import {
   type McpEventOccurrence,
   type McpEventsFailure,
 } from "./mcp-events-protocol";
+import { fundedBillingOrigin } from "../../billing-origin";
 import { eventMatchesTrigger } from "./matching";
 import { boundEvent, firstText, parseEventTime, type NormalizedEventInput } from "./normalize";
-import { postTriggerNotices } from "./trigger-notices";
+import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trigger-notices";
 import { generateStandardWebhookSecret, verifyStandardWebhook } from "./webhook-signatures";
 import { eventSourceWebhookUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -66,7 +69,9 @@ import { errorMessage } from "@opengeni/contracts/values";
  * When the server refuses a stream for a reason a person has to fix (a
  * sign-in, changed arguments, an event type that went away), the triggers on
  * it are blocked with a plain reason, the automation's owner is told once,
- * and the step retries every 15 minutes. The first success unblocks them.
+ * and the step retries every 15 minutes; while the server isn't answering,
+ * less often the longer it lasts, up to 6 hours. The first success unblocks
+ * them.
  */
 
 export type McpEventSubscriptionPumpDeps = McpEventSourceClientDeps & {
@@ -85,7 +90,6 @@ const POLL_MIN_MS = 15_000;
 const POLL_MAX_MS = 60 * 60_000;
 const WEBHOOK_TTL_MS = 24 * 60 * 60_000;
 const WEBHOOK_MIN_REFRESH_MS = 60_000;
-const BLOCKED_RETRY_MS = 15 * 60_000;
 const TRANSIENT_FIRST_RETRY_MS = 30_000;
 const BLOCK_AFTER_FAILING_MS = 60 * 60_000;
 
@@ -161,6 +165,7 @@ export function mcpDeliveryEvents(
 
 type StepOutcome = {
   mode?: "poll" | "webhook";
+  pollReason?: { reason: McpEventSubscriptionPollReason; since: Date } | null;
   cursor?: string | null;
   gapPending?: boolean;
   serverSubscriptionId?: string | null;
@@ -174,6 +179,8 @@ type StepContext = {
   subscription: McpEventSubscriptionRecord;
   client: McpStreamableHttpClient;
   server: McpServerConfig;
+  /** The event types the kept MCP session already read. */
+  eventTypes?: McpEventTypesMemo;
   now: Date;
 };
 
@@ -223,6 +230,7 @@ async function pollStep(context: StepContext): Promise<StepOutcome> {
         },
         cursor,
         truncated: result.truncated,
+        apiSourceBillingOrigin: fundedBillingOrigin(subscription.accountId, "api"),
       });
       if (!recorded) throw new Error("The subscription was removed while it was polled");
       gapPending = recorded.subscription.gapPending;
@@ -317,8 +325,16 @@ async function unsubscribeQuietly(context: StepContext, baseUrl: string | null):
 
 async function liveStep(context: StepContext): Promise<StepOutcome> {
   const { deps, source, subscription, client, server } = context;
-  const types = await mcpSourceEventTypes(client, source, mcpServerDisplayName(server));
-  const type = types.find((candidate) => candidate.name === subscription.eventName);
+  const readTypes = async (fresh: boolean) =>
+    await mcpSourceEventTypes(client, source, mcpServerDisplayName(server), {
+      fresh,
+      now: context.now.getTime(),
+      ...(context.eventTypes ? { memo: context.eventTypes } : {}),
+    });
+  const named = (types: Awaited<ReturnType<typeof readTypes>>) =>
+    types.find((candidate) => candidate.name === subscription.eventName);
+  // Types read earlier may predate this subscription's type: look again before giving up.
+  const type = named(await readTypes(false)) ?? named(await readTypes(true));
   if (!type) {
     throw new EventSourceBlockedError(
       eventStatusReason(
@@ -328,9 +344,16 @@ async function liveStep(context: StepContext): Promise<StepOutcome> {
     );
   }
   const baseUrl = mcpWebhookBaseUrl(deps.settings);
+  const webhookAvailable = baseUrl !== null;
+  const pollReason =
+    subscription.mode === "poll" && subscription.pollReason && subscription.pollReasonAt
+      ? { reason: subscription.pollReason, since: subscription.pollReasonAt }
+      : null;
   const mode = mcpDeliveryModeFor(type, {
-    webhookAvailable: baseUrl !== null,
+    webhookAvailable,
     current: subscription.mode,
+    pollReason,
+    now: context.now,
   });
   if (mode === null) {
     const unavailable = mcpEventTypeUnavailableReason(type, baseUrl !== null);
@@ -342,32 +365,66 @@ async function liveStep(context: StepContext): Promise<StepOutcome> {
     );
   }
   if (mode === "webhook") {
+    // A polling subscription moving to webhook subscribes from its last poll
+    // cursor, so the server replays what came after it (deduplicated by
+    // event id), and keeps polling until the server accepts the subscription.
+    // Its poll reason stays until then, so an attempt a crash cut short
+    // still counts as one.
+    const upgrading = subscription.mode === "poll" || subscription.pollReason !== null;
     try {
-      return await webhookStep(context, baseUrl!);
+      return { ...(await webhookStep(context, baseUrl!)), pollReason: null };
     } catch (error) {
       // The server can't reach our address (or won't use webhooks after
-      // all): poll instead when the type offers it. Polling sticks, so a
-      // later step does not try the webhook again.
+      // all): poll instead when the type offers it, and try the webhook
+      // again a day later. A polling subscription keeps polling whatever
+      // went wrong with its webhook, except a sign-in to renew or a refusal
+      // a person has to fix, which polling would meet as well.
       const failure = classifyMcpEventsError(error);
       const cannotDeliver =
         failure.kind === "callback_unreachable" || failure.kind === "delivery_mode_unsupported";
-      if (!cannotDeliver || !type.delivery.includes("poll")) throw error;
+      const keepPolling =
+        upgrading && !(error instanceof EventSourceBlockedError) && failure.kind !== "unauthorized";
+      if (!(cannotDeliver || keepPolling) || !type.delivery.includes("poll")) throw error;
       deps.observability?.warn("MCP server can't deliver events to Opengeni's webhook; polling", {
         subscriptionId: subscription.id,
         failure: failure.kind,
       });
-      await dropMcpEventSubscriptionWebhook(deps.db, subscription.workspaceId, subscription.id);
-      return await pollStep({
-        ...context,
-        subscription: { ...subscription, mode: "poll", serverSubscriptionId: null },
-      });
+      const failed = { reason: "callback_failed" as const, since: context.now };
+      // Webhook deliveries during the attempt may have moved the cursor on.
+      const current = await dropMcpEventSubscriptionWebhook(
+        deps.db,
+        subscription.workspaceId,
+        subscription.id,
+        failed,
+      );
+      if (!current) {
+        throw new Error("The subscription was removed while it was refreshed", { cause: error });
+      }
+      return { ...(await pollStep({ ...context, subscription: current })), pollReason: failed };
     }
   }
+  // Polling with a webhook on offer means a recent webhook failure; anything
+  // else polls because no webhook is on offer.
+  const reason =
+    type.delivery.includes("webhook") && webhookAvailable && pollReason
+      ? pollReason
+      : {
+          reason: "not_offered" as const,
+          since: pollReason?.reason === "not_offered" ? pollReason.since : context.now,
+        };
   if (subscription.mode === "webhook") {
     await unsubscribeQuietly(context, baseUrl);
-    await dropMcpEventSubscriptionWebhook(deps.db, subscription.workspaceId, subscription.id);
+    await dropMcpEventSubscriptionWebhook(
+      deps.db,
+      subscription.workspaceId,
+      subscription.id,
+      reason,
+    );
   }
-  return await pollStep({ ...context, subscription: { ...subscription, mode: "poll" } });
+  return {
+    ...(await pollStep({ ...context, subscription: { ...subscription, mode: "poll" } })),
+    pollReason: reason,
+  };
 }
 
 function blockedReason(
@@ -416,7 +473,7 @@ function blockedReason(
 function transientRetryAt(subscription: McpEventSubscriptionRecord, now: Date): Date {
   const backoff = Math.min(
     TRANSIENT_FIRST_RETRY_MS * 2 ** Math.min(subscription.failures, 10),
-    BLOCKED_RETRY_MS,
+    BLOCKED_RETRY_MIN_MS,
   );
   return new Date(now.getTime() + backoff);
 }
@@ -452,11 +509,15 @@ export async function runMcpEventSubscriptionStep(
   const now = deps.now?.() ?? new Date();
   if (!claimed.wanted || !source) {
     if (source && subscription.mode === "webhook") {
-      await withMcpEventSourceClient(deps, source, (client, { server }) =>
-        unsubscribeQuietly(
-          { deps, source, subscription, client, server, now },
-          mcpWebhookBaseUrl(deps.settings),
-        ),
+      await withMcpEventSourceClient(
+        deps,
+        source,
+        (client, { server }) =>
+          unsubscribeQuietly(
+            { deps, source, subscription, client, server, now },
+            mcpWebhookBaseUrl(deps.settings),
+          ),
+        { keepSession: true },
       ).catch(() => undefined);
     }
     await deleteMcpEventSubscription(deps.db, workspaceId, subscription.id);
@@ -464,10 +525,24 @@ export async function runMcpEventSubscriptionStep(
   }
   let serverName = source.name;
   try {
-    const outcome = await withMcpEventSourceClient(deps, source, async (client, { server }) => {
-      serverName = mcpServerDisplayName(server);
-      return await liveStep({ deps, source, subscription, client, server, now });
-    });
+    // The MCP session stays open for the next step of any subscription on this source.
+    const outcome = await withMcpEventSourceClient(
+      deps,
+      source,
+      async (client, { server, eventTypes }) => {
+        serverName = mcpServerDisplayName(server);
+        return await liveStep({
+          deps,
+          source,
+          subscription,
+          client,
+          server,
+          now,
+          ...(eventTypes ? { eventTypes } : {}),
+        });
+      },
+      { keepSession: true },
+    );
     await finishMcpEventSubscriptionStep(deps.db, workspaceId, subscription.id, {
       ...outcome,
       outcome: { kind: "success" },
@@ -542,7 +617,7 @@ async function handleStepFailure(
       reason = eventStatusReason("not_answering", `${serverName} hasn't answered for over an hour`);
     }
   }
-  await finish(new Date(now.getTime() + BLOCKED_RETRY_MS));
+  await finish(blockedRetryAt(subscription.failingSince, now, reason.code));
   await block(deps, subscription, reason);
 }
 
@@ -702,6 +777,8 @@ export async function receiveMcpEventWebhook(input: {
       },
       // A delivered cursor is a safe watermark; absent means none.
       cursor: read.occurrence.cursor ?? null,
+      // A source an API caller set up by URL fires its automations as API use.
+      apiSourceBillingOrigin: fundedBillingOrigin(subscription.accountId, "api"),
     });
     if (!recorded) return { outcome: "gone" };
     if (recorded.matchedTaskIds.length === 0 && !recorded.duplicate) {

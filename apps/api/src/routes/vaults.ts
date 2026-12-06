@@ -42,6 +42,7 @@ import {
   type VaultService,
   type VaultServiceDeps,
   MissingPermissionRefusal,
+  authorizationHoldsOrganizationAdministration,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -54,7 +55,8 @@ const PREFIX = "/v1/workspaces/:workspaceId";
 function actorFor(authorization: AccessGrantAuthorization): VaultRequestActor {
   return {
     grant: authorization.grant,
-    accountAdmin: authorization.accountGrant?.permissions.includes("account:admin") === true,
+    // Organization vaults: the organization's owner or an admin.
+    accountAdmin: authorizationHoldsOrganizationAdministration(authorization),
     // An agent or personal key acting as the person resolves as their human
     // session too; only their own sign-in counts as the person here.
     personSignedIn:
@@ -69,6 +71,9 @@ function isApiKeyGrant(grant: AccessGrant): boolean {
 /**
  * Plaintext reveal (AX-5): API keys need the literal `secrets:read`; people
  * need `secrets:use` and a human session (agents and services are refused).
+ * This is only the outer gate: the vault service then checks the item itself
+ * (reveal-policy.ts), so a person who may only use a shared or use-only
+ * secret is still refused.
  */
 function requireRevealAuthority(grant: AccessGrant): void {
   if (isApiKeyGrant(grant)) {
@@ -182,6 +187,16 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
     vaultRoute(c, async () => {
       const { workspaceId, actor } = await authorize(c, "secrets:list");
       return c.json({ vaults: await vaults().list(actor, workspaceId) });
+    }),
+  );
+
+  // Every organization vault, wherever it works: the people who manage them
+  // see them all, not only the ones that reach this workspace.
+  app.get(`${PREFIX}/organization-vaults`, (c) =>
+    vaultRoute(c, async () => {
+      const { workspaceId, actor } = await authorize(c, "secrets:list");
+      if (!actor.accountAdmin) throw new MissingPermissionRefusal("account:admin");
+      return c.json(await vaults().listOrganization(actor, workspaceId));
     }),
   );
 

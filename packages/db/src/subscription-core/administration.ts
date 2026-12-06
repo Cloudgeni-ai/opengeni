@@ -41,6 +41,11 @@ import {
   subscriptionCoreProviderId,
   type SubscriptionCoreProvider,
 } from "./provider";
+import {
+  declarePersonalWorkspaceOwnerSettings,
+  personalWorkspaceOwnerMayChangeSettings,
+  type PersonalWorkspaceOwnerSettingsInput,
+} from "../personal-workspace-owner-settings";
 
 /** A wake the caller delivers after its mutation committed. */
 export type SubscriptionCoreWake = {
@@ -83,6 +88,8 @@ export type SubscriptionCoreConnectionRow = {
   connected_by_subject_id: string | null;
   expires_at: Date | string | null;
   last_refresh_at: Date | string | null;
+  /** When it was last signed in (1503); null when unknown, and on personal rows. */
+  signed_in_at?: Date | string | null;
   managed_by_workspace_id: string | null;
   provider_state: Record<string, unknown> | null;
   updated_at: Date | string;
@@ -106,6 +113,7 @@ const CONNECTION_COLUMNS = sql`connection.id::text as id, connection.label,
   connection.extra_credits_enabled, connection.extra_credits_version, connection.extra_credits_updated_at,
   connection.allocator_version, connection.allowed_model_ids,
   connection.connected_by_subject_id, connection.expires_at, connection.last_refresh_at,
+  connection.signed_in_at,
   connection.managed_by_workspace_id::text as managed_by_workspace_id,
   connection.provider_state, connection.updated_at,
   quota.quota, quota.revision as quota_revision,
@@ -623,7 +631,7 @@ export type SubscriptionCoreAdministration = {
   /** null: the organization route. */
   workspaceId: string | null;
   subjectId: string;
-};
+} & PersonalWorkspaceOwnerSettingsInput;
 
 export type SubscriptionCoreAllocatorResult =
   | {
@@ -680,6 +688,8 @@ async function withAdministration<T>(
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (tx) => {
         await setSubscriptionAdministrationSubject(tx, input);
+        // A Personal workspace's own settings row admits its verified owner (1233).
+        if (input.workspaceId !== null) await declarePersonalWorkspaceOwnerSettings(tx, input);
         // A workspace route that writes the workspace's settings row takes the
         // settings lock before any row lock (see lockSubscriptionSettings);
         // routes that never write settings do not queue behind a lock change.
@@ -1345,7 +1355,7 @@ export async function setSubscriptionCoreWorkspaceSource(
     workspaceId: string;
     subjectId: string;
     mode: SubscriptionCoreWorkspaceSourceMode;
-  },
+  } & PersonalWorkspaceOwnerSettingsInput,
 ): Promise<{ pool: SubscriptionCoreWorkspacePool; wake: SubscriptionCoreWake }> {
   return await withSettingsAdministration(db, input, async (tx) => {
     const [workspace] = await rawRows<{ workspace_kind: string }>(
@@ -1353,7 +1363,12 @@ export async function setSubscriptionCoreWorkspaceSource(
       sql`select get_workspace_kind(${input.accountId}::uuid, ${input.workspaceId}::uuid)
         as workspace_kind`,
     );
-    if (workspace?.workspace_kind === "personal" && input.mode !== "automatic") {
+    // Only its verified owner turns a provider off in a Personal workspace (1233).
+    if (
+      workspace?.workspace_kind === "personal" &&
+      input.mode !== "automatic" &&
+      !(await personalWorkspaceOwnerMayChangeSettings(tx, input))
+    ) {
       throw provider.errors.sourceRefused(
         "personal_workspace",
         `${provider.adapter.displayName} source modes are not available for personal workspaces`,

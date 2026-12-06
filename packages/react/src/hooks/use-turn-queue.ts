@@ -1,3 +1,4 @@
+import type { ChatClient } from "@opengeni/sdk";
 import type {
   ComposerDraft,
   EffectiveSessionControl,
@@ -68,7 +69,7 @@ export type QueueRecallResult =
   /** Anything else (offline, draft changed, a mutation in flight); the queue shows why. */
   | { status: "failed" };
 
-export type UseTurnQueueOptions = EmbeddedSessionClientOverride &
+export type UseTurnQueueOptions = EmbeddedSessionClientOverride<ChatClient> &
   SessionEventFeedOptions & {
     pollIntervalMs?: number | undefined;
   };
@@ -105,6 +106,12 @@ export type UseTurnQueueResult = {
   ) => Promise<QueueRecallResult>;
   /** Advance the same durable waiting prompt; no duplicate prompt is created. */
   steerTurn: (turnId: string) => Promise<boolean>;
+  /**
+   * Steer several waiting prompts in one command: they keep their queue order
+   * and reach the agent together. Prompts that already left the queue are
+   * skipped.
+   */
+  steerTurns?: (turnIds: readonly string[]) => Promise<boolean>;
   removeTurn: (turnId: string) => Promise<boolean>;
   pendingByTurn: Readonly<Record<string, QueueMutationKind>>;
   mutationFor: (turnId: string) => QueueMutationKind | null;
@@ -222,12 +229,18 @@ export function useTurnQueue(
   );
 
   const load = useCallback(
-    async (rejectOnFailure = false): Promise<void> => {
+    async (rejectOnFailure = false, fresh = false): Promise<void> => {
       if (!sessionId) return;
       const ownedTargetKey = `${workspaceId}\u0000${sessionId}`;
       const ticket = ++readGeneration.current;
       try {
-        const fetched = await client.getQueue(workspaceId, sessionId);
+        // A refresh for an observed event must not join a read that started
+        // before the event: that read can return the state the event replaced
+        // (for example a stopping attempt that has since quiesced), and no
+        // later event would correct it.
+        const fetched = fresh
+          ? await client.getQueue(workspaceId, sessionId, { fresh: true })
+          : await client.getQueue(workspaceId, sessionId);
         if (targetKeyRef.current !== ownedTargetKey) return;
         transientStreakRef.current = null;
         cancelTransientRetry();
@@ -269,7 +282,7 @@ export function useTurnQueue(
               cancelTransientRetry();
               transientRetryTimerRef.current = setTimeout(() => {
                 transientRetryTimerRef.current = null;
-                if (targetKeyRef.current === ownedTargetKey) void loadRef.current();
+                if (targetKeyRef.current === ownedTargetKey) void loadRef.current(false, fresh);
               }, step.delayMs);
             }
           } else {
@@ -319,15 +332,20 @@ export function useTurnQueue(
     };
   }, [cancelTransientRetry, load, enabled, pageLive, options.pollIntervalMs]);
 
+  // Every read that follows an observed change (an event, a reconnect, a
+  // failed mutation) is fresh. If one of them joined an older in-flight read,
+  // that stale result could become the newest accepted read and discard the
+  // fresh one. Only the first read and polling may share a read.
+  const loadFresh = useCallback(() => load(false, true), [load]);
   useEffect(() => {
-    if (enabled && workspaceControlEvent) void load();
-  }, [enabled, load, workspaceControlEvent]);
+    if (enabled && workspaceControlEvent) void loadFresh();
+  }, [enabled, loadFresh, workspaceControlEvent]);
   useEffect(() => {
     if (!sessionId || !enabled) return;
-    return registerSessionReconciler(sessionId, "queue", load);
-  }, [enabled, load, registerSessionReconciler, sessionId]);
+    return registerSessionReconciler(sessionId, "queue", loadFresh);
+  }, [enabled, loadFresh, registerSessionReconciler, sessionId]);
 
-  const scheduleRefresh = useDebouncedCallback(() => void load());
+  const scheduleRefresh = useDebouncedCallback(() => void loadFresh());
   const freshSnapshot = stateTargetKey === targetKey ? snapshot : null;
   const freshLoading = stateTargetKey === targetKey ? loading : enabled;
   useSessionEventTrigger(
@@ -342,7 +360,7 @@ export function useTurnQueue(
       readThrough: projectionReadThrough(freshSnapshot, freshLoading),
       refresh: scheduleRefresh,
     },
-    async () => await load(true),
+    async () => await load(true, true),
   );
   // Until the first read lands, show the queue as it was when this
   // conversation was last left (only when the host retains reads). Commands
@@ -356,6 +374,85 @@ export function useTurnQueue(
     { enabled, discard: stateTargetKey === targetKey && deniesRetainedView(error) },
   );
 
+  const mutateTurns = useCallback(
+    async (
+      turnIds: readonly string[],
+      kind: QueueMutationKind,
+      command: (
+        current: SessionQueueSnapshot,
+        turns: SessionTurn[],
+        clientEventId: string,
+      ) => Promise<SessionQueueMutationResponse>,
+      failure: { quietWhenGone?: boolean } = {},
+    ): Promise<SessionQueueMutationResponse | null> => {
+      const ownedTargetKey = targetKey;
+      if (
+        !sessionId ||
+        targetKeyRef.current !== ownedTargetKey ||
+        turnIds.length === 0 ||
+        turnIds.some((turnId) => pendingRef.current[turnId])
+      ) {
+        return null;
+      }
+      const current = snapshotRef.current;
+      const turns = turnIds.map((turnId) =>
+        current?.items.find((candidate) => candidate.id === turnId),
+      );
+      if (!current || turns.some((turn) => !turn)) return null;
+      pendingRef.current = {
+        ...pendingRef.current,
+        ...Object.fromEntries(turnIds.map((turnId) => [turnId, kind])),
+      };
+      setStateTargetKey(ownedTargetKey);
+      setPendingByTurn(pendingRef.current);
+      setMutationError(null);
+      const clientEventId = operationKey();
+      try {
+        let result: SessionQueueMutationResponse;
+        try {
+          result = await command(current, turns as SessionTurn[], clientEventId);
+        } catch (cause) {
+          if (!isOutcomeUnknownError(cause)) throw cause;
+          // Same-key replay is a fact check against the durable receipt. It
+          // cannot duplicate the command even if the first response was lost.
+          result = await command(current, turns as SessionTurn[], clientEventId);
+        }
+        if (targetKeyRef.current !== ownedTargetKey) return null;
+        acceptSnapshot(ownedTargetKey, result.snapshot);
+        return result;
+      } catch (cause) {
+        if (targetKeyRef.current === ownedTargetKey) {
+          if (failure.quietWhenGone) {
+            // Reconcile first: a prompt that already left the queue is the
+            // caller's quiet outcome, never a flash of queue error.
+            await loadFresh();
+            const stillWaiting = snapshotRef.current?.items.some((candidate) =>
+              turnIds.includes(candidate.id),
+            );
+            if (stillWaiting !== false && targetKeyRef.current === ownedTargetKey) {
+              setMutationError(asError(cause));
+            }
+          } else {
+            setMutationError(asError(cause));
+            await loadFresh();
+          }
+        }
+        return null;
+      } finally {
+        if (
+          targetKeyRef.current === ownedTargetKey &&
+          turnIds.some((turnId) => turnId in pendingRef.current)
+        ) {
+          const next = { ...pendingRef.current };
+          for (const turnId of turnIds) delete next[turnId];
+          pendingRef.current = next;
+          setPendingByTurn(next);
+        }
+      }
+    },
+    [acceptSnapshot, loadFresh, sessionId, targetKey],
+  );
+
   const mutate = useCallback(
     async (
       turnId: string,
@@ -366,60 +463,14 @@ export function useTurnQueue(
         clientEventId: string,
       ) => Promise<SessionQueueMutationResponse>,
       failure: { quietWhenGone?: boolean } = {},
-    ): Promise<SessionQueueMutationResponse | null> => {
-      const ownedTargetKey = targetKey;
-      if (!sessionId || targetKeyRef.current !== ownedTargetKey || pendingRef.current[turnId]) {
-        return null;
-      }
-      const current = snapshotRef.current;
-      const turn = current?.items.find((candidate) => candidate.id === turnId);
-      if (!current || !turn) return null;
-      pendingRef.current = { ...pendingRef.current, [turnId]: kind };
-      setStateTargetKey(ownedTargetKey);
-      setPendingByTurn(pendingRef.current);
-      setMutationError(null);
-      const clientEventId = operationKey();
-      try {
-        let result: SessionQueueMutationResponse;
-        try {
-          result = await command(current, turn, clientEventId);
-        } catch (cause) {
-          if (!isOutcomeUnknownError(cause)) throw cause;
-          // Same-key replay is a fact check against the durable receipt. It
-          // cannot duplicate the command even if the first response was lost.
-          result = await command(current, turn, clientEventId);
-        }
-        if (targetKeyRef.current !== ownedTargetKey) return null;
-        acceptSnapshot(ownedTargetKey, result.snapshot);
-        return result;
-      } catch (cause) {
-        if (targetKeyRef.current === ownedTargetKey) {
-          if (failure.quietWhenGone) {
-            // Reconcile first: a prompt that already left the queue is the
-            // caller's quiet outcome, never a flash of queue error.
-            await load();
-            const stillWaiting = snapshotRef.current?.items.some(
-              (candidate) => candidate.id === turnId,
-            );
-            if (stillWaiting !== false && targetKeyRef.current === ownedTargetKey) {
-              setMutationError(asError(cause));
-            }
-          } else {
-            setMutationError(asError(cause));
-            await load();
-          }
-        }
-        return null;
-      } finally {
-        if (targetKeyRef.current === ownedTargetKey && turnId in pendingRef.current) {
-          const next = { ...pendingRef.current };
-          delete next[turnId];
-          pendingRef.current = next;
-          setPendingByTurn(next);
-        }
-      }
-    },
-    [acceptSnapshot, load, sessionId, targetKey],
+    ): Promise<SessionQueueMutationResponse | null> =>
+      await mutateTurns(
+        [turnId],
+        kind,
+        async (current, turns, clientEventId) => await command(current, turns[0]!, clientEventId),
+        failure,
+      ),
+    [mutateTurns],
   );
 
   const moveTurn = useCallback(
@@ -491,7 +542,7 @@ export function useTurnQueue(
       if (targetKeyRef.current !== ownedTargetKey) return false;
       if (!turn) {
         setMutationError(new Error(t("hooks.useTurnQueue.thatQueuedPromptChangedBefore")));
-        await load();
+        await loadFresh();
         return false;
       }
       const optimistic: AcceptedQueueSteer = {
@@ -543,7 +594,84 @@ export function useTurnQueue(
       );
       return accepted;
     },
-    [client, load, mutate, sessionId, targetKey, workspaceId, t],
+    [client, loadFresh, mutate, sessionId, targetKey, workspaceId, t],
+  );
+
+  const steerTurns = useCallback(
+    async (turnIds: readonly string[]): Promise<boolean> => {
+      const ownedTargetKey = targetKey;
+      if (targetKeyRef.current !== ownedTargetKey) return false;
+      const wanted = new Set(turnIds);
+      // Queue order is delivery order. A prompt that already left the queue
+      // reached the agent on its own and is not Steered again.
+      // One command carries the target plus at most 200 others (the server's
+      // limit); the oldest go first and a later click Steers the rest.
+      const turns = (snapshotRef.current?.items.filter((item) => wanted.has(item.id)) ?? []).slice(
+        0,
+        201,
+      );
+      if (turns.length === 0) {
+        // All of them already reached the agent on their own.
+        void loadFresh();
+        return true;
+      }
+      if (turns.length === 1) return await steerTurn(turns[0]!.id);
+      if (turns.some((turn) => pendingRef.current[turn.id])) return false;
+      const ids = turns.map((turn) => turn.id);
+      const steeredIds = new Set(ids);
+      const occurredAt = new Date().toISOString();
+      setAcceptedSteers((current) => [
+        ...current.filter((steer) => !steeredIds.has(steer.turnId)),
+        ...turns.map(
+          (turn): AcceptedQueueSteer => ({
+            turnId: turn.id,
+            triggerEventId: turn.triggerEventId,
+            text: turn.prompt,
+            annotations: turn.annotations ?? [],
+            resources: turn.resources,
+            tools: turn.tools,
+            occurredAt,
+            state: "sending",
+          }),
+        ),
+      ]);
+      // The oldest prompt is the command's target, so a server that ignores
+      // `together` still steers in order. One that already left is skipped.
+      const result = await mutateTurns(ids, "steer", (current, queued, clientEventId) => {
+        const [target, ...rest] = queued as [SessionTurn, ...SessionTurn[]];
+        return client.steerQueueItem(workspaceId, sessionId!, target.id, {
+          clientEventId,
+          expectedTurnVersion: target.version,
+          controlEtag: current.effectiveControl.controlEtag,
+          together: rest.map((turn) => ({
+            turnId: turn.id,
+            expectedTurnVersion: turn.version,
+          })),
+        });
+      });
+      if (targetKeyRef.current !== ownedTargetKey) return false;
+      const after = snapshotRef.current?.items ?? [];
+      const accepted = (turnId: string): boolean => {
+        const waiting = after.find((candidate) => candidate.id === turnId);
+        // Gone: it advanced into chat, by this Steer or by the turn ending,
+        // and the durable timeline owns it once a failed command reconciles.
+        return waiting ? waiting.metadata.delivery === "steer" : result !== null;
+      };
+      if (result === null && ids.every((turnId) => !after.some((item) => item.id === turnId))) {
+        // Every prompt started on its own while the click was in flight.
+        setMutationError(null);
+        setAcceptedSteers((current) => current.filter((steer) => !steeredIds.has(steer.turnId)));
+        return true;
+      }
+      setAcceptedSteers((current) =>
+        current.flatMap((steer) => {
+          if (!steeredIds.has(steer.turnId)) return [steer];
+          return accepted(steer.turnId) ? [{ ...steer, state: "queued" as const }] : [];
+        }),
+      );
+      return result !== null || ids.some(accepted);
+    },
+    [client, loadFresh, mutateTurns, sessionId, steerTurn, targetKey, workspaceId],
   );
 
   const removeTurn = useCallback(
@@ -587,6 +715,7 @@ export function useTurnQueue(
     editTurn,
     recallTurn,
     steerTurn,
+    steerTurns,
     removeTurn,
     pendingByTurn: visiblePendingByTurn,
     mutationFor,

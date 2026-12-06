@@ -1,13 +1,19 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { act, createElement, useLayoutEffect, type ReactNode } from "react";
 import { ApprovalSurface } from "../src";
 import { OpenGeniApiError, type SessionEvent, type ToolActionReview } from "@opengeni/sdk";
 import {
+  approvalsDecidable,
   approvalsFromRequiresAction,
   projectPendingApprovals,
   type PendingApproval,
 } from "../src/approvals";
-import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
+import {
+  registerDom,
+  renderComponent,
+  withVirtualClock,
+  type RenderedComponent,
+} from "./render-hook";
 
 registerDom();
 
@@ -47,6 +53,13 @@ function savedReview(title = "Update project"): ToolActionReview {
   };
 }
 
+/** Whether an Approve the person could press is on screen. */
+function approveEnabled(root: ParentNode): boolean {
+  return [...root.querySelectorAll("button")].some(
+    (button) => button.textContent?.includes("Approve action") && !button.disabled,
+  );
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -64,14 +77,25 @@ function LayoutObservation({ children, observe }: { children?: ReactNode; observ
   return children;
 }
 
+describe("approvalsDecidable", () => {
+  test("a pause's approvals stay decidable while a sibling decision resumes the turn", () => {
+    for (const status of ["requires_action", "running", "queued", "recovering", "waiting_capacity"])
+      expect(approvalsDecidable(status)).toBe(true);
+    for (const status of ["idle", "failed", "cancelled", "terminated", null, undefined])
+      expect(approvalsDecidable(status)).toBe(false);
+  });
+});
+
 describe("ApprovalSurface", () => {
-  test.each(["saved", "legacy"] as const)(
+  test.each(["saved", "legacy", "no host review"] as const)(
     "%s reviews keep their card and focus across unrelated event projections",
     async (kind) => {
       let calls = 0;
       const loadReview = async () => {
         calls++;
         if (kind === "legacy") throw new OpenGeniApiError(404, "Review not found");
+        // A host with no review for this approval keeps the standard card.
+        if (kind === "no host review") return null;
         return savedReview();
       };
       const events = [
@@ -157,14 +181,17 @@ describe("ApprovalSurface", () => {
     mounted = await renderComponent(render(approval));
     expect(mounted.container.textContent).toContain("Approve action");
     let textAtLayout = "";
+    let approveAtLayout = true;
     await mounted.rerender(
       render(changed, () => {
         textAtLayout = mounted!.container.textContent ?? "";
+        approveAtLayout = approveEnabled(mounted!.container);
       }),
     );
     expect(calls).toBe(2);
+    // The new facts show at once, with Approve waiting for their review.
     expect(textAtLayout).toContain("Loading action details");
-    expect(textAtLayout).not.toContain("Approve action");
+    expect(approveAtLayout).toBe(false);
     await act(async () => next.resolve(savedReview("Review changed action")));
     expect(mounted.container.textContent).toContain("Review changed action");
   });
@@ -210,15 +237,17 @@ describe("ApprovalSurface", () => {
     mounted = await renderComponent(render(legacy));
     expect(mounted.container.textContent).toContain("Approve action");
     let textAtLayout = "";
+    let approveAtLayout = true;
     await mounted.rerender(
       render(
         () => denied.promise,
         () => {
           textAtLayout = mounted!.container.textContent ?? "";
+          approveAtLayout = approveEnabled(mounted!.container);
         },
       ),
     );
-    expect(textAtLayout).not.toContain("Approve action");
+    expect(approveAtLayout).toBe(false);
     expect(textAtLayout).toContain("Loading action details");
     await act(async () => denied.reject(new OpenGeniApiError(403, "Access denied")));
     expect(mounted.container.textContent).not.toContain("Approve action");
@@ -247,6 +276,76 @@ describe("ApprovalSurface", () => {
     await act(async () => retry.click());
     expect(calls).toBe(2);
     expect(mounted.container.textContent).toContain("Approve action");
+  });
+
+  test("a waiting action whose review offers no decision says so and re-reads it, never a silent footer", async () => {
+    // Read while a sibling decision resumed the turn: pending, but no actions.
+    const reads: ToolActionReview[] = [
+      { ...savedReview(), availableActions: [] },
+      { ...savedReview(), availableActions: ["approve", "reject"] },
+    ];
+    let calls = 0;
+    const loadReview = async () => reads[Math.min(calls++, reads.length - 1)]!;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview,
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await act(async () => undefined);
+    const text = () => mounted!.container.textContent ?? "";
+    const buttons = () =>
+      [...mounted!.container.querySelectorAll("button")].map((button) => button.textContent);
+    expect(text()).toContain("This action can't be decided yet.");
+    expect(buttons()).toContain("Try again");
+    expect(buttons()).not.toContain("Approve action");
+    // Try again (or the automatic re-read) fetches the review again; once it
+    // offers decisions the buttons are back without re-entering the chat.
+    const retry = [...mounted.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Try again",
+    )!;
+    await act(async () => retry.click());
+    await act(async () => undefined);
+    expect(calls).toBe(2);
+    expect(buttons()).toEqual(expect.arrayContaining(["Decline", "Approve action"]));
+    expect(text()).not.toContain("This action can't be decided yet.");
+  });
+
+  test("re-reading an undecided action keeps its notice and focus while the approval is re-created", async () => {
+    let calls = 0;
+    let answer: (review: ToolActionReview) => void = () => undefined;
+    const loadReview = () =>
+      calls++ === 0
+        ? Promise.resolve({ ...savedReview(), availableActions: [] } as ToolActionReview)
+        : new Promise<ToolActionReview>((resolve) => {
+            answer = resolve;
+          });
+    // Event projection hands the surface an equal, newly created approval.
+    const render = () =>
+      createElement(ApprovalSurface, {
+        approvals: [{ ...approval }],
+        loadReview,
+        onApprove: noDecision,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(render());
+    await act(async () => undefined);
+    await mounted.rerender(render());
+    const retry = [...mounted.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Try again",
+    )!;
+    retry.focus();
+    await act(async () => retry.click());
+    expect(calls).toBe(2);
+    expect(mounted.container.textContent).toContain("This action can't be decided yet.");
+    expect(mounted.container.textContent).not.toContain("Loading action details");
+    expect(document.activeElement).toBe(retry);
+    await act(async () => answer(savedReview()));
+    expect(
+      [...mounted.container.querySelectorAll("button")].map((button) => button.textContent),
+    ).toEqual(expect.arrayContaining(["Decline", "Approve action"]));
   });
 
   test("readable persisted account labels do not replace the exact approval identity", async () => {
@@ -320,7 +419,14 @@ describe("ApprovalSurface", () => {
             ...approval,
             arguments: {
               projectId: "project-1",
-              patch: { name: "Renamed", apiKey: "secret-canary" },
+              // More values than the card lists inline, so they open in Details.
+              patch: {
+                name: "Renamed",
+                description: "Q4 plan",
+                owner: "kim",
+                status: "active",
+                apiKey: "secret-canary",
+              },
             },
           },
         ],
@@ -330,7 +436,7 @@ describe("ApprovalSurface", () => {
     );
     expect(mounted.container.textContent).not.toContain("secret-canary");
     const field = [...mounted.container.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("2 fields"),
+      button.textContent?.includes("5 fields"),
     );
     await act(async () => {
       field!.click();
@@ -515,5 +621,672 @@ describe("ApprovalSurface", () => {
     )!;
     await act(async () => decline.click());
     expect(rejected).toEqual([approval.id]);
+  });
+});
+
+describe("ApprovalSurface: an action whose account lacks access", () => {
+  const modify = "https://www.googleapis.com/auth/gmail.modify";
+  const accessNeeded = {
+    providerDomain: "gmailmcp.googleapis.com",
+    connectionId: "conn-1",
+    scopes: [modify],
+  };
+  const settle = async () => {
+    for (let index = 0; index < 4; index++) await act(async () => await Promise.resolve());
+  };
+  const approveButton = () =>
+    [...mounted!.container.querySelectorAll("button")].find((button) =>
+      /Approve|Waiting/.test(button.textContent ?? ""),
+    );
+
+  test("one Approve asks Google first, in the click, then approves only this call", async () => {
+    const order: string[] = [];
+    const consent = deferred<boolean>();
+    let calledInClick = false;
+    let clicking = false;
+    const other = { ...approval, id: "approval-2", arguments: { projectId: "project-2" } };
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval, other],
+        loadReview: async (value: PendingApproval) => ({
+          ...savedReview(),
+          id: value.id,
+          ...(value.id === approval.id ? { accessNeeded } : {}),
+        }),
+        onAllowAccess: (access) => {
+          calledInClick = clicking;
+          order.push(`allow:${access.connectionId}:${access.scopes.join(" ")}`);
+          return consent.promise;
+        },
+        onApprove: async (value) => {
+          order.push(`approve:${value.id}`);
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    expect(mounted.container.textContent).toContain(
+      "Google will ask you to allow Opengeni to organize your Gmail (one time).",
+    );
+    await act(async () => {
+      clicking = true;
+      approveButton()!.click();
+      clicking = false;
+      await Promise.resolve();
+    });
+    // The provider's window opens in the click itself, or the browser blocks it.
+    expect(calledInClick).toBe(true);
+    expect(approveButton()?.textContent).toContain("Waiting for Google");
+    expect(order).toEqual([`allow:conn-1:${modify}`]);
+    consent.resolve(true);
+    await settle();
+    // Allowing the access approves this one call: the other still waits.
+    expect(order).toEqual([`allow:conn-1:${modify}`, "approve:approval-1"]);
+  });
+
+  test("access the person didn't allow leaves the action waiting, unapproved", async () => {
+    let approved = 0;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => false,
+        onApprove: async () => {
+          approved += 1;
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(approved).toBe(0);
+    expect(approveButton()?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("a consent that fails leaves the action waiting, with the error shown", async () => {
+    let approved = 0;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => {
+          throw new Error("Your browser blocked the sign-in window.");
+        },
+        onApprove: async () => {
+          approved += 1;
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(approved).toBe(0);
+    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(approveButton()?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("Reject while the provider's window is open stops waiting for it and declines", async () => {
+    const decisions: string[] = [];
+    let signal: AbortSignal | undefined;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: (_access, _approval, abort) => {
+          signal = abort;
+          // Never settles on its own: the person closed Google's window.
+          return new Promise<boolean>((_resolve, reject) =>
+            abort.addEventListener("abort", () => reject(abort.reason)),
+          );
+        },
+        onApprove: async () => {
+          decisions.push("approve");
+        },
+        onReject: async () => {
+          decisions.push("reject");
+        },
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    expect(approveButton()?.textContent).toContain("Waiting for Google");
+    const reject = [...mounted.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Decline",
+    );
+    expect(reject?.hasAttribute("disabled")).toBe(false);
+    await act(async () => {
+      reject!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(signal?.aborted).toBe(true);
+    expect(decisions).toEqual(["reject"]);
+  });
+
+  test("Approve waits for the review, so missing access is never skipped", async () => {
+    const review = deferred<ToolActionReview>();
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: () => review.promise,
+        onAllowAccess: async () => true,
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    // Approve waits until the review says what access it needs.
+    expect(approveButton()?.hasAttribute("disabled")).toBe(true);
+    review.resolve({ ...savedReview(), accessNeeded } as ToolActionReview);
+    await settle();
+    expect(approveButton()?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("a surface that can't ask the provider still says access is missing", async () => {
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    expect(mounted.container.textContent).toContain(
+      "Gmail hasn't given Opengeni access for this yet; you'll be asked to allow it.",
+    );
+  });
+
+  test("pressing Approve again while the provider's window is open asks again", async () => {
+    const signals: AbortSignal[] = [];
+    const second = deferred<boolean>();
+    const approved: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: (_access, _approval, abort) => {
+          signals.push(abort);
+          if (signals.length === 2) return second.promise;
+          // The first window was closed: it never answers on its own.
+          return new Promise<boolean>((_resolve, reject) =>
+            abort.addEventListener("abort", () => reject(abort.reason)),
+          );
+        },
+        onApprove: async (value) => {
+          approved.push(value.id);
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    expect(approveButton()?.hasAttribute("disabled")).toBe(false);
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    expect(signals).toHaveLength(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+    second.resolve(true);
+    await settle();
+    expect(approved).toEqual([approval.id]);
+  });
+
+  test("leaving the chat stops waiting for the provider's window", async () => {
+    let signal: AbortSignal | undefined;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: (_access, _approval, abort) => {
+          signal = abort;
+          return new Promise<boolean>(() => undefined);
+        },
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    expect(signal?.aborted).toBe(false);
+    const current = mounted;
+    mounted = null;
+    await current.unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  test("one consent covers the account's other waiting actions", async () => {
+    const allowed: string[] = [];
+    const approved: string[] = [];
+    const items = ["a", "b", "c"].map((id) => ({ ...approval, id, arguments: { projectId: id } }));
+    const loadReview = async (value: PendingApproval) => ({
+      ...savedReview(),
+      id: value.id,
+      ...(value.id === "c" ? {} : { accessNeeded }),
+    });
+    const onAllowAccess = async (access: { connectionId: string }) => {
+      allowed.push(access.connectionId);
+      return true;
+    };
+    const onApprove = async (value: PendingApproval) => {
+      approved.push(value.id);
+    };
+    const surface = (approvals: PendingApproval[]) =>
+      createElement(ApprovalSurface, {
+        approvals,
+        loadReview,
+        onAllowAccess,
+        onApprove,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(surface(items));
+    await settle();
+    const allButton = () =>
+      [...mounted!.container.querySelectorAll("button")].find((button) =>
+        /^Approve all/.test(button.textContent ?? ""),
+      );
+    // Only "c" can be approved without asking Google, so there is no "all".
+    expect(allButton()).toBeUndefined();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(allowed).toEqual(["conn-1"]);
+    expect(approved).toEqual(["a"]);
+    // The host stops listing the approved action.
+    await mounted.rerender(surface(items.slice(1)));
+    await settle();
+    // "b" no longer asks: it joins approve all, and Google isn't asked again.
+    expect(allButton()?.textContent).toBe("Approve all 2");
+    await act(async () => {
+      allButton()!.click();
+    });
+    await settle();
+    expect(allowed).toEqual(["conn-1"]);
+    expect(approved).toEqual(["a", "b", "c"]);
+  });
+
+  test("approve all leaves it out, so its access is asked on its own card", async () => {
+    const approved: string[] = [];
+    const items = ["a", "b", "c"].map((id) => ({ ...approval, id, arguments: { projectId: id } }));
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: items,
+        loadReview: async (value: PendingApproval) => ({
+          ...savedReview(),
+          id: value.id,
+          ...(value.id === "a" ? { accessNeeded } : {}),
+        }),
+        onAllowAccess: async () => true,
+        onApprove: async (value) => {
+          approved.push(value.id);
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    const all = [...mounted.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Approve all 2",
+    );
+    expect(all).not.toBeUndefined();
+    await act(async () => {
+      all!.click();
+    });
+    await settle();
+    expect(approved).toEqual(["b", "c"]);
+  });
+});
+
+describe("ApprovalSurface: approve or decline all", () => {
+  const item = (id: string): PendingApproval => ({
+    id,
+    name: "projects.update",
+    arguments: { projectId: id },
+  });
+  const reviewOf = (id: string, overrides: Partial<ToolActionReview> = {}): ToolActionReview => ({
+    ...savedReview(`Update ${id}`),
+    id,
+    ...overrides,
+  });
+  const buttons = () => [...mounted!.container.querySelectorAll("button")];
+  const buttonNamed = (label: string) => buttons().find((value) => value.textContent === label);
+  const settle = async () => {
+    for (let index = 0; index < 4; index++) await act(async () => await Promise.resolve());
+  };
+
+  test("offers one decision per action only with two or more it can include, reading each review once", async () => {
+    const reads: string[] = [];
+    const loadReview = async (value: PendingApproval) => {
+      reads.push(value.id);
+      return reviewOf(value.id);
+    };
+    const props = { loadReview, onApprove: noDecision, onReject: noDecision };
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, { ...props, approvals: [item("a")] }),
+    );
+    await settle();
+    expect(buttonNamed("Approve all 1")).toBeUndefined();
+    expect(buttonNamed("Decline all")).toBeUndefined();
+    await mounted.rerender(
+      createElement(ApprovalSurface, { ...props, approvals: [item("a"), item("b"), item("c")] }),
+    );
+    await settle();
+    expect(buttonNamed("Approve all 3")).not.toBeUndefined();
+    expect(buttonNamed("Decline all")).not.toBeUndefined();
+    // The selected card and the bulk buttons share one read of each review.
+    expect([...reads].sort()).toEqual(["a", "b", "c"]);
+  });
+
+  test("includes only actions this person may decide, each through its own decision", async () => {
+    const reviews: Record<string, () => Promise<ToolActionReview>> = {
+      a: async () => reviewOf("a"),
+      owner: async () => reviewOf("owner", { availableActions: ["reject"] }),
+      denied: async () => {
+        throw new OpenGeniApiError(403, "Access denied");
+      },
+      between: async () => reviewOf("between", { availableActions: [] }),
+      b: async () => reviewOf("b"),
+    };
+    const question: PendingApproval = {
+      ...item("question"),
+      elicitation: {
+        round: 1,
+        server: "Linear",
+        mode: "form",
+        message: "Which team?",
+        requestedSchema: { type: "object", properties: {} },
+      } as never,
+    };
+    const approved: string[] = [];
+    const declined: string[] = [];
+    const approvals = [
+      item("a"),
+      item("owner"),
+      item("denied"),
+      item("between"),
+      question,
+      item("b"),
+    ];
+    const render = () =>
+      createElement(ApprovalSurface, {
+        approvals,
+        loadReview: (value) => reviews[value.id]!(),
+        onApprove: (value) => {
+          approved.push(value.id);
+        },
+        onReject: (value) => {
+          declined.push(value.id);
+        },
+      });
+    mounted = await renderComponent(render());
+    await settle();
+    expect(buttonNamed("Approve all 2")).not.toBeUndefined();
+    await act(async () => buttonNamed("Approve all 2")!.click());
+    await settle();
+    expect(approved).toEqual(["a", "b"]);
+    expect(declined).toEqual([]);
+    await act(async () => buttonNamed("Decline all")!.click());
+    await settle();
+    // Decline reaches what each card can decline, never one it can't decide
+    // or one just approved.
+    expect(declined).toEqual(["owner", "question"]);
+  });
+
+  test("keeps going past a failure, which stays waiting, selected and named", async () => {
+    const approvals = [item("a"), item("b"), item("c")];
+    const approved: string[] = [];
+    const props = {
+      loadReview: async (value: PendingApproval) => reviewOf(value.id),
+      onApprove: async (value: PendingApproval) => {
+        if (value.id === "b") throw new OpenGeniApiError(422, "Only its owner can approve this");
+        approved.push(value.id);
+      },
+      onReject: noDecision,
+    };
+    mounted = await renderComponent(createElement(ApprovalSurface, { ...props, approvals }));
+    await settle();
+    await act(async () => buttonNamed("Approve all 3")!.click());
+    await settle();
+    expect(approved).toEqual(["a", "c"]);
+    // The server removes what it decided; the failed one is still waiting.
+    await mounted.rerender(createElement(ApprovalSurface, { ...props, approvals: [item("b")] }));
+    await settle();
+    const alert = mounted.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Couldn't approve Update b");
+    expect(mounted.container.querySelector('[data-approval-id="b"]')).not.toBeNull();
+    expect(buttonNamed("Approve action")?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("a run decides what was shown: arrivals wait, resolved or changed ones are skipped", async () => {
+    const gates = new Map<string, ReturnType<typeof deferred<void>>>();
+    const sent: string[] = [];
+    const props = {
+      loadReview: async (value: PendingApproval) => reviewOf(value.id),
+      onApprove: (value: PendingApproval) => {
+        sent.push(value.id);
+        const gate = deferred<void>();
+        gates.set(value.id, gate);
+        return gate.promise;
+      },
+      onReject: noDecision,
+    };
+    const start = [item("a"), item("b"), item("c"), item("d")];
+    mounted = await renderComponent(createElement(ApprovalSurface, { ...props, approvals: start }));
+    await settle();
+    await act(async () => buttonNamed("Approve all 4")!.click());
+    await settle();
+    expect(sent).toEqual(["a"]);
+    expect(mounted.container.textContent).toContain("Approving 1\u00a0of 4…");
+    // Every card waits while the run sends.
+    expect(buttonNamed("Approve action")?.hasAttribute("disabled")).toBe(true);
+    // Meanwhile: b is decided elsewhere, c's facts change, e arrives.
+    const changed = { ...item("c"), arguments: { projectId: "other" } };
+    await mounted.rerender(
+      createElement(ApprovalSurface, {
+        ...props,
+        approvals: [item("a"), changed, item("d"), item("e")],
+      }),
+    );
+    await act(async () => gates.get("a")!.resolve());
+    await settle();
+    expect(sent).toEqual(["a", "d"]);
+    // Already decided elsewhere is not a failure.
+    await act(async () => gates.get("d")!.reject(new OpenGeniApiError(409, "Already decided")));
+    await settle();
+    expect(sent).toEqual(["a", "d"]);
+    expect(mounted.container.querySelector('[role="alert"]')).toBeNull();
+    expect(mounted.container.querySelector("[data-og-approval-bulk-progress]")).toBeNull();
+    // What changed or arrived is offered on its own afterwards.
+    expect(buttonNamed("Approve all 2")).not.toBeUndefined();
+  });
+
+  test("a decided action is never sent again while the host still lists it", async () => {
+    const sent: string[] = [];
+    const approvals = [item("a"), item("b")];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals,
+        loadReview: async (value) => reviewOf(value.id),
+        // The host accepts each decision but has not removed it yet.
+        onApprove: (value) => {
+          sent.push(value.id);
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => buttonNamed("Approve all 2")!.click());
+    await settle();
+    expect(sent).toEqual(["a", "b"]);
+    expect(buttonNamed("Approve all 2")).toBeUndefined();
+    expect(buttonNamed("Decline all")).toBeUndefined();
+    // Its card waits for the removal, as a single decision does.
+    const card = buttons().find((value) => value.textContent?.includes("Approving"));
+    expect(card?.hasAttribute("disabled")).toBe(true);
+    await act(async () => card?.click());
+    expect(sent).toEqual(["a", "b"]);
+  });
+
+  test("the run's progress stays to its last action and never takes focus from where the person went", async () => {
+    const gates = new Map<string, ReturnType<typeof deferred<void>>>();
+    const props = {
+      loadReview: async (value: PendingApproval) => reviewOf(value.id),
+      onApprove: (value: PendingApproval) => {
+        const gate = deferred<void>();
+        gates.set(value.id, gate);
+        return gate.promise;
+      },
+      onReject: noDecision,
+    };
+    const frame = () =>
+      act(async () => await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    const progress = () => mounted!.container.querySelector("[data-og-approval-bulk-progress]");
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, { ...props, approvals: [item("a"), item("b")] }),
+    );
+    await settle();
+    const approveAll = buttonNamed("Approve all 2")!;
+    approveAll.focus();
+    await act(async () => approveAll.click());
+    await settle();
+    await frame();
+    expect(document.activeElement).toBe(progress());
+    // The host removes each action as its decision lands.
+    await act(async () => gates.get("a")!.resolve());
+    await mounted.rerender(createElement(ApprovalSurface, { ...props, approvals: [item("b")] }));
+    await settle();
+    expect(progress()?.textContent).toContain("Approving 2\u00a0of 2…");
+    expect(document.activeElement).toBe(progress());
+    expect(mounted.container.textContent).not.toContain("1 actions");
+    // The person moves on while the last decision is sent.
+    const elsewhere = document.createElement("textarea");
+    document.body.append(elsewhere);
+    try {
+      elsewhere.focus();
+      await act(async () => gates.get("b")!.resolve());
+      await settle();
+      await frame();
+      expect(progress()).toBeNull();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  test("an unreadable review or lost arguments can be declined in bulk, never approved", async () => {
+    const approved: string[] = [];
+    const declined: string[] = [];
+    const lost: PendingApproval = { id: "lost", name: "projects.update" };
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a"), item("unreadable"), lost, item("b")],
+        loadReview: async (value) => {
+          if (value.id === "unreadable") throw new OpenGeniApiError(503, "Unavailable");
+          if (value.id === "lost") throw new OpenGeniApiError(404, "Review not found");
+          return reviewOf(value.id);
+        },
+        onApprove: (value) => {
+          approved.push(value.id);
+        },
+        onReject: (value) => {
+          declined.push(value.id);
+        },
+      }),
+    );
+    await settle();
+    await act(async () => buttonNamed("Approve all 2")!.click());
+    await settle();
+    expect(approved).toEqual(["a", "b"]);
+    await mounted.rerender(
+      createElement(ApprovalSurface, {
+        approvals: [item("unreadable"), lost],
+        loadReview: async (value) => {
+          if (value.id === "unreadable") throw new OpenGeniApiError(503, "Unavailable");
+          throw new OpenGeniApiError(404, "Review not found");
+        },
+        onApprove: (value) => {
+          approved.push(value.id);
+        },
+        onReject: (value) => {
+          declined.push(value.id);
+        },
+      }),
+    );
+    await settle();
+    await act(async () => buttonNamed("Decline all")!.click());
+    await settle();
+    expect(declined).toEqual(["unreadable", "lost"]);
+    expect(approved).toEqual(["a", "b"]);
+  });
+
+  test("a waiting action read between states is read again, so the count catches up", async () => {
+    await withVirtualClock(async () => {
+      const reads: Record<string, number> = {};
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a"), item("b"), item("c")],
+          loadReview: async (value) => {
+            reads[value.id] = (reads[value.id] ?? 0) + 1;
+            // b and c are first read while the chat moves between states.
+            return value.id !== "a" && reads[value.id] === 1
+              ? reviewOf(value.id, { availableActions: [] })
+              : reviewOf(value.id);
+          },
+          onApprove: noDecision,
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      expect(buttonNamed("Approve all 3")).toBeUndefined();
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+      await settle();
+      expect(buttonNamed("Approve all 3")).not.toBeUndefined();
+      expect(reads).toEqual({ a: 1, b: 2, c: 2 });
+    });
+  });
+
+  test("leaving the chat stops a run", async () => {
+    const sent: string[] = [];
+    const gate = deferred<void>();
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a"), item("b")],
+        onApprove: (value) => {
+          sent.push(value.id);
+          return gate.promise;
+        },
+        onReject: noDecision,
+      }),
+    );
+    await act(async () => buttonNamed("Approve all 2")!.click());
+    const current = mounted;
+    mounted = null;
+    await current.unmount();
+    gate.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sent).toEqual(["a"]);
   });
 });

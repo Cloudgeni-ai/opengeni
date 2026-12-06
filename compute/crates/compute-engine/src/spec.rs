@@ -52,7 +52,8 @@ pub struct VmSpec {
     pub memory_mib: u32,
     /// Guest memory in MiB the VM is guaranteed: the host keeps at least
     /// this much of its memory from being reclaimed for others (the VM
-    /// cgroup's `memory.low`). At most `memory_mib`.
+    /// cgroup's `memory.low`, or `memory.min` where running VMs may be
+    /// compressed). At most `memory_mib`.
     pub memory_request_mib: u32,
     /// The VM's share of processor time when processors are contended,
     /// relative to other VMs: its cgroup's `cpu.weight`, 1 to 10000, where
@@ -130,6 +131,30 @@ pub enum MemorySource {
     /// starts beside the VM, which lives as long as the VM needs it and
     /// no longer than the VM; see the `compute-pager` crate.
     Pager(PagerSpec),
+}
+
+/// Where a running VM's guest memory is in its VMM, as far as the host
+/// can tell; see [`crate::Engine::freed_memory`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestMemory {
+    /// Mapped copy-on-write from this memory image file
+    /// ([`MemorySource::File`]).
+    File(PathBuf),
+    /// These regions of memory the VMM has no file behind and nothing
+    /// handles faults on: a VM whose pager put every page in place and
+    /// let go ([`MemorySource::Pager`]), in the regions the VMM gave it.
+    Unbacked(Vec<Region>),
+}
+
+/// One region of guest memory in the VMM's address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// Its first address in the VMM.
+    pub address: u64,
+    /// Its length in bytes.
+    pub size: u64,
+    /// Where its bytes start in the memory image.
+    pub offset: u64,
 }
 
 /// The page-fault handler process of a [`MemorySource::Pager`].

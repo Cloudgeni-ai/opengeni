@@ -254,3 +254,99 @@ test("OpenAI named refusals are preserved; duplicate names are invalid", async (
     ]).decide("input", { q: predicate("Question") }),
   ).rejects.toThrow("duplicate answer names");
 });
+
+describe("image assets", () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]).toString("base64");
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString("base64");
+  const assets = {
+    frame: { type: "image", format: "jpeg", dataBase64: jpeg },
+    plan: { type: "image", format: "png", dataBase64: png },
+  } as const;
+  const imageQuestions = {
+    ladder: predicate("Is a ladder visible in frame?", { true: "Yes", false: "No" }),
+  };
+  function capture(provider: "openai" | "openrouter", usage: Record<string, unknown>) {
+    const sent: Record<string, unknown>[] = [];
+    const model = createHttpDecisionModel({
+      provider,
+      model: "decision-image-test",
+      apiKey: "test-only",
+      fetch: (async (_, init) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          usage,
+          answers:
+            provider === "openrouter"
+              ? { ladder: { type: "noul", noul: 0.2 } }
+              : [{ name: "ladder", type: "predicate", probability: 0.2 }],
+        });
+      }) as typeof fetch,
+    });
+    return { model, sent };
+  }
+
+  test("HTTP adapters declare image support", () => {
+    expect(capture("openai", {}).model.acceptsImages).toBe(true);
+    expect(capture("openrouter", {}).model.acceptsImages).toBe(true);
+  });
+
+  test("OpenRouter-shaped endpoints get the named assets map with the state and questions unchanged", async () => {
+    const { model, sent } = capture("openrouter", { prompt_tokens: 2670 });
+    const result = await model.decide("A site photo, image:frame, and the plan", imageQuestions, {
+      assets,
+    });
+    expect(sent[0]).toEqual({
+      model: "decision-image-test",
+      state: "A site photo, image:frame, and the plan",
+      questions: {
+        ladder: {
+          type: "noul",
+          instructions: "Is a ladder visible in frame?",
+          criteria: { true: "Yes", false: "No" },
+        },
+      },
+      assets: {
+        frame: { type: "image", format: "jpeg", data_base64: jpeg },
+        plan: { type: "image", format: "png", data_base64: png },
+      },
+    });
+    expect(result.answers.ladder).toEqual({ type: "predicate", probability: 0.2 });
+    // Image input is billed as input tokens, reported under either name.
+    expect(result.usage.inputTokens).toBe(2670);
+  });
+
+  test("OpenAI gets each image as a data URL part after a text part naming it", async () => {
+    const { model, sent } = capture("openai", { input_tokens: 2700, output_tokens: 0 });
+    await model.decide({ photo: "frame" }, imageQuestions, { assets });
+    expect(sent[0]!.input).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: '{"photo":"frame"}' },
+          { type: "input_text", text: "frame" },
+          { type: "input_image", image_url: `data:image/jpeg;base64,${jpeg}` },
+          { type: "input_text", text: "plan" },
+          { type: "input_image", image_url: `data:image/png;base64,${png}` },
+        ],
+      },
+    ]);
+  });
+
+  test("requests without assets keep their exact earlier shape", async () => {
+    for (const provider of ["openai", "openrouter"] as const) {
+      const { model, sent } = capture(provider, {});
+      await model.decide("text", imageQuestions, { assets: {} });
+      expect(sent[0]!.assets).toBeUndefined();
+      if (provider === "openai") expect(sent[0]!.input).toBe("text");
+      else expect(sent[0]!.state).toBe("text");
+    }
+  });
+
+  test("chat-style usage names are read when the typed names are absent", async () => {
+    const { model } = capture("openrouter", { prompt_tokens: 12, completion_tokens: 1 });
+    expect((await model.decide("x", imageQuestions)).usage).toMatchObject({
+      inputTokens: 12,
+      outputTokens: 1,
+    });
+  });
+});

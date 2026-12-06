@@ -7,6 +7,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -35,6 +36,8 @@ export const siteDataCollections = pgTable(
     uniqueFields: jsonb("unique_fields").$type<string[][]>().notNull().default([]),
     recordCount: bigint("record_count", { mode: "number" }).notNull().default(0),
     recordBytes: bigint("record_bytes", { mode: "number" }).notNull().default(0),
+    /** The collection's sidebar badge rule (migration 1727). */
+    badge: jsonb("badge"),
     createdBy: text("created_by").notNull(),
     updatedBy: text("updated_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -55,6 +58,32 @@ export const siteDataCollections = pgTable(
       table.siteId,
       table.name,
     ),
+    badgeApps: index("site_data_collections_badge_idx")
+      .on(table.workspaceId, table.siteId)
+      .where(sql`${table.badge} is not null`),
+  }),
+);
+
+/**
+ * When records of a collection with a badge dot rule last changed, per record
+ * owner ('*' when everyone reads them), and the last change by anyone but
+ * that writer (migration 1726). hinted_at: when the stamp last sent a live hint.
+ */
+export const siteDataBadgeChanges = pgTable(
+  "site_data_badge_changes",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    siteId: uuid("site_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    ownerPrincipal: text("owner_principal").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    changedBy: text("changed_by").notNull(),
+    othersChangedAt: timestamp("others_changed_at", { withTimezone: true }),
+    hintedAt: timestamp("hinted_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.collectionId, table.ownerPrincipal] }),
   }),
 );
 
@@ -125,6 +154,29 @@ export const siteDataRecordValues = pgTable(
   }),
 );
 
+/**
+ * Records that match their collection's badge count rule (migration 1725),
+ * kept in each write transaction so a sidebar read counts index entries.
+ */
+export const siteDataBadgeMatches = pgTable(
+  "site_data_badge_matches",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    recordId: uuid("record_id").notNull(),
+    ownerPrincipal: text("owner_principal").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.recordId] }),
+    collectionOwner: index("site_data_badge_matches_collection_owner_idx").on(
+      table.workspaceId,
+      table.collectionId,
+      table.ownerPrincipal,
+    ),
+  }),
+);
+
 export const siteDataFiles = pgTable(
   "site_data_files",
   {
@@ -164,9 +216,60 @@ export const siteDataUsage = pgTable(
     fileCount: integer("file_count").notNull().default(0),
     fileBytes: bigint("file_bytes", { mode: "number" }).notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // 1504_site_data_change_events: per-Site change counter and live listener lease.
+    changeSeq: bigint("change_seq", { mode: "number" }).notNull().default(0),
+    liveUntil: timestamp("live_until", { withTimezone: true }),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.workspaceId, table.siteId] }),
+  }),
+);
+
+/** 1504: outbox of Site Data change facts, written only while a Site has a live listener. */
+export const siteDataChanges = pgTable(
+  "site_data_changes",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    siteId: uuid("site_id").notNull(),
+    changeSeq: bigint("change_seq", { mode: "number" }).notNull(),
+    kind: text("kind").$type<"write" | "import" | "reset" | "collection" | "files">().notNull(),
+    collections: jsonb("collections").$type<string[]>().notNull().default([]),
+    opCounts: jsonb("op_counts").$type<Record<string, number>>().notNull().default({}),
+    recordIds: jsonb("record_ids").$type<string[]>().notNull().default([]),
+    truncated: boolean("truncated").notNull().default(false),
+    actorKind: text("actor_kind").notNull(),
+    chainDepth: smallint("chain_depth").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.siteId, table.changeSeq] }),
+  }),
+);
+
+/** 1504: the record a keyed insert created, so a retried insert returns it. */
+export const siteDataInsertKeys = pgTable(
+  "site_data_insert_keys",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    siteId: uuid("site_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    principal: text("principal").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    recordId: uuid("record_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.workspaceId, table.collectionId, table.principal, table.idempotencyKey],
+    }),
+    siteCreated: index("site_data_insert_keys_site_created_idx").on(
+      table.workspaceId,
+      table.siteId,
+      table.createdAt,
+    ),
+    record: index("site_data_insert_keys_record_idx").on(table.workspaceId, table.recordId),
   }),
 );
 

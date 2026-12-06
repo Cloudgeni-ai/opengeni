@@ -8,7 +8,14 @@
  * is the authority; these helpers only label what a person picks.
  */
 
-import { organizationAccessPresetPermissions, type Permission } from "@opengeni/contracts";
+import {
+  CONNECTED_AGENT_EVERYDAY_PERMISSIONS,
+  normalizePermission,
+  ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
+  organizationAccessPresetPermissions,
+  serviceAccountAllowsPermission,
+  type Permission,
+} from "@opengeni/contracts";
 import type {
   OrganizationAccessPolicy,
   OrganizationAccessPreset,
@@ -48,9 +55,37 @@ export function presetPermissions(
   return organizationAccessPresetPermissions(preset);
 }
 
+/**
+ * What an organization admin who isn't the owner may give a key: anything a
+ * member service account's keys may hold, never people, key or billing
+ * administration.
+ */
+export function memberLevelPermission(permission: string): boolean {
+  return serviceAccountAllowsPermission("member", normalizePermission(permission) as Permission);
+}
+
+/**
+ * Whether an organization admin who isn't the owner may change or revoke this
+ * key, as the server decides: not held by an admin service account, and holding
+ * no administration. A legacy key's workspace:admin implies key management.
+ */
+export function isMemberLevelApiKey(key: {
+  permissions: readonly string[];
+  permissionMode?: "legacy" | "explicit" | undefined;
+  serviceAccount?: { role: "admin" | "member" } | null | undefined;
+}): boolean {
+  if (key.serviceAccount?.role === "admin") return false;
+  if (key.permissionMode !== "explicit" && key.permissions.includes("workspace:admin"))
+    return false;
+  return !key.permissions.some((permission) =>
+    ORGANIZATION_ADMIN_ONLY_PERMISSIONS.includes(permission as Permission),
+  );
+}
+
 /** The preset these permissions match exactly, or custom. */
 export function presetFor(permissions: readonly string[]): OrganizationAccessPreset {
-  const wanted = new Set(permissions);
+  // Legacy variable-set names on older keys count as their canonical secrets permission.
+  const wanted = new Set(permissions.map(normalizePermission));
   // Connecting accounts includes connecting one's own (saved before it was separate).
   if (wanted.has("connections:write")) wanted.add("connections:personal");
   for (const preset of ["full", "read_only"] as const) {
@@ -127,6 +162,30 @@ export function defaultPolicy(): OrganizationAccessPolicy {
   return {
     preset: "read_only",
     permissions: presetPermissions("read_only"),
+    workspaceScope: { kind: "all" },
+  };
+}
+
+/**
+ * Where a coding agent connecting as a person starts: Read only plus
+ * CONNECTED_AGENT_EVERYDAY_PERMISSIONS. Capped by what the person can do
+ * (`ceiling`), so nothing they can't give starts checked, and limited to the
+ * permissions the page shows. Shown as Custom, every box visible.
+ */
+export function connectedAgentDefaultPolicy(
+  ceiling?: ReadonlySet<string>,
+): OrganizationAccessPolicy {
+  const shown = new Set(ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions));
+  const wanted = new Set<string>([
+    ...presetPermissions("read_only"),
+    ...CONNECTED_AGENT_EVERYDAY_PERMISSIONS,
+  ]);
+  return {
+    preset: "custom",
+    permissions: allOrganizationPermissions().filter(
+      (permission) =>
+        wanted.has(permission) && shown.has(permission) && (!ceiling || ceiling.has(permission)),
+    ),
     workspaceScope: { kind: "all" },
   };
 }

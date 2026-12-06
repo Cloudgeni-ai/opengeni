@@ -1,4 +1,11 @@
-import { isConnectedMachineOutcomeUnknownOutput, type GitFileDiff } from "@opengeni/sdk";
+import { withoutProviderTracking } from "@opengeni/contracts/citation-urls";
+import {
+  isConnectedMachineOutcomeUnknownOutput,
+  normalizeMcpOutput,
+  type GitFileDiff,
+} from "@opengeni/sdk";
+import { humanizeName, skillReadLabels } from "../app/lib/skill-names";
+import { parsePartialJson } from "../interactive-answer-model";
 import { stringifyPayload, tryParseJson } from "../lib/format";
 import {
   applyPatchOpsFromToolItem,
@@ -16,6 +23,8 @@ import {
   v4aToGitFileDiff,
   type ApplyPatchOperation,
 } from "./parsers";
+import { commandStepTitle } from "./command-step";
+import { redactDeep, redactSignedUrls, signedValuesDeep } from "./credential-redaction";
 import { invokedToolCall } from "./invoked-tool";
 import { rawTypeOf } from "./registry";
 import { mcpToolLeaf, toolDisplayName } from "./tool-display-name";
@@ -77,6 +86,7 @@ export type ToolIconKind =
   | "skill"
   | "settings"
   | "bell"
+  | "phone"
   | "inbox"
   | "help"
   | "model"
@@ -213,6 +223,12 @@ export type ToolPresentationContext = {
   computeLabel?: string | null | undefined;
   /** See `ToolDetails`. Defaults to `full`. */
   details?: ToolDetails | undefined;
+  /**
+   * Skill titles the timeline already knows, from `knownSkillTitles`. A skill
+   * step whose own result carries no title (a reference read, a running or a
+   * failed read) shows the title instead of the skill's folder name.
+   */
+  skillTitles?: ReadonlyMap<string, string> | undefined;
 };
 
 /** Prefix a collapsed preview with the host-supplied active compute label. */
@@ -264,6 +280,40 @@ function textPreview(text: string, running?: boolean): ToolPreview {
 
 /* ---- exec_command ---------------------------------------------------------- */
 
+/**
+ * The text of an `{ isError, content: [{ type: "text", text }] }` result. A
+ * command's own output is always a string; this envelope is the receipt the
+ * server writes when a call was interrupted or never started, so the row shows
+ * its sentence rather than JSON.
+ */
+function textContentOutput(out: unknown): string | null {
+  if (!out || typeof out !== "object" || Array.isArray(out)) return null;
+  const content = (out as { content?: unknown }).content;
+  if (!Array.isArray(content) || content.length === 0) return null;
+  const texts: string[] = [];
+  for (const part of content) {
+    if (
+      !part ||
+      typeof part !== "object" ||
+      (part as { type?: unknown }).type !== "text" ||
+      typeof (part as { text?: unknown }).text !== "string"
+    ) {
+      return null;
+    }
+    texts.push((part as { text: string }).text);
+  }
+  return texts.join("\n");
+}
+
+/**
+ * A command row's title: what the command did in plain words ("Downloaded
+ * report.json"), or "Ran a command" when it can't be placed. A call that ended
+ * badly keeps the ongoing form so its chip finishes the sentence.
+ */
+function execTitle(t: OpenGeniText, cmd: string, phase: ToolStepPhase): string {
+  return commandStepTitle(t, cmd, phase) ?? toolStepLabel(t, "runCommand", phase);
+}
+
 export function execPresentation(
   t: OpenGeniText,
   item: ToolCallItem,
@@ -271,24 +321,32 @@ export function execPresentation(
 ): ToolRowPresentation {
   const args = parseToolArgs(item.arguments);
   const cmd = typeof args.cmd === "string" ? args.cmd : "";
+  // The command is one click away in the body; signed links never show their signature.
+  const command = cmd.trim() ? redactSignedUrls(cmd) : null;
   const workdir = typeof args.workdir === "string" ? args.workdir : null;
   const out = item.output;
-  const title = `$ ${cmd}`;
   const computeLabel = context.computeLabel ?? null;
   const base = {
     tool: "exec" as const,
     icon: "terminal" as const,
-    title,
-    titleMono: true,
+    title: execTitle(t, cmd, "running"),
   };
 
   if (isConnectedMachineOutcomeUnknownOutput(out)) {
+    // The call has ended; only its effects are unknown, which the chip says.
     return {
       ...base,
+      title: execTitle(t, cmd, "done"),
       iconTone: "failed",
       failed: true,
       chip: { tone: "bad", text: t("timeline.toolPresentation.outcomeUnknown") },
-      body: { kind: "term", command: null, workdir, output: out, failed: true },
+      body: {
+        kind: "term",
+        command,
+        workdir,
+        output: redactSignedUrls(out, undefined, "text"),
+        failed: true,
+      },
     };
   }
 
@@ -303,9 +361,12 @@ export function execPresentation(
         withComputePreview(computeLabel, t("timeline.toolPresentation.outputLostNulByteCould")),
       ),
       body: {
-        kind: "note",
-        tone: "error",
-        text: t("timeline.toolPresentation.outputContainedANulByte"),
+        kind: "term",
+        command,
+        workdir,
+        output: "",
+        failed: true,
+        note: t("timeline.toolPresentation.outputContainedANulByte"),
       },
     };
   }
@@ -319,16 +380,22 @@ export function execPresentation(
         withComputePreview(computeLabel, t("timeline.toolPresentation.toolCallFailed")),
       ),
       body: {
-        kind: "note",
-        tone: "error",
-        text: t("timeline.toolPresentation.theToolCallFailedWith"),
+        kind: "term",
+        command,
+        workdir,
+        output: "",
+        failed: true,
+        note: t("timeline.toolPresentation.theToolCallFailedWith"),
       },
     };
   }
 
   if (item.status === "running") {
-    const streamed = typeof out === "string" ? stripExecBanner(out) : "";
-    const runningPreview = streamed ? `${streamed.split("\n").length} lines` : "running…";
+    const streamed =
+      typeof out === "string" ? redactSignedUrls(stripExecBanner(out), undefined, "text") : "";
+    const runningPreview = streamed
+      ? t("timeline.toolPresentation.outputLines", { count: streamed.split("\n").length })
+      : t("timeline.toolPresentation.running");
     return {
       ...base,
       iconTone: "running",
@@ -336,7 +403,7 @@ export function execPresentation(
       preview: textPreview(withComputePreview(computeLabel, runningPreview), true),
       body: {
         kind: "term",
-        command: null,
+        command,
         workdir,
         output: streamed,
         live: true,
@@ -344,11 +411,12 @@ export function execPresentation(
     };
   }
 
-  const text = typeof out === "string" ? out : stringifyPayload(out);
-  const stripped = stripExecBanner(text);
+  const text = typeof out === "string" ? out : (textContentOutput(out) ?? stringifyPayload(out));
+  const stripped = redactSignedUrls(stripExecBanner(text), undefined, "text");
   const bgSession = parseExecBannerSessionId(text);
   const exitCode = sandboxCommandExitCode(text);
   const binary = looksBinary(stripped);
+  const exitedBadly = exitCode != null && exitCode !== 0;
 
   // Color is spent on the exception only: a clean exit earns no chip.
   let chip: ToolChip | undefined;
@@ -356,7 +424,7 @@ export function execPresentation(
   if (bgSession != null) {
     chip = { tone: "muted", text: `session ${bgSession}` };
   } else if (exitCode != null && exitCode !== 0) {
-    chip = { tone: "bad", text: `exit ${exitCode}` };
+    chip = { tone: "bad", text: t("timeline.chip.exitCode", { code: exitCode }) };
     iconTone = "failed";
   }
 
@@ -370,6 +438,11 @@ export function execPresentation(
   );
   return {
     ...base,
+    title: execTitle(
+      t,
+      cmd,
+      item.status === "complete" && !exitedBadly && bgSession == null ? "done" : "running",
+    ),
     iconTone,
     ...(chip ? { chip } : {}),
     failed: item.status === "failed",
@@ -377,10 +450,10 @@ export function execPresentation(
     preview: textPreview(preview),
     body: {
       kind: "term",
-      command: null,
+      command,
       workdir,
       output: binary ? t("timeline.toolPresentation.binaryOutputSuppressed") : stripped,
-      failed: item.status === "failed" || (exitCode != null && exitCode !== 0),
+      failed: item.status === "failed" || exitedBadly,
       ...(bgSession != null
         ? {
             note: t("timeline.toolPresentation.sessionBgsessionALaterWrite", { bgSession }),
@@ -416,7 +489,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
       ...base,
       iconTone: "running",
       running: true,
-      preview: textPreview("sending…", true),
+      preview: textPreview(t("timeline.toolPresentation.sendingInput"), true),
       body: {
         kind: "note",
         text: t("timeline.toolPresentation.sendingInputToSessionSessionid", { sessionId }),
@@ -428,7 +501,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
   if (lost) {
     chip = { tone: "bad", text: t("timeline.chip.lost") };
   } else if (exitCode != null && exitCode !== 0) {
-    chip = { tone: "bad", text: `exit ${exitCode}` };
+    chip = { tone: "bad", text: t("timeline.chip.exitCode", { code: exitCode }) };
   }
 
   return {
@@ -440,7 +513,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
     preview: textPreview(
       lost
         ? t("timeline.toolPresentation.sessionSessionidPtyVanished", { sessionId })
-        : tailPeek(stripped) || "sent",
+        : tailPeek(stripped) || t("timeline.toolPresentation.inputSent"),
     ),
     body: lost
       ? { kind: "note", tone: "error", text: stripped || text }
@@ -651,7 +724,12 @@ export function webSearchPresentation(t: OpenGeniText, item: ToolCallItem): Tool
       };
     };
   };
-  const action = raw.providerData?.action ?? {};
+  const rawAction = raw.providerData?.action ?? {};
+  // The page a hosted search opened is shown without the tracking it tagged on.
+  const action =
+    typeof rawAction.url === "string"
+      ? { ...rawAction, url: withoutProviderTracking(rawAction.url) }
+      : rawAction;
   const actionType = action.type ?? "search";
   const queries = (action.queries ?? []).filter(
     (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -757,7 +835,7 @@ export function runOnOpPreview(args: Record<string, unknown>): string | null {
   }
   const record = op as Record<string, unknown>;
   if (record.kind === "exec" && typeof record.cmd === "string" && record.cmd.trim()) {
-    return `$ ${record.cmd.trim()}`;
+    return `$ ${redactSignedUrls(record.cmd.trim())}`;
   }
   if (
     (record.kind === "read" || record.kind === "write") &&
@@ -815,34 +893,102 @@ const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 function readableSkillName(name: string): string | null {
   const bare = name.trim().replace(/^builtin:/, "");
   if (!bare || UUID_LIKE.test(bare)) return null;
-  const plain = bare.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!plain) return null;
-  return plain.charAt(0).toUpperCase() + plain.slice(1);
+  return humanizeName(bare) || null;
 }
 
-/** The `name:` in a returned SKILL.md's front matter, read from raw or JSON-escaped text. */
-function skillNameInOutput(output: unknown): string | null {
-  const { text } = unwrapMcpOutput(output);
-  const head = text
-    .slice(0, 4_000)
-    .replace(/\\r/g, "")
-    .replace(/\r/g, "")
-    .replace(/\\n/g, "\n")
-    .replace(/\\"/g, '"');
-  const start = /(?:^|\n|")---[ \t]*\n/.exec(head);
-  if (!start) return null;
-  const rest = head.slice(start.index + start[0].length);
-  const end = /\n---[ \t]*(?:\n|$)/.exec(rest);
-  const frontMatter = end ? rest.slice(0, end.index + 1) : rest;
-  const match = /(?:^|\n)name:[ \t]*["']?([^"'\n\\]+?)["']?[ \t]*(?:\n|$)/.exec(frontMatter);
-  return match?.[1]?.trim() || null;
+const SKILL_OUTPUT_CUT =
+  /\n…\[\d+ characters omitted from this preview\]…\n|…\[\d+ bytes omitted\]…/u;
+
+function skillMarkdown(value: unknown): string | null {
+  if (typeof value === "string") return /^\uFEFF?---\r?\n/.test(value) ? value : null;
+  const files = value && typeof value === "object" && "files" in value ? value.files : undefined;
+  if (!Array.isArray(files)) return null;
+  const skill = files.find((file) => file?.path === "SKILL.md");
+  return typeof skill?.content === "string" ? skill.content : null;
+}
+
+function skillMarkdownInOutput(output: unknown): string | null {
+  const { value, text, isError } = normalizeMcpOutput(output);
+  if (isError) return null;
+  const markdown = skillMarkdown(value);
+  if (markdown !== null) {
+    const cut = markdown.search(SKILL_OUTPUT_CUT);
+    return cut < 0 ? markdown : completeLines(markdown.slice(0, cut));
+  }
+  // The timeline can receive only the head and tail of the JSON result. Use
+  // the head's complete fields, never infer a heading across omitted text.
+  const cut = text.search(SKILL_OUTPUT_CUT);
+  const head = cut < 0 ? null : skillMarkdown(parsePartialJson(text.slice(0, cut)));
+  return head === null ? null : completeLines(head);
+}
+
+function completeLines(text: string): string {
+  return text.slice(0, text.lastIndexOf("\n") + 1);
+}
+
+/** The skill a skill step was called with: its name, else its id. */
+function requestedSkill(args: Record<string, unknown>): string | null {
+  return typeof args.skill === "string"
+    ? args.skill
+    : typeof args.name === "string"
+      ? args.name
+      : typeof args.skillId === "string"
+        ? args.skillId
+        : null;
+}
+
+/** One key per skill however it was named: "builtin:Documents" and "documents" match. */
+function skillTitleKey(name: string): string {
+  return name
+    .trim()
+    .replace(/^builtin:/, "")
+    .toLowerCase();
 }
 
 /**
- * Which skill a skill step used: the name in the SKILL.md it returned, else the
- * name or query it was called with. A bare id is never shown.
+ * The titles of the skills whose SKILL.md the timeline holds, keyed by the
+ * name or id each was called with and by its stable name. Every other step
+ * for the same skill then reads with that title (`skillTitles`).
  */
-export function skillToolPreview(item: ToolCallItem): string | null {
+export function knownSkillTitles(items: readonly { kind: string }[]): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const entry of items) {
+    if (entry.kind !== "tool-call") continue;
+    const item = entry as ToolCallItem;
+    if (item.status === "running" || !SKILL_TOOLS.has(mcpToolLeaf(item.name))) continue;
+    const markdown = skillMarkdownInOutput(item.output);
+    if (markdown === null) continue;
+    const labels = skillReadLabels(markdown);
+    const title = labels.title ?? readableSkillName(labels.name ?? "");
+    if (!title) continue;
+    for (const name of [requestedSkill(parseToolArgs(item.arguments)), labels.name]) {
+      if (name && name.trim()) titles.set(skillTitleKey(name), title);
+    }
+  }
+  return titles;
+}
+
+/** "references/plan.md" → "plan.md": the files a reference read opened, SKILL.md aside. */
+function skillReferenceNote(args: Record<string, unknown>): string | null {
+  if (!Array.isArray(args.paths)) return null;
+  const files = args.paths
+    .filter((path): path is string => typeof path === "string")
+    .map((path) => path.trim().split("/").pop() ?? "")
+    .filter((file) => file && file !== "SKILL.md");
+  return files.length > 0 ? files.join(", ") : null;
+}
+
+/**
+ * Which skill a skill step used: its authored title, else its stable name or
+ * the name or query it was called with. A step whose result carries no title
+ * (a reference read, a running or a failed read) takes the title the timeline
+ * already knows for the same skill (`skillTitles`), so one skill never reads
+ * as two. A reference read names the files it opened. A bare id is never shown.
+ */
+export function skillToolPreview(
+  item: ToolCallItem,
+  skillTitles?: ReadonlyMap<string, string>,
+): string | null {
   const leaf = mcpToolLeaf(item.name);
   if (!SKILL_TOOLS.has(leaf)) return null;
   const args = parseToolArgs(item.arguments);
@@ -851,17 +997,19 @@ export function skillToolPreview(item: ToolCallItem): string | null {
       ? truncatePreview(args.query, 72)
       : null;
   }
-  const returned = item.status === "running" ? null : skillNameInOutput(item.output);
-  const requested =
-    typeof args.skill === "string"
-      ? args.skill
-      : typeof args.name === "string"
-        ? args.name
-        : typeof args.skillId === "string"
-          ? args.skillId
-          : null;
-  const name = readableSkillName(returned ?? requested ?? "");
-  return name ? truncatePreview(name, 72) : null;
+  const markdown = item.status === "running" ? null : skillMarkdownInOutput(item.output);
+  const returned = markdown === null ? null : skillReadLabels(markdown);
+  const requested = requestedSkill(args);
+  const known = (name: string | null | undefined) =>
+    name && name.trim() ? skillTitles?.get(skillTitleKey(name)) : undefined;
+  const name =
+    returned?.title ??
+    known(returned?.name) ??
+    known(requested) ??
+    readableSkillName(returned?.name ?? requested ?? "");
+  const reference = skillReferenceNote(args);
+  const shown = name && reference ? `${name} · ${reference}` : (name ?? reference);
+  return shown ? truncatePreview(shown, 72) : null;
 }
 
 /**
@@ -875,11 +1023,14 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   nameChat: "rename",
   saveBotTemplate: "rename",
   notify: "bell",
+  callYou: "phone",
   withdrawNotification: "bell",
   tidyInbox: "inbox",
   setGoal: "target",
   noteProgress: "target",
   completeGoal: "target",
+  setWaitingOn: "wait",
+  updateLinks: "share",
   pauseGoal: "target",
   resumeGoal: "target",
   wait: "wait",
@@ -889,6 +1040,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   checkNotes: "brain",
   checkMeetings: "record",
   saveMeetingNotes: "record",
+  updateMeeting: "record",
   saveNote: "brain",
   archiveNote: "brain",
   proposeUpdate: "brain",
@@ -923,6 +1075,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   openBrowser: "browser",
   useBrowser: "browser",
   readPage: "browser",
+  readToolOutput: "file",
   lookAtPage: "browser",
   workInBrowser: "browser",
   download: "download",
@@ -934,6 +1087,8 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   // Projects, other chats and helpers
   checkProjects: "folder",
   organizeProjects: "folder",
+  checkSidebar: "folder",
+  updateSidebar: "folder",
   checkChats: "sessions",
   chooseChat: "sessions",
   checkProgress: "progress",
@@ -956,6 +1111,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   useTool: "plug",
   requestAccess: "plug",
   listRepositories: "git",
+  attachRepository: "git",
   // Web, images and video
   searchWeb: "search",
   createImage: "image",
@@ -1278,8 +1434,18 @@ function computerActPreview(action: ComputerActAction): string | undefined {
  * status preview (Running… / Done / error snippet).
  */
 export function genericToolPresentation(t: OpenGeniText, item: ToolCallItem): ToolRowPresentation {
+  return genericToolRow(t, item, {});
+}
+
+function genericToolRow(
+  t: OpenGeniText,
+  item: ToolCallItem,
+  context: ToolPresentationContext,
+): ToolRowPresentation {
   const goalPreview =
-    goalToolPreview(item.name, parseToolArgs(item.arguments)) ?? skillToolPreview(item);
+    goalToolPreview(item.name, parseToolArgs(item.arguments)) ??
+    skillToolPreview(item, context.skillTitles) ??
+    callUserPreview(t, item);
   const title = toolDisplayName(t, item.name, item.display, callStepPhase(item));
   if (item.status !== "running") {
     const { text: outText, isError } = unwrapMcpOutput(item.output);
@@ -1305,7 +1471,7 @@ export function genericToolPresentation(t: OpenGeniText, item: ToolCallItem): To
       };
     }
     // An interrupted approved action may have run. Never invite a blind retry.
-    if (isError && UNCERTAIN_OUTPUT.test(outText)) {
+    if ((isError || item.status !== "complete") && UNCERTAIN_OUTPUT.test(outText)) {
       return {
         ...base,
         iconTone: "failed",
@@ -1333,8 +1499,42 @@ export function genericToolPresentation(t: OpenGeniText, item: ToolCallItem): To
 
 /** The runtime's exact refusal for a tool whose effective permission is Block. */
 const BLOCKED_OUTPUT = /Connector action was not executed: blocked\b/;
-/** The runtime's refusal to guess whether an approved action ran. */
-const UNCERTAIN_OUTPUT = /Connector action outcome is uncertain\b/;
+
+/**
+ * An agent calling the person: why while it rings, then how it ended
+ * ("No answer · Production is down").
+ */
+export function callUserPreview(t: OpenGeniText, item: ToolCallItem): string | null {
+  if (mcpToolLeaf(item.name) !== "call_user") return null;
+  const args = parseToolArgs(item.arguments);
+  const reason =
+    args && typeof args === "object" && typeof (args as { reason?: unknown }).reason === "string"
+      ? truncatePreview((args as { reason: string }).reason, 80)
+      : null;
+  if (item.status === "running") return reason;
+  const result = tryParseJson(unwrapMcpOutput(item.output).text);
+  const record = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+  const outcome =
+    record?.placed === false
+      ? t("timeline.toolPresentation.callUser.notPlaced")
+      : record?.outcome === "answered"
+        ? t("timeline.toolPresentation.callUser.answered")
+        : record?.outcome === "declined"
+          ? t("timeline.toolPresentation.callUser.declined")
+          : record?.outcome === "missed"
+            ? t("timeline.toolPresentation.callUser.missed")
+            : record?.outcome === "cancelled"
+              ? t("timeline.toolPresentation.callUser.cancelled")
+              : null;
+  if (outcome && reason) return `${outcome} · ${reason}`;
+  return outcome ?? reason;
+}
+/**
+ * The runtime's refusal to guess whether an approved action ran, and its
+ * record of a call it lost track of mid-run (a restart or cancelled turn).
+ */
+const UNCERTAIN_OUTPUT =
+  /Connector action outcome is uncertain\b|\bTool execution was interrupted by\b/;
 
 /* ---- tool_search (progressive MCP disclosure) ------------------------------ */
 
@@ -1493,6 +1693,8 @@ export function toolSearchPresentation(t: OpenGeniText, item: ToolCallItem): Too
       iconTone: "failed",
       title: t("timeline.toolPresentation.toolLookupFailed"),
       failed: true,
+      // The error is the runtime's own words: plain rows keep only the title.
+      detailPreview: true,
       preview: textPreview(
         truncatePreview(outText, 80) || queryPreview || t("timeline.toolPresentation.lookupFailed"),
       ),
@@ -1776,6 +1978,7 @@ export function plainToolRow(
   if (row.tool === "exec" || row.tool === "write_stdin") {
     const failed =
       row.iconTone === "failed" || row.chip?.tone === "bad" || item.status === "failed";
+    // Plain rows name no files, links or tools taken from the command itself.
     plain.title = toolStepLabel(t, "runCommand", failed ? "running" : toolStepPhase(item.status));
     if (isConnectedMachineOutcomeUnknownOutput(item.output)) {
       // The call has ended, but its effects remain unknown. Keep that verdict
@@ -1887,10 +2090,23 @@ export function toolRowPresentation(
   item = invokedToolCall(item);
   const row = presentedToolRow(t, item, context);
   const presented = context.details === "plain" ? plainToolRow(t, item, row, context) : row;
-  if (item.awaitingApproval) return awaitingApprovalRow(t, presented);
-  return item.approvalRejected
-    ? rejectedApprovalRow(t, presented, item.approvalRejected === "automatic")
-    : presented;
+  const shown = item.awaitingApproval
+    ? awaitingApprovalRow(t, presented)
+    : item.approvalRejected
+      ? rejectedApprovalRow(t, presented, item.approvalRejected === "automatic")
+      : presented;
+  return redactRow(shown, item);
+}
+
+/**
+ * A signature, token or key never shows on a row, whichever tool produced it
+ * and wherever the text puts it: every string the row shows (title, preview,
+ * command, output, payloads) is redacted, including any credential value
+ * found anywhere in the call's arguments or output.
+ */
+function redactRow(row: ToolRowPresentation, item: ToolCallItem): ToolRowPresentation {
+  const values = signedValuesDeep([item.arguments, item.output, item.raw, row]);
+  return redactDeep(row, values);
 }
 
 /** A call waiting for the person's approval has not run: say so, never "Done". */
@@ -1942,7 +2158,7 @@ function presentedToolRow(
     case "write_stdin":
       return writeStdinPresentation(t, item);
     case "apply_patch":
-      return applyPatchPresentation(t, item) ?? genericToolPresentation(t, item);
+      return applyPatchPresentation(t, item) ?? genericToolRow(t, item, context);
     case "web_search":
       return webSearchPresentation(t, item);
     case "ask":
@@ -1958,6 +2174,6 @@ function presentedToolRow(
     case "machine":
       return machinePresentation(t, item);
     default:
-      return genericToolPresentation(t, item);
+      return genericToolRow(t, item, context);
   }
 }

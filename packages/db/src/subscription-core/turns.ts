@@ -28,24 +28,21 @@ import {
   bindingStickiness,
   connectionIneligibility,
   connectionUsesExtraCredits,
-  personalFallbackActive,
+  automaticallyUsable,
   decidePlacement,
   quotaCapacity,
   storedQuotaDocument,
-  subscriptionCoreCredentialRefresher,
   type Ineligibility,
+  type ModelCooldownCause,
   type PlacementDecision,
   type PlacementInput,
   type PlacementSwitch,
   type ReselectionPoint,
   type ReselectionReason,
   type SubscriptionQuota,
-  type WaitReason,
 } from "@opengeni/subscriptions";
 
 import { rawRows, withRlsContext, type Database } from "../database";
-
-import { decryptEnvironmentValue, encryptEnvironmentValue } from "../environment-crypto";
 
 import {
   withSubscriptionCoreAcceptedTurn,
@@ -63,9 +60,15 @@ import {
   persistSubscriptionCoreRefreshWithPlan,
   readSubscriptionSessionBinding,
   releaseSubscriptionTurnLease,
+  subscriptionTurnLeaseHeldSql,
   writeSubscriptionSessionBinding,
   type SubscriptionSessionBinding,
 } from "../subscription-core-repository";
+
+import {
+  decodeSubscriptionCoreCredential,
+  rotateSubscriptionCoreCredential,
+} from "./credential-rotation";
 
 import {
   memoByProvider,
@@ -73,6 +76,7 @@ import {
   subscriptionCoreProviderId,
   type SubscriptionCoreProvider,
 } from "./provider";
+import { projectSubscriptionCoreWait, type SubscriptionCoreWaitPresentation } from "./wait-reason";
 
 /** The exact accepted turn plus its immutable v2 authority, read once per attempt. */
 export type SubscriptionCoreTurnIdentity = SubscriptionCoreAcceptedTurnIdentity & {
@@ -223,14 +227,12 @@ export type SubscriptionCorePlacement =
    * deciding (retried like a busy lease).
    */
   | { kind: "lease_busy"; leasedUntil: Date | null; cause?: "binding_conflict" }
-  | {
+  | (SubscriptionCoreWaitPresentation & {
       kind: "wait";
-      reason: WaitReason;
-      earliestResetAt: Date | null;
       /** When a quarantined connection in this world returns, if any. */
       healthRetryAt: Date | null;
       explicitConnectionId: string | null;
-    }
+    })
   | {
       kind: "run";
       connectionId: string;
@@ -343,14 +345,12 @@ async function readLastContextReplacedAt(
 export type SubscriptionCorePlacementEvaluation =
   | { kind: "not_visible" }
   | { kind: "run"; connectionId: string; switch: PlacementSwitch }
-  | {
+  | (SubscriptionCoreWaitPresentation & {
       kind: "wait";
-      reason: WaitReason;
-      earliestResetAt: Date | null;
       /** When a quarantined connection in this world returns, if sooner than any reset. */
       healthRetryAt: Date | null;
       explicitConnectionId: string | null;
-    };
+    });
 
 async function readAttemptFence(
   tx: Database,
@@ -574,9 +574,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
             await releaseSubscriptionTurnLease(tx, { ...lease, connectionId: reuse });
           return {
             kind: "wait",
-            reason: decision.reason,
-            earliestResetAt:
-              decision.earliestResetAt === null ? null : new Date(decision.earliestResetAt),
+            ...projectSubscriptionCoreWait(input, decision, provider),
             healthRetryAt: await earliestHealthRetryAt(tx, identity),
             explicitConnectionId,
           };
@@ -702,6 +700,23 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         : policy.kind === "valid" && policy.policy.latencyMode === "ultrafast"
           ? [upstreamModelId, modelServiceTierCatalogEntry(upstreamModelId, "ultrafast")]
           : [upstreamModelId];
+    const providerConnections = worldInput.connections.filter(
+      (connection) => connection.provider === providerId,
+    );
+    // A fresh catalog routes the turn to the accounts that list its model.
+    // When no account lists it, the catalog cannot choose, and its silence is
+    // ambiguous: the plan may lack the model, a rollout may be in progress, or
+    // the provider may hide it from this client version. This turn has no
+    // other provider to move to, so waiting would strand it behind an
+    // unrelated reset. Placement then runs on capacity alone, and the
+    // provider's answer decides: a plan refusal takes the plan-entitlement
+    // path, a client-version refusal fails the turn visibly. Cross-provider
+    // failover keeps its own catalog view (failover-world.ts).
+    const catalogDecides =
+      upstreamModelId !== null &&
+      providerConnections.some(
+        (connection) => connection.observedModelSlugs?.includes(upstreamModelId) === true,
+      );
     const input: PlacementInput = {
       ...worldInput,
       session: {
@@ -715,20 +730,18 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         }),
       },
       settings: { ...worldInput.settings, crossProviderFailover: false, fallbackOrder: {} },
-      connections: worldInput.connections
-        .filter((connection) => connection.provider === providerId)
-        .map((connection) =>
-          requiredCatalogEntries !== null && connection.observedModelSlugs != null
-            ? {
-                ...connection,
-                entitledModelIds: requiredCatalogEntries.every((entry) =>
-                  connection.observedModelSlugs!.includes(entry),
-                )
-                  ? [productModelId]
-                  : [],
-              }
-            : connection,
-        ),
+      connections: providerConnections.map((connection) =>
+        catalogDecides && requiredCatalogEntries !== null && connection.observedModelSlugs != null
+          ? {
+              ...connection,
+              entitledModelIds: requiredCatalogEntries.every((entry) =>
+                connection.observedModelSlugs!.includes(entry),
+              )
+                ? [productModelId]
+                : [],
+            }
+          : connection,
+      ),
     };
     return { input, deletedExplicit };
   }
@@ -872,7 +885,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         const { input } = await providerPlacementInput(tx, identity, world, request.productModelId);
         return input.connections.some(
           (connection) =>
-            (connection.ownership.kind === "shared" || personalFallbackActive(input)) &&
+            automaticallyUsable(input, connection) &&
             connectionIneligibility(input, connection, request.productModelId).every(
               (reason) => reason === "exhausted" || reason === "model_cooling_down",
             ),
@@ -913,9 +926,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         const binding = input.session.binding;
         return {
           kind: "wait",
-          reason: decision.reason,
-          earliestResetAt:
-            decision.earliestResetAt === null ? null : new Date(decision.earliestResetAt),
+          ...projectSubscriptionCoreWait(input, decision, provider),
           healthRetryAt: await earliestHealthRetryAt(tx, identity),
           explicitConnectionId: binding?.choice === "explicit" ? binding.connectionId : null,
         };
@@ -958,7 +969,8 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
    * Record a refusal that survived refresh as connection health, so eligibility
    * excludes the connection and sticky placement does not return to it:
    * a revoked sign-in becomes `needs_relogin` (cleared only by a new sign-in),
-   * and a 403 becomes a time-bound `error` quarantine. Written only for the
+   * and a 403 becomes an `error` quarantine, until reconnect unless the
+   * provider defines a retry window. Written only for the
    * exact accepted turn holding the live lease, under the refresh-generation
    * compare-and-swap of the credential that was refused.
    */
@@ -974,6 +986,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   ): Promise<boolean> {
     const now = input.now ?? new Date();
     const forbidden = input.kind === "forbidden";
+    const retryMs = provider.adapter.health.forbiddenQuarantineMs;
     const access = await withLeasedConnection(db, identity, lease, async (tx) => {
       const [row] = await rawRows<{ marked: boolean }>(
         tx,
@@ -985,15 +998,13 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           ${forbidden ? "error" : "needs_relogin"},
           ${
             forbidden
-              ? "model request was forbidden for this credential"
+              ? retryMs === null
+                ? "The provider denied model access for this account (HTTP 403). Check its permissions, then reconnect it."
+                : "model request was forbidden for this credential"
               : "model request remained unauthorized after refresh"
           },
           ${
-            forbidden
-              ? new Date(
-                  now.getTime() + provider.adapter.health.forbiddenQuarantineMs,
-                ).toISOString()
-              : null
+            forbidden && retryMs !== null ? new Date(now.getTime() + retryMs).toISOString() : null
           }::timestamptz
         ) as marked`,
       );
@@ -1003,8 +1014,8 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * Keep one model off the leased connection until `until` after the plan
-   * refused it (SUB-ELIG-03). The cooldown is part of the connection's quota
+   * Keep one model off the leased connection until `until` after a refusal
+   * (SUB-ELIG-03). The cooldown is part of the connection's quota
    * state, so placement excludes the model there, a waiter learns when it
    * returns, and a plan change seen on refresh clears it early. Fenced on the
    * refresh generation the refused bearer carried; never shortens a cooldown.
@@ -1021,7 +1032,13 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     db: Database,
     identity: SubscriptionCoreTurnIdentity,
     lease: SubscriptionCoreLeaseRef,
-    input: { modelId: string; until: Date; refreshGeneration: number; refusedAt?: number },
+    input: {
+      modelId: string;
+      until: Date;
+      refreshGeneration: number;
+      refusedAt?: number;
+      cause?: ModelCooldownCause;
+    },
   ): Promise<boolean> {
     if (!input.modelId.trim() || input.modelId.length > 256) return false;
     const claimSince =
@@ -1037,18 +1054,26 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         return false;
       const empty = {
         windows: [],
-        modelCooldowns: {},
+        modelCooldowns: { [input.modelId]: input.until.getTime() },
+        ...(input.cause
+          ? {
+              modelCooldownCauses: {
+                [input.modelId]: { until: input.until.getTime(), cause: input.cause },
+              },
+            }
+          : {}),
         exhaustedUntil: null,
         exhaustedKind: null,
         source: "refusal",
       };
       const stored = sql`subscription_connection_quota.quota`;
+      const oldUntil = sql`coalesce((${stored}->'modelCooldowns'->>${input.modelId}::text)::bigint, 0)`;
       const until = sql`greatest(
-        coalesce((${stored}->'modelCooldowns'->>${input.modelId}::text)::bigint, 0),
+        ${oldUntil},
         ${input.until.getTime()}::bigint
       )`;
       const claim = sql`(${stored}->'modelCooldownClaims'->${input.modelId}::text)`;
-      const cooled = sql`jsonb_set(
+      const withDeadline = sql`jsonb_set(
         case when jsonb_typeof(${stored}->'modelCooldowns') = 'object'
           then ${stored}
           else jsonb_set(${stored}, '{modelCooldowns}', '{}'::jsonb)
@@ -1056,6 +1081,23 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         array['modelCooldowns', ${input.modelId}],
         to_jsonb(${until})
       )`;
+      const causes = sql`case when jsonb_typeof(${stored}->'modelCooldownCauses') = 'object'
+        then ${stored}->'modelCooldownCauses' else '{}'::jsonb end`;
+      // A shorter refusal does not explain the winning deadline. An equal
+      // deadline with conflicting evidence is also ambiguous.
+      const cooled = sql`case when ${oldUntil} > ${input.until.getTime()}::bigint
+        then ${withDeadline}
+        else jsonb_set(${withDeadline}, '{modelCooldownCauses}',
+          ((${causes}) - ${input.modelId}::text) || case
+            when ${input.cause ?? null}::text is not null and (
+              ${oldUntil} < ${input.until.getTime()}::bigint or (
+                (${causes})->${input.modelId}::text->>'cause' = ${input.cause ?? null}::text
+                and (${causes})->${input.modelId}::text->'until' = to_jsonb(${oldUntil})
+              )
+            ) then jsonb_build_object(${input.modelId}::text,
+              jsonb_build_object('until', ${until}, 'cause', ${input.cause ?? null}::text))
+            else '{}'::jsonb end)
+        end`;
       // The same refusal's claim, still tied to the stored deadline.
       const keepClaim = sql`(
         ${claimSince}::bigint is not null
@@ -1071,8 +1113,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
         ) values (
           ${identity.accountId}::uuid, ${lease.connectionId}::uuid,
-          jsonb_set(${JSON.stringify(empty)}::jsonb, array['modelCooldowns', ${input.modelId}],
-            to_jsonb(${input.until.getTime()}::bigint)),
+          ${JSON.stringify(empty)}::jsonb,
           ${input.refreshGeneration}, 1, clock_timestamp()
         )
         on conflict (connection_id) do update
@@ -1136,7 +1177,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     }>(
       tx,
       sql`select connection_id::text as connection_id, provider, holder_id, generation,
-        leased_until, leased_until > clock_timestamp() as live
+        leased_until, ${subscriptionTurnLeaseHeldSql()} as live
       from subscription_leases
       where account_id = ${identity.accountId}::uuid
         and workspace_id = ${identity.workspaceId}::uuid
@@ -1313,15 +1354,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   function decodeCredential(key: Uint8Array, encrypted: string): unknown {
-    let plaintext: string;
-    try {
-      plaintext = decryptEnvironmentValue(key, encrypted);
-    } catch {
-      // Fixed text and no cause: never echo ciphertext or key material.
-      throw new Error(`A core ${provider.adapter.displayName} credential could not be decrypted`);
-    }
-    // The adapter throws fixed text for malformed plaintext (never echoing it).
-    return provider.adapter.credential.decode(plaintext);
+    return decodeSubscriptionCoreCredential(provider, key, encrypted);
   }
 
   function encryptionKey(settings: Settings): Uint8Array {
@@ -1430,78 +1463,45 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         holderId: lease.holderId,
         generation: lease.generation,
       },
-      async (tx, credential): Promise<SubscriptionCoreRefreshOutcome> => {
-        if (credential.refreshGeneration !== observedRefreshGeneration)
-          return { kind: "superseded" };
-        let current: unknown;
-        try {
-          current = decodeCredential(key, credential.credentialEncrypted);
-        } catch (error) {
-          return { kind: "error", error };
-        }
-        // Renewal depends on the credential's format, never on the provider.
-        const refresher = subscriptionCoreCredentialRefresher(provider.adapter, current);
-        if (!refresher) {
-          // A credential that never renews (an API key, a setup token) is
-          // refreshed only when it expired or the provider refused it: only a
-          // new sign-in recovers, so mark the connection needs-relogin under
-          // the same one-shot authorization a permanent refusal uses.
-          const message = provider.adapter.reloginText("");
-          const [marked] = await rawRows<{ marked: boolean }>(
-            tx,
-            sql`select opengeni_private.fail_subscription_core_refresh(${providerId},
-              ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
-              ${identity.sessionId}::uuid, ${identity.turnId}::uuid,
-              ${lease.connectionId}::uuid, ${credential.refreshGeneration}::bigint,
-              ${message}
-            ) as marked`,
-          );
-          return { kind: "relogin", message, marked: marked?.marked === true };
-        }
-        try {
-          const rotated = await refresher.rotate(current);
-          // Persist before any other fallible work: a rolled-back transaction
-          // would discard the only valid refresh token.
-          const persisted = await persistSubscriptionCoreRefreshWithPlan(tx, {
-            provider: providerId,
-            accountId: identity.accountId,
-            workspaceId: identity.workspaceId,
-            sessionId: identity.sessionId,
-            turnId: identity.turnId,
-            connectionId: lease.connectionId,
-            expectedRefreshGeneration: credential.refreshGeneration,
-            credentialEncrypted: encryptEnvironmentValue(
-              key,
-              provider.adapter.credential.encode(rotated.credential),
-            ),
-            expiresAt: rotated.expiresAt,
-            lastRefreshAt: now(),
-            planType: rotated.planType,
-          });
-          if (!persisted) return { kind: "superseded" };
-          return {
-            kind: "refreshed",
-            credential: rotated.credential,
-            refreshGeneration: credential.refreshGeneration + 1,
-            planType: rotated.planType,
-          };
-        } catch (error) {
-          const relogin = refresher.reloginMessage(error);
-          if (relogin !== null) {
-            const [marked] = await rawRows<{ marked: boolean }>(
-              tx,
-              sql`select opengeni_private.fail_subscription_core_refresh(${providerId},
-                ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
-                ${identity.sessionId}::uuid, ${identity.turnId}::uuid,
-                ${lease.connectionId}::uuid, ${credential.refreshGeneration}::bigint,
-                ${provider.adapter.reloginText(relogin)}
-              ) as marked`,
-            );
-            return { kind: "relogin", message: relogin, marked: marked?.marked === true };
-          }
-          return { kind: "error", error };
-        }
-      },
+      // The lock already began the refresh: the shared rotation persists
+      // through the turn's one-shot authorization.
+      (tx, credential): Promise<SubscriptionCoreRefreshOutcome> =>
+        rotateSubscriptionCoreCredential(
+          tx,
+          provider,
+          key,
+          {
+            begin: async () => credential,
+            persist: (writeTx, input) =>
+              persistSubscriptionCoreRefreshWithPlan(writeTx, {
+                provider: providerId,
+                accountId: identity.accountId,
+                workspaceId: identity.workspaceId,
+                sessionId: identity.sessionId,
+                turnId: identity.turnId,
+                connectionId: lease.connectionId,
+                expectedRefreshGeneration: input.refreshGeneration,
+                credentialEncrypted: input.credentialEncrypted,
+                expiresAt: input.expiresAt,
+                lastRefreshAt: input.refreshedAt,
+                planType: input.planType,
+              }),
+            fail: async (writeTx, input) => {
+              const [marked] = await rawRows<{ marked: boolean }>(
+                writeTx,
+                sql`select opengeni_private.fail_subscription_core_refresh(${providerId},
+                  ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
+                  ${identity.sessionId}::uuid, ${identity.turnId}::uuid,
+                  ${lease.connectionId}::uuid, ${input.refreshGeneration}::bigint,
+                  ${input.message}
+                ) as marked`,
+              );
+              return marked?.marked === true;
+            },
+          },
+          observedRefreshGeneration,
+          now,
+        ),
     );
     if (result.status !== "completed") return { kind: result.status };
     return result.value;

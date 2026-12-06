@@ -1,0 +1,2 @@
+# Code owners. GitHub requests a review from the owners of the files a pull
+# request changes. The last line that matches a path decides its owner.

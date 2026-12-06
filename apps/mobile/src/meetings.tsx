@@ -11,41 +11,65 @@
 import {
   MeetingRecorderProvider as SharedRecorderProvider,
   isCapturing,
+  showAudioImportError,
   useMeetingRecorder,
+  useSharedAudioImport,
   type MeetingRecorder,
 } from "@opengeni/react-native/meetings";
+import { useOpenGeniText } from "@opengeni/react/messages";
 import { fontStyle, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { Stack } from "expo-router";
 import type { ReactNode } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import { useAccount } from "@/account";
+import { useAiConsent } from "@/ai-consent";
 
 export { isCapturing, useMeetingRecorder, type MeetingRecorder };
 
 export function MeetingRecorderProvider({ children }: { children: ReactNode }) {
   const { account, client, workspaceId } = useAccount();
+  // Recordings are transcribed by the AI providers: ask for permission first.
+  const consent = useAiConsent();
   // A new account is a new client and a new store: the provider starts a fresh
   // recorder for it, and the screens below stay as they are.
   return (
     <SharedRecorderProvider
       client={client}
       workspaceId={account && workspaceId ? workspaceId : null}
+      beforeCapture={consent.ensure}
       {...(account ? { storeScope: account.id } : {})}
     >
+      <SharedAudioImport />
       {children}
     </SharedRecorderProvider>
   );
 }
 
+/*
+ * A phone call recorded with the Phone app's button (kept in Notes), a voice
+ * memo or any audio file shared to the app becomes a meeting in the current
+ * workspace. The share opens Meetings (app/+native-intent.tsx), where it
+ * shows while it uploads.
+ */
+function SharedAudioImport() {
+  const msg = useOpenGeniText();
+  useSharedAudioImport({ onError: (error) => showAudioImportError(msg, error) });
+  return null;
+}
+
 /**
- * Meetings belong to a workspace. Until one is chosen (a new account, or the
- * workspace list still loading) say so instead of rendering the screen.
+ * Meetings and automations belong to a workspace. Until one is chosen (a new
+ * account, or the workspace list still loading) say so instead of rendering
+ * the screen.
  */
 export function WorkspaceGate({
   title,
+  message = "Choose a workspace to record and see its meetings.",
   children,
 }: {
   title: string;
+  /** What choosing a workspace lets the person do here. */
+  message?: string;
   children: (workspaceId: string) => ReactNode;
 }) {
   const theme = useNativeTimelineTheme();
@@ -76,7 +100,7 @@ export function WorkspaceGate({
               marginTop: 24,
             }}
           >
-            Choose a workspace to record and see its meetings.
+            {message}
           </Text>
         )}
       </View>

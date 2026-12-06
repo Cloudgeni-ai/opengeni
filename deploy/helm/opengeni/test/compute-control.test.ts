@@ -140,12 +140,22 @@ describe("computeControl", () => {
     expect(script).toContain("set search_path = %I");
     expect(script).toContain("create schema if not exists %I authorization %I");
     const sweep = find(manifests, "CronJob", "cc-opengeni-compute-control-sweep");
-    expect(sweep.spec.jobTemplate.spec.template.spec.containers[0].command).toEqual([
-      "/usr/local/bin/compute-host",
+    // The sweep reads the pointers the service keeps (ADR 25), from the
+    // service's database with the service's settings.
+    const sweeper = sweep.spec.jobTemplate.spec.template.spec.containers[0];
+    expect(sweeper.command).toEqual([
+      "/usr/local/bin/compute-control",
       "sweep",
       "--store=gs://example-archive/archive",
+      "--connections=2",
       "--delete",
     ]);
+    expect(sweeper.env.find((e: any) => e.name === "COMPUTE_CONTROL_DATABASE").value).toBe(
+      database.value,
+    );
+    expect(
+      sweeper.env.find((e: any) => e.name === "COMPUTE_CONTROL_DATABASE_PASSWORD").valueFrom,
+    ).toEqual(password.valueFrom);
 
     const config = find(manifests, "ConfigMap", "cc-opengeni-config");
     expect(config.data.OPENGENI_COMPUTE_API_URL).toBe("http://cc-opengeni-compute-control:8080");
@@ -279,14 +289,36 @@ describe("computeControl", () => {
             provision: false,
             host: "db.example.com",
             name: "it's",
-            sslmode: "verify-full",
+            sslmode: "require",
           },
         },
       }),
     );
     expect(external.database).toBe(
-      "host='db.example.com' port='5432' dbname='it\\'s' user='compute' sslmode='verify-full'",
+      "host='db.example.com' port='5432' dbname='it\\'s' user='compute' sslmode='require'",
     );
+    // The service's Postgres client takes disable, prefer and require only,
+    // and with require always checks the certificate, as verify-full would:
+    // any other mode would render a service that cannot start.
+    for (const sslmode of ["verify-full", "verify-ca", "allow"]) {
+      const refused = await helmTemplate({
+        ...enabled,
+        postgres: { enabled: false },
+        computeControl: {
+          ...enabled.computeControl,
+          database: {
+            existingSecret: "compute-db",
+            provision: false,
+            host: "db.example.com",
+            sslmode,
+          },
+        },
+      });
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "computeControl.database.sslmode must be disable, prefer or require",
+      );
+    }
   });
 
   test("provisions only the chart's own Postgres", async () => {
@@ -324,13 +356,17 @@ describe("computeControl", () => {
     expect(pod.initContainers).toBeUndefined();
   });
 
-  test("sweeps only archives it can delete from", async () => {
-    const azure = await helmTemplate({
-      ...enabled,
-      computeControl: { ...enabled.computeControl, archive: "az://account/container" },
-    });
-    expect(azure.exitCode).not.toBe(0);
-    expect(azure.stderr).toContain("computeControl.sweep deletes only from Google Cloud Storage");
+  test("sweeps archives on every object store, and none when told not to", async () => {
+    for (const archive of ["az://account/container", "s3://bucket/archive"]) {
+      const manifests = await render({
+        ...enabled,
+        computeControl: { ...enabled.computeControl, archive },
+      });
+      const sweep = find(manifests, "CronJob", "cc-opengeni-compute-control-sweep");
+      expect(sweep.spec.jobTemplate.spec.template.spec.containers[0].command).toContain(
+        `--store=${archive}`,
+      );
+    }
     const manifests = await render({
       ...enabled,
       computeControl: {
@@ -352,6 +388,7 @@ describe("computeControl", () => {
     );
     expect(components).toContain("compute-control");
     expect(components).toContain("compute-database");
+    expect(components).toContain("compute-sweep");
     find(manifests, "NetworkPolicy", "cc-opengeni-compute-control");
   });
 
@@ -540,6 +577,51 @@ describe("computeControl", () => {
     ).toBe(false);
   });
 
+  test("passes how long the group must have plenty before it shrinks only when set", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const args = async (scaling: Record<string, unknown>) =>
+      find(
+        await render({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, ...scaling },
+          },
+        }),
+        "Deployment",
+        "cc-opengeni-compute-control",
+      ).spec.template.spec.containers[0].args as string[];
+
+    // Unset, the service's own default holds: the arguments are as before.
+    const unset = await args({});
+    expect(unset.filter((arg) => arg.startsWith("--scale-"))).toEqual([
+      "--scale-host-memory-mib=26438",
+      "--scale-min=1",
+      "--scale-max=10",
+    ]);
+    expect(await args({ shrinkAfterSeconds: null })).toEqual(unset);
+
+    expect(await args({ shrinkAfterSeconds: 7200 })).toContain("--scale-shrink-after-s=7200");
+    expect(await args({ shrinkAfterSeconds: "900" })).toContain("--scale-shrink-after-s=900");
+    expect(await args({ shrinkAfterSeconds: 0 })).toContain("--scale-shrink-after-s=0");
+
+    for (const wrong of [-1, 1.5, "half an hour"]) {
+      const refused = await helmTemplate({
+        ...enabled,
+        computeControl: {
+          ...enabled.computeControl,
+          gcpGroup: group,
+          scaling: { hostMemoryMib: 26_438, shrinkAfterSeconds: wrong },
+        },
+      });
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds",
+      );
+    }
+  });
+
   test("serves its metrics to the scraper only, and passes its hosts' on when asked", async () => {
     const monitoring = {
       namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "observability" } },
@@ -581,6 +663,30 @@ describe("computeControl", () => {
       rule.ports.some((port: any) => port.port === 9464),
     );
     expect(scraped.from).toEqual([monitoring]);
+  });
+
+  test("keeps its ServiceMonitor out of the core workloads' monitoring template", async () => {
+    // Not in servicemonitor.yaml: an operator rendering only the core
+    // workloads' monitoring with --show-only (such as an observability
+    // reconcile that refuses any other resource) must not pick it up.
+    const values = {
+      ...enabled,
+      computeControl: { ...enabled.computeControl, metrics: { port: 9464 } },
+      observability: { serviceMonitor: { enabled: true } },
+    };
+    const monitors = (template: string) =>
+      render(values, [
+        "--api-versions",
+        "monitoring.coreos.com/v1",
+        "--show-only",
+        `templates/${template}`,
+      ]).then((manifests) => manifests.map((m) => `${m.kind}/${m.metadata.name}`));
+    expect(await monitors("compute-control-servicemonitor.yaml")).toEqual([
+      "ServiceMonitor/cc-opengeni-compute-control",
+    ]);
+    expect(await monitors("servicemonitor.yaml")).not.toContain(
+      "ServiceMonitor/cc-opengeni-compute-control",
+    );
   });
 
   test("has no metrics listener, ServiceMonitor or hosts' metrics unless a port is set", async () => {
@@ -849,6 +955,7 @@ describe("computeRunners", () => {
     expect(runner.args).toContain("--warm-prepare=bun install --frozen-lockfile");
     expect(runner.args).toContain("--warm-every-s=1800");
     expect(runner.args).toContain("--warm-within-s=3600");
+    expect(runner.args).toContain("--warm-fetch-depth=1");
     expect(runner.args.some((a: string) => a.startsWith("--warm-branch"))).toBe(false);
     expect(runner.args).toContain("--cache-store=gs://example-cache/runners");
     expect(runner.args).toContain("--cache-url=https://runner-cache.example.com");
@@ -882,6 +989,22 @@ describe("computeRunners", () => {
     expect(pools.spec.ingress).toEqual([]);
     expect(container(manifests, "cc-opengeni-runners-light").args).not.toContain(
       "--cache-store=gs://example-cache/runners",
+    );
+  });
+
+  test("keep a warm template with every branch and tag in full for checkouts of depth 0", async () => {
+    const manifests = await render({
+      ...front,
+      computeRunners: {
+        pools: [
+          { ...pool, warm: { repo: "example-org/monorepo", fetchDepth: 0 } },
+          { ...pool, name: "deep", warm: { repo: "example-org/monorepo", fetchDepth: 50 } },
+        ],
+      },
+    });
+    expect(container(manifests).args).toContain("--warm-fetch-depth=0");
+    expect(container(manifests, "cc-opengeni-runners-deep").args).toContain(
+      "--warm-fetch-depth=50",
     );
   });
 

@@ -35,8 +35,10 @@ import {
   getScheduledTask,
   getSession,
   getSessionBotIdentity,
+  getSlackAgentForSession,
   getSlackBotPostOperation,
   availableSlackBotConnectionMetadata,
+  hasAvailableSlackBot,
   sharedOrganizationSlackBots,
   prepareBotMessage,
   readPreparedBotMessage,
@@ -212,17 +214,34 @@ export type SlackMessageBlock =
       type: "section";
       block_id?: string;
       text: { type: "mrkdwn" | "plain_text"; text: string; emoji?: boolean };
+      accessory?: { type: "image"; image_url: string; alt_text: string };
     }
   | {
       type: "actions";
       block_id: string;
-      elements: Array<{
-        type: "button";
-        action_id: string;
-        value: string;
-        text: { type: "plain_text"; text: string; emoji?: boolean };
-        style?: "primary" | "danger";
-      }>;
+      elements: Array<
+        | {
+            type: "button";
+            action_id: string;
+            value: string;
+            text: { type: "plain_text"; text: string; emoji?: boolean };
+            /** A link button: Slack opens it and still sends the action. */
+            url?: string;
+            style?: "primary" | "danger";
+          }
+        | {
+            type: "static_select";
+            action_id: string;
+            placeholder: { type: "plain_text"; text: string; emoji?: boolean };
+            option_groups: Array<{
+              label: { type: "plain_text"; text: string; emoji?: boolean };
+              options: Array<{
+                text: { type: "plain_text"; text: string; emoji?: boolean };
+                value: string;
+              }>;
+            }>;
+          }
+      >;
     }
   | {
       type: "context";
@@ -241,12 +260,14 @@ export type SlackHomeBlock =
       type: "section";
       block_id?: string;
       text: { type: "mrkdwn" | "plain_text"; text: string; emoji?: boolean };
-      accessory?: {
-        type: "button";
-        action_id: string;
-        text: { type: "plain_text"; text: string; emoji?: boolean };
-        url: string;
-      };
+      accessory?:
+        | {
+            type: "button";
+            action_id: string;
+            text: { type: "plain_text"; text: string; emoji?: boolean };
+            url: string;
+          }
+        | { type: "image"; image_url: string; alt_text: string };
     }
   | {
       type: "context";
@@ -256,13 +277,22 @@ export type SlackHomeBlock =
   | {
       type: "actions";
       block_id: string;
-      elements: Array<{
-        type: "button";
-        action_id: string;
-        text: { type: "plain_text"; text: string; emoji?: boolean };
-        url: string;
-        style?: "primary" | "danger";
-      }>;
+      elements: Array<
+        | {
+            type: "button";
+            action_id: string;
+            text: { type: "plain_text"; text: string; emoji?: boolean };
+            url: string;
+            style?: "primary" | "danger";
+          }
+        | {
+            type: "button";
+            action_id: string;
+            text: { type: "plain_text"; text: string; emoji?: boolean };
+            value: string;
+            style?: "primary" | "danger";
+          }
+      >;
     }
   | { type: "divider" };
 
@@ -277,6 +307,8 @@ type SlackBotOperation =
   | "file.content.read"
   | "file.upload"
   | "home.publish"
+  | "view.open"
+  | "dm.open"
   | "message.post"
   | "message.update"
   | "message.delete";
@@ -510,6 +542,30 @@ export async function verifyOpenGeniSlackBotCredential(
       verifiedAt: now.toISOString(),
     },
   };
+}
+
+/**
+ * Whether this workspace has an active Opengeni Slack bot it can use: one
+ * installed here, or one an organization administrator shared with it. The
+ * first-party MCP lists the `slack_bot_*` tools only when it does, so a chat
+ * in a workspace without a bot is offered the Slack Connect card instead of
+ * tools that can only fail. The same installs the tools' own connection
+ * resolver selects, read in one statement on each tool listing; it never
+ * reads credentials. A failed read keeps the tools listed, as they were
+ * before this check existed.
+ */
+export async function slackBotToolsAvailable(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+): Promise<boolean> {
+  try {
+    return await hasAvailableSlackBot(db, scope);
+  } catch (error) {
+    console.warn("[slack-bot] bot availability unavailable; listing bot tools", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
 }
 
 export async function resolveSlackBotConnectionForTool(input: {
@@ -749,6 +805,29 @@ export async function prepareSlackBotPost(input: {
 /** The saved server-owned identity, destination, text and sharing generation
  * are immutable. Neither a reconnect nor a revoked/re-enabled share redirects it. */
 export async function sendSlackBotPost(input: {
+  db: Database;
+  settings: Settings;
+  grant: AccessGrant;
+  sessionId: string | null;
+  messageId: string;
+  slackFetch?: typeof fetch;
+  authorizeProviderRequest?: SlackProviderAuthorization;
+}) {
+  return { ...(await sendPreparedSlackBotPost(input)), postedAs: SLACK_BOT_POSTED_AS };
+}
+
+/**
+ * Who a bot send was posted as. A personal Slack send states its own sender
+ * the same way, so the two can't be confused when telling someone what was
+ * posted.
+ */
+const SLACK_BOT_POSTED_AS = {
+  identity: "opengeni_slack_bot",
+  summary:
+    "Posted by the Opengeni Slack app's bot, not by any person's Slack account. Slack shows the app, or the agent name it posted under, as the sender.",
+} as const;
+
+async function sendPreparedSlackBotPost(input: {
   db: Database;
   settings: Settings;
   grant: AccessGrant;
@@ -999,6 +1078,8 @@ export async function verifyScheduledTaskSlackChannel(
 
 /** Slack's limit on a post's custom display name. */
 const SLACK_BOT_USERNAME_MAX = 80;
+/** Slack refuses a post (`invalid_arguments`) whose `icon_url` is longer. */
+const SLACK_BOT_ICON_URL_MAX = 255;
 
 export type SlackBotPostIdentity = { username: string; iconUrl?: string };
 
@@ -1205,6 +1286,32 @@ export class OpenGeniSlackBotClient {
     });
   }
 
+  /**
+   * Open a modal for the person whose click or command carried `triggerId`.
+   * Slack accepts a trigger once, within three seconds, so this is never
+   * retried; the caller falls back to a plain reply.
+   */
+  async openView(input: { triggerId: string; view: Record<string, unknown> }) {
+    const triggerId = requiredSlackString(input.triggerId, "trigger_id");
+    const view = JSON.stringify(input.view);
+    if (Buffer.byteLength(view, "utf8") > 48 * 1024) {
+      throw new RangeError("Slack modal exceeds the supported byte size");
+    }
+    return await this.withAudit("view.open", async (headers) => {
+      const payload = await this.call(headers, "views.open", { trigger_id: triggerId, view });
+      return { viewId: requiredSlackString(slackRecord(payload.view)?.id, "view.id") };
+    });
+  }
+
+  /** The channel id of the bot's direct message with one person. */
+  async openDirectMessage(userId: string) {
+    const user = requiredSlackString(userId, "user_id");
+    return await this.withAudit("dm.open", async (headers) => {
+      const opened = await this.call(headers, "conversations.open", { users: user });
+      return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+    });
+  }
+
   async slackTaskPolicyFacts(channelId: string, userId: string) {
     return await this.withAudit("channel_history.read", async (headers) => {
       const conversation = await this.requireMemberChannel(headers, channelId);
@@ -1221,6 +1328,111 @@ export class OpenGeniSlackBotClient {
         throw new SlackBotProviderError("slack_task_initiator_unavailable");
       }
       return { conversation, initiator };
+    });
+  }
+
+  /**
+   * Live facts for someone asking an open Slack agent: the conversation, and
+   * who they are in Slack from `users.info` (always read, unlike the task
+   * policy). Guest and external facts are null when Slack did not say, so a
+   * caller can fail closed.
+   */
+  async slackOpenAgentAskerFacts(channelId: string, userId: string) {
+    return await this.withAudit("channel_history.read", async (headers) => {
+      const conversation = await this.requireMemberChannel(headers, channelId);
+      const payload = await this.call(headers, "users.info", { user: userId });
+      const user = slackRecord(payload.user);
+      const asker = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
+      if (!asker || asker.id !== userId) {
+        throw new SlackBotProviderError("slack_task_initiator_unavailable");
+      }
+      return {
+        conversation,
+        asker: {
+          ...asker,
+          isBot: user?.is_bot === true || user?.is_app_user === true,
+          deleted: user?.deleted === true,
+          isStranger: user?.is_stranger === true,
+        },
+      };
+    });
+  }
+
+  /**
+   * One Slack person's profile facts for update messages: time zone, and
+   * whether they are deactivated, a guest, external or an app. On the app's
+   * own user, `apiAppId` names the installed Slack app.
+   */
+  async userProfileFacts(userId: string) {
+    return await this.withAudit("users.list", async (headers) => {
+      const payload = await this.call(headers, "users.info", { user: userId });
+      const user = slackRecord(payload.user);
+      const policy = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
+      if (!user || !policy || policy.id !== userId) {
+        throw new SlackBotProviderError("user_not_found");
+      }
+      const tzOffset = user.tz_offset;
+      return {
+        id: policy.id,
+        tz: nullableBoundedSlackString(user.tz, 128),
+        tzOffset:
+          typeof tzOffset === "number" && Number.isInteger(tzOffset) && Math.abs(tzOffset) <= 86_400
+            ? tzOffset
+            : null,
+        deleted: user.deleted === true,
+        isBot: user.is_bot === true || user.id === "USLACKBOT",
+        // Unknown counts as excluded: update messages only go to people
+        // Slack says are full members of this team.
+        isGuest: policy.isGuest !== false,
+        isExternal: policy.isExternal !== false || user.is_stranger === true,
+        apiAppId: nullableBoundedSlackString(slackRecord(user.profile)?.api_app_id, 64),
+      };
+    });
+  }
+
+  /**
+   * Names for people a message mentions, so the request reads "@Sam" rather
+   * than "<@U0123>": the Slack display name, else the real name, else the
+   * username. Best effort: someone Slack doesn't return is left out.
+   */
+  async userDisplayNames(userIds: readonly string[]) {
+    return await this.withAudit("users.list", async (headers) => {
+      const looked = await Promise.all(
+        userIds.map(async (userId) => {
+          try {
+            const payload = await this.call(headers, "users.info", { user: userId });
+            const user = projectUser(payload.user);
+            const name = user?.displayName || user?.realName || user?.name;
+            return user?.id === userId && name ? { id: userId, name } : null;
+          } catch {
+            // Shown as written.
+            return null;
+          }
+        }),
+      );
+      return { names: looked.filter((entry) => entry !== null) };
+    });
+  }
+
+  /**
+   * How a Slack account is named when someone confirms linking it to
+   * themselves: "@Kari (Kari Nordmann, kari.n) in Acme Slack". Display and
+   * real names are chosen by their owner, so the username, unique in this
+   * Slack workspace, is included too. Null when Slack doesn't return the user.
+   */
+  async userLinkLabel(userId: string) {
+    return await this.withAudit("users.list", async (headers) => {
+      const payload = await this.call(headers, "users.info", { user: userId });
+      const user = projectUser(payload.user);
+      const primary = user?.id === userId && (user.displayName || user.realName || user.name);
+      if (!user || !primary) return { label: null };
+      const others = [...new Set([user.realName, user.name])].filter(
+        (name) => name && name !== primary,
+      );
+      const label = `@${primary}${others.length > 0 ? ` (${others.join(", ")})` : ""} in ${
+        this.metadata.slackTeamName
+      } Slack`;
+      return { label: label.slice(0, 256) };
     });
   }
 
@@ -1690,8 +1902,28 @@ export class OpenGeniSlackBotClient {
     if (!sessionId || !hasOpenGeniSlackBotIdentityScope(this.connection.grantedScopes)) {
       return undefined;
     }
+    // A Slack agent's chat posts as the agent, whatever the chat is titled.
+    // Once the agent is deleted its chats post as the app.
+    const slackAgent = await getSlackAgentForSession(this.db, { workspaceId, sessionId }).catch(
+      () => null,
+    );
+    if (slackAgent?.agentChat) {
+      if (!slackAgent.agent) return undefined;
+      return this.postIdentity(slackAgent.agent.targetWorkspaceId, {
+        title: slackAgent.agent.name,
+        avatar: slackAgent.agent.avatar,
+      });
+    }
     const bot = await getSessionBotIdentity(this.db, workspaceId, sessionId).catch(() => null);
     if (!bot?.avatar || !bot.title) return undefined;
+    return this.postIdentity(workspaceId, { title: bot.title, avatar: bot.avatar });
+  }
+
+  /** How posts are signed with a given name and avatar. Requires the identity scope. */
+  postIdentity(
+    workspaceId: string,
+    bot: { title: string; avatar: Parameters<typeof sessionAvatarImageUrl>[2]["avatar"] },
+  ): SlackBotPostIdentity {
     const username = [...bot.title.replace(/\s+/gu, " ")].slice(0, SLACK_BOT_USERNAME_MAX).join("");
     const secret = this.settings.slackSigningSecret;
     const base = this.settings.publicBaseUrl;
@@ -1820,7 +2052,7 @@ export class OpenGeniSlackBotClient {
         throw new Error("Slack post operation lost its durable claim before provider call");
       }
       providerCallStarted = true;
-      const posted = await this.call(headers, "chat.postMessage", {
+      const message = {
         channel: channelId,
         text: input.text,
         ...(wireBlocks ? { blocks: JSON.stringify(wireBlocks) } : {}),
@@ -1828,13 +2060,34 @@ export class OpenGeniSlackBotClient {
         unfurl_links: "false",
         unfurl_media: "false",
         ...(input.threadTimestamp ? { thread_ts: input.threadTimestamp } : {}),
-        ...(input.identity && hasOpenGeniSlackBotIdentityScope(this.connection.grantedScopes)
+      };
+      // A bot chat's name and picture; a picture link Slack would refuse is
+      // left off. The identity isn't part of the request digest.
+      const identity =
+        input.identity && hasOpenGeniSlackBotIdentityScope(this.connection.grantedScopes)
           ? {
               username: input.identity.username,
-              ...(input.identity.iconUrl ? { icon_url: input.identity.iconUrl } : {}),
+              ...(input.identity.iconUrl && input.identity.iconUrl.length <= SLACK_BOT_ICON_URL_MAX
+                ? { icon_url: input.identity.iconUrl }
+                : {}),
             }
-          : {}),
-      });
+          : null;
+      let posted: SlackPayload;
+      try {
+        posted = await this.call(headers, "chat.postMessage", { ...message, ...identity });
+      } catch (error) {
+        // Slack refused the post outright, so nothing was posted: when the
+        // name or picture may be why, post once more as the app itself, so
+        // the message still arrives.
+        if (
+          !identity ||
+          !(error instanceof SlackBotProviderError) ||
+          error.code !== "invalid_arguments"
+        ) {
+          throw error;
+        }
+        posted = await this.call(headers, "chat.postMessage", message);
+      }
       const slackChannelId = requiredSlackString(posted.channel, "channel");
       const slackMessageTimestamp = requiredSlackString(posted.ts, "ts");
       const completed = await completeSlackBotPostOperation(this.db, {
@@ -2941,12 +3194,69 @@ function projectMessage(value: unknown) {
     timestamp: boundedSlackString(message.ts, 64),
     userId: boundedSlackString(message.user, 64),
     botId: boundedSlackString(message.bot_id, 64),
+    /** The app or bot name Slack shows for an app-posted message; empty otherwise. */
+    botName: slackMessageBotName(message),
     threadTimestamp: boundedSlackString(message.thread_ts, 64),
-    text: boundedSlackString(message.text, MAX_PROJECTED_TEXT),
+    text: slackMessageText(message).slice(0, MAX_PROJECTED_TEXT),
     files: slackArray(message.files)
       .map(projectFile)
       .filter((file): file is NonNullable<typeof file> => file !== null),
   };
+}
+
+const MAX_SLACK_BOT_NAME = 80;
+
+/** A bot message's own name (`username`), else its app's profile name, on one line. */
+export function slackMessageBotName(message: Record<string, unknown>): string {
+  const name =
+    slackString(message.username).trim() || slackString(slackRecord(message.bot_profile)?.name);
+  return name.replace(/\s+/gu, " ").trim().slice(0, MAX_SLACK_BOT_NAME);
+}
+
+/**
+ * What a message says. Apps often put their content in attachments or blocks
+ * and leave `text` empty or as a short fallback, so those parts are added when
+ * they say something the text doesn't.
+ */
+export function slackMessageText(message: Record<string, unknown>): string {
+  const text = slackString(message.text).trim();
+  const parts = text ? [text] : slackBlockTexts(message.blocks);
+  for (const value of slackArray(message.attachments)) {
+    const attachment = slackRecord(value);
+    if (!attachment) continue;
+    const fields = slackArray(attachment.fields).flatMap((entry) => {
+      const field = slackRecord(entry);
+      const title = slackString(field?.title).trim();
+      const fieldValue = slackString(field?.value).trim();
+      return fieldValue ? [title ? `${title}: ${fieldValue}` : fieldValue] : [];
+    });
+    const content = [
+      slackString(attachment.pretext).trim(),
+      slackString(attachment.title).trim(),
+      slackString(attachment.text).trim(),
+      ...fields,
+      ...slackBlockTexts(attachment.blocks),
+    ].filter(Boolean);
+    const fallback = slackString(attachment.fallback).trim();
+    parts.push(...(content.length > 0 ? content : fallback ? [fallback] : []));
+  }
+  const unique: string[] = [];
+  for (const part of parts) if (!unique.includes(part)) unique.push(part);
+  return unique.join("\n");
+}
+
+/** The readable text of section, header and context blocks. */
+function slackBlockTexts(value: unknown): string[] {
+  const blockText = (entry: unknown) => slackString(slackRecord(entry)?.text).trim();
+  return slackArray(value).flatMap((entry) => {
+    const block = slackRecord(entry);
+    if (!block) return [];
+    const own = slackRecord(block.text) ? blockText(block.text) : "";
+    const fields = slackArray(block.fields).map(blockText);
+    const elements =
+      block.type === "context" ? slackArray(block.elements).map(blockText) : ([] as string[]);
+    return [own, ...fields, ...elements].filter(Boolean);
+  });
 }
 
 function assertSlackReactionCheckpointBinding(

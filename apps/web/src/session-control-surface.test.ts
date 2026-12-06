@@ -32,11 +32,15 @@ describe("session control surface architecture", () => {
     expect(route).toContain("suspendAutosave: submitting");
     expect(route).toContain("disabled={newSessionDraft.loading || submitting}");
     expect(route).toContain("if (!outcomeUnknown) await preserveNewerLocalDraft()");
-    // Send saved the draft before each refused create: exhausting the retries
-    // must not leave "Draft not saved" up or autosave paused.
+    // Send is never checked against the draft, so there is no retry loop. Only
+    // an older server can still refuse it; that one attempt must not leave
+    // "Draft not saved" up or autosave paused.
     expect(route).toMatch(
-      /await preserveNewerLocalDraft\(\);\s*(?:\/\/[^\n]*\s*)*newSessionDraft\.clearError\(\);\s*toast\.error\("Couldn't send", \{\s*description: DRAFT_CHANGED_DURING_SEND_TEXT,/,
+      /if \(draftConflict\) \{\s*await preserveNewerLocalDraft\(\);\s*(?:\/\/[^\n]*\s*)*newSessionDraft\.clearError\(\);\s*toast\.error\("Couldn't send", \{\s*description: draftConflictDuringSendText\(draftChangedElsewhere\),/,
     );
+    // Other tabs are named only when the refusal showed the draft moved on.
+    expect(route).toContain("newSessionDraftConflictRevision(error) !== flushed.revision");
+    expect(route).not.toContain("for (let attempt");
     expect(route).not.toContain("newSessionDraft.conflict ||");
     expect(route).not.toContain("!newSessionDraft.conflict &&");
     expect(route).not.toContain("newSessionDraft.conflict !== null ||");
@@ -78,14 +82,14 @@ describe("session control surface architecture", () => {
     expect(plus).not.toContain("setSettingsOpen");
   });
 
-  test("an existing chat's Chat settings opens the dock's Agent tab at Agent learning", async () => {
+  test("an existing chat's Chat settings opens the dock's Settings tab at Agent learning", async () => {
     const route = await source("../../../packages/react/src/app/routes/session.tsx");
     // The composer hands the click to the route, which opens the dock...
     expect(route).toContain("onOpen: props.onOpenAgentSettings,");
-    // (Only where the dock exists: an embed without it has no Agent tab to open.)
+    // (Only where the dock exists: an embed without it has no Settings tab to open.)
     expect(route).toContain("onOpenAgentSettings={dockEnabled ? openAgentSettings : undefined}");
     expect(route).toContain("openAgentSettingsRequest={");
-    // ...on its Agent tab (always present for a loaded chat), focused on Agent learning.
+    // ...on its Settings tab (always present for a loaded chat), focused on Agent learning.
     expect(route).toContain('tab: "agent",');
     expect(route).toContain("openTabRequest={currentTabRequest}");
     expect(route).toContain("learningFocusRequest={agentLearningFocus}");
@@ -118,6 +122,8 @@ describe("session control surface architecture", () => {
       'className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}',
     );
     expect(route.match(/\bgutter,\n\s+readOnlyArchive && "hidden"/g)).toHaveLength(1);
+    // An archived chat is read-only, so a failed last turn offers no Retry.
+    expect(route).toMatch(/const failureRecovery =\s*!props\.hasNewer &&\s*!readOnlyArchive &&/);
     // The wait status is a chip in SessionChrome, not a separate banner row.
     expect(route).not.toContain("<LazySessionWaitStatus");
   });
@@ -237,10 +243,10 @@ describe("session control surface architecture", () => {
     expect(header).toBeGreaterThan(voice);
     expect(setup).toBeGreaterThan(header);
 
-    const setupImplementation = route.slice(
-      route.indexOf("function SessionSetupStrip"),
-      route.indexOf("function SessionModelControl"),
+    const setupImplementation = await source(
+      "../../../packages/react/src/app/components/session/new-session-setup-strip.tsx",
     );
+    expect(setupImplementation).toContain("export function SessionSetupStrip");
     expect(route).toContain("<ComposerMobilePlus");
     expect(route).toContain("<RepositoryContextMenuBody");
     expect(setupImplementation).not.toContain("<SessionToolPicker");
@@ -377,13 +383,16 @@ describe("session control surface architecture", () => {
     expect(row).toContain("<ContextMenuContent");
     expect(row).toContain("<RowQuickActions");
     expect(quickActions).toContain('label={session.pinned ? "Unpin session" : "Pin session"}');
-    // Someone who cannot pause the chat only hides it for themselves (#5711).
-    expect(quickActions).toMatch(
-      /archiveLabel === "Hide for me"\s*\? "Hide for me"\s*: session\.archived\s*\? "Restore session"\s*: "Archive session"/,
+    // There is one archive, for people who can control the chat: no personal
+    // hide and no Restore (an archived chat is not in the list at all).
+    expect(quickActions).toContain(
+      'label={session.parentSessionId !== null ? archiveLabel : "Archive session"}',
     );
+    expect(quickActions).not.toContain("Hide for me");
+    expect(quickActions).not.toContain("Restore session");
     // A spawned row archives its workstream instead of offering nothing.
     expect(quickActions).not.toContain("parentSessionId === null");
-    expect(quickActions).toContain("onArchive(target, !target.archived");
+    expect(quickActions).toContain("onArchive(target, true");
     // Session and Site rows share one placement and one tooltip button.
     expect(quickActions).toContain("RAIL_ROW_QUICK_ACTIONS_CLASS");
     expect(siteRow).toContain("RAIL_ROW_QUICK_ACTIONS_CLASS");
@@ -437,12 +446,12 @@ describe("session control surface architecture", () => {
     const list = await source("../../../packages/react/src/app/components/rail/session-list.tsx");
     // The window is the manual step plus a measured fill, and fill loads stay quiet.
     expect(list).toContain("baseCountForGroup(key) + fillCountForGroup(key)");
-    expect(list).toContain(
-      "planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink)",
-    );
+    expect(list).toContain("planSessionGroupFill(targets, counts, freeRows, shrink)");
     expect(list).toContain('list?.closest<HTMLElement>("[data-rail-scroll-viewport]")');
+    // Fill counts sessions; only a restored window still loading reads past folded runs.
+    expect(list).toContain("const deepScan = restored && target.loaded < target.base;");
     expect(list).toContain(
-      "void loadMoreInGroup(target.group, false, visible - target.loaded, false);",
+      "void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);",
     );
   });
 
@@ -565,7 +574,9 @@ describe("session control surface architecture", () => {
   test("keeps creator grouping while removing the retired creator/date filter controls", async () => {
     const list = await source("../../../packages/react/src/app/components/rail/session-list.tsx");
     expect(list).toContain("const creatorSessions = useMemo");
-    expect(list).toContain("sessionCreatorLabelMap(creatorSessions)");
+    expect(list).toContain("sessionCreatorLabelMap(\n        creatorSessions.map(");
+    // Creator groups name people frozen without a label instead of their id.
+    expect(list).toContain("useCreatorLabelResolver(");
     expect(list).not.toContain("Date filter field");
     expect(list).not.toContain("Filter by</DropdownMenuLabel>");
     expect(list).toContain("archiveStatus: browseStatus");

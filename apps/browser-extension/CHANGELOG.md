@@ -1,5 +1,78 @@
 # @opengeni/browser-extension
 
+## 0.3.4
+
+### Patch Changes
+
+- 3115c22: The agent tab group no longer multiplies. A window's Opengeni group left by an earlier run is reused instead of a new one being made, and an Opengeni group holding no controlled tab is dissolved when the extension starts, when control ends, and when Chrome opens one again (restoring a session, or the person clicking its chip in the bookmarks bar), which also deletes Chrome's saved copy. An Opengeni group is never taken for the person's own group to put a tab back in, and turning the tab group off puts its tabs back.
+
+## 0.3.3
+
+### Patch Changes
+
+- 6230606: Chrome no longer turns the extension off when it updates. Version 0.3.0 began requiring Chrome's `tabGroups` permission. Chrome shows a warning for that permission ("View and manage your tab groups"), and it turns an extension off after any update that adds a required permission with a warning, until the person accepts it. So every Chrome that updated from 0.2.x had the extension switched off and stopped connecting. `tabGroups` is now optional. Chrome turns the extension back on by itself once this version installs, and nothing needs to be accepted. Tabs an agent controls still show the cursor icon. A new "Tab group for agent tabs" switch in the extension menu also puts them in the grey group, and Chrome asks the person to confirm. Anyone who already accepted the permission keeps the group without doing anything.
+
+## 0.3.2
+
+### Patch Changes
+
+- b626e29: Branded browser extensions use their own native host registration so they can run alongside Opengeni Browser and connect to their own desktop runtime. Update the branded extension and its agent together; the standard Opengeni Browser host name is unchanged.
+
+## 0.3.1
+
+### Patch Changes
+
+- 81fff95: In a person's own connected Chrome, Bitwarden's inline menu made a sign-in or checkout tab uncontrollable as soon as a field got focus: the agent got "could not be removed" on every action. Bitwarden serves its menu at a random address (`use_dynamic_url`), `chrome-extension://<random uuid>/overlay/menu.html`, and the frame removal only recognised addresses naming a 32-letter extension id, so it never found the menu. The removal now recognises any other extension's address, so the menu is removed and the tab stays controllable.
+
+## 0.3.0
+
+### Minor Changes
+
+- aba7ce3: In a person's own connected Chrome, the tabs an agent is controlling now sit in a grey tab group named "Opengeni" and show a cursor in place of the site's icon, so the tab strip shows which tabs are in use. Shortly after control ends, a tab gets its own icon back and returns to where it was, or to the person's own group it came from, including after the extension updates or reloads. A tab the person drags out of the group stays out until that control ends. Page titles and content are not changed; pages the extension cannot script, such as Chrome's own pages, keep their icon. The extension now asks for Chrome's `tabGroups` permission, which shows no warning, and needs Chrome 130 or later.
+
+## 0.2.6
+
+### Patch Changes
+
+- 737b6ec: In a person's own connected Chrome, a password manager's inline menu (Bitwarden, for example) on a page that also holds a frame still loading (an ad or tracker whose server does not answer) left the tab uncontrollable: Chrome held the extension's frame-removal script back until every frame had loaded, the removal timed out after 3 s with the menu still there, and the agent got "could not be removed". The removal's scripts now run at once in every frame, and the search for menus created blank runs only when none was found by its address, so a slow search can no longer stop the plain removal.
+
+## 0.2.5
+
+### Patch Changes
+
+- 8767fab: In a person's own connected Chrome, Chrome can leave a capture of a tab behind another one in its window unanswered while it draws for the next capture request, and then answers both with that drawing. Such a capture, viewport or full page, is now asked again every second with a small request while it has not answered, so these captures complete in about a second instead of stalling or timing out; a viewport capture still unanswered (or still refused as undrawn) after 5 s stops with a plain reason that suggests trying again. A capture of any other tab has the whole capture deadline instead of being cut short at 3 s. The extension transport now honours command time limits, so no connected Chrome capture waits past the capture deadline. The screenshot API now passes the stall reason, and the reason a capture of a tab Chrome had not drawn yet gave up, to the caller instead of a generic error.
+
+  Chromium serves a full-page capture by changing the tab's emulation and puts back what each capture request saw when it began, so a small request sent while a full-page capture waits puts the capture's emulation back after the capture restored the tab's own; left there, the tab stayed at the capture's size and stopped following its window. Once every request has answered, the driver now clears that emulation, which the extension now admits (`Emulation.clearDeviceMetricsOverride`, which only removes an emulated size). A tab Chrome does not show can keep the page's height as its view size until Chrome next lays it out, when it is shown or its window changes. With an older extension the clear is refused and a full-page capture of such a tab behaves as before.
+
+## 0.2.4
+
+### Patch Changes
+
+- 923c161: Keep known numeric secrets masked when payment widgets add digit grouping, and
+  redact complete three-digit security codes without shortening the existing
+  clipped-password prefix threshold. Browser protected-field discovery now covers
+  accessibility as well as DOM reads, including frames and flattened closed
+  shadow roots. Payment fills accept formatting-only grouping, not changed digits.
+  Browser tabs that encounter payment fields or known card data withhold screenshots,
+  live frames and video while preserving semantic controls and unrelated tabs. Privacy-discovery and masking
+  failures withhold output instead of returning unprotected data.
+  The Chrome extension admits the read-only privacy snapshot method. Hidden
+  metadata and expiry options stay protected in place without becoming session
+  secrets; remembered card numbers and security codes cannot age out behind
+  unrelated values.
+  The extension advertises the additive privacy capability to the native agent;
+  older extensions receive the existing update-required refusal and start
+  Chrome's update check before protected reads are allowed.
+
+## 0.2.3
+
+### Patch Changes
+
+- 205b05a: Agents can now set camera, microphone, geolocation and notifications permissions in the person's own Chrome, for the exact top-level origin (scheme, host and port) of a tab the session opened and no other session is using; the person's own tabs are refused. The first such action opens a page in the extension where the person allows it once; until then the action fails with a short message saying so. The extension records every change and lists it in its popup with Remove, Chrome shows the settings as set by an extension in its normal site settings, and setting a permission back to prompt clears it. Other permission types, and extensions without this support, fail with a clear message. The browser_act description no longer says permission actions only work in managed browsers.
+- 8af985d: Attached Chrome keeps working on sign-in pages whose password manager loads its inline menu into a frame it created blank. The extension found other extensions' frames only by their address, and such a frame's address stays blank while it shows the other extension's page, so Chrome kept refusing the tab and every call failed with "it could not be removed". The extension now also removes such a frame when it is the one place the tab can hold that page. Chrome's debugging targets show other extensions' pages only for the whole browser, and Chrome does not list every frame of a page to the extension (it omits other extensions' pages and some of the page's own, such as a data: page loaded by script into a blank frame). So the frame must be the tab's only frame the extension cannot see into and hold no frames of its own, every frame Chrome lists must have run the extension's script and said so, the page must add no frame while the extension searches and hold no other extension's page found by its address, and Chrome's debugging targets must hold another extension's page. A frame that merely does not answer is never removed, so a page's own frames (including error pages, data: frames, frames still loading or posting, and sites the person took the extension's access from) always stay; when the page holds one of those, the menu frame is not removed either, and the tab can be debugged again once the menu closes. This adds the `webNavigation` permission, which brings no new permission warning. A removal that removes nothing no longer counts towards the tab's removal limit, so it is no longer reported as an extension that keeps adding its frame.
+
+  An observation made just before Chrome ended the tab's debugging (as it does whenever another extension adds a frame) now still holds when the new attachment finds the same document. browserd used to give every new attachment a new target, document and frame generation, so an action right after a fresh observation failed with `target_stale` whenever a password manager's menu appeared in between. A new attachment now keeps the ended one's generations and element references when the tab's main frame still has the same frame and loader ids; a new document, a crash or a closed tab still gets fresh ones, and commands of the ended attachment still never reach the new one.
+
 ## 0.2.2
 
 ### Patch Changes

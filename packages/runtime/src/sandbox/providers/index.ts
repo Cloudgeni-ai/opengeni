@@ -60,6 +60,13 @@ const ASSERTION_STUB_SETTINGS = {
   dockerImage: "opengeni-sandbox:local",
   modalAppName: "opengeni-sandbox",
   modalTimeoutSeconds: 900,
+  sandboxResourceClass: "standard",
+  modalSandboxCpuLimit: 16,
+  modalSandboxMemoryLimitMiB: 32_768,
+  modalUnpaidSandboxCpuLimit: 2,
+  modalUnpaidSandboxMemoryLimitMiB: 4096,
+  modalUnpaidOutboundCidrAllowlist: "",
+  modalUnpaidOutboundDomainAllowlist: "",
   daytonaApiKey: "stub",
   runloopApiKey: "stub",
   runloopTunnel: true,
@@ -81,7 +88,6 @@ const ASSERTION_STUB_SETTINGS = {
   enrollmentSigningSecret: "stub-enrollment-signing-secret-0123456789",
   sandboxSelfhostedEnabled: true,
   selfhostedNatsUrl: "nats://nats.example.test:4222",
-  agentOpStreamEnabled: true,
 } as unknown as Settings;
 
 /**
@@ -267,6 +273,7 @@ export async function buildImmutableProviderImage(input: {
   session: unknown;
   requestId: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<ProviderImmutableImageBuildResult | null> {
   const build = PROVIDER_REGISTRY[input.backend].buildImmutableImage;
   if (!build) return null;
@@ -275,6 +282,7 @@ export async function buildImmutableProviderImage(input: {
     session: input.session,
     requestId: input.requestId,
     timeoutMs: input.timeoutMs,
+    ...(input.signal ? { signal: input.signal } : {}),
   });
 }
 

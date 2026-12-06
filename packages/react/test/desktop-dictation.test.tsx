@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import type { ClientVoiceInputConfig } from "@opengeni/sdk";
 import type {
   DesktopDictation,
   DesktopDictationHistoryEntry,
@@ -13,6 +14,7 @@ import {
   DesktopDictationSettings as DictationSettingsView,
   acceleratorFromKey,
   desktopShortcutLabel,
+  dictationWorkspace,
 } from "../src/desktop-dictation";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 import {
@@ -142,7 +144,16 @@ const oneShotClient = { transcribeAudio: async () => ({ text: "one-shot", langua
 async function mountHost(
   app: ReturnType<typeof fakeApp>,
   server: FakeServer,
-  options: { enabled?: boolean; chunks?: Uint8Array[]; elapsedMilliseconds?: number } = {},
+  options: {
+    enabled?: boolean;
+    chunks?: Uint8Array[];
+    elapsedMilliseconds?: number;
+    capability?: ClientVoiceInputConfig;
+    workspaceId?: string | null;
+    workspaceName?: string;
+    workspaceGone?: boolean;
+    onOpenSettings?: () => void;
+  } = {},
 ) {
   const { platform, recorders } = fakePlatform(server, {
     ...(options.chunks ? { chunks: options.chunks } : {}),
@@ -151,8 +162,11 @@ async function mountHost(
   mounted = await renderComponent(
     <DesktopDictationHost
       client={oneShotClient}
-      workspaceId="ws-1"
-      capability={resumableCapability}
+      workspaceId={options.workspaceId === undefined ? "ws-1" : options.workspaceId}
+      workspaceName={options.workspaceName}
+      workspaceGone={options.workspaceGone}
+      onOpenSettings={options.onOpenSettings}
+      capability={options.capability ?? resumableCapability}
       enabled={options.enabled ?? true}
       recordings={server.client}
       platform={platform}
@@ -204,6 +218,21 @@ describe("DesktopDictationHost", () => {
     await app.send({ kind: "retry", dictationId: "d1" });
     await waitFor(() => app.phases("d1").includes("done"));
     expect(app.last("d1")).toEqual({ dictationId: "d1", phase: "done", text: "second try" });
+  });
+
+  test("a speech service out of credit says so, not that dictation couldn't start", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    server.failNext = "provider_quota_exceeded";
+    await mountHost(app, server);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await app.send({ kind: "stop", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("failed"));
+    expect(app.last("d1")).toMatchObject({
+      phase: "failed",
+      message: "The speech service is out of credit. Your speech is saved.",
+    });
   });
 
   test("Dismiss keeps a failed dictation for the composer, and the next starts fresh", async () => {
@@ -337,6 +366,99 @@ describe("DesktopDictationHost", () => {
     expect(app.last("d1")).toMatchObject({ phase: "failed", retryable: false });
   });
 
+  test("a shortcut's own model hears it, and one the workspace doesn't offer fails", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    const english = { providerId: "openai", model: "gpt-4o-transcribe" } as const;
+    const { recorders } = await mountHost(app, server, {
+      capability: {
+        ...resumableCapability,
+        models: [{ ...english, providerName: "OpenAI", name: "gpt-4o-transcribe" }],
+      },
+      workspaceName: "Acme",
+    });
+    await app.send({
+      kind: "start",
+      dictationId: "d1",
+      profileId: "en",
+      language: "en",
+      model: english,
+    });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    expect(recorders[0]?.options.transcription).toEqual({ ...english, language: "en" });
+    await app.send({ kind: "stop", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("done"));
+    // A model this workspace doesn't offer: never another model in its place.
+    await app.send({
+      kind: "start",
+      dictationId: "d2",
+      profileId: "nb",
+      language: "nb",
+      model: { providerId: "elevenlabs", model: "scribe_v2" },
+    });
+    await waitFor(() => app.phases("d2").includes("failed"));
+    expect(app.last("d2")).toMatchObject({
+      phase: "failed",
+      message: "Acme doesn't offer this shortcut's model. Choose another in Settings.",
+      retryable: false,
+    });
+    // Without a way to show the settings, the app offers none.
+    expect(app.last("d2")).not.toHaveProperty("fix");
+    expect(recorders).toHaveLength(1);
+  });
+
+  test("a host whose workspace is gone answers every press with that and Open settings", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    let opened = 0;
+    const { recorders } = await mountHost(app, server, {
+      workspaceId: null,
+      workspaceName: "Acme",
+      workspaceGone: true,
+      onOpenSettings: () => {
+        opened += 1;
+      },
+    });
+    expect(app.listening).toBe(true);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("failed"));
+    expect(app.last("d1")).toEqual({
+      dictationId: "d1",
+      phase: "failed",
+      message: "You're no longer in Acme.",
+      retryable: false,
+      fix: "settings",
+    });
+    expect(recorders).toHaveLength(0);
+    await app.send({ kind: "settings" });
+    expect(opened).toBe(1);
+  });
+
+  test("a host whose workspace is gone says where to fix it when it can't open settings", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    await mountHost(app, server, { workspaceId: null, workspaceName: "Acme", workspaceGone: true });
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("failed"));
+    expect(app.last("d1")).toEqual({
+      dictationId: "d1",
+      phase: "failed",
+      message: "You're no longer in Acme. Choose a workspace in Settings.",
+      retryable: false,
+    });
+  });
+
+  test("voice input off in the dictation workspace names it", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    await mountHost(app, server, { enabled: false, workspaceName: "Acme" });
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("failed"));
+    expect(app.last("d1")).toMatchObject({
+      message: "Voice input is off in Acme. Choose another workspace in Settings.",
+    });
+  });
+
   test("hands the app each dictation's speech with its text, with the vocabulary it heard", async () => {
     const app = fakeApp();
     const server = new FakeServer();
@@ -434,6 +556,24 @@ describe("DesktopDictationSettings", () => {
     );
   });
 
+  test("a host that lists permissions itself shows Accessibility here only while it is missing", async () => {
+    for (const granted of [true, false]) {
+      const app = fakeApp({ settings: { enabled: true }, accessibility: granted });
+      mounted = await renderComponent(
+        <DictationSettingsView dictation={app.dictation} permissionsListedElsewhere />,
+      );
+      await waitFor(() => mounted!.container.textContent?.includes("How the keys work") ?? false);
+      const text = mounted.container.textContent ?? "";
+      expect(text).not.toContain("Allowed");
+      const allow = [...mounted.container.querySelectorAll("button")].some(
+        (button) => button.textContent === "Allow",
+      );
+      expect(allow).toBe(!granted);
+      await mounted.unmount();
+      mounted = null;
+    }
+  });
+
   test("adding a shortcut gives it its own keys and the next language", async () => {
     // The first shortcut has the app's own name until there are two.
     const app = fakeApp({
@@ -459,6 +599,183 @@ describe("DesktopDictationSettings", () => {
       },
     ]);
     expect(mounted.container.textContent).toContain("Allowed");
+  });
+
+  test("each shortcut can pick one of the workspace's models, once there are any", async () => {
+    const azure = { providerId: "azure-speech", model: "MAI-Transcribe-2" } as const;
+    const app = fakeApp({
+      settings: {
+        enabled: true,
+        profiles: [
+          { ...SETTINGS.profiles[0]!, id: "nb", name: "Norwegian", language: "nb", model: azure },
+          {
+            id: "en",
+            name: "English",
+            shortcut: { kind: "accelerator", accelerator: "Control+Shift+E" },
+            language: "en",
+          },
+        ],
+      },
+    });
+    mounted = await renderComponent(
+      <DictationSettingsView
+        dictation={app.dictation}
+        models={[
+          { ...azure, providerName: "Azure Speech", name: "MAI-Transcribe-2" },
+          {
+            providerId: "openai",
+            model: "gpt-4o-transcribe",
+            providerName: "OpenAI",
+            name: "gpt-4o-transcribe",
+          },
+        ]}
+      />,
+    );
+    await waitFor(() => mounted!.container.textContent?.includes("Add shortcut") ?? false);
+    const pickers = [...mounted.container.querySelectorAll("[aria-label=Model]")];
+    expect(pickers.map((picker) => picker.textContent)).toEqual([
+      "Azure Speech · MAI-Transcribe-2",
+      "Workspace default",
+    ]);
+  });
+
+  test("without the workspace's models no model is offered", async () => {
+    const app = fakeApp({ settings: { enabled: true } });
+    mounted = await renderComponent(<DictationSettingsView dictation={app.dictation} />);
+    await waitFor(() => mounted!.container.textContent?.includes("Language") ?? false);
+    expect(mounted.container.querySelector("[aria-label=Model]")).toBeNull();
+  });
+
+  const workspaces = {
+    choices: [
+      { id: "ws-me", name: "Ada", organization: "Acme", personal: true },
+      { id: "ws-acme", name: "Acme", organization: "Acme" },
+      { id: "ws-quiet", name: "Quiet", organization: "Acme", voiceInputOff: true },
+      { id: "ws-engine", name: "Engine", organization: "Babbage" },
+    ],
+    defaultWorkspaceId: "ws-me",
+  };
+  const shown = (text: string) => () => mounted?.container.textContent?.includes(text) ?? false;
+
+  test("dictations go to the default workspace until one is saved", async () => {
+    const app = fakeApp({ settings: { enabled: true, workspace: null } });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={workspaces} />,
+    );
+    await waitFor(shown("Language"));
+    const picker = mounted.container.querySelector("[aria-label=Workspace]");
+    // The closed control names the organization, which only the menu's headings show.
+    expect(picker?.textContent).toBe("Ada · Private · Acme");
+    expect(mounted.container.textContent).toContain(
+      "Shortcut dictations go to this workspace and are billed to it, even when another one is open.",
+    );
+    expect(app.updates).toEqual([]);
+  });
+
+  test("a saved workspace that is no longer the person's is named, and isn't replaced", async () => {
+    const app = fakeApp({
+      settings: { enabled: true, workspace: { id: "ws-gone", name: "Analytical Engine" } },
+    });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={workspaces} />,
+    );
+    await waitFor(shown("Language"));
+    const picker = mounted.container.querySelector("[aria-label=Workspace]");
+    expect(picker?.textContent).toContain("Choose a workspace");
+    expect(picker?.getAttribute("aria-invalid")).toBe("true");
+    expect(mounted.container.textContent).toContain(
+      "You're no longer in Analytical Engine. Choose a workspace to keep dictating.",
+    );
+    expect(app.updates).toEqual([]);
+  });
+
+  test("a saved workspace with voice input off says so", async () => {
+    const app = fakeApp({
+      settings: { enabled: true, workspace: { id: "ws-quiet", name: "Quiet" } },
+    });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={workspaces} />,
+    );
+    await waitFor(shown("Language"));
+    expect(mounted.container.textContent).toContain(
+      "Voice input is off in Quiet. Choose another workspace.",
+    );
+  });
+
+  test("models are the dictation workspace's, and one it doesn't offer is flagged", async () => {
+    const azure = { providerId: "azure-speech", model: "MAI-Transcribe-2" } as const;
+    const app = fakeApp({
+      settings: {
+        enabled: true,
+        workspace: { id: "ws-acme", name: "Acme" },
+        profiles: [
+          { ...SETTINGS.profiles[0]!, id: "nb", name: "Norwegian", language: "nb", model: azure },
+          {
+            id: "en",
+            name: "English",
+            shortcut: { kind: "accelerator", accelerator: "Control+Shift+E" },
+            language: "en",
+          },
+        ],
+      },
+    });
+    const models = [
+      { providerId: "openai", model: "gpt-4o-transcribe", providerName: "OpenAI", name: "GPT" },
+    ];
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={workspaces} models={models} />,
+    );
+    await waitFor(shown("Add shortcut"));
+    const pickers = [...mounted.container.querySelectorAll("[aria-label=Model]")];
+    expect(pickers.map((picker) => picker.textContent)).toEqual([
+      "MAI-Transcribe-2",
+      "Default for Acme",
+    ]);
+    expect(pickers[0]?.getAttribute("aria-invalid")).toBe("true");
+    expect(mounted.container.textContent).toContain(
+      "Acme doesn't offer this model. Choose another.",
+    );
+    // While the models are read, the rows stay and wait rather than flag anything.
+    await mounted.unmount();
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={workspaces} modelsLoading />,
+    );
+    await waitFor(shown("Add shortcut"));
+    expect(mounted.container.querySelectorAll("[aria-label=Model]")).toHaveLength(2);
+    expect(mounted.container.textContent).not.toContain("doesn't offer this model");
+    // A model picked with its name keeps showing that name once it isn't offered.
+    await mounted.unmount();
+    const named = fakeApp({
+      settings: {
+        enabled: true,
+        workspace: { id: "ws-acme", name: "Acme" },
+        profiles: [{ ...SETTINGS.profiles[0]!, model: { ...azure, name: "Azure Speech · MAI" } }],
+      },
+    });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={named.dictation} workspaces={workspaces} models={models} />,
+    );
+    await waitFor(shown("Language"));
+    expect(mounted.container.querySelector("[aria-label=Model]")?.textContent).toBe(
+      "Azure Speech · MAI",
+    );
+  });
+
+  test("with one workspace, or an app that doesn't keep one, there is nothing to pick", async () => {
+    const one = { choices: [workspaces.choices[0]!], defaultWorkspaceId: "ws-me" };
+    const app = fakeApp({ settings: { enabled: true, workspace: null } });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={app.dictation} workspaces={one} />,
+    );
+    await waitFor(shown("Language"));
+    expect(mounted.container.querySelector("[aria-label=Workspace]")).toBeNull();
+    await mounted.unmount();
+    const older = fakeApp({ settings: { enabled: true } });
+    mounted = await renderComponent(
+      <DictationSettingsView dictation={older.dictation} workspaces={workspaces} />,
+    );
+    await waitFor(shown("Language"));
+    expect(mounted.container.querySelector("[aria-label=Workspace]")).toBeNull();
   });
 
   test("shows recent dictations to copy again", async () => {
@@ -609,5 +926,52 @@ describe("desktop shortcuts", () => {
       "Control+Shift+Space",
     );
     expect(acceleratorFromKey(key("KeyD", { shiftKey: true }), "macos")).toBeNull();
+  });
+});
+
+describe("dictationWorkspace", () => {
+  const mine = [
+    { id: "ws-me", name: "Ada", organization: "Acme Inc.", personal: true },
+    { id: "ws-acme", name: "Acme", organization: "Acme Inc." },
+  ];
+
+  test("is the saved workspace while it is the person's, and never another in its place", () => {
+    expect(
+      dictationWorkspace({ workspace: { id: "ws-acme", name: "Old" } }, mine, "ws-me"),
+    ).toEqual({ workspaceId: "ws-acme", name: "Acme", personal: false, saved: true, gone: false });
+    expect(
+      dictationWorkspace({ workspace: { id: "ws-gone", name: "Gone" } }, mine, "ws-me"),
+    ).toEqual({ workspaceId: null, name: "Gone", personal: false, saved: true, gone: true });
+  });
+
+  test("with none saved, is the default workspace, or the first when that isn't theirs", () => {
+    expect(dictationWorkspace({ workspace: null }, mine, "ws-me")).toEqual({
+      workspaceId: "ws-me",
+      name: "Ada",
+      personal: true,
+      saved: false,
+      gone: false,
+    });
+    expect(dictationWorkspace({}, mine, "ws-other").workspaceId).toBe("ws-me");
+    expect(dictationWorkspace(null, [], null)).toEqual({
+      workspaceId: null,
+      name: null,
+      personal: false,
+      saved: false,
+      gone: false,
+    });
+  });
+
+  test("names the organization when another of the person's workspaces has the same name", () => {
+    const two = [
+      ...mine,
+      { id: "ws-babbage-me", name: "Ada", organization: "Babbage & Co.", personal: true },
+    ];
+    expect(
+      dictationWorkspace({ workspace: { id: "ws-babbage-me", name: "Ada" } }, two, null),
+    ).toMatchObject({ name: "Ada (Babbage & Co.)", personal: true });
+    expect(dictationWorkspace({ workspace: { id: "ws-acme", name: "Acme" } }, two, null).name).toBe(
+      "Acme",
+    );
   });
 });

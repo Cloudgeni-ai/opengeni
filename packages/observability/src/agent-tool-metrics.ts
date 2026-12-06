@@ -54,9 +54,13 @@ const EXACT: Record<string, AgentToolMetricFamily> = {
   get_video_generation_capabilities: "video",
   web_fetch: "web",
   set_session_title: "session",
+  set_waiting_on: "session",
+  session_links_add: "session",
+  session_links_remove: "session",
   notify_user: "session",
   notification_withdraw: "session",
   inbox_tidy: "session",
+  call_user: "session",
   set_other_session_title: "session",
   bot_template_save: "session",
   sessions_list: "session",
@@ -74,6 +78,7 @@ const EXACT: Record<string, AgentToolMetricFamily> = {
   google_drive_publish_file: "files",
   custom_mcp_setup_request: "connector",
   list_models: "other",
+  privacy_facts: "other",
 };
 
 const PREFIXES: ReadonlyArray<readonly [string, AgentToolMetricFamily]> = [

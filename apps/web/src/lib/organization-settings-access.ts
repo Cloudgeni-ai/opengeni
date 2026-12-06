@@ -7,7 +7,10 @@ import {
   type OrganizationAdminSection,
 } from "@opengeni/react/app/lib/organization-admin";
 import { hasAccountPermission } from "@opengeni/react/app/lib/permissions";
-import { administersOrganization } from "@opengeni/react/app/lib/workspaces";
+import {
+  administersOrganization,
+  canAdministerOrganization,
+} from "@opengeni/react/app/lib/workspaces";
 import type {
   AccessContext,
   ClientConfig,
@@ -38,9 +41,23 @@ export type OrganizationSettingsAccess = {
   administeredWorkspaceIds: readonly string[];
   canReadBilling: boolean;
   canManageBilling: boolean;
+  /** Recurring card charges require the directly signed-in organization owner. */
+  canManageAutomaticTopUp: boolean;
   canManageOrganizationKnowledge: boolean;
-  canManageCompanyProfileAgentPolicy: boolean;
+  /**
+   * Organization API keys and service accounts: a literal `api_keys:manage`
+   * (the owner), or an organization admin who manages only member-level ones.
+   */
   canManageOrganizationApiKeys: boolean;
+  /** Keys and service accounts that manage people, keys or billing: the owner only. */
+  canManageOwnerLevelApiKeys: boolean;
+  /**
+   * Organization webhooks and the credential provider: the owner or an admin
+   * signed in as themselves (or the single local user), as the server allows.
+   */
+  canManageOrganizationIntegrations: boolean;
+  /** Only a literal `account:admin` (the owner) makes a service account an admin. */
+  canMakeServiceAccountAdmin: boolean;
   /** Pages this person can use. The rest are hidden. */
   visibleSections: ReadonlySet<OrganizationAdminSection>;
 };
@@ -56,15 +73,11 @@ export function organizationSettingsAccess(input: {
   const canManageBilling = hasAccountPermission(accessContext, accountId, "billing:manage");
   const canReadBilling =
     canManageBilling || hasAccountPermission(accessContext, accountId, "billing:read");
-  const canManageOrganizationKnowledge = hasAccountPermission(
-    accessContext,
-    accountId,
-    "account:admin",
-  );
+  // Organization Knowledge: the owner or an admin.
+  const canManageOrganizationKnowledge = canAdministerOrganization(input);
   const accountGrant =
     accessContext.accountGrants.find((grant) => grant.accountId === accountId) ?? null;
-  const canManageCompanyProfileAgentPolicy = accountGrant?.role === "owner";
-  const canManageOrganizationApiKeys = hasAccountPermission(
+  const canManageOwnerLevelApiKeys = hasAccountPermission(
     accessContext,
     accountId,
     "api_keys:manage",
@@ -77,10 +90,25 @@ export function organizationSettingsAccess(input: {
       : null;
   const singleUser = input.clientConfig.productAccessMode === "local";
   const managedHumanSession = input.clientConfig.auth.mode === "managedSession";
+  const canManageAutomaticTopUp =
+    canManageBilling &&
+    managedHumanSession &&
+    actorRole === "owner" &&
+    accessContext.subjectId.startsWith("user:");
   const organizationAdministratorSession = managedHumanSession || singleUser;
+  const canManageOrganizationIntegrations =
+    organizationAdministratorSession && canAdministerOrganization(input);
+  const canManageOrganizationApiKeys =
+    canManageOwnerLevelApiKeys || canManageOrganizationIntegrations;
+  const canMakeServiceAccountAdmin =
+    organizationAdministratorSession &&
+    hasAccountPermission(accessContext, accountId, "account:admin");
   // The one rule the rail's picker also uses to tell administrators from a key that creates by name.
   const administrator = administersOrganization(input);
-  const modelsAdministrator = administrator || canManageOrganizationKnowledge;
+  // Subscription accounts keep their own rule: an owner-or-admin session or a
+  // literal account:admin grant (a key or service), not organization Knowledge's.
+  const modelsAdministrator =
+    administrator || hasAccountPermission(accessContext, accountId, "account:admin");
   const administeredWorkspaceIds = accessContext.workspaceGrants
     .filter(
       (grant) =>
@@ -90,12 +118,24 @@ export function organizationSettingsAccess(input: {
     )
     .map((grant) => grant.workspaceId);
 
+  // General is where owners and admins rename the organization.
   const visible = new Set<OrganizationAdminSection>();
   if (administrator) {
     visible.add("general");
     if (managedHumanSession && !singleUser) visible.add("people");
     visible.add("workspaces");
+    visible.add("shared");
     visible.add("integrations");
+  }
+  // Every signed-in member sees who is in the organization, by name only;
+  // owners and admins manage people on the same page.
+  if (
+    managedHumanSession &&
+    !singleUser &&
+    actorRole === "member" &&
+    accessContext.subjectId.startsWith("user:")
+  ) {
+    visible.add("people");
   }
   // Every model setting lives on Organization > Models: owners and admins manage
   // all of it, an account administrator without a person (a key or service)
@@ -109,7 +149,6 @@ export function organizationSettingsAccess(input: {
   ) {
     visible.add("models");
   }
-  visible.add("identity");
   if (canReadBilling) {
     visible.add("insights");
     visible.add("billing");
@@ -139,19 +178,27 @@ export function organizationSettingsAccess(input: {
     administeredWorkspaceIds,
     canReadBilling,
     canManageBilling,
+    canManageAutomaticTopUp,
     canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
     canManageOrganizationApiKeys,
+    canManageOwnerLevelApiKeys,
+    canManageOrganizationIntegrations,
+    canMakeServiceAccountAdmin,
     visibleSections: visible,
   };
 }
 
-/** The page a request lands on: the one asked for when visible, else the first visible page. */
+/**
+ * The page a request lands on: the one asked for when visible, else the first
+ * visible page. The retired organization identity page's older address opens
+ * General.
+ */
 export function resolveOrganizationSettingsSection(
   requested: OrganizationAdminSection | null | undefined,
   visibleSections: ReadonlySet<OrganizationAdminSection>,
 ): OrganizationAdminSection {
-  return requested && visibleSections.has(requested)
-    ? requested
-    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "identity");
+  const asked = requested === "identity" ? "general" : requested;
+  return asked && visibleSections.has(asked)
+    ? asked
+    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "general");
 }

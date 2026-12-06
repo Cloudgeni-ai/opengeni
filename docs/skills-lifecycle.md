@@ -26,6 +26,31 @@ for the actual Skill catalog or accepted turn context. The disposable diagnostic
 1,000 canonical Skills; its JSON sizes are decoded response bytes, not wire
 traffic, and it does not establish a transaction-count or production CPU gain.
 
+## Where an organization Skill works
+
+An organization Skill works in every shared workspace of its organization and in
+members' Personal workspaces until someone who may change the organization's
+Skills picks otherwise. `PUT /v1/workspaces/:workspaceId/skills/content/:skillId/reach`
+takes `{ allowedWorkspaceIds, allowPersonalWorkspaces }`: `null` means every
+shared workspace, new ones too, and a list names the ones it works in. It uses
+the same gate as changing the organization's Skills (its owner or admins), works from
+any workspace, and refuses workspaces outside the organization's shared ones
+(422) and workspace or personal Skills (409). SDK: `updateSkillReach`.
+
+Reach lives in `organization_skill_reach` (migration 1195), one row per narrowed
+Skill; no row means everywhere, so existing Skills keep working where they did.
+The Skill head itself is not touched, so the lifecycle guard and revision
+history are unchanged. Moving a Skill off organization scope deletes its row
+under the same head lock, and moving it back starts again at everywhere.
+
+Reach decides what agents see. The descriptor reader behind the Skill index,
+`skill_read`, `skill_search` and the default `listSkillRecords` read drop an
+organization Skill in a workspace it doesn't work in, from the next turn. People's
+Skills page reads pass `includeOrganizationElsewhere`, so every record carries
+`reach` and `availableHere`: whoever may change it still finds it there, marked
+"Not used here", and changes it from its "Available in" row. Everyone else sees
+what this workspace's agents use.
+
 ## Permanent removal
 
 The human Skills editor exposes **Remove skill** for saved personal/workspace
@@ -36,7 +61,7 @@ human scope authorization as Save and the core removal lifecycle below. Retries
 retain the operation ID and exact version arguments; after deletion, the
 content-free receipt supplies scope for authorization before lifecycle replay.
 Organization Skills and shared distribution owners retain their existing removal
-restrictions. Opening details preserves the source Capabilities tab, and inactive
+restrictions in this editor. Opening details preserves the source Capabilities tab, and inactive
 and pending status remain visible in the installed list.
 
 The lazy agent tool `skill_remove` and core `removeSkill` permanently delete the
@@ -54,7 +79,7 @@ null), `expectedScopeVersion` and `reason`. Built-in, repository and inline
 session identities are not registry UUIDs and cannot be removed through this
 tool. Organization Skills are outside its scope. Off refuses new changes;
 Automatic applies deletion; Review first retains a removal proposal in
-Knowledge > Needs review without interrupting the task.
+Knowledge > Review without interrupting the task.
 An agent removes only Skills in its chat's own learning scope. The exception
 is work the verified owner started in their own Personal workspace: it may also
 remove that workspace's Skills, including a directly installed one, because
@@ -125,6 +150,18 @@ silently dropping supporting files.
 
 ## Authority and receipts
 
+Product backends use the direct `organization-skills` API to save, edit or
+permanently remove organization Skills. Only an organization API key with
+literal `account:admin`, `workspace:read`, and all shared workspaces in scope
+qualifies. The key may not be acting for an external user or service initiator.
+This is organization authoring, not agent learning or human approval: the
+lifecycle applies it immediately and records the key as the actor. It cannot
+change another scope or review an agent's work. Creation may set initial reach
+in the same write; later reach edits still use a `PUT .../reach` endpoint.
+The backend routes are not advertised as MCP actions. Both the live Skill
+catalog and the legacy attempt descriptor snapshot respect reach; already
+materialized attempt snapshots and previously sent context are not rewritten.
+
 The session UI also offers nonblocking approval of pending Skills. It reads the
 paginated Skill content catalog with `sessionId`, after session-read authorization,
 and filters by the originating agent's durable write receipt. This lookup does
@@ -133,6 +170,12 @@ are returned; file bodies are fetched for the exact revision through the existin
 content API. Approval uses the same human-authorized Skill endpoint and revision
 fences as the Skills page. Deleted and settled proposals do not reappear from
 historical tool outputs. The chat does not need to enter `requires_action`.
+
+A person's save may ask to follow Agent learning (`learningPolicy: "follow"`).
+The Skill content route sends it for agents outside Opengeni acting as the
+person (`skills_sync` on the organization MCP server), and migration `1516`
+gives such a save the destination's Skills mode, as for an agent: Review first
+leaves it pending, Off refuses it with `42501`.
 
 HTTP callers must authenticate and authorize workspace/scope management before
 constructing a human actor. `principalKind: human_session` is a trusted boundary

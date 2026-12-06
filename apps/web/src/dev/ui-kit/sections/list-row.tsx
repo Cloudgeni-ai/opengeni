@@ -187,7 +187,7 @@ function variableSetRows(): RowSpec[] {
 function apiKeyRows(): RowSpec[] {
   const lastUsedOrder: Record<string, number> = {
     "2 hours ago": 1,
-    "3 weeks ago": 2,
+    "5 Sep": 2,
     "12 Aug": 3,
     Never: 9,
   };

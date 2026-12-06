@@ -27,8 +27,10 @@ import {
 /**
  * "This workspace": what happens in Opengeni itself, as one person may see
  * it. Its feed reads the workspace's recording events and activity facts
- * (chats finishing, failing, waiting; usage thresholds) from the database as
- * the source's owner, every 15 seconds while an automation listens. Facts
+ * (chats finishing, failing, waiting; usage thresholds; App data changes) from the database as
+ * the source's owner while an automation listens: when a fact is written (a
+ * database hint wakes the feed), and on a timer, every 5 minutes while this
+ * process hears the hints and every 15 seconds while it doesn't. Facts
  * are stamped when written, not when committed, so each read looks back 10
  * minutes and skips what the source already stored, but never before the
  * moment the feed started: the first read only learns where "now" is.
@@ -37,6 +39,8 @@ import {
 export const WORKSPACE_EVENT_SOURCE_NAME = "This workspace";
 
 const POLL_MS = 15_000;
+/** The timer while fact hints wake the feed; it only catches a missed hint. */
+const SAFETY_POLL_MS = 5 * 60_000;
 /** Longer than any transaction that writes a recording event or activity fact takes to commit. */
 const LOOK_BACK_MS = 10 * 60_000;
 /** Facts read per step from each table; a larger backlog continues in the next step at once. */
@@ -92,6 +96,11 @@ export async function createWorkspaceEventSource(input: {
   return source;
 }
 
+function appUrl(publicBaseUrl: string | undefined, workspaceId: string, appId: string | null) {
+  if (!publicBaseUrl || !appId) return null;
+  return `${publicBaseUrl.replace(/\/+$/u, "")}/workspaces/${workspaceId}/apps/${appId}`;
+}
+
 function chatUrl(publicBaseUrl: string | undefined, workspaceId: string, sessionId: string | null) {
   if (!publicBaseUrl || !sessionId) return null;
   return `${publicBaseUrl.replace(/\/+$/u, "")}/workspaces/${workspaceId}/sessions/${sessionId}`;
@@ -103,7 +112,7 @@ async function readWorkspaceFeed(
   const { deps, source, feed, now } = context;
   const owner = source.ownerSubjectId;
   if (!owner) throw new McpEventSourceUnavailableError("unavailable", "This source has no owner");
-  const later = new Date(now.getTime() + POLL_MS);
+  const later = new Date(now.getTime() + (deps.workspaceFactsHeard?.() ? SAFETY_POLL_MS : POLL_MS));
   const position = parseCursor(feed.cursor);
   const window = {
     workspaceId: source.workspaceId,
@@ -142,6 +151,7 @@ async function readWorkspaceFeed(
     occurredAt: event.occurredAt.toISOString(),
     title: event.title,
     purpose: event.purpose,
+    sharedWithWorkspace: event.sharedWithWorkspace,
   }));
   const activity: WorkspaceActivityFact[] = activityRead.events.map((event) => ({
     id: event.id,
@@ -157,7 +167,12 @@ async function readWorkspaceFeed(
     chatTitle: event.chatTitle,
     automationName: event.automationName,
     subjectLabel: event.subjectLabel,
-    url: chatUrl(deps.settings.publicBaseUrl, source.workspaceId, event.sessionId),
+    url: event.appId
+      ? appUrl(deps.settings.publicBaseUrl, source.workspaceId, event.appId)
+      : chatUrl(deps.settings.publicBaseUrl, source.workspaceId, event.sessionId),
+    appId: event.appId,
+    appTitle: event.appTitle,
+    sharedWithWorkspace: event.sharedWithWorkspace,
   }));
   const body = workspaceDeliveryBody(facts, activity);
   const ids = [...facts.map((fact) => fact.id), ...activity.map((fact) => fact.id)];

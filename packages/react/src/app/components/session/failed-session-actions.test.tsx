@@ -12,6 +12,7 @@ import {
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
+  usePage: () => ({ readQuery: () => new URLSearchParams(), replaceQuery: () => {} }),
 }));
 const { FailedSessionBanner } = await import("./failed-session-banner");
 beforeAll(() => {
@@ -234,6 +235,107 @@ test("the free model's daily limit names it and offers credits, a subscription a
   expect(labels()).toEqual(["Retry"]);
 });
 
+test("own-key and API credit stops offer their one fix, never another model", async () => {
+  const banner = (reason: string) => (
+    <FailedSessionBanner
+      failure={{ ...failure, reason }}
+      creditExhausted
+      freeCreditGap={{
+        modelLabel: "Claude Opus 5.5",
+        covered: [{ id: "free-model", label: "Free model" }],
+        selectionUsable: false,
+      }}
+      onChooseModel={() => undefined}
+      actions={actions}
+      workspaceId="workspace-1"
+      canBuyCredits
+      canChooseModel
+    />
+  );
+  const container = await render(
+    banner("Activity task failed: Upgrade to Pro to use your own key."),
+  );
+  const row = () => container.querySelector<HTMLElement>('[data-testid="failed-session-banner"]')!;
+  const labels = () => [...row().querySelectorAll("a, button")].map((node) => node.textContent);
+  expect(row().textContent).toContain("Upgrade to Pro to use your own key.");
+  expect(labels()).toEqual(["Upgrade to Pro"]);
+  await act(async () =>
+    root!.render(banner("Activity task failed: Add credits to use your own key.")),
+  );
+  expect(row().textContent).toContain("Add credits to use your own key.");
+  expect(row().textContent).not.toContain("out of Opengeni credits");
+  expect(labels()).toEqual(["Add credits"]);
+  await act(async () => root!.render(banner("API usage uses credits, not your plan credit.")));
+  expect(labels()).toEqual(["Add credits"]);
+});
+
+test("a stop between model calls names its refusal from the turn end, not the failure text", async () => {
+  // A budget-exhausted completed turn: the failure summary carries no refusal text.
+  const banner = (
+    creditRefusal:
+      | "byok_paid_credit_required"
+      | "byok_upgrade_required"
+      | "subscription_upgrade_required"
+      | null,
+  ) => (
+    <FailedSessionBanner
+      failure={{ ...failure, reason: null }}
+      creditExhausted
+      creditRefusal={creditRefusal}
+      freeCreditGap={{
+        modelLabel: "My key model",
+        covered: [{ id: "free-model", label: "Free model" }],
+        selectionUsable: false,
+      }}
+      onChooseModel={() => undefined}
+      actions={actions}
+      workspaceId="workspace-1"
+      canBuyCredits
+      canChooseModel
+    />
+  );
+  const container = await render(banner("byok_paid_credit_required"));
+  const row = () => container.querySelector<HTMLElement>('[data-testid="failed-session-banner"]')!;
+  const labels = () => [...row().querySelectorAll("a, button")].map((node) => node.textContent);
+  expect(row().textContent).toContain("Add credits to use your own key.");
+  expect(row().textContent).not.toContain("Free model");
+  expect(labels()).toEqual(["Add credits"]);
+  await act(async () => root!.render(banner("byok_upgrade_required")));
+  expect(row().textContent).toContain("Upgrade to Pro to use your own key.");
+  expect(labels()).toEqual(["Upgrade to Pro"]);
+  await act(async () => root!.render(banner("subscription_upgrade_required")));
+  expect(row().textContent).toContain("Upgrade to Pro to use your own subscription.");
+  expect(row().textContent).not.toContain("Free model");
+  expect(labels()).toEqual(["Upgrade to Pro"]);
+});
+
+test("a member who can't fix a refusal is told to ask an owner, with no action", async () => {
+  const banner = (creditRefusal: "byok_upgrade_required" | "api_credits_required") => (
+    <FailedSessionBanner
+      failure={{ ...failure, reason: null }}
+      creditExhausted
+      creditRefusal={creditRefusal}
+      actions={actions}
+      workspaceId="workspace-1"
+      canBuyCredits={false}
+      canChooseModel
+    />
+  );
+  const container = await render(banner("byok_upgrade_required"));
+  const row = () => container.querySelector<HTMLElement>('[data-testid="failed-session-banner"]')!;
+  const labels = () => [...row().querySelectorAll("a, button")].map((node) => node.textContent);
+  expect(row().textContent).toContain(
+    "Ask an organization owner to upgrade to Pro to use your own key.",
+  );
+  expect(row().textContent).not.toContain("Upgrade to Pro to use your own key.");
+  expect(labels()).toEqual([]);
+  await act(async () => root!.render(banner("api_credits_required")));
+  expect(row().textContent).toContain(
+    "API usage uses credits, not your plan credit. Ask an organization owner to add credits.",
+  );
+  expect(labels()).toEqual([]);
+});
+
 test("the free model keeps ordinary wording for failures other than its daily limit", async () => {
   const container = await render(
     <FailedSessionBanner
@@ -370,6 +472,10 @@ test("all draft, delivery, work, permission and deliberate pause guards hide Ret
     "policy",
     "personal_decision",
     "personal_loading",
+    // The open chat's connected accounts failed to load, were denied, or are reconnecting.
+    "accounts",
+    "accounts_denied",
+    "updating",
   ] as const) {
     await act(async () =>
       root!.render(<FailedSessionActions {...actions} composerBlocker={composerBlocker} />),
@@ -737,14 +843,20 @@ test("unsupported model directs to existing picker; a changed model permits reco
   const container = await render(
     <FailedSessionBanner failure={unavailable} actions={actions} canChooseModel />,
   );
-  expect(container.textContent).toBe("This model isn’t available. Choose another below.");
+  // The headline replaced the recorded text, which stays behind Details.
+  expect(container.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "This model isn’t available. Choose another below.",
+  );
+  expect(container.querySelector("details")!.textContent).toBe(`Details${unavailable.reason}`);
   expect(container.querySelector("button")).toBeNull();
   await act(async () =>
     root!.render(
       <FailedSessionBanner failure={unavailable} actions={actions} canChooseModel={false} />,
     ),
   );
-  expect(container.textContent).toBe("This model isn’t available.");
+  expect(container.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "This model isn’t available.",
+  );
   expect(container.querySelector("button")).toBeNull();
   await act(async () =>
     root!.render(<FailedSessionBanner failure={unavailable} actions={actions} modelChanged />),
@@ -910,6 +1022,18 @@ test("a compaction failure the timeline already shows keeps only its recovery ac
 });
 
 test("the timeline flag never hides a failure the timeline cannot own", async () => {
+  // A usage-limit row in the timeline owns its failure: the banner keeps only Retry.
+  const limited = await render(
+    <FailedSessionBanner
+      failure={{ ...failure, failureCode: "allowance_exhausted" }}
+      actions={actions}
+      shownInTimeline
+    />,
+  );
+  expect(limited.querySelector('[data-testid="failed-session-banner"]')).toBeNull();
+  expect(limited.querySelector("button")!.textContent).toBe("Retry");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
   // Another failure kind keeps its banner even if the caller claims ownership.
   const container = await render(
     <FailedSessionBanner failure={failure} actions={actions} shownInTimeline />,
@@ -953,6 +1077,8 @@ test("a Codex usage limit shows when it resets and a Continue at reset switch in
   );
   const banner = container.querySelector('[data-testid="failed-session-banner"]');
   expect(banner?.textContent).toContain("Codex usage limit reached. Resets Sat 14:05.");
+  // The headline replaced the recorded sentence, which stays behind Details.
+  expect(banner?.querySelector("details")?.textContent).toBe(`Details${limited.reason}`);
   expect(banner?.textContent).not.toContain("Retry");
   expect(banner?.textContent).not.toContain("Continue with");
   const toggle = container.querySelector<HTMLButtonElement>(
@@ -1010,4 +1136,125 @@ test("the Codex usage notice is one line with when it resets and the Continue at
   );
   expect(changes).toEqual([false]);
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("Try again.");
+});
+
+test("a chat its owner's machine isn't allowed for offers Allow in place of Retry", async () => {
+  const machineFailure = {
+    ...failure,
+    failureCode: "machine_access_required",
+    reason: "Machine access needed: this chat isn’t allowed to use “Studio Mac” right now.",
+  };
+  // Someone who can't allow it reads the reason and keeps Retry for once it is.
+  const viewer = await render(<FailedSessionBanner failure={machineFailure} actions={actions} />);
+  expect(viewer.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    machineFailure.reason,
+  );
+  expect(viewer.textContent).not.toContain("database");
+  expect(viewer.querySelector("button")!.textContent).toBe("Retry");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  let resolveAllow: (error: string | null) => void = () => {};
+  const onAllow = mock(() => new Promise<string | null>((resolve) => (resolveAllow = resolve)));
+  const owner = await render(
+    <FailedSessionBanner
+      failure={machineFailure}
+      actions={actions}
+      allowMachine={{ machineName: "Studio Mac", onAllow }}
+    />,
+  );
+  expect(owner.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "Machine access needed: this chat isn’t allowed to use “Studio Mac” right now.",
+  );
+  const buttons = () => [...owner.querySelectorAll("button")];
+  expect(buttons().map((button) => button.textContent)).toEqual(["Allow for this chat"]);
+  await act(async () => {
+    buttons()[0]!.click();
+    buttons()[0]!.click();
+  });
+  expect(onAllow).toHaveBeenCalledTimes(1);
+  expect(buttons()[0]!.textContent).toBe("Allowing…");
+  expect(buttons()[0]!.disabled).toBe(true);
+  await act(async () => resolveAllow("This chat has ended. Start a new chat to use a repository."));
+  expect(owner.querySelector('[role="alert"]')!.textContent).toBe(
+    "This chat has ended. Start a new chat to use a repository.",
+  );
+  expect(buttons()[0]!.textContent).toBe("Allow for this chat");
+});
+
+const cardVerificationStatus = { canVerify: true };
+const createBillingCardVerificationSession = mock(async () => ({
+  url: "https://checkout.stripe.test/c/pay/cs_test_1",
+}));
+const cardAppContext = {
+  client: {
+    createBillingCardVerificationSession,
+    getBillingCardVerification: async () => ({
+      accountId: "acct-1",
+      required: true,
+      verified: false,
+      card: null,
+      ...cardVerificationStatus,
+    }),
+  },
+  workspaces: [{ id: "ws-1", accountId: "acct-1" }],
+} as unknown as import("../../app-context").AppContextValue;
+
+test("a missing card offers Add a card and continues the chat once the card is added", async () => {
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified } = await import("../../lib/card-verification");
+  const cardFailure = {
+    ...failure,
+    failureCode: "sandbox_card_required",
+    reason:
+      "Sandboxes on the Free plan need a verified card. Add a card to continue; you won't be charged.",
+  };
+  // Without billing access the one fix is asking the owner.
+  const member = await render(<FailedSessionBanner failure={cardFailure} actions={actions} />);
+  expect(member.textContent).toContain(cardFailure.reason);
+  expect(member.textContent).toContain("Ask the organization owner to add a card.");
+  expect(member.querySelector("button")).toBeNull();
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  // An admin who isn't the owner can't add the card either.
+  cardVerificationStatus.canVerify = false;
+  const admin = await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={actions}
+        workspaceId="ws-1"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  expect(admin.textContent).toContain("Ask the organization owner to add a card.");
+  expect(admin.querySelector("button")).toBeNull();
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+  cardVerificationStatus.canVerify = true;
+
+  const onRetry = mock(async () => true);
+  const owner = await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const buttons = [...owner.querySelectorAll("button")].map((button) => button.textContent);
+  expect(buttons).toEqual(["Add a card"]);
+  expect(owner.querySelector("button")!.disabled).toBe(false);
+  expect(onRetry).not.toHaveBeenCalled();
+  // Back from checkout with the card verified: the refused chat continues once.
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(2);
 });

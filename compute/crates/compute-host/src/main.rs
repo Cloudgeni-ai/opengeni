@@ -152,6 +152,11 @@ struct CreateArgs {
     /// Let memory pressure compress the sandbox's memory while paused.
     #[arg(long)]
     compress: Option<bool>,
+    /// Save the sandbox's memory, so its programs survive the end of its
+    /// VM process. Without it, memory stays in host RAM alone, and a
+    /// sandbox whose VM process ended boots fresh from its files.
+    #[arg(long)]
+    keep_memory: bool,
     /// The image its disk starts as (ADR 19), by the id `build-image`
     /// printed; defaults to the host's base image.
     #[arg(long)]
@@ -172,6 +177,7 @@ impl CreateArgs {
         if let Some(compress) = self.compress {
             settings.compress = compress;
         }
+        settings.keep_memory |= self.keep_memory;
         SandboxConfig {
             disk_mib: None,
             reach: Vec::new(),
@@ -632,12 +638,15 @@ async fn guard(config: GuardConfig, log: Option<&Lossy>) -> anyhow::Result<()> {
 }
 
 async fn agent_main(cli: Cli) -> anyhow::Result<()> {
-    // The guard must never wait on the journal (see `fleet::Lossy`).
-    let guard_log = match &cli.command {
+    // The guard and the agent must never wait on the journal (see
+    // `fleet::Lossy`): a guard waiting there resets the machine, and an
+    // agent's threads waiting there hold up its lease's renewals.
+    let log = match &cli.command {
         Command::Guard(_) => Some(Lossy::new(std::io::stderr())?),
+        Command::Serve(_) => Some(Lossy::with_room(std::io::stderr(), AGENT_LOG_ROOM)?),
         _ => None,
     };
-    let writer = match &guard_log {
+    let writer = match &log {
         Some(log) => BoxMakeWriter::new(log.clone()),
         None => BoxMakeWriter::new(std::io::stderr),
     };
@@ -649,7 +658,20 @@ async fn agent_main(cli: Cli) -> anyhow::Result<()> {
         .init();
     let client = Client::new(&cli.socket);
     match cli.command {
-        Command::Serve(args) => Box::pin(run_serve(*args, cli.socket)).await,
+        Command::Serve(args) => {
+            // Whether the previous run was asked to stop, taken before
+            // anything this run does can fail: a run that fails to start
+            // was not.
+            let after_asked_stop = compute_host::fleet::stopped::take_mark(&args.root);
+            tracing::info!(after_asked_stop, "the agent starts");
+            let served = Box::pin(run_serve(*args, cli.socket)).await;
+            // What it said last, often why it stopped, unless the journal
+            // has stalled.
+            if let Some(log) = &log {
+                let _ = log.flush_within(FLUSH_WITHIN);
+            }
+            served
+        }
         Command::Create(args) => {
             let id = args.id;
             let config = args.config();
@@ -700,7 +722,7 @@ async fn agent_main(cli: Cli) -> anyhow::Result<()> {
         Command::Exec { id, script, port } => exec(&client, id, port, &script).await,
         Command::Bench(args) => bench(&client, &args).await,
         Command::BuildImage(args) => compute_host::rootfs::build(*args).await,
-        Command::Guard(args) => guard(args.config(), guard_log.as_ref()).await,
+        Command::Guard(args) => guard(args.config(), log.as_ref()).await,
         Command::GuardStopped(args) => {
             let hook = args.hook();
             tokio::task::spawn_blocking(move || compute_host::fleet::guard_stopped(&hook)).await?
@@ -711,6 +733,13 @@ async fn agent_main(cli: Cli) -> anyhow::Result<()> {
         Command::Sweep { store, delete } => {
             let chunked = Chunked::from_url(&store)?
                 .with_context(|| format!("{store} is not an object storage URL"))?;
+            // A sweep fences every pointer, on condition: the store must
+            // enforce conditions. A fleet's sweep runs from its control
+            // service, which keeps the pointers.
+            chunked
+                .check_pointers()
+                .await
+                .with_context(|| format!("{store} cannot keep pointers"))?;
             let report = chunked.sweep(delete).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
@@ -777,9 +806,19 @@ fn pool_config(args: &ServeArgs) -> Option<PoolConfig> {
     })
 }
 
+/// When a running sandbox counts as busy, if the host was told.
+fn busy_rule(args: &ServeArgs) -> Option<BusyRule> {
+    (args.busy_cpu_percent > 0 || args.busy_io_kib > 0).then_some(BusyRule {
+        cpu_percent: args.busy_cpu_percent,
+        io_bytes_per_second: args.busy_io_kib.saturating_mul(1024),
+        window: args.busy_window,
+    })
+}
+
 async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
     let network = args.take_network();
     let pool = pool_config(&args);
+    let busy = busy_rule(&args);
     let threads = args.threads();
     tracing::info!(?threads, "thread counts");
     let memory_profile = args.memory_profile.map_or_else(chosen_memory_profile, Ok)?;
@@ -839,8 +878,10 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         base_image: args.base_image,
         policy,
         sample_every,
+        first_wake_within: HostConfig::FIRST_WAKE_WITHIN,
         disk_reading: None,
         stream_idle: Duration::from_secs(args.stream_idle_secs),
+        hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
         guest_ports: args.guest_ports,
         restore_notice_port: args.restore_notice_port,
         guest_checks: GuestChecks::DEFAULT,
@@ -848,11 +889,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         host_lock: Some(args.host_lock),
         pool,
         network,
-        busy: (args.busy_cpu_percent > 0 || args.busy_io_kib > 0).then_some(BusyRule {
-            cpu_percent: args.busy_cpu_percent,
-            io_bytes_per_second: args.busy_io_kib.saturating_mul(1024),
-            window: args.busy_window,
-        }),
+        busy,
         can_compress: !args.no_compress,
         // The running binary even once an upgrade has replaced its file,
         // so a pager always speaks its agent's protocol.
@@ -865,6 +902,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         about,
         observer: observer.clone(),
         summary_every: HostConfig::SUMMARY_EVERY,
+        recovery_retry: HostConfig::RECOVERY_RETRY,
         lease: prepared.as_ref().map(|prepared| prepared.gate.clone()),
         guard_freezes: fleet
             .as_ref()
@@ -946,7 +984,14 @@ async fn run_with_store(
             .with_compress_threads(threads.compress)
             .with_watch(Arc::new(StoreAlarms(config.observer.clone())));
         if let Some((fleet, prepared)) = fleet {
-            let leased = Leased::new(chunked, prepared.gate.clone());
+            // The control service keeps a fleet's pointers (ADR 25), and
+            // what the host stores is named by the fleet's clock it tells.
+            let pointers = fleet.pointers(&prepared.gate)?;
+            let clock = pointers.clock();
+            let leased = Leased::new(
+                chunked.with_pointers(Arc::new(pointers)).with_clock(clock),
+                prepared.gate.clone(),
+            );
             return run_agent(
                 config,
                 engine,
@@ -957,6 +1002,10 @@ async fn run_with_store(
             )
             .await;
         }
+        chunked
+            .check_pointers()
+            .await
+            .with_context(|| format!("{store} cannot keep this host's pointers"))?;
         return run_agent(config, engine, chunked, socket, canary, None).await;
     }
     anyhow::ensure!(
@@ -979,6 +1028,7 @@ async fn run_agent<S: Store>(
 ) -> anyhow::Result<()> {
     let observer = config.observer.clone();
     let links = config.agent_link.clone();
+    let root = config.root.clone();
     // On a host in a fleet the lease is renewed from before this run takes
     // back what the previous one left until this one exits.
     let ((handle, agent), mut joined) = if let Some((fleet, prepared)) = fleet {
@@ -1006,12 +1056,13 @@ async fn run_agent<S: Store>(
         }
     };
     let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
-    let result = tokio::select! {
-        result = serve(local, &socket) => result.context("serving"),
-        result = tokio::signal::ctrl_c() => result.map_err(Into::into),
-        _ = terminate.recv() => Ok(()),
-        result = agent => result.map_err(Into::into),
-        result = in_fleet => result.context("in the fleet"),
+    // `asked`: the agent stops because it was asked to, by a signal.
+    let (result, asked) = tokio::select! {
+        result = serve(local, &socket) => (result.context("serving"), false),
+        result = tokio::signal::ctrl_c() => (result.map_err(Into::into), true),
+        _ = terminate.recv() => (Ok(()), true),
+        result = agent => (result.map_err(Into::into), false),
+        result = in_fleet => (result.context("in the fleet"), false),
     };
     let stopping = async {
         // Stopped by a signal, the agent did not get to it: the agent
@@ -1035,11 +1086,21 @@ async fn run_agent<S: Store>(
         Some(joined) => joined.stopping(stopping).await,
         None => stopping.await,
     }
+    // Its stop is done: the next run's start was asked for, not a fault.
+    if asked && result.is_ok() {
+        compute_host::fleet::stopped::leave_mark(&root);
+    }
     result
 }
 
-/// How long a stopping agent waits for its last events to be exported.
+/// How long a stopping agent waits for its last events to be exported,
+/// and its last log lines to be written.
 const FLUSH_WITHIN: Duration = Duration::from_secs(5);
+
+/// How many of the agent's log lines may wait for the journal before
+/// more are dropped: a busy agent says hundreds a second, and a journal
+/// stalls for seconds behind a busy disk.
+const AGENT_LOG_ROOM: usize = 16_384;
 
 #[cfg(test)]
 mod tests {

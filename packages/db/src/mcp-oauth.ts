@@ -5,7 +5,9 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
+import { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { rawRows, type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
+import { rawMembershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 import {
   CONNECTION_DISCONNECTED_AUDIT_ACTION,
   insertDisconnectAuditEventInScope,
@@ -19,11 +21,16 @@ export class McpOAuthClientRegistrationRateLimitError extends Error {
   readonly code = "mcp_oauth_client_registration_rate_limited";
 }
 
+export type McpOAuthGrantType =
+  | "authorization_code"
+  | "refresh_token"
+  | "urn:ietf:params:oauth:grant-type:jwt-bearer";
+
 export type McpOAuthClient = {
   clientId: string;
   redirectUris: string[];
   clientName: string | null;
-  grantTypes: Array<"authorization_code" | "refresh_token">;
+  grantTypes: McpOAuthGrantType[];
   responseTypes: ["code"];
   createdAt: Date;
 };
@@ -82,7 +89,7 @@ export async function registerMcpOAuthClient(
     clientId: string;
     redirectUris: string[];
     clientName: string | null;
-    grantTypes: Array<"authorization_code" | "refresh_token">;
+    grantTypes: McpOAuthGrantType[];
     responseTypes: ["code"];
     registrationScopeHash: string;
   },
@@ -127,6 +134,42 @@ export async function getMcpOAuthClient(
   return row ? mapClient(row) : null;
 }
 
+/**
+ * A client identified by its Client ID Metadata Document URL needs no
+ * registration: its document, fetched and checked by the caller, is stored
+ * as the client (and refreshed on each fetch).
+ */
+export async function upsertMcpOAuthMetadataDocumentClient(
+  db: Database,
+  input: {
+    clientId: string;
+    redirectUris: string[];
+    clientName: string | null;
+    grantTypes: McpOAuthGrantType[];
+  },
+): Promise<McpOAuthClient> {
+  const [row] = await rawRows<ClientRow>(
+    db,
+    sql`insert into mcp_oauth_clients (
+      client_id, redirect_uris, client_name, token_endpoint_auth_method, grant_types,
+      response_types, registration_scope_hash, expires_at
+    ) values (
+      ${input.clientId}, ${JSON.stringify(input.redirectUris)}::jsonb, ${input.clientName}, 'none',
+      ${JSON.stringify(input.grantTypes)}::jsonb, '["code"]'::jsonb,
+      encode(sha256(convert_to(${`cimd:${input.clientId}`}, 'UTF8')), 'hex'),
+      clock_timestamp() + interval '31 days'
+    )
+    on conflict (client_id) do update set
+      redirect_uris = excluded.redirect_uris,
+      client_name = excluded.client_name,
+      grant_types = excluded.grant_types,
+      expires_at = greatest(mcp_oauth_clients.expires_at, excluded.expires_at)
+    returning client_id, redirect_uris, client_name, grant_types, response_types, created_at`,
+  );
+  if (!row) throw new Error("MCP OAuth metadata document client was not persisted");
+  return mapClient(row);
+}
+
 async function extendMcpOAuthClientRetention(db: Database, clientId: string): Promise<void> {
   await db.execute(sql`update mcp_oauth_clients
     set expires_at = greatest(expires_at, clock_timestamp() + interval '31 days')
@@ -144,7 +187,7 @@ export async function createMcpOAuthAuthorizationRequest(
   ) values (
     ${input.requestHash}, ${input.clientId}, ${input.accountId}, ${input.workspaceId},
     ${input.subjectId}, ${input.resource}, ${input.redirectUri}, ${input.codeChallenge},
-    ${input.state}, ${JSON.stringify(input.permissions)}::jsonb,
+    ${input.state}, ${JSON.stringify(canonicalMcpOAuthPermissions(input.permissions))}::jsonb,
     ${JSON.stringify(input.toolIdentities)}::jsonb, ${jsonOrNull(input.organizationAccess)}::jsonb,
     ${input.expiresAt.toISOString()}::timestamptz
   )`);
@@ -208,7 +251,7 @@ export async function rebindMcpOAuthAuthorizationRequest(
     sql`update mcp_oauth_authorization_requests
       set account_id = ${input.accountId},
           workspace_id = ${input.workspaceId},
-          permissions = ${JSON.stringify(input.permissions)}::jsonb,
+          permissions = ${JSON.stringify(canonicalMcpOAuthPermissions(input.permissions))}::jsonb,
           tool_identities = ${JSON.stringify(input.toolIdentities)}::jsonb
       where request_hash = ${input.requestHash}
         and subject_id = ${input.subjectId}
@@ -254,7 +297,7 @@ export async function consumeMcpOAuthAuthorizationRequest(
     ) values (
       ${input.codeHash}, ${row.client_id}, ${row.account_id}, ${row.workspace_id},
       ${row.subject_id}, ${row.resource}, ${row.redirect_uri}, ${row.code_challenge},
-      ${JSON.stringify(row.permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+      ${JSON.stringify(canonicalMcpOAuthPermissions(row.permissions))}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
       ${input.codeExpiresAt.toISOString()}::timestamptz
     )`);
     return {
@@ -299,6 +342,7 @@ export async function exchangeMcpOAuthAuthorizationCode(
     if (!row) return null;
     await extendMcpOAuthClientRetention(tx, row.client_id);
     const familyId = crypto.randomUUID();
+    const permissions = canonicalMcpOAuthPermissions(row.permissions);
     if (input.refreshTokenHash) {
       await tx.execute(sql`insert into mcp_oauth_refresh_tokens (
         token_hash, family_id, generation, client_id, account_id, workspace_id,
@@ -306,7 +350,7 @@ export async function exchangeMcpOAuthAuthorizationCode(
       ) values (
         ${input.refreshTokenHash}, ${familyId}, 1, ${row.client_id}, ${row.account_id},
         ${row.workspace_id}, ${row.subject_id}, ${row.resource},
-        ${JSON.stringify(row.permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+        ${JSON.stringify(permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
         clock_timestamp(), ${input.refreshExpiresAt.toISOString()}::timestamptz
       )`);
     }
@@ -316,7 +360,7 @@ export async function exchangeMcpOAuthAuthorizationCode(
     ) values (
       ${input.accessTokenHash}, ${familyId}, 1, ${row.client_id}, ${row.account_id},
       ${row.workspace_id}, ${row.subject_id}, ${row.resource},
-      ${JSON.stringify(row.permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+      ${JSON.stringify(permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
       ${input.accessExpiresAt.toISOString()}::timestamptz
     )`);
     return {
@@ -325,6 +369,7 @@ export async function exchangeMcpOAuthAuthorizationCode(
       refreshFamilyId: familyId,
       refreshGeneration: 1,
       ...mapGrant(row),
+      permissions,
       expiresAt: input.accessExpiresAt,
     };
   });
@@ -387,13 +432,14 @@ export async function rotateMcpOAuthRefreshToken(
       set revoked_at = clock_timestamp()
       where token_hash = ${input.refreshTokenHash}`);
     const generation = Number(row.generation) + 1;
+    const permissions = canonicalMcpOAuthPermissions(row.permissions);
     await tx.execute(sql`insert into mcp_oauth_refresh_tokens (
       token_hash, family_id, generation, client_id, account_id, workspace_id,
       subject_id, resource, permissions, tool_identities, organization_access, connected_at, expires_at
     ) values (
       ${input.nextRefreshTokenHash}, ${row.family_id}, ${generation}, ${row.client_id},
       ${row.account_id}, ${row.workspace_id}, ${row.subject_id}, ${row.resource},
-      ${JSON.stringify(row.permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+      ${JSON.stringify(permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
       (select previous.connected_at from mcp_oauth_refresh_tokens previous
         where previous.token_hash = ${input.refreshTokenHash}), ${input.refreshExpiresAt.toISOString()}::timestamptz
     )`);
@@ -403,7 +449,7 @@ export async function rotateMcpOAuthRefreshToken(
     ) values (
       ${input.accessTokenHash}, ${row.family_id}, ${generation}, ${row.client_id},
       ${row.account_id}, ${row.workspace_id}, ${row.subject_id}, ${row.resource},
-      ${JSON.stringify(row.permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+      ${JSON.stringify(permissions)}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
       ${input.accessExpiresAt.toISOString()}::timestamptz
     )`);
     return {
@@ -412,6 +458,7 @@ export async function rotateMcpOAuthRefreshToken(
       refreshFamilyId: row.family_id,
       refreshGeneration: generation,
       ...mapGrant(row),
+      permissions,
       expiresAt: input.accessExpiresAt,
     };
   });
@@ -480,14 +527,17 @@ export async function resolveLiveMcpOAuthGrant(
           join workspaces workspace on workspace.id = membership.workspace_id
           where membership.workspace_id = ${workspaceId}
             and membership.subject_id = ${access.subjectId}
+            and ${rawMembershipOutsidePersonalWorkspace("membership")}
           limit 1`,
     );
     if (membership && membership.account_id !== access.accountId) return null;
     const livePermissions = membership
       ? Permission.array().parse(membership.permissions)
       : access.permissions;
-    const liveSet = new Set(livePermissions);
-    const permissions = access.permissions.filter((permission) => liveSet.has(permission));
+    const liveSet = new Set(canonicalMcpOAuthPermissions(livePermissions));
+    const permissions = canonicalMcpOAuthPermissions(access.permissions).filter((permission) =>
+      liveSet.has(permission),
+    );
     if (!permissions.includes("workspace:read")) return null;
     return {
       accountId: access.accountId,
@@ -542,6 +592,11 @@ export type OrganizationMcpConnection = {
   connectedAt: Date;
   lastUsedAt: Date | null;
   expiresAt: Date;
+  /**
+   * Connected automatically by a trusted issuer (an ID-JAG), with no sign-in
+   * screen. Its access is the issuer's and changes only there.
+   */
+  autoConnect: { trustedIssuerId: string; issuerName: string | null } | null;
 };
 
 /** Live organization connections, newest first. Pass subjectId for one person's own. */
@@ -561,11 +616,12 @@ export async function listOrganizationMcpConnections(
     created_at: Date | string;
     expires_at: Date | string;
     last_used_at: Date | string | null;
+    trusted_issuer_id: string | null;
   }>(
     db,
     sql`select refresh.family_id, refresh.account_id, refresh.subject_id, refresh.client_id,
         client.client_name, client.redirect_uris, refresh.organization_access,
-        refresh.connected_at, refresh.created_at, refresh.expires_at,
+        refresh.connected_at, refresh.created_at, refresh.expires_at, refresh.trusted_issuer_id,
         (select max(access.created_at) from mcp_oauth_access_tokens access
           where access.refresh_family_id = refresh.family_id) as last_used_at
       from mcp_oauth_refresh_tokens refresh
@@ -578,6 +634,29 @@ export async function listOrganizationMcpConnections(
         ${input.connectionId === undefined ? sql`` : sql`and refresh.family_id = ${input.connectionId}::uuid`}
       order by coalesce(refresh.connected_at, refresh.created_at) desc, refresh.family_id`,
   );
+  const issuerIds = [
+    ...new Set(rows.flatMap((row) => (row.trusted_issuer_id ? [row.trusted_issuer_id] : []))),
+  ];
+  const issuerNames = new Map<string, string>();
+  if (issuerIds.length > 0) {
+    const issuers = await withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: null },
+      (scoped) =>
+        rawRows<{ id: string; name: string }>(
+          scoped,
+          sql`select id, name from organization_mcp_trusted_issuers
+            where account_id = ${input.accountId}::uuid
+              and id in (${sql.join(
+                issuerIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})`,
+        ),
+      undefined,
+      "none",
+    );
+    for (const issuer of issuers) issuerNames.set(issuer.id, issuer.name);
+  }
   return rows.map((row) => ({
     id: row.family_id,
     accountId: row.account_id,
@@ -589,6 +668,12 @@ export async function listOrganizationMcpConnections(
     connectedAt: new Date(row.connected_at ?? row.created_at),
     lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
     expiresAt: new Date(row.expires_at),
+    autoConnect: row.trusted_issuer_id
+      ? {
+          trustedIssuerId: row.trusted_issuer_id,
+          issuerName: issuerNames.get(row.trusted_issuer_id) ?? null,
+        }
+      : null,
   }));
 }
 
@@ -615,6 +700,7 @@ export async function updateOrganizationMcpConnectionAccess(
         where family_id = ${input.connectionId}::uuid
           and account_id = ${input.accountId}
           and organization_access is not null
+          and trusted_issuer_id is null
           and revoked_at is null
         returning token_hash`,
     );
@@ -701,6 +787,13 @@ function mapClient(row: ClientRow): McpOAuthClient {
   };
 }
 
+/** Canonicalize only newly issued grants and the live permission comparison.
+ * Existing token and accepted-execution records retain their original bytes.
+ */
+function canonicalMcpOAuthPermissions(value: unknown): Permission[] {
+  return canonicalSecretPermissions(Permission.array().parse(value));
+}
+
 function mapGrant(row: GrantRow): McpOAuthGrantSnapshot {
   return {
     accountId: row.account_id,
@@ -725,4 +818,84 @@ function stringArray(value: unknown): string[] {
     throw new Error("Invalid MCP OAuth string array persisted in database");
   }
   return value;
+}
+
+/**
+ * A connected agent's settings (migration 1516): the workspace its tools use
+ * when a call names none, and its app data reach. No row reads as viewer with
+ * no default workspace. Never authority by itself.
+ */
+export type OrganizationMcpConnectionSettings = {
+  defaultWorkspaceId: string | null;
+  appDataAccess: "viewer" | "manager";
+};
+
+export const DEFAULT_ORGANIZATION_MCP_CONNECTION_SETTINGS: OrganizationMcpConnectionSettings =
+  Object.freeze({ defaultWorkspaceId: null, appDataAccess: "viewer" });
+
+export async function getOrganizationMcpConnectionSettings(
+  db: Database,
+  input: { accountId: string; connectionId: string; subjectId: string },
+): Promise<OrganizationMcpConnectionSettings> {
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: null },
+    async (scoped) =>
+      await rawRows<{ default_workspace_id: string | null; app_data_access: string }>(
+        scoped,
+        sql`select default_workspace_id::text as default_workspace_id, app_data_access
+          from organization_mcp_connection_settings
+          where account_id = ${input.accountId}::uuid
+            and connection_id = ${input.connectionId}::uuid
+            and subject_id = ${input.subjectId}`,
+      ),
+  );
+  const row = rows[0];
+  if (!row) return DEFAULT_ORGANIZATION_MCP_CONNECTION_SETTINGS;
+  return {
+    defaultWorkspaceId: row.default_workspace_id,
+    appDataAccess: row.app_data_access === "manager" ? "manager" : "viewer",
+  };
+}
+
+/** Change a connected agent's settings; fields left out keep their stored value. */
+export async function updateOrganizationMcpConnectionSettings(
+  db: Database,
+  input: {
+    accountId: string;
+    connectionId: string;
+    subjectId: string;
+    defaultWorkspaceId?: string | null;
+    appDataAccess?: "viewer" | "manager";
+  },
+): Promise<OrganizationMcpConnectionSettings> {
+  const setDefault = input.defaultWorkspaceId !== undefined;
+  const setAccess = input.appDataAccess !== undefined;
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: null },
+    async (scoped) =>
+      await rawRows<{ default_workspace_id: string | null; app_data_access: string }>(
+        scoped,
+        sql`insert into organization_mcp_connection_settings
+            (account_id, connection_id, subject_id, default_workspace_id, app_data_access)
+          values (${input.accountId}::uuid, ${input.connectionId}::uuid, ${input.subjectId},
+            ${input.defaultWorkspaceId ?? null}::uuid, ${input.appDataAccess ?? "viewer"})
+          on conflict (account_id, connection_id) do update set
+            default_workspace_id = case when ${setDefault}::boolean then excluded.default_workspace_id
+              else organization_mcp_connection_settings.default_workspace_id end,
+            app_data_access = case when ${setAccess}::boolean then excluded.app_data_access
+              else organization_mcp_connection_settings.app_data_access end,
+            updated_at = now()
+          where organization_mcp_connection_settings.subject_id = excluded.subject_id
+          returning default_workspace_id::text as default_workspace_id, app_data_access`,
+      ),
+  );
+  const row = rows[0];
+  // The row belongs to the connection's owner; it never changes hands.
+  if (!row) throw new Error("These connection settings belong to another person.");
+  return {
+    defaultWorkspaceId: row.default_workspace_id,
+    appDataAccess: row.app_data_access === "manager" ? "manager" : "viewer",
+  };
 }

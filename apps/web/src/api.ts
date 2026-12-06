@@ -1,4 +1,6 @@
+import { heedeoSignupToken } from "@/lib/heedeo";
 import { teamsAuthReturnPath } from "@/lib/teams-connect";
+import type { ChatClient } from "@opengeni/sdk";
 // The console primarily uses `@opengeni/sdk`. Bootstrap, managed-session,
 // and optional connector routes share this authenticated request helper so
 // connector-only code does not increase the core session bundle.
@@ -6,13 +8,19 @@ import {
   OpenGeniBrowserClient,
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
+  OPENGENI_CORRELATION_HEADER,
 } from "@opengeni/sdk/browser";
-import type { OrganizationUserSetupPreview } from "@opengeni/contracts";
+import {
+  isSignInLostRejection,
+  OAUTH_SIGN_IN_TO_FINISH_PATH,
+  type OrganizationUserSetupPreview,
+} from "@opengeni/contracts";
 import { desktopAppHeaders } from "@opengeni/react/app/lib/desktop";
 import { userActivityHeaders } from "./lib/user-activity";
 
 import type { AuthSession, ClientConfig } from "@opengeni/react/app/types";
 import { beginAnalyticsRequest } from "@opengeni/react/app/lib/analytics-observer";
+import { beginFeedbackRequest } from "@opengeni/react/app/lib/feedback-trail";
 import {
   ApiError,
   apiErrorFromResponseBody,
@@ -25,6 +33,12 @@ import {
 import { noteClientRequestFailure } from "@opengeni/react/app/lib/client-signals";
 import { signupAttribution, signupReturnPath } from "./lib/signup-attribution";
 import { askForPasskey, createPasskey, type PasskeyCeremony } from "./lib/passkeys";
+import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
+import {
+  CONSOLE_SIGN_IN_API_PATH,
+  CONSOLE_SIGN_IN_APP_PATH,
+} from "@opengeni/contracts/console-sign-in";
+import { withAdminStepUp } from "./lib/admin-step-up";
 import { browserAccountBridgeBlockersSnapshot } from "@opengeni/react/app/lib/browser-account-bridge";
 import {
   decideVoiceDeployment,
@@ -73,9 +87,12 @@ let managedActorForegroundIdle: Promise<void> | null = null;
 let resolveManagedActorForegroundIdle: (() => void) | null = null;
 const managedActorMutationListeners = new Set<() => void>();
 const managedActorInvalidationListeners = new Set<() => void>();
+const signInLostListeners = new Set<(reason: "signed_out" | "forbidden") => void>();
 let managedActorMutationCount = 0;
 const MANAGED_ACTOR_EPOCH_HEADER = "x-opengeni-actor-epoch";
 const MANAGED_ACTOR_STATE_HEADER = "x-opengeni-actor-state";
+// How long an answered no-content response may hold its stream open.
+const NO_CONTENT_BODY_GRACE_MS = 1_000;
 
 function abortManagedActorRequests(reason: DOMException): void {
   for (const managedRequest of [...managedActorRequests]) {
@@ -152,31 +169,70 @@ export class AuthApiError extends Error {
  * request (the stored access key can change at runtime) and cookies ride
  * along for managed-session deployments.
  */
-export function createOpenGeniClient(beginSharedRead?: () => number): OpenGeniBrowserClient {
+export function createOpenGeniClient(
+  beginSharedRead?: () => number,
+): ChatClient<OpenGeniBrowserClient> {
   const createdAtActorRevision = managedActorRevision;
   return new OpenGeniBrowserClient({
     baseUrl: apiBaseUrl,
     beginSharedRead,
     headers: () => ({ ...authHeaders(), ...userActivityHeaders(), ...desktopAppHeaders() }),
-    fetch: async (input, init) => {
-      const actorBound = activeAuthConfig?.mode === "managedSession" || managedActorEpoch !== null;
-      if (actorBound) {
-        if (createdAtActorRevision !== managedActorRevision) {
-          throw new DOMException("The browser account changed", "AbortError");
-        }
-      }
-      const response = await managedActorFetch(input, {
-        ...init,
-        // API requests need managed-session cookies. The SDK explicitly marks
-        // signed object-storage requests as credential-free; preserve that
-        // narrower policy instead of overriding it at the console boundary.
-        credentials: init?.credentials ?? "include",
-        signal: init?.signal,
-      });
-      handleApiContractResponse(response);
-      return response;
-    },
-  });
+    fetch: (input, init) =>
+      withAdminStepUp(
+        async () => {
+          const actorBound =
+            activeAuthConfig?.mode === "managedSession" || managedActorEpoch !== null;
+          if (actorBound) {
+            if (createdAtActorRevision !== managedActorRevision) {
+              throw new DOMException("The browser account changed", "AbortError");
+            }
+          }
+          const response = await managedActorFetch(input, {
+            ...init,
+            // API requests need managed-session cookies. The SDK explicitly marks
+            // signed object-storage requests as credential-free; preserve that
+            // narrower policy instead of overriding it at the console boundary.
+            credentials: init?.credentials ?? "include",
+            signal: init?.signal,
+          });
+          handleApiContractResponse(response);
+          noteSignInLost(response);
+          return response;
+        },
+        { input, init },
+      ),
+  }).withSessionResponse("chat");
+}
+
+/**
+ * Hear when an API request is refused because this page's sign-in is gone
+ * (the server's 401 says the sign-in was missing or expired), so the app can
+ * stop its background reads and sign in again instead of polling on. A 403
+ * reports `"forbidden"`: with one sign-in cookie per browser, another tab may
+ * have signed in a different person, so the app checks who is signed in.
+ */
+export function subscribeSignInLost(
+  listener: (reason: "signed_out" | "forbidden") => void,
+): () => void {
+  signInLostListeners.add(listener);
+  return () => signInLostListeners.delete(listener);
+}
+
+function noteSignInLost(response: Response): void {
+  if (signInLostListeners.size === 0) return;
+  if (response.status === 403) {
+    for (const listener of [...signInLostListeners]) listener("forbidden");
+    return;
+  }
+  if (response.status !== 401) return;
+  void response
+    .clone()
+    .json()
+    .then((envelope: unknown) => {
+      if (!isSignInLostRejection(envelope)) return;
+      for (const listener of [...signInLostListeners]) listener("signed_out");
+    })
+    .catch(() => undefined);
 }
 
 /**
@@ -232,9 +288,17 @@ export async function managedActorFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   let finishAnalytics: (status: number | null) => void = () => {};
+  // The latest requests go with a feedback report, each with its server reference.
+  let finishFeedback: ReturnType<typeof beginFeedbackRequest> = () => {};
   // Same-origin API path, for the content-free failed-request signal.
   let apiPathname: string | null = null;
   let responseReceived = false;
+  let receivedStatus: number | null = null;
+  let correlationId: string | null = null;
+  const finishRequest = (status: number) => {
+    finishAnalytics(status);
+    finishFeedback(status, { correlationId });
+  };
   try {
     const requestUrl = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
@@ -246,6 +310,7 @@ export async function managedActorFetch(
     ) {
       apiPathname = requestUrl.pathname;
       finishAnalytics = beginAnalyticsRequest(requestUrl.pathname, requestMethod(input, init));
+      finishFeedback = beginFeedbackRequest(requestMethod(input, init), requestUrl.pathname);
     }
   } catch {
     /* Telemetry must never affect transport. */
@@ -313,6 +378,8 @@ export async function managedActorFetch(
       signal: controller.signal,
     });
     responseReceived = true;
+    receivedStatus = response.status;
+    correlationId = response.headers.get(OPENGENI_CORRELATION_HEADER);
     if (
       acceptedEpoch !== null &&
       response.headers.get(MANAGED_ACTOR_STATE_HEADER)?.toLowerCase() === "changed"
@@ -332,14 +399,44 @@ export async function managedActorFetch(
     }
     // Native fetch can expose an empty stream even when HTTP forbids a body.
     // Wrapping it would construct an invalid Response for 204/205/304 statuses.
+    // Read that stream to its end rather than cancelling it: Chromium reports
+    // a no-content response whose body was cancelled, or never read, as
+    // net::ERR_ABORTED even though the server answered it.
+    // Over HTTP/2 a server may send the headers and never end the stream, so
+    // bound the read: after a grace period, abort the native fetch (which
+    // rejects the pending read) and keep the answered status.
     if (
       requestMethod(input, init) === "HEAD" ||
       response.status === 204 ||
       response.status === 205 ||
       response.status === 304
     ) {
-      void response.body?.cancel().catch(() => undefined);
-      finishAnalytics(response.status);
+      let emptyBodyTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          response.arrayBuffer().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            emptyBodyTimer = setTimeout(() => {
+              controller.abort(
+                new DOMException(
+                  "The no-content response did not end its stream in time",
+                  "AbortError",
+                ),
+              );
+              resolve();
+            }, NO_CONTENT_BODY_GRACE_MS);
+          }),
+        ]);
+      } finally {
+        if (emptyBodyTimer !== null) clearTimeout(emptyBodyTimer);
+      }
+      if (responseIsStale()) {
+        throw new DOMException(
+          "Ignored a response from the previous browser account",
+          "AbortError",
+        );
+      }
+      finishRequest(response.status);
       return new Response(null, {
         status: response.status,
         statusText: response.statusText,
@@ -347,7 +444,7 @@ export async function managedActorFetch(
       });
     }
     if (!response.body) {
-      finishAnalytics(response.status);
+      finishRequest(response.status);
       return response;
     }
     // Finite JSON is consumed before it crosses the actor boundary. Returning
@@ -413,7 +510,7 @@ export async function managedActorFetch(
           actorBodyController.abort(reason);
         };
     responseOwnsCleanup = true;
-    finishAnalytics(response.status);
+    finishRequest(response.status);
     return managedActorTrackedResponse(
       actorResponse,
       actorBodyController.signal,
@@ -424,6 +521,10 @@ export async function managedActorFetch(
     );
   } catch (error) {
     finishAnalytics(null);
+    finishFeedback(receivedStatus, {
+      correlationId,
+      aborted: error instanceof Error && error.name === "AbortError",
+    });
     if (!responseReceived) noteClientRequestFailure(apiPathname, requestMethod(input, init), error);
     throw error;
   } finally {
@@ -815,20 +916,25 @@ function authHeaders(): Record<string, string> {
 }
 
 export async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
-  const response = await managedActorFetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "content-type": "application/json",
-      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
-      ...authHeaders(),
-      ...userActivityHeaders(),
-      ...desktopAppHeaders(),
-      ...init?.headers,
+  return await withAdminStepUp(
+    async () => {
+      const response = await managedActorFetch(`${apiBaseUrl}${path}`, {
+        ...init,
+        credentials: "include",
+        headers: {
+          "content-type": "application/json",
+          [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+          ...authHeaders(),
+          ...userActivityHeaders(),
+          ...desktopAppHeaders(),
+          ...init?.headers,
+        },
+      });
+      handleApiContractResponse(response);
+      return response;
     },
-  });
-  handleApiContractResponse(response);
-  return response;
+    { input: path, init },
+  );
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -902,10 +1008,12 @@ export async function signUpEmail(input: {
   password: string;
 }): Promise<unknown> {
   const attribution = signupAttribution();
+  const heedeoToken = await heedeoSignupToken();
   return await authRequest<unknown>("/sign-up/email", {
     method: "POST",
     body: JSON.stringify({
       ...input,
+      ...(heedeoToken ? { heedeoToken } : {}),
       // The verification link returns here with a one-shot marker and the
       // first-touch campaign parameters; no browser storage is involved.
       callbackURL: signupReturnPath(authReturnBase(), "email_verified"),
@@ -1002,6 +1110,7 @@ export async function signInEmail(input: {
   email: string;
   password: string;
   rememberMe?: boolean;
+  signupChallengeToken?: string;
 }): Promise<unknown> {
   return await authRequest<unknown>("/sign-in/email", {
     method: "POST",
@@ -1022,19 +1131,90 @@ export async function signInPasskey(): Promise<unknown> {
   });
 }
 
+/** How long a step-up request may take before the dialog says so, apart from the passkey prompt. */
+const STEP_UP_REQUEST_TIMEOUT_MS = 30_000;
+
+function stepUpRequestDeadline(): { signal?: AbortSignal } {
+  return typeof AbortSignal.timeout === "function"
+    ? { signal: AbortSignal.timeout(STEP_UP_REQUEST_TIMEOUT_MS) }
+    : {};
+}
+
+/**
+ * Confirms it's this signed-in person with one of their passkeys. With a
+ * handoff, the answer carries the one-time code for the app that handed it
+ * over.
+ */
+async function stepUpWithPasskey(handoffId?: string): Promise<{ code?: string }> {
+  const ceremony = await authRequest<PasskeyCeremony>("/passkey/step-up/options", {
+    method: "POST",
+    body: JSON.stringify(handoffId ? { handoffId } : {}),
+    ...stepUpRequestDeadline(),
+  });
+  const response = await askForPasskey(ceremony);
+  return await authRequest<{ code?: string }>("/passkey/step-up", {
+    method: "POST",
+    body: JSON.stringify({ challengeId: ceremony.challengeId, response }),
+    ...stepUpRequestDeadline(),
+  });
+}
+
+/** Confirms it's this signed-in person with one of their passkeys, for admin changes. */
+export async function confirmAdminWithPasskey(): Promise<void> {
+  await stepUpWithPasskey();
+}
+
+/** Confirms an app's handoff in this browser; returns the code to type into the app. */
+export async function confirmPasskeyHandoff(handoffId: string): Promise<string> {
+  const { code } = await stepUpWithPasskey(handoffId);
+  if (!code) throw new Error("The server didn't return a code");
+  return code;
+}
+
+/** A step-up for this session, confirmed in the person's own browser (see `PASSKEY_STEP_UP_HANDOFF_PATH`). */
+export type PasskeyStepUpHandoff = {
+  handoffId: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+};
+
+export async function startPasskeyStepUpHandoff(): Promise<PasskeyStepUpHandoff> {
+  return await authRequest<PasskeyStepUpHandoff>("/passkey/step-up/handoff", {
+    method: "POST",
+    body: "{}",
+    ...stepUpRequestDeadline(),
+  });
+}
+
+/** This session claims its handoff with the code the browser showed, which confirms it. */
+export async function claimPasskeyStepUpHandoff(handoffId: string, code: string): Promise<void> {
+  await authRequest<unknown>(`/passkey/step-up/handoff/${encodeURIComponent(handoffId)}/claim`, {
+    method: "POST",
+    body: JSON.stringify({ code }),
+    ...stepUpRequestDeadline(),
+  });
+}
+
 /** Creates an account with only a name and a new passkey, and signs in to it. */
 export async function signUpPasskey(input: {
   name: string;
   signupChallengeToken?: string;
 }): Promise<unknown> {
+  // Identify alongside the ceremony so the passkey prompt never waits on it.
+  const heedeo = heedeoSignupToken();
   const ceremony = await authRequest<PasskeyCeremony>("/passkey/sign-up/options", {
     method: "POST",
     body: JSON.stringify(input),
   });
   const response = await createPasskey(ceremony);
+  const heedeoToken = await heedeo;
   return await authRequest<unknown>("/passkey/sign-up", {
     method: "POST",
-    body: JSON.stringify({ challengeId: ceremony.challengeId, response }),
+    body: JSON.stringify({
+      challengeId: ceremony.challengeId,
+      response,
+      ...(heedeoToken ? { heedeoToken } : {}),
+    }),
   });
 }
 
@@ -1054,13 +1234,16 @@ function authReturnBase(): string {
   if (organizationSecurity) return organizationSecurity;
   return window.location.pathname === "/connect-agent" ||
     window.location.pathname === "/native-sign-in" ||
-    window.location.pathname === "/site-auth/authorize"
+    window.location.pathname === CONSOLE_SIGN_IN_APP_PATH ||
+    window.location.pathname === PASSKEY_STEP_UP_HANDOFF_PATH ||
+    window.location.pathname === "/site-auth/authorize" ||
+    window.location.pathname === OAUTH_SIGN_IN_TO_FINISH_PATH
     ? `${window.location.pathname}${window.location.search}`
     : "/";
 }
 
 export async function startManagedSocialSignIn(
-  provider: "google" | "github",
+  provider: "google" | "github" | "apple" | "microsoft",
   signupChallengeToken?: string,
 ): Promise<void> {
   const reauthentication = window.location.pathname === "/settings/security";
@@ -1071,11 +1254,14 @@ export async function startManagedSocialSignIn(
       : signupReturnPath(authReturnBase(), `${provider}_signin`),
   );
   const attribution = reauthentication ? null : signupAttribution();
+  // A social sign-in may create an account, so each one identifies.
+  const heedeoToken = reauthentication ? undefined : await heedeoSignupToken();
   const response = await authRequest<{ url?: unknown }>("/sign-in/social", {
     method: "POST",
     body: JSON.stringify({
       provider,
       ...(signupChallengeToken ? { signupChallengeToken } : {}),
+      ...(heedeoToken ? { heedeoToken } : {}),
       callbackURL,
       errorCallbackURL: reauthentication
         ? callbackURL
@@ -1120,6 +1306,22 @@ async function managedBrowserMutation<T>(path: string, body: unknown): Promise<T
     throw apiErrorFromResponseBody(response.status, await response.text());
   }
   return (await response.json()) as T;
+}
+
+/**
+ * Opengeni Console's sign-in handoff, on the app host: a one-time code for the
+ * Console origin, returned as the Console callback to go to. Cookie-only, like
+ * every sign-in mutation.
+ */
+export async function authorizeConsoleSignIn(input: {
+  consoleOrigin: string;
+  returnPath: string;
+  codeChallenge: string;
+}): Promise<{ redirectUrl: string }> {
+  return await managedBrowserMutation<{ redirectUrl: string }>(
+    `${CONSOLE_SIGN_IN_API_PATH}/authorize`,
+    input,
+  );
 }
 
 export type CodexResetRedemptionPreparation = {

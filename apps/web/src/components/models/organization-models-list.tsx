@@ -1,4 +1,5 @@
 import { possessive } from "./possessive";
+import type { ChatClient } from "@opengeni/sdk";
 import { AccountGroupRows, groupEntry, type GroupEntry } from "./account-fold";
 import { OrganizationElevenLabsVoiceConnection } from "./elevenlabs-voice-connection";
 import { OrganizationRealtimeVoiceSettingsRows } from "./realtime-voice-settings";
@@ -17,6 +18,7 @@ import {
   ClaudeAccountUsageReadout,
   type ClaudePlaces,
 } from "./claude-subscription-models";
+import { claudeUsageCreditsChip } from "./claude-usage";
 import type {
   CodexAccount,
   ConnectionMetadata,
@@ -37,7 +39,12 @@ import {
   providerListed,
   type ProviderConnection,
 } from "@/components/ai-gateway-connection";
-import { codexAccountName, codexUsageReadings, planLabel } from "@/components/codex-connection";
+import {
+  CompatibleEndpointView,
+  type OrganizationCompatibleEndpoints,
+} from "@/components/models/organization-compatible-endpoints";
+import { codexAccountName, codexUsageWindows, planLabel } from "@/components/codex-connection";
+import { codexNoReadingLabel } from "@/components/models/codex-overview-usage";
 import { useConnectionAccess } from "@/components/connection-access-settings";
 import {
   AllowedModelsRow,
@@ -89,7 +96,7 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SettingNavRow, SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
-import { UsageReadout, usageResets } from "@opengeni/react/ui/usage-meter";
+import { SubscriptionUsageCell } from "@opengeni/react/app/components/models/subscription-usage";
 import { billingClassForModel } from "@opengeni/react/app/lib/model-policy";
 import {
   accountKey,
@@ -161,11 +168,16 @@ export interface ModelsWorkspace {
   /** The viewer can change its default model and Allowed models. */
   canManage: boolean;
   /**
-   * The viewer can't change its models but connects and manages their own
-   * subscriptions ("Only me") on its page: a member who can manage
-   * connections there.
+   * The viewer can't change its models but opens its page to connect and
+   * manage their own subscriptions ("Only me"), a member who can manage
+   * connections there, or to add and remove its custom models
+   * (`customModels`).
    */
   connectOwn?: boolean | undefined;
+  /** The viewer adds and removes its custom models without managing it. */
+  customModels?: boolean | undefined;
+  /** False when the viewer can't connect their own subscriptions there. */
+  ownSubscriptions?: boolean | undefined;
   /** Its saved default model, if any (from the workspace's settings). */
   savedDefaultModel: string | null;
 }
@@ -181,7 +193,7 @@ export interface WorkspaceModelsSnapshot {
   claudeShared: ClaudeSubscriptionAccount[];
   keysOwn: WorkspaceGatewayId[];
   keysShared: { id: GatewayId; models: number }[];
-  /** "GPT-6 Astra · Codex", or null when it can't be read. */
+  /** "GPT-6.2 Astra · Codex", or null when it can't be read. */
   defaultModel: string | null;
   /** "All models", "3 models", or null when it can't be read. */
   allowed: string | null;
@@ -192,7 +204,7 @@ export interface WorkspaceModelsSnapshot {
 }
 
 async function readWorkspaceModels(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspace: ModelsWorkspace,
   claudeEnabled: boolean,
   /**
@@ -283,7 +295,7 @@ async function readWorkspaceModels(
 
 /** Reads each workspace once, through that workspace, and keeps the results by id. */
 function useWorkspaceSnapshots(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspaces: readonly ModelsWorkspace[],
   claudeEnabled: boolean,
   /** Changes when the organization's defaults change, so what workspaces follow is re-read. */
@@ -347,12 +359,13 @@ export function OrganizationModelsList({
   orgGrok,
   orgClaude,
   orgGateways,
+  orgCompatible,
   liveCodexUsage,
   onOpenAccount,
   onOpenWorkspace,
   onConnect,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string | undefined;
   /** The defaults every workspace follows; owners and admins only, otherwise null. */
   organizationDefaults: OrganizationModelDefaultsState | null;
@@ -380,6 +393,8 @@ export function OrganizationModelsList({
   orgGrok: SuperGrokSubscriptions;
   orgClaude: ClaudeSubscriptions;
   orgGateways: Record<GatewayId, ProviderConnection>;
+  /** The organization's OpenAI-compatible endpoints; owners and admins only. */
+  orgCompatible?: OrganizationCompatibleEndpoints | undefined;
   /** Weekly usage by account, as the settings workspace reads the accounts it uses. */
   liveCodexUsage: Readonly<Record<string, ReactNode>>;
   /** Opens an organization account (`org:...`). */
@@ -634,13 +649,15 @@ export function OrganizationModelsList({
   }
 
   const orgKeyIds = administrator ? GATEWAYS.filter((id) => providerListed(orgGateways[id])) : [];
+  const orgEndpoints = administrator && orgCompatible ? orgCompatible.endpoints : [];
   const loadingAccounts =
     loadingWorkspaces ||
     (administrator &&
       (orgCodex.loading ||
         (!orgGrok.unavailable && orgGrok.loading) ||
         (claudeEnabled && orgClaude.loading) ||
-        GATEWAYS.some((id) => !orgGateways[id].hidden && !orgGateways[id].settled)));
+        GATEWAYS.some((id) => !orgGateways[id].hidden && !orgGateways[id].settled) ||
+        Boolean(orgCompatible?.loading)));
   const visible: Record<AccountGroupId, boolean> = {
     codex:
       groups.codex.length > 0 ||
@@ -660,6 +677,7 @@ export function OrganizationModelsList({
     !visible.claude &&
     !visible.supergrok &&
     orgKeyIds.length === 0 &&
+    orgEndpoints.length === 0 &&
     keyRows.length === 0;
   const connect = (
     <RowButton variant="default" onClick={onConnect}>
@@ -794,7 +812,10 @@ export function OrganizationModelsList({
               administrator && !orgGrok.unavailable ? orgGrok.loadError : null,
               () => void orgGrok.refresh(),
             )}
-            {credits.visible || keyRows.length > 0 || orgKeyIds.length > 0 ? (
+            {credits.visible ||
+            keyRows.length > 0 ||
+            orgKeyIds.length > 0 ||
+            orgEndpoints.length > 0 ? (
               <AccountGroupHeading>Pay as you go</AccountGroupHeading>
             ) : null}
             <OpenGeniCreditsRow
@@ -811,6 +832,23 @@ export function OrganizationModelsList({
                 onOpen={() => onOpenAccount(accountKey("gateway", id, true))}
               />
             ))}
+            {orgCompatible
+              ? orgEndpoints.map((endpoint) => (
+                  <CompatibleEndpointView
+                    key={`org:compatible:${endpoint.id}`}
+                    endpoints={orgCompatible}
+                    connectionId={endpoint.id}
+                  >
+                    {(state) => (
+                      <OrganizationKeyRow
+                        state={state}
+                        labels={labels}
+                        onOpen={() => onOpenAccount(accountKey("compatible", endpoint.id, true))}
+                      />
+                    )}
+                  </CompatibleEndpointView>
+                ))
+              : null}
             {keyRows}
           </RowList>
         )}
@@ -835,7 +873,7 @@ export function OrganizationModelsList({
       {organizationDefaults && organizationId ? (
         <Section
           title="Voice"
-          description="Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
+          description="Voice models are only used in voice chat. Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
         >
           <OrganizationElevenLabsVoiceConnection
             organizationId={organizationId}
@@ -1011,21 +1049,14 @@ function OrganizationDefaultsSection({
 
 export { possessive };
 
-/** Cached weekly usage an account carries, for a row with no live reading. */
+/** The cached usage an account carries, for a row with no live reading. */
 function cachedCodexUsage(account: CodexAccount): ReactNode {
-  const readings = codexUsageReadings(
+  const windows = codexUsageWindows(
     { weekly: account.weekly ?? null, fiveHour: account.fiveHour ?? null },
     Date.now(),
   );
-  const weekly = readings[0]!;
-  if (weekly.percent === null) return null;
-  return (
-    <UsageReadout
-      percent={weekly.percent}
-      window="this week"
-      resets={usageResets(readings, weekly.label)}
-    />
-  );
+  if (windows.length === 0) return null;
+  return <SubscriptionUsageCell windows={windows} />;
 }
 
 type AccountGroupId = "codex" | "claude" | "supergrok";
@@ -1111,6 +1142,7 @@ function sharedAccountRows(
           provider="claude_subscription"
           title={subscriptionAccountName(account)}
           email={account.email}
+          addon={claudeUsageCreditsChip(account.usage?.extraUsage)}
           meta={[labels.organization, usedIn(where), claudePlan(account)]}
           cells={{ usage: claudeUsageCell(account) }}
         />,
@@ -1150,7 +1182,7 @@ function OrganizationCodexRow({
     account,
     !workspaceOwned,
   );
-  const readings = codexUsageReadings(live.data?.usage, Date.now());
+  const windows = codexUsageWindows(live.data?.usage, Date.now());
   const primary = codex.accounts.length > 1 && account.id === codex.activeAccountId;
   const reconnect = account.status !== "active";
   return (
@@ -1169,14 +1201,14 @@ function OrganizationCodexRow({
         ) : workspaceOwned ? (
           usage
         ) : live.loading ? (
-          <UsageReadout percent={null} window="this week" loading />
+          <SubscriptionUsageCell windows={[]} loading />
         ) : live.error || live.data?.status === "error" ? (
           <span className="text-xs text-fg-muted">Usage unavailable</span>
         ) : live.data ? (
-          <UsageReadout
-            percent={readings[0]!.percent}
-            window="this week"
-            resets={usageResets(readings, readings[0]!.label)}
+          <SubscriptionUsageCell
+            windows={windows}
+            checkedAt={live.data.usage?.fetchedAt}
+            fallback={codexNoReadingLabel(account)}
           />
         ) : (
           usage
@@ -1235,7 +1267,13 @@ function WorkspaceRow({
       <ListRow
         leading={leading}
         title={title}
-        meta={["Your own subscriptions"]}
+        meta={[
+          workspace.customModels
+            ? workspace.ownSubscriptions === false
+              ? "Custom models"
+              : "Custom models and your own subscriptions"
+            : "Your own subscriptions",
+        ]}
         indicator="open"
         onOpen={onOpen}
       />
@@ -1272,7 +1310,7 @@ function WorkspaceRow({
 }
 
 /**
- * "Default: GPT-6 Astra · Codex", "3 models allowed", what it changed in its
+ * "Default: GPT-6.2 Astra · Codex", "3 models allowed", what it changed in its
  * subscription rules ("Spread Claude work: Off"), or "Uses the defaults".
  */
 function workspaceDifferences(snapshot: WorkspaceModelsSnapshot) {

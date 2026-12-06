@@ -12,8 +12,8 @@ import {
   CapabilityMark,
   CapabilityPage,
   TechnicalDetails,
-} from "@/components/capabilities/capability-page";
-import { humanizeName } from "@/components/capabilities/skill-copy";
+} from "@opengeni/react/ui/capability-page";
+import { humanizeName } from "@opengeni/react/app/lib/skill-names";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
@@ -62,6 +62,12 @@ export type PluginManageActions = {
   busy: boolean;
   /** Why an update can't be reviewed (no retained source URL). */
   updateUnavailableReason?: string;
+  /**
+   * Whether the viewer may remove this plugin: the server's flag (admins
+   * remove any plugin, a member only one they added). Omitted, `canManage`
+   * stands in.
+   */
+  canRemove?: boolean;
 };
 
 export function PluginPage({
@@ -71,6 +77,7 @@ export function PluginPage({
   busy,
   error,
   canManage,
+  cannotConnectHosts,
   connections,
   onInstall,
   onConnect,
@@ -84,6 +91,8 @@ export function PluginPage({
   busy: boolean;
   error: string | null;
   canManage: boolean;
+  /** MCP hosts this deployment cannot start a connection to (no operator OAuth client). */
+  cannotConnectHosts?: ReadonlySet<string> | undefined;
   /** Connected state by MCP endpoint. */
   connections: Record<string, boolean>;
   onInstall?: (() => void) | undefined;
@@ -134,7 +143,9 @@ export function PluginPage({
         {busy ? "Installing…" : "Install plugin"}
       </Button>
     ) : null;
-  const managed = installed && installation && manage && canManage;
+  const canRemove = manage ? (manage.canRemove ?? canManage) : false;
+  const managed = installed && installation && manage && (canManage || canRemove);
+  const askAdmin = installed ? !(manage ? canRemove : canManage) : !canManage;
 
   return (
     <CapabilityPage
@@ -166,16 +177,18 @@ export function PluginPage({
                   )}
                   Check for update
                 </RowButton>
-                <MoreMenu label={`More actions for ${title}`}>
-                  <DropdownMenuItem
-                    variant="destructive"
-                    disabled={manage.busy}
-                    onSelect={manage.onRemove}
-                  >
-                    <TrashIcon />
-                    Remove plugin
-                  </DropdownMenuItem>
-                </MoreMenu>
+                {canRemove ? (
+                  <MoreMenu label={`More actions for ${title}`}>
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={manage.busy}
+                      onSelect={manage.onRemove}
+                    >
+                      <TrashIcon />
+                      Remove plugin
+                    </DropdownMenuItem>
+                  </MoreMenu>
+                ) : null}
               </>
             ) : null}
           </>
@@ -239,9 +252,11 @@ export function PluginPage({
             {`Includes ${joinList(others)}, which Opengeni doesn't run yet.`}
           </p>
         ) : null}
-        {!canManage ? (
+        {askAdmin ? (
           <p className="mt-2 mb-0 text-xs leading-4.5 text-fg-muted">
-            Only workspace admins can install, update and remove plugins.
+            {installed
+              ? "Ask a workspace admin to update or remove this plugin."
+              : "Ask a workspace admin to install this plugin."}
           </p>
         ) : null}
       </DetailSection>
@@ -280,7 +295,9 @@ export function PluginPage({
           <ul className="m-0 list-none divide-y divide-border p-0">
             {servers.map((server) => {
               const connected = Boolean(server.endpoint && connections[server.endpoint]);
-              const unavailable = connected ? null : pluginMcpUnavailableReason(server);
+              const unavailable = connected
+                ? null
+                : pluginMcpUnavailableReason(server, { cannotConnectHosts });
               return (
                 <li
                   key={server.name}

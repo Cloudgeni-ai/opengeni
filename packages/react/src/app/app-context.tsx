@@ -3,9 +3,11 @@
 import type {
   CreateSessionRequest,
   McpConnectionAccountSelection,
+  PersonalGitHubRepositoryAccess,
   PersonalGitHubRepositorySelectionInput,
   SessionEvent,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import { type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { SessionEventsConnectionState } from "../hooks/use-session-events";
 import {
@@ -62,7 +64,7 @@ export type GitHubRefreshOptions = {
 };
 
 export type AppContextValue = {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   clientConfig: ClientConfig;
   authSession: AuthSession | null;
   accessContext: AccessContext;
@@ -76,6 +78,10 @@ export type AppContextValue = {
   /** Creates or joins the one server-side prepare request for the bootstrapped bearer. */
   preparePendingSlackLink: (workspaceId: string) => Promise<SlackUserLinkAccessRequest | null>;
   clearSlackLinkContinuation: () => void;
+  /** The workspace whose Slack link just completed; kept until the link flow is cleared. */
+  slackLinkLinkedWorkspaceId?: string | null | undefined;
+  /** Ends the link flow as linked, keeping that outcome visible across access revalidation. */
+  completeSlackLinkContinuation?: ((workspaceId: string) => void) | undefined;
   accessKeyVersion: number;
   keyAuthRequired: boolean;
   model: string;
@@ -88,6 +94,10 @@ export type AppContextValue = {
   setLatencyMode: Dispatch<SetStateAction<LatencyMode>>;
   inspectorOpen: boolean;
   setInspectorOpen: Dispatch<SetStateAction<boolean>>;
+  /** Something new appeared in the closed workspace panel (a change, a pull
+   *  request or an artifact); the header toggle shows a small dot. */
+  inspectorHint?: boolean | undefined;
+  setInspectorHint?: Dispatch<SetStateAction<boolean>> | undefined;
   session: Session | null;
   setSession: Dispatch<SetStateAction<Session | null>>;
   /** Browser-only ownership of list/point-read channel projections. */
@@ -126,8 +136,6 @@ export type AppContextValue = {
   selectedPersonalGitHubRepoRefs: Record<string, string>;
   setSelectedPersonalGitHubRepoRefs: Dispatch<SetStateAction<Record<string, string>>>;
   personalGitHubAuthority: McpConnectionAccountSelection | null;
-  githubAppOpen: boolean;
-  setGithubAppOpen: Dispatch<SetStateAction<boolean>>;
   githubOrg: string;
   setGithubOrg: Dispatch<SetStateAction<string>>;
   selectedCapabilityToolIds: Set<string>;
@@ -135,7 +143,6 @@ export type AppContextValue = {
   busy: boolean;
   repoBusy: boolean;
   githubAppBusy: boolean;
-  selectedInstallationId: number | null;
   repositoryGroups: RepositoryGroup[];
   toolMcpServers: McpServerOption[];
   /** Capability MCP servers currently enabled as the workspace default. */
@@ -146,6 +153,8 @@ export type AppContextValue = {
   workspaceMcpCatalogLoadedSuccessfully: boolean;
   /** The authoritative workspace catalog, shared by tool policy and timeline presentation. */
   workspaceCapabilityCatalog: CapabilityCatalogItem[];
+  /** Who the organization lets turn integrations on (undefined: members, or not loaded). */
+  workspaceMemberIntegrationSetup?: "members" | "admins" | undefined;
   currentResources: ResourceRef[];
   repositoryValidationError: string | null;
   /**
@@ -224,10 +233,14 @@ export type AppContextValue = {
   connectPersonalGitHub: (workspaceId: string) => Promise<void>;
   reconnectPersonalGitHub: (workspaceId: string) => Promise<void>;
   disconnectPersonalGitHub: (workspaceId: string) => Promise<boolean>;
+  /** `allRepositoriesAccess` turns All my repositories on or off (null); omitted keeps it. */
   savePersonalGitHubRepositories: (
     workspaceId: string,
     repositories: PersonalGitHubRepositorySelectionInput[],
+    allRepositoriesAccess?: PersonalGitHubRepositoryAccess | null,
   ) => Promise<boolean>;
+  /** Find more of the person's repositories on GitHub and add them to the catalog. */
+  searchPersonalGitHubRepositories: (workspaceId: string, query: string) => Promise<void>;
   ensurePersonalGitHubAuthority: (
     workspaceId: string,
   ) => Promise<McpConnectionAccountSelection | null>;
@@ -235,7 +248,12 @@ export type AppContextValue = {
     workspaceId: string,
     repository: PersonalGitHubRepositoryCatalogItem,
   ) => Promise<void>;
-  refreshWorkspaceMcpServers: (workspaceId: string, signal?: AbortSignal) => Promise<void>;
+  /** Re-read the workspace's tools; `reuseRecent` (a first load) may take a read a moment old. */
+  refreshWorkspaceMcpServers: (
+    workspaceId: string,
+    signal?: AbortSignal,
+    options?: { reuseRecent?: boolean | undefined },
+  ) => Promise<void>;
   startGitHubAppManifestFlow: (workspaceId: string) => Promise<void>;
   /** Resolves true when the unlink succeeded; failures self-toast and resolve false. */
   disconnectGitHubInstallation: (workspaceId: string, installationId: number) => Promise<boolean>;
@@ -247,8 +265,8 @@ export type AppContextValue = {
       instructions?: string | undefined;
       /** Installed session-selected Skills to freeze onto this exact session. */
       installedSkillIds?: string[] | undefined;
-      /** Start the chat as a bot: its name, description and avatar, kept live. */
-      bot?: import("./lib/session-create").NewSessionBotProfile | undefined;
+      /** Start the chat with an agent: it follows the agent's Instructions and shows its icon. */
+      agent?: import("./lib/session-create").NewSessionAgent | undefined;
       /** Exact session MCP policy. Omit to use the product UI's workspace selection. */
       sessionTools?: ToolRef[] | undefined;
       newSessionDraftToolPolicy?:

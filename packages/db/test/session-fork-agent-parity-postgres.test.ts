@@ -8,6 +8,8 @@ import {
   createSession,
   ensureManagedAccessForUser,
   forkSessionContent,
+  getSession,
+  readSessionAgentPrompt,
   type DbClient,
 } from "../src/index";
 
@@ -33,6 +35,7 @@ const COPIED = [
   "instructions",
   "policy_role",
   "skills",
+  "skill_set_digest",
   "tools",
   "tool_policy",
   "first_party_mcp_tools",
@@ -51,6 +54,9 @@ const COPIED = [
   "sandbox_os",
   "channel_id",
   "keep_live",
+  "unattended_setting",
+  // Kept as recorded; a fork reads as attended regardless (see the session read).
+  "started_unattended",
   "rig_id",
   "rig_version_id",
   "initial_xai_provider_account_authority_snapshot",
@@ -58,10 +64,26 @@ const COPIED = [
   "max_nested_agent_depth_override",
   "effective_max_nested_agent_depth",
   "nested_agent_depth_policy_source",
-  // The source's creator holds no manual pin here; a manual pin carries over
-  // only to that same person's fork, a policy pin never does.
-  "codex_pinned_credential_id",
-  "codex_pin_source",
+  // The fork's first request repeats the source's history, so it keeps the
+  // source's search-record form (docs/web-search.md).
+  "search_records_as_input",
+  // Likewise its tool block: the fork's requests carry the source's
+  // first-request tools (migration 1513).
+  "first_request_tools_revision",
+  // The agent a chat was started for and the revision in its prompt
+  // (migration 1244, docs/agents.md): a fork is a chat with the same agent.
+  "agent_id",
+  "agent_prompt_revision",
+  // The organization agent version the chat runs, the version whose
+  // Instructions are in its prompt and what the chat changed (migration 1505,
+  // docs/run-lifecycle.md): a fork runs the same organization agent.
+  "agent_version",
+  "agent_prompt_version",
+  "agent_overrides",
+  // The workspace persona pinned in the system prompt (personal instructions
+  // migration): the fork repeats the source's history, whose change notes are
+  // relative to that pin, so it keeps the same prompt.
+  "prompt_workspace_persona",
 ] as const;
 
 const fresh = (value: unknown) => () => value;
@@ -118,6 +140,12 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
     why: "the source creator's credential bindings are stripped",
     expected: ({ source }) => source.resources,
   },
+  // The fork routines start from the source row (migration 1140): a
+  // repository a person removed from the source stays removed in the fork.
+  removed_repositories: {
+    why: "the source's repository removals",
+    expected: ({ source }) => source.removed_repositories,
+  },
   create_idempotency_key: { why: "the source's create request", expected: fresh(null) },
   agent_creation_attempt_id: { why: "the source's create request", expected: fresh(null) },
   imported_archive_import_id: { why: "the source's import", expected: fresh(null) },
@@ -132,6 +160,8 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   site_viewer_principal: { why: "derived for a Site conversation", expected: fresh(null) },
   site_owner_subject_id: { why: "derived for a Site conversation", expected: fresh(null) },
   parent_session_id: { why: "a fork is a root", expected: fresh(null) },
+  waiting_on: { why: "who the source chat waits on is its own state", expected: fresh(null) },
+  links: { why: "the source chat's Linked items stay with it", expected: fresh(null) },
   parent_turn_id: { why: "a fork is a root", expected: fresh(null) },
   root_session_id: { why: "a fork is a root", expected: equalsForkId },
   nested_agent_depth: { why: "a fork is a root", expected: fresh(0) },
@@ -160,7 +190,6 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   active_sandbox_id: { why: "route to its own group sandbox", expected: fresh(null) },
   active_epoch: { why: "its own route fence", expected: fresh(0) },
   working_dir: { why: "follows the route", expected: fresh(null) },
-  codex_last_credential_id: { why: "its own measurements", expected: fresh(null) },
   last_input_tokens: { why: "its own measurements", expected: fresh(null) },
   compact_requested: { why: "its own measurements", expected: fresh(false) },
   // The fork routines start from the source row and clear only the request;
@@ -186,12 +215,17 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   input_wait_until: { why: "its own waits", expected: fresh(null) },
   input_wait_reason: { why: "its own waits", expected: fresh(null) },
   input_wait_set_at: { why: "its own waits", expected: fresh(null) },
+  awaiting_connection_since: { why: "its own connection cards", expected: fresh(null) },
+  awaiting_connection_keys: { why: "its own connection cards", expected: fresh(null) },
   admission_block: { why: "its own admission", expected: fresh(null) },
   content_archive_state: { why: "its own archive", expected: fresh(null) },
   content_archive_started_at: { why: "its own archive", expected: fresh(null) },
   content_archived_at: { why: "its own archive", expected: fresh(null) },
   content_archive: { why: "its own archive", expected: fresh(null) },
   content_archive_purged_at: { why: "its own archive", expected: fresh(null) },
+  content_restore_requested_at: { why: "its own archive", expected: fresh(null) },
+  archived_at: { why: "its own archive", expected: fresh(null) },
+  archive_requested_by: { why: "its own archive", expected: fresh(null) },
   tool_policy_version: { why: "edit counter of this row's policy", expected: fresh(1) },
   variable_set_ids: { why: "retired; only explicit fork runtime", expected: fresh([]) },
   variable_set_id: { why: "retired; only explicit fork runtime", expected: fresh(null) },
@@ -294,7 +328,7 @@ type Org = Awaited<ReturnType<typeof organization>>;
 
 const firstPartyTools: FirstPartyMcpToolName[] = [
   "sessions_list",
-  "session_send_message",
+  "session_queue_message",
   "session_events",
   "knowledge_search",
 ];
@@ -376,7 +410,13 @@ async function configuredSource(org: Org) {
   // Settings changed after creation carry over too.
   await shared.admin`update sessions set keep_live = true, title = 'Release plan',
     title_source = 'user', description = 'Owns the release checklist',
-    avatar = ${shared.admin.json({ kind: "emoji", emoji: "🚀", hue: 210 })}
+    search_records_as_input = true,
+    first_request_tools_revision = 1,
+    agent_id = ${crypto.randomUUID()}, agent_prompt_revision = 1,
+    prompt_workspace_persona = ${shared.admin.json({ identity: "Release bot", template: null })},
+    avatar = ${shared.admin.json({ kind: "emoji", emoji: "🚀", hue: 210 })},
+    awaiting_connection_since = now(),
+    awaiting_connection_keys = array['connection-card:00000000000000aa']
     where id = ${session.id}`;
   return session.id;
 }
@@ -494,6 +534,11 @@ describe("a fork is the same agent as its source", () => {
       "keep_live",
       "instructions",
       "max_nested_agent_depth_override",
+      "search_records_as_input",
+      "first_request_tools_revision",
+      "agent_id",
+      "agent_prompt_revision",
+      "prompt_workspace_persona",
     ]) {
       expect({ column, value: source[column] }).not.toEqual({ column, value: blank[column] });
     }
@@ -560,5 +605,82 @@ describe("a fork is the same agent as its source", () => {
     expect(await mcpServers(fork.sessionId)).toEqual(
       (await mcpServers(sourceId)).filter((server) => server.server_id === "public-docs"),
     );
+  }, 180_000);
+
+  test("a fork of an organization-agent chat runs the same agent version", async () => {
+    const org = await organization();
+    const agentId = crypto.randomUUID();
+    await shared.admin`insert into agents (id, account_id, workspace_id, scope, visibility, name,
+        name_key, origin, current_revision, agent_key, managed_by, published_revision)
+      values (${agentId}, ${org.accountId}, null, 'organization', 'workspace', 'Support',
+        'support', 'app', 2, ${`support-${agentId.slice(0, 8)}`}, 'console', 2)`;
+    for (const version of [1, 2]) {
+      await shared.admin`insert into agent_revisions (agent_id, account_id, workspace_id, revision,
+          name, instructions, config, tool_catalog, source, config_hash)
+        values (${agentId}, ${org.accountId}, null, ${version}, 'Support',
+          ${`Support instructions v${version}.`}, '{}'::jsonb, '{}'::jsonb, 'console',
+          ${`sha256:${String(version).repeat(64)}`})`;
+    }
+    const overrides = { model: { agent: "agent-model", chat: "test-model" } };
+    const source = await createSession(client.db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      initialMessage: "",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: org.owner },
+      subjectId: org.owner,
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      maxNestedAgentDepthOverride: 2,
+      orgAgent: { agentId, version: 2, promptVersion: 1, overrides },
+      mcpServers: [
+        {
+          id: "tickets",
+          name: "Tickets",
+          url: "https://mcp.example.test/tickets",
+          allowedTools: ["search"],
+          timeoutMs: null,
+          cacheToolsList: true,
+        },
+      ],
+    });
+    await completedExchange(org, source.id);
+    const fork = await forkSessionContent(client.db, {
+      sourceWorkspaceId: org.workspaceId,
+      sourceSessionId: source.id,
+      actorSubjectId: org.member,
+      destinationWorkspaceId: org.workspaceId,
+      destinationVisibility: "user_private",
+      workspaceSharedAcknowledged: false,
+      operationKey: `fork-${crypto.randomUUID()}`,
+    });
+    const { fork: row } = await expectSameAgent(org, source.id, fork.sessionId, org.member);
+    expect({
+      agent_id: row.agent_id,
+      agent_version: row.agent_version,
+      agent_prompt_version: row.agent_prompt_version,
+      agent_prompt_revision: row.agent_prompt_revision,
+      agent_overrides: row.agent_overrides,
+    }).toEqual({
+      agent_id: agentId,
+      agent_version: 2,
+      agent_prompt_version: 1,
+      agent_prompt_revision: null,
+      agent_overrides: overrides,
+    });
+    // The agent's tool servers are ordinary session servers: they come along.
+    expect(await mcpServers(fork.sessionId)).toEqual(await mcpServers(source.id));
+    expect((await getSession(client.db, org.workspaceId, fork.sessionId))?.orgAgent).toEqual(
+      (await getSession(client.db, org.workspaceId, source.id))?.orgAgent,
+    );
+    const prompt = await readSessionAgentPrompt(client.db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      sessionId: fork.sessionId,
+    });
+    expect(JSON.stringify(prompt)).toContain("Support instructions v1.");
   }, 180_000);
 });

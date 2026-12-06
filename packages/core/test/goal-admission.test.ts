@@ -68,6 +68,37 @@ test("Resume uses scoped models and the original causal human for admission", as
   );
 });
 
+test("Resume funds the turn like its chat: an API chat's origin reaches admission", async () => {
+  const settings = testSettings();
+  const value = fixture(settings.openaiModel, settings);
+  const sessionId = "33333333-3333-4333-8333-333333333333";
+  const limit = spyOn(db, "checkSessionUsageLimitAdmission").mockResolvedValue({
+    allowed: true,
+    state: null,
+  } as never);
+  const origin = spyOn(db, "readSessionBillingOrigin").mockResolvedValue("api");
+  restores.push(
+    () => limit.mockRestore(),
+    () => origin.mockRestore(),
+  );
+  await assertGoalResumeAllowed(
+    { db: database, settings },
+    {
+      accountId,
+      workspaceId,
+      id: sessionId,
+      model: settings.openaiModel,
+      codexCompactionMode: "portable",
+    },
+    null,
+  );
+  const resolver = value.admission.mock.calls.at(-1)?.[1].billingOrigin;
+  expect(typeof resolver).toBe("function");
+  expect(origin).not.toHaveBeenCalled();
+  expect(await (resolver as () => Promise<string>)()).toBe("api");
+  expect(origin).toHaveBeenCalledWith(database, { accountId, workspaceId, sessionId });
+});
+
 test("Resume uses only promotional credits eligible for the chosen model", async () => {
   const settings = testSettings({
     billingMode: "stripe",
@@ -114,7 +145,14 @@ test("Resume uses only promotional credits eligible for the chosen model", async
     );
     if (model === "gpt-6-luna") await expect(resume).resolves.toBeUndefined();
     else await expect(resume).rejects.toMatchObject({ pausedReason: "credits" });
-    expect(balance).toHaveBeenLastCalledWith(database, accountId, model);
+    expect(balance).toHaveBeenLastCalledWith(
+      database,
+      accountId,
+      model,
+      undefined,
+      undefined,
+      "app",
+    );
   }
 });
 
@@ -139,7 +177,8 @@ test("Resume preserves policy denials instead of choosing a fallback model", asy
 });
 
 test("Resume pauses a credit model when the workspace turned Opengeni credits off", async () => {
-  const value = fixture(testSettings().openaiModel);
+  const settings = testSettings({ usageLimitsMode: "managed" });
+  const value = fixture(settings.openaiModel, settings);
   value.policy.mockResolvedValue({
     allowedProviders: null,
     allowedModels: null,
@@ -147,6 +186,16 @@ test("Resume pauses a credit model when the workspace turned Opengeni credits of
   } as never);
   await expect(value.resume()).rejects.toThrow("Credits are turned off");
   expect(value.admission).not.toHaveBeenCalled();
+});
+
+test("Resume ignores the credit switch where the deployment bills no credits", async () => {
+  const value = fixture(testSettings({ billingMode: "disabled" }).openaiModel);
+  value.policy.mockResolvedValue({
+    allowedProviders: null,
+    allowedModels: null,
+    allowCreditModels: false,
+  } as never);
+  await expect(value.resume()).resolves.toBeUndefined();
 });
 
 test("Resume keeps a subscription model running when Opengeni credits are off", async () => {
@@ -187,6 +236,7 @@ test("a host funding denial is neutral about the host's private balance and poli
 
 for (const [denial, pausedReason, message] of [
   ["insufficient_credits", "credits", "Insufficient workspace credits"],
+  ["api_credits_required", "credits", "API usage uses credits, not your plan credit."],
   ["allowance_exhausted", "allowance", "Usage allowance exhausted"],
   ["monthly_model_cost_limit", "budget", "spending limit reached"],
   ["monthly_agent_run_limit", "usage_limit", "agent run limit reached"],

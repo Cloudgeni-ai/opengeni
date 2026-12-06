@@ -1,4 +1,5 @@
 import { createAzureLiveTransportStarter } from "./azure-live-transport";
+import { defaultRealtimeRemoteAudio } from "./codex-realtime";
 /**
  * Public, provider-neutral realtime browser SDK.
  *
@@ -88,9 +89,10 @@ export function createSessionRealtimeController(
     ...(transport === "azure-live"
       ? {
           startTransport: createAzureLiveTransportStarter({
-            remoteAudio: options.remoteAudio,
+            remoteAudio: options.remoteAudio ?? defaultRealtimeRemoteAudio(),
             createPeerConnection: options.createPeerConnection,
           }),
+          prepareWebrtc: true,
         }
       : transport === "codex"
         ? {}
@@ -122,8 +124,10 @@ export type {
 
 export {
   CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
+  codexRealtimeFailureCode,
   projectSessionRealtimeLifecycle,
 } from "./codex-realtime-controller";
+export type { CodexRealtimeFailureCode } from "./codex-realtime-controller";
 export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
 export { isSessionRealtimeModel, SESSION_REALTIME_MODELS } from "./codex-realtime-lifecycle";
 

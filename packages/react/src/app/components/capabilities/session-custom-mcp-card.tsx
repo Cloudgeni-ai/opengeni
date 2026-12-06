@@ -2,19 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthNeededItem } from "../../../timeline";
 import { useAppContext } from "../../app-context";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
-import { hasWorkspacePermission } from "../../lib/permissions";
+import { canAddWorkspaceIntegrations, hasWorkspacePermission } from "../../lib/permissions";
 import { Button } from "../../../ui/button";
 import { Input } from "../../../ui/input";
 import { Label } from "../../../ui/label";
 import { SessionCapabilityFrame } from "../../../components/session-capability-frame";
 import { PreparedMcpSetupCard } from "./prepared-mcp-setup-card";
+import { bundledServiceLogo } from "../../../connection-service-presentation";
+import {
+  MICROSOFT_DYNAMICS_CONNECTION_NAME,
+  microsoftDynamicsProductForMcpUrl,
+} from "@opengeni/contracts/microsoft-dynamics";
 
 type Props = {
   item: AuthNeededItem;
   workspaceId: string;
   sessionId: string;
   onConfigured?: (() => Promise<void>) | undefined;
-  onRegistered: (id: string, restoreFocus: boolean) => void;
+  onRegistered: (id: string, restoreFocus: boolean, openSetup?: boolean) => void;
 };
 
 /** A proposed URL is untrusted display data until the human submits this form.
@@ -28,13 +33,114 @@ export function SessionCustomMcpCard(props: Props) {
         {...props}
         client={context.client}
         actorId={context.accessContext?.subjectId ?? ""}
-        canConfigure={
-          hasWorkspacePermission(context.accessContext, props.workspaceId, "connections:write") &&
-          hasWorkspacePermission(context.accessContext, props.workspaceId, "capabilities:manage")
-        }
+        canConfigure={hasWorkspacePermission(
+          context.accessContext,
+          props.workspaceId,
+          "connections:write",
+        )}
       />
     );
+  if (microsoftDynamicsProductForMcpUrl(props.item.setupRequest!.endpointUrl))
+    return <MicrosoftDynamicsCard {...props} />;
   return <LegacyCustomMcpCard {...props} />;
+}
+
+/**
+ * A Microsoft Dynamics environment the person named: it is Microsoft's own
+ * service with a reviewed sign-in, so there is no server to review. Connect
+ * adds the environment and opens its sign-in at once.
+ */
+function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
+  const context = useAppContext();
+  const proposal = item.setupRequest!;
+  const endpointUrl = proposal.endpointUrl;
+  const host = new URL(endpointUrl).hostname;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canManage = canAddWorkspaceIntegrations(
+    context.accessContext,
+    workspaceId,
+    context.workspaceMemberIntegrationSetup,
+  );
+  const existing = async () =>
+    (await context.client.listCapabilities(workspaceId)).items.find(
+      (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
+    );
+  useEffect(() => {
+    let active = true;
+    // Once added, this card is the environment's ordinary connection card.
+    void context.client
+      .listCapabilities(workspaceId)
+      .then((catalog) => {
+        const found = catalog.items.find(
+          (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
+        );
+        if (active && found) onRegistered(found.id, false);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [context.client, workspaceId, endpointUrl, onRegistered]);
+
+  async function connect() {
+    if (busy || !canManage) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const found = await existing();
+      const id =
+        found?.id ??
+        (
+          await context.client.createCapability(workspaceId, {
+            kind: "mcp",
+            source: "manual",
+            name: MICROSOFT_DYNAMICS_CONNECTION_NAME,
+            endpointUrl,
+          })
+        ).id;
+      // The chat reads the new entry from the workspace catalog: reload it
+      // first, so the card that follows is the environment's sign-in.
+      await context.refreshWorkspaceMcpServers(workspaceId).catch(() => undefined);
+      onRegistered(id, false, true);
+    } catch (failure) {
+      // A lost response may still have added it: look again before retrying.
+      const found = await existing().catch(() => undefined);
+      if (found) {
+        await context.refreshWorkspaceMcpServers(workspaceId).catch(() => undefined);
+        onRegistered(found.id, false, true);
+        return;
+      }
+      setError(`Couldn't connect. ${userErrorText(failure)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SessionCapabilityFrame
+      name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
+      subtitle={host}
+      logo={bundledServiceLogo({ id: "", mcpUrl: endpointUrl })}
+      typeLabel=""
+      description={error ?? proposal.rationale}
+      clampDescription={!error}
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel={`Connect ${MICROSOFT_DYNAMICS_CONNECTION_NAME}`}
+      opensDialog={false}
+      note="Sign in with your Microsoft work account."
+      onOpen={() => void connect()}
+      onClose={() => undefined}
+      busy={busy}
+      actionUnavailable={
+        canManage
+          ? undefined
+          : `Ask a workspace admin to add ${MICROSOFT_DYNAMICS_CONNECTION_NAME}. Then you can sign in here.`
+      }
+    />
+  );
 }
 
 function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
@@ -52,7 +158,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   useEffect(() => {
     let active = true;
     // Read-only lookup lets anyone return to the existing connection card after
-    // an admin adds the server; only a human with manage permission may create it.
+    // someone adds the server; only a human who may add integrations creates it.
     void context.client
       .listCapabilities(workspaceId)
       .then((catalog) => {
@@ -73,10 +179,10 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
       active = false;
     };
   }, [context.client, workspaceId, proposal.endpointUrl, onRegistered]);
-  const canManage = hasWorkspacePermission(
+  const canManage = canAddWorkspaceIntegrations(
     context.accessContext,
     workspaceId,
-    "capabilities:manage",
+    context.workspaceMemberIntegrationSetup,
   );
   const validUrl = (() => {
     try {
@@ -203,7 +309,8 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
         </div>
         {!canManage ? (
           <p role="status" className="text-sm text-fg-muted">
-            A workspace admin needs to add this server. You can share its URL with them.
+            Someone who can add connections here needs to add this server. You can share its URL
+            with them.
           </p>
         ) : null}
         {error ? (

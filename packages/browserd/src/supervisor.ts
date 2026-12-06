@@ -1,4 +1,5 @@
 import { EphemeralChromiumContextPool } from "./chromium-context-pool";
+import { discardBrowserCaches, sweepStoppedBrowserCaches } from "./browser-cache";
 import { UnsettledCleanupError } from "./cleanup-error";
 import { restoredTabUrl } from "./restored-tab-url";
 import { selectManagedChromiumExecutable, type VerifiedHeadlessShell } from "./headless-shell";
@@ -25,6 +26,8 @@ import type {
   BrowserWorkspaceFileStageRequest,
   BrowserWorkspaceFileStageResponse,
   BrowserDownloadExportRequest as BrowserDownloadExportRequestValue,
+  BrowserDownloadUploadRequest as BrowserDownloadUploadRequestValue,
+  BrowserDownloadUploadStatus as BrowserDownloadUploadStatusValue,
   BrowserDownloadExportReceipt as BrowserDownloadExportReceiptValue,
   BrowserExternalAuthResult as BrowserExternalAuthResultValue,
 } from "@opengeni/contracts";
@@ -33,6 +36,7 @@ import {
   BROWSER_PROFILE_ARTIFACT_FORMAT,
   BROWSER_WAIT_HOLD_MAX_MS,
   BrowserDownloadExportRequest,
+  BrowserDownloadUploadRequest,
   BrowserRevisionMaterialization as BrowserRevisionMaterializationSchema,
   NetworkRouteConsistency,
   type NetworkRouteConsistency as NetworkRouteConsistencyValue,
@@ -41,6 +45,7 @@ import {
   BrowserInteractionController,
   InteractionControllerError,
   InteractionDefiniteDriverError,
+  type BrowserControllerActionReceipt,
   type BrowserInteractionAuthority,
   type BrowserInteractionDriver,
 } from "@opengeni/interaction";
@@ -62,6 +67,7 @@ import {
 import { CdpConnection } from "./cdp";
 import {
   AgentBrowserDriver,
+  type BrowserFrameStreamHealth,
   type BrowserRuntimeSnapshot,
   type BrowserTabNavigationOptions,
 } from "./cdp-driver";
@@ -93,6 +99,7 @@ import {
   inspectOwnedManagedBrowserProcess,
   stopEndedManagedBrowserProcess,
   assertManagedBrowserProfileUnused,
+  managedProfileUseInventory,
   type OwnedManagedBrowserProcess,
 } from "./runner";
 import {
@@ -102,8 +109,10 @@ import {
   assertDirectory,
   assertWorkingRuntimeReceipt,
   boundedFailureCode,
+  currentBootId,
   isAbandonedLaunchReceipt,
   isInterruptedLaunchReceipt,
+  sameRecordedProfile,
   unavailable as workingRuntimeUnavailable,
   BrowserWorkingRuntimeUnavailableError,
   type BrowserWorkingRuntimeAuthority,
@@ -366,6 +375,8 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
   /** Keeps the browser's windows presented until the returned release is
    * called (drivers that park idle windows). */
   acquirePresence?(): Promise<() => void>;
+  /** How this browser's live frame streams are doing (drivers that stream). */
+  frameStreamHealth?(): BrowserFrameStreamHealth;
   /** Change-driven JPEG frames of one tab, for recordings. */
   recordFrames?(
     targetId: string,
@@ -380,6 +391,11 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
    * failure. Managed Chromium implements it; unsupported providers fail
    * honestly without implicit recovery. */
   isAvailable?(): Promise<boolean>;
+  /** Whether the browser process answered a bounded browser-level probe
+   * ("connected"), its connection is gone ("lost"), or it did not answer in
+   * time ("unresponsive"). A busy page or a stuck renderer does not stop the
+   * browser process from answering; preferred over isAvailable when present. */
+  connectionState?(): Promise<"connected" | "lost" | "unresponsive">;
   isTerminal?(): boolean;
   /** When the most recent JavaScript dialog still waiting for an answer in
    * one of its tabs opened (epoch milliseconds), or null when none is.
@@ -394,6 +410,9 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
    * reopened tab keeps its earlier ID, and calls naming an earlier tab that
    * did not reopen say why it is gone. */
   noteRelaunchedTabs?(relaunched: BrowserRelaunchedTabs): void;
+  /** These tabs are ones the browser reopened from its last session; one it
+   * has not loaded yet loads on first use instead of counting as crashed. */
+  noteRestoredTargets?(targetIds: readonly string[]): void;
   /** The plain notice that a relaunch reloaded this tab's page, for the
    * first result about it that reaches the caller; null when there is none
    * or it was already given. */
@@ -409,8 +428,10 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
   adoptedTabIds?(): BrowserTabIdPair[];
   /** Ends this runtime's hold on the browser. In the person's own browser
    * (attached Chrome) it also closes the tabs the session opened and left
-   * blank, and releases Chrome's debugger, however the runtime goes away. */
-  close(): Promise<void>;
+   * blank, and releases Chrome's debugger, however the runtime goes away.
+   * `hung`: the browser process stopped answering, so ending it skips every
+   * step that waits for its answer and stops the process. */
+  close(options?: { hung?: boolean }): Promise<void>;
 };
 
 export type BrowserSupervisorDriverContext = BrowserSessionReference & {
@@ -487,6 +508,11 @@ export type BrowserSupervisorOptions = {
   idleReleaseMs?: number;
   /** Clock for idle release; tests advance it. */
   now?: () => number;
+  /** How many browser-level probes in a row must go unanswered, this far
+   * apart, before a browser counts as hung and is restarted; tests shorten
+   * them (defaults: 5 probes, 4 s apart, each waiting 2 s, about 30 s). */
+  hungBrowserProbes?: number;
+  hungBrowserProbeIntervalMs?: number;
   /** Opens a bridge to an attached Chrome profile; tests substitute a
    * fixture browser. */
   connectAttachedBridge?: AttachedBrowserBridgeConnector;
@@ -497,6 +523,14 @@ export type BrowserSupervisorOptions = {
  * so an idle browser costs no memory or CPU while waiting. */
 export const BROWSER_IDLE_RELEASE_MS = 10 * 60_000;
 const IDLE_RELEASE_SWEEP_MS = 60_000;
+/** A browser whose own process leaves this many browser-level probes in a row
+ * unanswered, this far apart, is hung (about 30 s of silence with each probe's
+ * 2 s wait). A busy or stuck page does not stop the browser process from
+ * answering, so this only catches a browser that can no longer serve any call. */
+const HUNG_BROWSER_PROBES = 5;
+const HUNG_BROWSER_PROBE_INTERVAL_MS = 4_000;
+
+type BrowserProcessState = "connected" | "lost" | "hung";
 /** How long a handed-off browser gets to save its session and exit after a
  * close request before it is stopped by signal. */
 const HANDED_OFF_CLOSE_TIMEOUT_MS = 10_000;
@@ -526,6 +560,8 @@ type Runtime = {
   /** The runtime continued a session that had no tab left, so it has none. */
   startedWithoutTab: boolean;
   recovery: Promise<void> | null;
+  /** A running check of whether the browser process hung; see browserProcessState. */
+  hangCheck: Promise<BrowserProcessState> | null;
   externalAuthTail: Promise<void> | null;
   /** Outstanding uses that keep the browser's windows presented. Each is
    * bound to the current driver and moves to its replacement on recovery. */
@@ -580,7 +616,7 @@ export class BrowserSupervisor {
     artifactPath: string,
     authority: BrowserStateUploadAuthority,
   ) => Promise<void>;
-  private readonly uploadDownload: typeof uploadBrowserDownload;
+  private readonly uploadFile: typeof uploadBrowserDownload;
   private readonly inspectOwnedProcess: typeof inspectOwnedManagedBrowserProcess;
   private readonly stopEndedProcess: typeof stopEndedManagedBrowserProcess;
   private readonly assertProfileUnused: typeof assertManagedBrowserProfileUnused;
@@ -605,6 +641,8 @@ export class BrowserSupervisor {
   private readonly recoveryTransportsUncertain = new Set<string>();
   private readonly idleReleaseMs: number;
   private readonly now: () => number;
+  private readonly hungBrowserProbes: number;
+  private readonly hungBrowserProbeIntervalMs: number;
   private idleReleaseTimer: ReturnType<typeof setInterval> | null = null;
   /** Browsers an earlier controller handed off that this one is stopping. */
   private readonly releasingDetached = new Map<string, Promise<unknown>>();
@@ -617,6 +655,7 @@ export class BrowserSupervisor {
   private detachedWaiting = 0;
   private detachedSweep: Promise<string[]> | null = null;
   private attachedSweep: Promise<string[]> | null = null;
+  private cacheSweep: Promise<string[]> | null = null;
   private readonly connectAttachedBridge: AttachedBrowserBridgeConnector;
   /** Sessions whose failed attached cleanup was already reported. */
   private readonly attachedLeftoverWarnings = new Set<string>();
@@ -643,13 +682,18 @@ export class BrowserSupervisor {
               this.connectAttachedBridge,
             )));
     this.uploadArtifact = options.uploadArtifact ?? uploadBrowserStateArtifact;
-    this.uploadDownload = options.uploadDownload ?? uploadBrowserDownload;
+    this.uploadFile = options.uploadDownload ?? uploadBrowserDownload;
     this.inspectOwnedProcess = options.inspectOwnedProcess ?? inspectOwnedManagedBrowserProcess;
     this.stopEndedProcess = options.stopEndedProcess ?? stopEndedManagedBrowserProcess;
     this.assertProfileUnused = options.assertProfileUnused ?? assertManagedBrowserProfileUnused;
     this.afterAdoptionPhase = options.afterAdoptionPhase;
     this.afterWorkingDirectoryClaim = options.afterWorkingDirectoryClaim;
     this.now = options.now ?? Date.now;
+    this.hungBrowserProbes = Math.max(1, options.hungBrowserProbes ?? HUNG_BROWSER_PROBES);
+    this.hungBrowserProbeIntervalMs = Math.max(
+      0,
+      options.hungBrowserProbeIntervalMs ?? HUNG_BROWSER_PROBE_INTERVAL_MS,
+    );
     this.idleReleaseMs = options.idleReleaseMs ?? BROWSER_IDLE_RELEASE_MS;
     if (this.idleReleaseMs > 0) {
       this.idleReleaseTimer = setInterval(
@@ -752,6 +796,53 @@ export class BrowserSupervisor {
       this.attachedSweep = null;
     });
     return await this.attachedSweep;
+  }
+
+  /**
+   * Drops what stopped browsers no longer need. Every session directory
+   * whose browser is not running loses its disposable caches; its profile
+   * state, journals and downloads stay for a later resume. Caches that
+   * sessions which already ended left under ~/.cache (Linux launches before
+   * the cache directory was named) are removed. Sessions this controller
+   * holds or acts on, and profiles a running browser uses, are left alone.
+   * Runs at startup; ending or stopping a browser later removes its caches
+   * as it goes. Returns the session ids whose caches were removed.
+   */
+  async releaseStoppedBrowserCaches(): Promise<string[]> {
+    if (this.closed) return [];
+    this.cacheSweep ??= sweepStoppedBrowserCaches({
+      sessionsDirectory: join(this.rootDirectory, "sessions"),
+      busy: (browserSessionId) =>
+        this.sessions.has(browserSessionId) ||
+        this.creating.has(browserSessionId) ||
+        this.ending.has(browserSessionId) ||
+        this.adopting.has(browserSessionId) ||
+        this.endingWorkingCopies.has(browserSessionId) ||
+        this.releasingDetached.has(browserSessionId),
+      profileInUse: managedProfileUseInventory,
+      stopped: () => this.closed,
+    })
+      .catch((error: unknown) => {
+        console.warn("browserd.cache_sweep_failed", { error: errorMessage(error) });
+        return [];
+      })
+      .finally(() => {
+        this.cacheSweep = null;
+      });
+    return await this.cacheSweep;
+  }
+
+  /** The browser on this session's profile has stopped: its caches go.
+   * Best effort, since they never decide anything a later resume needs. */
+  private async discardStoppedBrowserCaches(sessionDirectory: string): Promise<void> {
+    try {
+      await discardBrowserCaches(sessionDirectory);
+    } catch (error) {
+      console.warn("browserd.cache_discard_failed", {
+        sessionDirectory,
+        error: errorMessage(error),
+      });
+    }
   }
 
   private async sweepAttachedLeftovers(): Promise<string[]> {
@@ -874,6 +965,7 @@ export class BrowserSupervisor {
         if (record.process.profileDirectory === profileDirectory) {
           await this.closeHandedOffBrowser(record.process);
           await this.stopEndedProcess(profileDirectory, record.process);
+          await this.discardStoppedBrowserCaches(sessionDirectory);
         }
         await removeDetachedBrowserRecord(sessionDirectory);
       })();
@@ -976,6 +1068,7 @@ export class BrowserSupervisor {
             terminate: async () => {
               await runner.terminate();
               await rm(poolDirectory, { recursive: true, force: true });
+              await this.discardStoppedBrowserCaches(poolDirectory);
             },
           };
         },
@@ -1016,6 +1109,9 @@ export class BrowserSupervisor {
       // ended serve nothing and never exit on their own. Startup must not
       // fail because one of them could not be stopped.
       await reapOrphanedAgentBrowserDaemons(supervisor.rootDirectory).catch(() => 0);
+      // Caches of browsers that are no longer running, including those of
+      // sessions that ended before launches kept caches in the session.
+      void supervisor.releaseStoppedBrowserCaches();
     }
     // Browsers an earlier controller handed off and nobody used since are
     // stopped now rather than at the first sweep; recent ones are counted so
@@ -1325,8 +1421,10 @@ export class BrowserSupervisor {
       receipt !== null && JSON.stringify(receipt.authority) === JSON.stringify(input.authority);
     const identityMatches =
       receipt !== null &&
-      receipt.profile.device === profile.device &&
-      receipt.profile.inode === profile.inode;
+      sameRecordedProfile(receipt, profile, {
+        profileDirectory,
+        bootId: await currentBootId(),
+      });
     const refusal: BrowserWorkingCopyRefusal | null = !receipt
       ? "receipt_not_adoptable"
       : !adoptableSourceReceipt(receipt) ||
@@ -1527,6 +1625,7 @@ export class BrowserSupervisor {
       this.detachedWaiting === 0 &&
       this.detachedSweep === null &&
       this.attachedSweep === null &&
+      this.cacheSweep === null &&
       this.isIdle()
     );
   }
@@ -1652,7 +1751,7 @@ export class BrowserSupervisor {
   async action(
     command: BrowserActionCommand,
     options: BrowserObservationNoticeOptions = {},
-  ): Promise<BrowserActionReceipt> {
+  ): Promise<BrowserControllerActionReceipt> {
     const runtime = this.requireActive({
       browserSessionId: command.browserSessionId,
       controllerGeneration: command.controllerGeneration,
@@ -1664,7 +1763,13 @@ export class BrowserSupervisor {
       ? { ...ran, observation: this.reported(runtime, ran.observation, options) }
       : ran;
     if (receipt.observation) this.rememberObservation(runtime, receipt.observation);
-    if (receipt.error?.code === "controller_lost" || receipt.error?.code === "driver_failed") {
+    if (
+      receipt.error?.code === "controller_lost" ||
+      receipt.error?.code === "driver_failed" ||
+      // A tab that stopped answering may be a stuck page (left alone) or a
+      // hung browser process (restarted); the probe tells them apart.
+      receipt.error?.code === "tab_not_responding"
+    ) {
       await this.recoverIfUnavailable(runtime).catch(() => false);
     }
     if (
@@ -1756,6 +1861,13 @@ export class BrowserSupervisor {
     }
   }
 
+  /** How the session's live frame streams are doing; null when its driver
+   * does not stream frames. Reads controller state only, never the page. */
+  frameStreamHealth(reference: BrowserSessionReference): BrowserFrameStreamHealth | null {
+    const runtime = this.requireActive(reference);
+    return runtime.driver.frameStreamHealth?.() ?? null;
+  }
+
   async debug(
     reference: BrowserSessionReference,
     targetId: string,
@@ -1822,7 +1934,26 @@ export class BrowserSupervisor {
         "browser placement cannot publish device-local downloads",
       );
     }
-    return await store.export(request, this.uploadDownload);
+    return await store.export(request, this.uploadFile);
+  }
+
+  async uploadDownload(
+    reference: BrowserSessionReference,
+    requestInput: BrowserDownloadUploadRequestValue,
+  ): Promise<BrowserDownloadUploadStatusValue> {
+    const { waitMs, ...request } = BrowserDownloadUploadRequest.parse(requestInput);
+    const store = this.requireActive(reference).downloadStore;
+    if (!store) {
+      throw new InteractionControllerError(
+        "unsupported",
+        "browser placement cannot publish device-local downloads",
+      );
+    }
+    return {
+      operationId: request.operationId,
+      downloadId: request.downloadId,
+      receipt: await store.upload(request, this.uploadFile, waitMs),
+    };
   }
 
   /** Starts recording the session's tab; the recording follows the agent to
@@ -1917,7 +2048,7 @@ export class BrowserSupervisor {
     return recording.transferTo(
       target.toString(),
       async () => {
-        await this.uploadDownload(bundle.path, upload, {
+        await this.uploadFile(bundle.path, upload, {
           sizeBytes: bundle.sizeBytes,
           sha256: bundle.sha256,
         });
@@ -2164,6 +2295,7 @@ export class BrowserSupervisor {
 
   private async performClose(): Promise<void> {
     await this.attachedSweep?.catch(() => undefined);
+    await this.cacheSweep?.catch(() => undefined);
     await Promise.allSettled([...this.creationRequests]);
     await Promise.allSettled([...this.creating.values()]);
     // A browser already unused for the idle release time is stopped, not
@@ -2245,6 +2377,8 @@ export class BrowserSupervisor {
         const profile = await assertDirectory(profileDirectory).catch(() => {
           throw workingRuntimeUnavailable("working_copy_invalid");
         });
+        // Lets the same directory through after a reboot renumbered its device.
+        const restart = { profileDirectory, bootId: await currentBootId() };
         const reader = await SqliteBrowserWorkingRuntimeJournal.open(
           { ...options, sessionDirectory },
           true,
@@ -2262,8 +2396,7 @@ export class BrowserSupervisor {
           receipt &&
           JSON.stringify(receipt.authority) === JSON.stringify(options.workingRuntimeAuthority) &&
           receipt.launchDigest === workingLaunchDigest(options) &&
-          receipt.profile.device === profile.device &&
-          receipt.profile.inode === profile.inode
+          sameRecordedProfile(receipt, profile, restart)
         ) {
           // An earlier recovery of this browser was cut short, by a controller
           // restart or a failure whose cleanup could not reinstate it. The
@@ -2271,7 +2404,13 @@ export class BrowserSupervisor {
           // the same live process, or provably gone with no process using the
           // profile; an adopted copy whose browser is gone is resettled to its
           // copy below instead. A transport this controller could not detach
-          // keeps the browser refused: another reattach would share it.
+          // keeps the browser refused: another reattach would share it. A
+          // shutdown suspension cut short (the browser was killed while the
+          // controller stopped) is completed only once that browser is
+          // provably gone and no process uses the profile, so the profile is
+          // relaunched as after an idle release; a browser that may still be
+          // live stays refused, since the stopped controller's transport may
+          // still hold it.
           if (this.recoveryTransportsUncertain.has(options.browserSessionId))
             throw workingRuntimeUnavailable("process_state_unknown");
           const recorded =
@@ -2285,7 +2424,11 @@ export class BrowserSupervisor {
             await this.assertProfileUnused(profileDirectory).catch(() => {
               throw workingRuntimeUnavailable("process_state_unknown");
             });
-          if (state === "live" || !receipt.adoption) {
+          const admitted =
+            interruptedRecovery.kind === "suspending"
+              ? state === "exited"
+              : state === "live" || !receipt.adoption;
+          if (admitted) {
             const writer = await SqliteBrowserWorkingRuntimeJournal.open({
               ...options,
               sessionDirectory,
@@ -2301,8 +2444,7 @@ export class BrowserSupervisor {
           adoptedCopyNeedsResettle(receipt) &&
           JSON.stringify(receipt.authority) === JSON.stringify(options.workingRuntimeAuthority) &&
           receipt.launchDigest === workingLaunchDigest(options) &&
-          receipt.profile.device === profile.device &&
-          receipt.profile.inode === profile.inode
+          sameRecordedProfile(receipt, profile, restart)
         ) {
           // A launch from an adopted copy was cut short by a controller
           // restart. Once no process provably uses the profile, the same
@@ -2326,6 +2468,7 @@ export class BrowserSupervisor {
           options.workingRuntimeAuthority!,
           workingLaunchDigest(options),
           profile,
+          restart,
         );
         if (receipt.process.profileDirectory !== resolve(profileDirectory))
           throw workingRuntimeUnavailable("profile_identity_changed");
@@ -2557,6 +2700,7 @@ export class BrowserSupervisor {
         creationObservation: null,
         startedWithoutTab: false,
         recovery: null,
+        hangCheck: null,
         presence: new Set(),
         recording: null,
         lastUsedAt: this.now(),
@@ -2925,7 +3069,7 @@ export class BrowserSupervisor {
   private async restartRuntime(
     runtime: Runtime,
     snapshot: BrowserRuntimeSnapshot,
-    reason: Extract<BrowserRelaunchReason, "browser_lost" | "state_capture">,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung" | "state_capture">,
   ): Promise<void> {
     delete runtime.driverContext.recoverOwnedProcess;
     delete runtime.driverContext.allowOwnedProcessLaunch;
@@ -3109,23 +3253,58 @@ export class BrowserSupervisor {
       runtime.options.transport.kind === "attached_chrome" ||
       (runtime.options.transport.kind === "managed" &&
         runtime.options.transport.ephemeralPartition) ||
-      !runtime.driver.isAvailable
+      (!runtime.driver.isAvailable && !runtime.driver.connectionState)
     )
       return false;
-    if (await runtime.driver.isAvailable()) return false;
+    const state = await this.browserProcessState(runtime);
+    if (state === "connected") return false;
     if (runtime.driver.requiresExplicitProfileRestore) {
       throw new InteractionControllerError(
         "resource_unavailable",
         "Headless shell lost its live identity; restore saved browser state or create a new browser session",
       );
     }
-    await this.recoverRuntimeAfterLoss(runtime);
+    await this.recoverRuntimeAfterLoss(runtime, state === "hung" ? "browser_hung" : "browser_lost");
     return true;
   }
 
-  private async recoverRuntimeAfterLoss(runtime: Runtime): Promise<void> {
+  /**
+   * Whether the browser process still serves calls. A command deadline alone
+   * proves nothing: a busy page or a stuck renderer leaves the browser process
+   * answering browser-level probes, and replacing a live browser would lose
+   * page state a relaunch can't restore. A process that leaves several probes
+   * in a row unanswered, about 30 s of silence, can serve no call at all (its
+   * main thread is blocked), so it is hung and only a restart helps. Callers
+   * that fail at the same time share one check.
+   */
+  private async browserProcessState(runtime: Runtime): Promise<BrowserProcessState> {
+    const driver = runtime.driver;
+    if (!driver.connectionState) return (await driver.isAvailable!()) ? "connected" : "lost";
+    if (runtime.hangCheck) return await runtime.hangCheck;
+    const check = (async (): Promise<BrowserProcessState> => {
+      for (let probe = 1; ; probe += 1) {
+        const state = await driver.connectionState!();
+        if (state !== "unresponsive") return state;
+        // Recovery already replaced this browser.
+        if (runtime.driver !== driver) return "connected";
+        if (probe >= this.hungBrowserProbes) return "hung";
+        if (this.hungBrowserProbeIntervalMs > 0) await Bun.sleep(this.hungBrowserProbeIntervalMs);
+      }
+    })();
+    runtime.hangCheck = check;
+    try {
+      return await check;
+    } finally {
+      if (runtime.hangCheck === check) runtime.hangCheck = null;
+    }
+  }
+
+  private async recoverRuntimeAfterLoss(
+    runtime: Runtime,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung">,
+  ): Promise<void> {
     if (runtime.recovery) return await runtime.recovery;
-    const recovery = this.performRuntimeRecovery(runtime);
+    const recovery = this.performRuntimeRecovery(runtime, reason);
     runtime.recovery = recovery;
     try {
       await recovery;
@@ -3134,7 +3313,10 @@ export class BrowserSupervisor {
     }
   }
 
-  private async performRuntimeRecovery(runtime: Runtime): Promise<void> {
+  private async performRuntimeRecovery(
+    runtime: Runtime,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung">,
+  ): Promise<void> {
     if (runtime.lifecycle !== "active") {
       throw new InteractionControllerError(
         "resource_unavailable",
@@ -3146,11 +3328,15 @@ export class BrowserSupervisor {
     const previousDriver = runtime.driver;
     const snapshot = runtime.lastSnapshot;
     try {
+      // A hung browser answers nothing, so calls still waiting on it would
+      // hold recovery until each one's deadline: stop it first, which fails
+      // them at once.
+      if (reason === "browser_hung") await previousDriver.close({ hung: true });
       await runtime.controller.waitForIdle();
       await runtime.downloadStore?.interruptInProgress("browser_restarted");
       this.retireWorkingRuntime(runtime);
-      await previousDriver.close();
-      await this.restartRuntime(runtime, snapshot, "browser_lost");
+      if (reason !== "browser_hung") await previousDriver.close();
+      await this.restartRuntime(runtime, snapshot, reason);
       runtime.lifecycle = "active";
     } catch (error) {
       // Keep the binding addressable so a later request can retry recovery;
@@ -3356,8 +3542,8 @@ export class BrowserSupervisor {
       abandoned = false;
     }
     if (!abandoned) throw workingRuntimeUnavailable();
-    if (!removeState) return;
-    await rm(sessionDirectory, { recursive: true, force: true });
+    if (removeState) await rm(sessionDirectory, { recursive: true, force: true });
+    await this.discardStoppedBrowserCaches(sessionDirectory);
   }
 
   /** An explicit end of a session this controller no longer holds in memory
@@ -3405,6 +3591,8 @@ export class BrowserSupervisor {
       journal.close();
     }
     if (removeState) await rm(sessionDirectory, { recursive: true, force: true });
+    // Its browser was stopped above; a kept profile keeps only its state.
+    await this.discardStoppedBrowserCaches(sessionDirectory);
   }
 
   /** Move an interrupted launch of this exact generation out of the session's
@@ -3464,6 +3652,9 @@ export class BrowserSupervisor {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     await rename(sessionDirectory, target);
+    // The set-aside directory stays byte for byte; only the ~/.cache
+    // counterpart of the now empty session path goes.
+    await this.discardStoppedBrowserCaches(sessionDirectory);
   }
 
   private retireWorkingRuntime(runtime: Runtime) {
@@ -3758,6 +3949,12 @@ export class BrowserSupervisor {
       } catch (error) {
         failures.push(error);
       }
+    }
+    // A browser that stopped needs no caches, whether its session is removed
+    // or kept for a later resume. One handed off to the next controller keeps
+    // running and keeps them.
+    if (driverClosed && !keepBrowserRunning) {
+      await this.discardStoppedBrowserCaches(runtime.sessionDirectory);
     }
     if (failures.length > 0) {
       throw new AggregateError(failures, "browser session cleanup did not complete cleanly");
@@ -4798,6 +4995,8 @@ function assertRestoredManifestAuthority(
   }
   const platform = browserRuntimePlatform();
   const architecture = browserRuntimeArchitecture();
+  // Its cookies and saved passwords are encrypted for the operating system
+  // that saved them, so the profile opens only where the same one runs.
   if (
     !platform ||
     !architecture ||
@@ -4805,23 +5004,69 @@ function assertRestoredManifestAuthority(
     manifest.architecture !== architecture ||
     manifest.profileCrypto !== browserProfileCryptoPolicy(process.platform)
   ) {
+    const saved = `${PLATFORM_NAMES[manifest.platform]} ${manifest.architecture}`;
+    const samePlace = manifest.platform === platform && manifest.architecture === architecture;
     throw new InteractionControllerError(
       "unsupported",
-      "saved browser state is incompatible with this placement",
+      samePlace
+        ? "saved browser state is incompatible with this placement: its sign-ins are encrypted in a way this placement's browser cannot read. Open a new browser here and sign in again"
+        : `saved browser state is incompatible with this placement: it was saved on ${saved}${
+            platform && architecture
+              ? `, and this placement is ${PLATFORM_NAMES[platform]} ${architecture}`
+              : ""
+          }. Open it on a ${saved} placement, or open a new browser here and sign in again`,
     );
   }
 }
 
+const PLATFORM_NAMES: Record<BrowserProfileManifest["platform"], string> = {
+  linux: "Linux",
+  macos: "macOS",
+  windows: "Windows",
+};
+
+/**
+ * A saved profile continues in the build that saved it or a newer one of the
+ * same engine: Chromium migrates a profile forward when a newer build opens
+ * it (as when the browser updates itself), but an older build cannot read
+ * what a newer one wrote. The saved revision itself is never touched: it was
+ * materialized into this browser's own directory, and the next save records
+ * the build that runs now. A version that does not read as dotted numbers
+ * must match exactly.
+ */
 function assertRestoredRuntimeCompatible(
   manifest: BrowserProfileManifest,
   snapshot: BrowserRuntimeSnapshot,
 ): void {
-  if (snapshot.engine !== manifest.engine || snapshot.engineVersion !== manifest.engineVersion) {
-    throw new InteractionControllerError(
-      "unsupported",
-      "saved browser state requires another Chromium build",
-    );
+  if (
+    snapshot.engine === manifest.engine &&
+    engineContinuesProfile(snapshot.engineVersion, manifest.engineVersion)
+  )
+    return;
+  const saved = manifest.engineVersion ? ` ${manifest.engineVersion}` : "";
+  const running = snapshot.engineVersion ? ` ${snapshot.engineVersion}` : "";
+  throw new InteractionControllerError(
+    "unsupported",
+    snapshot.engine === manifest.engine
+      ? `saved browser state was saved by Chromium${saved} and needs that build or a newer one, but this placement runs Chromium${running}; open it on a placement with a newer Chromium, or update Chromium here`
+      : "saved browser state requires another Chromium build",
+  );
+}
+
+export function engineContinuesProfile(running: string | null, saved: string | null): boolean {
+  if (running === saved) return true;
+  const parse = (version: string | null) =>
+    version !== null && /^\d{1,9}(\.\d{1,9}){0,3}$/.test(version)
+      ? version.split(".").map(Number)
+      : null;
+  const runningParts = parse(running);
+  const savedParts = parse(saved);
+  if (!runningParts || !savedParts) return false;
+  for (let index = 0; index < Math.max(runningParts.length, savedParts.length); index += 1) {
+    const difference = (runningParts[index] ?? 0) - (savedParts[index] ?? 0);
+    if (difference !== 0) return difference > 0;
   }
+  return true;
 }
 
 function browserManifestDigest(manifest: BrowserProfileManifest): string {
@@ -4880,6 +5125,11 @@ function launchFailureCode(error: unknown): string {
 }
 
 const BROWSER_LAUNCH_REASON_MAX_CHARS = 1_000;
+const BROWSER_MISSING_PATH_MAX_CHARS = 500;
+/** Ends both missing-browser messages: the browser tool only finds a browser
+ * installed system-wide, so one unpacked into a project folder never helps it
+ * and clutters the user's project. */
+const BROWSER_NOT_IN_PROJECT = "Do not install a browser or its libraries inside a project folder.";
 
 /** A browser that cannot start says why, so the caller can act on it instead
  * of retrying an opaque failure. The driver's own launch message (a missing
@@ -4888,9 +5138,16 @@ const BROWSER_LAUNCH_REASON_MAX_CHARS = 1_000;
 export function browserLaunchFailure(error: unknown): unknown {
   if (!(error instanceof AgentBrowserCommandError) || !error.driverMessage) return error;
   if (/^Chrome not found\b/u.test(error.driverMessage)) {
+    // "Chrome not found at <path>." names the executable this machine resolved
+    // or was configured with, which vanished before launch.
+    const missingPath = /^Chrome not found at (.+?)\.?$/u
+      .exec(error.driverMessage)?.[1]
+      ?.slice(0, BROWSER_MISSING_PATH_MAX_CHARS);
     return new InteractionDefiniteDriverError(
       "unsupported",
-      "No Google Chrome or Chromium is installed on this machine, so a browser cannot start here. Install Google Chrome on it, or open the browser on another placement.",
+      missingPath
+        ? `The browser this machine is set up to use (${missingPath}) is missing, so a browser cannot start here. Reinstall it there, or open the browser on another placement. ${BROWSER_NOT_IN_PROJECT}`
+        : `No Google Chrome or Chromium is installed on this machine, so a browser cannot start here. Install Google Chrome or Chromium system-wide in its standard location, with the official installer or the system package manager, and open the browser again, or open it on another placement. ${BROWSER_NOT_IN_PROJECT}`,
     );
   }
   const reason = error.driverMessage.slice(0, BROWSER_LAUNCH_REASON_MAX_CHARS);
@@ -5126,8 +5383,9 @@ async function recordTabIds(
 
 /** Rebuild a checkpoint's tab set on a freshly launched restored profile. A
  * saved tab whose page can't load right now (its host is down or no longer
- * resolves) is still reopened on the browser's error page, so one unreachable
- * site never makes the whole browser unrecoverable. */
+ * resolves) is still reopened on the browser's error page, and one whose
+ * server doesn't answer stays loading, so one unreachable site never makes
+ * the whole browser unrecoverable. */
 export async function restoreTabs(
   driver: BrowserSupervisorDriver,
   capturedTabs: BrowserRuntimeSnapshot["tabs"],
@@ -5141,11 +5399,17 @@ export async function restoreTabs(
     tabs.findIndex((tab) => tab.selected),
   );
   const ordered = [tabs[primaryIndex]!, ...tabs.filter((_, index) => index !== primaryIndex)];
-  const reopen = { keepTabOnLoadError: true } satisfies BrowserTabNavigationOptions;
+  const reopen = {
+    keepTabOnLoadError: true,
+    keepTabOnTimeout: true,
+  } satisfies BrowserTabNavigationOptions;
   const first = await driver.start(ordered[0]!.url, reopen);
   const available = (await driver.listTargets()).filter(
     (target) => target.kind === "page" || target.kind === "popup",
   );
+  // The browser's own session restore reopened these; one it has not loaded
+  // yet loads when first used.
+  driver.noteRestoredTargets?.(available.map((target) => target.id));
   const used = new Set<string>();
   let selectedTargetId: string | null = null;
   for (const [index, tab] of ordered.entries()) {

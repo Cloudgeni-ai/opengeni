@@ -127,7 +127,8 @@ export function secretFieldName(name: string): boolean {
 // secret is too short to look random.
 const SECRET_PATH_HOSTS =
   /^(hooks\.slack\.com|(\w+\.)?discord(app)?\.com|[\w-]+\.webhook\.office\.com|outlook\.office\.com|chat\.googleapis\.com|hooks\.zapier\.com)$/i;
-const URL_IN_TEXT = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+// A scheme of at most 32 characters, so a long run of letters is scanned once, not once per letter.
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
 // "Server=db;User Id=app;Password=…" and similar key=value connection strings.
 const CONNECTION_STRING_SECRET =
   /((?:^|;)\s*(?:password|pwd|user ?password|account ?key|shared ?access ?key|shared ?access ?signature|access ?key|secret|token|sig)\s*=)[^;]*/gi;
@@ -182,7 +183,7 @@ function withoutUrlSecret(url: string): string {
  * webhook paths of every URL in it, password-like parts of a connection
  * string, bearer or basic credentials, and bare tokens of a well-known shape.
  */
-function withoutTextSecrets(text: string): string {
+export function withoutTextSecrets(text: string): string {
   return text
     .replace(URL_IN_TEXT, withoutUrlSecret)
     .replace(CONNECTION_STRING_SECRET, "$1[Protected value]")
@@ -260,14 +261,34 @@ const fieldPointer = (key: string, index: number, parent = "") =>
     ? `/~2${index}`
     : pointer(key);
 
+/** At most this many plain values of a nested argument object show on the card. */
+const INLINE_OBJECT_LEAVES = 4;
+
+/** The argument name a field stands for, so a host can name it; long names stay unnamed. */
+const reviewFieldKey = (key: string): { key?: string } =>
+  key.length > 0 && key.length <= 256 ? { key } : {};
+
 export function toolReviewFields(
   argumentsValue: unknown,
   context?: ToolReviewContext,
   toolName?: string,
 ): { fields: ToolActionReview["fields"]; moreFields: number } {
-  // An app action's card says what it does in one plain line (its
-  // consequence); its raw arguments (action id, path, body) stay in Details.
-  if (toolName === APP_ACTION_REVIEW_TOOL) return { fields: [], moreFields: 0 };
+  // An app action's card lists what it changes, as the server found it, and
+  // says what it does in one plain line (its consequence); its raw arguments
+  // (action id, path, body) stay in Details.
+  // Any other call whose review states its target facts (the repository an
+  // attach adds, the channel a bot message goes to) lists those facts the
+  // same way, so the app card and Slack show what the approval does.
+  if (toolName === APP_ACTION_REVIEW_TOOL || (context?.targetFacts?.length ?? 0) > 0)
+    return {
+      fields: (context?.targetFacts ?? []).map((fact, index) => ({
+        path: `/$target/${index}`,
+        label: fact.label,
+        preview: bound(fact.value, 240),
+        truncated: false,
+      })),
+      moreFields: 0,
+    };
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return { fields: [], moreFields: 0 };
   const entries = Object.entries(args);
@@ -317,9 +338,54 @@ export function toolReviewFields(
   }
   const api = apiEnvelopeReviewFields(args, context);
   if (api) return api;
+  const labelFor = (key: string) =>
+    (context?.fieldLabels && Object.hasOwn(context.fieldLabels, key)
+      ? context.fieldLabels[key]
+      : undefined) ?? toolReviewFieldLabel(key);
+  // A small object of plain values (an update's `record`, a `changes` map)
+  // shows each value on the card, so a person sees what they approve
+  // without opening Details; anything larger stays one counted row.
+  const rows: { key: string; value: unknown; path: string; label: string; nested?: true }[] = [];
+  // An argument naming the record that the title already names ("Update
+  // ENG-123 in Linear") would only repeat it; Details still shows it.
+  // Only the title the runtime words from that argument counts, never one a
+  // server words itself.
+  const title = context?.title;
+  const namedInTitle = (key: string, value: unknown) => {
+    if (title === undefined || typeof value !== "string" || value.length > 128) return false;
+    if (!(context?.after?.replaces ?? []).includes(key)) return false;
+    const named = /\s/.test(value) ? `“${value}”` : value;
+    return title === `Update ${named}` || title.startsWith(`Update ${named} in `);
+  };
+  entries.forEach(([key, value], index) => {
+    if (namedInTitle(key, value)) return;
+    const path = fieldPointer(key, index);
+    const label = labelFor(key);
+    const leaves = plainObject(value) ? Object.entries(value) : [];
+    if (
+      !protectedReviewField(key, context?.protectedFields) &&
+      leaves.length > 0 &&
+      leaves.length <= INLINE_OBJECT_LEAVES &&
+      leaves.every(
+        ([, leaf]) => leaf === null || ["string", "number", "boolean"].includes(typeof leaf),
+      )
+    ) {
+      leaves.forEach(([leafKey, leaf], position) =>
+        rows.push({
+          key: leafKey,
+          value: leaf,
+          path: `${path}${fieldPointer(leafKey, position, path)}`,
+          label: `${label} · ${toolReviewFieldLabel(leafKey)}`,
+          nested: true,
+        }),
+      );
+      return;
+    }
+    rows.push({ key, value, path, label });
+  });
   return {
-    moreFields: Math.max(0, entries.length - 16),
-    fields: entries.slice(0, 16).map(([key, value], index) => {
+    moreFields: Math.max(0, rows.length - 16),
+    fields: rows.slice(0, 16).map(({ key, value, path, label, nested }) => {
       const hidden = protectedReviewField(key, context?.protectedFields);
       const safe = hidden ? "[Protected value]" : value;
       const count = !hidden && Array.isArray(value) ? value.length : undefined;
@@ -343,14 +409,11 @@ export function toolReviewFields(
               ? `${Object.keys(safe).length} field${Object.keys(safe).length === 1 ? "" : "s"}`
               : valueText(safe);
       return {
-        path: fieldPointer(key, index),
-        label: bound(
-          (context?.fieldLabels && Object.hasOwn(context.fieldLabels, key)
-            ? context.fieldLabels[key]
-            : undefined) ?? toolReviewFieldLabel(key),
-          256,
-        ),
+        path,
+        ...(nested ? {} : reviewFieldKey(key)),
+        label: bound(label, 256),
         preview: bound(text, 240),
+        ...(!hidden && typeof value === "boolean" ? { booleanValue: value } : {}),
         ...(count !== undefined ? { count } : {}),
         truncated:
           !hidden &&
@@ -780,6 +843,7 @@ function apiEnvelopeReviewFields(
     if (hidden)
       return {
         path: entry.path,
+        ...reviewFieldKey(entry.key),
         label,
         preview: "[Protected value]",
         truncated: false,
@@ -808,8 +872,10 @@ function apiEnvelopeReviewFields(
     const limit = read !== undefined || typeof value === "string" ? API_TEXT_PREVIEW : 240;
     return {
       path: entry.path,
+      ...reviewFieldKey(entry.key),
       label: bound(label, 256),
       preview: reading?.fitted ? text : bound(text, limit),
+      ...(typeof value === "boolean" ? { booleanValue: value } : {}),
       ...(count !== undefined ? { count } : {}),
       // A plain reading is the value a person checks, shown as text; its exact
       // structure stays in Details. A bare size ("3 fields") opens it here.
@@ -838,6 +904,14 @@ const APP_ACTION_CODED_FIELDS: Readonly<
   },
 };
 
+/** Sent text as one line: no line breaks, controls or invisible format characters (joiners stay). */
+const oneLine = (text: string) =>
+  text
+    .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
+    .replace(/[\s\p{Cc}\u2028\u2029]+/gu, " ")
+    .trim();
+const sentLabel = (key: string) => oneLine(toolReviewFieldLabel(key));
+
 /**
  * One short readable line of an app action's key values, for example
  * "Email: anna@example.com · Role: admin", taken from its body and query.
@@ -853,7 +927,7 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
   const visit = (key: string, value: unknown, depth: number) => {
     if (parts.length >= 4 || APP_ACTION_UNREADABLE_KEY.test(key)) return;
     if (secretFieldName(key)) {
-      parts.push(`${toolReviewFieldLabel(key)}: [Protected value]`);
+      parts.push(`${sentLabel(key)}: [Protected value]`);
       return;
     }
     const coded = Object.hasOwn(APP_ACTION_CODED_FIELDS, key)
@@ -879,8 +953,8 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
       : scalar(value)
         ? shown(value)
         : "";
-    const line = text.replace(/\s+/g, " ").trim();
-    if (line) parts.push(`${toolReviewFieldLabel(key)}: ${bound(line, 80)}`);
+    const line = oneLine(text);
+    if (line) parts.push(`${sentLabel(key)}: ${bound(line, 80)}`);
   };
   for (const source of [args.body, args.query]) {
     if (source && typeof source === "object" && !Array.isArray(source))
@@ -896,7 +970,13 @@ export function toolReviewAction(
   context?: ToolReviewContext,
 ): Pick<
   ToolActionReview,
-  "title" | "approveLabel" | "effects" | "consequence" | "selectionCount" | "selectionKind"
+  | "title"
+  | "approveLabel"
+  | "approveLabelCode"
+  | "effects"
+  | "consequence"
+  | "selectionCount"
+  | "selectionKind"
 > {
   const fallback = {
     title:
@@ -910,11 +990,17 @@ export function toolReviewAction(
     // An app action's card asks the person a plain question ("Invite … to
     // your organization?"), so its button answers it.
     approveLabel: toolName === APP_ACTION_REVIEW_TOOL ? "Allow" : "Approve action",
+    approveLabelCode:
+      toolName === APP_ACTION_REVIEW_TOOL ? ("allow" as const) : ("approve_action" as const),
     effects: [] as string[],
   };
   if (toolName === APP_ACTION_REVIEW_TOOL) {
-    const consequence = appActionReviewSummary(argumentsValue);
-    return consequence ? { ...fallback, consequence } : fallback;
+    // Its values are the agent's, so they never read as what the server
+    // found: labelled as sent, and left to Details beside the server's facts.
+    const summary = context?.targetFacts?.length
+      ? undefined
+      : appActionReviewSummary(argumentsValue);
+    return summary ? { ...fallback, consequence: `Sent by the agent: ${summary}` } : fallback;
   }
   if (context?.kind !== "gmail") return fallback;
   const args = decodeReviewArguments(argumentsValue);
@@ -1014,6 +1100,9 @@ export function toolReviewDetails(
   path: string,
   offset: number,
   limit = 25,
+  toolName?: string,
+  /** The app action catalog has this id, so its name is the server's words. */
+  knownAppAction?: (id: string) => boolean,
 ): Omit<ToolReviewDetailsPage, "id" | "actionDigest" | "version"> {
   if (
     !Number.isSafeInteger(offset) ||
@@ -1089,7 +1178,60 @@ export function toolReviewDetails(
   };
   let total: number;
   let items: DetailItem[];
-  if (Array.isArray(value)) {
+  if (toolName === APP_ACTION_REVIEW_TOOL && path === "" && args) {
+    // An app action's Details read as the action and what it changes, as
+    // the server found it, then each value the agent sent under a plain
+    // label, set apart so a sent value never passes for a server fact.
+    const all: DetailItem[] = [];
+    // Only an action the catalog knows is named up here; any other id is
+    // the agent's text and is listed with what it sent.
+    const action =
+      typeof args.id === "string" && knownAppAction?.(args.id) === true ? args.id : undefined;
+    if (action)
+      all.push({
+        label: "Action",
+        value: bound(
+          /^[a-z][A-Za-z0-9]*$/.test(action.trim())
+            ? toolReviewFieldLabel(action.trim())
+            : action.trim().replace(/\s+/g, " "),
+          4000,
+        ),
+        truncated: false,
+      });
+    for (const fact of context?.targetFacts ?? [])
+      all.push({ label: fact.label, value: fact.value, truncated: false });
+    const sentFrom = all.length;
+    Object.entries(args).forEach(([key, entry], index) => {
+      if (key === "id" && action !== undefined) return;
+      const parentPath = fieldPointer(key, index);
+      if (
+        ["pathParameters", "query", "body"].includes(key) &&
+        entry !== null &&
+        typeof entry === "object" &&
+        !Array.isArray(entry)
+      ) {
+        Object.entries(entry).forEach(([name, item], position) =>
+          all.push({
+            label: bound(sentLabel(name), 256),
+            ...preview(item, name, `${parentPath}${fieldPointer(name, position, parentPath)}`),
+          }),
+        );
+        return;
+      }
+      all.push({
+        label: bound(sentLabel(key), 256),
+        ...preview(entry, key, parentPath),
+      });
+    });
+    if (all.length > sentFrom)
+      all.splice(sentFrom, 0, {
+        label: "Sent by the agent",
+        value: "The values below, as written",
+        truncated: false,
+      });
+    total = all.length;
+    items = all.slice(offset, offset + limit);
+  } else if (Array.isArray(value)) {
     total = value.length;
     items = value.slice(offset, offset + limit).map((entry, index) => ({
       label: `${offset + index + 1}`,

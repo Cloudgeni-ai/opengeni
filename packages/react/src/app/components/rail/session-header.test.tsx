@@ -4,15 +4,19 @@ import { act, type ReactNode } from "react";
 import { createRoot as createReactRoot } from "react-dom/client";
 
 import { AppContext, type AppContextValue } from "../../app-context";
+import { AppHostProvider, type AppHost } from "../../lib/app-host";
+import { useMemoryNavigation } from "../../embed/memory-navigation";
 import type { Session } from "../../types";
 
 import { SessionHeader } from "./session-header";
 
 // The header only renders inside the session shell, which always has the app
 // context; its chat actions (copy link, pin) run through it. None of these
-// tests run one, so any read of the context fails loudly.
+// tests run one, so any read of the context fails loudly. The viewer is known
+// (the waiting-on label compares against it).
 const appContext = new Proxy({} as AppContextValue, {
   get(_target, key) {
+    if (key === "accessContext") return { subjectId: "viewer-subject" };
     throw new Error(`The SessionHeader test's app context has no ${String(key)}`);
   },
 });
@@ -264,7 +268,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
       'button[data-automation-wait="event"]',
     );
     expect(detailed?.getAttribute("aria-label")).toBe(
-      "Waiting for check_suite.completed from GitHub. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub. Open this chat's automations.",
     );
     expect(detailed?.textContent?.trim()).toBe("Waiting on GitHub");
     // Two automations on two apps: the pill names both, not only the first.
@@ -305,7 +309,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
     );
     const both = container.querySelector<HTMLButtonElement>('button[data-automation-wait="event"]');
     expect(both?.getAttribute("aria-label")).toBe(
-      "Waiting for check_suite.completed from GitHub or message.received from Gmail. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub or “Email received” from Gmail. Open this chat's automations.",
     );
     expect(both?.textContent?.trim()).toBe("Waiting on GitHub and Gmail");
   } finally {
@@ -335,7 +339,7 @@ test("narrow headers keep a compact lifecycle dot instead of hiding status", asy
   const compact = () => container.querySelector<HTMLElement>("[data-compact-session-status]");
   try {
     for (const [status, label] of [
-      ["running", "Running"],
+      ["running", "Working"],
       ["failed", "Failed"],
       ["requires_action", "Waiting on you"],
       ["waiting_capacity", "Limit reached"],
@@ -396,6 +400,78 @@ test("narrow headers keep a compact lifecycle dot instead of hiding status", asy
     );
     expect(compact()?.textContent).toBe("Paused");
     expect(container.querySelector(".sr-only.lg\\:hidden")?.textContent).toBe("Connection live.");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test("an archived chat reads as Archived, never cancelled, paused or waiting", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (value: Session, status: Session["status"]) => (
+    <SessionHeader
+      session={value}
+      ancestors={[]}
+      connectionState="live"
+      status={status}
+      keyAuthRequired={false}
+      onForgetAccessKey={() => undefined}
+      inspectorOpen={false}
+      onToggleInspector={() => undefined}
+      onRename={async () => null}
+      onPin={async () => null}
+    />
+  );
+  const compact = () => container.querySelector<HTMLElement>("[data-compact-session-status]");
+  const badge = () =>
+    container.querySelector<HTMLElement>("[data-status]:not([data-compact-session-status])");
+  try {
+    // Archiving a running chat cancels its work, which also pauses it and
+    // settles its waits: the header still names only the archive.
+    await act(async () =>
+      root.render(
+        render(
+          {
+            ...session,
+            status: "cancelled",
+            archived: true,
+            archivedAt: "2026-11-05T08:00:00.000Z",
+            inputWait: { deadlineAt: "2026-11-05T09:00:00.000Z", reason: "Waiting for CI" },
+            effectiveControl: {
+              ...session.effectiveControl,
+              state: "paused",
+              directState: "paused",
+            },
+          } as Session,
+          "cancelled",
+        ),
+      ),
+    );
+    expect(compact()?.dataset.compactSessionStatus).toBe("archived");
+    expect(compact()?.textContent).toBe("Archived");
+    expect(badge()?.dataset.status).toBe("archived");
+    expect(badge()?.textContent).toBe("Archived");
+    expect(container.textContent).not.toMatch(/cancel|paused|waiting/i);
+    // An idle chat the deployment moved to long-term storage reads the same.
+    await act(async () =>
+      root.render(
+        render(
+          {
+            ...session,
+            retention: {
+              keepLive: false,
+              archive: { state: "archived", archivedAt: "2026-11-05T08:00:00.000Z" },
+            },
+          } as Session,
+          "idle",
+        ),
+      ),
+    );
+    expect(compact()?.textContent).toBe("Archived");
+    expect(badge()?.textContent).toBe("Archived");
+    expect(container.textContent).not.toContain("Done");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -506,6 +582,86 @@ test("other payment rails keep the maker's logo and never show an account contro
     );
     expect(container.querySelector('[data-testid="account-control"]')).toBeNull();
     expect(container.querySelector('[data-model-vendor="anthropic"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+function MemoryHost({ children }: { children: ReactNode }) {
+  const navigation = useMemoryNavigation({
+    initialPath: "/workspaces/workspace-1/sessions/session-1",
+    consoleOrigin: "https://app.example.test",
+    handles: () => true,
+  });
+  return <AppHostProvider host={{ navigation } as unknown as AppHost}>{children}</AppHostProvider>;
+}
+
+const agentReads: string[] = [];
+const agentContext = {
+  accessContext: { subjectId: "user-me" },
+  client: {
+    getAgent: async (_workspaceId: string, agentId: string) => {
+      agentReads.push(agentId);
+      return { name: "Data desk", avatar: null };
+    },
+  },
+} as unknown as AppContextValue;
+
+test("a chat with an agent names it beside its title, says where it started, and links to it", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const reads = agentReads;
+  const context = agentContext;
+  const root = createReactRoot(container);
+  const agentId = "11111111-1111-4111-8111-111111111111";
+  const render = (patch: Partial<Session>) => (
+    <MemoryHost>
+      <AppContext.Provider value={context}>
+        <SessionHeader
+          session={{ ...session, ...patch } as Session}
+          ancestors={[]}
+          connectionState="live"
+          status="idle"
+          keyAuthRequired={false}
+          onForgetAccessKey={() => undefined}
+          inspectorOpen={false}
+          onRename={async () => null}
+          onPin={async () => null}
+        />
+      </AppContext.Provider>
+    </MemoryHost>
+  );
+  try {
+    // A Slack chat: the chat's own record names the agent until it loads.
+    await act(async () =>
+      root.render(
+        render({
+          agentId,
+          metadata: { slackAgent: { id: agentId, name: "Data team" } },
+          createdBy: { kind: "subject", subjectId: "user-kari", label: "Kari" },
+        } as Partial<Session>),
+      ),
+    );
+    const chip = container.querySelector("[data-session-agent]");
+    // No "Slack agent:" prefix: just the agent, by its current name.
+    expect(chip?.textContent).toBe("Data desk");
+    expect(reads).toEqual([agentId]);
+    expect(chip?.closest("a")?.getAttribute("href")).toContain(`/agents/${agentId}`);
+    expect(chip?.closest("[data-session-title-row]")).not.toBeNull();
+    expect(container.querySelector("[data-session-source]")?.textContent).toBe(
+      "Started in Slack by Kari",
+    );
+
+    // A chat started here with an agent: the chip, no source line.
+    await act(async () => root.render(render({ agentId, metadata: {} })));
+    expect(container.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+    expect(container.querySelector("[data-session-source]")).toBeNull();
+
+    // An ordinary chat: neither.
+    await act(async () => root.render(render({ agentId: null, metadata: {} })));
+    expect(container.querySelector("[data-session-agent]")).toBeNull();
+    expect(container.querySelector("[data-session-source]")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -18,6 +18,10 @@ import {
   OFFICIAL_GOOGLE_CALENDAR_MCP_URL as RUNTIME_GOOGLE_CALENDAR_MCP_URL,
   googleCalendarToolSupportsScopes,
 } from "@opengeni/runtime/google-calendar-rest-mcp";
+import {
+  microsoftDynamicsDefaultScope,
+  microsoftDynamicsProductForMcpUrl,
+} from "@opengeni/contracts/microsoft-dynamics";
 import { canonicalProviderDomain } from "./provider-domain";
 
 /**
@@ -43,10 +47,19 @@ import { canonicalProviderDomain } from "./provider-domain";
 
 export const OFFICIAL_SLACK_MCP_URL = OPENGENI_PERSONAL_SLACK_MCP_URL;
 export const OFFICIAL_GMAIL_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
-export const OFFICIAL_GMAIL_MCP_SCOPES = [
+/** A first Gmail connection asks only to read mail. */
+export const OFFICIAL_GMAIL_MCP_BASE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
+] as const;
+/** Asked for later, in the chat, when a tool call needs it. */
+export const OFFICIAL_GMAIL_MCP_INCREMENTAL_SCOPES = [
   "https://www.googleapis.com/auth/gmail.compose",
   "https://www.googleapis.com/auth/gmail.modify",
+] as const;
+/** Every Gmail scope the reviewed bridge can ever hold. */
+export const OFFICIAL_GMAIL_MCP_SCOPES = [
+  ...OFFICIAL_GMAIL_MCP_BASE_SCOPES,
+  ...OFFICIAL_GMAIL_MCP_INCREMENTAL_SCOPES,
 ] as const;
 
 export const OFFICIAL_DRIVE_MCP_URL = "https://drivemcp.googleapis.com/mcp/v1";
@@ -62,11 +75,32 @@ export const OFFICIAL_GOOGLE_CALENDAR_MCP_SCOPES: readonly string[] =
   GOOGLE_CALENDAR_REQUESTED_SCOPES;
 
 const GOOGLE_OAUTH_ONLY_FOR = `Google OAuth is allowed only for ${OFFICIAL_GMAIL_MCP_URL}, ${OFFICIAL_DRIVE_MCP_URL} or ${OFFICIAL_GOOGLE_CALENDAR_MCP_URL}`;
+/**
+ * Google connector sign-in: offline consent for a refresh token, and the
+ * account picker, so a person with several Google accounts chooses which one
+ * to connect instead of Google using whichever the browser used last.
+ * Reconnecting names the account instead (`reconnectLoginHint`).
+ */
+const GOOGLE_CONNECTOR_AUTHORIZE_PARAMS = {
+  access_type: "offline",
+  prompt: "consent select_account",
+} as const;
 
 const SLACK_OAUTH_ORIGIN = "https://slack.com";
+const MICROSOFT_LOGIN_ORIGIN = "https://login.microsoftonline.com";
 const SLACK_MCP_ORIGIN = "https://mcp.slack.com";
 const GOOGLE_OAUTH_ISSUER_ORIGIN = "https://accounts.google.com";
 const GOOGLE_TOKEN_ORIGIN = "https://oauth2.googleapis.com";
+/**
+ * Google's account ID (the OpenID `sub`), recorded beside the email the
+ * Gmail, Calendar and Drive checks read. Google never changes or reuses it,
+ * while an account's email can change (a renamed Workspace user or domain), so
+ * once two logins both have it, it alone decides whether they are the same
+ * account. These sign-ins ask for `openid` so that Google reports it: in the
+ * signed ID token from the code exchange, or else in its token info for the
+ * new access token.
+ */
+export const GOOGLE_SUBJECT_KEY = "googleSubject";
 
 /** The slice of discovered authorization-server metadata the pins constrain. */
 export type PinnableAuthorizationServer = {
@@ -96,6 +130,8 @@ export type OAuthProviderProfile = {
   match: {
     mcpUrls?: readonly string[];
     providerDomains?: readonly string[];
+    /** Per-customer endpoints (one host per environment) recognized by shape. */
+    mcpUrl?: (mcpUrl: string) => boolean;
   };
   /**
    * Canonical provider identity forced when the profile matches by URL, so a
@@ -108,7 +144,12 @@ export type OAuthProviderProfile = {
   requireProviderDomain?: { domain: string; message: string };
   /** Outside a local test environment, the start URL must be exactly this. */
   requireExactMcpUrl?: { url: string; message: string };
-  /** Deployment-managed client credentials must be configured (503 otherwise). */
+  /**
+   * Deployment-managed client credentials must be configured (503 otherwise).
+   * The profile, not the authorization server, selects this client, so a
+   * shared authorization server (Microsoft Entra ID) never lends it to other
+   * resources.
+   */
   requireDeploymentClient?: { key: DeploymentManagedClientKey; message: string };
   /** Suggested ownership; explicit choices remain subject to requiredOwnership. */
   defaultOwnership?: ConnectionOwnership;
@@ -134,8 +175,25 @@ export type OAuthProviderProfile = {
   sendResourceParameter: boolean;
   /** Extra authorize-URL query parameters (e.g. offline-consent opts). */
   extraAuthorizeParams?: Readonly<Record<string, string>>;
+  /**
+   * Reconnecting an existing account names it to the provider: `login_hint`
+   * set from this verified metadata key (an email address), with `prompt`
+   * replacing the profile's own, so the provider signs in that account rather
+   * than whichever one the browser used last.
+   * `accountIdKey` names a stable account ID the provider also accepts as the
+   * hint; it is preferred when recorded, so a renamed account is still named.
+   */
+  reconnectLoginHint?: { metadataKey: string; prompt: string; accountIdKey?: string };
   /** Exact scope override; the caller can never widen past it. */
   requestedScopes?: readonly string[];
+  /**
+   * Incremental consent. A first connection asks only for `requestedScopes`.
+   * Reconnecting an existing account asks for `requestedScopes`, the account's
+   * current grants and the additional access the reconnect requested, each
+   * bounded by this list. The provider must accept a scope list that includes
+   * scopes already granted (Google and Microsoft both do).
+   */
+  incrementalScopes?: readonly string[];
   /** Reviewed local bridge grant normalization and token verification. Catalog profiles cannot supply code. */
   normalizeGrantedScopes?: (scopes: readonly string[] | string) => string[];
   reportedScopesRequired?: boolean;
@@ -147,6 +205,23 @@ export type OAuthProviderProfile = {
   confidentialClientRequired?: boolean;
   /** Built-in API bridge discovery; catalog metadata cannot redirect this seam. */
   providerOAuthDiscovery?: { issuer: string; metadataUrl: string };
+  /**
+   * One fixed authorization server for many per-customer resources. Its
+   * metadata is read from the pinned URL and `defaultScopes` names the
+   * delegated scopes for each resource. `pkceS256` records PKCE support the
+   * server documents but does not advertise (Microsoft Entra ID).
+   */
+  fixedAuthorizationServer?: {
+    issuer: string;
+    metadataUrl: string;
+    pkceS256: "documented";
+    defaultScopes: (mcpUrl: string) => readonly string[];
+  };
+  /**
+   * Send the authorized scopes again when refreshing. Microsoft Entra ID
+   * refresh tokens span resources, so a refresh names the resource scope.
+   */
+  sendScopeOnRefresh?: boolean;
   /** Built-in read-only remote proof; discovery alone may be publicly accessible. */
   remoteToolVerification?: { toolName: string; arguments: Record<string, unknown> };
   localToolVerification?: {
@@ -260,14 +335,22 @@ const OFFICIAL_GMAIL_PROFILE: OAuthProviderProfile = {
   // Explicit offline consent is required to obtain the refresh token used by
   // the durable connection broker. These are Gmail profile data, not behavior
   // implied by suppressing the resource parameter.
-  extraAuthorizeParams: {
-    access_type: "offline",
-    include_granted_scopes: "true",
+  // `include_granted_scopes` is not sent: Gmail, Drive and Calendar share one
+  // Google client, so it would show and grant the Drive and Calendar access
+  // the person gave that client earlier. Reconnecting already asks for the
+  // Gmail scopes the account holds (chooseProfileAuthorizeScopes).
+  extraAuthorizeParams: GOOGLE_CONNECTOR_AUTHORIZE_PARAMS,
+  reconnectLoginHint: {
+    metadataKey: "gmailEmail",
     prompt: "consent",
+    accountIdKey: GOOGLE_SUBJECT_KEY,
   },
   // The Gmail PRM advertises broader grants, including full-mail access. The
-  // reviewed connector never lets a caller widen the capability contract.
-  requestedScopes: OFFICIAL_GMAIL_MCP_SCOPES,
+  // reviewed connector never lets a caller widen the capability contract: a
+  // first connection asks only to read mail, and drafting, sending or
+  // organizing mail is asked for in the chat when a tool call needs it.
+  requestedScopes: OFFICIAL_GMAIL_MCP_BASE_SCOPES,
+  incrementalScopes: OFFICIAL_GMAIL_MCP_INCREMENTAL_SCOPES,
   reportedScopesRequired: true,
   freshRefreshTokenRequired: true,
   fullRequestedScopesRequired: true,
@@ -327,7 +410,12 @@ const OFFICIAL_DRIVE_PROFILE: OAuthProviderProfile = {
     message: `Google Drive OAuth must use ${OFFICIAL_DRIVE_MCP_URL}`,
   },
   sendResourceParameter: false,
-  extraAuthorizeParams: { access_type: "offline", prompt: "consent" },
+  extraAuthorizeParams: GOOGLE_CONNECTOR_AUTHORIZE_PARAMS,
+  reconnectLoginHint: {
+    metadataKey: "googleDriveEmail",
+    prompt: "consent",
+    accountIdKey: GOOGLE_SUBJECT_KEY,
+  },
   requestedScopes: OFFICIAL_DRIVE_MCP_SCOPES,
   reportedScopesRequired: true,
   freshRefreshTokenRequired: true,
@@ -376,7 +464,12 @@ const OFFICIAL_GOOGLE_CALENDAR_PROFILE: OAuthProviderProfile = {
     message: GOOGLE_OAUTH_ONLY_FOR,
   },
   sendResourceParameter: false,
-  extraAuthorizeParams: { access_type: "offline", prompt: "consent" },
+  extraAuthorizeParams: GOOGLE_CONNECTOR_AUTHORIZE_PARAMS,
+  reconnectLoginHint: {
+    metadataKey: "googleCalendarEmail",
+    prompt: "consent",
+    accountIdKey: GOOGLE_SUBJECT_KEY,
+  },
   requestedScopes: OFFICIAL_GOOGLE_CALENDAR_MCP_SCOPES,
   reportedScopesRequired: true,
   freshRefreshTokenRequired: true,
@@ -404,12 +497,68 @@ const OFFICIAL_GOOGLE_CALENDAR_PROFILE: OAuthProviderProfile = {
   },
 };
 
+/**
+ * Microsoft Dynamics MCP servers (Dataverse for Dynamics 365 Sales and
+ * Customer Service, and Finance and Operations). Every customer environment
+ * has its own host; all sign in through Microsoft Entra ID with one
+ * deployment-registered multi-tenant app, since Microsoft offers no dynamic
+ * client registration. Entra's v2 endpoints take the resource in the scope,
+ * not RFC 8707's `resource` parameter.
+ */
+const MICROSOFT_DYNAMICS_PROFILE: OAuthProviderProfile = {
+  key: "microsoft-dynamics",
+  match: { mcpUrl: (mcpUrl) => microsoftDynamicsProductForMcpUrl(mcpUrl) !== null },
+  rejectCallerOAuthClient: {
+    message: "Microsoft Dynamics OAuth client credentials are deployment-managed",
+  },
+  requireDeploymentClient: {
+    key: "microsoft-dynamics",
+    message:
+      "Microsoft Dynamics requires OPENGENI_MICROSOFT_DYNAMICS_CLIENT_ID and OPENGENI_MICROSOFT_DYNAMICS_CLIENT_SECRET",
+  },
+  authorizationServer: {
+    issuerOrigins: [MICROSOFT_LOGIN_ORIGIN],
+    authorizationEndpointOrigins: [MICROSOFT_LOGIN_ORIGIN],
+    tokenEndpointOrigins: [MICROSOFT_LOGIN_ORIGIN],
+    message: "Microsoft Dynamics authorization metadata did not remain bound to Microsoft Entra ID",
+    skipInLocalTest: true,
+  },
+  fixedAuthorizationServer: {
+    issuer: `${MICROSOFT_LOGIN_ORIGIN}/{tenantid}/v2.0`,
+    metadataUrl: `${MICROSOFT_LOGIN_ORIGIN}/organizations/v2.0/.well-known/openid-configuration`,
+    pkceS256: "documented",
+    defaultScopes: (mcpUrl) => {
+      const scope = microsoftDynamicsDefaultScope(mcpUrl);
+      return scope ? [scope] : [];
+    },
+  },
+  sendResourceParameter: false,
+  sendScopeOnRefresh: true,
+  // Each call runs with the signed-in person's Dynamics security roles, so a
+  // connection is personal by default; whoever may add workspace connections
+  // can still share one account, and everyone then acts with its roles.
+  defaultOwnership: "personal",
+};
+
 const BUILT_IN_OAUTH_PROFILES: readonly OAuthProviderProfile[] = [
   HOSTED_SLACK_PROFILE,
   OFFICIAL_GMAIL_PROFILE,
   OFFICIAL_DRIVE_PROFILE,
   OFFICIAL_GOOGLE_CALENDAR_PROFILE,
+  MICROSOFT_DYNAMICS_PROFILE,
 ];
+
+/** What a verifier may read besides its own calls: the token endpoint's response,
+ * for providers that document identity fields there (Notion). */
+export type AccountIdentityContext = Readonly<{ tokenResponse: Record<string, unknown> }>;
+
+/** One read-only identity tool call. An optional call that is missing or fails
+ * contributes an empty payload instead of failing the whole check. */
+export type AccountIdentityToolCall = Readonly<{
+  toolName: string;
+  arguments: Record<string, unknown>;
+  optional?: boolean;
+}>;
 
 /**
  * Authenticated account identity for MCP servers whose OAuth profile does not
@@ -421,42 +570,263 @@ const BUILT_IN_OAUTH_PROFILES: readonly OAuthProviderProfile[] = [
 export type AccountIdentityVerifier = Readonly<{
   /** Verified metadata tuple identifying the account (see accountIdentityMetadataKeys). */
   identityKeys: readonly string[];
-  validateIdentity: (payload: Record<string, unknown>) => Record<string, string>;
+  /** One payload per call (an HTTP verifier has exactly one). Throws a
+   * "... verification failed" error when the payloads prove no identity. */
+  validateIdentity: (
+    payloads: readonly Record<string, unknown>[],
+    context: AccountIdentityContext,
+  ) => Record<string, string>;
 }> &
   (
     | Readonly<{ kind: "http"; url: string }>
-    | Readonly<{ kind: "mcp_tool"; toolName: string; arguments: Record<string, unknown> }>
+    | Readonly<{ kind: "mcp_tool"; calls: readonly AccountIdentityToolCall[] }>
   );
 
 const nonEmpty = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
+
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** Optional display fields: kept only when they are non-empty strings. */
+function labels(fields: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(fields).filter((entry): entry is [string, string] => nonEmpty(entry[1])),
+  );
+}
 
 const GOOGLE_DRIVE_IDENTITY: AccountIdentityVerifier = {
   kind: "http",
   // About is readable with the Drive scopes the connector already requests.
   url: "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
   identityKeys: ["googleDriveEmail"],
-  validateIdentity: (payload) => {
-    const user = payload.user as Record<string, unknown> | undefined;
-    const email = user?.emailAddress;
+  validateIdentity: ([payload]) => {
+    const email = record(record(payload).user).emailAddress;
     if (!nonEmpty(email) || !/^[^\s@]+@[^\s@]+$/u.test(email))
       throw new Error("Google Drive account verification failed");
     return { googleDriveEmail: email };
   },
 };
 
-/** Atlassian's hosted Rovo MCP reports the signed-in account through a read-only tool. */
+/**
+ * Atlassian's v1 Rovo MCP reports the signed-in account through its read-only
+ * atlassianUserInfo tool. The v2 server's tool answers `{ data: { accountId } }`
+ * without email or name; v1 connections switch to v2 tools on 1 March 2027, so
+ * both shapes are accepted.
+ */
 const ATLASSIAN_ROVO_IDENTITY: AccountIdentityVerifier = {
   kind: "mcp_tool",
-  toolName: "atlassianUserInfo",
-  arguments: {},
+  calls: [{ toolName: "atlassianUserInfo", arguments: {} }],
   identityKeys: ["atlassianAccountId"],
-  validateIdentity: (payload) => {
-    if (!nonEmpty(payload.account_id)) throw new Error("Atlassian account verification failed");
+  validateIdentity: ([payload]) => {
+    const user = record(payload);
+    const accountId = nonEmpty(user.account_id) ? user.account_id : record(user.data).accountId;
+    if (!nonEmpty(accountId)) throw new Error("Atlassian account verification failed");
     return {
-      atlassianAccountId: payload.account_id,
-      ...(nonEmpty(payload.email) ? { atlassianEmail: payload.email } : {}),
-      ...(nonEmpty(payload.name) ? { atlassianName: payload.name } : {}),
+      atlassianAccountId: accountId,
+      ...labels({ atlassianEmail: user.email, atlassianName: user.name }),
+    };
+  },
+};
+
+/**
+ * Atlassian's v2 MCP token also reads the platform's own profile endpoint, which
+ * returns the same account id as atlassianUserInfo plus the email and name that
+ * the v2 tool leaves out. Same identity key as v1, so labels stay consistent.
+ */
+const ATLASSIAN_V2_IDENTITY: AccountIdentityVerifier = {
+  kind: "http",
+  url: "https://api.atlassian.com/me",
+  identityKeys: ["atlassianAccountId"],
+  validateIdentity: ([payload]) => {
+    const user = record(payload);
+    if (!nonEmpty(user.account_id)) throw new Error("Atlassian account verification failed");
+    return {
+      atlassianAccountId: user.account_id,
+      ...labels({ atlassianEmail: user.email, atlassianName: user.name }),
+    };
+  },
+};
+
+/** Atlassian's recommended MCP endpoint, with every tool listed flat so each one
+ * keeps its own approval policy (the default lists gateway execute tools). */
+export const ATLASSIAN_V2_MCP_URL = "https://mcp.atlassian.com/v2/mcp?tools=all";
+
+/**
+ * Linear's MCP reads the signed-in user with get_user "me" (id, name, email) and
+ * the organization with get_workspace. Linear user ids are unique across
+ * organizations, so the user id alone identifies the account; the workspace only
+ * names it.
+ */
+const LINEAR_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [
+    { toolName: "get_user", arguments: { query: "me" } },
+    { toolName: "get_workspace", arguments: {}, optional: true },
+  ],
+  identityKeys: ["linearUserId"],
+  validateIdentity: ([user, workspace]) => {
+    const me = record(user);
+    if (!nonEmpty(me.id)) throw new Error("Linear account verification failed");
+    return {
+      linearUserId: me.id,
+      ...labels({
+        linearEmail: me.email,
+        linearName: nonEmpty(me.displayName) ? me.displayName : me.name,
+        linearWorkspaceName: record(workspace).name,
+      }),
+    };
+  },
+};
+
+/**
+ * Notion documents the connected user and workspace in the authorization-code
+ * token response (user_id, workspace_id) and through notion-get-self. A token
+ * acting as a workspace bot has no person in notion-get-self, so only the token
+ * fields identify who authorized it. One person can connect several workspaces.
+ */
+const NOTION_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [{ toolName: "notion-get-self", arguments: {}, optional: true }],
+  identityKeys: ["notionWorkspaceId", "notionUserId"],
+  validateIdentity: ([self], { tokenResponse }) => {
+    const workspace = record(record(self).workspace);
+    const user = record(record(self).user);
+    const tokenPair = nonEmpty(tokenResponse.workspace_id) && nonEmpty(tokenResponse.user_id);
+    const workspaceId = tokenPair ? tokenResponse.workspace_id : workspace.id;
+    const userId = tokenPair ? tokenResponse.user_id : user.type === "person" ? user.id : undefined;
+    if (!nonEmpty(workspaceId) || !nonEmpty(userId))
+      throw new Error("Notion account verification failed");
+    // notion-get-self labels only describe the same workspace and person.
+    const sameWorkspace = workspace.id === workspaceId;
+    const samePerson = sameWorkspace && user.type === "person" && user.id === userId;
+    return {
+      notionWorkspaceId: workspaceId,
+      notionUserId: userId,
+      ...labels({
+        notionEmail: samePerson ? user.email : undefined,
+        notionName: samePerson ? user.name : undefined,
+        notionWorkspaceName:
+          sameWorkspace && nonEmpty(workspace.name) ? workspace.name : tokenResponse.workspace_name,
+      }),
+    };
+  },
+};
+
+/** Asana's V2 MCP get_me returns the authenticated user (gid, name, email). */
+const ASANA_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [{ toolName: "get_me", arguments: {} }],
+  identityKeys: ["asanaUserId"],
+  validateIdentity: ([payload]) => {
+    const body = record(payload);
+    const user = nonEmpty(body.gid) ? body : record(body.data);
+    if (!nonEmpty(user.gid) || !/^\d{1,32}$/u.test(user.gid))
+      throw new Error("Asana account verification failed");
+    return {
+      asanaUserId: user.gid,
+      ...labels({ asanaEmail: user.email, asanaName: user.name }),
+    };
+  },
+};
+
+const STRIPE_ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,64}$/u;
+
+/**
+ * Stripe's MCP get_stripe_account_info answers `{ account_id, display_name }`
+ * (older servers returned the Account object, `id`). The optional GetAccount read
+ * returns the Account object with the email and business name; it only labels
+ * the account when it names the same acct_ id.
+ */
+const STRIPE_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [
+    { toolName: "get_stripe_account_info", arguments: {} },
+    {
+      toolName: "stripe_api_read",
+      arguments: { stripe_api_operation_id: "GetAccount", parameters: {} },
+      optional: true,
+    },
+  ],
+  identityKeys: ["stripeAccountId"],
+  validateIdentity: ([info, details]) => {
+    const summary = record(info);
+    const accountId = nonEmpty(summary.account_id) ? summary.account_id : summary.id;
+    if (!nonEmpty(accountId) || !STRIPE_ACCOUNT_ID.test(accountId))
+      throw new Error("Stripe account verification failed");
+    const account = [summary, record(details)].find((candidate) => candidate.id === accountId);
+    const dashboardName = record(record(account?.settings).dashboard).display_name;
+    return {
+      stripeAccountId: accountId,
+      ...labels({
+        stripeEmail: account?.email,
+        stripeAccountName: [
+          summary.display_name,
+          dashboardName,
+          record(account?.business_profile).name,
+        ].find(nonEmpty),
+      }),
+    };
+  },
+};
+
+/**
+ * Sentry's MCP whoami returns the signed-in user (`{ user: { id, name, email },
+ * sessionConstraints }`). Sentry user ids are global, so the user id alone
+ * identifies the account. The organization names it: the one the connection is
+ * limited to, else the only one find_organizations lists.
+ */
+const SENTRY_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [
+    { toolName: "whoami", arguments: {} },
+    { toolName: "find_organizations", arguments: {}, optional: true },
+  ],
+  identityKeys: ["sentryUserId"],
+  validateIdentity: ([payload, organizations]) => {
+    const body = record(payload);
+    const user = nonEmpty(body.id) ? body : record(body.user);
+    if (!nonEmpty(user.id) || !/^\d{1,32}$/u.test(user.id))
+      throw new Error("Sentry account verification failed");
+    const listed = record(organizations);
+    const orgs = Array.isArray(listed.organizations) ? listed.organizations : [];
+    const onlyOrg = orgs.length === 1 && listed.hasMore !== true ? record(orgs[0]).slug : undefined;
+    const constrained = record(body.sessionConstraints).organizationSlug;
+    return {
+      sentryUserId: user.id,
+      ...labels({
+        sentryEmail: user.email,
+        sentryName: user.name,
+        sentryOrganizationName: nonEmpty(constrained) ? constrained : onlyOrg,
+      }),
+    };
+  },
+};
+
+/**
+ * Apollo's MCP exposes its current-user profile endpoint (`GET
+ * /api/v1/users/api_profile`, default `read_user_profile` scope) as
+ * apollo_users_api_profile: `{ id, team_id, first_name, last_name, email }`.
+ * Apollo user ids are global, so the user id alone identifies the account.
+ */
+const APOLLO_IDENTITY: AccountIdentityVerifier = {
+  kind: "mcp_tool",
+  calls: [{ toolName: "apollo_users_api_profile", arguments: {} }],
+  identityKeys: ["apolloUserId"],
+  validateIdentity: ([payload]) => {
+    const body = record(payload);
+    const user = nonEmpty(body.id) ? body : record(body.user);
+    if (!nonEmpty(user.id) || !/^[A-Za-z0-9_-]{1,64}$/u.test(user.id))
+      throw new Error("Apollo account verification failed");
+    const name = [user.first_name, user.last_name].filter(nonEmpty).join(" ");
+    return {
+      apolloUserId: user.id,
+      ...labels({
+        apolloEmail: user.email,
+        apolloName: nonEmpty(name) ? name : user.name,
+      }),
     };
   },
 };
@@ -468,6 +838,15 @@ const ACCOUNT_IDENTITY_VERIFIERS: ReadonlyMap<string, AccountIdentityVerifier> =
   [OFFICIAL_DRIVE_MCP_URL, GOOGLE_DRIVE_IDENTITY],
   ["https://mcp.atlassian.com/v1/mcp/authv2", ATLASSIAN_ROVO_IDENTITY],
   ["https://mcp.atlassian.com/v1/mcp", ATLASSIAN_ROVO_IDENTITY],
+  [ATLASSIAN_V2_MCP_URL, ATLASSIAN_V2_IDENTITY],
+  ["https://mcp.atlassian.com/v2/mcp", ATLASSIAN_V2_IDENTITY],
+  ["https://mcp.linear.app/mcp", LINEAR_IDENTITY],
+  ["https://mcp.notion.com/mcp", NOTION_IDENTITY],
+  ["https://mcp.asana.com/v2/mcp", ASANA_IDENTITY],
+  ["https://mcp.stripe.com/", STRIPE_IDENTITY],
+  ["https://mcp.stripe.com", STRIPE_IDENTITY],
+  ["https://mcp.sentry.dev/mcp", SENTRY_IDENTITY],
+  ["https://mcp.apollo.io/mcp", APOLLO_IDENTITY],
 ]);
 
 /** The reviewed identity check for an exact MCP URL, when its profile has none. */
@@ -475,12 +854,72 @@ export function accountIdentityVerifierFor(mcpUrl: string): AccountIdentityVerif
   return ACCOUNT_IDENTITY_VERIFIERS.get(mcpUrl);
 }
 
-/** Identity keys for a connection: the profile's own, else the reviewed verifier's. */
+/** Generic OpenID Connect identity: the issuer's stable subject. Used only when
+ * neither a profile nor a reviewed verifier identifies the account. */
+export const OIDC_IDENTITY_KEYS: readonly string[] = ["oidcSubject"];
+
+export const GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+/** Google's published ID-token signing keys, and the issuers its ID tokens name. */
+export const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+export const GOOGLE_ID_TOKEN_ISSUERS: string[] = [
+  "https://accounts.google.com",
+  "accounts.google.com",
+];
+const GOOGLE_SUBJECT_MCP_URLS: ReadonlySet<string> = new Set([
+  OFFICIAL_GMAIL_MCP_URL,
+  OFFICIAL_DRIVE_MCP_URL,
+  OFFICIAL_GOOGLE_CALENDAR_MCP_URL,
+]);
+
+/** The stable account-ID key recorded for an exact MCP URL, when it has one. */
+export function stableAccountSubjectKeyFor(mcpUrl: string): string | undefined {
+  return GOOGLE_SUBJECT_MCP_URLS.has(mcpUrl) ? GOOGLE_SUBJECT_KEY : undefined;
+}
+
+/** The account ID from verified ID-token claims or a tokeninfo answer, only for
+ * a token issued to our own client; anything else proves nothing and throws. */
+export function googleSubjectFromClaims(
+  payload: Record<string, unknown>,
+  clientId: string,
+): string {
+  const sub = payload.sub;
+  if (
+    typeof sub !== "string" ||
+    !sub.trim() ||
+    sub.length > 255 ||
+    !clientId ||
+    (payload.aud !== clientId && payload.azp !== clientId)
+  )
+    throw new Error("Google account verification failed");
+  return sub;
+}
+
+/** Identity keys for a connection: the profile's own, else the reviewed verifier's,
+ * else OpenID Connect when this connection's sign-in can use it. */
 export function accountIdentityKeysFor(
   profile: OAuthProviderProfile | null | undefined,
   mcpUrl: string,
+  oidc = false,
 ): readonly string[] | undefined {
-  return profile?.accountIdentityMetadataKeys ?? accountIdentityVerifierFor(mcpUrl)?.identityKeys;
+  return (
+    profile?.accountIdentityMetadataKeys ??
+    accountIdentityVerifierFor(mcpUrl)?.identityKeys ??
+    (oidc ? OIDC_IDENTITY_KEYS : undefined)
+  );
+}
+
+/**
+ * MCP URLs that reach the same accounts. Connections of one account through any
+ * of them are the same account and share one owner bucket. Every other URL is
+ * its own group.
+ */
+const ACCOUNT_MCP_URL_GROUPS: readonly (readonly string[])[] = [
+  ["https://mcp.stripe.com/", "https://mcp.stripe.com"],
+];
+
+/** Stable key for the accounts an MCP URL reaches (see ACCOUNT_MCP_URL_GROUPS). */
+export function accountMcpUrlGroup(mcpUrl: string): string {
+  return ACCOUNT_MCP_URL_GROUPS.find((group) => group.includes(mcpUrl))?.[0] ?? mcpUrl;
 }
 
 /** Exact built-in profile by its stable key; throws on an unknown key. */
@@ -521,7 +960,7 @@ const RESERVED_AUTHORIZATION_SERVERS: readonly {
   },
 ];
 
-export type DeploymentManagedClientKey = "slack";
+export type DeploymentManagedClientKey = "slack" | "microsoft-dynamics";
 
 /**
  * Pre-registered deployment clients resolved from dedicated settings, keyed by
@@ -549,6 +988,20 @@ export const DEPLOYMENT_MANAGED_CLIENTS: readonly {
           }
         : null,
   },
+  {
+    // Selected only by the Microsoft Dynamics profile: Microsoft Entra ID
+    // serves countless other resources, which must never receive this client.
+    key: "microsoft-dynamics",
+    issuerOrigins: [],
+    resolve: (settings) =>
+      settings.microsoftDynamicsClientId?.trim() && settings.microsoftDynamicsClientSecret?.trim()
+        ? {
+            clientId: settings.microsoftDynamicsClientId.trim(),
+            clientSecret: settings.microsoftDynamicsClientSecret.trim(),
+            tokenEndpointAuthMethod: "client_secret_post",
+          }
+        : null,
+  },
 ];
 
 export function deploymentManagedClientFor(
@@ -565,7 +1018,7 @@ export function builtInOAuthProfileFor(input: {
   providerDomain?: string | undefined;
 }): OAuthProviderProfile | null {
   for (const profile of BUILT_IN_OAUTH_PROFILES) {
-    if (profile.match.mcpUrls?.includes(input.mcpUrl)) {
+    if (profile.match.mcpUrls?.includes(input.mcpUrl) || profile.match.mcpUrl?.(input.mcpUrl)) {
       return profile;
     }
     if (

@@ -2,6 +2,7 @@
 // rail Workspace menu and the settings Browse strip.
 import { Link } from "@tanstack/react-router";
 import {
+  AppWindowIcon,
   AudioLinesIcon,
   BotIcon,
   BoxIcon,
@@ -11,16 +12,19 @@ import {
   LockKeyholeIcon,
   PanelsTopLeftIcon,
   PlugIcon,
+  RocketIcon,
   ServerCogIcon,
   SettingsIcon,
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
 
-import type {
-  WorkspaceConfigIcon,
-  WorkspaceConfigItem,
+import {
+  itemDescription,
+  type WorkspaceConfigIcon,
+  type WorkspaceConfigItem,
 } from "@/components/rail/workspace-nav-data";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 const WORKSPACE_CONFIG_ICONS = {
@@ -35,6 +39,8 @@ const WORKSPACE_CONFIG_ICONS = {
   bot: BotIcon,
   "audio-lines": AudioLinesIcon,
   "panels-top-left": PanelsTopLeftIcon,
+  "app-window": AppWindowIcon,
+  rocket: RocketIcon,
   settings: SettingsIcon,
 } as const satisfies Record<WorkspaceConfigIcon, LucideIcon>;
 
@@ -58,6 +64,8 @@ export function WorkspaceConfigLink(props: {
   onNavigate?: () => void;
 }) {
   const { item, workspaceId, variant, active, collapsed, onNavigate } = props;
+  const { productName } = useSimplifiedInterface();
+  const description = itemDescription(item, productName);
   const attentionTitle = props.needsReview
     ? "Knowledge needs review"
     : props.needsAttention
@@ -69,7 +77,7 @@ export function WorkspaceConfigLink(props: {
       <Link
         to={item.to}
         params={{ workspaceId }}
-        search={props.needsReview ? { review: true } : {}}
+        search={{ ...item.search, ...(props.needsReview ? { review: true } : {}) }}
         {...(active === undefined
           ? { activeProps: { "data-active": "true" as const } }
           : { "data-active": active ? ("true" as const) : undefined })}
@@ -89,8 +97,8 @@ export function WorkspaceConfigLink(props: {
           (props.recording
             ? "Recording a meeting"
             : collapsed
-              ? [item.label, item.description].filter(Boolean).join(" — ")
-              : item.description)
+              ? [item.label, description].filter(Boolean).join(" — ")
+              : description)
         }
         className={cn(
           "group relative flex h-8 items-center rounded-md text-sm font-normal text-fg-label transition-colors pointer-coarse:h-10",
@@ -138,8 +146,9 @@ export function WorkspaceConfigLink(props: {
       <Link
         to={item.to}
         params={{ workspaceId }}
+        search={item.search ?? {}}
         data-active={active ? "true" : undefined}
-        title={item.description}
+        title={description}
         className={cn(
           "flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none",
           "hover:bg-hover hover:text-fg",
@@ -157,7 +166,8 @@ export function WorkspaceConfigLink(props: {
     <Link
       to={item.to}
       params={{ workspaceId }}
-      title={item.description}
+      search={item.search ?? {}}
+      title={description}
       className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
       onClick={onNavigate}
     >

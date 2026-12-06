@@ -1,7 +1,10 @@
-import { connectionServicePresentation } from "./connection-service-presentation";
+import {
+  connectionServicePresentation,
+  connectionServiceWording,
+} from "./connection-service-presentation";
 import { ConnectionCatalog } from "./connection-catalog";
 import { ConnectionLogo } from "./connection-logo";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { ConnectAccount, ConnectController, ConnectProvider } from "@opengeni/connect";
 import { useConnect } from "./hooks/use-connect";
 import { useOpenGeniText } from "./messages/runtime";
@@ -23,6 +26,8 @@ export type ConnectChooserProps = {
    * workspace): connect their own account without asking who may use it.
    */
   personalOnly?: boolean;
+  /** Sign-in runs in a popup: it ends on a page that closes the popup. */
+  finishInPopup?: boolean;
 };
 
 /** Catalog readiness is supplied by the authenticated backend, never inferred
@@ -50,10 +55,20 @@ function ScopedChooser({
   compact = false,
   initialProviderId = "",
   personalOnly = false,
+  finishInPopup = false,
 }: ConnectChooserProps) {
   const t = useOpenGeniText();
   const view = useConnect(controller);
-  const [catalog, setCatalog] = useState<ConnectProvider[] | null>(null);
+  const [loaded, setCatalog] = useState<ConnectProvider[] | null>(null);
+  // Services carry the host's name wherever they are listed, searched or chosen.
+  const catalog = useMemo(
+    () =>
+      loaded?.map((entry) => {
+        const name = connectionServiceWording(t, entry.id).name;
+        return name ? { ...entry, label: name } : entry;
+      }) ?? null,
+    [loaded, t],
+  );
   const [accounts, setAccounts] = useState<ConnectAccount[]>([]);
   const [failed, setFailed] = useState(false);
   const [load, setLoad] = useState(0);
@@ -146,6 +161,7 @@ function ScopedChooser({
           providerId,
           ownership: chosenOwnership,
           returnUrl,
+          ...(finishInPopup ? { finishInPopup: true as const } : {}),
           idempotencyKey: crypto.randomUUID(),
         })
         .catch(() => setFailed(true));
@@ -236,6 +252,7 @@ function ScopedChooser({
                             {
                               id: entry.id,
                               name: entry.label,
+                              description: connectionServiceWording(t, entry.id).description,
                               status: connected
                                 ? t("connectChooser.connected")
                                 : entry.readiness === "available"

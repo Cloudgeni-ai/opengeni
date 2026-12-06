@@ -6,12 +6,21 @@ import {
   RefreshCwIcon,
   SparklesIcon,
 } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { SiteViewer } from "@opengeni/sdk";
 
 import { cn } from "../../lib/cn";
 import { useWindowLayerOpen } from "../../lib/window-layer";
 import { PortalContainerProvider, usePortalContainer } from "../../ui/portal-container";
+import { PreviewLoading } from "../preview-loading";
 import { ArtifactBadge, ArtifactButton, useArtifactLabels } from "./artifact-chrome";
 import {
   PublishedHtmlArtifactFrame,
@@ -35,6 +44,13 @@ export type ArtifactSandboxProps = {
   autoHeight?: boolean | undefined;
   /** Upper bound for `autoHeight`, in CSS pixels; taller content scrolls inside. */
   maxAutoHeight?: number | undefined;
+  /**
+   * Cover the frame with the "Preparing preview…" surface until its document
+   * can paint, so slow page loads (render-blocking fonts or scripts, the frame
+   * host) never show as an empty box. A frame that cannot be delivered shows
+   * an error with Retry.
+   */
+  loadingUntilPainted?: boolean | undefined;
   theme?: "light" | "dark" | undefined;
   headerControls?: ReactNode | undefined;
   /**
@@ -45,6 +61,11 @@ export type ArtifactSandboxProps = {
   title: string;
   /** Hide the visible title/icon while retaining the accessible iframe title. */
   showTitle?: boolean | undefined;
+  /**
+   * Wraps the visible title, so a host can attach its own menu to it (the
+   * Site view's Copy title). Returns the title itself when absent.
+   */
+  renderTitle?: ((title: ReactElement) => ReactNode) | undefined;
   showLiveStatus?: boolean | undefined;
   /**
    * Replaces the "Live" indicator, for example with the host's link to the
@@ -88,6 +109,11 @@ export type ArtifactSandboxProps = {
    * screen controls. Full screen always shows it, for its Back button.
    */
   showToolbar?: boolean | undefined;
+  /**
+   * Offer the frame's own Full screen; default true. A host that already
+   * fills the window (a phone's in-app viewer) turns it off.
+   */
+  showFullScreen?: boolean | undefined;
   /** Reload the Site whenever this changes, from a host-drawn reload control. */
   reloadToken?: number | undefined;
   /**
@@ -154,6 +180,56 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   const reload = () => {
     setReloadKey((value) => value + 1);
   };
+  // A failed page shows Retry in its body as the one action.
+  const [pageFailed, setPageFailed] = useState(false);
+  // Without its reload and full-screen buttons the bar may have nothing left.
+  const toolbarEmpty =
+    pageFailed &&
+    !focused &&
+    !props.toolbarStart &&
+    !props.headerControls &&
+    !props.versionLabel &&
+    !props.connectedToolCount &&
+    !props.sourceFileCount &&
+    props.showTitle === false &&
+    props.showLiveStatus === false;
+  const toolbarHidden = (props.showToolbar === false && !focused) || toolbarEmpty;
+  const frameKey = `${reloadKey}:${props.reloadToken ?? 0}:${props.frameKey ?? ""}`;
+  // New HTML is a new page: count it, rather than keying on the HTML itself.
+  const pageRef = useRef({ html: props.html, page: 0 });
+  if (pageRef.current.html !== props.html) {
+    pageRef.current = { html: props.html, page: pageRef.current.page + 1 };
+  }
+  const frame = (gate?: FrameGate) => (
+    <PublishedHtmlArtifactFrame
+      // The loading slot keys itself; without it the frame keys on frameKey.
+      key={gate ? undefined : frameKey}
+      title={props.title}
+      html={props.html}
+      autoHeight={Boolean(props.autoHeight && !focused)}
+      {...(props.maxAutoHeight ? { maxAutoHeight: props.maxAutoHeight } : {})}
+      {...(gate
+        ? {
+            onPainted: gate.onPainted,
+            onFailed: gate.onFailed,
+            onContentFailed: gate.onContentFailed,
+          }
+        : {})}
+      {...(props.theme ? { theme: props.theme } : {})}
+      {...(!focused && props.height ? { style: { height: props.height } } : {})}
+      {...(props.toolBridge ? { toolBridge: props.toolBridge } : {})}
+      {...(props.viewer ? { viewer: props.viewer } : {})}
+      location={siteLocation}
+      onLocationChange={onSiteLocationChange}
+      className={cn(
+        // Until the app paints, the frame is Opengeni's own canvas (no white flash in dark).
+        "block h-[clamp(30rem,62vh,48rem)] w-full border-0",
+        props.theme === "dark" ? "bg-canvas" : "bg-white",
+        props.fill && "h-0 min-h-0 flex-1",
+        focused && "min-h-0 flex-1",
+      )}
+    />
+  );
   return (
     <dialog
       ref={attachFrame}
@@ -176,10 +252,10 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       <div
         data-artifact-toolbar
         data-window-drag={focused || undefined}
-        hidden={props.showToolbar === false && !focused}
+        hidden={toolbarHidden}
         className={cn(
           "flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-surface/95 px-3 sm:px-4",
-          props.showToolbar === false && !focused && "hidden",
+          toolbarHidden && "hidden",
         )}
       >
         <div className="flex min-w-0 items-center gap-2.5">
@@ -200,7 +276,20 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
               <Globe2Icon className="size-3.5" />
             </span>
           ) : null}
-          {props.showTitle !== false && (
+          {props.showTitle === false ? null : props.renderTitle ? (
+            // Its menu opens in front of full screen, as the controls' do; its
+            // words leave a full-screen toolbar's drag region so they can be
+            // right-clicked.
+            <PortalContainerProvider
+              container={focused && frameElement ? frameElement : inheritedPortal}
+            >
+              {props.renderTitle(
+                <span className="truncate text-xs font-semibold text-fg [-webkit-app-region:no-drag] [app-region:no-drag]">
+                  {props.title}
+                </span>,
+              )}
+            </PortalContainerProvider>
+          ) : (
             <span className="truncate text-xs font-semibold text-fg">{props.title}</span>
           )}
           {props.headerControls ? (
@@ -259,16 +348,18 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           {props.showLiveStatus !== false && props.liveStatus === undefined && (
             <LiveLabel status={props.liveState} labels={labels} />
           )}
-          <ArtifactButton
-            variant="ghost"
-            size="icon"
-            className="size-8 rounded-md text-fg-muted hover:text-fg"
-            aria-label={labels.reloadSite}
-            onClick={reload}
-          >
-            <RefreshCwIcon className="size-3.5" />
-          </ArtifactButton>
-          {!focused ? (
+          {pageFailed ? null : (
+            <ArtifactButton
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-md text-fg-muted hover:text-fg"
+              aria-label={labels.reloadSite}
+              onClick={reload}
+            >
+              <RefreshCwIcon className="size-3.5" />
+            </ArtifactButton>
+          )}
+          {!focused && !pageFailed && props.showFullScreen !== false ? (
             <ArtifactButton
               variant="ghost"
               size="icon"
@@ -281,25 +372,113 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           ) : null}
         </div>
       </div>
-      <PublishedHtmlArtifactFrame
-        key={`${reloadKey}:${props.reloadToken ?? 0}:${props.frameKey ?? ""}`}
-        title={props.title}
-        html={props.html}
-        autoHeight={Boolean(props.autoHeight && !focused)}
-        {...(props.maxAutoHeight ? { maxAutoHeight: props.maxAutoHeight } : {})}
-        {...(props.theme ? { theme: props.theme } : {})}
-        {...(!focused && props.height ? { style: { height: props.height } } : {})}
-        {...(props.toolBridge ? { toolBridge: props.toolBridge } : {})}
-        {...(props.viewer ? { viewer: props.viewer } : {})}
-        location={siteLocation}
-        onLocationChange={onSiteLocationChange}
-        className={cn(
-          "block h-[clamp(30rem,62vh,48rem)] w-full border-0 bg-white",
-          props.fill && "h-0 min-h-0 flex-1",
-          focused && "min-h-0 flex-1",
-        )}
-      />
+      {props.loadingUntilPainted ? (
+        <LoadingFrameSlot
+          // A reload or new HTML is a new page: loading again.
+          key={`${frameKey}:${pageRef.current.page}`}
+          className={cn((props.fill || focused) && "flex min-h-0 flex-1 flex-col")}
+          theme={props.theme}
+          onRetry={reload}
+          onFailedChange={setPageFailed}
+        >
+          {frame}
+        </LoadingFrameSlot>
+      ) : (
+        frame()
+      )}
     </dialog>
+  );
+}
+
+type FrameGate = {
+  onPainted: () => void;
+  onFailed: () => void;
+  onContentFailed: (failed: boolean) => void;
+};
+
+/**
+ * Past this, the frame is shown whatever it has drawn: a resource that never
+ * finishes (a hung CDN) must not hold the loading surface forever. A frame
+ * that later turns out undeliverable still shows its error.
+ */
+export const FRAME_PAINT_TIMEOUT_MS = 15_000;
+
+/**
+ * One page in the frame: loading until it paints, or an error with Retry
+ * when the frame cannot be delivered or its document failed and shows
+ * nothing.
+ */
+function LoadingFrameSlot({
+  className,
+  theme,
+  onRetry,
+  onFailedChange,
+  children,
+}: {
+  className?: string | undefined;
+  theme?: "light" | "dark" | undefined;
+  onRetry: () => void;
+  onFailedChange: (failed: boolean) => void;
+  children: (gate: FrameGate) => ReactNode;
+}) {
+  const labels = useArtifactLabels();
+  const [state, setState] = useState<"loading" | "revealed" | "painted" | "failed">("loading");
+  // The document's own report that it failed and is blank; it may recover.
+  // While the page is still loading the loading surface stays (a slow CDN may
+  // still arrive); a page that errors has reported its height, so painted.
+  const [contentFailed, setContentFailed] = useState(false);
+  const failed = state === "failed" || (contentFailed && state !== "loading");
+  const loading = state === "loading";
+  useEffect(() => {
+    onFailedChange(failed);
+    return () => onFailedChange(false);
+  }, [failed, onFailedChange]);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setState("revealed"), FRAME_PAINT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [loading]);
+  // The status region mounts empty and then says it is loading, so screen
+  // readers announce it (text present at mount is usually not read).
+  const [announce, setAnnounce] = useState(false);
+  useEffect(() => setAnnounce(true), []);
+  const gate = useRef<FrameGate>({
+    // A page that loads also clears a failure to deliver it (a re-created
+    // frame whose frame host answered late).
+    onPainted: () => setState("painted"),
+    // Also after it painted: the browser re-created the frame (moved in the
+    // DOM) and the frame host no longer answers.
+    onFailed: () => setState("failed"),
+    onContentFailed: setContentFailed,
+  }).current;
+  return (
+    <div
+      data-artifact-frame-slot=""
+      aria-busy={loading}
+      // A failed page reports almost no height: keep room for its message.
+      className={cn("relative", failed && "min-h-32", className)}
+    >
+      {children(gate)}
+      <span role="status" className="sr-only">
+        {loading && announce ? labels.preparingPreview : ""}
+      </span>
+      {loading ? (
+        <div aria-hidden="true" data-og-theme={theme} className="absolute inset-0">
+          <PreviewLoading fill />
+        </div>
+      ) : null}
+      {failed ? (
+        <div
+          role="alert"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface p-4 text-center text-sm text-fg-muted"
+        >
+          {labels.previewLoadFailed}
+          <ArtifactButton variant="outline" size="sm" onClick={onRetry}>
+            {labels.retry}
+          </ArtifactButton>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

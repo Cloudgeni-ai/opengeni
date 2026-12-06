@@ -75,7 +75,7 @@ import {
   TargetIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { ComposerOptimisticMessage, ComposerState } from "../hooks/use-composer";
 import type { UseGoalResult } from "../hooks/use-goal";
@@ -94,6 +94,7 @@ import {
 } from "../queue-presentation-model";
 import { requestQueueDraftEdit } from "./queue-draft-policy";
 import { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent } from "./queue-item-content";
+import { StoredFileThumbnails } from "./stored-file-thumbnails";
 import { TimelineAnnotationsChip, type TimelineAnnotationLike } from "./timeline-annotations";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
@@ -195,19 +196,22 @@ const GOAL_LABEL = (t: OpenGeniText): Record<GoalPillState, string> => ({
  * human decision. Unknown or legacy reasons keep the bare "Paused".
  */
 const GOAL_PAUSED_REASON_SUFFIX = (t: OpenGeniText): Record<string, string> => ({
-  max_auto_continuations: "cap",
-  limits: "limits",
-  model_unavailable: "model",
-  model_policy: "policy",
-  credits: "credits",
-  budget: "budget",
+  max_auto_continuations: t("sessionChrome.pausedReasonCap"),
+  limits: t("sessionChrome.pausedReasonLimits"),
+  model_unavailable: t("sessionChrome.pausedReasonModel"),
+  model_policy: t("sessionChrome.pausedReasonPolicy"),
+  model_plan: t("sessionChrome.pausedReasonPlan"),
+  continuation_failed: t("sessionChrome.pausedReasonFailed"),
+  continuation_failure_limit: t("sessionChrome.pausedReasonFailures"),
+  credits: t("sessionChrome.pausedReasonCredits"),
+  budget: t("sessionChrome.pausedReasonBudget"),
   usage_limit: t("sessionChrome.usageLimit"),
-  usage_policy: "limits",
-  allowance: "allowance",
+  usage_policy: t("sessionChrome.pausedReasonLimits"),
+  allowance: t("sessionChrome.pausedReasonAllowance"),
   session_usage_limit: t("sessionChrome.usageLimit"),
-  user_pause: "manually",
-  api: "manually",
-  agent: "agent",
+  user_pause: t("sessionChrome.pausedReasonManually"),
+  api: t("sessionChrome.pausedReasonManually"),
+  agent: t("sessionChrome.pausedReasonAgent"),
 });
 
 const GOAL_PAUSED_REASON_EXPLANATION = (t: OpenGeniText): Record<string, string> => ({
@@ -215,6 +219,9 @@ const GOAL_PAUSED_REASON_EXPLANATION = (t: OpenGeniText): Record<string, string>
   limits: t("sessionChrome.pausedByAnAdmissionLimit"),
   model_unavailable: t("sessionChrome.theSelectedModelIsUnavailable"),
   model_policy: t("sessionChrome.theSelectedModelIsBlocked"),
+  model_plan: t("sessionChrome.noConnectedPlanIncludesThisGoalModel"),
+  continuation_failed: t("sessionChrome.pausedAfterAFailedTurn"),
+  continuation_failure_limit: t("sessionChrome.pausedAfterRepeatedFailures"),
   credits: t("sessionChrome.insufficientOpengeniCreditsAddCredits"),
   budget: t("sessionChrome.monthlyModelSpendingLimitReached"),
   usage_limit: t("sessionChrome.monthlyAgentRunLimitReached"),
@@ -274,6 +281,9 @@ export function sessionChromeGoalPillExplanation(
   }
   if (state === "waiting" && continuation?.reason === "system_work_pending") {
     return t("sessionChrome.waitingForOtherSessionWork");
+  }
+  if (state === "blocked" && continuation?.reason === "compaction_failed") {
+    return t("sessionChrome.compactionFailedGoalHeld");
   }
   if (state === "held" && continuation?.reason === "held_for_input") {
     const reason = continuation.holdReason?.trim();
@@ -392,21 +402,27 @@ export function countOptimisticQueuedMessages(
   ).length;
 }
 
+/** Another change that takes a queued message out of Steer-all; a move does not. */
+function actedOn(kind: ReturnType<UseTurnQueueResult["mutationFor"]>): boolean {
+  return kind !== null && kind !== "move";
+}
+
 /**
- * Steer on a just-sent message the chip shows before the server has confirmed
- * it. Steer needs the queued turn's id and version, which arrive with the next
- * queue read, so the click is taken at once and carried out when that exact
- * message lands in the queue. It is dropped, never retargeted, when the send
- * fails, is withdrawn or dismissed, the agent starts the message first, or
- * something else (an edit, Up recall or another Steer) already acts on it.
- * Each just-sent message keeps its own request, so steering a newer one never
- * cancels an earlier one.
+ * The chip's Steer: every message waiting when it is clicked, in one command,
+ * so the agent gets them in order with one interruption. Just-sent
+ * messages the server has not confirmed yet need their queued turn's id and
+ * version, which arrive with the next queue read, so the click is taken at
+ * once and carried out when all of them have landed. A message is dropped,
+ * never retargeted, when its send fails, it is withdrawn or dismissed, the
+ * agent starts it first, or something else (an edit, Up recall, delete or
+ * another Steer) already acts on it; a move in progress is waited for.
  */
-function useDeferredQueuedSteer({
+function useSteerAllQueued({
   messages,
   optimisticQueued,
   queuedTurnIds,
   steerTurn,
+  steerTurns,
   mutationFor,
   mutating,
   enabled,
@@ -415,34 +431,47 @@ function useDeferredQueuedSteer({
   optimisticQueued: readonly ComposerOptimisticMessage[];
   queuedTurnIds: ReadonlySet<string>;
   steerTurn: UseTurnQueueResult["steerTurn"];
+  steerTurns: UseTurnQueueResult["steerTurns"];
   mutationFor: UseTurnQueueResult["mutationFor"];
   mutating: boolean;
   enabled: boolean;
 }) {
-  // clientEventId -> the message's turn id once known.
-  const [pending, setPending] = useState<ReadonlyMap<string, string | null>>(() => new Map());
-  const steerRef = useRef(steerTurn);
-  steerRef.current = steerTurn;
+  // Confirmed turns, then just-sent clientEventId -> turn id once known.
+  const [request, setRequest] = useState<{
+    turnIds: readonly string[];
+    pending: ReadonlyMap<string, string | null>;
+  } | null>(null);
+  const steerRef = useRef({ steerTurn, steerTurns });
+  steerRef.current = { steerTurn, steerTurns };
+  const fire = useCallback((turnIds: readonly string[]) => {
+    if (turnIds.length === 0) return;
+    const { steerTurn: one, steerTurns: many } = steerRef.current;
+    if (turnIds.length === 1 || !many) void one(turnIds[turnIds.length - 1]!);
+    else void many(turnIds);
+  }, []);
   useEffect(() => {
-    if (pending.size === 0) return;
+    if (!request) return;
+    if (!enabled) {
+      setRequest(null);
+      return;
+    }
     const next = new Map<string, string | null>();
-    const fire: string[] = [];
-    for (const [clientEventId, knownTurnId] of pending) {
+    const landed: string[] = [];
+    let placing = false;
+    // An edit, Up recall, delete or Steer already acting on one of them wins
+    // for it; a move is waited for below so the order stays as sent.
+    const turnIds = request.turnIds.filter((turnId) => !actedOn(mutationFor(turnId)));
+    for (const [clientEventId, knownTurnId] of request.pending) {
       const message = (messages ?? []).find(
         (candidate) => candidate.clientEventId === clientEventId,
       );
       // Gone means the turn started or was withdrawn; failed means nothing waits.
-      if (!enabled || !message || message.state === "failed") continue;
+      if (!message || message.state === "failed") continue;
       const turnId = message.turnId ?? knownTurnId;
       if (turnId && queuedTurnIds.has(turnId)) {
-        // An edit, Up recall or Steer already acting on it wins.
-        if (mutationFor(turnId) !== null) continue;
-        // Another queue change is applying: steer right after it.
-        if (mutating) {
-          next.set(clientEventId, turnId);
-          continue;
-        }
-        fire.push(turnId);
+        if (actedOn(mutationFor(turnId))) continue;
+        landed.push(turnId);
+        next.set(clientEventId, turnId);
         continue;
       }
       const stillPlacing = optimisticQueued.some(
@@ -450,24 +479,38 @@ function useDeferredQueuedSteer({
       );
       // The queue read caught up without it waiting there: already started.
       if (!stillPlacing) continue;
+      placing = true;
       next.set(clientEventId, turnId);
     }
-    const changed =
-      next.size !== pending.size ||
-      [...next].some(([clientEventId, turnId]) => pending.get(clientEventId) !== turnId);
-    if (changed) setPending(next);
-    for (const turnId of fire) void steerRef.current(turnId);
-  }, [enabled, messages, mutating, mutationFor, optimisticQueued, pending, queuedTurnIds]);
+    // Wait for every just-sent message to land, and for another queue change
+    // that is applying, so one command carries them all.
+    if (placing || mutating) {
+      const changed =
+        turnIds.length !== request.turnIds.length ||
+        next.size !== request.pending.size ||
+        [...next].some(([clientEventId, turnId]) => request.pending.get(clientEventId) !== turnId);
+      if (changed) setRequest({ turnIds, pending: next });
+      return;
+    }
+    setRequest(null);
+    fire([...new Set([...turnIds, ...landed])].filter((turnId) => queuedTurnIds.has(turnId)));
+  }, [enabled, fire, messages, mutating, mutationFor, optimisticQueued, queuedTurnIds, request]);
   return {
-    request: (clientEventId: string) =>
-      setPending((current) => {
-        if (current.has(clientEventId)) return current;
-        const next = new Map(current);
-        next.set(clientEventId, null);
-        return next;
-      }),
-    isPending: (clientEventId: string) => pending.has(clientEventId),
-    isPendingTurn: (turnId: string) => [...pending.values()].includes(turnId),
+    /** Steer `turnIds` (queue order) and then `pendingClientEventIds` (sent order). */
+    request: (turnIds: readonly string[], pendingClientEventIds: readonly string[]) => {
+      if (pendingClientEventIds.length === 0 && !mutating) {
+        fire(turnIds.filter((turnId) => !actedOn(mutationFor(turnId))));
+        return;
+      }
+      setRequest(
+        (current) =>
+          current ?? {
+            turnIds,
+            pending: new Map(pendingClientEventIds.map((id) => [id, null] as const)),
+          },
+      );
+    },
+    pending: request !== null,
   };
 }
 
@@ -509,10 +552,18 @@ export function sessionChromeGoalPillState(
   goalStatus: "active" | "paused" | "completed",
   continuation: SessionGoal["continuation"] | null | undefined,
   sessionStatus?: SessionStatus,
+  pausedReason?: string | null,
 ): GoalPillState {
   if (goalStatus === "completed") return "completed";
+  // A goal a failed continuation paused, in a chat that failure stopped,
+  // continues through the chat (a message or Continue), not goal Resume.
+  if (
+    sessionStatus === "failed" &&
+    (goalStatus === "active" || pausedReason === "continuation_failed")
+  ) {
+    return "session_failed";
+  }
   if (goalStatus === "paused") return "paused";
-  if (sessionStatus === "failed") return "session_failed";
   if (!continuation) return "invariant_broken";
   if (continuation.state === "running") {
     return continuation.reason === "goal_turn_running"
@@ -689,14 +740,19 @@ function SessionChromeView({
         : "previous"
       : null);
   const stopping = stoppingKind !== null;
+  const stoppingLabel =
+    stoppingKind === "current"
+      ? t("sessionChrome.currentWorkStopping")
+      : t("sessionChrome.previousWorkStopping");
   const canMutateQueue = !readOnly && composer !== undefined;
   // One Send: nothing to choose, so waiting messages offer no Steer.
   const canSteerQueued = canMutateQueue && composer?.singleSend !== true;
-  const deferredSteer = useDeferredQueuedSteer({
+  const steerAll = useSteerAllQueued({
     messages: composer?.optimisticMessages,
     optimisticQueued,
     queuedTurnIds,
     steerTurn: queue.steerTurn,
+    steerTurns: queue.steerTurns,
     mutationFor: queue.mutationFor,
     mutating: queue.mutating,
     enabled: canSteerQueued,
@@ -704,7 +760,12 @@ function SessionChromeView({
 
   const elapsed = useLiveElapsed(record?.createdAt, Boolean(record));
   const goalState = record
-    ? sessionChromeGoalPillState(record.status, record.continuation, sessionStatus)
+    ? sessionChromeGoalPillState(
+        record.status,
+        record.continuation,
+        sessionStatus,
+        record.pausedReason,
+      )
     : null;
   const waitNow = useWaitClock(wait?.deadlineAt);
   const waitReason = wait?.reason;
@@ -1052,38 +1113,30 @@ function SessionChromeView({
 
   const open = active !== null;
   // Collapsed queue chip shows the latest queued message so a Send that lands
-  // in the queue is visible without opening the list. Steer on a message the
-  // server has not confirmed yet is taken at once and carried out when it lands.
+  // in the queue is visible without opening the list. Its Steer sends every
+  // waiting message, including ones the server has not confirmed yet.
   const latestOptimisticQueued = optimisticQueued[optimisticQueued.length - 1];
   const latestQueuedTurn = queuedTurns[queuedTurns.length - 1];
   const queuePeek: {
     text: string | null;
-    turnId: string | null;
-    /** Unconfirmed send shown in the chip; Steer on it is deferred. */
-    pending: ComposerOptimisticMessage | null;
   } | null =
     queueLoadError || queue.mutationError
       ? null
       : latestOptimisticQueued
-        ? {
-            text: latestOptimisticQueued.text.trim() || null,
-            turnId: null,
-            pending: latestOptimisticQueued,
-          }
+        ? { text: latestOptimisticQueued.text.trim() || null }
         : latestQueuedTurn
-          ? {
-              text: queuedTurnPresentation(t, latestQueuedTurn).text.trim() || null,
-              turnId: latestQueuedTurn.id,
-              pending: null,
-            }
+          ? { text: queuedTurnPresentation(t, latestQueuedTurn).text.trim() || null }
           : null;
-  const queuePeekSteering = queuePeek
-    ? queuePeek.pending
-      ? deferredSteer.isPending(queuePeek.pending.clientEventId)
-      : queuePeek.turnId !== null &&
-        (queue.mutationFor(queuePeek.turnId) === "steer" ||
-          deferredSteer.isPendingTurn(queuePeek.turnId))
-    : false;
+  const steerableTurnIds = queuedTurns
+    .filter((turn) => !actedOn(queue.mutationFor(turn.id)))
+    .map((turn) => turn.id);
+  const steerablePending = optimisticQueued.filter((message) => message.state !== "failed");
+  // A host queue without `steerTurns` keeps the earlier one-message Steer.
+  const steerAllCount = queue.steerTurns
+    ? steerableTurnIds.length + steerablePending.length
+    : Math.min(1, steerableTurnIds.length + steerablePending.length);
+  const queuePeekSteering =
+    steerAll.pending || turns.some((turn) => queue.mutationFor(turn.id) === "steer");
 
   if (signals.length === 0 && !stopping) return null;
 
@@ -1379,23 +1432,26 @@ function SessionChromeView({
                       {signal.id === "queue" && canSteerQueued && queuePeek && !selected ? (
                         <div className="flex shrink-0 items-center pr-1 pl-0.5">
                           <IconAction
-                            label={t("sessionChrome.steerLatestQueuedMessage")}
-                            analyticsAction="steer"
-                            text={t("sessionChrome.steer")}
-                            tip={<QueueSteerTip />}
-                            disabled={
-                              queuePeek.pending
-                                ? queuePeek.pending.state === "failed" || queuePeekSteering
-                                : !queuePeek.turnId ||
-                                  queue.mutating ||
-                                  Boolean(queue.mutationFor(queuePeek.turnId))
+                            label={
+                              steerAllCount > 1
+                                ? t("sessionChrome.steerAllQueuedMessages", {
+                                    count: steerAllCount,
+                                  })
+                                : t("sessionChrome.steerLatestQueuedMessage")
                             }
+                            analyticsAction="steer"
+                            text={
+                              steerAllCount > 1
+                                ? t("sessionChrome.steerCount", { count: steerAllCount })
+                                : t("sessionChrome.steer")
+                            }
+                            tip={<QueueSteerTip several={steerAllCount > 1} />}
+                            disabled={queuePeekSteering || steerAllCount === 0}
                             onClick={() => {
-                              if (queuePeek.pending) {
-                                deferredSteer.request(queuePeek.pending.clientEventId);
-                              } else if (queuePeek.turnId) {
-                                void queue.steerTurn(queuePeek.turnId);
-                              }
+                              steerAll.request(
+                                steerableTurnIds,
+                                steerablePending.map((message) => message.clientEventId),
+                              );
                             }}
                           >
                             {queuePeekSteering ? (
@@ -1409,6 +1465,24 @@ function SessionChromeView({
                     </div>
                   );
                 })}
+              {stopping ? (
+                // Beside Activity at the rail's end, on one line. In a full rail
+                // its words give way first so other chips keep their size; the
+                // spinner always stays.
+                <span
+                  role="status"
+                  aria-live="polite"
+                  title={stoppingLabel}
+                  className="ml-auto inline-flex min-h-[var(--og-session-chrome-chip-min-height)] min-w-6 shrink-[9999] items-center gap-1.5 px-1.5 text-og-xs whitespace-nowrap text-og-fg-muted"
+                  data-testid="session-chrome-stopping"
+                >
+                  <Loader2Icon
+                    aria-hidden="true"
+                    className="size-3 shrink-0 animate-og-spin motion-reduce:animate-none"
+                  />
+                  <span className="min-w-0 truncate">{stoppingLabel}</span>
+                </span>
+              ) : null}
               {signals.some((signal) => ["incoming", "agents", "commands"].includes(signal.id)) ? (
                 <button
                   type="button"
@@ -1434,7 +1508,9 @@ function SessionChromeView({
                     );
                   }}
                   className={cn(
-                    "relative ml-auto inline-flex min-h-[var(--og-session-chrome-chip-min-height)] shrink-0 items-center justify-center gap-1.5 rounded-og-md px-2 text-og-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+                    "relative inline-flex min-h-[var(--og-session-chrome-chip-min-height)] shrink-0 items-center justify-center gap-1.5 rounded-og-md px-2 text-og-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+                    // A stopping status before it takes the free space instead.
+                    !stopping && "ml-auto",
                     // 44px coarse target without a taller row (see the signal chips).
                     "pointer-coarse:min-h-8 pointer-coarse:min-w-11 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
                     activityOpen
@@ -1459,22 +1535,6 @@ function SessionChromeView({
                     <span className="size-1.5 rounded-full bg-og-accent" />
                   ) : null}
                 </button>
-              ) : null}
-              {stopping ? (
-                <span
-                  role="status"
-                  aria-live="polite"
-                  className="inline-flex min-h-[var(--og-session-chrome-chip-min-height)] items-center gap-1.5 px-1.5 text-og-xs text-og-fg-muted"
-                  data-testid="session-chrome-stopping"
-                >
-                  <Loader2Icon
-                    aria-hidden="true"
-                    className="size-3 animate-og-spin motion-reduce:animate-none"
-                  />
-                  {stoppingKind === "current"
-                    ? t("sessionChrome.currentWorkStopping")
-                    : t("sessionChrome.previousWorkStopping")}
-                </span>
               ) : null}
             </div>
           </div>
@@ -1899,6 +1959,12 @@ function QueuePanel({
                 </div>
               ) : null}
             </div>
+            <StoredFileThumbnails
+              className="pl-4"
+              workspaceId={turn.workspaceId}
+              sessionId={turn.sessionId}
+              resources={turn.resources}
+            />
             {confirmingReplace ? (
               <div className="rounded-og-sm border border-og-status-waiting/30 bg-og-status-waiting/10 p-2 text-og-xs text-og-fg">
                 <p>{QUEUE_REPLACE_DRAFT_COPY(t).title}</p>
@@ -2092,7 +2158,10 @@ function GoalPanel({
   const formatError = useErrorMessage();
   const record = goal.goal;
   if (!record) return null;
-  const canToggle = !readOnly && (record.status === "active" || record.status === "paused");
+  const canToggle =
+    !readOnly &&
+    state !== "session_failed" &&
+    (record.status === "active" || record.status === "paused");
   const explanation = sessionChromeGoalPillExplanation(t, state, record);
 
   return (
@@ -2184,12 +2253,14 @@ function GoalPanel({
   );
 }
 
-function QueueSteerTip() {
+function QueueSteerTip({ several = false }: { several?: boolean } = {}) {
   const t = useOpenGeniText();
   return (
     <span className="flex flex-col gap-0.5 text-left">
       <span className="font-medium">{t("sessionChrome.steer")}</span>
-      <span className="opacity-80">{t("sessionChrome.steerTip")}</span>
+      <span className="opacity-80">
+        {t(several ? "sessionChrome.steerAllTip" : "sessionChrome.steerTip")}
+      </span>
     </span>
   );
 }

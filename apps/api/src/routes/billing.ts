@@ -1,5 +1,8 @@
 import {
   BillingCheckoutStatus,
+  BillingCreditNotification,
+  UpdateBillingAlertSettingsRequest,
+  ListBillingCreditNotificationsResponse,
   BillingSubscriptionCatalog,
   BillingSubscriptionChange,
   CancelBillingSubscriptionRequest,
@@ -10,6 +13,7 @@ import {
   CreateBillingPortalResponse,
   CreateCheckoutRequest,
   CreateCheckoutResponse,
+  ListBillingReceiptsQuery,
   OrganizationUsageQuery,
   OrganizationUsageWorkspacePageQuery,
   type AccessContext,
@@ -22,6 +26,10 @@ import { configuredEntitlements, promotionalCreditScope } from "@opengeni/config
 import { creditScopeMetadata, creditScopeFromMetadata } from "../credit-promotion-snapshot";
 import {
   applyCreditLedgerEntry,
+  getBillingAlertSettings,
+  updateBillingAlertSettings,
+  listBillingCreditNotifications,
+  markBillingCreditNotificationRead,
   applyCreditLedgerEntryOnce,
   getBillingBalance,
   readCreditPromotionPolicy,
@@ -40,21 +48,81 @@ import {
   recordStripeWebhookEvent,
   upsertBillingCustomer,
 } from "@opengeni/db";
+import { managedAccounts } from "@opengeni/db/schema";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import Stripe from "stripe";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { requireAccessContext, MissingPermissionRefusal } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
+import type { Settings } from "@opengeni/config";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { managedAuthPublicBaseUrls } from "../auth/managed-auth";
 import { subscriptionStore } from "../billing-subscription-store";
 import { StripeSubscriptions, subscriptionWebhookEvent } from "../billing-subscriptions";
-import { serializedStripeCustomer } from "../billing-stripe-customer";
+import { serializedStripeCustomer, stripeProviderForSecretKey } from "../billing-stripe-customer";
+import { listStripeReceipts } from "../billing-receipts";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 import { errorMessage } from "@opengeni/contracts/values";
+import {
+  createBillingAutoTopUpService,
+  registerBillingAutoTopUpRoutes,
+} from "./billing-auto-top-up";
+import {
+  handleCardVerificationWebhookSession,
+  registerBillingCardVerificationRoutes,
+} from "./billing-card-verification";
 
 export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
+  registerBillingAutoTopUpRoutes(app, deps);
+  registerBillingCardVerificationRoutes(app, deps);
   registerSubscriptionRoutes(app, deps);
+  app.get("/v1/billing/alerts", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(await getBillingAlertSettings(deps.db, accountId));
+  });
+  app.put("/v1/billing/alerts", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const body = parseRequestBody(
+      UpdateBillingAlertSettingsRequest,
+      await c.req.json().catch(() => null),
+      {
+        status: 400,
+        message: "Invalid billing alert settings",
+      },
+    );
+    const accountId = requireSelectedAccount(context, body.accountId, "billing:manage");
+    return c.json(await updateBillingAlertSettings(deps.db, { ...body, accountId }));
+  });
+  app.get("/v1/billing/notifications", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(
+      ListBillingCreditNotificationsResponse.parse({
+        notifications: await listBillingCreditNotifications(deps.db, {
+          accountId,
+          subjectId: context.subjectId,
+        }),
+      }),
+    );
+  });
+  app.post("/v1/billing/notifications/:notificationId/read", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    await markBillingCreditNotificationRead(deps.db, {
+      accountId,
+      subjectId: context.subjectId,
+      notificationId: parseRequestBody(
+        BillingCreditNotification.shape.id,
+        c.req.param("notificationId"),
+        { status: 400, message: "Invalid notification id" },
+      ),
+    });
+    return c.json({ ok: true });
+  });
   app.get("/v1/billing", async (c) => {
     const context = await requireAccessContext(c, deps);
     const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
@@ -195,6 +263,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
           creditsProductId: deps.settings.stripeCreditsProductId,
           publicBaseUrl: deps.settings.publicBaseUrl,
           webBaseUrl: deps.settings.webBaseUrl,
+          returnOrigins: billingReturnOrigins(deps.settings),
           successUrl: body.successUrl,
           cancelUrl: body.cancelUrl,
           idempotencyKey,
@@ -285,6 +354,39 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
 
+  // Every payment the organization made, with its receipt. Reading never
+  // creates a Stripe customer: an organization that never paid has none.
+  app.get("/v1/billing/receipts", async (c) => {
+    if (deps.settings.billingMode !== "stripe") {
+      throw new HTTPException(404, { message: "stripe billing is not enabled" });
+    }
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    const query = parseRequestQuery(ListBillingReceiptsQuery, c.req.query(), {
+      status: 400,
+      message: "invalid receipts query",
+    });
+    const provider = stripeCustomerProvider(deps);
+    const customer = await withRlsContext(deps.db, { accountId, workspaceId: null }, (tx) =>
+      getBillingCustomer(tx, accountId, provider),
+    );
+    if (!customer) return c.json({ receipts: [], nextCursor: null });
+    try {
+      return c.json(
+        await listStripeReceipts(stripeClient(deps), customer.providerCustomerId, {
+          cursor: query.cursor,
+          limit: query.limit,
+        }),
+      );
+    } catch (error) {
+      // A cursor from another customer, or one Stripe no longer knows.
+      if (query.cursor && error instanceof Stripe.errors.StripeInvalidRequestError) {
+        throw new HTTPException(400, { message: "invalid receipts cursor" });
+      }
+      throw error;
+    }
+  });
+
   app.post("/v1/billing/portal", async (c) => {
     if (deps.settings.billingMode !== "stripe") {
       throw new HTTPException(404, { message: "stripe billing is not enabled" });
@@ -302,6 +404,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
         customerId,
         publicBaseUrl: deps.settings.publicBaseUrl,
         webBaseUrl: deps.settings.webBaseUrl,
+        returnOrigins: billingReturnOrigins(deps.settings),
         returnUrl: parsed.returnUrl,
       }),
     );
@@ -409,6 +512,7 @@ function registerSubscriptionRoutes(app: Hono, deps: ApiRouteDeps): void {
             parsed.successUrl,
             "/billing?subscription=success",
             "successUrl",
+            billingReturnOrigins(deps.settings),
           ),
           cancelUrl: checkoutReturnUrl(
             deps.settings.publicBaseUrl,
@@ -416,6 +520,7 @@ function registerSubscriptionRoutes(app: Hono, deps: ApiRouteDeps): void {
             parsed.cancelUrl,
             "/billing?subscription=cancelled",
             "cancelUrl",
+            billingReturnOrigins(deps.settings),
           ),
         }),
       ),
@@ -462,6 +567,7 @@ function registerSubscriptionRoutes(app: Hono, deps: ApiRouteDeps): void {
         customerId,
         publicBaseUrl: deps.settings.publicBaseUrl,
         webBaseUrl: deps.settings.webBaseUrl,
+        returnOrigins: billingReturnOrigins(deps.settings),
         returnUrl: parsed.returnUrl,
       }),
     );
@@ -479,6 +585,8 @@ export function stripeCheckoutSessionCreateParams(input: {
   creditsProductId?: string | undefined;
   publicBaseUrl?: string | undefined;
   webBaseUrl?: string | undefined;
+  /** Other public origins a return URL may use (billingReturnOrigins). */
+  returnOrigins?: readonly string[] | undefined;
   successUrl?: string | undefined;
   cancelUrl?: string | undefined;
   idempotencyKey: string;
@@ -503,6 +611,7 @@ export function stripeCheckoutSessionCreateParams(input: {
     input.successUrl,
     "/checkout-complete.html?checkout=success",
     "successUrl",
+    input.returnOrigins,
   );
   const cancelUrl = checkoutReturnUrl(
     input.publicBaseUrl,
@@ -510,6 +619,7 @@ export function stripeCheckoutSessionCreateParams(input: {
     input.cancelUrl,
     "/checkout-complete.html?checkout=cancelled",
     "cancelUrl",
+    input.returnOrigins,
   );
   return {
     mode: "payment",
@@ -583,6 +693,8 @@ export function stripeBillingPortalSessionCreateParams(input: {
   customerId: string;
   publicBaseUrl?: string | undefined;
   webBaseUrl?: string | undefined;
+  /** Other public origins the return URL may use (billingReturnOrigins). */
+  returnOrigins?: readonly string[] | undefined;
   returnUrl?: string | undefined;
 }): Stripe.BillingPortal.SessionCreateParams {
   return {
@@ -593,16 +705,28 @@ export function stripeBillingPortalSessionCreateParams(input: {
       input.returnUrl,
       "/billing",
       "returnUrl",
+      input.returnOrigins,
     ),
   };
 }
 
-function checkoutReturnUrl(
+/**
+ * Opengeni's other public hosts a Stripe page may return to: the allowed
+ * hosts (OPENGENI_BETTER_AUTH_ALLOWED_HOSTS), such as the Console host.
+ */
+export function billingReturnOrigins(
+  settings: Pick<Settings, "publicBaseUrl" | "betterAuthAllowedHosts">,
+): string[] {
+  return managedAuthPublicBaseUrls(settings, undefined).map((base) => new URL(base).origin);
+}
+
+export function checkoutReturnUrl(
   publicBaseUrl: string | undefined,
   webBaseUrl: string | undefined,
   candidate: string | undefined,
   fallbackPath: string,
   field: string,
+  returnOrigins: readonly string[] = [],
 ): string {
   if (!publicBaseUrl) {
     throw new HTTPException(500, {
@@ -615,7 +739,7 @@ function checkoutReturnUrl(
     return fallback;
   }
   const parsed = new URL(candidate);
-  const allowedOrigins = new Set([new URL(publicBaseUrl).origin, base.origin]);
+  const allowedOrigins = new Set([new URL(publicBaseUrl).origin, base.origin, ...returnOrigins]);
   if (!allowedOrigins.has(parsed.origin)) {
     throw new HTTPException(400, {
       message: `${field} must use the Opengeni public${allowedOrigins.size > 1 ? " or web" : ""} origin`,
@@ -624,7 +748,7 @@ function checkoutReturnUrl(
   return parsed.toString();
 }
 
-async function handleStripeWebhookEvent(
+export async function handleStripeWebhookEvent(
   deps: ApiRouteDeps,
   stripe: Stripe,
   event: Stripe.Event,
@@ -636,16 +760,38 @@ async function handleStripeWebhookEvent(
   switch (event.type) {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded":
+      if (
+        await handleCardVerificationWebhookSession(
+          deps,
+          stripe,
+          event.data.object as Stripe.Checkout.Session,
+        )
+      )
+        return;
+      if (
+        await createBillingAutoTopUpService(deps, stripe).handleSetup(
+          event.data.object as Stripe.Checkout.Session,
+        )
+      )
+        return;
       await handleCheckoutSessionPayment(deps, event);
       return;
     case "checkout.session.async_payment_failed":
       // A delayed payment method failed. Completion reported it `unpaid`, so
       // no credit was granted and there is nothing to reverse.
       return;
-    case "checkout.session.expired":
     case "payment_intent.succeeded":
     case "payment_intent.payment_failed":
     case "payment_intent.canceled":
+      if (
+        await createBillingAutoTopUpService(deps, stripe).handlePaymentIntent(
+          event.data.object as Stripe.PaymentIntent,
+        )
+      )
+        return;
+      await mirrorPaymentIntentCustomer(deps, event);
+      return;
+    case "checkout.session.expired":
       await mirrorPaymentIntentCustomer(deps, event);
       return;
     case "charge.refunded":
@@ -1059,7 +1205,8 @@ async function creditAdjustmentMicros(
   const entry = await getCreditLedgerEntry(deps.db, credit.accountId, credit.idempotencyKey);
   const paidCents = entry?.metadata.stripeAmountTotalCents;
   if (
-    entry?.sourceType !== "stripe_checkout_session" ||
+    (entry?.sourceType !== "stripe_checkout_session" &&
+      entry?.sourceType !== "stripe_auto_top_up") ||
     entry.amountMicros !== credit.amountMicros ||
     typeof paidCents !== "number" ||
     !Number.isSafeInteger(paidCents) ||
@@ -1177,7 +1324,7 @@ function creditMetadata(
   };
 }
 
-async function getOrCreateStripeCustomer(
+export async function getOrCreateStripeCustomer(
   deps: ApiRouteDeps,
   stripe: Stripe,
   context: AccessContext,
@@ -1194,6 +1341,18 @@ async function getOrCreateStripeCustomer(
         // Same account lock as credit writers. All top-up/portal/subscription
         // callers share transactional read/create/persist under this one fence.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${accountId}))`);
+        // Whole-row projection keeps the billing path compatible before the
+        // rolling migration adds the closure field.
+        const [closed] = await tx
+          .select({ id: managedAccounts.id })
+          .from(managedAccounts)
+          .where(
+            and(
+              eq(managedAccounts.id, accountId),
+              sql`to_jsonb(${sql.identifier("managed_accounts")})->>'closed_by_account_deletion' is not null`,
+            ),
+          );
+        if (closed) throw new HTTPException(404, { message: "account not found" });
         return await run({
           read: async () =>
             (await getBillingCustomer(tx, accountId, provider))?.providerCustomerId ?? null,
@@ -1220,10 +1379,7 @@ export function stripeCustomerProvider(
   if ("livemode" in input) {
     return input.livemode ? "stripe:live" : "stripe:test";
   }
-  return input.settings.stripeSecretKey?.startsWith("sk_live_") ||
-    input.settings.stripeSecretKey?.startsWith("rk_live_")
-    ? "stripe:live"
-    : "stripe:test";
+  return stripeProviderForSecretKey(input.settings.stripeSecretKey);
 }
 
 /** Billing routes do not traverse the workspace actor middleware. Always bind
@@ -1264,7 +1420,7 @@ export function requireSelectedAccount(
   return accountId;
 }
 
-function stripeClient(deps: ApiRouteDeps): Stripe {
+export function stripeClient(deps: ApiRouteDeps): Stripe {
   if (!deps.settings.stripeSecretKey) {
     throw new HTTPException(500, { message: "Stripe secret key is not configured" });
   }

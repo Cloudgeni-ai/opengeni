@@ -61,6 +61,8 @@ import {
   claimSessionWorkForAttempt,
   commitWarmingToWarm,
   confirmDrainCold,
+  createEnrollment,
+  createSandbox,
   createSession,
   createDb,
   deferRetainedProcessReconciliation,
@@ -78,6 +80,7 @@ import {
   releaseLeaseHolder,
   releaseWorkspaceArchiveCapture,
   replaceWorkspaceArchiveCaptureAfterProof,
+  readActiveSandbox,
   readLease,
   readRecentSandboxRecoveryObservations,
   reconcileColdLostLeaseInstanceBlockers,
@@ -86,6 +89,7 @@ import {
   SandboxRetainedProcessPromotionFencedError,
   SandboxWorkspaceMutationFencedError,
   SandboxWorkspaceMutationOutputRejectedError,
+  setActiveSandbox,
   settleRetainedProcess,
   touchLeaseHolder,
   verifyWorkspaceMutationSettlement,
@@ -567,6 +571,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       sandboxGroupId: ids.groupId,
     };
     const acquired = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       ...identity,
       kind: "turn",
       holderId: "dead-create",
@@ -616,6 +621,67 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     await activities.reapSandboxLeases();
     expect(stopped).toEqual(["sb-recovered-worker"]);
     expect((await readLease(db, ids.workspaceId, ids.groupId))!.liveness).toBe("cold");
+  }, 60_000);
+
+  test("a create whose outcome stayed unknown past the provider's maximum lifetime settles without discovery and restarts cold", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const identity = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+    };
+    const acquired = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      ...identity,
+      kind: "turn",
+      holderId: "lost-reply",
+      backend: "modal",
+      leaseTtlMs: 45000,
+    });
+    const operationId = crypto.randomUUID();
+    await beginModalProviderCreate(db, {
+      ...identity,
+      expectedEpoch: acquired.lease.leaseEpoch,
+      operationId,
+      providerBindingKey: MODAL_PROVIDER_BINDING.key,
+      rematerializationId: null,
+      selectedRevision: null,
+      imageId: "im-fixture",
+      imageRef: null,
+      appId: "ap-fixture",
+      providerName: `opengeni-create-${operationId}`,
+      requestSha256: "d".repeat(64),
+    });
+    await admin.begin(async (tx) => {
+      // Fixture only: record the create as started 26 hours ago.
+      await tx`set local session_replication_role = replica`;
+      await tx`update sandbox_leases set expires_at=now()-interval '1 hour',updated_at=now()-interval '1 hour',
+        provider_create_attempt = jsonb_set(provider_create_attempt, '{startedAt}',
+          to_jsonb(to_char((now() - interval '26 hours') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+        where workspace_id=${ids.workspaceId} and sandbox_group_id=${ids.groupId}`;
+    });
+    await admin`update sandbox_lease_holders set last_heartbeat_at=now()-interval '1 hour' where workspace_id=${ids.workspaceId}`;
+    let discovered = 0;
+    const settings = testSettings({ sandboxBackend: "modal", sandboxOwnershipEnabled: false });
+    const observability = createObservability(settings, { component: "worker-test" });
+    const activities = createSandboxLeaseActivities(reaperServices(settings, observability), {
+      findModalProviderCreateReceipt: async () => {
+        discovered++;
+        return null;
+      },
+      terminateBox: async () => true,
+    });
+    await activities.reapSandboxLeases();
+    await activities.reapSandboxLeases();
+    expect(discovered).toBe(0);
+    const lease = (await readLease(db, ids.workspaceId, ids.groupId))!;
+    expect(lease.providerCreateAttempt).toBeNull();
+    expect(lease.liveness).toBe("cold");
+    expect(lease.leaseEpoch).toBe(acquired.lease.leaseEpoch + 1);
+    expect(await observability.prometheusMetrics()).toMatch(
+      /opengeni_sandbox_modal_create_recovery_checks_total\{[^}]*outcome="settled_expired"[^}]*\} 1/,
+    );
   }, 60_000);
 
   test("ownership-off keeps read-only inventory fresh without provider mutation", async () => {
@@ -732,6 +798,90 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect(spy.calls).toContainEqual({ group: ids.groupId, epoch: 1 });
     expect(result.terminated).toBeGreaterThanOrEqual(1);
     expect((await readRow(ids.workspaceId, ids.groupId))?.liveness).toBe("cold");
+  }, 60_000);
+
+  test("reaping a chat's idle box during a turn on its Connected Machine leaves the machine selected", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const session = await createSession(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      initialMessage: "work on my desktop",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "selfhosted",
+      sandboxGroupId: ids.groupId,
+    });
+    const enrollment = await createEnrollment(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      pubkey: `ed25519:${crypto.randomUUID()}`,
+      exposure: "whole-machine",
+      hasDisplay: true,
+      allowScreenControl: true,
+      os: "windows",
+      arch: "x86_64",
+    });
+    const machine = await createSandbox(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      kind: "selfhosted",
+      name: "desktop",
+      enrollmentId: enrollment.id,
+    });
+    const moved = await setActiveSandbox(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: session.id,
+      targetSandboxId: machine.id,
+      expectedEpoch: session.activeEpoch,
+    });
+    expect(moved.swapped).toBe(true);
+    await initializeSessionStartAtomically(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: session.id,
+      reasoningEffortFallback: "low",
+      createdEventPayload: {},
+    });
+    const claim = await claimSessionWorkForAttempt(db, ids.workspaceId, {
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: `machine-turn-${crypto.randomUUID()}`,
+      trigger: { kind: "next" },
+    });
+    expect(claim.action).toBe("claimed");
+    // The chat's own managed box, opened by a viewer, sits idle past its grace
+    // while the turn works on the machine.
+    await insertLease(ids, {
+      liveness: "draining",
+      refcount: 0,
+      leaseEpoch: 1,
+      expiresInMs: -1_000,
+      instanceId: "box-idle-beside-machine",
+      backend: "local",
+      resumeBackendId: "local",
+      resumeState: { backendId: "local", sessionState: {} },
+    });
+    const spy = makeTerminateSpy();
+    const { reapSandboxLeases } = createSandboxLeaseActivities(reaperServices(), {
+      terminateBox: spy.fn,
+    });
+
+    await reapSandboxLeases();
+
+    expect(spy.calls).toContainEqual({ group: ids.groupId, epoch: 1 });
+    expect((await readRow(ids.workspaceId, ids.groupId))?.liveness).toBe("cold");
+    // The turn keeps the machine: same pointer, same route epoch.
+    expect(await readActiveSandbox(db, ids.workspaceId, session.id)).toMatchObject({
+      activeSandboxId: machine.id,
+      activeEpoch: moved.pointer!.activeEpoch,
+    });
   }, 60_000);
 
   test("(1) one pass reaps stale holders and bounded subsequent passes terminate every due box", async () => {
@@ -1330,6 +1480,126 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     );
   }, 60_000);
 
+  test("(1b-recovery-gone) a published drain whose Modal box is already gone commits cold on the next tick", async () => {
+    // Production regression (OpenGeniSandboxDrainExpiredLong): an earlier
+    // attempt published the workspace capture but never stopped the box; by
+    // the next attempt the box was gone. Resume-by-id reported NotFound before
+    // any stop cutoff was stamped, and the drain threw on every tick, keeping
+    // the lease draining (and fenced) forever.
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const observability = createObservability(REAPER_SETTINGS, { component: "worker-test" });
+    const epoch = 12;
+    const instanceId = "box-published-gone";
+    const operationId = crypto.randomUUID();
+    await insertLease(ids, {
+      liveness: "draining",
+      refcount: 0,
+      leaseEpoch: epoch,
+      expiresInMs: -1_000,
+      instanceId,
+      backend: "modal",
+      resumeBackendId: "modal",
+      resumeState: {
+        backendId: "modal",
+        sessionState: {
+          providerState: { sandboxId: instanceId, workspacePersistence: "snapshot_filesystem" },
+        },
+      },
+    });
+    await admin`update sandbox_leases set last_meter_at = now() - interval '10 minutes'
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.groupId}`;
+    const claimed = await claimWorkspaceArchiveCapture(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+      captureId: operationId,
+      operationId,
+      attempt: 1,
+      expectedEpoch: epoch,
+      expectedInstanceId: instanceId,
+      liveness: "draining",
+      captureTimeoutMs: 120_000,
+      minIntervalMs: 0,
+      providerReplaySafe: true,
+      takeoverSafe: true,
+    });
+    expect(claimed.status).toBe("claimed");
+    const archive = Buffer.from("PUBLISHED_BEFORE_BOX_VANISHED").toString("base64");
+    expect(
+      (
+        await persistDrainSnapshotRaw(db, {
+          accountId: ids.accountId,
+          workspaceId: ids.workspaceId,
+          sandboxGroupId: ids.groupId,
+          expectedEpoch: epoch,
+          expectedInstanceId: instanceId,
+          expectedWorkspaceGeneration: 0,
+          captureId: operationId,
+          workspaceArchive: archive,
+          workspaceArchiveMeta: archiveDescriptor(archive, Date.now()),
+        })
+      ).wrote,
+    ).toBe(true);
+
+    const goneClient = {
+      backendId: "modal",
+      async deserializeSessionState(state: Record<string, unknown>) {
+        return { ...state };
+      },
+      async resume(): Promise<never> {
+        const error = new Error(`Sandbox ${instanceId} was not found`);
+        Object.assign(error, { status: 404, code: "NOT_FOUND" });
+        throw error;
+      },
+      async resumeExact(): Promise<never> {
+        return await this.resume();
+      },
+    };
+    // The real terminate seam; only the provider client is replaced. (The
+    // `terminateBox` test seam stamps the stop cutoff itself, which hid this.)
+    const { drainSandboxLease } = createSandboxLeaseActivities(
+      reaperServices(REAPER_SETTINGS, observability),
+      { createClientForBackend: (() => goneClient) as never },
+    );
+    const result = await drainSandboxLease({
+      target: {
+        workspaceId: ids.workspaceId,
+        sandboxGroupId: ids.groupId,
+        instanceId,
+        leaseEpoch: epoch,
+      },
+      timeoutClass: "fast",
+      snapshotTimeoutMs: 60_000,
+      captureTimeoutMs: 120_000,
+      operationId: crypto.randomUUID(),
+    });
+
+    expect(result.status).toBe("terminated");
+    const cold = await readLease(db, ids.workspaceId, ids.groupId);
+    expect(cold?.liveness).toBe("cold");
+    expect(cold?.instanceId).toBeNull();
+    expect(cold?.leaseEpoch).toBe(epoch + 1);
+    // The capture was published before the box vanished: the workspace is
+    // restorable, never recorded as lost.
+    expect(cold?.recovery.archive.status).toBe("available");
+    expect(cold?.recovery.restore.status).toBe("pending");
+    expect(cold?.recovery.provider.status).not.toBe("missing");
+    expect(await observability.prometheusMetrics()).not.toContain(
+      "opengeni_sandbox_provider_missing_before_capture_total",
+    );
+    expect(await observability.prometheusMetrics()).toMatch(
+      /opengeni_sandbox_provider_gone_after_save_total\{backend="modal"[^}]*\} 1\n/,
+    );
+    // No attempt recorded a stop cutoff: the box's unknown end after its last
+    // meter tick is not charged.
+    const warm = await admin<{ n: number }[]>`select count(*)::int as n from usage_events
+      where workspace_id = ${ids.workspaceId}
+        and source_resource_id = ${`${ids.groupId}:${epoch}`}
+        and event_type in ('sandbox.warm_seconds', 'sandbox.warm_cost')`;
+    expect(warm[0]?.n).toBe(0);
+  }, 60_000);
+
   test("(1b-recovery-replay) a replay-safe Modal capture replaces a dead unexpired activity immediately", async () => {
     if (!available) return;
     const ids = await freshWorkspace();
@@ -1454,6 +1724,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       let successorCaptureId: string | undefined;
       const assertAdmissionFenced = async () => {
         const arrival = await acquireLease(db, {
+          sandboxPlanLimits: "unbounded_test_fixture",
           accountId: ids.accountId,
           workspaceId: ids.workspaceId,
           sandboxGroupId: ids.groupId,
@@ -2283,6 +2554,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect((immediate as SandboxWorkspaceMutationFencedError).code).toBe("capture_in_progress");
 
     const blockedAcquire = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2294,6 +2566,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect(blockedAcquire.role).toBe("fenced");
     let acquireWaitSettled = false;
     const waitingAcquire = acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2412,7 +2685,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         holderId: attempt.holderId,
       },
     });
-    expect(captureDuringMutation).toEqual({ status: "mutation_in_progress" });
+    expect(captureDuringMutation).toMatchObject({ status: "mutation_in_progress" });
     await verifyWorkspaceMutationSettlement(db, {
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
@@ -3212,6 +3485,66 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     ).toMatchObject({ workspaceGeneration: admission.workspaceGeneration });
   }, 60_000);
 
+  test("(1b-home-route) a home command's output survives the session moving to another machine", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const attempt = await freshWarmSnapshotAttempt(ids);
+    ids.groupId = attempt.sandboxGroupId;
+    const leaseId = await insertLease(ids, {
+      liveness: "warm",
+      refcount: 1,
+      turnHolders: 1,
+      leaseEpoch: 11,
+      expiresInMs: 600_000,
+      instanceId: "box-home-swap",
+      backend: "modal",
+      resumeBackendId: "modal",
+      resumeState: {
+        backendId: "modal",
+        sessionState: { providerState: { sandboxId: "box-home-swap" } },
+      },
+    });
+    await insertHolder(ids, leaseId, "turn", attempt.holderId, 0, attempt.sessionId);
+
+    // A command admitted on the session's own home sandbox, the way routed
+    // home mutations are admitted: no explicit route, so the route epoch is
+    // the session's epoch at admission.
+    const admission = await advanceWorkspaceGeneration(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      ...attempt,
+      sandboxGroupId: ids.groupId,
+      expectedEpoch: 11,
+      expectedInstanceId: "box-home-swap",
+      operation: "execCommand",
+    });
+    expect(admission.routeKind).toBe("home");
+    expect(admission.routeEpoch).toBe(0);
+    // While it runs, the same turn moves the session to another machine.
+    await admin`
+      update sessions set active_epoch = active_epoch + 1
+      where workspace_id = ${ids.workspaceId} and id = ${attempt.sessionId}`;
+
+    // The home command still settles with its output accepted: moving the
+    // session's active route does not touch what ran on its home sandbox.
+    await verifyWorkspaceMutationSettlement(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      ...attempt,
+      sandboxGroupId: ids.groupId,
+      expectedEpoch: 11,
+      expectedInstanceId: "box-home-swap",
+      admission,
+      operation: "execCommand",
+      outcome: "resolved",
+    });
+    const [settled] = await admin<{ providerOutcome: string | null; settledAt: Date | null }[]>`
+      select provider_outcome as "providerOutcome", settled_at as "settledAt"
+      from sandbox_workspace_mutation_admissions where id = ${admission.id}`;
+    expect(settled?.providerOutcome).toBe("resolved");
+    expect(settled?.settledAt).toBeInstanceOf(Date);
+  }, 60_000);
+
   test("(1b-settlement-race) provider success settles once before a stale-route rejection", async () => {
     if (!available) return;
     const ids = await freshWorkspace();
@@ -3691,7 +4024,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
           captureTimeoutMs: 120_000,
           minIntervalMs: 0,
         }),
-      ).toEqual({ status: "mutation_in_progress" });
+      ).toMatchObject({ status: "mutation_in_progress", blocker: "supervised_command" });
       const operationId = crypto.randomUUID();
       const providerRequestId = crypto.randomUUID();
       await oldLeaseWrite(
@@ -5776,6 +6109,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     });
     expect(cold.wentCold).toBe(true);
     const successor = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -6512,7 +6846,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "lease_changed" });
     expect(await observability.prometheusMetrics()).toMatch(
       /opengeni_sandbox_provider_missing_before_capture_total\{[^}]*backend="modal"[^}]*\} 1\b/,
     );
@@ -6651,6 +6985,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     ).toBeGreaterThanOrEqual(1);
     // The cold row now elects an archive-free spawner for this decision.
     const elected = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sandboxGroupId: ws.groupId,
@@ -6717,7 +7052,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "cold_commit_fenced" });
     expect((await readLease(db, ws.workspaceId, ws.groupId))?.liveness).toBe("draining");
     expect(await observability.prometheusMetrics()).not.toContain(
       "opengeni_sandbox_provider_missing_before_capture_total",
@@ -6856,6 +7191,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       persistArchive,
     ) => {
       const successor = await acquireLease(db, {
+        sandboxPlanLimits: "unbounded_test_fixture",
         accountId: ws.accountId,
         workspaceId: ws.workspaceId,
         sandboxGroupId: ws.groupId,
@@ -7340,6 +7676,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       actor: "reaper",
       instanceId: "box-terminated-reason",
       drainReason: "provider_deadline",
+      providerStopped: true,
     });
   }, 60_000);
 
@@ -7497,6 +7834,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
           await admin`update audit_events set target_id = ${crypto.randomUUID()} where id = ${authorization.operationId}`;
         expect(
           await acquireLease(db, {
+            sandboxPlanLimits: "unbounded_test_fixture",
             ...scope,
             kind: "viewer",
             holderId: "recovery-negative",
@@ -7519,6 +7857,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         authorized: true,
       });
       const elected = await acquireLease(db, {
+        sandboxPlanLimits: "unbounded_test_fixture",
         ...scope,
         kind: "viewer",
         holderId: "recovery-verification",

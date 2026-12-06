@@ -403,6 +403,7 @@ try {
       "packages/contracts",
       "packages/decisions",
       "packages/interaction",
+      "packages/jev",
       "packages/network",
       "packages/observability",
       "packages/tool-gateway",
@@ -472,6 +473,10 @@ try {
     "package/dist/connection-account-label.d.ts",
     "package/dist/personal-integration-setup.js",
     "package/dist/personal-integration-setup.d.ts",
+    "package/dist/machine-access.js",
+    "package/dist/machine-access.d.ts",
+    "package/dist/encrypted-reasoning-refusal.js",
+    "package/dist/encrypted-reasoning-refusal.d.ts",
   ]) {
     if (!contractsTarballContents.split("\n").includes(artifact)) {
       throw new Error(`contracts tarball is missing ${artifact}`);
@@ -829,7 +834,7 @@ try {
     ),
     writeFile(
       join(consumerRoot, "ssr.tsx"),
-      'import { renderToStaticMarkup } from "react-dom/server";\nimport { HostEmbeddedSurfaces } from "./presentation";\nconst markup = renderToStaticMarkup(<HostEmbeddedSurfaces />);\nfor (const expected of ["2 agents", "1 running", "Open host entity", "Loading inputs…", "entity-proof", "What should change?", "Host model", "Package workbook", "Artifact package proof", "Package document", "Artifact document proof", "Package presentation", "1 slide", "Artifact sync SDK ready", "Artifact codecs lazy"]) { if (!markup.includes(expected)) throw new Error(`SSR output lost populated host surface: ${expected}`); }\nconsole.log(`SSR_OK bytes=${new TextEncoder().encode(markup).byteLength}`);\n',
+      'import { renderToStaticMarkup } from "react-dom/server";\nimport { HostEmbeddedSurfaces } from "./presentation";\nconst markup = renderToStaticMarkup(<HostEmbeddedSurfaces />);\nconst text = markup.replace(/\\u00a0/g, " ");\nfor (const expected of ["2 agents", "1 running", "Open host entity", "Loading inputs…", "entity-proof", "What should change?", "Host model", "Package workbook", "Artifact package proof", "Package document", "Artifact document proof", "Package presentation", "1 slide", "Artifact sync SDK ready", "Artifact codecs lazy"]) { if (!text.includes(expected)) throw new Error(`SSR output lost populated host surface: ${expected}`); }\nconsole.log(`SSR_OK bytes=${new TextEncoder().encode(markup).byteLength}`);\n',
     ),
     writeFile(
       join(consumerRoot, "artifact-contract.ts"),

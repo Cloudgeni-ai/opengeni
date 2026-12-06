@@ -15,11 +15,13 @@ import {
   WEBHOOK_FORMAT_PRESETS,
   webhookPresetOf,
   type EventStatusReasonCode,
+  type EventTypeNameSource,
   type WebhookFormatPreset,
 } from "@opengeni/contracts/event-triggers";
 
 import type { OpenGeniText } from "../../messages/runtime";
 import type { ProductStatus } from "../../ui/status-badge";
+import { inSentence } from "../../ui/time-format";
 import { eventTypeLabel } from "./event-trigger-model";
 
 /** What a person picks when adding a source. One per kind and webhook adapter. */
@@ -32,7 +34,8 @@ export type EventSourceChoice =
   | "slack"
   | "gmail"
   | "mcp"
-  | "workspace";
+  | "workspace"
+  | "github_personal";
 
 export interface EventSourceChoiceMeta {
   choice: EventSourceChoice;
@@ -63,10 +66,23 @@ const CHOICE_FACTS: readonly EventSourceChoiceFacts[] = [
   { choice: "webhook", providerDomain: null, setup: "paste", audience: "choice" },
 ];
 
+/**
+ * Kinds a client shows but "Add a source" doesn't offer: an agent adds
+ * "GitHub (your connection)" when it waits for a merge without the GitHub app.
+ */
+const SHOWN_CHOICE_FACTS: readonly EventSourceChoiceFacts[] = [
+  {
+    choice: "github_personal",
+    providerDomain: "github.com",
+    setup: "automatic",
+    audience: "personal",
+  },
+];
+
 function choiceFacts(choice: EventSourceChoice): EventSourceChoiceFacts {
   // A kind from a newer server than this client still shows, plainly.
   return (
-    CHOICE_FACTS.find((entry) => entry.choice === choice) ?? {
+    [...CHOICE_FACTS, ...SHOWN_CHOICE_FACTS].find((entry) => entry.choice === choice) ?? {
       choice,
       providerDomain: null,
       setup: "automatic",
@@ -96,6 +112,8 @@ export function eventSourceChoiceName(t: OpenGeniText, choice: EventSourceChoice
       return t("automations.source.webhook.name");
     case "workspace":
       return t("automations.source.workspace.name");
+    case "github_personal":
+      return t("automations.source.githubPersonal.name");
     default:
       return String(choice);
   }
@@ -121,6 +139,8 @@ function choiceDescription(t: OpenGeniText, choice: EventSourceChoice): string {
       return t("automations.source.webhook.description");
     case "workspace":
       return t("automations.source.workspace.description");
+    case "github_personal":
+      return t("automations.source.githubPersonal.description");
     default:
       return "";
   }
@@ -154,7 +174,7 @@ export function isEventSourceChoice(value: unknown): value is EventSourceChoice 
 const APP_WEBHOOK_CHOICES = ["linear", "sentry", "tailscale"] as const;
 type AppWebhookChoice = (typeof APP_WEBHOOK_CHOICES)[number];
 
-function isAppWebhookChoice(value: unknown): value is AppWebhookChoice {
+export function isAppWebhookChoice(value: unknown): value is AppWebhookChoice {
   return APP_WEBHOOK_CHOICES.includes(value as AppWebhookChoice);
 }
 
@@ -223,8 +243,8 @@ export function eventSourceAddLabel(t: OpenGeniText, choice: EventSourceChoice):
 }
 
 /**
- * "GitHub", "Linear webhook", "Webhook", "MCP server", "Workspace events": the
- * kind, not the name.
+ * "GitHub", "Linear webhook", "Webhook", "MCP server", "Chats, meetings, apps
+ * and usage": the kind, not the name.
  */
 export function eventSourceKindLabel(t: OpenGeniText, source: EventSourceChoiceSubject): string {
   const choice = eventSourceChoiceOf(source);
@@ -477,6 +497,9 @@ export function createEventSourceRequest(
     };
   }
   if (input.choice === "workspace") return { kind: "workspace", ...(name ? { name } : {}) };
+  if (input.choice === "github_personal") {
+    return { kind: "github_personal", ...(name ? { name } : {}) };
+  }
   return { kind: input.choice as "github" | "slack", ...(name ? { name } : {}) };
 }
 
@@ -512,25 +535,26 @@ export function deliveryEventsLabel(
 }
 
 /**
- * What a delivery became, as its row's title: "pull_request.opened",
- * "issues.opened and issue_comment.created", "push and 2 more", or the count
- * when the server does not say which types.
+ * What a delivery became, as its row's title: "Pull request opened",
+ * "Issue opened and comment on an issue or pull request", "Commits pushed and
+ * 2 more", or the count when the server does not say which types.
  */
 export function deliveryTitle(
   t: OpenGeniText,
   delivery: Pick<EventDelivery, "eventIds"> & { eventTypes?: readonly string[] | undefined },
+  source?: EventTypeNameSource | null,
 ): string {
   const types = delivery.eventTypes ?? [];
   if (types.length === 0) return deliveryEventsLabel(t, delivery);
   const [first, second] = types as [string, ...string[]];
-  if (types.length === 1) return eventTypeLabel(t, first);
+  if (types.length === 1) return eventTypeLabel(t, first, source);
   if (types.length === 2)
     return t("automations.delivery.titleTwo", {
-      first: eventTypeLabel(t, first),
-      second: eventTypeLabel(t, second!),
+      first: eventTypeLabel(t, first, source),
+      second: inSentence(eventTypeLabel(t, second!, source), t),
     });
   return t("automations.eventTypes.firstAndMore", {
-    first: eventTypeLabel(t, first),
+    first: eventTypeLabel(t, first, source),
     count: types.length - 1,
   });
 }

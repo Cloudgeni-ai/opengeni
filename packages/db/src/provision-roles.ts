@@ -248,12 +248,17 @@ export async function provisionRoles(
  * The exporter is intentionally separate from `opengeni_app`: its functions
  * project every workspace into a host-owned sink and therefore cannot be made
  * available to the tenant-scoped application role.
+ *
+ * Like every login role provisioned here, it receives CONNECT on the current
+ * database explicitly: a hardened host may have revoked PostgreSQL's default
+ * PUBLIC CONNECT.
  */
 async function grantHostExportRoleIfSchemaExists(sql: postgres.Sql, role: string): Promise<void> {
   await sql.unsafe(`
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'opengeni_host_export') THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), ${literal(role)});
     EXECUTE format('GRANT USAGE ON SCHEMA opengeni_host_export TO %I', ${literal(role)});
     EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA opengeni_host_export TO %I', ${literal(role)});
     EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA opengeni_host_export GRANT EXECUTE ON FUNCTIONS TO %I', ${literal(role)});
@@ -280,6 +285,7 @@ async function grantArtifactCapabilityRoleIfSchemaExists(
         ]
       : [
           "claim_editable_artifact_materializations(text,integer,integer,name)",
+          "claim_editable_artifact_conversions(text,integer,integer,name)",
           "renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)",
           "succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)",
           "fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)",
@@ -541,7 +547,9 @@ async function grantTemporalRoleInDatabase(
  * Grant the app role table DML in the Opengeni data schema + EXECUTE on the
  * `opengeni_private` helper functions. Schema-parameterized (Step I): standalone
  * passes `public`; embedded passes the dedicated schema. The grants are guarded
- * on schema existence so provisioning before migrate is a safe no-op.
+ * on schema existence so provisioning before migrate is a safe no-op. CONNECT
+ * on the current database is granted explicitly rather than inherited from
+ * PUBLIC, which a hardened host may have revoked.
  */
 async function grantAppRoleIfSchemaExists(
   sql: postgres.Sql,
@@ -689,14 +697,12 @@ DECLARE
 BEGIN
   EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), ${literal(role)});
   IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ${literal(schema)}) THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), ${literal(role)});
     IF to_regprocedure(format('%I.mcp_operation_command(jsonb,text,jsonb)', ${literal(schema)})) IS NOT NULL THEN
       EXECUTE format('REVOKE ALL ON FUNCTION %I.mcp_operation_command(jsonb,text,jsonb) FROM PUBLIC', ${literal(schema)});
       EXECUTE format('GRANT EXECUTE ON FUNCTION %I.mcp_operation_command(jsonb,text,jsonb) TO %I', ${literal(schema)}, ${literal(role)});
     END IF;
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(schema)}, ${literal(role)});
-    IF to_regprocedure('opengeni_private.codex_credential_serves_turn(uuid,uuid,uuid,uuid)') IS NOT NULL THEN
-      EXECUTE format('GRANT EXECUTE ON FUNCTION opengeni_private.codex_credential_serves_turn(uuid,uuid,uuid,uuid) TO %I', ${literal(role)});
-    END IF;
     EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(schema)}, ${literal(role)});
     EXECUTE format('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA %I FROM %I', ${literal(schema)}, ${literal(role)});
     FOREACH runtime_table IN ARRAY ${runtimeFullDmlTables} LOOP
@@ -831,6 +837,21 @@ BEGIN
             WHERE attrelid=format('opengeni_private.%I',runtime_table)::regclass
               AND attnum>0 AND NOT attisdropped),runtime_table,${literal(role)});
       END LOOP;
+    END IF;
+    -- Migration 1566's Heedeo signup scoring: the runtime reads the mode and
+    -- appends verdicts (deleting only expired ones under the table's policy).
+    -- The migration grants this to roles that already exist; converge it for
+    -- roles provisioned after it.
+    IF to_regclass('opengeni_private.signup_heedeo_mode_revisions') IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT ON TABLE opengeni_private.signup_heedeo_mode_revisions TO %I', ${literal(role)});
+    END IF;
+    IF to_regclass('opengeni_private.signup_heedeo_evaluations') IS NOT NULL THEN
+      EXECUTE format('GRANT INSERT, DELETE ON TABLE opengeni_private.signup_heedeo_evaluations TO %I', ${literal(role)});
+    END IF;
+    -- Migration 1740's farm signals: a changed schedule or model connection
+    -- clears its own organization's evaluation stamp (account-scoped RLS).
+    IF to_regclass('opengeni_private.farm_signal_evaluations') IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, DELETE ON TABLE opengeni_private.farm_signal_evaluations TO %I', ${literal(role)});
     END IF;
     -- Migration 0300's tenancy backfill ledger seam has the same shape: its
     -- own conditional GRANT block is skipped whenever opengeni_app does not
@@ -2171,14 +2192,19 @@ BEGIN
           'GRANT EXECUTE ON FUNCTION %I.scheduled_scoped_rig_version_metadata(uuid, uuid, text, uuid, uuid) TO %I',
           ${literal(schema)}, ${literal(role)}
         );
-        EXECUTE format(
-          'REVOKE ALL ON FUNCTION %I.scheduled_variable_set_expected_generation_for_attempt(uuid, uuid, uuid, uuid, uuid, integer, uuid) FROM PUBLIC',
+        IF to_regprocedure(format(
+          '%I.scheduled_variable_set_expected_generation_for_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid)',
           ${literal(schema)}
-        );
-        EXECUTE format(
-          'GRANT EXECUTE ON FUNCTION %I.scheduled_variable_set_expected_generation_for_attempt(uuid, uuid, uuid, uuid, uuid, integer, uuid) TO %I',
-          ${literal(schema)}, ${literal(role)}
-        );
+        )) IS NOT NULL THEN
+          EXECUTE format(
+            'REVOKE ALL ON FUNCTION %I.scheduled_variable_set_expected_generation_for_attempt(uuid, uuid, uuid, uuid, uuid, integer, uuid) FROM PUBLIC',
+            ${literal(schema)}
+          );
+          EXECUTE format(
+            'GRANT EXECUTE ON FUNCTION %I.scheduled_variable_set_expected_generation_for_attempt(uuid, uuid, uuid, uuid, uuid, integer, uuid) TO %I',
+            ${literal(schema)}, ${literal(role)}
+          );
+        END IF;
         EXECUTE format(
           'REVOKE ALL ON FUNCTION %I.bind_scheduled_task_run_session(uuid, uuid, uuid, uuid) FROM PUBLIC',
           ${literal(schema)}
@@ -2741,6 +2767,16 @@ BEGIN
       'set_promotion_enforcement(boolean,text,text,boolean)',
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
+      'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
+      'set_signup_network_velocity(jsonb,text,text,bigint)',
+      'evaluate_signup_network_velocity(uuid)',
+      'signup_network_velocity_settings(text)',
+      'evaluate_signup_denied_network(uuid)',
+      'record_signup_owner_session_networks(text,uuid,text)',
+      'capture_flagged_owner_session_networks(text,uuid)',
+      'capture_all_flagged_owner_session_networks(text)',
+      'signup_network_session_hash(text,text)',
+      'signup_network_exact_unit(text)',
       'wake_teams_route_for_session_event()',
       'sync_usage_maintenance_due()',
       'arm_usage_allowances_for_membership()',
@@ -2777,19 +2813,6 @@ BEGIN
         FROM PUBLIC;
       EXECUTE format(
         'GRANT EXECUTE ON FUNCTION opengeni_private.scheduled_personal_resource_capability_active(text) TO %I',
-        ${literal(role)}
-      );
-    END IF;
-    IF to_regprocedure('opengeni_private.variable_set_authority_capability_active(text)') IS NOT NULL THEN
-      REVOKE ALL ON FUNCTION
-        opengeni_private.variable_set_authority_capability_active(text)
-        FROM PUBLIC;
-      EXECUTE format(
-        'GRANT EXECUTE ON FUNCTION opengeni_private.variable_set_authority_capability_active(text) TO %I',
-        ${literal(role)}
-      );
-      EXECUTE format(
-        'REVOKE ALL PRIVILEGES ON TABLE opengeni_private.variable_set_authority_capabilities FROM %I',
         ${literal(role)}
       );
     END IF;
@@ -2893,6 +2916,12 @@ BEGIN
       );
       EXECUTE format(
         'REVOKE EXECUTE ON FUNCTION opengeni_private.fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name) FROM %I',
+        ${literal(role)}
+      );
+    END IF;
+    IF to_regprocedure('opengeni_private.claim_editable_artifact_conversions(text,integer,integer,name)') IS NOT NULL THEN
+      EXECUTE format(
+        'REVOKE EXECUTE ON FUNCTION opengeni_private.claim_editable_artifact_conversions(text, integer, integer, name) FROM %I',
         ${literal(role)}
       );
     END IF;

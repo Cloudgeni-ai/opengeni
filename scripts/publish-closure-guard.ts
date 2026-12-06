@@ -21,6 +21,9 @@
  *   (g) a package's built runtime, shipped source, or emitted declarations
  *       reference an @opengeni/* package that its published manifest does not
  *       declare.
+ *   (h) a package's built runtime imports a name from another @opengeni/*
+ *       package whose built entry does not export it by name, so Node and Bun
+ *       would refuse to load it (scripts/dist-named-imports.ts).
  *
  * Wired into the release gate and safe to run locally without publishing.
  */
@@ -31,6 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { Script } from "node:vm";
 import { gzipSync } from "node:zlib";
 import { artifactKernelWasmPackageSizeBudgets } from "./build-artifact-kernel-wasm-packages";
+import { verifyDistNamedImports } from "./dist-named-imports";
 import {
   declarationModuleSpecifiers,
   runtimeModuleSpecifiers,
@@ -39,7 +43,9 @@ import {
 import {
   PUBLISHED_DEP_FIELDS,
   changesetIgnoreSet,
+  isPublishedPackageName,
   publishableWorkspacePackages,
+  publishedPackageOfSpecifier,
   repoRoot,
   topologicallySortedPackages,
   workspaceDependencyNames,
@@ -81,7 +87,7 @@ function readPkg(pkgDir: string): PackageJson {
 }
 
 function opengeniRuntimeDeps(pkg: PackageJson): string[] {
-  return Object.keys(pkg.dependencies ?? {}).filter((name) => name.startsWith("@opengeni/"));
+  return Object.keys(pkg.dependencies ?? {}).filter((name) => isPublishedPackageName(name));
 }
 
 function assertPublishableMetadata(pkg: WorkspacePackage): void {
@@ -518,6 +524,16 @@ for (const pkg of publishable) {
   assertBuiltExportTargets(pkg);
 }
 
+failures.push(
+  ...verifyDistNamedImports(
+    publishable.map((pkg) => ({
+      name: pkg.name,
+      root: join(repoRoot, pkg.dir),
+      packageJson: pkg.packageJson as PackageJson & { exports?: unknown },
+    })),
+  ),
+);
+
 const workerWorkflowBundlePath = join(repoRoot, "apps/worker/dist/workflow-bundle.js");
 if (!existsSync(workerWorkflowBundlePath)) {
   failures.push(
@@ -600,8 +616,7 @@ for (const pkg of publishable) {
                 : "js") satisfies RuntimeLoader,
         );
     for (const imported of moduleSpecifiers) {
-      const match = imported.match(/^(@opengeni\/[^/]+)(?:\/|$)/u);
-      const importedPackage = match?.[1];
+      const importedPackage = publishedPackageOfSpecifier(imported);
       if (
         importedPackage &&
         importedPackage !== pkg.name &&
@@ -687,7 +702,7 @@ if (existsSync(contractsDistDir)) {
     );
   }
   for (const [imported, sourcePath] of externalImports) {
-    if (imported.startsWith("@opengeni/")) {
+    if (publishedPackageOfSpecifier(imported)) {
       failures.push(
         `${sourcePath.slice(repoRoot.length + 1)} makes the canonical editable-artifact contract depend on ${imported}.`,
       );

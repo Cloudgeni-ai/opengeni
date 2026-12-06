@@ -14,7 +14,6 @@ import {
   AGENT_IDENTITY_MAX_CHARACTERS,
   legacyEffectiveAgentCapabilities,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
 } from "@opengeni/contracts";
 import { PencilIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -33,6 +32,7 @@ import { Field, TextArea } from "../../../ui/field";
 import { Notice } from "../../../ui/notice";
 import { RelativeTime } from "../../../ui/relative-time";
 import { KeepActiveSetting, sessionReadOnlyArchive } from "./session-retention";
+import { UnattendedSetting } from "./session-unattended-setting";
 import { SessionUsageLimitSection } from "./session-usage-limit-section";
 import { useAppContext } from "../../app-context";
 import {
@@ -86,6 +86,38 @@ export function AgentConfigurationPanel(props: {
     session.workspaceId,
     "sessions:control",
   );
+  const [configuration, setConfiguration] = useState<Session | null>(null);
+  const [configurationError, setConfigurationError] = useState<string | null>(null);
+  const [configurationRead, setConfigurationRead] = useState(0);
+  useEffect(() => {
+    setConfiguration(null);
+    setConfigurationError(null);
+    if (!canEdit) return;
+    const abort = new AbortController();
+    context.client
+      .getSessionConfiguration(session.workspaceId, session.id, {
+        fresh: true,
+        signal: abort.signal,
+      })
+      .then(
+        (value) => {
+          if (!abort.signal.aborted) setConfiguration(value);
+        },
+        () => {
+          if (!abort.signal.aborted) setConfigurationError("Could not load tool details.");
+        },
+      );
+    return () => abort.abort();
+  }, [
+    context.client,
+    canEdit,
+    session.workspaceId,
+    session.id,
+    session.toolPolicyVersion,
+    session.model,
+    session.activeSandboxId,
+    configurationRead,
+  ]);
   const sectionId = useId();
   const learningHeading = useRef<HTMLHeadingElement>(null);
   const config = session.agent ?? null;
@@ -194,10 +226,6 @@ export function AgentConfigurationPanel(props: {
       }),
     [workspace?.settings],
   );
-  const workspaceIdentity = resolveWorkspaceDefaultAgentIdentity(
-    workspace?.settings,
-    workspace?.agentInstructions,
-  ).identity;
   const capabilitiesSource = !config
     ? "Set when this chat started"
     : draftsEqual(current, workspaceDefaults)
@@ -205,7 +233,15 @@ export function AgentConfigurationPanel(props: {
       : config.source === "workspace_default" || config.source === "deployment_default"
         ? "Defaults when this chat started"
         : "Changed for this chat";
-  const identitySource = config?.identity ? "Set for this chat" : "Workspace default";
+  // Without its own identity, a chat takes the earlier-settings workspace
+  // persona (workspace agentInstructions, set through the API) while no
+  // workspace instructions replace it, else Opengeni's own.
+  const legacyPersona = workspace?.agentInstructions?.split("{{core}}").join("").trim() || null;
+  const identitySource = config?.identity
+    ? "Set for this chat"
+    : legacyPersona
+      ? "Workspace default"
+      : "Opengeni's default";
   const defaultsHref = workspaceAgentDefaultsHref(session.workspaceId);
   // Composer + > Chat settings: open the editor on what the agent can do.
   const focusRequest = props.learningFocusRequest ?? 0;
@@ -293,13 +329,12 @@ export function AgentConfigurationPanel(props: {
                       ? `Use ${AGENT_IDENTITY_MAX_CHARACTERS.toLocaleString()} characters or fewer.`
                       : undefined
                   }
-                  hint="Empty uses the workspace default, or Opengeni's own."
+                  hint="Empty uses the default."
                 >
                   <TextArea
                     rows={3}
                     value={identity}
                     disabled={saving}
-                    placeholder={workspaceIdentity ?? undefined}
                     onChange={(event) => setIdentity(event.target.value)}
                   />
                 </Field>
@@ -340,18 +375,14 @@ export function AgentConfigurationPanel(props: {
                   You can see these settings. Changing them needs permission to run this session.
                 </p>
               ) : null}
-              <PanelSection
-                id={`${sectionId}-identity`}
-                title="Identity"
-                source={<SourceLine label={identitySource} href={defaultsHref} />}
-              >
+              <PanelSection id={`${sectionId}-identity`} title="Identity" source={identitySource}>
                 <p
                   className={cn(
                     "text-sm leading-5 break-words whitespace-pre-wrap",
-                    config?.identity || workspaceIdentity ? "text-fg" : "text-fg-muted",
+                    config?.identity || legacyPersona ? "text-fg" : "text-fg-muted",
                   )}
                 >
-                  {config?.identity ?? workspaceIdentity ?? "Opengeni's general assistant."}
+                  {config?.identity ?? legacyPersona ?? "Opengeni's general assistant."}
                 </p>
               </PanelSection>
               <PanelSection
@@ -366,6 +397,12 @@ export function AgentConfigurationPanel(props: {
                   learningModes={learning.modes}
                 />
               </PanelSection>
+              {/* Absent on servers without unattended chats. */}
+              {session.unattended !== undefined && !sessionReadOnlyArchive(session) ? (
+                <PanelSection id={`${sectionId}-autonomy`} title="Autonomy">
+                  <UnattendedSetting session={session} onSaved={props.onReloadSession} />
+                </PanelSection>
+              ) : null}
               {context.clientConfig.sessionArchive && !sessionReadOnlyArchive(session) ? (
                 <PanelSection id={`${sectionId}-storage`} title="Storage">
                   <KeepActiveSetting
@@ -384,8 +421,29 @@ export function AgentConfigurationPanel(props: {
                   />
                 </PanelSection>
               ) : null}
-              <ConnectedApps session={session} />
-              <TechnicalDetails session={session} />
+              {canEdit ? (
+                configurationError ? (
+                  <Notice tone="failed">
+                    {configurationError}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setConfigurationRead((value) => value + 1)}
+                    >
+                      Try again
+                    </Button>
+                  </Notice>
+                ) : configuration?.id === session.id ? (
+                  <>
+                    <ConnectedApps session={configuration} />
+                    <TechnicalDetails session={configuration} />
+                  </>
+                ) : (
+                  <p role="status" className="text-sm text-fg-muted">
+                    Loading tool details…
+                  </p>
+                )
+              ) : null}
             </>
           )}
         </div>
@@ -472,7 +530,7 @@ function ConnectedApps({ session }: { session: Session }) {
   const nameOf = (id: string) =>
     session.mcpServers.find((server) => server.id === id)?.name ??
     context.toolMcpServers.find((server) => server.id === id)?.name ??
-    "Custom app";
+    "Custom tool";
   const names = (capability: "product" | "workspaceConnectors") =>
     servers
       .filter((server) => server.capability === capability)
@@ -484,7 +542,7 @@ function ConnectedApps({ session }: { session: Session }) {
   return (
     <section aria-labelledby="agent-connected-apps" className="min-w-0">
       <h3 id="agent-connected-apps" className="pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
-        Connected apps
+        Connected tools
       </h3>
       <dl className="m-0 flex min-w-0 flex-col gap-2 text-sm leading-5">
         {own.length > 0 ? (

@@ -45,17 +45,25 @@ not parse or publish them into Knowledge. The agent first identifies useful
 lasting information, then explicitly retains supporting evidence or a reusable
 reference when warranted.
 Off leaves the file available to the chat while refusing new agent Knowledge.
-Document parsing and indexing are mechanical infrastructure. Configured Drive
-sources are ordinary scheduled agent tasks: their exact source and
-connection selection lives in `agentConfig.knowledgeSource` and is frozen in the
-accepted run. The attempt-only `knowledge_source_fetch` tool transfers and
-prepares source content with provider ACLs and durable checkpoints;
-`knowledge_source_read` lists content changed in that run and reads bounded
-passages. The agent selects findings and saves them with `knowledge_save`.
-No separate ingestion workflow decides what the company should remember.
-Native Jira/Confluence source sync is retired: existing schedules cannot fetch
-new content, while imported Documents and history remain. Atlassian agent tools
-use its hosted MCP connector; see [Atlassian](atlassian.md).
+Document parsing and indexing are mechanical infrastructure.
+
+Integrations give agents tools and access; they do not import provider content
+into Knowledge. For recurring work, such as summarising a Drive folder or a Jira
+project every morning, create an ordinary agent schedule that uses the
+integration's tools; the agent saves lasting findings with `knowledge_save`
+under the usual learning policy. No separate ingestion workflow or integration
+scheduler decides what the company should remember.
+
+Integration Knowledge sync (Google Drive, OneDrive, Jira/Confluence) was
+removed. Migration 1275 deleted the leftover source sync tasks with their runs,
+sync state and wakes, and the stored `knowledge_source` facets. Migrations 1419
+to 1430 then detached and dropped the seven sync tables. Requests that
+still carry `agentConfig.knowledgeSource`, or call the remaining source routes
+of the public SDK, answer 410 with the message in
+`packages/contracts/src/knowledge-source-sync-retirement.ts` until the next SDK
+major. Imported Documents, Knowledge entries and source provenance remain
+readable. See [Atlassian](atlassian.md) and
+[Google Drive](google-drive.md) for their MCP connections.
 
 A failed vector-index batch keeps its last completed projection and the durable
 queue retries it with backoff. The stored job reason stays the SQL lifecycle's
@@ -215,7 +223,7 @@ contract passes through unchanged. The model call's history item and timeline
 event record the compact copy the model received; past tool outputs are never
 re-rendered. MCP transport bounds the exact result to 1 MiB before this
 projection, so compaction only shrinks results that already fit; a result that
-is still over 1 MiB for the model spills its exact bytes like any tool. Tests in
+is still larger than the model's inline size is stored and shown as a view like any tool's. Tests in
 `packages/runtime/test/knowledge-model-projection.test.ts` cover exact Codemode
 results, non-mutating model projection, and the unchanged save-preparation shape.
 
@@ -252,12 +260,50 @@ The original file, source entry, evidence and findings all retain their authorit
 A shared finding cannot point at private evidence. The human UI offers **Share with workspace** as an explicit, editable new entry. That action does not copy the
 private graph, grant access to its original files, or keep the two entries synced.
 Personal originals and Knowledge do not disappear just because their original
-shared workspace is removed. Migration derives original-file ownership from typed
+shared workspace is removed: they stay in the owner's Personal workspace and the
+other workspaces where the owner turned them on. Migration derives original-file ownership from typed
 chat resources, document authority and generated-artifact session references.
 If several private owners already used the same original, each keeps access;
 unrelated workspace readers do not. An original already referenced by a shared
 chat or document keeps its existing shared authority. Unbound historical files
 retain their prior workspace ownership instead of guessing an owner.
+
+### Where Knowledge works
+
+Every entry has a home: the workspace it was added in. The home always has the
+entry, so it can always be managed from there. Beyond the home, each scope
+follows the organization-wide ownership and reach rules:
+
+- **Workspace** Knowledge works only in its workspace.
+- **Organization** Knowledge works in every shared workspace of the
+  organization, or only in the listed ones, plus members' Personal workspaces
+  when that switch is on. This is the same shape as organization Skills, model
+  keys, connectors, vaults and machines. Existing entries keep working in every
+  workspace, Personal ones included.
+- **Personal** Knowledge works in its home, its owner's Personal workspace and
+  the workspaces the owner turned it on in, as their Only me meetings and files
+  do. New entries start with no other workspaces. Entries saved before this
+  change keep working in every workspace, until their owner narrows them.
+
+The reach is enforced by `knowledge_scope_visible`, the row policy every
+Knowledge read and write already uses, so it applies the same way to people,
+agent turns, search, citations and review. A workspace an entry no longer works
+in stops finding it on its next read. An entry that cites evidence can also be
+hidden in a workspace where that evidence is not available.
+
+`GET` and `PUT /v1/workspaces/{workspaceId}/knowledge/entries/{entryId}/reach`
+(`getKnowledgeEntryReach` and `updateKnowledgeEntryReach` in the SDK) read and
+change where an entry works, from any workspace that has it. The body is
+`{ allowedWorkspaceIds: string[] | null, allowPersonalWorkspaces: boolean }`;
+`null` means every workspace, and the home is never stored. Whoever may write
+the organization's Knowledge changes an organization entry, choosing from its
+shared workspaces. Only the owner changes a personal entry, choosing from the
+organization's workspaces they belong to, and its Personal switch stays on.
+Agents cannot read or change reach. Workspace entries return 409, unknown
+workspaces or a Personal switch turned off on a personal entry return 422, and
+people without write access return 403. A reach change is not a revision of the
+entry: it keeps its version and review state, and is recorded in the audit log
+as `knowledge.reach.changed`.
 
 ## Browsing Knowledge
 
@@ -270,13 +316,12 @@ shows its preview, extracted text and a link to related Knowledge. Old
 `view=files` links open the Library filtered to files, and `view=skills` links
 open Capabilities → Skills. Old Memory and Documents links redirect to Knowledge;
 a Documents `?authority=` link, and `?scope=` on `/state`, open the Library
-filtered to that scope (Organization identity > Organization documents uses it).
+filtered to that scope.
 
 **Agent learning** (Settings → Workspace → Agent learning; Knowledge ⋯ → Agent
 learning opens the same page) holds the workspace defaults
 for shared chats and your private-chat defaults, each row Off / Review first /
-Automatic. Organization owners also see an **Organization identity** row there,
-in the same words, for the separate company-profile agent policy. One chat's own
+Automatic. One chat's own
 override lives in the session dock's **Agent** tab, next to its identity and
 capabilities; the composer's **+ → Chat settings** opens it. A new chat still
 sets its draft choice in **+ → Chat settings**, and a schedule on its form.
@@ -346,7 +391,7 @@ All finding types share retrieval, review, permissions and revision history.
 ## Agent learning settings
 
 **Settings → Agent learning** (`/settings?section=learning`) groups three
-destinations together. Knowledge's ⋯ menu, an empty Review and the chat Agent tab
+destinations together. Knowledge's ⋯ menu, an empty Review and the chat Settings tab
 link to it, and old `/state?page=learning` links redirect there. The page also
 links to Knowledge → Review, where Review first changes wait:
 
@@ -363,7 +408,7 @@ snapshots are unchanged; no existing policy is migrated.
 Each destination supports **Automatic**, **Review first** and **Off**. These
 control agent authoring and publication. Off does not remove existing Knowledge,
 disable installed Skills, prevent a human edit, or forbid a human plugin install.
-Organization identity keeps its separate organization-owner policy. External
+External
 message sending, tool approvals, secrets and other action permissions remain
 separate from learning policy.
 
@@ -439,6 +484,30 @@ shared workspaces. The generated session is atomically bound to that exact run;
 its audit creator remains the scheduler. Other private scheduled work uses the
 existing private chat or a Personal workspace. Private file attachments require
 verified owner access and a personal destination.
+
+### When an agent's save is refused
+
+Every SQLSTATE 42501 refusal a Knowledge, workspace instruction or Skill write
+can raise is classified by its exact message in one registry,
+`LEARNING_REFUSAL_MESSAGES` in `packages/db/src/learning-refusals.ts`:
+
+- A correction is a fixable choice the agent made: evidence or a source file
+  readers of the destination couldn't open (for example a private file cited as
+  the source of a workspace entry), a reference that is unavailable, or a scope
+  the change must keep. The agent's tool result says what to change; the person
+  sees no notice.
+- A fence is a stale, interrupted or re-scoped attempt or host context. The
+  change was not judged and is retried under current authority; no one sees a
+  notice.
+- A refusal is a genuine decision: Agent learning Off, or not permitted. The
+  agent is asked to tell the person, and the timeline shows "Not saved"
+  through the content-free `_meta` fact the model never sees.
+
+A message missing from the registry is shown as not permitted, so no refusal is
+lost silently. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
+every routine and trigger reachable from the write routines in the migrated
+schema and fails on an unclassified 42501 message, so a new one is classified
+in the same change that adds it.
 
 ## Review and corrections
 

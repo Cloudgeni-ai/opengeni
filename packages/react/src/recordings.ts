@@ -18,6 +18,7 @@ export {
   useTranscript,
 } from "./hooks/use-recordings";
 export type {
+  ImportRecordingAudioInput,
   UseLiveTranscriptOptions,
   UseLiveTranscriptResult,
   UseRecorderOptions,
@@ -48,13 +49,18 @@ export {
   formatDuration,
   groupLiveTurns,
   groupTranscriptTurns,
+  interleaveUnrecordedMarks,
   languageName,
   meetingHereStatus,
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,
   meetingUploadFailure,
+  microphoneSilenceWatch,
   ownerLiveLaneName,
+  recordingTranscriptImported,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
   speakerColorSlots,
   speakerDisplayName,
   speakerIsNamed,
@@ -64,6 +70,10 @@ export {
   transcriptErrorText,
   transcriptFixModel,
   transcriptNeedsCredits,
+  trackSpeakerName,
+  transcriptUnrecordedMarks,
+  unrecordedMarkText,
+  uploadWait,
   versionSummary,
   withoutLiveMicrophoneEchoes,
 } from "./recordings-model";
@@ -72,5 +82,19 @@ export type {
   LiveTranscriptTurn,
   MeetingHereStatus,
   MeetingPhase,
+  MicrophoneSilence,
+  TranscriptItem,
   TranscriptTurn,
+  TranscriptUnrecordedMark,
 } from "./recordings-model";
+export {
+  prepareRecordingsForSignOut,
+  recordingOwnerKey,
+  registerLiveRecordingCapture,
+  setSignOutRecordingsPrompt,
+} from "./meetings/sign-out-recordings";
+export type {
+  LiveRecordingCapture,
+  SignOutRecordingsChoice,
+  SignOutRecordingsPrompt,
+} from "./meetings/sign-out-recordings";

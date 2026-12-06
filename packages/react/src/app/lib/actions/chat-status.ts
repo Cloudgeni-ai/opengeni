@@ -9,7 +9,7 @@ import { sessionAutomationWaitWords } from "../../../components/automations/auto
 import { type SessionAutomationWait, type SessionListRow } from "../../../session-list-model";
 import { t } from "../console-text";
 import { railRowCreator, type CreatorRef } from "../creator-initials";
-import { summarizeRailNodes, type RailAggregateStatus } from "../sessions-group";
+import { summarizeRailRow, type RailAggregateStatus } from "../sessions-group";
 import type { ChatRecord } from "./chat-directory";
 
 /** How long a row read from the server still describes the chat. */
@@ -21,20 +21,23 @@ export type ChatStatus = {
   /** What that automation waits for, in words ("Waiting for deploy.finished from Deploys"). */
   automationWaitLabel: string | null;
   creator: CreatorRef | null;
+  /** The chat's workspace, where a creator frozen without a name is looked up. */
+  workspaceId: string;
 };
 
 /** Exactly the sidebar row's marker: the chat and everything it started. */
 export function chatRowStatus(row: SessionListRow, now: Date = new Date()): ChatStatus {
   const automationWait = sessionAutomationWaitWords(t, row, { now });
   return {
-    summary: summarizeRailNodes(
-      [{ session: row, children: [], hasActiveDescendant: false }],
+    summary: summarizeRailRow(
+      { session: row, children: [], hasActiveDescendant: false },
       undefined,
       now,
     ),
     automationWait: automationWait?.kind ?? null,
     automationWaitLabel: automationWait?.label ?? null,
     creator: railRowCreator(row),
+    workspaceId: row.workspaceId,
   };
 }
 

@@ -90,10 +90,6 @@ async function organization(): Promise<Org> {
   await shared!.admin`
     insert into workspace_inference_controls (workspace_id, account_id)
     values (${workspace!.id}::uuid, ${accountId}::uuid)`;
-  await shared!.admin`
-    insert into subscription_provider_cutovers (account_id, provider, enabled)
-    values (${accountId}::uuid, 'claude', true)
-    on conflict (account_id, provider) do update set enabled = true`;
   return { accountId, ownerSubjectId, workspaceId: workspace!.id };
 }
 
@@ -318,7 +314,7 @@ function stubUsage(
   ) => {
     const url = input instanceof Request ? input.url : String(input);
     if (!url.startsWith("https://api.anthropic.com/")) return await original(input, init);
-    if (url !== USAGE_URL) throw new Error(`unexpected Anthropic call ${url}`);
+    if (url.split("?")[0] !== USAGE_URL) throw new Error(`unexpected Anthropic call ${url}`);
     calls.push(url);
     authorizations.push(new Headers(init?.headers).get("authorization"));
     if (respond) return respond();

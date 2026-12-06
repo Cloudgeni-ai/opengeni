@@ -1,17 +1,27 @@
 import type { ClaudeSubscriptionUsage, ClaudeUsageWindow } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import { useCallback, useEffect, useId, useRef } from "react";
+import { claudeUsageCreditsState, type ClaudeExtraUsage } from "@opengeni/contracts";
+import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
-import { RelativeTime, formatAbsoluteTime, useMinuteNow } from "@opengeni/react/ui/relative-time";
+import { MetaChip } from "@opengeni/react/ui/meta-chip";
+import { RelativeTime, useMinuteNow } from "@opengeni/react/ui/relative-time";
+import { UsageMeterGroup, type UsageWindowReading } from "@opengeni/react/ui/usage-meter";
 import {
-  UsageMeterGroup,
-  UsageReadout,
-  usageResets,
-  type UsageWindowReading,
-} from "@opengeni/react/ui/usage-meter";
+  SubscriptionUsageCell,
+  subscriptionUsageReadings,
+} from "@opengeni/react/app/components/models/subscription-usage";
+import {
+  subscriptionListWindows,
+  subscriptionPlanWindows,
+  subscriptionWindows,
+  type SubscriptionWindow,
+  type SubscriptionWindowInput,
+} from "@opengeni/react/app/lib/subscription-accounts";
 import {
   MODEL_SETTINGS_STALE_TIME_MS,
+  sharedQueryWriter,
   useSharedQuery,
   type SharedQueryKey,
 } from "@opengeni/react/app/lib/shared-query";
@@ -23,6 +33,12 @@ export type ClaudeUsageState = {
   error: boolean;
   canRefresh: boolean;
   refresh(): Promise<void>;
+  /**
+   * Start recording a reading made some other way (the one a limit reset
+   * claim returns). Call it before that request starts: a newer identity or
+   * read in between makes the returned recorder refuse the stale reading.
+   */
+  beginRecord?(): (usage: ClaudeSubscriptionUsage) => void;
 };
 
 // The last successful reading per exact scope + reading kind + credential +
@@ -63,7 +79,7 @@ export function useClaudeUsage({
   onCredentialChanged,
   accountPool = false,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   scope: "workspace" | "organization";
   scopeId: string;
   enabled: boolean;
@@ -160,6 +176,13 @@ export function useClaudeUsage({
     if (!epoch.active || !readable || !canManage) return;
     await refreshQuery();
   }, [epoch, readable, canManage, refreshQuery]);
+  const beginRecord = useCallback(() => {
+    const write = sharedQueryWriter(client);
+    const parts = JSON.parse(key) as SharedQueryKey;
+    return (usage: ClaudeSubscriptionUsage) => {
+      if (epoch.active) write(parts, usage);
+    };
+  }, [client, epoch, key]);
   return {
     value: mismatch ? null : query.data,
     error: Boolean(query.error || mismatch),
@@ -167,52 +190,83 @@ export function useClaudeUsage({
     refreshing: query.fetching && !query.loading,
     canRefresh: canManage && readable,
     refresh,
+    beginRecord,
   };
 }
 
-const labels: Record<ClaudeUsageWindow["id"], string> = {
-  five_hour: "5-hour",
-  seven_day: "Weekly",
-  seven_day_opus: "Weekly · Opus",
-  seven_day_sonnet: "Weekly · Sonnet",
-  seven_day_overage_included: "Weekly · included extra usage",
-  overage: "Extra usage",
-};
+/** The weekly Fable limit's two names. */
+const FABLE_WINDOW_IDS = new Set<string>(["seven_day_fable", "seven_day_overage_included"]);
+
+/**
+ * The windows Claude reported for this account, labelled the shared way.
+ * Only reported windows, and on Ultra (sold without a 5-hour limit) the 5h
+ * only while it holds the account back.
+ */
+export function claudeUsageWindows(
+  value: ClaudeSubscriptionUsage | null,
+  now: number,
+  plan?: string | null,
+): SubscriptionWindow[] {
+  return subscriptionPlanWindows(
+    "claude",
+    plan,
+    subscriptionWindows("claude", claudeWindowInputs(value?.windows ?? []), now),
+  );
+}
+
+/** An account row's windows: the week, and the 5h only while it holds the account back. */
+export function claudeUsageListWindows(
+  value: ClaudeSubscriptionUsage | null,
+  now: number,
+  plan?: string | null,
+): SubscriptionWindow[] {
+  return subscriptionListWindows(
+    "claude",
+    plan,
+    subscriptionWindows("claude", claudeWindowInputs(value?.windows ?? []), now),
+  );
+}
+
+/**
+ * Claude's per-window statuses in the shared shape. The weekly Fable limit
+ * has two names (the usage endpoint's `seven_day_fable`, a model response's
+ * `seven_day_overage_included`): the newer reading of the two is shown once.
+ */
+export function claudeWindowInputs(
+  windows: readonly ClaudeUsageWindow[],
+): SubscriptionWindowInput[] {
+  const fable = windows
+    .filter((window) => FABLE_WINDOW_IDS.has(window.id))
+    .reduce<ClaudeUsageWindow | null>(
+      (newest, window) => (!newest || window.observedAt > newest.observedAt ? window : newest),
+      null,
+    );
+  const shown = windows.flatMap((window) =>
+    !FABLE_WINDOW_IDS.has(window.id)
+      ? [window]
+      : window === fable
+        ? [{ ...window, id: "seven_day_fable" as const }]
+        : [],
+  );
+  return shown.map((window) => ({
+    id: window.id,
+    usedPercent: window.usedPercent,
+    resetsAt: window.resetsAt,
+    status:
+      window.status === "rejected"
+        ? "exhausted"
+        : window.status === "allowed_warning"
+          ? "warning"
+          : null,
+  }));
+}
 
 export function claudeUsageReadings(
   value: ClaudeSubscriptionUsage | null,
   now: number,
+  plan?: string | null,
 ): UsageWindowReading[] {
-  const windows = new Map(value?.windows.map((window) => [window.id, window]));
-  const ids: ClaudeUsageWindow["id"][] = [
-    "seven_day",
-    "five_hour",
-    ...[...windows.keys()].filter((id) => id !== "seven_day" && id !== "five_hour"),
-  ];
-  return ids.map((id) => {
-    const window = windows.get(id);
-    const reset = window?.resetsAt ? Date.parse(window.resetsAt) : null;
-    const expired = reset !== null && reset <= now;
-    return {
-      label: labels[id],
-      percent:
-        !expired && window?.usedPercent != null
-          ? Math.min(100, Math.max(0, 100 - window.usedPercent))
-          : null,
-      ...(!expired && window?.status === "rejected" && id !== "overage"
-        ? { limitReached: true }
-        : {}),
-      ...(!expired &&
-      window?.status === "rejected" &&
-      id === "overage" &&
-      window.usedPercent === null
-        ? { valueLabel: "Unavailable" }
-        : {}),
-      ...(reset !== null && !expired
-        ? { resetsLabel: formatAbsoluteTime(reset, { now }), resetsAt: reset }
-        : {}),
-    };
-  });
+  return subscriptionUsageReadings(claudeUsageWindows(value, now, plan), now);
 }
 
 /** Omitted windows retain their own observation time, not the latest response's. */
@@ -232,55 +286,80 @@ export function claudeUsageReportedAt(
   );
 }
 
-export function ClaudeUsageReadout({ state }: { state: ClaudeUsageState }) {
+/**
+ * The usage cell of an account row: the week, and the 5h only while it
+ * holds the account back. A failed live check is not evidence of no usage:
+ * the row keeps the account's last saved reading (the failed check's own
+ * projection, else `saved`, the reading the account listing carries) and
+ * says how old it is. Only an account Claude has never reported says
+ * "Usage unavailable".
+ */
+export function ClaudeUsageReadout({
+  state,
+  plan,
+  saved,
+}: {
+  state: ClaudeUsageState;
+  plan?: string | null | undefined;
+  /** The account's saved reading from the account listing. */
+  saved?: ClaudeSubscriptionUsage | null | undefined;
+}) {
   const now = useMinuteNow();
-  const unavailable =
+  const value = state.value ?? saved ?? null;
+  const failed =
     state.error ||
     state.value?.refreshStatus === "unavailable" ||
     state.value?.refreshStatus === "reconnect";
-  // A failed live check is not evidence of no usage (or a fresh old reading).
-  const readings = claudeUsageReadings(unavailable ? null : state.value, now);
-  const planReadings = readings.filter(
-    (item) => item.label !== labels.overage && item.label !== labels.seven_day_overage_included,
-  );
-  const reading =
-    planReadings.find((item) => item.limitReached || item.percent === 0) ??
-    planReadings.find((item) => item.percent !== null) ??
-    readings[0]!;
-  // The shown window's reset, then the plan's other main limit.
-  const resetWindows = [
-    reading,
-    ...readings.filter(
-      (item) =>
-        item !== reading && (item.label === labels.five_hour || item.label === labels.seven_day),
-    ),
-  ];
-  return (
-    <UsageReadout
-      window={reading.label.replace(/^Weekly/, "this week").replace(/^5-hour$/, "this period")}
-      percent={reading.percent}
-      limitReached={reading.limitReached}
-      resets={usageResets(resetWindows, reading.label)}
+  const windows = claudeUsageListWindows(value, now, plan);
+  // A reading whose windows are all kept off the list is not "no usage".
+  const reported = (value?.windows?.length ?? 0) > 0;
+  const savedAt = failed && reported && !state.loading ? claudeUsageReportedAt(value, now) : null;
+  const cell = (
+    <SubscriptionUsageCell
+      windows={windows}
       loading={state.loading}
       fallback={
-        unavailable || state.value?.refreshStatus === "scope_required"
-          ? "Usage unavailable"
-          : "No usage yet"
+        reported
+          ? null
+          : failed || value?.refreshStatus === "scope_required"
+            ? "Usage unavailable"
+            : "No usage yet"
       }
     />
+  );
+  if (!savedAt) return cell;
+  return (
+    <div
+      className="flex flex-col items-end"
+      title="Couldn't check usage just now. The last reported reading is shown."
+    >
+      {cell}
+      <RelativeTime
+        date={savedAt}
+        prefix="Reported"
+        now={now}
+        className="text-2xs leading-4 text-fg-subtle"
+      />
+    </div>
   );
 }
 
 export function ClaudeUsage({
   state,
+  plan,
   onReconnect,
+  saved,
 }: {
   state: ClaudeUsageState;
+  /** The account's plan: Ultra's 5h shows only while it holds the account back. */
+  plan?: string | null | undefined;
   onReconnect?: (() => void) | undefined;
+  /** The account's saved reading from the account listing, shown when no check answered. */
+  saved?: ClaudeSubscriptionUsage | null | undefined;
 }) {
   const now = useMinuteNow();
-  const value = state.value;
-  const readings = claudeUsageReadings(value, now);
+  const value = state.value ?? (state.loading ? null : (saved ?? null));
+  const readings = claudeUsageReadings(value, now, plan);
   const reportedAt = claudeUsageReportedAt(value, now);
   const stale = Boolean(reportedAt && now - Date.parse(reportedAt) > 5 * 60_000);
   const disabled =
@@ -331,6 +410,66 @@ export function ClaudeUsage({
           Sign in again
         </Button>
       ) : null}
+      {value ? <ClaudeUsageCreditsNote extraUsage={value.extraUsage} /> : null}
     </DetailSection>
+  );
+}
+
+/** Why an account row says "Usage credits on". */
+const USAGE_CREDITS_ON =
+  "Usage credits are on: Claude can bill usage past the plan limits to this account.";
+
+/**
+ * An account row's chip while its paid usage credits are on. Off and
+ * unknown say nothing on the row; the account page says which.
+ */
+export function claudeUsageCreditsChip(extraUsage: ClaudeExtraUsage | null | undefined): ReactNode {
+  return claudeUsageCreditsState(extraUsage) === "on" ? (
+    <MetaChip variant="outline" title={USAGE_CREDITS_ON}>
+      {/* Short on phones, where the account's name needs the room. */}
+      <span className="sm:hidden" aria-hidden="true">
+        Credits on
+      </span>
+      <span className="max-sm:sr-only">Usage credits on</span>
+    </MetaChip>
+  ) : null;
+}
+
+function money(minorUnits: number, currency: string): string | null {
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(
+      minorUnits / 100,
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** This month's spend against the cap, when Claude reported both. */
+function usageCreditsSpend(extraUsage: ClaudeExtraUsage | null | undefined): string | null {
+  if (!extraUsage?.currency || extraUsage.usedCredits === null) return null;
+  const used = money(extraUsage.usedCredits, extraUsage.currency);
+  const cap =
+    extraUsage.monthlyLimit === null ? null : money(extraUsage.monthlyLimit, extraUsage.currency);
+  if (!used) return null;
+  return cap ? `${used} of ${cap} used this month.` : `${used} used this month.`;
+}
+
+/** The account page's usage-credits sentence: on, off, or not reported yet. */
+export function ClaudeUsageCreditsNote({
+  extraUsage,
+}: {
+  extraUsage: ClaudeExtraUsage | null | undefined;
+}) {
+  const state = claudeUsageCreditsState(extraUsage);
+  const spend = state === "on" ? usageCreditsSpend(extraUsage) : null;
+  return (
+    <p className="mt-3 text-xs leading-4.5 text-fg-muted">
+      {state === "on"
+        ? `${USAGE_CREDITS_ON}${spend ? ` ${spend}` : ""}`
+        : state === "off"
+          ? "Usage credits are off."
+          : "Claude hasn't reported whether usage credits are on."}
+    </p>
   );
 }

@@ -15,6 +15,7 @@ import { Button } from "../../ui/button";
 import { Field, TextArea, TextInput } from "../../ui/field";
 import { cn } from "../../lib/cn";
 import {
+  automationEventsPatch,
   deriveAutomationName,
   hasAutomationDraftIssues,
   validateAutomationDraft,
@@ -31,6 +32,8 @@ export interface AutomationFormProps {
   initial: AutomationDraft;
   /** It edits a saved automation: the button says Save changes. */
   editing?: boolean | undefined;
+  /** It starts from a blank new automation: its first event replaces the default schedule. */
+  startsBlank?: boolean | undefined;
   /** Where its runs go: on in one chat, or a new chat each run. */
   destination: "chat" | "new_chat";
   /** Event triggers run here. False offers the schedule only. */
@@ -54,6 +57,7 @@ export interface AutomationFormProps {
 export function AutomationForm({
   initial,
   editing = false,
+  startsBlank = false,
   destination,
   eventTriggers,
   sources,
@@ -136,7 +140,9 @@ export function AutomationForm({
         cadence={draft.cadence}
         onCadenceChange={(cadence) => update({ cadence })}
         events={draft.events}
-        onEventsChange={(events) => update({ events })}
+        onEventsChange={(events) =>
+          update(automationEventsPatch(draft, events, initial, startsBlank && !editing))
+        }
         eventTriggers={eventTriggers}
         sources={sources}
         loadEventTypes={loadEventTypes}

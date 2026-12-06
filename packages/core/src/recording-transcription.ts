@@ -6,6 +6,7 @@ import type {
   RecordingTranscriptionFunding,
 } from "@opengeni/contracts";
 import type { VoiceInputPricing, VoiceInputUsage } from "@opengeni/config";
+import { longProviderRequest } from "./provider-request";
 
 /**
  * Speech to text: one interface for every provider any transcription uses
@@ -129,6 +130,14 @@ export type RecordingTranscriptionProvider = {
   funding: RecordingTranscriptionFunding;
   models: readonly RecordingTranscriptionModelSpec[];
   /**
+   * How the provider documents its requests' timing, for providers that do:
+   * a request it hasn't answered within that time has failed, and failed
+   * requests are tried again after the provider's own recommended waits
+   * (`sendRecordingTranscriptionRequest`). Without it each request is sent
+   * once and waits out its own timeout.
+   */
+  requestTiming?: RecordingTranscriptionRequestTiming;
+  /**
    * Whether the provider can serve this workspace now, for providers whose
    * credential is not a key (a subscription sign-in). Key and deployment
    * providers are available when their credential resolves. Without a
@@ -170,6 +179,33 @@ export type RecordingTranscriptionErrorCode =
   | "network"
   | "unavailable";
 
+/** A provider's documented request timing; see `RecordingTranscriptionProvider.requestTiming`. */
+export type RecordingTranscriptionRequestTiming = {
+  /**
+   * The longest a request takes, as a multiple of its audio's length: 1 for
+   * a provider that documents answering faster than real time.
+   */
+  realTimeFactor: number;
+  /** The provider's recommended waits before each retry of a failed request, in order. */
+  retryDelaysMilliseconds: readonly number[];
+};
+
+/**
+ * What the provider said about a failed request, for the operator's log:
+ * never audio or transcript text. Each field is bounded again where it is
+ * logged.
+ */
+export type RecordingTranscriptionFailureDetail = {
+  /** The HTTP status it answered with. */
+  status?: number;
+  /** Its error code, or the transport's (ECONNRESET) when no answer came. */
+  providerCode?: string;
+  /** Its error message, or the transport's. */
+  providerMessage?: string;
+  /** The provider's id for the request, from its response headers. */
+  requestId?: string;
+};
+
 /** A provider call failed. Retryable failures may succeed if tried again later. */
 export class RecordingTranscriptionError extends Error {
   readonly name = "RecordingTranscriptionError";
@@ -177,6 +213,7 @@ export class RecordingTranscriptionError extends Error {
     message: string,
     readonly code: RecordingTranscriptionErrorCode,
     readonly retryable: boolean,
+    readonly detail: RecordingTranscriptionFailureDetail = {},
   ) {
     super(message);
   }
@@ -224,8 +261,30 @@ export type RecordingDiarizer = {
   id: string;
   diarize(
     audio: RecordingTranscriptionAudio,
-    options: { maxSpeakers?: number | undefined; signal?: AbortSignal | undefined },
+    options: {
+      maxSpeakers?: number | undefined;
+      /** Exactly this many speakers, when known. */
+      speakers?: number | undefined;
+      /** Windows `scan` already went through, reused rather than scanned again. */
+      cache?: Uint8Array | null | undefined;
+      /** How long the audio is, for setting aside the memory it takes. */
+      durationMilliseconds?: number | undefined;
+      signal?: AbortSignal | undefined;
+    },
   ): Promise<RecordingDiarizerResult>;
+  /**
+   * Go through the audio so far of a recording still being made, ahead of
+   * `diarize`, and return what it found to pass back as `cache`: the next
+   * scan and the final `diarize` then only go through what is new.
+   */
+  scan?(
+    audio: RecordingTranscriptionAudio,
+    options: {
+      cache?: Uint8Array | null | undefined;
+      durationMilliseconds?: number | undefined;
+      signal?: AbortSignal | undefined;
+    },
+  ): Promise<Uint8Array>;
 };
 
 // --- Word alignment --------------------------------------------------------
@@ -354,11 +413,17 @@ export const RECORDING_PIECE_OVERLAP_MILLISECONDS = 10_000;
  * Split a track a model can't take whole into overlapping pieces. Each word
  * is kept from the one piece whose keep window it starts in, and that piece
  * holds the whole word because the pieces overlap past their windows.
+ *
+ * With `pauses`, each cut between two keep windows falls in the middle of
+ * the longest pause in the last quarter of the longest window, so it lands
+ * where nobody is speaking rather than inside a word. Without a pause
+ * there, the window is as long as it may be, as without `pauses`.
  */
 export function planRecordingTranscriptionPieces(
   durationMilliseconds: number,
   maxPieceMilliseconds: number | null,
   overlapMilliseconds = RECORDING_PIECE_OVERLAP_MILLISECONDS,
+  pauses: ReadonlyArray<RecordingSoundRange> = [],
 ): RecordingTranscriptionPiece[] {
   const duration = Math.max(0, Math.ceil(durationMilliseconds));
   if (maxPieceMilliseconds === null || duration <= maxPieceMilliseconds) {
@@ -373,12 +438,29 @@ export function planRecordingTranscriptionPieces(
   }
   const overlap = Math.min(overlapMilliseconds, Math.floor(maxPieceMilliseconds / 4));
   const stride = maxPieceMilliseconds - 2 * overlap;
-  const count = Math.ceil(duration / stride);
+  // Each keep window ends at a cut; the last runs to the end.
+  const cuts: number[] = [];
+  for (let from = 0; duration - from > stride;) {
+    const earliest = from + Math.ceil(stride * 0.75);
+    const latest = from + stride;
+    let cut = latest;
+    let longest = 0;
+    for (const pause of pauses) {
+      const start = Math.max(pause.startMilliseconds, earliest);
+      const end = Math.min(pause.endMilliseconds, latest);
+      if (end - start > longest) {
+        longest = end - start;
+        cut = Math.round((start + end) / 2);
+      }
+    }
+    cuts.push(cut);
+    from = cut;
+  }
   const pieces: RecordingTranscriptionPiece[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const keepFrom = index * stride;
-    const last = index === count - 1;
-    const keepUntil = last ? Number.POSITIVE_INFINITY : (index + 1) * stride;
+  for (let index = 0; index <= cuts.length; index += 1) {
+    const keepFrom = index === 0 ? 0 : cuts[index - 1]!;
+    const last = index === cuts.length;
+    const keepUntil = last ? Number.POSITIVE_INFINITY : cuts[index]!;
     pieces.push({
       startMilliseconds: Math.max(0, keepFrom - overlap),
       endMilliseconds: last ? duration : Math.min(duration, keepUntil + overlap),
@@ -387,6 +469,59 @@ export function planRecordingTranscriptionPieces(
     });
   }
   return pieces;
+}
+
+/** A stretch of a track with sound in it, on the track's timeline. */
+export type RecordingSoundRange = { startMilliseconds: number; endMilliseconds: number };
+
+/**
+ * Plan the pieces of a track over only its stretches with sound, so long
+ * quiet stretches (a microphone while its person listens, the computer's
+ * audio in a room meeting) are never sent or billed. Each stretch is split
+ * like a whole track when it is longer than the model takes, in its pauses
+ * where it has them. No stretches means nothing to send.
+ */
+export function planRecordingSoundPieces(
+  durationMilliseconds: number,
+  maxPieceMilliseconds: number | null,
+  sound: ReadonlyArray<RecordingSoundRange>,
+  pauses: ReadonlyArray<RecordingSoundRange> = [],
+): RecordingTranscriptionPiece[] {
+  const duration = Math.max(0, Math.ceil(durationMilliseconds));
+  const ranges = sound
+    .map((range) => ({
+      startMilliseconds: Math.max(0, Math.floor(range.startMilliseconds)),
+      endMilliseconds: Math.min(duration, Math.ceil(range.endMilliseconds)),
+    }))
+    .filter((range) => range.endMilliseconds > range.startMilliseconds);
+  return ranges.flatMap((range, index) => {
+    const last = index === ranges.length - 1;
+    return planRecordingTranscriptionPieces(
+      range.endMilliseconds - range.startMilliseconds,
+      maxPieceMilliseconds,
+      RECORDING_PIECE_OVERLAP_MILLISECONDS,
+      pauses
+        .filter(
+          (pause) =>
+            pause.endMilliseconds > range.startMilliseconds &&
+            pause.startMilliseconds < range.endMilliseconds,
+        )
+        .map((pause) => ({
+          startMilliseconds: pause.startMilliseconds - range.startMilliseconds,
+          endMilliseconds: pause.endMilliseconds - range.startMilliseconds,
+        })),
+    ).map((piece) => ({
+      startMilliseconds: range.startMilliseconds + piece.startMilliseconds,
+      endMilliseconds: range.startMilliseconds + piece.endMilliseconds,
+      keepFromMilliseconds: range.startMilliseconds + piece.keepFromMilliseconds,
+      keepUntilMilliseconds:
+        piece.keepUntilMilliseconds === Number.POSITIVE_INFINITY
+          ? last
+            ? Number.POSITIVE_INFINITY
+            : range.endMilliseconds
+          : range.startMilliseconds + piece.keepUntilMilliseconds,
+    }));
+  });
 }
 
 /**
@@ -482,41 +617,44 @@ export type RecordingTrackWords = {
   echoSpeakers?: readonly string[];
 };
 
+const LETTER = /[\p{L}\p{N}]/gu;
+
 /**
  * Find the person recording among the voices on their own microphone. One
  * voice (or none told apart) makes the whole track theirs. With several, it
  * is the voice that matched their remembered voice, else the one that spoke
- * the most, since the microphone is closest to them; the others are people
- * in the room with them. A voice that was almost all the call heard from the
- * speakers is not a person: it is never picked over a real voice, and what
- * the echo left of it is dropped.
+ * the most (by letters said, which a misplaced word's timing can't inflate),
+ * since the microphone is closest to them; the others are people in the room
+ * with them. A voice that was almost all the call heard from the speakers is
+ * not a person: it is never picked over a real voice, and what the echo left
+ * of it is dropped.
  */
 export function withRecorderVoice(
   track: RecordingTrackWords,
   matchedSpeaker: string | null,
 ): RecordingTrackWords {
   if (!track.recorder) return track;
-  const speech = new Map<string, number>();
+  const said = new Map<string, number>();
   for (const word of track.words) {
     if (!word.text.trim() || word.speaker === null) continue;
-    const length = Math.max(0, word.endMilliseconds - word.startMilliseconds);
-    speech.set(word.speaker, (speech.get(word.speaker) ?? 0) + length);
+    const letters = word.text.match(LETTER)?.length ?? 0;
+    said.set(word.speaker, (said.get(word.speaker) ?? 0) + letters);
   }
   const echoes = new Set(track.echoSpeakers ?? []);
   // When every voice is an echo, the person recording may still be one of
   // them (told apart badly, or silent), so they are all candidates then.
-  const people = [...speech.keys()].filter((candidate) => !echoes.has(candidate));
-  const candidates = people.length > 0 ? people : [...speech.keys()];
+  const people = [...said.keys()].filter((candidate) => !echoes.has(candidate));
+  const candidates = people.length > 0 ? people : [...said.keys()];
   let speaker: string | null = null;
-  if (speech.size > 1) {
-    if (matchedSpeaker !== null && speech.has(matchedSpeaker)) {
+  if (said.size > 1) {
+    if (matchedSpeaker !== null && said.has(matchedSpeaker)) {
       speaker = matchedSpeaker;
     } else {
       let most = -1;
       for (const candidate of candidates) {
-        const length = speech.get(candidate)!;
-        if (length > most) {
-          most = length;
+        const letters = said.get(candidate)!;
+        if (letters > most) {
+          most = letters;
           speaker = candidate;
         }
       }
@@ -878,16 +1016,27 @@ export function canonicalLanguageTag(code: string): string {
  * language, even when the model labels a few phrases with a neighbour (Danish
  * in Norwegian speech): the languages it heard that are the one asked for are
  * kept as it named them, or else the one asked for.
+ *
+ * `heard` may repeat a language once per piece (or phrase) it was heard in.
+ * Without a language asked for, a model that labels each phrase on its own
+ * can name dozens of languages over a long meeting, so the result keeps the
+ * most often heard, at most MAX_TRANSCRIPT_LANGUAGES (what a transcript
+ * stores), in order of how often they were heard.
  */
+export const MAX_TRANSCRIPT_LANGUAGES = 16;
+
 export function transcriptLanguages(
   requested: string | null | undefined,
   heard: Iterable<string>,
 ): string[] {
-  const all = [...new Set(heard)];
-  if (!requested?.trim()) return all;
+  const counts = new Map<string, number>();
+  for (const tag of heard) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  // Sort is stable, so equally heard languages keep the order first heard.
+  const all = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!);
+  if (!requested?.trim()) return all.slice(0, MAX_TRANSCRIPT_LANGUAGES);
   const asked = canonicalLanguageTag(requested);
   const matching = all.filter((tag) => languageFamily(tag) === languageFamily(asked));
-  return matching.length > 0 ? matching : [asked];
+  return matching.length > 0 ? matching.slice(0, MAX_TRANSCRIPT_LANGUAGES) : [asked];
 }
 
 /** A language without its region or script; Norwegian's written forms are one. */
@@ -947,10 +1096,15 @@ export function parseElevenLabsTranscript(body: unknown): RecordingTranscription
 
 function elevenLabsError(
   status: number,
-  detail: string,
+  failure: { detail: string; outOfCredit: boolean },
   action = "transcribe this audio",
 ): RecordingTranscriptionError {
+  const { detail } = failure;
   const message = `ElevenLabs could not ${action} (HTTP ${status}${detail ? `: ${detail}` : ""})`;
+  // An empty balance comes back as 401, like a wrong key; only its body tells them apart.
+  if (status === 402 || failure.outOfCredit) {
+    return new RecordingTranscriptionError(message, "quota_exceeded", false);
+  }
   if (status === 401 || status === 403) {
     return new RecordingTranscriptionError(message, "unauthorized", false);
   }
@@ -958,7 +1112,6 @@ function elevenLabsError(
   if (status === 400 || status === 415 || status === 422) {
     return new RecordingTranscriptionError(message, "invalid_audio", false);
   }
-  if (status === 402) return new RecordingTranscriptionError(message, "quota_exceeded", false);
   if (status === 429) return new RecordingTranscriptionError(message, "rate_limited", true);
   if (status >= 500) return new RecordingTranscriptionError(message, "unavailable", true);
   return new RecordingTranscriptionError(message, "provider", false);
@@ -970,14 +1123,54 @@ function elevenLabsApiKey(credentials: RecordingTranscriptionCredentials | null)
   throw new RecordingTranscriptionError("ElevenLabs needs an API key", "unauthorized", false);
 }
 
-async function errorDetail(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: { message?: unknown; status?: unknown } };
-    const message = body.detail?.message ?? body.detail?.status;
-    return typeof message === "string" ? message.slice(0, 300) : "";
-  } catch {
-    return "";
+async function elevenLabsFailure(
+  response: Response,
+): Promise<{ detail: string; outOfCredit: boolean }> {
+  const body: unknown = await response.json().catch(() => null);
+  const detail =
+    body && typeof body === "object" ? (body as { detail?: unknown }).detail : undefined;
+  const fields =
+    detail && typeof detail === "object" ? (detail as { message?: unknown; status?: unknown }) : {};
+  const message = typeof detail === "string" ? detail : (fields.message ?? fields.status);
+  return {
+    detail: typeof message === "string" ? message.slice(0, 300) : "",
+    outOfCredit: transcriptionProviderOutOfCredit(body),
+  };
+}
+
+/** Codes providers put in an error body when the account has run out of credit or quota. */
+const OUT_OF_CREDIT_CODES = new Set([
+  "quota_exceeded",
+  "insufficient_credits",
+  "insufficient_quota",
+  "payment_required",
+]);
+/** How providers say it where their error code is generic. */
+const OUT_OF_CREDIT_TEXT =
+  /out of call volume quota|exceeded your current quota|exceeds your quota|insufficient (?:credits|quota)|run out of credits/iu;
+
+/**
+ * Whether a provider's error body says its account has run out of credit or
+ * quota, rather than that its key is wrong or it is busy. Providers don't
+ * agree on a status for it: ElevenLabs answers an empty balance with 401 and
+ * `quota_exceeded`, OpenAI with 429 and `insufficient_quota`, Azure's free
+ * tier with 403 and "Out of call volume quota". Reads a JSON body, its
+ * `detail` or `error` object or string, or plain text.
+ */
+export function transcriptionProviderOutOfCredit(body: unknown): boolean {
+  if (typeof body === "string") return OUT_OF_CREDIT_TEXT.test(body);
+  if (!body || typeof body !== "object") return false;
+  for (const part of [(body as { detail?: unknown }).detail, (body as { error?: unknown }).error]) {
+    if (typeof part === "string" && OUT_OF_CREDIT_TEXT.test(part)) return true;
+    if (!part || typeof part !== "object") continue;
+    const fields = part as Record<string, unknown>;
+    for (const key of ["status", "code", "type"]) {
+      const value = fields[key];
+      if (typeof value === "string" && OUT_OF_CREDIT_CODES.has(value.toLowerCase())) return true;
+    }
+    if (typeof fields.message === "string" && OUT_OF_CREDIT_TEXT.test(fields.message)) return true;
   }
+  return false;
 }
 
 /** ElevenLabs Scribe, using the workspace's or organization's own ElevenLabs key. */
@@ -1027,7 +1220,7 @@ export function createElevenLabsRecordingTranscriptionProvider(
       if (!response.ok) {
         throw elevenLabsError(
           response.status,
-          await errorDetail(response),
+          await elevenLabsFailure(response),
           "start a live transcript",
         );
       }
@@ -1075,12 +1268,15 @@ export function createElevenLabsRecordingTranscriptionProvider(
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
       let response: Response;
       try {
-        response = await request(options.url ?? ELEVENLABS_SPEECH_TO_TEXT_URL, {
-          method: "POST",
-          headers: { "xi-api-key": elevenLabsApiKey(credentials) },
-          body: form,
-          signal,
-        });
+        response = await request(
+          options.url ?? ELEVENLABS_SPEECH_TO_TEXT_URL,
+          longProviderRequest({
+            method: "POST",
+            headers: { "xi-api-key": elevenLabsApiKey(credentials) },
+            body: form,
+            signal,
+          }),
+        );
       } catch (error) {
         if (timeout.aborted) {
           throw new RecordingTranscriptionError("ElevenLabs took too long", "timeout", true);
@@ -1088,7 +1284,7 @@ export function createElevenLabsRecordingTranscriptionProvider(
         if (input.signal?.aborted) throw error;
         throw new RecordingTranscriptionError("Could not reach ElevenLabs", "network", true);
       }
-      if (!response.ok) throw elevenLabsError(response.status, await errorDetail(response));
+      if (!response.ok) throw elevenLabsError(response.status, await elevenLabsFailure(response));
       return parseElevenLabsTranscript(await response.json());
     },
   };

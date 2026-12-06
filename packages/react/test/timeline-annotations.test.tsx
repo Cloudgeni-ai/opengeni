@@ -358,7 +358,7 @@ describe("timeline annotations", () => {
       />,
     );
     const trigger = rendered.container.querySelector("button");
-    expect(trigger?.textContent).toContain("1 annotation");
+    expect(trigger?.textContent).toContain("1\u00a0annotation");
     const textarea = document.body.querySelector("textarea");
     expect(textarea).not.toBeNull();
     await act(async () => {
@@ -468,10 +468,10 @@ describe("timeline annotations", () => {
       />,
     );
     const chip = rendered.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Review 1 annotation"]',
+      'button[aria-label="Review 1\u00a0annotation"]',
     );
     expect(chip).not.toBeNull();
-    expect(chip?.textContent).toContain("1 annotation");
+    expect(chip?.textContent).toContain("1\u00a0annotation");
     expect(rendered.container.textContent).not.toContain("Quoted note");
     expect(rendered.container.textContent).not.toContain("Add a note to send this quote.");
     expect(rendered.container.querySelector("textarea")).toBeNull();
@@ -511,14 +511,14 @@ describe("timeline annotations", () => {
         onRemove={() => undefined}
       />,
     );
-    expect(rendered.container.textContent).toContain("2 annotations");
+    expect(rendered.container.textContent).toContain("2\u00a0annotations");
     expect(
-      rendered.container.querySelector('button[aria-label="Review 2 annotations"]'),
+      rendered.container.querySelector('button[aria-label="Review 2\u00a0annotations"]'),
     ).not.toBeNull();
     expect(document.body.querySelector("textarea")).toBeNull();
     await act(async () => {
       rendered.container
-        .querySelector<HTMLButtonElement>('button[aria-label="Review 2 annotations"]')
+        .querySelector<HTMLButtonElement>('button[aria-label="Review 2\u00a0annotations"]')
         ?.click();
     });
     await waitFor(
@@ -570,7 +570,7 @@ describe("timeline annotations", () => {
     );
     await act(async () => {
       rendered.container
-        .querySelector<HTMLButtonElement>('button[aria-label="Review 1 annotation"]')
+        .querySelector<HTMLButtonElement>('button[aria-label="Review 1\u00a0annotation"]')
         ?.click();
     });
     await waitFor(
@@ -603,7 +603,7 @@ describe("timeline annotations", () => {
         onRemove={() => undefined}
       />,
     );
-    expect(rendered.container.textContent).toContain("1 annotation");
+    expect(rendered.container.textContent).toContain("1\u00a0annotation");
     expect(rendered.container.textContent).not.toContain("Opengeni stack is working.");
     expect(document.body.textContent).toContain("Opengeni stack is working.");
     expect(document.body.querySelector("textarea")).not.toBeNull();
@@ -844,9 +844,9 @@ describe("timeline annotations", () => {
         onRemove={() => undefined}
       />,
     );
-    expect(rendered.container.textContent).toContain("12 annotations");
+    expect(rendered.container.textContent).toContain("12\u00a0annotations");
     expect(
-      rendered.container.querySelector('button[aria-label="Review 12 annotations"]'),
+      rendered.container.querySelector('button[aria-label="Review 12\u00a0annotations"]'),
     ).not.toBeNull();
     const dialog = document.body.querySelector<HTMLElement>("[data-og-annotation-review]");
     const list = document.body.querySelector<HTMLElement>("[data-og-annotation-review-list]");
@@ -955,6 +955,9 @@ describe("timeline annotations", () => {
     const rendered = await renderComponent(<TimelineAnnotationCards annotations={items} />);
     const cards = rendered.container.querySelector<HTMLElement>("[data-og-annotation-cards]");
     expect(cards?.className).toContain("overflow-y-auto");
+    // The stack sits inside the timeline: wheel scrolling over it must chain
+    // to the timeline, so the message never becomes a dead zone.
+    expect(cards?.className).not.toContain("overscroll");
     const notes = rendered.container.querySelectorAll<HTMLElement>("[data-og-annotation-note]");
     expect(notes).toHaveLength(6);
     expect(notes[0]?.className).toContain("line-clamp-4");

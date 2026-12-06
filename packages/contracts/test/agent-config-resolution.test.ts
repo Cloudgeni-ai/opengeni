@@ -167,20 +167,29 @@ describe("resolveAgentConfig", () => {
   test("workspace defaults and the deployment default", () => {
     const defaults = { capabilities: { from: "none" as const, goals: true }, identity: "Acme bot" };
     const fromWorkspace = resolve({ workspace: { defaults, humanInputEnabled: true } }).config!;
-    expect(fromWorkspace).toMatchObject({ source: "workspace_default", identity: "Acme bot" });
+    // The workspace identity is retired: a stored value is ignored.
+    expect(fromWorkspace).toMatchObject({ source: "workspace_default", identity: null });
     expect(fromWorkspace.capabilities.goals).toBe(true);
     expect(fromWorkspace.capabilities.knowledge).toBe(false);
     const deploymentDefault = resolve().config!;
     expect(deploymentDefault).toMatchObject({ source: "deployment_default", from: "all" });
     // Site-auth maintenance always stays legacy.
     expect(resolve({ creator: "site_auth_maintenance" }).config).toBeNull();
-    // Request capabilities override the workspace default entirely; identity falls back.
+    // Request capabilities override the workspace default entirely; the
+    // retired workspace identity never fills in.
     const request = resolve({
       workspace: { defaults, humanInputEnabled: true },
       request: { capabilities: "all" },
     }).config!;
     expect(request.capabilities.knowledge).toBe(true);
-    expect(request.identity).toBe("Acme bot");
+    expect(request.identity).toBeNull();
+    // An identity the request names still applies.
+    expect(
+      resolve({
+        workspace: { defaults, humanInputEnabled: true },
+        request: { identity: "Request bot" },
+      }).config!.identity,
+    ).toBe("Request bot");
   });
 
   test("legacy agentHumanInputEnabled=false maps to humanInput off unless toggled", () => {
@@ -192,6 +201,58 @@ describe("resolveAgentConfig", () => {
       resolve({ workspace: off, request: { capabilities: { from: "all", humanInput: true } } })
         .config!.capabilities.humanInput,
     ).toBe(true);
+    // Notifications come back with it, as before they were split out.
+    expect(
+      resolve({ workspace: off, request: { capabilities: { from: "all", humanInput: true } } })
+        .config!.capabilities.notifications,
+    ).toBe(true);
+  });
+
+  test('saved requests keep their meaning: "none" with notifications and privacy facts', () => {
+    const created = resolve({ request: { capabilities: "none" } }).config!.capabilities;
+    expect(created.notifications).toBe(false);
+    expect(created.privacyFacts).toBe(false);
+    // A workspace default, explicit or behind an explicit agent without capabilities.
+    const defaults = { defaults: { capabilities: "none" as const }, humanInputEnabled: true };
+    for (const config of [
+      resolve({ workspace: defaults }).config!,
+      resolve({ workspace: defaults, request: { renderer: "markdown" } }).config!,
+    ]) {
+      expect(config.capabilities.notifications).toBe(true);
+      expect(config.capabilities.privacyFacts).toBe(true);
+    }
+    // A schedule's stored request.
+    const scheduled = resolve({ creator: "scheduled", request: { capabilities: "none" } }).config!;
+    expect(scheduled.capabilities.notifications).toBe(true);
+    expect(scheduled.capabilities.privacyFacts).toBe(true);
+    // Its toggles still apply, and human input off still takes notifications with it.
+    const quiet = resolve({
+      creator: "scheduled",
+      request: { capabilities: { from: "none", humanInput: false, privacyFacts: false } },
+    }).config!.capabilities;
+    expect(quiet.notifications).toBe(false);
+    expect(quiet.privacyFacts).toBe(false);
+    // A workspace that switched human input off keeps notifications off too.
+    const off = resolve({
+      creator: "scheduled",
+      workspace: { defaults: null, humanInputEnabled: false },
+      request: { capabilities: "none" },
+    }).config!.capabilities;
+    expect(off.notifications).toBe(false);
+    // Turning human input back on there brings notifications with it, as before.
+    const askAgain = resolve({
+      creator: "scheduled",
+      workspace: { defaults: null, humanInputEnabled: false },
+      request: { capabilities: { from: "none", humanInput: true } },
+    }).config!.capabilities;
+    expect(askAgain.humanInput).toBe(true);
+    expect(askAgain.notifications).toBe(true);
+    // A create request under "none" does not.
+    const createdAsking = resolve({
+      workspace: { defaults: null, humanInputEnabled: false },
+      request: { capabilities: { from: "none", humanInput: true } },
+    }).config!.capabilities;
+    expect(createdAsking.notifications).toBe(false);
   });
 
   test("children inherit and may only narrow", () => {
@@ -284,17 +345,17 @@ describe("write-through", () => {
     ).toEqual({ tools, toolPolicy: policy });
   });
 
-  test('"none" keeps runtime mechanics and reaching the person', () => {
-    // "none" still lets the agent ask the person, so humanInput's tools stay.
+  test('"none" keeps runtime mechanics; notifications are their own capability', () => {
+    // "none" still lets the agent ask the person (request_human_input), but
+    // phone notifications, calls and inbox tidying are switched on separately.
+    // Derived tools stay in the stored selection; the turn gate decides them.
     expect(
       agentConfigFirstPartyMcpTools(none, DEFAULT_FIRST_PARTY_MCP_TOOLS).sort() as string[],
     ).toEqual(
       [
+        "capability_authorization_request",
         "command_read",
         "command_wait",
-        "inbox_tidy",
-        "notification_withdraw",
-        "notify_user",
         "set_session_title",
         "wait_for_input",
       ].sort(),
@@ -480,7 +541,14 @@ describe("mid-session update", () => {
         widened,
         DEFAULT_FIRST_PARTY_MCP_TOOLS,
       ).sort(),
-    ).toEqual(DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((tool) => tool.startsWith("goal_")).sort());
+    ).toEqual(
+      DEFAULT_FIRST_PARTY_MCP_TOOLS.filter(
+        (tool) =>
+          tool.startsWith("goal_") ||
+          tool.startsWith("session_links_") ||
+          tool === "set_waiting_on",
+      ).sort(),
+    );
   });
 
   test("omitted fields keep current values and admission is enforced", () => {
@@ -500,6 +568,90 @@ describe("mid-session update", () => {
       renderer: "markdown",
       capabilities: current.capabilities,
     });
+  });
+
+  test("title instructions are set, kept when omitted, and cleared with null", () => {
+    const current = resolve({
+      request: { titleInstructions: "Write titles in Norwegian." },
+    }).config!;
+    const kept = resolveAgentConfigUpdate({
+      current,
+      legacyCeiling,
+      request: { identity: "B" },
+      deployment,
+      onlyNarrow: false,
+      goal: false,
+    });
+    expect(kept.titleInstructions).toBe("Write titles in Norwegian.");
+    const changed = resolveAgentConfigUpdate({
+      current,
+      legacyCeiling,
+      request: { titleInstructions: "Write titles in Swedish." },
+      deployment,
+      onlyNarrow: false,
+      goal: false,
+    });
+    expect(changed.titleInstructions).toBe("Write titles in Swedish.");
+    const cleared = resolveAgentConfigUpdate({
+      current,
+      legacyCeiling,
+      request: { titleInstructions: null },
+      deployment,
+      onlyNarrow: false,
+      goal: false,
+    });
+    expect("titleInstructions" in cleared).toBe(false);
+  });
+});
+
+describe("title instructions", () => {
+  test("a request sets them; without them the resolved config is unchanged", () => {
+    const plain = resolve({ request: { identity: "Acme" } }).config!;
+    expect("titleInstructions" in plain).toBe(false);
+    const titled = resolve({
+      request: AgentConfigRequest.parse({
+        identity: "Acme",
+        titleInstructions:
+          "  If the messages have no clear language, write the title in Norwegian bokmål.  ",
+      }),
+    }).config!;
+    expect(titled).toEqual({
+      ...plain,
+      titleInstructions:
+        "If the messages have no clear language, write the title in Norwegian bokmål.",
+    });
+    expect(ResolvedAgentConfig.parse(titled)).toEqual(titled);
+    // Otherwise it resolves like any agent request that names no capabilities.
+    const onlyTitles = resolve({ request: { titleInstructions: "Short titles." } }).config!;
+    const { titleInstructions, ...rest } = onlyTitles;
+    expect(titleInstructions).toBe("Short titles.");
+    expect(rest).toEqual(resolve({ request: { renderer: "opengeni" } }).config!);
+  });
+
+  test("children inherit them and may replace or clear them", () => {
+    const parent = {
+      kind: "configured" as const,
+      config: resolve({ request: { titleInstructions: "Parent titles." } }).config!,
+    };
+    expect(resolve({ parent }).config!.titleInstructions).toBe("Parent titles.");
+    expect(resolve({ parent, request: { capabilities: "none" } }).config!.titleInstructions).toBe(
+      "Parent titles.",
+    );
+    expect(
+      resolve({ parent, request: { titleInstructions: "Child titles." } }).config!
+        .titleInstructions,
+    ).toBe("Child titles.");
+    expect(
+      "titleInstructions" in resolve({ parent, request: { titleInstructions: null } }).config!,
+    ).toBe(false);
+  });
+
+  test("the request field is bounded like an identity", () => {
+    expect(AgentConfigRequest.parse({ titleInstructions: "x".repeat(8000) })).toEqual({
+      titleInstructions: "x".repeat(8000),
+    });
+    expect(() => AgentConfigRequest.parse({ titleInstructions: "x".repeat(8001) })).toThrow();
+    expect(() => AgentConfigRequest.parse({ titleInstructions: "  " })).toThrow();
   });
 });
 
@@ -598,9 +750,10 @@ describe("effective tools projection", () => {
       const attached = resolveAgentToolFamilies(config, { sandboxAttached: true });
       expect(detached.firstPartyTools(selection)).not.toContain("command_read");
       expect(detached.firstPartyTools(selection)).not.toContain("command_wait");
-      expect(detached.firstPartyTools(selection)).toContain("wait_for_input");
+      // Without compute, a "none" agent has nothing that could resume a wait.
+      expect(detached.firstPartyTools(selection).includes("wait_for_input")).toBe(config !== none);
       expect(detached.allowsFirstPartyTool("command_wait")).toBe(false);
-      expect(detached.allowsFirstPartyTool("wait_for_input")).toBe(true);
+      expect(detached.allowsFirstPartyTool("wait_for_input")).toBe(config !== none);
       expect(attached.firstPartyTools(selection)).toContain("command_read");
       expect(attached.firstPartyTools(selection)).toContain("command_wait");
       expect(attached.allowsFirstPartyTool("command_read")).toBe(true);
@@ -611,9 +764,9 @@ describe("effective tools projection", () => {
       "command_read",
       "command_wait",
     ]);
-    expect(resolveAgentToolFamilies(none, { sandboxAttached: false }).firstPartyTools([])).toEqual([
-      "wait_for_input",
-    ]);
+    expect(resolveAgentToolFamilies(none, { sandboxAttached: false }).firstPartyTools([])).toEqual(
+      [],
+    );
     const projection = projectAgentEffectiveTools({
       config: none,
       firstPartyMcpTools: ["wait_for_input", "command_read", "command_wait"],
@@ -621,7 +774,7 @@ describe("effective tools projection", () => {
       productServerIds: new Set(),
       environment: { sandboxAttached: false },
     });
-    expect(projection.tools.map((tool) => tool.name)).toEqual(["opengeni__wait_for_input"]);
+    expect(projection.tools.map((tool) => tool.name)).toEqual([]);
     const withSandbox = projectAgentEffectiveTools({
       config: none,
       firstPartyMcpTools: ["wait_for_input", "command_read"],
@@ -633,6 +786,19 @@ describe("effective tools projection", () => {
       capability: "sandbox",
       source: "first_party",
     });
+  });
+  test("goal_resume is offered with the other goal tools, whatever the session's goal", () => {
+    const all = resolve({ request: { capabilities: "all" } }).config!;
+    const selection = ["goal_set", "goal_update", "goal_resume", "goal_pause"] as const;
+    // A session's first goal must not change the tool list or the system
+    // prompt under earlier requests, so the tool never follows goal state.
+    for (const config of [all, null]) {
+      expect(
+        resolveAgentToolFamilies(config, {})
+          .firstPartyTools(selection)
+          .filter((name) => name.startsWith("goal_")),
+      ).toEqual([...selection]);
+    }
   });
   test("lists capability tools and classifies servers", () => {
     const config = resolve({ request: { capabilities: { from: "none", media: true } } }).config!;

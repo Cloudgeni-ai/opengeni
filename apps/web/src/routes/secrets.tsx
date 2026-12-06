@@ -1,5 +1,5 @@
 // Secrets: vaults of logins, keys, notes and files that agents use by
-// reference. Values are revealed only on request ("use = reveal").
+// reference. Values are revealed only on request, to people who may see them.
 //
 //   /secrets                      the vault list   ?view=new|connect|connect-<provider>[&owner=]
 //   /secrets?connection=<id>      a password manager connection   &view=choose-vaults|replace-token
@@ -63,7 +63,13 @@ import {
   type ProviderAvailability,
   type VaultConnection,
 } from "@/components/secrets/vault-providers";
-import { SecretsMissing, VaultPage, VaultPageLoading } from "@/components/secrets/vault-page";
+import {
+  SecretsMissing,
+  VaultPage,
+  VaultPageLoading,
+  vaultListKey,
+} from "@/components/secrets/vault-page";
+import { returnToList } from "@opengeni/react/app/lib/list-search";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
@@ -71,9 +77,9 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import {
   canManageWorkspaceSettings,
-  hasAccountPermission,
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
+import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import {
   connectViewProvider,
   type SecretsConnectOwner,
@@ -219,13 +225,17 @@ export function SecretsRoute({
   const can = (permission: string) => hasWorkspacePermission(access, workspaceId, permission);
   const canList = can("secrets:list");
   const canWrite = can("secrets:write");
-  // "use = reveal": viewers can see that an item exists, never its value.
+  // Viewers can see that an item exists, never its value; the item says
+  // whether this person may also see values (canReveal).
   const canUse = can("secrets:use");
   const workspaceGrant = access.workspaceGrants.find((grant) => grant.workspaceId === workspaceId);
   const accountId = workspaceGrant?.accountId ?? null;
-  const canManageOrganization = Boolean(
-    accountId && hasAccountPermission(access, accountId, "account:admin"),
-  );
+  // Organization vaults: the owner or an admin, as the server allows.
+  const canManageOrganization = canAdministerOrganization({
+    accessContext: access,
+    clientConfig: context.clientConfig,
+    accountId,
+  });
   const canWriteWorkspace = can("secrets:write");
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
   const organizationName = workspace
@@ -308,6 +318,14 @@ export function SecretsRoute({
         search,
       }),
     [navigate, workspaceId],
+  );
+  // Back from an item or a vault page: the vault's list as you left it.
+  const backToVault = useCallback(
+    (id: string) => {
+      returnToList(vaultListKey(id));
+      openVault(id);
+    },
+    [openVault],
   );
   const agentSettingsHref = canEditAgentDefaults
     ? `/workspaces/${encodeURIComponent(workspaceId)}/settings?section=general&view=agent-defaults`
@@ -595,7 +613,7 @@ export function SecretsRoute({
         view={view}
         api={api}
         canUse={canUse}
-        onBack={() => openVault(vault.id)}
+        onBack={() => backToVault(vault.id)}
         onOpenItem={openItem}
         onOpenVault={openVault}
         onChanged={refreshVaults}
@@ -607,7 +625,7 @@ export function SecretsRoute({
         vault={vault}
         organizationName={organizationName}
         workspaces={organizationWorkspaces}
-        onClose={() => openVault(vault.id)}
+        onClose={() => backToVault(vault.id)}
         onSave={async (availability) => {
           await attempt(() =>
             api.updateVault(vault.id, { expectedGeneration: vault.generation, availability }),
@@ -629,7 +647,7 @@ export function SecretsRoute({
         key={`${vault.id}/new`}
         vault={vault}
         initialType={parseCreatableType(type)}
-        onClose={() => openVault(vault.id)}
+        onClose={() => backToVault(vault.id)}
         onCreate={async (request) => {
           let created: VaultItem;
           try {

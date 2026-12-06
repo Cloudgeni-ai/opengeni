@@ -6,7 +6,11 @@ import type {
   SessionEvent,
   SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { createOpenGeniText } from "../src/messages/runtime";
+import {
+  createOpenGeniText,
+  OpenGeniMessagesProvider,
+  type OpenGeniMessages,
+} from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();
 import { act, type ReactNode } from "react";
@@ -26,7 +30,10 @@ const {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
+  secretUsernameLabel,
   secretVaultForTarget,
+  secretWebsiteHost,
 } = await import("../src/human-input-model");
 
 const SECRET = "hunter2-Correct-Horse";
@@ -70,6 +77,7 @@ function requestWith(questions: HumanInputQuestion[], allowSkip = false) {
 
 type FormOptions = {
   provider?: boolean;
+  messages?: OpenGeniMessages;
   allowedSaveTo?: Array<"user" | "task" | "workspace">;
   onSubmit?: (response: SubmitHumanInputResponseRequest) => void | Promise<void>;
 };
@@ -94,7 +102,9 @@ async function renderForm(questions: HumanInputQuestion[], options: FormOptions 
   ) : (
     form
   );
-  mounted = await renderComponent(node);
+  mounted = await renderComponent(
+    <OpenGeniMessagesProvider messages={options.messages}>{node}</OpenGeniMessagesProvider>,
+  );
   return { container: mounted.container, submissions };
 }
 
@@ -106,6 +116,21 @@ function secretInput(container: HTMLElement): HTMLInputElement {
   const input = container.querySelector<HTMLInputElement>('input[name^="secret-"]');
   if (!input) throw new Error("secret input not rendered");
   return input;
+}
+
+function usernameInput(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[name^="ask-"][name$="-ident"]');
+  if (!input) throw new Error("username input not rendered");
+  return input;
+}
+
+/** Every password-manager extension is told to leave the field alone. */
+function expectAutofillOptOut(element: HTMLElement) {
+  expect(element.getAttribute("data-1p-ignore")).toBe("true");
+  expect(element.getAttribute("data-lpignore")).toBe("true");
+  expect(element.getAttribute("data-bwignore")).toBe("true");
+  expect(element.getAttribute("data-form-type")).toBe("other");
+  expect(element.getAttribute("data-protonpass-ignore")).toBe("true");
 }
 
 function button(container: HTMLElement, text: string): HTMLButtonElement {
@@ -296,9 +321,9 @@ describe("secret ask card: browser and password-manager attributes", () => {
     generate: boolean;
   }> = [
     {
-      name: "plain password",
+      name: "plain password: never offers a stored password (the card is the host's page)",
       spec: { item: "GitHub" },
-      autocomplete: "current-password",
+      autocomplete: "new-password",
       inputMode: null,
       type: "password",
       label: "Password",
@@ -323,13 +348,22 @@ describe("secret ask card: browser and password-manager attributes", () => {
       generate: true,
     },
     {
-      name: "explicit autocomplete wins",
+      name: "explicit off wins",
       spec: { item: "GitHub", allowGenerate: true, autocomplete: "off" },
       autocomplete: "off",
       inputMode: null,
       type: "password",
       label: "Password",
       generate: true,
+    },
+    {
+      name: "an explicit current-password is still never filled",
+      spec: { item: "GitHub", autocomplete: "current-password" },
+      autocomplete: "new-password",
+      inputMode: null,
+      type: "password",
+      label: "Password",
+      generate: false,
     },
     {
       name: "one-time code",
@@ -343,7 +377,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
     {
       name: "API key",
       spec: { item: "OpenAI", itemType: "api_key", looksLike: "sk-…" },
-      autocomplete: "current-password",
+      autocomplete: "new-password",
       inputMode: null,
       type: "password",
       label: "API key",
@@ -352,10 +386,10 @@ describe("secret ask card: browser and password-manager attributes", () => {
     {
       name: "plain text field",
       spec: { item: "Server", field: "host_name", fieldKind: "text" },
-      autocomplete: "current-password",
+      autocomplete: "off",
       inputMode: null,
       type: "text",
-      label: "Host name",
+      label: "host_name",
       generate: false,
     },
   ];
@@ -369,6 +403,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
       expect(input.type).toBe(variant.type);
       expect(input.name).toBe("secret-github");
       expect(input.hasAttribute("value")).toBe(false);
+      expectAutofillOptOut(input);
       const label = container.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`);
       expect(label?.textContent).toBe(variant.label);
       const hasGenerate = [...container.querySelectorAll("button")].some(
@@ -382,10 +417,12 @@ describe("secret ask card: browser and password-manager attributes", () => {
   }
 
   test("the model agrees with the rendered attributes", () => {
-    expect(secretAutocomplete({ item: "a" })).toBe("current-password");
+    expect(secretAutocomplete({ item: "a" })).toBe("new-password");
     expect(
       secretAutocomplete({ item: "a", autocomplete: "current-password", allowGenerate: true }),
     ).toBe("new-password");
+    expect(secretAutocomplete({ item: "a", itemType: "card" })).toBe("off");
+    expect(secretAutocomplete({ item: "a", autocomplete: "one-time-code" })).toBe("one-time-code");
     expect(secretAutocomplete({ item: "a", fieldKind: "totp" })).toBe("one-time-code");
     expect(secretInputMode({ item: "a", fieldKind: "totp" })).toBe("numeric");
     expect(secretInputMode({ item: "a", autocomplete: "one-time-code" })).toBe("numeric");
@@ -396,16 +433,67 @@ describe("secret ask card: browser and password-manager attributes", () => {
     expect(secretFieldLabel(englishText, { item: "a", itemType: "note" })).toBe("Note");
   });
 
-  test("username comes first, prefilled, paired for password managers inside the form", async () => {
+  test("common field names use messages and custom names remain verbatim", () => {
+    const text = createOpenGeniText({
+      messages: {
+        "humanInputModel.username": "Brukernavn",
+        "humanInputModel.apiKey": "API-nøkkel",
+        "humanInputModel.oneTimeCode": "Engangskode",
+        "humanInputModel.clientSecret": "Klienthemmelighet",
+      },
+    });
+    for (const [field, label] of [
+      ["username", "Brukernavn"],
+      ["API_key", "API-nøkkel"],
+      ["otp", "Engangskode"],
+      ["one-time code", "Engangskode"],
+      ["client-secret", "Klienthemmelighet"],
+      ["regional_signing_key", "regional_signing_key"],
+    ] as const) {
+      expect(secretFieldLabel(text, { item: "Example", field })).toBe(label);
+    }
+    expect(secretUsernameLabel(text, "Account name on this device")).toBe(
+      "Account name on this device",
+    );
+  });
+
+  test("renders translated labels and submits the same username and password values", async () => {
+    const spec = {
+      item: "GitHub",
+      field: "password",
+      username: { prompt: "Username", value: "octocat" },
+    };
+    const { container, submissions } = await renderForm([secretQuestion(spec)], {
+      messages: {
+        "humanInputModel.username": "Brukernavn",
+        "humanInputModel.password": "Passord",
+      },
+    });
+    const username = usernameInput(container);
+    const password = secretInput(container);
+    expect(container.querySelector(`label[for="${username.id}"]`)?.textContent).toBe("Brukernavn");
+    expect(container.querySelector(`label[for="${password.id}"]`)?.textContent).toBe("Passord");
+    await typeSecret(password, SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])).toEqual([
+      { questionId: "github", username: "octocat", value: SECRET, saveTo: "user" },
+    ]);
+    expect(spec.field).toBe("password");
+  });
+
+  test("username comes first and prefilled, but never asks for the host's saved login", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({
         item: "GitHub",
         username: { prompt: "Username", value: "octocat" },
       }),
     ]);
-    const username = container.querySelector<HTMLInputElement>('input[name="username"]')!;
+    const username = usernameInput(container);
     const password = secretInput(container);
-    expect(username.getAttribute("autocomplete")).toBe("username");
+    expect(username.getAttribute("autocomplete")).toBe("off");
+    expect(username.name).not.toMatch(/user|email|login/iu);
+    expect(username.id).not.toMatch(/user|email|login/iu);
+    expectAutofillOptOut(username);
     expect(username.value).toBe("octocat");
     expect(username.form).toBe(password.form);
     expect(username.form).not.toBeNull();
@@ -493,6 +581,45 @@ describe("secret ask card: Generate", () => {
 });
 
 describe("secret ask card: hints and soft pattern warning", () => {
+  test("names the site the login is for, from the question's website", async () => {
+    const { container } = await renderForm([
+      secretQuestion({
+        item: "Example",
+        website: "https://www.example.com/en/login?next=/",
+        username: { prompt: "Username" },
+      }),
+    ]);
+    const site = container.querySelector<HTMLElement>("[data-secret-site]");
+    expect(site?.textContent).toBe("Your login for example.com");
+    // The site line precedes the fields and describes them.
+    expect(site!.compareDocumentPosition(usernameInput(container)) & 4).toBeTruthy();
+    expect(usernameInput(container).getAttribute("aria-describedby")).toBe(site!.id);
+    expect(secretInput(container).getAttribute("aria-describedby")).toContain(site!.id);
+  });
+
+  test("a key for a site reads 'For <site>'; no usable website shows no line", async () => {
+    const key = await renderForm([
+      secretQuestion({ item: "Example API", itemType: "api_key", website: "api.example.com" }),
+    ]);
+    expect(key.container.querySelector("[data-secret-site]")?.textContent).toBe(
+      "For api.example.com",
+    );
+    await mounted!.unmount();
+    mounted = null;
+    const none = await renderForm([secretQuestion({ item: "Example", website: "not a site" })]);
+    expect(none.container.querySelector("[data-secret-site]")).toBeNull();
+  });
+
+  test("secretWebsiteHost", () => {
+    expect(secretWebsiteHost({ website: "https://www.example.com/login" })).toBe("example.com");
+    expect(secretWebsiteHost({ website: "my.example.co.uk" })).toBe("my.example.co.uk");
+    expect(secretWebsiteHost({ website: "http://localhost:3000" })).toBe("localhost");
+    expect(secretWebsiteHost({ website: "javascript:alert(1)" })).toBeNull();
+    expect(secretWebsiteHost({ website: "ftp://files.example.com" })).toBeNull();
+    expect(secretWebsiteHost({ website: "  " })).toBeNull();
+    expect(secretWebsiteHost({})).toBeNull();
+  });
+
   test("looksLike is a hint and a pattern mismatch never blocks submit", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({
@@ -536,40 +663,105 @@ describe("secret ask card: hints and soft pattern warning", () => {
 });
 
 describe("secret ask card: Save to", () => {
-  function select(container: HTMLElement): HTMLSelectElement {
-    return container.querySelector<HTMLSelectElement>("select")!;
+  function radios(container: HTMLElement): HTMLInputElement[] {
+    return [
+      ...container.querySelectorAll<HTMLInputElement>("[data-secret-save-to] input[type=radio]"),
+    ];
+  }
+  function checkedTarget(container: HTMLElement): string | undefined {
+    return radios(container).find((radio) => radio.checked)?.value;
+  }
+  function optionText(container: HTMLElement, target: string): string {
+    return (
+      container.querySelector(`[data-secret-save-to-option="${target}"]`)?.textContent?.trim() ?? ""
+    );
+  }
+  async function choose(container: HTMLElement, target: string) {
+    const radio = radios(container).find((candidate) => candidate.value === target)!;
+    await act(async () => {
+      radio.click();
+    });
   }
 
-  test("defaults to Only me with all three choices and the private-vault hint", async () => {
+  test("defaults to Only me with all three choices, each saying who can use it", async () => {
     const { container } = await renderForm([secretQuestion({ item: "GitHub" })]);
-    expect(select(container).value).toBe("user");
-    expect([...select(container).options].map((option) => option.textContent)).toEqual([
-      "Only me",
-      "This task",
-      "This workspace",
-    ]);
-    expect(container.textContent).toContain("Saves to your private vault");
-    expect(container.querySelector(`label[for="${select(container).id}"]`)?.textContent).toBe(
-      "Save to",
+    expect(container.querySelector("select")).toBeNull();
+    expect(checkedTarget(container)).toBe("user");
+    expect(radios(container).map((radio) => radio.value)).toEqual(["user", "task", "workspace"]);
+    expect(container.querySelector("[data-secret-save-to] legend")?.textContent).toBe("Save to");
+    expect(optionText(container, "user")).toBe(
+      "Only me SuggestedYour private vault. Your agents can reuse it in other chats.",
     );
+    expect(optionText(container, "task")).toBe(
+      "This chatOnly this chat and the agents it starts can use it.",
+    );
+    expect(optionText(container, "workspace")).toBe(
+      "Whole workspaceEveryone in this workspace and their agents can use it.",
+    );
+    for (const radio of radios(container)) {
+      expect(radio.getAttribute("autocomplete")).toBe("off");
+      expectAutofillOptOut(radio);
+      // Named by its title (and the Suggested tag), described by its line.
+      const name = container.querySelector(
+        `#${CSS.escape(radio.getAttribute("aria-labelledby")!)}`,
+      );
+      expect(name?.textContent?.startsWith(radio.value === "user" ? "Only me" : "")).toBe(true);
+      const description = radio.getAttribute("aria-describedby")!;
+      expect(container.querySelector(`#${CSS.escape(description)}`)?.textContent).toContain("can");
+    }
   });
 
-  test("uses the agent's target and the named vault for that target only", async () => {
+  test("preselects the agent's target, marks it, and keeps the named vault to that target", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({ item: "Deploy key", saveTo: "task", vault: "Release" }),
     ]);
-    expect(select(container).value).toBe("task");
+    expect(checkedTarget(container)).toBe("task");
+    expect(container.querySelectorAll("[data-secret-save-to-requested]")).toHaveLength(1);
+    expect(
+      container.querySelector(
+        '[data-secret-save-to-option="task"] [data-secret-save-to-requested]',
+      ),
+    ).not.toBeNull();
     expect(container.textContent).toContain("Saves to the Release vault");
-    await act(async () => {
-      select(container).value = "workspace";
-      select(container).dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(container.textContent).toContain("Saves to the workspace vault");
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
+    await choose(container, "workspace");
+    expect(checkedTarget(container)).toBe("workspace");
     expect(container.textContent).not.toContain("Saves to the Release vault");
+    const note = container.querySelector('[data-secret-save-to-changed="chosen"]');
+    expect(note?.textContent).toBe(
+      "The agent suggested this chat. This will be saved to this workspace instead.",
+    );
+    expect(container.querySelector("[data-secret-save-to]")?.getAttribute("aria-describedby")).toBe(
+      note?.id,
+    );
+    await choose(container, "task");
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
+    await choose(container, "workspace");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])).toEqual([
       { questionId: "github", value: SECRET, saveTo: "workspace" },
+    ]);
+  });
+
+  test("the answer saves exactly where the agent asked unless the person picks another", async () => {
+    const { container, submissions } = await renderForm([
+      secretQuestion({
+        item: "Example",
+        saveTo: "task",
+        username: { prompt: "Username" },
+        website: "https://www.example.com/login",
+      }),
+    ]);
+    // Typing, revealing and filling the username leave Save to alone.
+    await act(async () => {
+      usernameInput(container).value = "someone";
+      usernameInput(container).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])).toEqual([
+      { questionId: "github", value: SECRET, username: "someone", saveTo: "task" },
     ]);
   });
 
@@ -578,14 +770,36 @@ describe("secret ask card: Save to", () => {
       [secretQuestion({ item: "Shared token", saveTo: "workspace" })],
       { allowedSaveTo: ["user", "task"] },
     );
-    expect(select(container).value).toBe("user");
-    expect([...select(container).options].map((option) => option.value)).toEqual(["user", "task"]);
+    expect(checkedTarget(container)).toBe("user");
+    expect(radios(container).map((radio) => radio.value)).toEqual(["user", "task"]);
+    expect(container.querySelector("[data-secret-save-to-requested]")).toBeNull();
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to this workspace, so it will be saved to Only me.");
+    // The note follows the person's pick, not only the first fallback.
+    await choose(container, "task");
     expect(container.textContent).toContain(
-      "You can't save to this workspace, so it will be saved to Only me.",
+      "You can't save to this workspace, so it will be saved to this chat.",
     );
+    await choose(container, "user");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("user");
+  });
+
+  test("a single allowed target is a plain line, and says when it isn't the agent's", async () => {
+    const { container, submissions } = await renderForm(
+      [secretQuestion({ item: "Example", saveTo: "user" })],
+      { allowedSaveTo: ["workspace"] },
+    );
+    expect(radios(container)).toHaveLength(0);
+    expect(container.textContent).toContain("Save to: Whole workspace");
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to Only me, so it will be saved to this workspace.");
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("workspace");
   });
 
   test("resolveSecretSaveTo and secretVaultForTarget", () => {
@@ -605,6 +819,15 @@ describe("secret ask card: Save to", () => {
       initial: "task",
       downgraded: false,
     });
+    const asked = resolveSecretSaveTo({ item: "a", saveTo: "user" });
+    expect(secretSaveToChange(asked, "user")).toBeNull();
+    expect(secretSaveToChange(asked, "workspace")).toEqual({
+      requested: "user",
+      actual: "workspace",
+      reason: "chosen",
+    });
+    const unavailable = resolveSecretSaveTo({ item: "a", saveTo: "user" }, ["task", "workspace"]);
+    expect(secretSaveToChange(unavailable, "task")).toMatchObject({ reason: "unavailable" });
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "user")).toBe("Ops");
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "task")).toBeNull();
   });
@@ -649,54 +872,56 @@ describe("secret ask card: answered history", () => {
     };
   }
 
-  test("an answered secret shows where it was saved, never a value", async () => {
+  test("an answered secret shows the localized vault but preserves the original reference", async () => {
     sequence = 0;
     mounted = await renderComponent(
-      <MessageTimeline
-        events={[
-          event("session.humanInput.requested", {
-            request: {
-              id: "request-1",
-              questions: [
-                {
-                  id: "github",
-                  kind: "secret",
-                  label: "GitHub password",
-                  prompt: "Your GitHub password",
-                  options: [],
-                  required: true,
-                  secret: { item: "GitHub", username: { prompt: "Username" } },
-                },
-              ],
-            },
-          }),
-          event("user.humanInputResponse", {
-            requestId: "request-1",
-            response: {
-              outcome: "answered",
-              answers: [
-                {
-                  questionId: "github",
-                  values: [],
-                  secret: {
-                    reference: "{{secret:Private/GitHub/password}}",
-                    username: "octocat",
-                    vaultName: "Private",
-                    itemName: "GitHub",
-                    saveTo: "user",
+      <OpenGeniMessagesProvider messages={{ "humanInputModel.privateVaultName": "Privat" }}>
+        <MessageTimeline
+          events={[
+            event("session.humanInput.requested", {
+              request: {
+                id: "request-1",
+                questions: [
+                  {
+                    id: "github",
+                    kind: "secret",
+                    label: "GitHub password",
+                    prompt: "Your GitHub password",
+                    options: [],
+                    required: true,
+                    secret: { item: "GitHub", username: { prompt: "Username" } },
                   },
-                },
-              ],
-            },
-          }),
-          event("turn.completed", {}),
-        ]}
-      />,
+                ],
+              },
+            }),
+            event("user.humanInputResponse", {
+              requestId: "request-1",
+              response: {
+                outcome: "answered",
+                answers: [
+                  {
+                    questionId: "github",
+                    values: [],
+                    secret: {
+                      reference: "{{secret:Private/GitHub/password}}",
+                      username: "octocat",
+                      vaultName: "Private",
+                      itemName: "GitHub",
+                      saveTo: "user",
+                    },
+                  },
+                ],
+              },
+            }),
+            event("turn.completed", {}),
+          ]}
+        />
+      </OpenGeniMessagesProvider>,
     );
     await flush();
     const chip = mounted.container.querySelector<HTMLElement>("[data-og-secret-answer]");
     expect(chip).not.toBeNull();
-    expect(chip!.textContent).toContain("Saved to Private › GitHub");
+    expect(chip!.textContent).toContain("Saved to Privat › GitHub");
     expect(chip!.textContent).toContain("octocat");
     expect(chip!.getAttribute("title")).toBe("{{secret:Private/GitHub/password}}");
     expect(chip!.tagName).toBe("SPAN");
@@ -724,7 +949,7 @@ describe("secret ask card: answered history", () => {
 });
 
 describe("secret ask card in SessionConversation", () => {
-  test("secretAnswers reach the client unchanged; a failed send keeps the value", async () => {
+  test("uses the server's task-only choices and keeps the answer on a failed send", async () => {
     const sent: SubmitHumanInputResponseRequest[] = [];
     let failNext = true;
     const client = fakeClient({
@@ -742,7 +967,8 @@ describe("secret ask card in SessionConversation", () => {
           creationAttemptId: "attempt-1",
           toolCallId: "call-1",
           status: "pending",
-          questions: [secretQuestion({ item: "GitHub", saveTo: "task" })],
+          questions: [secretQuestion({ item: "GitHub", saveTo: "workspace" })],
+          secretSaveTargets: ["task"],
           allowSkip: false,
           response: null,
           respondedBy: null,
@@ -776,6 +1002,7 @@ describe("secret ask card in SessionConversation", () => {
         workspaceId={WORKSPACE_ID}
         sessionId={SESSION_ID}
         modelPicker={false}
+        humanInputProps={{ allowedSaveTo: ["user", "task", "workspace"] }}
       />,
     );
     const deadline = Date.now() + 3_000;
@@ -784,6 +1011,8 @@ describe("secret ask card in SessionConversation", () => {
       await flush(10);
     }
     const input = secretInput(mounted.container);
+    expect(input.form!.querySelector("select")).toBeNull();
+    expect(input.form!.textContent).toContain("Save to: This chat");
     await typeSecret(input, SECRET);
     const form = input.form!;
     const send = async () => {

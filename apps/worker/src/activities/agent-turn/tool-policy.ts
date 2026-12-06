@@ -1,68 +1,21 @@
+import { type LazyToolTransport, type OpenGeniRuntime } from "@opengeni/runtime";
 import {
-  desktopCapableBackend,
-  type ComputerToolMode,
-  type LazyToolTransport,
-  type OpenGeniRuntime,
-} from "@opengeni/runtime";
-import { openingToolsFromTurnMetadata, type TurnExecutionPolicyV1 } from "@opengeni/contracts";
+  openingToolsFromTurnMetadata,
+  type LatencyMode,
+  type TurnExecutionPolicyV1,
+} from "@opengeni/contracts";
 import {
   configuredModelForAcceptedTurnExecutionPolicy,
   isDirectOpenAiApiBaseUrl,
+  paidHostedToolsChargeCredits,
   type ModelProviderApi,
+  type ReasoningSummaries,
+  type ReasoningSummaryRequest,
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
 import { type ModelAttachmentInputPolicy } from "../run-input";
 import { imageProviderBindingHash } from "../image-generation-operation";
-
-export function shouldStartOnTurnRecording(params: {
-  recordingEnabled: boolean;
-  desktopEnabled: boolean;
-  establishedBackendId: string;
-  effectiveBackend: Settings["sandboxBackend"] | undefined;
-}): boolean {
-  return (
-    params.recordingEnabled &&
-    params.desktopEnabled &&
-    desktopCapableBackend(params.establishedBackendId) &&
-    params.effectiveBackend !== "selfhosted"
-  );
-}
-
-/**
- * Decide the EXPLICIT computer-use tool transport for THIS turn.
- *
- * Computer-use is ordinary `computer_*` function tools bound to the live
- * desktop. The worker picks the mode from the resolved provider so the runtime
- * never string-sniffs the model instance:
- *   • catalogue `inputModalities` must include `image`, or computer-use is off
- *   • Responses wires (Azure/OpenAI, Gateway, Codex, legacy client) →
- *     "function-image": screenshot results are structured `{type:'image'}`
- *   • Chat Completions → "disabled": tool results on that wire are text, so a
- *     screenshot would become a base64 string rather than an image the model sees
- *
- * Pure + exported so the mapping is unit-testable without a live turn.
- */
-export function computerToolModeForTurn(
-  resolvedModel: {
-    provider: { kind: ResolvedModelProvider["kind"]; api: ModelProviderApi };
-    configured: { capabilities: { inputModalities: string[] } };
-  } | null,
-): ComputerToolMode {
-  if (!resolvedModel) {
-    return "function-image";
-  }
-  if (!modelSupportsImageInputForTurn(resolvedModel)) {
-    return "disabled";
-  }
-  if (resolvedModel.provider.kind === "codex-subscription") {
-    return "function-image";
-  }
-  if (resolvedModel.provider.api === "chat") {
-    return "disabled";
-  }
-  return "function-image";
-}
 
 /** Chat wires and Gateway models do not advertise OpenAI's hosted sandbox tool types. */
 export function structuredToolTransportForTurn(
@@ -129,14 +82,18 @@ function modelAcceptsTextVerbosity(upstreamModelId: string): boolean {
 }
 
 /**
- * Ask supported reasoning Responses routes for their provider-selected summary
- * format. This is public summary text, never private or encrypted reasoning.
- * Codex and unverified compatible wires retain the existing detailed setting.
+ * The reasoning summary a turn requests, from the deployment's per-route and
+ * per-latency-mode setting (`settings.reasoningSummaries`). This is public
+ * summary text, never private or encrypted reasoning. Codex uses its setting
+ * for every model; direct OpenAI and the Azure OpenAI wire use theirs only for
+ * GPT-5 and later reasoning models. Other routes and models return undefined
+ * and keep the runtime default (`detailed`).
  */
 export function reasoningSummaryForTurn(
   resolvedModel: {
     provider: {
       id: string;
+      kind: ResolvedModelProvider["kind"];
       api: ModelProviderApi;
       wireProfile: "openai" | "azure-openai";
       builtin: boolean;
@@ -147,7 +104,12 @@ export function reasoningSummaryForTurn(
       capabilities: { reasoning: { runnable: boolean } };
     };
   } | null,
-): "auto" | undefined {
+  latencyMode: LatencyMode,
+  summaries: ReasoningSummaries,
+): ReasoningSummaryRequest | undefined {
+  if (resolvedModel?.provider.kind === "codex-subscription") {
+    return summaries.codex[latencyMode];
+  }
   if (
     resolvedModel?.provider.api !== "responses" ||
     !resolvedModel.configured.capabilities.reasoning.runnable ||
@@ -156,10 +118,11 @@ export function reasoningSummaryForTurn(
     return undefined;
   }
   const provider = resolvedModel.provider;
-  return provider.wireProfile === "azure-openai" ||
-    (provider.builtin && provider.id === "openai" && isDirectOpenAiApiBaseUrl(provider.baseUrl))
-    ? "auto"
-    : undefined;
+  if (provider.wireProfile === "azure-openai") return summaries.azure[latencyMode];
+  if (provider.builtin && provider.id === "openai" && isDirectOpenAiApiBaseUrl(provider.baseUrl)) {
+    return summaries.openai[latencyMode];
+  }
+  return undefined;
 }
 
 /**
@@ -262,6 +225,22 @@ export function hostedWebSearchForTurn(
 }
 
 /**
+ * Whether paid tools the model provider hosts (its own web search and image
+ * generation) would run on Opengeni's bill on this turn, decided by the
+ * single check point {@link paidHostedToolsChargeCredits} from the claim's
+ * billing class (`chargesOpenGeniCredits`, the frozen accepted policy's cost
+ * class `credits`). Such a turn gets Opengeni's metered tools instead, or is
+ * charged for what the provider reports. Every recovery attempt of a turn
+ * gets the same answer.
+ */
+export function hostedToolsBillCreditsForTurn(
+  settings: Parameters<typeof paidHostedToolsChargeCredits>[0],
+  turn: { accountId: string; chargesOpenGeniCredits: boolean },
+): boolean {
+  return paidHostedToolsChargeCredits(settings, turn);
+}
+
+/**
  * Image generation is an optional connected-account capability. A delegated
  * subscription may still authorize the text model without carrying the local
  * credential identity required for paid image operations; that must narrow the
@@ -276,7 +255,13 @@ export function connectedSubscriptionImageGenerationAuthority<T>(
   return { credentialContext, credentialId };
 }
 
-/** Direct OpenAI hosted image IDs are reusable only by the exact API credential. */
+/**
+ * Direct OpenAI hosted image IDs are reusable only by the exact API credential.
+ * Hosted image generation on the deployment's own OpenAI key has no image
+ * charge, so a turn whose hosted tools bill credits never gets it: the turn
+ * falls through to the priced Gateway image tool when one is available, and
+ * otherwise has no image tool.
+ */
 export function openAiHostedImageProviderBindingForTurn(
   settings: Pick<Settings, "openaiProvider" | "openaiApiKey" | "openaiBaseUrl">,
   resolvedModel: {
@@ -292,7 +277,9 @@ export function openAiHostedImageProviderBindingForTurn(
       };
     };
   } | null,
+  hostedToolsBillCredits: boolean,
 ): { providerId: string; providerBindingHash: string } | null {
+  if (hostedToolsBillCredits) return null;
   if (!resolvedModel?.configured.capabilities.hostedTools.imageGeneration.runnable) return null;
   const providerId = resolvedModel.provider.id;
   const isDirectOpenAi =

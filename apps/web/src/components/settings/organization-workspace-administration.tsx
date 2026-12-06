@@ -1,4 +1,5 @@
 import { organizationAdministrationAccountIds } from "@opengeni/react/app/lib/permissions";
+import type { ChatClient } from "@opengeni/sdk";
 export { organizationAdministrationAccountIds } from "@opengeni/react/app/lib/permissions";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
@@ -12,6 +13,7 @@ import {
 } from "react";
 
 import { LoadingPanel } from "@opengeni/react/app/components/common";
+import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 import type {
   AccessContext,
   OrganizationAdministrationOverview,
@@ -32,8 +34,36 @@ export function useOrganizationWorkspaceAdministration(): OrganizationWorkspaceA
   return useContext(OrganizationWorkspaceAdministrationContext);
 }
 
+/**
+ * A shared workspace of the organization with every access row, read a
+ * bounded page at a time; null when it isn't one of the organization's.
+ */
+async function readWholeWorkspace(
+  client: ChatClient<OpenGeniBrowserClient>,
+  organizationId: string,
+  workspaceId: string,
+): Promise<OrganizationWorkspaceAccess | null> {
+  let workspace: OrganizationWorkspaceAccess;
+  try {
+    workspace = await client.getOrganizationWorkspace(organizationId, workspaceId, {
+      memberLimit: 200,
+    });
+  } catch (error) {
+    if (apiErrorFacts(error).status === 404) return null;
+    throw error;
+  }
+  while (workspace.membersNextCursor) {
+    const page = await client.getOrganizationWorkspace(organizationId, workspaceId, {
+      memberCursor: workspace.membersNextCursor,
+      memberLimit: 200,
+    });
+    workspace = { ...page, members: [...workspace.members, ...page.members] };
+  }
+  return workspace;
+}
+
 export function OrganizationWorkspaceAdministrationBoundary(props: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   accessContext: AccessContext;
   accessKeyVersion: number;
   workspaceId: string;
@@ -58,11 +88,14 @@ export function OrganizationWorkspaceAdministrationBoundary(props: {
     setState({ key: authorityKey, value: null, loading: true });
     void Promise.allSettled(
       organizationIds.map(async (organizationId) => {
-        const overview = await props.client.getOrganizationAdministrationOverview(organizationId);
-        const workspace = overview.workspaces.find(
-          (candidate) => candidate.id === props.workspaceId,
-        );
-        return workspace ? { organizationId, overview, workspace } : null;
+        const workspace = await readWholeWorkspace(props.client, organizationId, props.workspaceId);
+        if (!workspace) return null;
+        // The organization and its roles; the workspace was read on its own.
+        const overview = await props.client.getOrganizationAdministrationOverview(organizationId, {
+          limit: 0,
+          memberLimit: 0,
+        });
+        return { organizationId, overview, workspace };
       }),
     ).then((outcomes) => {
       if (disposed) return;

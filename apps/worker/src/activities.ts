@@ -40,8 +40,6 @@ export type {
   ReconcileSessionAttemptQuiescenceResult,
   FailSessionAttemptInput,
   FailSessionAttemptResult,
-  RunKnowledgeSourceSyncBatchInput,
-  RunKnowledgeSourceSyncBatchResult,
   RunAgentTurnInput,
   RunAgentTurnResult,
   VideoGenerationReconcileResult,
@@ -116,7 +114,9 @@ export const expireSessionInteractionIntervention =
 export const expireScheduledRunHumanWait = defaultControlActivities.expireScheduledRunHumanWait;
 export const markSessionIdle = defaultControlActivities.markSessionIdle;
 export const dispatchScheduledTaskRun = defaultControlActivities.dispatchScheduledTaskRun;
-export const runKnowledgeSourceSyncBatch = defaultControlActivities.runKnowledgeSourceSyncBatch;
+export const reserveScheduledTaskStartSlot = defaultControlActivities.reserveScheduledTaskStartSlot;
+export const recordScheduledTaskDispatchFailure =
+  defaultControlActivities.recordScheduledTaskDispatchFailure;
 export const enqueueGoalRetryWake = defaultControlActivities.enqueueGoalRetryWake;
 export const maybeContinueGoal = defaultControlActivities.maybeContinueGoal;
 export const getCodexCapacityWait = defaultControlActivities.getCodexCapacityWait;
@@ -132,13 +132,21 @@ export const maintainSandboxLeaseSweep = defaultControlActivities.maintainSandbo
 export const reapSandboxLeases = defaultControlActivities.reapSandboxLeases;
 export const reapExpiredFileUploads = defaultControlActivities.reapExpiredFileUploads;
 export const deleteTransientObjects = defaultControlActivities.deleteTransientObjects;
+export const advanceAccountDeletion = defaultControlActivities.advanceAccountDeletion;
 export const maintainSessionStorage = defaultControlActivities.maintainSessionStorage;
 export const archiveIdleSessions = defaultControlActivities.archiveIdleSessions;
+export const stopArchivedSessionWork = defaultControlActivities.stopArchivedSessionWork;
+export const storeArchivedSession = defaultControlActivities.storeArchivedSession;
+export const restoreArchivedSessions = defaultControlActivities.restoreArchivedSessions;
 export const recoverVideoGenerationWorkflows =
   defaultControlActivities.recoverVideoGenerationWorkflows;
 export const recoverSessionTitleWorkflows = defaultControlActivities.recoverSessionTitleWorkflows;
 export const transcribeRecordingVersion = defaultControlActivities.transcribeRecordingVersion;
+export const scanRecordingSpeakers = defaultControlActivities.scanRecordingSpeakers;
 export const failRecordingTranscript = defaultControlActivities.failRecordingTranscript;
+export const summarizeImportedRecording = defaultControlActivities.summarizeImportedRecording;
+export const archiveDeletedMeetingSummaries =
+  defaultControlActivities.archiveDeletedMeetingSummaries;
 export const deleteRecordingMedia = defaultControlActivities.deleteRecordingMedia;
 export const expireDictation = defaultControlActivities.expireDictation;
 export const recoverRecordingWorkflows = defaultControlActivities.recoverRecordingWorkflows;
@@ -150,7 +158,14 @@ export const failBrowserRecording = defaultControlActivities.failBrowserRecordin
 export const maintainRetainedScreenshots = defaultControlActivities.maintainRetainedScreenshots;
 export const maintainBrowserStateArtifacts = defaultControlActivities.maintainBrowserStateArtifacts;
 export const reconcileRecentModelCallFacts = defaultControlActivities.reconcileRecentModelCallFacts;
+export const recordRecentTurnTimingProfiles =
+  defaultControlActivities.recordRecentTurnTimingProfiles;
+export const sweepUnusedNangoConnections = defaultControlActivities.sweepUnusedNangoConnections;
+export const beginOrgAgentPublishMove = defaultControlActivities.beginOrgAgentPublishMove;
+export const moveOrgAgentChatsBatch = defaultControlActivities.moveOrgAgentChatsBatch;
+export const finishOrgAgentPublishMove = defaultControlActivities.finishOrgAgentPublishMove;
 export const maintainSiteAuthConnections = defaultControlActivities.maintainSiteAuthConnections;
 export const dispatchSessionWorkflowWakes = defaultControlActivities.dispatchSessionWorkflowWakes;
+export const maintainSessionWorkflowWakes = defaultControlActivities.maintainSessionWorkflowWakes;
 export const verifyRigChange = defaultControlActivities.verifyRigChange;
 export const verifyRigVersion = defaultControlActivities.verifyRigVersion;

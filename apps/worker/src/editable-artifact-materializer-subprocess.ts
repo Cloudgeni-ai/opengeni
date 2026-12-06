@@ -30,6 +30,8 @@ const VERIFY_ARGUMENT = "--opengeni-verify-materialization-v1";
 const MAX_IDENTITY_BYTES = 64 * 1024;
 const MAX_METADATA_BYTES = 256 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
+/** How much of a failed child's stderr an error message carries. */
+const MAX_STDERR_EXCERPT_CHARACTERS = 2_048;
 const STREAM_CHUNK_BYTES = 1024 * 1024;
 
 export type NativeEditableArtifactSubprocessOptions = Readonly<{
@@ -77,6 +79,7 @@ type IdentityEnvelope = Readonly<{
   supportedModelSchemaVersions: readonly [typeof SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION];
   supportedOperationProtocolVersions: readonly [typeof COMMITTED_TRANSACTION_PROTOCOL_VERSION];
   supportedSnapshotProtocolVersions: readonly [typeof SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION];
+  modalityVersions?: NativeEditableArtifactMaterializerIdentity["modalityVersions"];
 }>;
 
 export type NativeEditableArtifactSubprocessPort = NativeEditableArtifactMaterializerPort &
@@ -408,17 +411,21 @@ async function probeIdentityOnce(
   }, timeoutMs);
   timeout.unref?.();
   const stdout = collectBounded(child.stdout, MAX_IDENTITY_BYTES, terminate);
-  const stderr = drainStderr(child, terminate);
+  const stderr = collectBounded(child.stderr, MAX_STDERR_BYTES, terminate);
   try {
-    const [bytes, , status] = await Promise.all([stdout, stderr, waitForExit(child)]).catch(
-      (error: unknown) => {
-        if (timedOut) throw new IdentityProbeTimeoutError(timeoutMs);
-        throw error;
-      },
-    );
+    const [bytes, diagnostic, status] = await Promise.all([
+      stdout,
+      stderr,
+      waitForExit(child),
+    ]).catch((error: unknown) => {
+      if (timedOut) throw new IdentityProbeTimeoutError(timeoutMs);
+      throw error;
+    });
     if (status.code !== 0 || status.signal !== null) {
       if (timedOut) throw new IdentityProbeTimeoutError(timeoutMs);
-      throw new Error("native materializer identity probe failed");
+      throw new Error(
+        `native materializer identity probe failed: ${describeChildFailure(status, diagnostic)}`,
+      );
     }
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const parsed = JSON.parse(text) as unknown;
@@ -794,7 +801,10 @@ function validateIdentity(identity: IdentityEnvelope): void {
     "supportedModelSchemaVersions",
     "supportedOperationProtocolVersions",
     "supportedSnapshotProtocolVersions",
-  ].sort();
+  ];
+  // Spreadsheet-only kernels predate the per-modality versions.
+  if ("modalityVersions" in record) expectedKeys.push("modalityVersions");
+  expectedKeys.sort();
   if (Object.keys(record).sort().join("\0") !== expectedKeys.join("\0")) {
     throw new Error("native materializer identity fields are invalid");
   }
@@ -855,6 +865,7 @@ function compositeIdentity(
     supportedModelSchemaVersions: child.supportedModelSchemaVersions,
     supportedOperationProtocolVersions: child.supportedOperationProtocolVersions,
     supportedSnapshotProtocolVersions: child.supportedSnapshotProtocolVersions,
+    ...(child.modalityVersions ? { modalityVersions: child.modalityVersions } : {}),
   });
 }
 
@@ -935,6 +946,27 @@ async function drainStderr(
   terminate: () => void,
 ): Promise<void> {
   await collectBounded(child.stderr, MAX_STDERR_BYTES, terminate);
+}
+
+/**
+ * Names how a child ended (exit code or signal) and what it wrote to stderr,
+ * so a failed start can be diagnosed from the parent's log alone. The child
+ * gets no credentials (only locale, time zone and runtime paths), so its own
+ * error text is safe to log; it is bounded and kept on one line.
+ */
+export function describeChildFailure(
+  status: Readonly<{ code: number | null; signal: NodeJS.Signals | null }>,
+  stderr: Uint8Array,
+): string {
+  const ended =
+    status.signal !== null ? `killed by ${status.signal}` : `exit code ${status.code ?? "unknown"}`;
+  const text = new TextDecoder("utf-8").decode(stderr).replace(/\s+/g, " ").trim();
+  if (!text) return `${ended}, no stderr`;
+  const excerpt =
+    text.length > MAX_STDERR_EXCERPT_CHARACTERS
+      ? `${text.slice(0, MAX_STDERR_EXCERPT_CHARACTERS)}… (${text.length - MAX_STDERR_EXCERPT_CHARACTERS} more characters)`
+      : text;
+  return `${ended}, stderr: ${excerpt}`;
 }
 
 function waitForExit(

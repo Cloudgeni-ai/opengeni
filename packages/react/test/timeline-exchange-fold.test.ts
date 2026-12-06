@@ -308,6 +308,7 @@ describe("readable per-turn grouping", () => {
     expect(waitingRow?.kind === "activity" && waitingRow.work?.waiting).toEqual({
       label: "Waiting for you",
       since: waiting.occurredAt,
+      waitingOn: "you",
     });
     for (const status of ["cancelled", "failed"]) {
       const terminal = legacy("session.status.changed", { status });
@@ -626,6 +627,44 @@ describe("readable per-turn grouping", () => {
     expect(groups[0]).toMatchObject({ kind: "item", item: { phase: "compacted" } });
   });
 
+  test("a proactive maintenance compaction as the last turn leaves no live work row", () => {
+    sequence = 0;
+    const turn = { turnId: "maintenance" };
+    const groups = fold([
+      ...tool("read", "exec_command", "turn-1"),
+      event("turn.completed", {}),
+      event("session.context.compaction.requested", { trigger: "proactive" }),
+      event("turn.started", {}, turn),
+      event("turn.startup.phase.started", { phase: "tools" }, turn),
+      event("turn.startup.phase.completed", { phase: "tools", durationMs: 20 }, turn),
+      event("turn.startup.phase.started", { phase: "model_preparation" }, turn),
+      event(
+        "turn.startup.phase.failed",
+        {
+          phase: "model_preparation",
+          expectedTransition: true,
+          failureCode: "compaction_required",
+          retryable: true,
+        },
+        turn,
+      ),
+      event("session.context.compaction.started", { trigger: "proactive" }, turn),
+      event("session.context.compacted", { trigger: "proactive" }, turn),
+      event("turn.completed", { result: "compacted", maintenance: "context_compaction" }, turn),
+      event("session.status.changed", { status: "idle" }, turn),
+    ]);
+    // Only the conversational turn keeps a (settled) work row; the
+    // maintenance turn's startup rows leave nothing live behind.
+    expect(workRows(groups)).toHaveLength(1);
+    expect(workRows(groups).every((row) => row.kind === "activity" && row.work!.endedAt)).toBe(
+      true,
+    );
+    expect(groups.at(-1)).toMatchObject({
+      kind: "item",
+      item: { kind: "context-compaction", phase: "compacted" },
+    });
+  });
+
   test("compaction before real work attaches only to its own conversational turn", () => {
     sequence = 0;
     const groups = fold([
@@ -703,6 +742,60 @@ describe("readable per-turn grouping", () => {
       expect(workRows(groups)[0]).toMatchObject({
         work: { waiting: { label: "Waiting for you" } },
       });
+    },
+  );
+
+  const approvalNotices = (groups: TimelineGroup[]) =>
+    groups.filter(
+      (group) => group.kind === "item" && group.item.kind === "notice" && group.item.approval,
+    );
+
+  test.each([
+    ["right after the person's message", []],
+    ["after the turn starts", ["turn.started"]],
+    ["after an empty message delta", ["empty-delta"]],
+  ] as const)(
+    "a turn that asks for approval before its first step carries the wait in its header (%s)",
+    (_name, before) => {
+      sequence = 0;
+      const approval = {
+        id: "send",
+        name: "mail__send",
+        arguments: {},
+        rawItem: { callId: "send" },
+        display: { toolName: "send", title: "Send it" },
+      };
+      const waiting = [
+        event("user.message", { text: "Send it" }, { turnId: null }),
+        ...before.map((kind) =>
+          kind === "turn.started"
+            ? event("turn.started", {})
+            : event("agent.message.delta", { text: "", messageId: "m0" }),
+        ),
+        event("session.requiresAction", { approvals: [approval] }),
+        event("session.status.changed", { status: "requires_action" }),
+      ];
+      const live = fold(waiting);
+      // No banner above the host's approval surface: the open turn reads
+      // "Waiting for you" instead, as a turn with work before its ask does.
+      expect(approvalNotices(live)).toHaveLength(0);
+      expect(
+        live.some((group) => group.kind === "item" && group.item.kind === "session-status"),
+      ).toBe(false);
+      expect(workRows(live)).toHaveLength(1);
+      expect(workRows(live)[0]).toMatchObject({
+        work: { waiting: { label: "Waiting for you", waitingOn: "you" } },
+      });
+
+      // Once decided it returns as the quiet recorded line.
+      const decided = fold([
+        ...waiting,
+        event("user.approvalDecision", { approvalId: "send", decision: "approve" }),
+        event("session.status.changed", { status: "running" }),
+      ]);
+      const notices = approvalNotices(decided);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ item: { resolvedAt: expect.any(String) } });
     },
   );
 

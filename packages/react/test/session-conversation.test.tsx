@@ -1,11 +1,17 @@
 import { expect, jest, test } from "bun:test";
-import type { SaveComposerDraftRequest, SessionQueueSnapshot } from "@opengeni/sdk";
+import {
+  OpenGeniApiError,
+  type SaveComposerDraftRequest,
+  type SessionQueueSnapshot,
+} from "@opengeni/sdk";
 import { SessionConversation } from "../src/components/session-conversation";
 import { Markdown } from "../src/components/markdown";
 import { OpenGeniLinkProvider } from "../src/components/open-geni-links";
 import { conversationTimeline } from "../src/conversation-timeline";
 import type { ComposerOptimisticMessage } from "../src/hooks/use-composer";
+import type { TimelineItem } from "../src/timeline/types";
 import { fakeClient, fakeTurn, SESSION_ID, WORKSPACE_ID } from "./fake-client";
+import { LEVEL_MODELS, LEVELS } from "./fixtures/level-models";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 import { latestQuestionClient } from "./fixtures/latest-question-client";
 import { archivedTranscriptEvents } from "./fixtures/archived-transcript";
@@ -135,10 +141,26 @@ test("computer offers use the embedding product's app flow", async () => {
     />,
   );
   await waitFor(
-    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    () => Boolean(view.container.querySelector('a[href="https://example.com/download"]')),
     "The product's computer flow did not render",
   );
   expect(view.container.textContent).toContain("Download Acme");
+  // One step at a time: the app link shows once the download and install steps are done.
+  expect(view.container.querySelector('a[href="acme://connect?destination=current"]')).toBeNull();
+  const download = view.container.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.com/download"]',
+  )!;
+  download.addEventListener("click", (event) => event.preventDefault());
+  await actRun(() => download.click());
+  const installed = [...view.container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "It's installed",
+  );
+  expect(installed).toBeDefined();
+  await actRun(() => installed!.click());
+  await waitFor(
+    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    "The product's open-app step did not render",
+  );
   expect(view.container.textContent).not.toContain("curl");
   expect(view.container.querySelector('a[href*="app.opengeni.ai"]')).toBeNull();
   await view.unmount();
@@ -333,7 +355,7 @@ for (const mode of [
       );
       if (mode === "pending") {
         const queueButton = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-          (button) => button.textContent?.includes("1 queued"),
+          (button) => button.textContent?.includes("1\u00a0queued"),
         );
         if (queueButton?.getAttribute("aria-expanded") === "true")
           await actRun(() => queueButton.click());
@@ -432,6 +454,87 @@ test("queued delivery failures remain visible and retryable; acknowledged queue 
       },
     ),
   ).toHaveLength(0);
+});
+
+test("a failed send stays above anything newer the person sent", () => {
+  const failedSend = {
+    clientEventId: "failed-at-17",
+    text: "shorten it",
+    annotations: [],
+    resources: [],
+    occurredAt: "2026-11-01T17:45:33Z",
+    state: "failed" as const,
+    delivery: "send" as const,
+    destination: "chat" as const,
+    error: "Service unavailable",
+  };
+  const earlier = {
+    kind: "user-message" as const,
+    id: "earlier",
+    reconciliationKey: "user-message:earlier",
+    text: "first",
+    resources: [],
+    tools: [],
+    occurredAt: "2026-10-30T12:09:27Z",
+  };
+  const answer = {
+    kind: "system" as const,
+    id: "answer",
+    text: "done",
+    occurredAt: "2026-10-30T12:40:00Z",
+  } as unknown as TimelineItem;
+  const newer = {
+    ...earlier,
+    id: "newer",
+    reconciliationKey: "user-message:newer",
+    text: "shorten it",
+    occurredAt: "2026-11-01T18:53:38Z",
+  };
+  const work = {
+    kind: "system" as const,
+    id: "work",
+    text: "working",
+    occurredAt: "2026-11-01T18:54:00Z",
+  } as unknown as TimelineItem;
+  const pending = { queue: [], snapshot: null };
+  const ids = (items: TimelineItem[]) => items.map((item) => item.id);
+
+  // Something newer was sent: the failure keeps its place before that message.
+  expect(
+    ids(
+      conversationTimeline([earlier, answer, newer, work], pending, {
+        optimisticMessages: [failedSend],
+      }),
+    ),
+  ).toEqual(["earlier", "answer", "optimistic:failed-at-17", "newer", "work"]);
+
+  // Nothing newer was sent, even with the agent still working: it stays last,
+  // next to the composer, where its recovery actions are seen.
+  expect(
+    ids(
+      conversationTimeline([earlier, answer, work], pending, {
+        optimisticMessages: [failedSend],
+      }),
+    ),
+  ).toEqual(["earlier", "answer", "work", "optimistic:failed-at-17"]);
+
+  // A send still on its way stays last; only the failure moves.
+  expect(
+    ids(
+      conversationTimeline([earlier, newer], pending, {
+        optimisticMessages: [
+          failedSend,
+          {
+            ...failedSend,
+            clientEventId: "sending-now",
+            state: "sending" as const,
+            occurredAt: "2026-11-01T19:00:00Z",
+            error: undefined,
+          },
+        ],
+      }),
+    ),
+  ).toEqual(["earlier", "optimistic:failed-at-17", "newer", "optimistic:sending-now"]);
 });
 
 test("definitively refused messages offer editing, not an unchanged retry", () => {
@@ -572,9 +675,9 @@ test("complete conversation loads queue and provides queue actions beside compos
     const surface = view.container.querySelector("[data-og-conversation]");
     expect(surface?.classList.contains("bg-og-bg")).toBe(true);
     expect(surface?.classList.contains("text-og-fg")).toBe(true);
-    expect(view.container.textContent).toContain("2 queued");
+    expect(view.container.textContent).toContain("2\u00a0queued");
     const button = [...view.container.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes("2 queued"),
+      node.textContent?.includes("2\u00a0queued"),
     );
     expect(button).toBeDefined();
     if (button!.getAttribute("aria-expanded") !== "true") {
@@ -657,6 +760,123 @@ test("complete conversation surfaces tool approvals and wires attachments when u
     await actRun(() => approve!.click());
     await flush(50);
     expect(decisions).toMatchObject([{ approvalId: "call-1", decision: "approve" }]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Approve all names a refused approval, keeps it waiting and never sends a decided one again", async () => {
+  const sent: string[] = [];
+  const approval = (callId: string) => ({
+    rawItem: { callId, name: "deploy", arguments: { environment: callId } },
+    name: "deploy",
+  });
+  const client = fakeClient({
+    listEvents: async () =>
+      [
+        {
+          id: "33333333-3333-4333-8333-333333333335",
+          sessionId: SESSION_ID,
+          workspaceId: WORKSPACE_ID,
+          sequence: 1,
+          type: "session.requiresAction",
+          turnId: "44444444-4444-4444-8444-444444444444",
+          occurredAt: "2026-09-07T00:00:00Z",
+          payload: { approvals: [approval("call-1"), approval("call-2"), approval("call-3")] },
+        },
+      ] as never,
+    getSession: async () => ({ id: SESSION_ID, status: "requires_action" }) as never,
+    getQueue: async () =>
+      ({ version: 1, effectiveControl: null, items: [], pendingInputs: [] }) as never,
+    getWorkspaceModelCatalog: async () => ({ models: [] }) as never,
+    listHumanInputRequests: async () => [],
+    sendApprovalDecision: async (_workspace, _session, decision) => {
+      sent.push(decision.approvalId);
+      if (decision.approvalId === "call-2")
+        throw new OpenGeniApiError(403, "Only the account's owner can approve this action.");
+      return {} as never;
+    },
+    streamEvents: async function* (_workspace, _session, options) {
+      await new Promise<void>((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      yield* [];
+    },
+  });
+  const view = await renderComponent(
+    <SessionConversation sessionId={SESSION_ID} client={client} workspaceId={WORKSPACE_ID} />,
+  );
+  const button = (label: string) =>
+    [...view.container.querySelectorAll("button")].find((node) => node.textContent === label);
+  try {
+    await flush(200);
+    await actRun(() => button("Approve all 3")!.click());
+    await flush(200);
+    expect(sent).toEqual(["call-1", "call-2", "call-3"]);
+    // The refusal is named, its card is shown and can be decided again.
+    const alert = view.container.querySelector("[data-og-approval-surface] ul[role='alert']");
+    expect(alert?.textContent).toContain("Couldn't approve");
+    expect(view.container.querySelector("[data-approval-id='call-2']")).not.toBeNull();
+    // The decided ones are still listed until the server's events remove
+    // them, yet nothing offers them again.
+    expect(button("Approve all 3")).toBeUndefined();
+    expect(button("Approve all 2")).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Approve all shows no error when its last action was already decided elsewhere", async () => {
+  const sent: string[] = [];
+  const approval = (callId: string) => ({
+    rawItem: { callId, name: "deploy", arguments: { environment: callId } },
+    name: "deploy",
+  });
+  const client = fakeClient({
+    listEvents: async () =>
+      [
+        {
+          id: "33333333-3333-4333-8333-333333333335",
+          sessionId: SESSION_ID,
+          workspaceId: WORKSPACE_ID,
+          sequence: 1,
+          type: "session.requiresAction",
+          turnId: "44444444-4444-4444-8444-444444444444",
+          occurredAt: "2026-09-07T00:00:00Z",
+          payload: { approvals: [approval("call-1"), approval("call-2"), approval("call-3")] },
+        },
+      ] as never,
+    getSession: async () => ({ id: SESSION_ID, status: "requires_action" }) as never,
+    getQueue: async () =>
+      ({ version: 1, effectiveControl: null, items: [], pendingInputs: [] }) as never,
+    getWorkspaceModelCatalog: async () => ({ models: [] }) as never,
+    listHumanInputRequests: async () => [],
+    sendApprovalDecision: async (_workspace, _session, decision) => {
+      sent.push(decision.approvalId);
+      if (decision.approvalId === "call-3")
+        throw new OpenGeniApiError(409, "This approval was already decided.");
+      return {} as never;
+    },
+    streamEvents: async function* (_workspace, _session, options) {
+      await new Promise<void>((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      yield* [];
+    },
+  });
+  const view = await renderComponent(
+    <SessionConversation sessionId={SESSION_ID} client={client} workspaceId={WORKSPACE_ID} />,
+  );
+  const button = (label: string) =>
+    [...view.container.querySelectorAll("button")].find((node) => node.textContent === label);
+  try {
+    await flush(200);
+    await actRun(() => button("Approve all 3")!.click());
+    await flush(200);
+    expect(sent).toEqual(["call-1", "call-2", "call-3"]);
+    // Already decided is done, not a failure: neither the list nor the
+    // session's own error says otherwise.
+    expect(view.container.querySelector("[data-og-approval-surface] [role='alert']")).toBeNull();
   } finally {
     await view.unmount();
   }
@@ -769,6 +989,49 @@ test("the complete conversation forwards only picker appearance without replacin
         ),
       ).not.toBeNull();
       expect(modelMutations).toBe(0);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("host levels replace the full picker, and no levels keep it", async () => {
+  const client = fakeClient({
+    getSession: async () => ({ id: SESSION_ID, status: "idle" }) as never,
+    getQueue: async () =>
+      ({ version: 1, effectiveControl: null, items: [], pendingInputs: [] }) as never,
+    getWorkspaceModelCatalog: async () => ({ models: LEVEL_MODELS }) as never,
+    listHumanInputRequests: async () => [],
+    streamEvents: async function* (_workspace, _session, options) {
+      await new Promise<void>((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      yield* [];
+    },
+  });
+  for (const levels of [LEVELS, [], undefined]) {
+    const view = await renderComponent(
+      <SessionConversation
+        sessionId={SESSION_ID}
+        client={client}
+        workspaceId={WORKSPACE_ID}
+        modelPicker
+        modelPickerProps={{ messages: { label: "Model and effort" }, levels }}
+      />,
+    );
+    try {
+      await flush(150);
+      const slider = view.container.querySelector("[role='slider'][aria-label='Thinking level']");
+      const full = view.container.querySelector("button[aria-label='Model and effort']");
+      if (levels?.length) {
+        expect(slider).not.toBeNull();
+        expect(full).toBeNull();
+        // The chat runs a model outside the levels: it keeps it and says so.
+        expect(slider!.getAttribute("aria-valuetext")).toContain("Model X");
+      } else {
+        expect(slider).toBeNull();
+        expect(full).not.toBeNull();
+      }
     } finally {
       await view.unmount();
     }

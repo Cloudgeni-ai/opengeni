@@ -10,6 +10,8 @@ import {
   FileListResponse,
   FileDownloadUrlResponse,
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
+  UpdateFileReachRequest,
+  UpdateFileReachResponse,
   UpdateFileVisibilityRequest,
   UpdateFileVisibilityResponse,
   RETAINED_OUTPUT_DEFAULT_PAGE_BYTES,
@@ -51,6 +53,7 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
+  changeFileReach,
   changeFileVisibility,
   fileAccessFor,
   fileOwnerContextForAccess,
@@ -62,10 +65,15 @@ import {
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
 } from "@opengeni/core";
-import { recordWorkspaceUsage, requireLimit, sanitizeWorkspaceFilename } from "@opengeni/core";
+import {
+  assertOrganizationNotSuspended,
+  recordWorkspaceUsage,
+  requireLimit,
+  sanitizeWorkspaceFilename,
+} from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { retryWhileMissing } from "@opengeni/storage";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { createApiMcpTransport } from "../mcp/transport";
 import { buildFilesMcpServer } from "../mcp/files";
 import { userContentResponseHeaders, userContentSignedGetUrlOptions } from "../http/user-content";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
@@ -138,7 +146,7 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
           oauthAccess.grant,
           oauthAccess.allowedToolIdentities,
         );
-        const transport = new WebStandardStreamableHTTPServerTransport({
+        const transport = createApiMcpTransport({
           enableJsonResponse: true,
         });
         const server = buildWorkspaceToolGatewayMcpServer(
@@ -170,7 +178,7 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId: grant.workspaceId,
     });
     return await withAccessGrantSessionRlsContext(deps, grant, async () => {
-      const transport = new WebStandardStreamableHTTPServerTransport({
+      const transport = createApiMcpTransport({
         enableJsonResponse: true,
       });
       const server = buildFilesMcpServer(deps, access);
@@ -182,6 +190,12 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/files/uploads", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "files:upload");
+    // A suspended organization cannot upload (docs/deployment.md,
+    // "Free compute bounds").
+    await assertOrganizationNotSuspended(db, {
+      accountId: grant.accountId,
+      subjectId: grant.subjectId,
+    });
     if (!objectStorage) {
       throw new HTTPException(503, {
         message: "object storage is not configured",
@@ -475,20 +489,26 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       { status: 422, message: "Invalid file list request" },
     );
     c.header("cache-control", "private, no-store");
-    return c.json(
-      FileListResponse.parse(
-        await listFilesForSubject(db, {
-          accountId: grant.accountId,
-          workspaceId,
-          subjectId: grant.subjectId,
-          ...parsed,
-        }).catch((error: unknown) => {
-          if (error instanceof ZodError)
-            throw new HTTPException(422, { message: "Invalid file cursor" });
-          throw error;
-        }),
-      ),
-    );
+    // A caller that goes away (a closed tab, a timed-out agent tool call)
+    // cancels the database read instead of leaving it running for nobody.
+    const signal = c.req.raw.signal;
+    let listed: Awaited<ReturnType<typeof listFilesForSubject>>;
+    try {
+      listed = await listFilesForSubject(db, {
+        accountId: grant.accountId,
+        workspaceId,
+        subjectId: grant.subjectId,
+        ...parsed,
+        signal,
+      });
+    } catch (error) {
+      // The client-gone convention (mcp/request-abort.ts): 499, empty body.
+      if (signal.aborted) return c.body(null, 499 as never);
+      if (error instanceof ZodError)
+        throw new HTTPException(422, { message: "Invalid file cursor" });
+      throw error;
+    }
+    return c.json(FileListResponse.parse(listed));
   });
 
   const readRequestedFile = async (
@@ -555,6 +575,23 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
     return c.json(
       UpdateFileVisibilityResponse.parse({ file: await withFileAccess(workspaceId, file) }),
     );
+  });
+
+  // Where an Only me file works besides the workspace that stores it and its
+  // owner's Personal workspace. Only its owner changes it, from here.
+  app.put("/v1/workspaces/:workspaceId/files/:fileId/reach", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "files:upload");
+    const request = await parseRequestJson(c, UpdateFileReachRequest);
+    const { file } = await changeFileReach({
+      db,
+      grant,
+      workspace: await requireWorkspace(db, workspaceId),
+      person: fileRequestAuthority.get(c.req.raw)?.person ?? null,
+      fileId: retainedArtifactId(c.req.param("fileId")),
+      reachWorkspaceIds: request.reachWorkspaceIds,
+    });
+    return c.json(UpdateFileReachResponse.parse({ file: await withFileAccess(workspaceId, file) }));
   });
 
   app.get("/v1/workspaces/:workspaceId/artifacts/:artifactId", async (c) => {
@@ -646,23 +683,28 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   // These two retained-screenshot routes are registered before the session
   // route module, so its `/sessions/:sessionId/*` authorization middleware
-  // does not cover them: an agent attempt must pass the same core seam here
-  // (private sessions, Slack ownership, and the 0426 agent-access scope) so a
-  // known artifact id cannot read into a tree the attempt may not reach.
-  const requireAgentSessionAccess = async (
+  // does not cover them: every caller must pass the same core seam here
+  // (private sessions, Slack ownership, and for an agent attempt the 0426
+  // agent-access scope) so a known artifact id cannot read into a session the
+  // caller may not read. A person who may not read the session gets the same
+  // answer as for an artifact that does not exist.
+  const sessionReadDenied = async (
     c: Context,
     grant: Awaited<ReturnType<typeof requireAccessGrant>>,
-  ): Promise<void> => {
-    if (!grantHasAgentAttemptAuthority(grant)) return;
+  ): Promise<boolean> => {
     try {
       await requireSessionAuthorization(deps, grant, {
         sessionId: c.req.param("sessionId") ?? "",
         operation: "session.read",
         surface: "http",
       });
+      return false;
     } catch (error) {
       if (error instanceof SessionAuthorizationDeniedError) {
-        throw new HTTPException(404, { message: "session not found", cause: error });
+        if (grantHasAgentAttemptAuthority(grant)) {
+          throw new HTTPException(404, { message: "session not found", cause: error });
+        }
+        return true;
       }
       if (error instanceof SessionAuthorizationUnavailableError) {
         throw new HTTPException(503, {
@@ -677,8 +719,9 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/:artifactId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "files:read");
-    await requireAgentSessionAccess(c, grant);
+    const denied = await sessionReadDenied(c, grant);
     const artifactId = retainedArtifactId(c.req.param("artifactId"));
+    if (denied) return c.json(retainedArtifactUnavailable(artifactId, "deleted"), 404);
     const artifact = await getRetainedScreenshotArtifact(
       db,
       workspaceId,
@@ -696,8 +739,9 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const grant = await requireAccessGrant(c, deps, workspaceId, "files:read");
-      await requireAgentSessionAccess(c, grant);
+      const denied = await sessionReadDenied(c, grant);
       const artifactId = retainedArtifactId(c.req.param("artifactId"));
+      if (denied) return c.json(retainedArtifactUnavailable(artifactId, "deleted"), 404);
       const artifact = await getRetainedScreenshotArtifact(
         db,
         workspaceId,

@@ -5,7 +5,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   LEAN_EXEC_COMMAND_DEFAULTS,
   LEAN_EXEC_COMMAND_PARAMETERS,
+  LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_FINISH_FLOOR,
   LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN,
+  LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN_OR_FINISH_FLOOR,
   canonicalizeLeanExecCommandInput,
   withLeanExecCommandArguments,
 } from "../src/sandbox/lean-exec-arguments";
@@ -143,15 +145,46 @@ describe("withLeanExecCommandArguments", () => {
 });
 
 describe("composed shell capability", () => {
+  test("the finish-floor variant describes the floor and offers background; the other keeps today's schema", () => {
+    expect(LEAN_EXEC_COMMAND_PARAMETERS.properties.yield_time_ms.description).toContain(
+      "Omit for 10000. Unless `tty` or `background` is true, it waits at least 60000.",
+    );
+    expect(LEAN_EXEC_COMMAND_PARAMETERS.properties).toHaveProperty("background");
+    expect(LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN.properties).toHaveProperty(
+      "background",
+    );
+    for (const parameters of [
+      LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_FINISH_FLOOR,
+      LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN_OR_FINISH_FLOOR,
+    ]) {
+      expect(parameters.properties).not.toHaveProperty("background");
+      expect(parameters.properties.yield_time_ms.description).toBe(
+        "How long to wait (in milliseconds) for output before yielding. Omit for the default of 10000.",
+      );
+    }
+    const exec = {
+      type: "function",
+      name: "exec_command",
+      description: "original",
+      parameters: { type: "object", properties: {}, required: [] },
+      strict: true,
+      invoke: async () => "ok",
+    } as unknown as Tool<unknown>;
+    const [withoutFloor] = withLeanExecCommandArguments([exec], {
+      finishFloor: false,
+    }) as FunctionTool[];
+    expect(withoutFloor!.parameters as unknown).toBe(
+      LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN_OR_FINISH_FLOOR,
+    );
+  });
+
   async function shellTools(
-    lean: boolean,
     options: Parameters<typeof buildAgentCapabilities>[2] = {},
     sessionOverrides: Record<string, unknown> = {},
   ): Promise<Tool<unknown>[]> {
     const settings = testSettings({
       sandboxBackend: "local",
       webSearchEnabled: false,
-      experimentOutputCost: lean,
     });
     const client = createSandboxClientForBackend("local", settings) as {
       create(manifest?: unknown): Promise<{ close(): Promise<void> }>;
@@ -169,10 +202,9 @@ describe("composed shell capability", () => {
   }
 
   async function execTool(
-    lean: boolean,
     options: Parameters<typeof buildAgentCapabilities>[2] = {},
   ): Promise<FunctionTool> {
-    const tools = await shellTools(lean, options);
+    const tools = await shellTools(options);
     return tools.find(
       (tool): tool is FunctionTool => tool.type === "function" && tool.name === "exec_command",
     )!;
@@ -186,32 +218,21 @@ describe("composed shell capability", () => {
   }
 
   test("a session without write_stdin sends a tool block that never names it", async () => {
-    const interactive = await requestToolBlock(await shellTools(true));
-    const noStdin = await requestToolBlock(
-      await shellTools(true, {}, { supportsPty: () => false }),
-    );
+    const interactive = await requestToolBlock(await shellTools());
+    const noStdin = await requestToolBlock(await shellTools({}, { supportsPty: () => false }));
     expect(interactive).toContain('"name":"write_stdin"');
     expect(interactive).toContain("Ctrl-C through write_stdin");
     expect(noStdin).not.toContain("write_stdin");
     expect(noStdin).toContain('"description":"Allocate a TTY. Omit for the default of false."');
     // Every later request of the same placement repeats the block byte for byte.
-    expect(await requestToolBlock(await shellTools(true, {}, { supportsPty: () => false }))).toBe(
+    expect(await requestToolBlock(await shellTools({}, { supportsPty: () => false }))).toBe(
       noStdin,
     );
-    expect(await requestToolBlock(await shellTools(true))).toBe(interactive);
+    expect(await requestToolBlock(await shellTools())).toBe(interactive);
   });
 
-  test("disabled keeps the strict SDK schema that requires every argument", async () => {
-    const exec = await execTool(false);
-    const parameters = exec.parameters as unknown as { required: string[] };
-    expect(exec.strict).toBe(true);
-    expect([...parameters.required].sort()).toEqual(
-      ["cmd", "login", "max_output_tokens", "shell", "tty", "workdir", "yield_time_ms"].sort(),
-    );
-  });
-
-  test("enabled exposes the lean schema and runs a call with only cmd and max_output_tokens", async () => {
-    const exec = await execTool(true);
+  test("exposes the lean schema and runs a call with only cmd and max_output_tokens", async () => {
+    const exec = await execTool();
     expect(exec.strict).toBe(false);
     expect((exec.parameters as unknown as { required: string[] }).required).toEqual([
       "cmd",
@@ -228,7 +249,7 @@ describe("composed shell capability", () => {
 
   test("an omitted login runs a non-login shell, as models choose today", async () => {
     const probe = "shopt -q login_shell && echo LOGIN-SHELL || echo NON-LOGIN-SHELL";
-    const exec = await execTool(true);
+    const exec = await execTool();
     const omitted = String(
       await exec.invoke(
         {} as never,
@@ -246,9 +267,25 @@ describe("composed shell capability", () => {
     expect(explicit).not.toContain("NON-LOGIN-SHELL");
   });
 
+  test("the finish floor returns a finished command despite a short yield", async () => {
+    const command = "sleep 3; echo floor-done";
+    // Lean schema and cut polling: a 1 s yield still returns the finished command.
+    const abort = new AbortController();
+    const lean = await execTool({ turnCancellationSignal: abort.signal });
+    const floored = String(
+      await lean.invoke(
+        {} as never,
+        JSON.stringify({ cmd: command, yield_time_ms: 1_000, max_output_tokens: 200 }),
+      ),
+    );
+    expect(floored).toContain("floor-done");
+    expect(floored).toContain("Process exited with code 0");
+    abort.abort(new Error("test done"));
+  }, 30_000);
+
   test("with the turn cancellation fence an omitted tty still runs without a TTY", async () => {
     const abort = new AbortController();
-    const exec = await execTool(true, { turnCancellationSignal: abort.signal });
+    const exec = await execTool({ turnCancellationSignal: abort.signal });
     const probe = "[ -t 1 ] && echo HAS-TTY || echo NO-TTY";
     const omitted = String(
       await exec.invoke({} as never, JSON.stringify({ cmd: probe, max_output_tokens: 200 })),

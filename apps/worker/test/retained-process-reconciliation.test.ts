@@ -6,10 +6,12 @@ import { resolve, join } from "node:path";
 import { promisify } from "node:util";
 import postgres from "postgres";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { Manifest } from "@openai/agents/sandbox";
 import {
   createSandboxClientForBackend,
   isInSandboxSupervisedProcess,
+  processGroupStopCommand,
   RoutingSandboxSession,
   serializeEstablishedSandboxEnvelope,
 } from "@opengeni/runtime";
@@ -84,6 +86,9 @@ import {
   captureRetainedProbeOutput,
   createSandboxLeaseActivities,
   probeRetainedProcessAtProvider,
+  stopRetainedProcessGroup,
+  stopRetainedProcessBeforeRead,
+  RETAINED_PROCESS_GROUP_TERM_GRACE_MS,
   RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS,
   RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS,
   RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
@@ -1860,10 +1865,36 @@ describe("retained-process terminal-owner reconciliation", () => {
       }),
     ).toBeNull();
     expect(await listSessionBackgroundCommands(db, fixture)).toEqual([]);
-    expect(await recoverManagedSessionBackgroundCommand(db, input)).toMatchObject({
+    const controlQueries: string[] = [];
+    const dialect = new PgDialect();
+    const observe = (database: Database): Database =>
+      new Proxy(database, {
+        get(target, property, receiver) {
+          if (property === "transaction")
+            return (run: (tx: Database) => Promise<unknown>, config?: unknown) =>
+              target.transaction((tx) => run(observe(tx)), config as never);
+          if (property === "execute")
+            return (query: Parameters<Database["execute"]>[0]) => {
+              controlQueries.push(
+                typeof query === "string" ? query : dialect.sqlToQuery(query.getSQL()).sql,
+              );
+              return target.execute(query);
+            };
+          const value = Reflect.get(target, property, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    expect(await recoverManagedSessionBackgroundCommand(observe(db), input)).toMatchObject({
       id: fixture.process.id,
       state: "running",
     });
+    expect(
+      controlQueries.filter(
+        (query) =>
+          /count\s*\(/i.test(query) &&
+          /session_background_commands|session_attempt_interruptions/i.test(query),
+      ),
+    ).toEqual([]);
     expect(await recoverManagedSessionBackgroundCommand(db, input)).toBeNull();
     expect(await listSessionBackgroundCommands(db, fixture)).toHaveLength(1);
   }, 60_000);
@@ -2162,6 +2193,180 @@ describe("retained-process terminal-owner reconciliation", () => {
     expect(updates).toEqual([
       { classification: "info", summary: "`bun test --watch` was stopped." },
     ]);
+  });
+
+  test.each([true, false])(
+    "an unsupervised stopping command hands its process-group marker to the cancelling probe (marker: %s)",
+    async (withMarker) => {
+      if (!available) return;
+      // Pause, terminal Cancel and an explicit stop all move an adopted
+      // command to `stopping`. Without a supervisor, only the wrapper's marker
+      // lets the reconciler stop a command that ignores INT/TERM.
+      const fixture = await promoteTurnProcess();
+      const marker = `/tmp/opengeni-turn-shell/${crypto.randomUUID()}`;
+      await adoptManagedSessionBackgroundCommand(db, {
+        accountId: fixture.accountId,
+        workspaceId: fixture.workspaceId,
+        sessionId: fixture.sessionId,
+        turnId: fixture.attempt!.turnId,
+        executionGeneration: fixture.attempt!.executionGeneration,
+        attemptId: fixture.attempt!.attemptId,
+        processId: fixture.process.id,
+        expected: retainedProcessSettlementIdentity(fixture.process),
+        command: "bash pause.sh",
+        ...(withMarker ? { processGroupMarker: marker } : {}),
+      });
+      await closeTurnOwner(fixture, fixture.attempt!, "completed");
+      expect(
+        await requestSessionBackgroundCommandCancellation(db, {
+          accountId: fixture.accountId,
+          workspaceId: fixture.workspaceId,
+          sessionId: fixture.sessionId,
+          commandId: fixture.process.id,
+          subjectId: "user:test-owner",
+        }),
+      ).toMatchObject({ accepted: true, command: { state: "stopping" } });
+
+      const observed: { mode?: string; marker?: string | null } = {};
+      await runReaper(async (_settings, _lease, process, mode, _c, _p, _b, processGroupMarker) => {
+        expect(process.id).toBe(fixture.process.id);
+        observed.mode = mode;
+        observed.marker = processGroupMarker;
+        return {
+          status: "proved",
+          proof: { outcome: "exited", exitCode: 137, reason: "provider_exit_banner" },
+        };
+      });
+      expect(observed).toEqual({ mode: "cancel", marker: withMarker ? marker : null });
+    },
+  );
+
+  test("a malformed process-group marker is dropped without failing adoption", async () => {
+    if (!available) return;
+    const fixture = await promoteTurnProcess();
+    await adoptManagedSessionBackgroundCommand(db, {
+      accountId: fixture.accountId,
+      workspaceId: fixture.workspaceId,
+      sessionId: fixture.sessionId,
+      turnId: fixture.attempt!.turnId,
+      executionGeneration: fixture.attempt!.executionGeneration,
+      attemptId: fixture.attempt!.attemptId,
+      processId: fixture.process.id,
+      expected: retainedProcessSettlementIdentity(fixture.process),
+      command: "sleep 60",
+      processGroupMarker: "relative/opengeni-turn-shell/x'; rm -rf /",
+    });
+    const rows = await admin<{ state: string; marker: string | null }[]>`
+      select state, process_group_marker as marker from session_background_commands
+      where retained_process_id = ${fixture.process.id}`;
+    expect(rows).toEqual([{ state: "running", marker: null }]);
+  });
+
+  test("a retained process-group stop succeeds only when the helper proves the group absent", async () => {
+    const marker = `/tmp/opengeni-turn-shell/${crypto.randomUUID()}`;
+    const commands: Array<{ cmd: string; yieldTimeMs?: number }> = [];
+    const session = (exitCode: number | "throw") => ({
+      execCommand: async (args: { cmd: string; yieldTimeMs?: number }) => {
+        commands.push(args);
+        if (exitCode === "throw") throw new Error("exec unavailable");
+        return `Process exited with code ${exitCode}\nOutput:\n`;
+      },
+    });
+    expect(await stopRetainedProcessGroup(session(0), marker)).toBe(true);
+    // A missing marker is not a stop: the group may live on without it.
+    expect(await stopRetainedProcessGroup(session(74), marker)).toBe(false);
+    expect(await stopRetainedProcessGroup(session(75), marker)).toBe(false);
+    expect(await stopRetainedProcessGroup(session(76), marker)).toBe(false);
+    expect(await stopRetainedProcessGroup(session("throw"), marker)).toBe(false);
+    expect(commands).toHaveLength(5);
+    // The reconciler gives TERM the same grace as a supervised stop and waits
+    // long enough for it.
+    expect(commands[0]!.cmd).toBe(
+      processGroupStopCommand(marker, { termGraceMs: RETAINED_PROCESS_GROUP_TERM_GRACE_MS }),
+    );
+    expect(RETAINED_PROCESS_GROUP_TERM_GRACE_MS).toBe(5_000);
+    expect(commands[0]!.yieldTimeMs).toBeGreaterThan(RETAINED_PROCESS_GROUP_TERM_GRACE_MS);
+    expect(await stopRetainedProcessGroup(session(0), "/tmp/opengeni-turn-shell/../x")).toBe(false);
+    expect(await stopRetainedProcessGroup({}, marker)).toBe(false);
+    expect(commands).toHaveLength(5);
+  });
+
+  test("a cancelling probe stops an unsupervised command's process group before its read", async () => {
+    const marker = `/tmp/opengeni-turn-shell/${crypto.randomUUID()}`;
+    const fakeSession = (input: { supervisedCancel: boolean; stopExit: number }) => {
+      const calls = { supervisedCancels: 0, execs: [] as string[] };
+      return {
+        calls,
+        session: {
+          cancelSupervisedCommand: async () => {
+            calls.supervisedCancels += 1;
+            return input.supervisedCancel;
+          },
+          execCommand: async (args: { cmd: string }) => {
+            calls.execs.push(args.cmd);
+            return `Process exited with code ${input.stopExit}\nOutput:\n`;
+          },
+        },
+      };
+    };
+    const stop = async (
+      session: ReturnType<typeof fakeSession>["session"],
+      overrides: Partial<Parameters<typeof stopRetainedProcessBeforeRead>[1]> = {},
+    ) =>
+      await stopRetainedProcessBeforeRead(session, {
+        mode: "cancel",
+        providerSessionId: 71,
+        providerDeadline: false,
+        processGroupMarker: marker,
+        budgetUntil: Infinity,
+        ...overrides,
+      });
+
+    // Unsupervised, with a marker: the group stop runs, and its proof lets the
+    // read wait for the exit.
+    const unsupervised = fakeSession({ supervisedCancel: false, stopExit: 0 });
+    expect(await stop(unsupervised.session)).toEqual({
+      supervisedCancelled: false,
+      groupStopped: true,
+      readWaitMs: RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
+    });
+    expect(unsupervised.calls.execs).toEqual([
+      processGroupStopCommand(marker, { termGraceMs: RETAINED_PROCESS_GROUP_TERM_GRACE_MS }),
+    ]);
+
+    // A missing marker or a live group is no stop: the read stays short.
+    for (const stopExit of [74, 75, 76]) {
+      const failed = fakeSession({ supervisedCancel: false, stopExit });
+      expect(await stop(failed.session)).toMatchObject({ groupStopped: false, readWaitMs: 1_000 });
+      expect(failed.calls.execs).toHaveLength(1);
+    }
+
+    // A supervised cancellation never runs the marker stop.
+    const supervised = fakeSession({ supervisedCancel: true, stopExit: 0 });
+    expect(await stop(supervised.session)).toEqual({
+      supervisedCancelled: true,
+      groupStopped: false,
+      readWaitMs: RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
+    });
+    expect(supervised.calls.execs).toEqual([]);
+
+    // Observation and markerless commands never signal anything.
+    const observed = fakeSession({ supervisedCancel: false, stopExit: 0 });
+    expect(await stop(observed.session, { mode: "observe" })).toMatchObject({ readWaitMs: 1_000 });
+    expect(await stop(observed.session, { processGroupMarker: null })).toMatchObject({
+      groupStopped: false,
+      readWaitMs: 1_000,
+    });
+    expect(observed.calls).toEqual({ supervisedCancels: 1, execs: [] });
+
+    // A stop that could overrun the sweep's budget waits for the next sweep.
+    const late = fakeSession({ supervisedCancel: false, stopExit: 0 });
+    expect(await stop(late.session, { budgetUntil: Date.now() + 1_000 })).toEqual({
+      supervisedCancelled: false,
+      groupStopped: false,
+      readWaitMs: 1_000,
+    });
+    expect(late.calls.execs).toEqual([]);
   });
 
   test("command-result failure rolls back retained-process settlement and retries proof without replay", async () => {
@@ -2875,8 +3080,9 @@ describe("retained-process terminal-owner reconciliation", () => {
           expect(fn.config).toEqual(["search_path=pg_catalog, public, pg_temp"]);
           expect(fn.definition).toContain("SET search_path TO 'pg_catalog', 'public', 'pg_temp'");
         } else {
-          expect(fn.config).toEqual(["search_path=pg_catalog"]);
-          expect(fn.definition).not.toContain("pg_temp");
+          // The owner definers and the validation helper resolve the caller's
+          // temporary schema last.
+          expect(fn.config).toEqual(["search_path=pg_catalog, pg_temp"]);
         }
       }
       expect(result.owners).toContainEqual({
@@ -3169,6 +3375,102 @@ describe("retained-process terminal-owner reconciliation", () => {
     expect(afterReplay?.wakeRevision).toBe(after!.wakeRevision);
   }, 60_000);
 
+  /** Archive cancels the running turn and stores the chat before the turn's
+   * activity proves it stopped: the attempt is closed without a quiescence
+   * receipt, and the session is read-only. */
+  async function archiveSession(fixture: ProcessFixture, status: "cancelled" | "idle") {
+    await admin`
+      update sessions set status = ${status},
+        content_archive_state = 'archived', content_archive_started_at = now(),
+        content_archived_at = now(), content_archive = '{"sha256": "test"}'::jsonb
+      where workspace_id = ${fixture.workspaceId} and id = ${fixture.sessionId}`;
+  }
+
+  async function wakeOutbox(fixture: ProcessFixture) {
+    const [row] = await admin<{ wakeRevision: number; reason: string }[]>`
+      select wake_revision::int as "wakeRevision", reason
+      from session_workflow_wake_outbox
+      where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
+    return row ?? null;
+  }
+
+  // A cancelled chat already settled without agent input before this fix; an
+  // archived chat in any other status reached the refused writes.
+  for (const outcome of ["cancelled", "interrupted_recoverable"] as const) {
+    test(`the reaper settles a background command of an archived idle chat (owner ${outcome})`, async () => {
+      if (!available) return;
+      const fixture = await promoteTurnProcess({ outcome, backgroundCommand: "sleep 3600" });
+      const wakeBefore = await wakeOutbox(fixture);
+      await archiveSession(fixture, "idle");
+      await runReaper(async () => ({
+        status: "proved",
+        proof: { outcome: "exited", exitCode: 0, reason: "provider_exit_banner" },
+      }));
+      expect(await settlementProjection(fixture)).toMatchObject({
+        processState: "exited",
+        admissionOutcome: "resolved",
+        admissionSettled: true,
+        processHolders: 0,
+      });
+      const [command] = await admin<{ state: string }[]>`
+        select state from session_background_commands
+        where workspace_id = ${fixture.workspaceId} and retained_process_id = ${fixture.process.id}`;
+      expect(command?.state).toBe("exited");
+      // A read-only chat takes no model input and no wake; its audit event stays.
+      expect(await wakeOutbox(fixture)).toEqual(wakeBefore);
+      const [updates] = await admin<{ count: number }[]>`
+        select count(*)::int as count from session_system_updates
+        where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}
+          and kind = 'background_command_result'`;
+      expect(updates?.count).toBe(0);
+      const [finished] = await admin<{ count: number }[]>`
+        select count(*)::int as count from session_events
+        where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}
+          and type = 'session.command.finished'`;
+      expect(finished?.count).toBe(1);
+    }, 60_000);
+  }
+
+  test("a late request settlement for an archived chat whose turn awaits quiescence commits without a wake", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const attempt = await freshTurn(ids);
+    const { instanceId } = await insertWarmLease(ids, {
+      sessionId: attempt.sessionId,
+      holderId: attempt.holderId,
+      holderKind: "turn",
+    });
+    const scope = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: attempt.sessionId,
+      turnId: attempt.turnId,
+      executionGeneration: attempt.executionGeneration,
+      attemptId: attempt.attemptId,
+      holderId: attempt.holderId,
+      sandboxGroupId: ids.groupId,
+      expectedEpoch: 7,
+      expectedInstanceId: instanceId,
+    };
+    const operation = `archivedLateSettlement-${crypto.randomUUID()}`;
+    const admission = await advanceWorkspaceGeneration(db, { ...scope, operation });
+    await closeTurnOwner(ids, attempt, "interrupted_recoverable");
+    const fixture = { ...ids, sessionId: attempt.sessionId } as ProcessFixture;
+    const wakeBefore = await wakeOutbox(fixture);
+    await archiveSession(fixture, "idle");
+    await verifyWorkspaceMutationSettlement(db, {
+      ...scope,
+      admission,
+      operation,
+      outcome: "rejected",
+    });
+    const [row] = await admin<{ outcome: string | null; settled: boolean }[]>`
+      select provider_outcome as outcome, settled_at is not null as settled
+      from sandbox_workspace_mutation_admissions where id = ${admission.id}`;
+    expect(row).toEqual({ outcome: "rejected", settled: true });
+    expect(await wakeOutbox(fixture)).toEqual(wakeBefore);
+  }, 60_000);
+
   test("copied identity, claim, and admission fences reject; durable proof safely removes a superseded holder", async () => {
     if (!available) return;
     const fixture = await promoteTurnProcess({ outcome: "superseded" });
@@ -3415,6 +3717,78 @@ describe("retained-process terminal-owner reconciliation", () => {
     expect(left).toHaveLength(2);
     expect(right).toHaveLength(2);
     expect([...leftIds].some((id) => rightIds.has(id))).toBe(false);
+  }, 60_000);
+
+  test("a row that becomes due while the claim takes its fences waits for the next claim", async () => {
+    if (!available) return;
+    const fenced = await promoteTurnProcess({ outcome: "completed" });
+    const late = await promoteTurnProcess({ outcome: "completed" });
+    await admin`
+      update sandbox_retained_processes set reconcile_after = now() + interval '1 hour'
+      where id = ${late.process.id}`;
+
+    // A migration owner that bypasses row security (for example a superuser) runs
+    // the claim without the fenced-owner policy, so only the claim's own
+    // workspace selection keeps it to fenced rows.
+    await admin.unsafe(`ALTER ROLE "${shared!.ownerRole}" BYPASSRLS`);
+    // Hold the first workspace's fence exclusively so the claim stops inside its
+    // fence loop, after it has chosen which workspaces to fence.
+    const fenceHolder = await admin.reserve();
+    try {
+      await fenceHolder`begin`;
+      const [holder] = await fenceHolder<{ pid: number }[]>`
+        select pg_backend_pid() as pid,
+          pg_advisory_xact_lock(hashtextextended(
+            'session-tenancy:' || ${fenced.workspaceId}::text, 0
+          ))`;
+      const claim = claimTerminalRetainedProcesses(db, {
+        claimId: crypto.randomUUID(),
+        limit: 100,
+        claimTtlMs: 300_000,
+      }).then(
+        (claims) => ({ claims, error: null }),
+        (error: unknown) => ({ claims: null, error }),
+      );
+      const waitStarted = Date.now();
+      for (;;) {
+        const [blocked] = await admin<{ waiting: boolean }[]>`
+          select exists (
+            select 1 from pg_stat_activity activity
+            where ${holder!.pid}::integer = any(pg_blocking_pids(activity.pid))
+          ) as waiting`;
+        if (blocked!.waiting) break;
+        if (Date.now() - waitStarted > 20_000) throw new Error("claim never reached the fence");
+        await Bun.sleep(20);
+      }
+
+      // Another workspace's row becomes due and commits before the claim's next statement.
+      await admin`
+        update sandbox_retained_processes set reconcile_after = now() - interval '1 hour'
+        where id = ${late.process.id}`;
+      await fenceHolder`commit`;
+
+      const result = await claim;
+      expect(result.error).toBeNull();
+      const claimedIds = result.claims!.map((entry) => entry.process.id);
+      expect(claimedIds).toContain(fenced.process.id);
+      expect(claimedIds).not.toContain(late.process.id);
+    } finally {
+      await fenceHolder`rollback`.catch(() => undefined);
+      fenceHolder.release();
+      await admin.unsafe(`ALTER ROLE "${shared!.ownerRole}" NOBYPASSRLS`);
+    }
+
+    const [untouched] = await admin<{ claimId: string | null; attempts: number }[]>`
+      select reconcile_claim_id as "claimId", reconcile_attempts as attempts
+      from sandbox_retained_processes where id = ${late.process.id}`;
+    expect(untouched).toEqual({ claimId: null, attempts: late.process.reconcileAttempts });
+
+    const next = await claimTerminalRetainedProcesses(db, {
+      claimId: crypto.randomUUID(),
+      limit: 100,
+      claimTtlMs: 300_000,
+    });
+    expect(next.map((entry) => entry.process.id)).toContain(late.process.id);
   }, 60_000);
 
   test("inventory functions report terminal owners and fixed expired-draining buckets", async () => {

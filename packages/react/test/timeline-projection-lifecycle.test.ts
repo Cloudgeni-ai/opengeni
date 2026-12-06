@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
 import { buildTimeline, groupTimeline } from "../src/timeline/projection";
 import { toolRowPresentation } from "../src/timeline/tool-presentation";
-import { noticeDisplayText } from "../src/timeline/notice-presentation";
+import {
+  approvalHistoryTitle,
+  noticeApprovalAnswered,
+  noticeDisplayText,
+} from "../src/timeline/notice-presentation";
 import type {
   NoticeItem,
   SessionStatusItem,
@@ -72,7 +76,7 @@ describe("a tool call waiting for approval", () => {
     const item = call(buildTimeline(englishText, rejected));
     expect(item.awaitingApproval).toBeUndefined();
     const row = toolRowPresentation(englishText, item);
-    expect(row.preview).toEqual({ kind: "text", text: "You rejected this" });
+    expect(row.preview).toEqual({ kind: "text", text: "You declined this" });
     expect(row.running).toBe(false);
     expect(row.cancelled).toBe(false);
     const settled = call(
@@ -87,7 +91,7 @@ describe("a tool call waiting for approval", () => {
     );
     expect(toolRowPresentation(englishText, settled).preview).toEqual({
       kind: "text",
-      text: "You rejected this",
+      text: "You declined this",
     });
   });
 });
@@ -106,7 +110,7 @@ describe("an answered approval", () => {
   };
   const notice = (items: ReturnType<typeof buildTimeline>) =>
     items.find((item): item is NoticeItem => item.kind === "notice" && item.approval === true)!;
-  // Decisions carry no turn id on the wire.
+  // Older decisions carry no turn id; current ones carry their turn's.
   const decide = (sequence: number, approvalId: string, decision: "approve" | "reject") =>
     event(sequence, "user.approvalDecision", { approvalId, decision }, null as unknown as string);
 
@@ -130,7 +134,7 @@ describe("an answered approval", () => {
       event(5, "session.status.changed", { status: "running" }),
     ]);
     const item = notice(items);
-    expect(noticeDisplayText(englishText, item)).toBe("You rejected “Send email”.");
+    expect(noticeDisplayText(englishText, item)).toBe("You declined “Send email”.");
     expect(item.resolvedAt).toBe(new Date(Date.UTC(2026, 8, 30) + 4000).toISOString());
   });
 
@@ -146,17 +150,429 @@ describe("an answered approval", () => {
       decide(4, "call-1", "approve"),
       decide(5, "call-2", "reject"),
     ]);
-    expect(noticeDisplayText(englishText, notice(answered))).toBe("You approved 1 and rejected 1.");
+    expect(noticeDisplayText(englishText, notice(answered))).toBe(
+      "You approved 1\u00a0and declined 1.",
+    );
   });
 
-  test("without a recorded decision, says only that it was answered", () => {
+  test("without a recorded decision, never says the person answered", () => {
     const item = notice(
       buildTimeline(englishText, [
         ...asking([sendEmail]),
         event(4, "session.status.changed", { status: "running" }),
       ]),
     );
-    expect(noticeDisplayText(englishText, item)).toBe("You responded to this approval.");
+    expect(noticeDisplayText(englishText, item)).toBe("Not answered.");
+    expect(noticeApprovalAnswered(item)).toBe(false);
+  });
+
+  test("an earlier turn's decision never reads as a later turn's answer", () => {
+    // The staging incident: a message queued while turn 1 waited became turn 2;
+    // turn 1's decision was recorded, then turn 2 paused for its own approval
+    // and resumed without one.
+    const deploy = { id: "call-2", name: "deploy", rawItem: { callId: "call-2" } };
+    const items = buildTimeline(englishText, [
+      ...asking([sendEmail]),
+      event(4, "user.approvalDecision", { approvalId: "call-1", decision: "approve" }),
+      event(5, "session.status.changed", { status: "running" }),
+      event(6, "turn.completed"),
+      event(7, "turn.started", {}, "turn-2"),
+      event(8, "session.requiresAction", { approvals: [deploy] }, "turn-2"),
+      event(9, "session.status.changed", { status: "requires_action" }, "turn-2"),
+      event(10, "session.status.changed", { status: "running" }, "turn-2"),
+    ]);
+    const [first, second] = items.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(noticeDisplayText(englishText, first!)).toBe("You approved “Send email”.");
+    expect(second!.resolvedAt).toBeDefined();
+    expect(noticeDisplayText(englishText, second!)).toBe("Not answered.");
+    expect(noticeApprovalAnswered(second!)).toBe(false);
+  });
+
+  test("a request without its approvals list reads as answered only once a decision is recorded", () => {
+    const bare = [
+      event(1, "turn.started"),
+      event(2, "session.requiresAction", { approvalId: "approval-1" }),
+      event(3, "session.status.changed", { status: "requires_action" }),
+    ];
+    const running = event(5, "session.status.changed", { status: "running" });
+    const answered = notice(
+      buildTimeline(englishText, [...bare, decide(4, "approval-1", "approve"), running]),
+    );
+    expect(noticeDisplayText(englishText, answered)).toBe("You responded to this approval.");
+    expect(noticeApprovalAnswered(answered)).toBe(true);
+    const refused = notice(
+      buildTimeline(englishText, [
+        ...bare,
+        { ...decide(4, "approval-1", "reject"), clientEventId: "system:approval-expired:1" },
+        running,
+      ]),
+    );
+    expect(noticeDisplayText(englishText, refused)).toBe("Declined automatically.");
+    const unanswered = notice(buildTimeline(englishText, [...bare, running]));
+    expect(noticeDisplayText(englishText, unanswered)).toBe("Not answered.");
+    // Another turn's decision is not this request's answer.
+    const elsewhere = notice(
+      buildTimeline(englishText, [
+        ...bare,
+        event(4, "user.approvalDecision", { approvalId: "x", decision: "approve" }, "turn-0"),
+        running,
+      ]),
+    );
+    expect(noticeDisplayText(englishText, elsewhere)).toBe("Not answered.");
+    // Nor is a decision for a different approval than the one the request named.
+    const other = notice(
+      buildTimeline(englishText, [...bare, decide(4, "approval-2", "approve"), running]),
+    );
+    expect(noticeDisplayText(englishText, other)).toBe("Not answered.");
+  });
+
+  test("an approval asked again before it is answered reads as answered on every notice", () => {
+    // A restarted worker asks the same approval again with no resume between.
+    const items = buildTimeline(englishText, [
+      ...asking([sendEmail]),
+      event(4, "turn.preempted"),
+      event(5, "session.requiresAction", { approvals: [sendEmail] }),
+      decide(6, "call-1", "approve"),
+      event(7, "session.status.changed", { status: "running" }),
+    ]);
+    const asked = items.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(asked).toHaveLength(2);
+    for (const each of asked) {
+      expect(noticeDisplayText(englishText, each)).toBe("You approved “Send email”.");
+      expect(noticeApprovalAnswered(each)).toBe(true);
+    }
+  });
+
+  test("a re-asked approval answered after a resume still reads as answered on both notices", () => {
+    const deploy = {
+      id: "call-2",
+      name: "deploy",
+      display: { title: "Deploy" },
+      rawItem: { callId: "call-2" },
+    };
+    const both = (items: ReturnType<typeof buildTimeline>) =>
+      items
+        .filter((item): item is NoticeItem => item.kind === "notice" && item.approval === true)
+        .map((item) => noticeDisplayText(englishText, item));
+    // Asked, asked again by a restarted worker, a resume, then the answer.
+    expect(
+      both(
+        buildTimeline(englishText, [
+          ...asking([sendEmail]),
+          event(4, "turn.preempted"),
+          event(5, "session.requiresAction", { approvals: [sendEmail] }),
+          event(6, "session.status.changed", { status: "running" }),
+          decide(7, "call-1", "approve"),
+        ]),
+      ),
+    ).toEqual(["You approved “Send email”.", "You approved “Send email”."]);
+    // Both asked twice; one answered before a resume, the other after.
+    expect(
+      both(
+        buildTimeline(englishText, [
+          ...asking([sendEmail, deploy]),
+          event(4, "turn.preempted"),
+          event(5, "session.requiresAction", { approvals: [sendEmail, deploy] }),
+          decide(6, "call-1", "approve"),
+          event(7, "session.status.changed", { status: "running" }),
+          decide(8, "call-2", "reject"),
+        ]),
+      ),
+    ).toEqual([
+      "You approved “Send email”.\nYou declined “Deploy”.",
+      "You approved “Send email”.\nYou declined “Deploy”.",
+    ]);
+    // A wait that ended before the ask came again is a separate ask.
+    expect(
+      both(
+        buildTimeline(englishText, [
+          ...asking([sendEmail, deploy]),
+          decide(4, "call-1", "approve"),
+          event(5, "session.status.changed", { status: "running" }),
+          event(6, "session.requiresAction", { approvals: [deploy] }),
+          decide(7, "call-2", "approve"),
+        ]),
+      ),
+    ).toEqual(["You approved “Send email”.", "You approved “Deploy”."]);
+  });
+
+  test("an approval asked again after its answer was recorded keeps that answer", () => {
+    const deploy = {
+      id: "call-2",
+      name: "deploy",
+      display: { title: "Deploy" },
+      rawItem: { callId: "call-2" },
+    };
+    const asked = (items: ReturnType<typeof buildTimeline>) =>
+      items.filter((item): item is NoticeItem => item.kind === "notice" && item.approval === true);
+    // Approved, then a restarted worker asks again before applying it.
+    const again = asked(
+      buildTimeline(englishText, [
+        ...asking([sendEmail]),
+        decide(4, "call-1", "approve"),
+        event(5, "turn.preempted"),
+        event(6, "session.requiresAction", { approvals: [sendEmail] }),
+        event(7, "session.status.changed", { status: "running" }),
+      ]),
+    );
+    expect(again.map((item) => noticeDisplayText(englishText, item))).toEqual([
+      "You approved “Send email”.",
+      "You approved “Send email”.",
+    ]);
+    expect(again.every(noticeApprovalAnswered)).toBe(true);
+    // Both answered quickly; the resume asks again about the one answered
+    // after it started and then applies the recorded answer.
+    const quick = asked(
+      buildTimeline(englishText, [
+        ...asking([sendEmail, deploy]),
+        decide(4, "call-2", "approve"),
+        event(5, "session.status.changed", { status: "running" }),
+        decide(6, "call-1", "approve"),
+        event(7, "session.requiresAction", { approvals: [sendEmail] }),
+        event(8, "session.status.changed", { status: "running" }),
+      ]),
+    );
+    expect(quick.map((item) => noticeDisplayText(englishText, item))).toEqual([
+      "You approved “Send email”.\nYou approved “Deploy”.",
+      "You approved “Send email”.",
+    ]);
+  });
+
+  test("answering an older notice leaves a newer one that asks more still waiting", () => {
+    const deploy = {
+      id: "call-2",
+      name: "deploy",
+      display: { title: "Deploy" },
+      rawItem: { callId: "call-2" },
+    };
+    const items = buildTimeline(englishText, [
+      ...asking([sendEmail]),
+      event(4, "session.requiresAction", { approvals: [sendEmail, deploy] }),
+      decide(5, "call-1", "approve"),
+    ]);
+    const [older, newer] = items.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(older!.resolvedAt).toBeDefined();
+    expect(noticeDisplayText(englishText, older!)).toBe("You approved “Send email”.");
+    expect(newer!.resolvedAt).toBeUndefined();
+    const done = buildTimeline(englishText, [
+      ...asking([sendEmail]),
+      event(4, "session.requiresAction", { approvals: [sendEmail, deploy] }),
+      decide(5, "call-1", "approve"),
+      decide(6, "call-2", "reject"),
+    ]).filter((item): item is NoticeItem => item.kind === "notice" && item.approval === true);
+    expect(done.every((item) => item.resolvedAt !== undefined)).toBe(true);
+    expect(noticeDisplayText(englishText, done[1]!)).toBe(
+      "You approved “Send email”.\nYou declined “Deploy”.",
+    );
+  });
+
+  test("a new MCP question round on the same call waits for its own answer", () => {
+    const question = (round: number) => ({
+      ...sendEmail,
+      elicitation: { server: "linear", round, requests: [] },
+    });
+    const items = buildTimeline(englishText, [
+      ...asking([question(1)]),
+      event(4, "user.approvalDecision", {
+        approvalId: "call-1",
+        decision: "approve",
+        elicitationRound: 1,
+      }),
+      event(5, "session.status.changed", { status: "running" }),
+      event(6, "session.requiresAction", { approvals: [question(2)] }),
+      event(7, "session.status.changed", { status: "requires_action" }),
+    ]);
+    const [first, second] = items.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(noticeDisplayText(englishText, first!)).toBe("You approved “Send email”.");
+    expect(second!.resolvedAt).toBeUndefined();
+    const answered = buildTimeline(englishText, [
+      ...asking([question(1)]),
+      event(4, "user.approvalDecision", {
+        approvalId: "call-1",
+        decision: "approve",
+        elicitationRound: 1,
+      }),
+      event(5, "session.status.changed", { status: "running" }),
+      event(6, "session.requiresAction", { approvals: [question(2)] }),
+      event(7, "user.approvalDecision", {
+        approvalId: "call-1",
+        decision: "reject",
+        elicitationRound: 2,
+      }),
+    ]).filter((item): item is NoticeItem => item.kind === "notice" && item.approval === true);
+    expect(answered.map((item) => noticeDisplayText(englishText, item))).toEqual([
+      "You approved “Send email”.",
+      "You declined “Send email”.",
+    ]);
+  });
+
+  test("a later turn's answer to a reused call id is not an earlier turn's answer", () => {
+    const items = buildTimeline(englishText, [
+      ...asking([sendEmail]),
+      event(4, "turn.cancelled"),
+      event(5, "turn.started", {}, "turn-2"),
+      event(6, "session.requiresAction", { approvals: [sendEmail] }, "turn-2"),
+      event(7, "user.approvalDecision", { approvalId: "call-1", decision: "approve" }, "turn-2"),
+    ]);
+    const [first, second] = items.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(noticeDisplayText(englishText, first!)).toBe("Not answered.");
+    expect(noticeDisplayText(englishText, second!)).toBe("You approved “Send email”.");
+  });
+
+  test("a turn cancelled while it waits ends its approval unanswered", () => {
+    const item = notice(
+      buildTimeline(englishText, [...asking([sendEmail]), event(4, "turn.cancelled")]),
+    );
+    expect(item.resolvedAt).toBeDefined();
+    expect(noticeDisplayText(englishText, item)).toBe("Not answered.");
+    expect(noticeApprovalAnswered(item)).toBe(false);
+    const steered = notice(
+      buildTimeline(englishText, [
+        ...asking([sendEmail]),
+        event(4, "turn.superseded", { reason: "steer", targetTurnId: "turn-2" }),
+        event(5, "turn.started", {}, "turn-2"),
+        event(6, "turn.completed", {}, "turn-2"),
+      ]),
+    );
+    expect(steered.resolvedAt).toBeDefined();
+    expect(noticeDisplayText(englishText, steered)).toBe("Not answered.");
+  });
+
+  test("an older decline saved without its MCP question round still answers it", () => {
+    const item = notice(
+      buildTimeline(englishText, [
+        ...asking([{ ...sendEmail, elicitation: { server: "linear", round: 1, requests: [] } }]),
+        event(4, "user.approvalDecision", { approvalId: "call-1", decision: "reject" }),
+        event(5, "session.status.changed", { status: "running" }),
+      ]),
+    );
+    expect(noticeDisplayText(englishText, item)).toBe("You declined “Send email”.");
+  });
+
+  test("parallel app-action approvals say what was decided, one line each, told apart", () => {
+    const removal = (callId: string, title: string, added: string) => ({
+      id: callId,
+      name: "opengeni__admin_action_call",
+      display: { toolName: "admin_action_call", title },
+      // Beside the display, as the worker sends them.
+      targetFacts: [
+        { label: "Who can use it", value: "Only you" },
+        { label: "Added", value: added },
+      ],
+      rawItem: { callId },
+    });
+    const gmail = removal("c-1", "Remove the Gmail connection for bendik@cloudgeni.ai?", "14 Oct");
+    const drive = removal(
+      "c-2",
+      "Remove the Google Drive connection for bendik@cloudgeni.ai?",
+      "18 Aug",
+    );
+    const linearA = removal("c-3", "Remove the Linear connection for Bendik · Cloudgeni?", "2 Oct");
+    const linearB = removal("c-4", "Remove the Linear connection for Bendik · Cloudgeni?", "9 Oct");
+    const items = buildTimeline(englishText, [
+      ...asking([gmail, drive, linearA, linearB]),
+      decide(4, "c-1", "approve"),
+      decide(5, "c-2", "reject"),
+      decide(6, "c-3", "approve"),
+      decide(7, "c-4", "approve"),
+    ]);
+    // Before, this read "You responded to this approval." whenever more than one was asked.
+    expect(noticeDisplayText(englishText, notice(items)).split("\n")).toEqual([
+      "You approved “Remove the Gmail connection for bendik@cloudgeni.ai”.",
+      "You declined “Remove the Google Drive connection for bendik@cloudgeni.ai”.",
+      "You approved “Remove the Linear connection for Bendik · Cloudgeni” (Added: 2 Oct).",
+      "You approved “Remove the Linear connection for Bendik · Cloudgeni” (Added: 9 Oct).",
+    ]);
+    // A wait that resumed after one answer says that answer; the rest are asked again later.
+    const resumed = buildTimeline(englishText, [
+      ...asking([gmail, drive, linearA]),
+      decide(4, "c-1", "approve"),
+      event(5, "session.status.changed", { status: "running" }),
+    ]);
+    expect(noticeDisplayText(englishText, notice(resumed))).toBe(
+      "You approved “Remove the Gmail connection for bendik@cloudgeni.ai”.",
+    );
+    // Asked again about the ones still open, without a display of its own: the
+    // history keeps each one's first wording.
+    const bare = (entry: { id: string; name: string }) => ({
+      id: entry.id,
+      name: entry.name,
+      rawItem: { callId: entry.id },
+    });
+    const reasked = buildTimeline(englishText, [
+      ...asking([gmail, linearA, linearB]),
+      decide(4, "c-1", "approve"),
+      event(5, "session.status.changed", { status: "running" }),
+      event(6, "session.requiresAction", { approvals: [bare(linearA), bare(linearB)] }),
+      event(7, "session.status.changed", { status: "requires_action" }),
+      decide(8, "c-3", "approve"),
+      decide(9, "c-4", "reject"),
+    ]);
+    const notices = reasked.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(noticeDisplayText(englishText, notices.at(-1)!).split("\n")).toEqual([
+      "You approved “Remove the Linear connection for Bendik · Cloudgeni” (Added: 2 Oct).",
+      "You declined “Remove the Linear connection for Bendik · Cloudgeni” (Added: 9 Oct).",
+    ]);
+    // Asked again in other words (renamed since, or a lookup that failed):
+    // history still says the question the person first saw.
+    const reworded = buildTimeline(englishText, [
+      ...asking([gmail, drive]),
+      decide(4, "c-1", "approve"),
+      event(5, "session.status.changed", { status: "running" }),
+      event(6, "session.requiresAction", {
+        approvals: [
+          {
+            ...bare(drive),
+            display: {
+              toolName: "admin_action_call",
+              title: "Delete connection in this workspace?",
+            },
+          },
+        ],
+      }),
+      event(7, "session.status.changed", { status: "requires_action" }),
+      decide(8, "c-2", "approve"),
+    ]);
+    const last = reworded.filter(
+      (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+    );
+    expect(noticeDisplayText(englishText, last.at(-1)!)).toBe(
+      "You approved “Remove the Google Drive connection for bendik@cloudgeni.ai”.",
+    );
+  });
+
+  test("history keeps a quoted name's own question mark", () => {
+    expect(approvalHistoryTitle("Delete Site “Why?”? It can't be undone.")).toBe(
+      "Delete Site “Why?”",
+    );
+    expect(approvalHistoryTitle("Send email")).toBe("Send email");
+    // An unquoted account label with its own "?" isn't cut short.
+    expect(approvalHistoryTitle("Remove the Gmail connection for who?me@example.com?")).toBe(
+      "Remove the Gmail connection for who?me@example.com",
+    );
+    // Nor by one that looks like a sentence break: only the last one ends it.
+    expect(approvalHistoryTitle("Remove the X connection for A? Next?")).toBe(
+      "Remove the X connection for A? Next",
+    );
+    // A question cut short has lost its own "?", so nothing is cut.
+    expect(approvalHistoryTitle("Remove the X connection for Foo? Bar…")).toBe(
+      "Remove the X connection for Foo? Bar…",
+    );
+    expect(
+      approvalHistoryTitle("Create a link to this chat? Anyone with the link can read it."),
+    ).toBe("Create a link to this chat");
   });
 
   test("a rejection Opengeni made itself is never the person's", () => {
@@ -177,7 +593,9 @@ describe("an answered approval", () => {
         event(5, "agent.toolCall.created", { id: "call-1", name: "send_message", arguments: {} }),
         decision,
       ]);
-      expect(noticeDisplayText(englishText, notice(items))).toBe("Declined automatically.");
+      expect(noticeDisplayText(englishText, notice(items))).toBe(
+        "Declined automatically: “Send email”.",
+      );
     }
     const mixed = buildTimeline(englishText, [
       ...asking([sendEmail, { id: "call-2", name: "deploy", rawItem: { callId: "call-2" } }]),
@@ -222,6 +640,34 @@ test("an explicit empty-workspace selection is a durable notice, not an agent re
   ]);
   expect(items).toContainEqual(expect.objectContaining({ kind: "notice", text }));
   expect(items.some((item) => item.kind === "agent-message")).toBe(false);
+});
+
+test("an automatic restore from an older save tells the person when that save was made", () => {
+  const capturedAt = "2026-11-04T00:56:00.000Z";
+  const items = buildTimeline(englishText, [
+    event(1, "sandbox.recovery.selected", {
+      operationId: "00000000-0000-4000-8000-000000000001",
+      mode: "checkpoint",
+      capturedAt,
+    }),
+  ]);
+  const time = new Date(capturedAt).toLocaleString(englishText.locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  expect(items).toEqual([
+    expect.objectContaining({
+      kind: "notice",
+      tone: "input",
+      text: `This chat's workspace machine was lost, so its files were restored from a save made at ${time}. Changes made after that may be missing.`,
+    }),
+  ]);
+  // A malformed time shows nothing rather than "Invalid Date".
+  expect(
+    buildTimeline(englishText, [
+      event(2, "sandbox.recovery.selected", { mode: "checkpoint", capturedAt: "not a time" }),
+    ]),
+  ).toEqual([]);
 });
 
 function event(
@@ -764,4 +1210,87 @@ describe("projection lifecycle audit regressions", () => {
       }
     }
   });
+});
+
+test("a shutdown that could not save the files tells the person since when", () => {
+  const unsavedSince = "2026-11-04T08:15:00.000Z";
+  const time = new Date(unsavedSince).toLocaleString(englishText.locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  expect(
+    buildTimeline(englishText, [
+      event(1, "sandbox.box.terminated", {
+        persisted: false,
+        captureAbandoned: true,
+        unsavedSince,
+      }),
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "notice",
+      tone: "input",
+      text: `Files changed after ${time} couldn't be saved before this chat's workspace machine shut down.`,
+    }),
+  ]);
+  // Without a known earlier save the notice still appears, without a time.
+  expect(
+    buildTimeline(englishText, [
+      event(2, "sandbox.box.terminated", { persisted: false, captureAbandoned: true }),
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "notice",
+      text: "This chat's files couldn't be saved before its workspace machine shut down.",
+    }),
+  ]);
+});
+
+test("a sandbox deleted while its chat was archived tells the person its files are gone", () => {
+  expect(
+    buildTimeline(englishText, [
+      event(1, "sandbox.box.terminated", { persisted: false, drainReason: "group_end" }),
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "notice",
+      tone: "input",
+      text: "This chat's workspace machine was deleted while the chat was archived. The chat continues on a new one, without the old one's files.",
+    }),
+  ]);
+});
+
+test("a reduced save names the left-out folders; an ordinary shutdown says nothing", () => {
+  expect(
+    buildTimeline(englishText, [
+      event(1, "sandbox.box.terminated", {
+        persisted: true,
+        omittedPaths: ["node_modules", "web/.next"],
+      }),
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "notice",
+      tone: "input",
+      text: "This chat's files were saved without folders that can be rebuilt: node_modules, web/.next.",
+    }),
+  ]);
+  expect(
+    buildTimeline(englishText, [event(2, "sandbox.box.terminated", { persisted: true })]),
+  ).toEqual([]);
+  // Hundreds of folders name each kind once instead of burying the notice.
+  const many = [
+    ...Array.from({ length: 300 }, (_, index) => `pkg${index}/__pycache__`),
+    "node_modules",
+    "web/node_modules",
+  ];
+  expect(
+    buildTimeline(englishText, [
+      event(3, "sandbox.box.terminated", { persisted: true, omittedPaths: many }),
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      text: "This chat's files were saved without folders that can be rebuilt: __pycache__, node_modules.",
+    }),
+  ]);
 });

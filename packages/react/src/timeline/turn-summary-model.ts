@@ -17,10 +17,24 @@ export const BUILT_IN_TURN_SUMMARY_FACET_IDS = [
 export type BuiltInTurnSummaryFacetId = (typeof BUILT_IN_TURN_SUMMARY_FACET_IDS)[number];
 
 export type TurnSummaryContext = Readonly<{
-  /** Every normalized activity item folded into this summary. */
+  /**
+   * Every normalized activity item folded into this summary. Only the loaded
+   * ones: see `unloadedSteps`.
+   */
   items: readonly ActivityItem[];
   /** Tool calls from `items`, retained in timeline order for convenient aggregation. */
   toolCalls: readonly ToolCallItem[];
+  /**
+   * True when some of this turn's steps (tool calls, their outputs, reasoning,
+   * command output) are not in the browser, so `items` and `toolCalls` hold
+   * only part of the turn. This happens before a turn's steps are read
+   * (history loads a turn's steps when it is opened), until its earlier pages
+   * are read, and on a long live turn whose collapsed row keeps only its
+   * newest steps. A count over `items` or `toolCalls` is then a lower bound
+   * that can go down as older steps leave the browser: omit it, or show it as
+   * a lower bound. The number of unloaded steps is not known.
+   */
+  unloadedSteps: boolean;
   /** The settled turn verdict, or absent for a neutral/incomplete cluster. */
   outcome: TurnOutcome | undefined;
   /** The bounded failure reason rendered by the enclosing summary, when present. */
@@ -77,14 +91,33 @@ export type TurnSummaryOptions = Readonly<{
    */
   rolling?: boolean;
   facets?: TurnSummaryFacetConfiguration;
+  /**
+   * Your own mark (a small animated logo or mascot) at the leading edge of the
+   * live "Working" / "Waiting" / "Paused" row. Called with the row's state
+   * while the turn is live, and no longer once it settles. Draw it about the
+   * row's height (20px); it is decorative, so the row's words still say what
+   * is happening. Default: nothing.
+   */
+  renderLiveMark?: ((state: TurnSummaryLiveMarkState) => ReactNode) | undefined;
+}>;
+
+/**
+ * The state a live turn row passes to `renderLiveMark`: `working`, `waiting`
+ * (with `waitingOn: "you"` when the wait needs the reader, such as an
+ * approval or a question) or `paused`.
+ */
+export type TurnSummaryLiveMarkState = Readonly<{
+  kind: "working" | "waiting" | "paused";
+  waitingOn?: "you" | undefined;
 }>;
 
 /**
  * Exchange status shown in place of the plain facet line. `working` and
- * `waiting` run a live clock from `since`; `worked` shows the settled span.
+ * `waiting` run a live clock from `since`; `worked` shows the settled span;
+ * `paused` shows the work done before the pause, with its clock stopped.
  */
 export type TurnSummaryStatus = Readonly<{
-  kind: "working" | "waiting" | "worked";
+  kind: "working" | "waiting" | "worked" | "paused";
   /** Replaces the default "Working" / "Waiting" wording. */
   label?: string | undefined;
   /** Who the wait is on: `you` when it needs the reader. */
@@ -93,7 +126,7 @@ export type TurnSummaryStatus = Readonly<{
   updates?: number | undefined;
   /** Live clock start for `working` and `waiting`. */
   since?: string | undefined;
-  /** Settled span for `worked`. */
+  /** Settled span for `worked`; work done before the pause for `paused`. */
   durationMs?: number | undefined;
   /** Live step preview under the row while it is collapsed. */
   preview?: ReactNode;
@@ -103,6 +136,16 @@ export type TurnSummaryStatus = Readonly<{
    */
   guidance?: ReactNode;
 }>;
+
+/** The live-mark state of a turn row's status; null once the row settles. */
+export function turnSummaryLiveMarkState(
+  status: Pick<TurnSummaryStatus, "kind" | "waitingOn"> | undefined,
+): TurnSummaryLiveMarkState | null {
+  if (!status || status.kind === "worked") return null;
+  return status.kind === "waiting" && status.waitingOn === "you"
+    ? { kind: "waiting", waitingOn: "you" }
+    : { kind: status.kind };
+}
 
 /** Elapsed wall time with seconds below an hour: "14s", "2m 14s", "1h 05m". */
 /**
@@ -160,6 +203,7 @@ export function createTurnSummaryContext(
   failureText: string | undefined,
   durationMs: number | undefined,
   contextCompactionCount: number,
+  unloadedSteps = false,
 ): TurnSummaryContext {
   const itemSnapshot = Object.freeze([...items]);
   const toolCalls = Object.freeze(
@@ -183,6 +227,7 @@ export function createTurnSummaryContext(
     t,
     items: itemSnapshot,
     toolCalls,
+    unloadedSteps,
     outcome,
     failureText,
     durationMs,
@@ -192,8 +237,10 @@ export function createTurnSummaryContext(
 }
 
 // Step, file, command and screenshot counts are not shown: conversation-first
-// history does not load a turn's steps until the turn is opened, so a count
-// would cost a read on every open. Their ids remain accepted by `remove`.
+// history does not load a turn's steps until the turn is opened, and a long
+// live turn keeps only its newest steps, so a count over loaded steps would be
+// wrong. Their ids remain accepted by `remove`. Memories and compactions are
+// conversation events, loaded whether or not the turn's steps are.
 export const BUILT_IN_TURN_SUMMARY_FACETS: readonly TurnSummaryFacet[] = Object.freeze([
   {
     id: "memories",

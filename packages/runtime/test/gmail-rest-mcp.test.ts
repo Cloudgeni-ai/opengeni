@@ -9,6 +9,7 @@ import {
   isOfficialGmailMcpConfig,
   type GmailRestMcpServerOptions,
 } from "../src/gmail-rest-mcp";
+import { ToolAuthNeededPayload } from "@opengeni/contracts";
 
 const connectionRef = {
   providerDomain: "gmailmcp.googleapis.com",
@@ -516,6 +517,225 @@ describe("Gmail REST MCP adapter", () => {
     expect(JSON.parse(result.content[0]!.text)).toEqual({ id: "sent-2", threadId: "thread-2" });
   });
 
+  test("a read-only account asks in the chat for the access a tool needs before anything runs", async () => {
+    const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+    const events: unknown[] = [];
+    const requests: string[] = [];
+    let granted = [readonly];
+    const gmail = server({
+      resolveCredential: async () => ({
+        status: "ok",
+        headers: { authorization: "Bearer gmail-token" },
+        connectionId: "conn_1",
+        grantedScopes: granted,
+      }),
+      onAuthNeeded: (payload) => {
+        events.push(payload);
+      },
+      fetchImpl: async (input) => {
+        requests.push(new URL(input.toString()).pathname);
+        return input.toString().includes("/messages/send")
+          ? Response.json({ id: "sent-1", threadId: "thread-1" })
+          : input.toString().includes("/messages/m-1")
+            ? Response.json({
+                id: "m-1",
+                payload: { headers: [{ name: "Subject", value: "Lunch" }] },
+              })
+            : Response.json({ labels: [] });
+      },
+    });
+    // Every tool stays listed, so the model's tool list never changes with grants.
+    expect((await gmail.listTools()).map((tool) => tool.name)).toContain("send_message");
+    expect((await gmail.callToolResult("list_labels", {})).isError).toBeUndefined();
+    requests.length = 0;
+
+    const send = (await gmail.callToolResult("send_message", {
+      to: ["user@example.com"],
+      subject: "Hello",
+      body: "Hi",
+    })) as { isError?: boolean; content: Array<{ text: string }>; structuredContent: unknown };
+    expect(send.isError).toBe(true);
+    expect(send.content[0]!.text).toBe(
+      "Gmail has not been given access for this action yet. The person is asked in the chat to allow it; until they do, calling it again fails the same way.",
+    );
+    expect(send.structuredContent).toEqual({
+      error: {
+        connectorActionOutcome: "not_executed",
+        outcomeUnknown: false,
+        code: "authentication_required",
+        retryable: false,
+      },
+    });
+    // An "Ask first" action's review carries the access it lacks instead of
+    // refusing: approving asks Google for it first, so the person makes one
+    // decision and gets no separate card before it.
+    const modify = "https://www.googleapis.com/auth/gmail.modify";
+    const review = await gmail.reviewContext("batch_modify_messages", {
+      messageIds: ["m-1"],
+      removeLabelIds: ["UNREAD"],
+    });
+    expect(review.accessNeeded).toEqual({
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: "conn_1",
+      scopes: [modify],
+    });
+    expect(review.samples).toEqual([
+      { id: "m-1", title: "Lunch", provenance: "provider_metadata" },
+    ]);
+    // The email being approved is still shown: its preview is built with the
+    // account's read access, so content is never approved unseen.
+    const sendReview = await gmail.reviewContext("send_message", {
+      to: ["user@example.com"],
+      subject: "Hello",
+      body: "Hi",
+    });
+    expect(sendReview.accessNeeded).toEqual({
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: "conn_1",
+      scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+    });
+    expect(sendReview.email).toMatchObject({
+      to: "user@example.com",
+      subject: "Hello",
+      textBody: expect.stringContaining("Hi"),
+    });
+    expect(requests).toEqual(["/gmail/v1/users/me/messages/m-1"]);
+    requests.length = 0;
+    expect(events).toEqual([
+      {
+        serverId: "gmail",
+        toolName: "send_message",
+        providerDomain: "gmailmcp.googleapis.com",
+        reason: "insufficient_scope",
+        connectionId: "conn_1",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+        subjectId: "subject-a",
+      },
+    ]);
+
+    // Once the person allows sending, the same call goes through.
+    granted = [readonly, "https://www.googleapis.com/auth/gmail.compose"];
+    const sent = await gmail.callToolResult("send_message", {
+      to: ["user@example.com"],
+      subject: "Hello",
+      body: "Hi",
+    });
+    expect(sent.isError).toBeUndefined();
+    expect(requests).toEqual(["/gmail/v1/users/me/messages/send"]);
+    // Allowing the access is not an approval: the next "Ask first" call is
+    // still reviewed as its own action, now with nothing left to ask Google.
+    expect(
+      (
+        await gmail.reviewContext("send_message", {
+          to: ["a@example.com"],
+          subject: "S",
+          body: "B",
+        })
+      ).accessNeeded,
+    ).toBeUndefined();
+  });
+
+  test("a fixed-access (proxy) account says the action is not available for it, never a step-up", async () => {
+    const events: unknown[] = [];
+    const requests: string[] = [];
+    const gmail = server({
+      resolveCredential: async () => ({
+        status: "ok",
+        headers: {},
+        connectionId: "conn_nango",
+        grantedScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+        proxy: { kind: "nango" } as never,
+      }),
+      onAuthNeeded: (payload) => {
+        events.push(payload);
+      },
+      fetchImpl: async (input) => {
+        requests.push(new URL(input.toString()).pathname);
+        return Response.json({});
+      },
+    });
+    const draft = (await gmail.callToolResult("create_draft", {
+      to: ["user@example.com"],
+      subject: "Hello",
+      body: "Hi",
+    })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(draft.isError).toBe(true);
+    expect(draft.content[0]!.text).toBe(
+      "This Gmail action is not available for the connected account.",
+    );
+    expect(requests).toEqual([]);
+    // Older clients read the legacy-safe reason (unavailable, no action);
+    // newer ones the exact account reason.
+    expect(events).toEqual([
+      {
+        serverId: "gmail",
+        toolName: "create_draft",
+        providerDomain: "gmailmcp.googleapis.com",
+        reason: "unsupported_auth",
+        accountReason: "account_scope_fixed",
+        connectionId: "conn_nango",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+        subjectId: "subject-a",
+      },
+    ]);
+    expect(ToolAuthNeededPayload.safeParse(events[0]).success).toBe(true);
+    // Its access can't be added, so an approval never offers to ask for it.
+    await expect(gmail.reviewContext("trash_message", { messageId: "m-1" })).rejects.toThrow(
+      "This Gmail action is not available for the connected account.",
+    );
+  });
+
+  test("a host-owned account's review refuses missing access instead of offering a step-up", async () => {
+    const events: unknown[] = [];
+    const gmail = server({
+      resolveCredential: async () => ({
+        status: "ok",
+        headers: { authorization: "Bearer host-token" },
+        connectionId: "conn_host",
+        authoritySource: "host",
+        grantedScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+      }),
+      onAuthNeeded: (payload) => {
+        events.push(payload);
+      },
+      fetchImpl: async () => Response.json({}),
+    });
+    await expect(gmail.reviewContext("trash_message", { messageId: "m-1" })).rejects.toThrow(
+      "Gmail has not been given access for this action yet.",
+    );
+    expect(events).toMatchObject([{ toolName: "trash_message", authoritySource: "host" }]);
+  });
+
+  test("an email's review is refused, not approved unseen, when the account can't read it", async () => {
+    const requests: string[] = [];
+    const gmail = server({
+      resolveCredential: async () => ({
+        status: "ok",
+        headers: { authorization: "Bearer gmail-token" },
+        connectionId: "conn_1",
+        grantedScopes: ["https://www.googleapis.com/auth/gmail.labels"],
+      }),
+      onAuthNeeded: () => {},
+      fetchImpl: async (input) => {
+        requests.push(new URL(input.toString()).pathname);
+        return Response.json({});
+      },
+    });
+    await expect(
+      gmail.reviewContext("send_draft", { draftId: "draft-1", expectedContentSha256: "0" }),
+    ).rejects.toThrow("Gmail has not been given access for this action yet.");
+    expect(requests).toEqual([]);
+    // Organizing mail only labels the selection with read access: without
+    // it the review still offers the step-up, listing the messages by id.
+    const review = await gmail.reviewContext("batch_modify_messages", {
+      messageIds: ["m-1"],
+      removeLabelIds: ["UNREAD"],
+    });
+    expect(review.accessNeeded?.scopes).toEqual(["https://www.googleapis.com/auth/gmail.modify"]);
+    expect(review.samples).toBeUndefined();
+    expect(requests).toEqual([]);
+  });
+
   test("never replays send_message or send_draft after a provider 401", async () => {
     for (const [toolName, args] of [
       ["send_message", { to: ["user@example.com"], body: "x" }],
@@ -617,5 +837,17 @@ describe("Gmail REST MCP adapter", () => {
         subjectScope: "workspace",
       }),
     ).toBe(true);
+  });
+});
+
+describe("Gmail bridge grant needs", () => {
+  test("names the access a tool lacks from the recorded grants, without the provider", () => {
+    const need = GMAIL_REST_MCP_BRIDGE_ADAPTER.toolScopeNeed!;
+    const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+    const compose = "https://www.googleapis.com/auth/gmail.compose";
+    expect(need("create_draft", [readonly])).toEqual([compose]);
+    expect(need("create_draft", [readonly, compose])).toBeNull();
+    expect(need("search_messages", [readonly])).toBeNull();
+    expect(need("search_messages", [])).toEqual([readonly]);
   });
 });

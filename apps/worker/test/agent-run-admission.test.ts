@@ -187,6 +187,60 @@ describe("worker agent-run admission funding", () => {
     }
   });
 
+  test("API work without credits gets its own refusal; origin is read once even without credit billing", async () => {
+    const balance = spyOn(opengeniDb, "getSpendableCreditBalance").mockResolvedValue({
+      accountId: ACCOUNT,
+      balanceMicros: 0,
+      currency: "usd",
+      updatedAt: new Date().toISOString(),
+    });
+    const restoreCodex = mockCodexBilled(false);
+    const input = {
+      accountId: ACCOUNT,
+      workspaceId: WORKSPACE,
+      model: "gpt-6-luna",
+      requestedAgentRuns: 1,
+    };
+    const billed = {
+      db: {} as opengeniDb.Database,
+      entitlements: null,
+      settings: testSettings({ billingMode: "stripe" }),
+    };
+    try {
+      expect(await agentRunAdmissionDenial(billed, { ...input, billingOrigin: "api" })).toBe(
+        "api_credits_required",
+      );
+      expect(balance.mock.calls.at(-1)?.[5]).toBe("api");
+      expect(await agentRunAdmissionDenial(billed, { ...input, billingOrigin: "app" })).toBe(
+        "insufficient_credits",
+      );
+      // A lazily read origin decides the same way.
+      const resolve = async () => "api" as const;
+      expect(await agentRunAdmissionDenial(billed, { ...input, billingOrigin: resolve })).toBe(
+        "api_credits_required",
+      );
+      expect(balance.mock.calls.at(-1)?.[5]).toBe("api");
+      // Origin still decides subscription eligibility without credit billing.
+      let reads = 0;
+      expect(
+        await agentRunAdmissionDenial(
+          { ...billed, settings: testSettings() },
+          {
+            ...input,
+            billingOrigin: async () => {
+              reads += 1;
+              return "api";
+            },
+          },
+        ),
+      ).toBeNull();
+      expect(reads).toBe(1);
+    } finally {
+      restoreCodex();
+      balance.mockRestore();
+    }
+  });
+
   test("keeps an unconnected Codex model behind the credit gate", async () => {
     const restoreBalance = mockZeroBalance();
     const restoreCodex = mockCodexBilled(false);
@@ -376,6 +430,7 @@ describe("worker agent-run admission funding", () => {
 
   test("goal activity publishes an allowance pause using locked causal admission", async () => {
     const restoreCodex = mockCodexBilled(false);
+    const origin = spyOn(opengeniDb, "readSessionBillingOrigin").mockResolvedValue("app");
     const settings = testSettings({ billingMode: "disabled", usageLimitsMode: "none" });
     const sessionId = "00000000-0000-4000-8000-000000000004";
     const causalTurnId = "00000000-0000-4000-8000-000000000005";
@@ -471,6 +526,11 @@ describe("worker agent-run admission funding", () => {
         workspaceId: WORKSPACE,
         subjectId: "user:original-goal-human",
       });
+      expect(origin).toHaveBeenCalledWith(lockedDb, {
+        accountId: ACCOUNT,
+        workspaceId: WORKSPACE,
+        sessionId,
+      });
       expect(materialize).toHaveBeenCalledWith(
         services.db,
         expect.objectContaining({
@@ -487,6 +547,7 @@ describe("worker agent-run admission funding", () => {
       workspace.mockRestore();
       materialize.mockRestore();
       source.mockRestore();
+      origin.mockRestore();
       restoreCodex();
     }
   });

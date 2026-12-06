@@ -182,6 +182,10 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
+  "packages/db/src/index.ts#updateSessionCoordinationWithEvent": {
+    inserts: 1,
+    contract: "canonical",
+  },
   "packages/db/src/index.ts#updateSessionProfileWithEvent": {
     inserts: 1,
     contract: "canonical",
@@ -269,6 +273,13 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
+  // Releases an admission block after access changed: the start signal is
+  // written only while effective control is still active.
+  "packages/db/src/index.ts#releaseSessionAdmissionBlocksAfterAccessChange": {
+    inserts: 1,
+    contract: "canonical",
+    requiresControlRevalidation: true,
+  },
   "packages/db/src/index.ts#recoverSessionOwner": {
     inserts: 3,
     contract: "canonical",
@@ -311,7 +322,7 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/session-command-output.ts#appendSessionCommandOutput": {
+  "packages/db/src/session-command-output.ts#appendSessionCommandOutputs": {
     inserts: 1,
     contract: "canonical",
   },
@@ -319,9 +330,22 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
+  // Unarchive reopens a chat its Archive cancelled (session.status.changed to
+  // idle) under the canonical event-row locks; the chat stays paused until the
+  // separate Resume, which takes the control locks itself.
+  "packages/db/src/session-archive.ts#reopenArchiveStoppedSessions": {
+    inserts: 1,
+    contract: "canonical",
+  },
   "packages/db/src/session-model-settings.ts#setSessionModelInTransaction": {
     inserts: 1,
     contract: "canonical",
+  },
+  // Moving a capacity-waiting turn onto a new model, or stopping it for a
+  // chat's or the workspace's Pause, under that command's own canonical locks.
+  "packages/db/src/capacity-wait-release.ts#releaseCapacityWaitingTurnInTransaction": {
+    inserts: 1,
+    contract: "owned_suffix",
   },
   "packages/db/src/session-retry.ts#retryFailedSessionInTransaction": {
     inserts: 1,
@@ -401,7 +425,11 @@ const genericControlWriters = new Set([
   "packages/db/src/index.ts#appendSessionEventsAndUpdateSession",
   "packages/db/src/index.ts#appendSessionEventToSandboxGroup",
   "packages/db/src/index.ts#updateSessionTitleWithEvent",
+  "packages/db/src/index.ts#updateSessionCoordinationWithEvent",
   "packages/db/src/index.ts#updateSessionProfileWithEvent",
+  // Reopening an archive-cancelled chat does not admit inference: it stays
+  // paused until a Resume through the control path.
+  "packages/db/src/session-archive.ts#reopenArchiveStoppedSessions",
 ]);
 
 const callerOwnedControlWriters = new Set([
@@ -411,6 +439,11 @@ const callerOwnedControlWriters = new Set([
 const expectedOwnedSuffixCallers: Record<string, string[]> = {
   appendTimeline: ["importArchivedSession", "appendArchivedSessionEvents"],
   cancelSessionSubtreeInTransaction: ["mutateSessionControlInTransaction"],
+  releaseCapacityWaitingTurnInTransaction: [
+    "mutateSessionControlInTransaction",
+    "mutateWorkspaceControlInTransaction",
+    "setSessionModelInTransaction",
+  ],
   supersedeSubscriptionCoreCodexCapacityWaitInTransaction: [
     "reconcileSubscriptionCoreCapacityWait",
   ],
@@ -464,9 +497,6 @@ const expectedOutboxWriters: Record<
 
 const expectedFailedChildOutboxCallers = [
   "applySessionTurnSettlement",
-  // arm owns the canonical child-lifecycle prefix (including parent session)
-  // before atomically emitting a false-capacity-recovery terminal boundary.
-  "armSubscriptionCoreCapacityWait",
   "settleSessionWorkBeforeAttemptClaim",
   "recoverSessionOwner",
 ];
@@ -499,7 +529,12 @@ const expectedChildLifecycleNoticeProducers: Record<string, string[]> = {
     "applySessionTurnSettlement",
     "settleSessionWorkBeforeAttemptClaim",
   ],
-  enqueueChildWaitingCapacityOutboxTx: ["armSubscriptionCoreCapacityWait"],
+  // The reconcile locks the waiting child with its parent, then restates a
+  // reset the parent was told that no longer holds.
+  enqueueChildWaitingCapacityOutboxTx: [
+    "armSubscriptionCoreCapacityWait",
+    "reconcileSubscriptionCoreCapacityWait",
+  ],
   enqueueChildProgressOutboxTx: ["recordSessionGoalProgressWithEvent"],
 };
 const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
@@ -681,12 +716,14 @@ const expectedTenancyCascadeRootDeletes: Record<string, string[]> = {
   "packages/db/src/index.ts#deleteSessionTreeIfQuiescent": ["sandbox_leases"],
   "packages/db/src/index.ts#deleteWorkspace": ["workspaces"],
   "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": ["workspaces"],
+  "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": ["sandbox_leases"],
   "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": ["managed_accounts"],
 };
 
 const expectedTenancyCascadeRootFenceCalls: Record<string, string> = {
   "packages/db/src/index.ts#deleteSessionTreeIfQuiescent": "withWorkspaceSubjectRls",
   "packages/db/src/index.ts#deleteWorkspaceIfQuiescent": "withRlsContext",
+  "packages/db/src/index.ts#forgetColdSandboxOfArchivedChats": "withRlsContext",
   "scripts/operator/turn-density-profile.ts#deleteDensityProfileAccount": "withWorkspaceRls",
 };
 

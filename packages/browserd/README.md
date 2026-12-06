@@ -4,6 +4,23 @@ Placement-resident browser controller. It launches and owns the managed
 browser, target generations and operation receipts, and exposes only Opengeni
 interaction contracts. CDP endpoints are not product APIs.
 
+Observations and DOM reads leave out the values of fields that standard
+markup marks private: password inputs, the `current-password`,
+`new-password`, `one-time-code` and `cc-*` autocomplete tokens, hidden inputs
+and explicit private markers (`data-private`, `data-sensitive`,
+`data-opengeni-private`). The field stays present, labelled and fillable.
+Nothing is guessed from names, ids, placeholders or labels, and nothing is
+remembered: there is no memory of page-found or typed values. A read-only
+renderer snapshot finds these fields in frames and author shadow roots,
+including closed roots; a frame whose snapshot fails is read without it, so a
+read is never withheld. Screenshots, live-view images, recordings and
+clipboard copies are never refused. A fill accepts formatting-only digit
+grouping (a card widget inserting spaces) in any field.
+
+Attached Chrome extensions still advertise the DOMSnapshot privacy
+capability, but the agent no longer requires it: with an older extension the
+snapshot fails and the read continues.
+
 Browserd starts Chrome or Chromium itself with a private profile and a
 loopback-only DevTools port, and is the browser's only CDP client. It connects
 without an Origin header, attaches each
@@ -32,6 +49,21 @@ Chromium's host-disk-derived default. This bounds disposable response caching,
 not cookies, IndexedDB, service-worker storage, downloads, or total profile size.
 Chromium manages eviction; this is not a hard filesystem quota and does not
 retroactively clean running profiles. Attached human browsers are unchanged.
+
+Launches also name the cache directory: `browser-cache` next to the profile,
+inside the session directory. Without it, Chromium on Linux keeps the caches
+of a profile under `~/.config` (where the native agent keeps browser state) at
+the same path under `~/.cache`, which nothing removed when a session ended.
+The caches follow the session's lifecycle, not a size limit: they go when the
+session directory is removed, and when a browser stops while its session is
+kept (an idle stop, or an end that keeps the profile) only the caches go. The
+profile, journals and downloads that a resume, a saved identity or a working
+copy needs stay. A checkpoint never carried the caches, and a working copy
+leaves `browser-cache` out. At startup the controller drops the caches of
+every session whose browser is not running, including those earlier launches
+kept in the profile or under `~/.cache`, and removes the `~/.cache` folders of
+sessions that already ended. A browser still running from before (handed off
+across an agent update) keeps its caches until it stops.
 
 On Linux, managed Chrome stderr drains through a FIFO and retains its final
 65,536 diagnostic bytes. Browserd prefers `gnutail` on PATH when installed,

@@ -1,4 +1,5 @@
-// Agents find and read recorded meetings, and write their notes. They act as
+// Agents find and read recorded meetings, write their notes, and rename,
+// share and name the speakers of a meeting as its page does. They act as
 // the person the session works for, so an agent sees exactly the meetings
 // that person can see: everything shared with the workspace, and their own
 // Only me recordings, including those stored in their other workspaces of the
@@ -6,12 +7,16 @@
 // with people's corrections applied, in parts a model can page through.
 // Opengeni's own meeting-summary chat is fenced to the one meeting it was
 // started for: it cannot search, every other meeting is not found, and it
-// writes only the first notes or its own. An Only me summary reads that
-// meeting as its owner.
+// writes only the first notes or its own; it never changes the meeting. An
+// Only me summary reads that meeting as its owner. Every meeting the tools
+// return is linked as `meeting:<id>`, which opens in the conversation's
+// workspace: its meeting page shows the same meetings these tools reach there.
 import {
   defaultRecordingSpeakerName,
   RECORDING_NOTE_MAX_BYTES,
+  meetingSharingDecision,
   type AccessGrant,
+  type MeetingSharingRequest,
   type Recording,
   type RecordingNote,
   type RecordingSpeaker,
@@ -24,7 +29,6 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
-  getManagedUserProfilesByIds,
   getRecording,
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
@@ -33,12 +37,22 @@ import {
   listRecordingsWithOwnElsewhere,
   listRecordingTranscriptVersions,
   meetingSummarySessionScope,
+  nameRecording,
   ownRecordingHome,
+  ownMeetingsReaching,
   ownRecordingWorkspaces,
+  recordingPeopleNamed,
+  recordingTitleSourceIsChosen,
   recordingVisible,
+  sharedRecordingHome,
+  readWorkspacePeople,
+  type WorkspacePerson,
   RecordingConflictError,
+  RecordingForbiddenError,
   RecordingNotFoundError,
   saveRecordingNote,
+  updateRecording,
+  updateRecordingSpeakers,
   type OwnRecordingWorkspace,
   type RecordingActor,
 } from "@opengeni/db";
@@ -181,6 +195,17 @@ function failure(json: JsonResult, code: string, message: string) {
   return { ...json({ error: { code, message } }), isError: true };
 }
 
+/** How a meeting is linked for the person in chat Markdown. */
+export function meetingLink(recordingId: string): string {
+  return `meeting:${recordingId}`;
+}
+
+/** Same name, ignoring case and spacing. */
+function sameName(left: string, right: string): boolean {
+  const normal = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
+  return normal(left) === normal(right);
+}
+
 export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
   const { server, deps, grant, sessionId, authorize, json } = input;
 
@@ -226,6 +251,11 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return workspaces.filter((workspace) => hasPermission(workspace.permissions, permission));
   }
 
+  /** This workspace, or null when it is the person's Personal workspace (see `ownMeetingsReaching`). */
+  async function reachingHere(who: RecordingActor): Promise<string | null> {
+    return await ownMeetingsReaching(deps.db, { ...who, accountId: grant.accountId });
+  }
+
   /**
    * The person, in the workspace storing the meeting: this one, or for their
    * own Only me meeting, another workspace of this organization where they
@@ -234,20 +264,40 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
   async function actorForMeeting(
     meetingId: string,
     permission: "sessions:read" | "sessions:create",
-  ): Promise<{ who: RecordingActor & { only: string | null }; recordedIn: string | null }> {
+  ): Promise<{
+    who: RecordingActor & { only: string | null };
+    recordedIn: string | null;
+    /** Shared with this workspace to read: only its owner changes it. */
+    readOnly?: boolean;
+  }> {
     const who = await actor();
     // A meeting-summary chat reaches its one meeting, here, and nothing else.
     if (who.only) return { who, recordedIn: null };
     if (await recordingVisible(deps.db, { ...who, recordingId: meetingId })) {
       return { who, recordedIn: null };
     }
+    // Shared with this workspace from its owner's Personal workspace: read
+    // there, and changed only by its owner.
+    const shared = await sharedRecordingHome(deps.db, { ...who, recordingId: meetingId });
+    if (shared && shared.ownerSubjectId !== who.subjectId) {
+      return permission === "sessions:read"
+        ? { who: { ...who, workspaceId: shared.workspaceId }, recordedIn: null }
+        : { who, recordedIn: null, readOnly: true };
+    }
+    const workspaces = await ownElsewhere(who, permission);
     const home = await ownRecordingHome(deps.db, {
       subjectId: who.subjectId,
       recordingId: meetingId,
-      workspaces: await ownElsewhere(who, permission),
+      workspaces,
+      reachingWorkspaceId: await reachingHere(who),
     });
-    return home
-      ? { who: { ...who, workspaceId: home.id }, recordedIn: home.name }
+    const own =
+      home ??
+      (shared
+        ? (workspaces.find((workspace) => workspace.id === shared.workspaceId) ?? null)
+        : null);
+    return own
+      ? { who: { ...who, workspaceId: own.id }, recordedIn: own.name }
       : { who, recordedIn: null };
   }
 
@@ -261,7 +311,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meetings_search",
     {
       description:
-        "Find recorded meetings the person you act for can see: those shared with the workspace and their own, including their own Only me meetings from their other workspaces of this organization (marked recordedIn). Filter by words said or in the title, a named speaker, when they started, or a product's reference. Newest first, with each meeting's speakers and, when searching for words, the first transcript lines that contain them. Read a meeting with meeting_read.",
+        "Find recorded meetings the person you act for can see: those shared with the workspace (including from members' Personal workspaces) and their own, including their own Only me meetings from their other workspaces of this organization (marked recordedIn). Filter by words said or in the title, a named speaker, when they started, or a product's reference. Newest first, with each meeting's speakers and, when searching for words, the first transcript lines that contain them. Read a meeting with meeting_read. Link a meeting for the person as [its title](meeting:<id>).",
       inputSchema: {
         query: z
           .string()
@@ -306,6 +356,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       const page = await listRecordingsWithOwnElsewhere(deps.db, {
         ...who,
         elsewhere: await ownElsewhere(who, "sessions:read"),
+        reachingWorkspaceId: await reachingHere(who),
         query: request.query?.trim() || undefined,
         person: request.person?.trim() || undefined,
         startedFrom: request.startedFrom ? new Date(request.startedFrom) : undefined,
@@ -338,12 +389,20 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           )
         ).flat(),
       );
+      // Who recorded each meeting, as in meeting_read.
+      const recorders = await readWorkspacePeople(
+        deps.db,
+        grant.workspaceId,
+        page.recordings.map((recording) => recording.ownerSubjectId),
+      );
       return json({
         meetings: page.recordings.map((recording) => {
           const found = searchDetails.get(recording.id);
+          const recorder = recorders.get(recording.ownerSubjectId);
           return {
             id: recording.id,
             title: recording.title,
+            named: recordingTitleSourceIsChosen(recording.titleSource),
             startedAt: recording.startedAt,
             duration: formatMeetingTimestamp(recording.durationMilliseconds),
             status: meetingStatus(recording),
@@ -351,6 +410,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             ...(page.sourceWorkspaces.has(recording.workspaceId)
               ? { recordedIn: page.sourceWorkspaces.get(recording.workspaceId) }
               : {}),
+            ...recordedByFields(recorder),
             speakers: (found?.speakers ?? []).map(speakerName),
             ...(recording.externalRef ? { externalRef: recording.externalRef } : {}),
             ...(found && found.matches.length > 0
@@ -364,6 +424,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
                   ),
                 }
               : {}),
+            link: meetingLink(recording.id),
           };
         }),
         nextCursor: page.nextBefore ? encodeSearchCursor(page.nextBefore) : null,
@@ -375,7 +436,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_read",
     {
       description:
-        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on.',
+        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Link a meeting for the person as [its title](meeting:<id>).',
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         from: z
@@ -519,7 +580,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_notes_save",
     {
       description:
-        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. This replaces the notes as a whole. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed.",
+        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. This replaces the notes as a whole. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         notes: z
@@ -532,13 +593,27 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .int()
           .min(0)
           .describe("The notes' revision from meeting_read, or 0 when it showed none."),
+        title: z
+          .string()
+          .max(1_000)
+          .optional()
+          .describe(
+            'A short name for the meeting saying what it was about, in the language it was held in, such as "Q3 pricing review with Acme". Kept only while the meeting has no name from a person or a calendar event.',
+          ),
       },
     },
     async (request) => {
       if (new TextEncoder().encode(request.notes).length > RECORDING_NOTE_MAX_BYTES) {
         return failure(json, "notes_too_long", "Notes can be at most 256 KiB; shorten them.");
       }
-      const { who } = await actorForMeeting(request.meetingId, "sessions:create");
+      const { who, readOnly } = await actorForMeeting(request.meetingId, "sessions:create");
+      if (readOnly) {
+        return failure(
+          json,
+          "read_only",
+          "This meeting is shared with the workspace to read; only the person who recorded it can change it.",
+        );
+      }
       if (who.only && who.only !== request.meetingId) return notVisible();
       // A summary chat writes the first notes and may revise only its own,
       // whatever revision it passes; the revision check below then refuses
@@ -563,7 +638,25 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           expectedRevision: request.expectedRevision,
           sessionId,
         });
-        return json({ saved: true, revision: saved.revision });
+        // Named from the conversation only over a date or app name; a
+        // person's or a calendar event's name stays. The notes are saved
+        // whatever happens to the name: a blank one is ignored, a long one
+        // shortened, and a failure only means the name isn't used.
+        const named = request.title?.trim()
+          ? await nameRecording(deps.db, {
+              ...who,
+              recordingId: request.meetingId,
+              title: request.title,
+              source: "conversation",
+            }).catch(() => ({ renamed: false }))
+          : request.title === undefined
+            ? null
+            : { renamed: false };
+        return json({
+          saved: true,
+          revision: saved.revision,
+          ...(named ? { titleUsed: named.renamed } : {}),
+        });
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
         if (error instanceof RecordingConflictError && error.code === "notes_changed") {
@@ -587,6 +680,296 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     },
   );
 
+  server.registerTool(
+    "meeting_update",
+    {
+      description:
+        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did.",
+      inputSchema: {
+        meetingId: z.uuid().describe("A meeting id from meetings_search."),
+        title: z
+          .string()
+          .max(300)
+          .optional()
+          .describe(
+            "The meeting's new name, given by the person. It replaces any name from a calendar event or the conversation.",
+          ),
+        visibility: z
+          .enum(["workspace", "only_me"])
+          .optional()
+          .describe(
+            '"workspace" shares it with everyone in this workspace; "only_me" makes it visible only to the person who recorded it.',
+          ),
+        speakers: z
+          .array(
+            z.union([
+              z.object({
+                label: z.string().min(1).max(128),
+                name: z.string().min(1).max(200),
+              }),
+              z.object({
+                label: z.string().min(1).max(128),
+                personId: z.uuid(),
+              }),
+            ]),
+          )
+          .min(1)
+          .max(64)
+          .optional()
+          .describe(
+            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
+          ),
+      },
+    },
+    async (request) => {
+      const title = request.title?.replace(/\s+/gu, " ").trim();
+      if (request.title !== undefined && !title) {
+        return failure(json, "invalid_title", "Give the meeting a name that isn't blank.");
+      }
+      if (title === undefined && request.visibility === undefined && !request.speakers) {
+        return failure(json, "nothing_to_change", "Pass a title, a visibility or speakers.");
+      }
+      const { who, recordedIn, readOnly } = await actorForMeeting(
+        request.meetingId,
+        "sessions:create",
+      );
+      // The meeting-summary chat writes notes; it never changes the meeting.
+      if (who.only) {
+        return failure(
+          json,
+          "not_allowed",
+          "This chat writes the notes of one meeting; it can't change the meeting.",
+        );
+      }
+      if (readOnly) {
+        return failure(
+          json,
+          "read_only",
+          "This meeting is shared with the workspace to read; only the person who recorded it can change it.",
+        );
+      }
+      let recording: Recording;
+      try {
+        recording = await getRecording(deps.db, { ...who, recordingId: request.meetingId });
+      } catch (error) {
+        if (error instanceof RecordingNotFoundError) return notVisible();
+        throw error;
+      }
+
+      // Only its recorder shares it or makes it Only me, even to what it is
+      // already: the page shows them alone the Share menu.
+      if (request.visibility !== undefined && recording.ownerSubjectId !== who.subjectId) {
+        return notOwner();
+      }
+
+      // Who can open it, decided as the meeting page's Share menu decides,
+      // then sent as its request to the recording's PATCH.
+      let sharing: MeetingSharingRequest | undefined;
+      if (request.visibility !== undefined) {
+        const here = grant.workspaceId;
+        const storing = recording.workspaceId;
+        const person = { subjectId: who.subjectId, accountId: grant.accountId };
+        // The person's workspaces of the organization, the storing one included.
+        const [personalStoring, others] = await Promise.all([
+          reachingHere({ ...person, workspaceId: storing }).then((reach) => reach === null),
+          ownRecordingWorkspaces(deps.db, { ...person, workspaceId: storing }),
+        ]);
+        const decision = meetingSharingDecision({
+          target: request.visibility === "only_me" ? null : here,
+          meeting: recording,
+          viewingWorkspaceId: here,
+          workspaces: [
+            { id: storing, personal: personalStoring },
+            ...others.map((workspace) => ({
+              id: workspace.id,
+              personal: workspace.personal === true,
+              shareable: hasPermission(workspace.permissions, "sessions:create"),
+            })),
+          ],
+        });
+        if (!decision.ok) {
+          if (decision.code === "not_allowed") {
+            return failure(
+              json,
+              "not_allowed",
+              "The person can't share meetings with this workspace.",
+            );
+          }
+          return failure(
+            json,
+            "not_shareable",
+            decision.because === "other_workspace"
+              ? `This meeting belongs to ${recordedIn ?? "another workspace"}, so it can be shared only there.`
+              : "This is the person's Personal workspace, where nobody else sees a meeting. Share it from a chat in the team workspace to share it with.",
+          );
+        }
+        sharing = decision.request;
+      }
+
+      // Speakers are named by the labels meeting_read gave, in the transcript it reads.
+      let assignments: Array<{ label: string; name?: string; personId?: string }> | undefined;
+      let before = new Map<string, RecordingSpeaker>();
+      if (request.speakers) {
+        let current: RecordingSpeaker[];
+        try {
+          const page = await getRecordingTranscriptPage(deps.db, {
+            ...who,
+            recordingId: recording.id,
+            limit: 1,
+          });
+          if (page.version.state !== "complete") throw new RecordingNotFoundError();
+          current = page.speakers;
+        } catch (error) {
+          if (!(error instanceof RecordingNotFoundError)) throw error;
+          return failure(
+            json,
+            "transcript_not_ready",
+            "This meeting has no finished transcript yet; name its speakers once it has.",
+          );
+        }
+        const byLabel = new Map(current.map((speaker) => [speaker.label, speaker]));
+        before = byLabel;
+        const unknown = request.speakers.filter((speaker) => !byLabel.has(speaker.label));
+        if (unknown.length > 0) {
+          return failure(
+            json,
+            "unknown_speaker",
+            `This meeting has no speaker ${unknown.map((speaker) => speaker.label).join(", ")}; its labels are ${[...byLabel.keys()].join(", ") || "none"}.`,
+          );
+        }
+        assignments = await Promise.all(
+          request.speakers.map(async (speaker) => {
+            if ("personId" in speaker) return { label: speaker.label, personId: speaker.personId };
+            // The suggested person, by name: confirmed, as the page's confirm does.
+            const suggested = byLabel.get(speaker.label)!;
+            if (
+              suggested.source === "suggested" &&
+              suggested.personId &&
+              sameName(suggested.name, speaker.name)
+            ) {
+              return { label: speaker.label, personId: suggested.personId };
+            }
+            // Else the one person in the meeting's people directory by that name.
+            const personId = await personNamed(who, speaker.name);
+            return personId
+              ? { label: speaker.label, personId }
+              : { label: speaker.label, name: speaker.name.trim() };
+          }),
+        );
+      }
+
+      try {
+        // One transaction: a refused speaker leaves the name and sharing as
+        // they were. Each write keeps its own checks and events.
+        // What is already so is not written again, so who changed it, when,
+        // and the events stay as they were.
+        const renaming =
+          title !== undefined && (title !== recording.title || recording.titleSource !== "person");
+        const resharing =
+          sharing !== undefined &&
+          (sharing.visibility !== recording.visibility ||
+            sharing.reachWorkspaceIds !== undefined ||
+            (sharing.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null));
+        const naming = assignments?.filter((assignment) => {
+          const was = before.get(assignment.label);
+          return !(
+            was?.source === "confirmed" &&
+            (assignment.personId
+              ? was.personId === assignment.personId
+              : was.personId === null && was.name === assignment.name)
+          );
+        });
+        const { updated, named } = await deps.db.transaction(async (tx) => {
+          const saved =
+            renaming || resharing
+              ? await updateRecording(tx, {
+                  ...who,
+                  recordingId: recording.id,
+                  ...(renaming ? { title } : {}),
+                  ...(resharing ? sharing : {}),
+                })
+              : recording;
+          let speakers: RecordingSpeaker[] | undefined;
+          if (assignments) {
+            const all =
+              naming && naming.length > 0
+                ? await updateRecordingSpeakers(tx, {
+                    ...who,
+                    recordingId: recording.id,
+                    assignments: naming,
+                  })
+                : [...before.values()];
+            const labels = new Set(assignments.map((assignment) => assignment.label));
+            speakers = all.filter((speaker) => labels.has(speaker.label));
+          }
+          return { updated: saved, named: speakers };
+        });
+        // Truthful when it was already so: the same name, sharing or speakers.
+        const changed =
+          updated.title !== recording.title ||
+          updated.titleSource !== recording.titleSource ||
+          updated.visibility !== recording.visibility ||
+          (updated.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null) ||
+          JSON.stringify(updated.reachWorkspaceIds ?? null) !==
+            JSON.stringify(recording.reachWorkspaceIds ?? null) ||
+          (named ?? []).some((speaker) => {
+            const was = before.get(speaker.label);
+            return (
+              !was ||
+              was.name !== speaker.name ||
+              was.personId !== speaker.personId ||
+              was.source !== speaker.source
+            );
+          });
+        return json({
+          updated: changed,
+          ...(title !== undefined ? { title: updated.title } : {}),
+          ...(sharing
+            ? { visibility: updated.visibility === "private" ? "only_me" : "workspace" }
+            : {}),
+          ...(named
+            ? {
+                speakers: named.map((speaker) => ({
+                  label: speaker.label,
+                  name: speaker.name,
+                  ...(speaker.personId ? { personId: speaker.personId } : {}),
+                })),
+              }
+            : {}),
+          link: meetingLink(recording.id),
+        });
+      } catch (error) {
+        if (error instanceof RecordingNotFoundError && error.message === "Person not found") {
+          return failure(
+            json,
+            "person_not_found",
+            "No person with that personId is in this meeting's workspace; name the speaker instead.",
+          );
+        }
+        if (error instanceof RecordingNotFoundError) return notVisible();
+        if (error instanceof RecordingForbiddenError) return notOwner();
+        if (error instanceof RecordingConflictError) {
+          return failure(json, error.code, error.message);
+        }
+        throw error;
+      }
+    },
+  );
+
+  function notOwner() {
+    return failure(
+      json,
+      "not_owner",
+      "Only the person who recorded this meeting can share it or make it Only me.",
+    );
+  }
+
+  /** The one person in the meeting's people directory with this name, if exactly one. */
+  async function personNamed(who: RecordingActor, name: string): Promise<string | null> {
+    const matches = await recordingPeopleNamed(deps.db, { ...who, name });
+    return matches.length === 1 ? matches[0]! : null;
+  }
+
   async function details(
     recording: Recording,
     who: RecordingActor,
@@ -594,9 +977,9 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     /** The other workspace of the organization storing the person's own meeting. */
     recordedIn: string | null,
   ) {
-    const [owner] = recording.ownerSubjectId.startsWith("user:")
-      ? await getManagedUserProfilesByIds(deps.db, [recording.ownerSubjectId.slice(5)])
-      : [];
+    const recorder = (
+      await readWorkspacePeople(deps.db, grant.workspaceId, [recording.ownerSubjectId])
+    ).get(recording.ownerSubjectId);
     const versions = (
       await listRecordingTranscriptVersions(deps.db, { ...who, recordingId: recording.id })
     ).filter((version) => version.state === "complete");
@@ -607,12 +990,14 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return {
       id: recording.id,
       title: recording.title,
+      named: recordingTitleSourceIsChosen(recording.titleSource),
       startedAt: recording.startedAt,
       duration: formatMeetingTimestamp(recording.durationMilliseconds),
       status: meetingStatus(recording),
       visibility: recording.visibility === "private" ? "only_me" : "workspace",
       ...(recordedIn ? { recordedIn } : {}),
-      ...(owner ? { recordedBy: owner.name ?? owner.email } : {}),
+      ...recordedByFields(recorder),
+      recordedByYou: recording.ownerSubjectId === who.subjectId,
       speakers: speakers.map((speaker) => ({
         label: speaker.label,
         name: speaker.name,
@@ -633,6 +1018,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       notes: written
         ? { revision: written.revision, text: noteText(written) }
         : { revision: 0, text: null },
+      link: meetingLink(recording.id),
     };
   }
 }
@@ -674,4 +1060,19 @@ function renderWithin(
   }
   text = joinTurns(kept).map(renderLine).join("\n");
   return { text, lastKey, truncated: false };
+}
+
+/**
+ * Who recorded a meeting: their name, when known, and next to it their person
+ * id, which notify_user and other tools that take a person accept.
+ */
+function recordedByFields(recorder: WorkspacePerson | undefined): {
+  recordedBy?: string;
+  recordedById?: string;
+} {
+  if (!recorder) return {};
+  return {
+    ...(recorder.name ? { recordedBy: recorder.name } : {}),
+    recordedById: recorder.personId,
+  };
 }

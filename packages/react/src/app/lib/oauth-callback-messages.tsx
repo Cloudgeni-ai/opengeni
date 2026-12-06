@@ -27,11 +27,17 @@ export function oauthCallbackReasonMessage(reason: string | null): string | null
       return "This account is already connected. Reconnect the existing account in connection settings.";
     case "account_identity_unavailable":
       return "We couldn't confirm which account this is, so another connection can't be added safely. Reconnect the existing connection in settings, then try again.";
+    case "account_limit_one":
+      return "This service doesn't tell us which account you signed in with, so you can connect one account. Disconnect it to use a different one.";
+    case "account_reconnect_required":
+      return "Reconnect your existing account once, then add another.";
     case "access_denied":
     case "provider_denied":
       return `You cancelled at the provider, so nothing was connected.${RETRY}`;
     case "provider_error":
       return `The provider didn't approve the connection.${RETRY}`;
+    case "admin_consent_required":
+      return "Your organization's administrator needs to approve this app first. Open the connection again to get the approval link to send them.";
     case "missing_code":
       return `The provider didn't finish authorization.${RETRY}`;
     case "state_expired":
@@ -39,6 +45,8 @@ export function oauthCallbackReasonMessage(reason: string | null): string | null
     case "state_invalid":
     case "state_replayed":
       return `${STALE_LINK}${RETRY}`;
+    case "browser_mismatch":
+      return "This connection was started by someone else, or this browser is signed in to Opengeni as a different person, so nothing was connected. Sign in as yourself and connect again.";
     default:
       return null;
   }

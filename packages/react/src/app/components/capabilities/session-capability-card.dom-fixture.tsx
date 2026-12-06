@@ -3,10 +3,12 @@ import { t } from "../../lib/console-text";
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, StrictMode } from "react";
+import { readFileSync } from "node:fs";
+import { configureContentHosting } from "../../../lib/content-hosting";
 
 import { CapabilityCatalogItem } from "@opengeni/contracts";
 import type { AuthNeededItem } from "../../../timeline";
-import type { Session, UpdateSessionToolPolicyRequest } from "@opengeni/sdk";
+import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@opengeni/sdk";
 
 const catalogItem = CapabilityCatalogItem.parse({
   id: "example",
@@ -81,13 +83,16 @@ const context = {
       ],
     }),
     createCapability: mock(
-      async (_workspaceId: string, input: { name: string; endpointUrl: string }) => {
+      async (
+        _workspaceId: string,
+        input: { name: string; endpointUrl?: string; connectInputs?: Record<string, string> },
+      ) => {
         createdCatalogItem = CapabilityCatalogItem.parse({
           id: "mcp:reviewed",
           kind: "mcp",
           source: "manual",
           name: input.name,
-          endpointUrl: input.endpointUrl,
+          endpointUrl: input.endpointUrl ?? "https://contoso.crm4.dynamics.com/api/mcp",
           runtime: { available: true, mcpServerId: "reviewed" },
         });
         return createdCatalogItem;
@@ -100,6 +105,7 @@ const context = {
       }> => ({ kind: "none" }),
     ),
     listConnections: async () => connections,
+    listOwnConnectionAccounts: async () => connections,
     listSocialConnections: async () => [],
     listSlackInstallationBindings: async () => [],
     listIntegrationDefinitions: async () => ({ definitions: [] }),
@@ -284,8 +290,172 @@ function button(container: HTMLElement, label: string) {
   if (!result) throw new Error(`Missing ${label}: ${container.textContent}`);
   return result;
 }
+/** A finished card says one status, "Connected", with its check on that line. */
+function expectConnected(container: HTMLElement) {
+  const card = container.querySelector('[data-state="complete"]');
+  expect(card).not.toBeNull();
+  const status = card!.querySelector('[role="status"]');
+  expect(status?.textContent).toBe("Connected");
+  expect(status?.querySelector("svg")).not.toBeNull();
+  // The header is the logo and the name: no check or kind pill beside them.
+  const header = card!.querySelector(".og-session-capability-header");
+  expect(header?.querySelector("svg")).toBeNull();
+  expect(header?.querySelector(".og-session-capability-type")).toBeNull();
+  expect(card!.textContent).not.toContain("Available in this conversation");
+}
 
 describe("conversation connection card", () => {
+  // The committed catalog overlay names a registry row; the card must show that
+  // name, its vendored mark and "Connect <name>", never the raw provider domain.
+  const searchConsoleIdentity = (
+    JSON.parse(
+      readFileSync(new URL("../../../../../../data/catalog/curated.json", import.meta.url), "utf8"),
+    ) as { identities?: Array<{ mcpUrl: string; name?: string }> }
+  ).identities?.find((entry) => entry.mcpUrl === "https://searchconsole.googleapis.com/mcp");
+  const registryRow = (name: string, logoAssetPath: string | null) =>
+    CapabilityCatalogItem.parse({
+      id: "mcp:integrations-sh:searchconsole-googleapis-com-3e3dfe26964c",
+      kind: "mcp",
+      source: "registry",
+      name,
+      providerDomain: "searchconsole.googleapis.com",
+      mcpUrl: "https://searchconsole.googleapis.com/mcp",
+      authKind: "none",
+      logoAssetPath,
+      metadata: {
+        logoSource: logoAssetPath ? "vendored" : "generic_monogram",
+        originalLogoUrl: null,
+      },
+    });
+  const registryNotice = (name: string) =>
+    ({
+      ...item,
+      providerDomain: "searchconsole.googleapis.com",
+      capability: {
+        ...item.capability!,
+        id: "mcp:integrations-sh:searchconsole-googleapis-com-3e3dfe26964c",
+        name,
+        action: "connect",
+        rationale: "Enable the available Search Console integration.",
+      },
+    }) as AuthNeededItem;
+
+  test("a registry row shows the service's reviewed name, its mark and Connect <name>", async () => {
+    expect(searchConsoleIdentity?.name).toBe("Google Search Console");
+    const name = searchConsoleIdentity!.name!;
+    const logoPath = "catalog-assets/searchconsole.googleapis.com/3e3dfe26964c.svg";
+    const catalogRow = registryRow(name, logoPath);
+    // Served through the API's catalog-asset route; a data URL keeps the test DOM from fetching.
+    const assetUrl = context.client.catalogAssetUrl;
+    const served =
+      "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
+    context.client.catalogAssetUrl = (path: string) => (path === logoPath ? served : path);
+    // The agent's request may still carry the raw domain; the live catalog wins.
+    const h = await render(
+      false,
+      catalogRow,
+      catalogRow,
+      false,
+      "workspace",
+      registryNotice("searchconsole.googleapis.com"),
+    );
+    try {
+      const card = h.host.querySelector(".og-session-capability-identity");
+      expect(card?.querySelector("h3")?.textContent).toBe("Google Search Console");
+      expect(card?.querySelector("span")?.textContent).toBe(
+        "MCP server · searchconsole.googleapis.com",
+      );
+      expect(h.host.querySelector(".og-session-capability-logo img")?.getAttribute("src")).toBe(
+        served,
+      );
+      expect(button(h.host, "Connect Google Search Console")).toBeDefined();
+      expect(h.host.textContent).not.toContain("Connect searchconsole.googleapis.com");
+    } finally {
+      context.client.catalogAssetUrl = assetUrl;
+      await h.close();
+    }
+  });
+
+  // Site icons load only through the page's image proxy, as the web app
+  // configures it. A data URL proxy keeps the test DOM from fetching.
+  const proxy = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+  const proxied = (url: string) => `${proxy}?url=${encodeURIComponent(url)}`;
+  const withImageProxy = async (run: () => Promise<void>) => {
+    configureContentHosting({ imageProxy: { url: proxy, directOrigins: [] } });
+    try {
+      await run();
+    } finally {
+      configureContentHosting({});
+    }
+  };
+
+  test("a row still titled by its domain says it once and shows its site icon before a monogram", () =>
+    withImageProxy(async () => {
+      const catalogRow = registryRow("searchconsole.googleapis.com", null);
+      const h = await render(
+        false,
+        catalogRow,
+        catalogRow,
+        false,
+        "workspace",
+        registryNotice(catalogRow.name),
+      );
+      try {
+        const card = h.host.querySelector(".og-session-capability-identity");
+        expect(card?.querySelector("h3")?.textContent).toBe("searchconsole.googleapis.com");
+        // The domain is the name, so the line under it carries only the kind.
+        expect(card?.querySelector("span")?.textContent).toBe("MCP server");
+        // No catalog logo: the service's own site icon, then the monogram if it fails.
+        const image = h.host.querySelector(".og-session-capability-logo img");
+        expect(image?.getAttribute("src")).toBe(
+          proxied("https://searchconsole.googleapis.com/favicon.ico"),
+        );
+        expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
+        await act(async () => image!.dispatchEvent(new Event("error")));
+        expect(h.host.querySelector(".og-session-capability-logo img")).toBeNull();
+        expect(h.host.querySelector(".og-session-capability-logo")?.textContent).toBe("SE");
+      } finally {
+        await h.close();
+      }
+    }));
+
+  test("a server someone added by hand shows its service's logo, not its initials", () =>
+    withImageProxy(async () => {
+      // As ElevenLabs' hosted MCP is added: no catalog logo and no provider domain,
+      // only its server address; the chat request names just the API host.
+      const added = CapabilityCatalogItem.parse({
+        id: "mcp:elevenlabs-1a1lcxl",
+        kind: "mcp",
+        source: "manual",
+        name: "ElevenLabs",
+        endpointUrl: "https://api.elevenlabs.io/mcp",
+        authKind: "api_key",
+        runtime: { available: true, mcpServerId: "elevenlabs" },
+      });
+      const h = await render(false, added, added, false, "workspace", {
+        ...item,
+        providerDomain: "api.elevenlabs.io",
+        capability: { ...item.capability!, id: added.id, name: "ElevenLabs" },
+      } as AuthNeededItem);
+      try {
+        const mark = h.host.querySelector(".og-session-capability-logo");
+        expect(mark?.getAttribute("data-mark")).toBe("image");
+        expect(mark?.querySelector("img")?.getAttribute("src")).toBe(
+          proxied("https://elevenlabs.io/favicon.ico"),
+        );
+        expect(mark?.textContent).not.toBe("EL");
+        // Its kind shares the quiet line under the name, never a pill in the corner.
+        const identity = h.host.querySelector(".og-session-capability-identity");
+        expect(identity?.querySelector("span")?.textContent).toBe("MCP server");
+        expect(h.host.querySelector(".og-session-capability-type")).toBeNull();
+        // The note says what happens next; the card already says you choose access.
+        expect(h.host.textContent).toContain("You choose what to authorize");
+        expect(h.host.textContent).not.toContain("Review access before signing in");
+      } finally {
+        await h.close();
+      }
+    }));
+
   test("1Password setup preserves the chat and links to this workspace's protected form", async () => {
     const onePassword = CapabilityCatalogItem.parse({
       id: "api:1password",
@@ -526,9 +696,12 @@ describe("conversation connection card", () => {
       expect(h.host.querySelector('[data-state="setup"]')).not.toBeNull();
       expect(h.container.textContent).toContain("Server URL");
       expect(button(h.container, "Add MCP server").disabled).toBe(true);
-      expect(h.container.textContent).toContain("A workspace admin needs to add this server");
+      expect(h.container.textContent).toContain(
+        "Someone who can add connections here needs to add this server",
+      );
+      // A member (connections:write) adds it; no admin permission is needed.
       context.accessContext.workspaceGrants = [
-        { workspaceId: "workspace", permissions: ["capabilities:manage", "connections:read"] },
+        { workspaceId: "workspace", permissions: ["connections:write", "connections:read"] },
       ];
       await h.rerender("workspace");
       expect(button(h.container, "Add MCP server").disabled).toBe(false);
@@ -545,6 +718,100 @@ describe("conversation connection card", () => {
       expect(document.activeElement).toBe(button(h.container, "Connect Internal Tools"));
       await act(async () => button(h.container, "Connect Internal Tools").click());
       expect(h.container.textContent).toContain("Add to workspace");
+    } finally {
+      context.accessContext.workspaceGrants = [
+        { workspaceId: "workspace", permissions: ["connections:read"] },
+      ];
+      createdCatalogItem = null;
+      await h.close();
+    }
+  });
+
+  test("a card with connect-time inputs asks for them in one field and adds that connection", async () => {
+    createdCatalogItem = null;
+    context.client.createCapability.mockClear();
+    const inputsNotice = (value?: string) =>
+      ({
+        ...item,
+        id: `inputs-notice-${value ?? "empty"}`,
+        providerDomain: "dynamics.com",
+        capability: {
+          id: "api:microsoft-dynamics",
+          name: "Microsoft Dynamics",
+          kind: "api",
+          source: "built_in",
+          action: "connect",
+          rationale: "Connect Microsoft Dynamics so the agent can use it for this task.",
+          requiredVariables: [],
+          inputs: [
+            {
+              id: "endpointUrl",
+              label: "Environment address",
+              placeholder: "https://contoso.crm4.dynamics.com",
+              ...(value ? { value } : {}),
+            },
+          ],
+        },
+      }) as AuthNeededItem;
+    // Without permission to add connections: say who can, and ask for nothing.
+    const viewer = await render(
+      false,
+      catalogItem,
+      catalogItem,
+      false,
+      "workspace",
+      inputsNotice("contoso.crm4.dynamics.com"),
+    );
+    try {
+      expect(viewer.host.textContent).toContain("Ask a workspace admin to add Microsoft Dynamics");
+      expect(viewer.host.querySelector("input")).toBeNull();
+    } finally {
+      await viewer.close();
+    }
+    context.accessContext.workspaceGrants = [
+      { workspaceId: "workspace", permissions: ["connections:write", "connections:read"] },
+    ];
+    const empty = await render(false, catalogItem, catalogItem, false, "workspace", inputsNotice());
+    try {
+      // One field and one action, which waits for a value.
+      expect(empty.host.querySelectorAll("input")).toHaveLength(1);
+      expect(empty.host.querySelector("input")!.placeholder).toBe(
+        "https://contoso.crm4.dynamics.com",
+      );
+      expect(empty.host.querySelectorAll("button")).toHaveLength(1);
+      expect(button(empty.host, "Connect").disabled).toBe(true);
+    } finally {
+      await empty.close();
+    }
+    const h = await render(
+      false,
+      catalogItem,
+      catalogItem,
+      false,
+      "workspace",
+      inputsNotice("contoso.crm4.dynamics.com/main.aspx"),
+    );
+    try {
+      expect(h.host.textContent).toContain("Environment address");
+      expect(h.host.querySelector("input")!.value).toBe("contoso.crm4.dynamics.com/main.aspx");
+      // A refusal is shown on the card, and nothing else changes.
+      context.client.createCapability.mockImplementationOnce(async () => {
+        throw new Error("That isn't a Dynamics environment address.");
+      });
+      await act(async () => button(h.host, "Connect").click());
+      expect(h.host.querySelector('[role="alert"]')).not.toBeNull();
+      expect(h.host.querySelector("input")).not.toBeNull();
+      await act(async () => button(h.host, "Connect").click());
+      expect(context.client.createCapability).toHaveBeenLastCalledWith("workspace", {
+        kind: "mcp",
+        source: "manual",
+        name: "Microsoft Dynamics",
+        connectFor: "api:microsoft-dynamics",
+        connectInputs: { endpointUrl: "contoso.crm4.dynamics.com/main.aspx" },
+      });
+      // The added environment's own card follows.
+      expect(h.host.textContent).toContain("Connect Microsoft Dynamics");
+      expect(h.host.querySelector("input")).toBeNull();
     } finally {
       context.accessContext.workspaceGrants = [
         { workspaceId: "workspace", permissions: ["connections:read"] },
@@ -583,7 +850,7 @@ describe("conversation connection card", () => {
     try {
       await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(h.host.textContent).toContain("Connect Internal Tools");
-      expect(h.host.textContent).not.toContain("A workspace admin needs to add this server");
+      expect(h.host.textContent).not.toContain("needs to add this server");
       expect(context.client.createCapability).not.toHaveBeenCalled();
     } finally {
       createdCatalogItem = null;
@@ -895,7 +1162,7 @@ describe("conversation connection card", () => {
     );
     expect(createConnection).toHaveBeenCalledTimes(1);
     expect(enableCapability).toHaveBeenCalledTimes(1);
-    expect(h.container.textContent).toContain("Connected · Available in this conversation");
+    expectConnected(h.container);
     expect(h.container.querySelector('[data-state="complete"]')).not.toBeNull();
     expect(continueAfterCapabilitySetup.mock.calls).toEqual([
       ["workspace", "session", { capabilityId: "example" }],
@@ -919,7 +1186,7 @@ describe("conversation connection card", () => {
         expect(add.disabled).toBe(false);
         await act(async () => add.click());
         expect(createConnection).not.toHaveBeenCalled();
-        expect(h.container.textContent).toContain("Connected · Available in this conversation");
+        expectConnected(h.container);
         expect(continueAfterCapabilitySetup).toHaveBeenCalledTimes(1);
       } finally {
         await h.close();
@@ -955,7 +1222,7 @@ describe("conversation connection card", () => {
     await submit();
     expect(createConnection).toHaveBeenCalledTimes(1);
     expect(updateConnection).toHaveBeenCalledTimes(1);
-    expect(h.container.textContent).toContain("Connected · Available in this conversation");
+    expectConnected(h.container);
     expect(continueAfterCapabilitySetup).toHaveBeenCalledTimes(1);
     await h.close();
   });

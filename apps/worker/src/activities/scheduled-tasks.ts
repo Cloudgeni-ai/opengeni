@@ -1,19 +1,21 @@
 import {
-  GOOGLE_DRIVE_NATIVE_RETIRED_REASON,
-  isRetiredNativeGoogleDriveTask,
-} from "@opengeni/contracts/google-drive-native-retirement";
-import { getScheduledTaskClaudeProviderAccountAuthoritySnapshot } from "@opengeni/db";
+  getAgent,
+  getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
+  readScheduledTaskBillingOrigin,
+  canonicalSecretPermissions,
+  readScheduledTaskScheduleSpec,
+  reserveScheduledTaskStartSlot,
+  scheduledTaskStartDelayCapMs,
+} from "@opengeni/db";
 import { retryScheduledTaskAdmission } from "./scheduled-task-admission";
+import { commentOnRefusedPullRequests } from "../scheduled-refusal-pr-comments";
 import { scheduledTaskSessionTitle } from "./scheduled-task-title";
 export { scheduledTaskSessionTitle } from "./scheduled-task-title";
-import {
-  ATLASSIAN_NATIVE_RETIRED_REASON,
-  isRetiredNativeAtlassianTask,
-} from "@opengeni/contracts/atlassian-native-retirement";
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
   AUTOMATIC_SESSION_TITLE_FALLBACK,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  FIRST_PARTY_MCP_TOOL_CAPABILITIES,
   OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
   OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
   OPENGENI_SLACK_BOT_SESSION_METADATA_KEY,
@@ -24,12 +26,15 @@ import {
   ScheduledTaskRunAcceptedExecution,
   SessionAgentAccess,
   SessionMemoryScope,
+  SessionSkills,
   metadataWithTurnExecutionPolicyV1,
   mergeResourceRefs,
   resolveWorkspaceSessionToolDefaults,
   scheduledOccurrencePayloadUtf8Bytes,
+  scheduledTaskRunUnattendedSetting,
   stableJson,
   TurnExecutionPolicyV1,
+  withSessionUnattendedMetadata,
   type McpConnectionAccountSelection,
   type ScheduledTask,
   type ScheduledTaskDegradedAccount,
@@ -38,6 +43,9 @@ import {
   type SessionSystemUpdatePayload,
   type ToolRef,
   type TurnInitiator,
+  SESSION_INSTRUCTIONS_MAX_CHARACTERS,
+  AGENT_INSTRUCTIONS_MAX_CHARACTERS,
+  type FirstPartyMcpToolName,
 } from "@opengeni/contracts";
 import {
   openGeniSlackBotMetadata,
@@ -55,6 +63,7 @@ import {
   scheduledTaskRunTools,
   settingsWithEnabledCapabilityMcpServers,
   settingsWithSessionMcpServerMetadata,
+  withSameRequestSessionMcpServerTools,
   swapActiveSandbox,
   applySessionAgentConfigWriteThrough,
   newSessionKnowledgeSearchTools,
@@ -66,14 +75,23 @@ import {
   type ProductUsageMetricsSink,
 } from "@opengeni/core";
 import {
+  getSessionEvent,
+  getSlackInteractionForSession,
+  reopenSlackInteractionDeliveryAfter,
   appendSessionEvents,
   addSessionSystemUpdateWithSourceMutation,
   getEventOccurrenceForScheduledTaskRun,
+  eventProducerOwnerOnly,
+  scheduledTaskRunOwnerOnly,
   bindScheduledTaskRunSessionInTransaction,
   checkSessionUsageLimitAdmission,
   createScheduledTaskRun,
+  enqueueAppSyncRun,
   recordScheduledTaskAdmissionFailure,
   recordScheduledTaskAdmissionRefusal,
+  reviewScheduledTaskBlockers,
+  SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+  WorkspaceNotFoundError,
   type ScheduledTaskAdmissionRefusalReason,
   createSession,
   createSessionWithIdempotencyKeyResult,
@@ -92,6 +110,7 @@ import {
   getEnrollment,
   getSandbox,
   getSessionAuthorityEpoch,
+  getSessionVisibility,
   issueSelfUserResourceGrant,
   listSelfUserResourceAuthorities,
   getRig,
@@ -105,6 +124,7 @@ import {
   materializeScheduledTaskReusableSessionFromRun,
   listInstalledApiIntegrationServerIdsForDelegations,
   isWorkspaceAgentActivityPaused,
+  scheduledTaskPreviousRunSessionBusy,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   recordUsageEvent,
@@ -112,6 +132,7 @@ import {
   requireSession,
   requireWorkspace,
   settleScheduledTaskRunInTransaction,
+  SessionAgentNotFoundError,
   SessionSpawnDeniedDbError,
   updateSessionTitleWithEvent,
   upsertScheduledSessionGoalForRun,
@@ -125,6 +146,8 @@ import {
   resolveFirstPartyMcpToolPolicy,
   resolveTurnExecutionPolicyV1,
   TurnExecutionPolicyModelUnavailableError,
+  sandboxBackendServed,
+  unservedSandboxBackendMessage,
 } from "@opengeni/config";
 import { Context } from "@temporalio/activity";
 import { createHash } from "node:crypto";
@@ -134,7 +157,23 @@ import {
   workflowIdForSession,
 } from "./common";
 import { withFirstPartyTools } from "./goals";
-import { agentRunAdmissionDenial } from "@opengeni/core";
+import {
+  AGENT_LIST_CHATS_TOOL,
+  agentListChatsToolAvailable,
+  agentListChatsToolPermitted,
+  agentMemoryAccess,
+  agentMemoryGuidance,
+  agentRunAdmissionDenial,
+  fundedBillingOrigin,
+} from "@opengeni/core";
+import {
+  attachScheduledEventRepositories,
+  attachesEventRepositories,
+  eventRepositoryLookup,
+  scheduledEventRepositoryResources,
+  sessionResourcesMatchEventRun,
+  githubEventRepositories,
+} from "../scheduled-event-repositories";
 import {
   scheduledAlertOccurrenceIdentity,
   scheduledAlertResponderSessionCreateIdempotencyKey,
@@ -154,6 +193,23 @@ import type {
   WakeSessionWorkflowSignal,
 } from "./types";
 import type { Database } from "@opengeni/db";
+import type { CreateSessionMcpServerInput } from "@opengeni/db";
+import type { ScheduledTaskAgentConfig } from "@opengeni/contracts";
+
+const KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR = "knowledge_source_sync_retired";
+
+/**
+ * The unattended setting for a chat this task starts: nobody answers during a
+ * scheduled or event-triggered run unless the task says otherwise.
+ * Creating the chat with an unattended setting also freezes that it started
+ * unattended, so its instructions and tools say so from the first turn and
+ * never change; the setting alone can later change, and only call-time
+ * behaviour follows it.
+ */
+function unattendedSettingFor(config: ScheduledTask["agentConfig"]) {
+  const unattendedSetting = scheduledTaskRunUnattendedSetting(config);
+  return unattendedSetting ? { unattendedSetting } : {};
+}
 
 type ScheduledTemporalActivityIdentity = {
   namespace: string;
@@ -408,6 +464,23 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         triggerType: input.triggerType,
         producerKey: stableProducerKey,
       });
+      if (priorRun?.error === SCHEDULED_TASK_DISPATCH_EXHAUSTED) {
+        return scheduledRunTerminalResult(priorRun.error);
+      }
+      // An App data sync runs no model: the run is queued for the API's
+      // executor, which calls the tool and writes the App's data.
+      if (priorRun?.actionKind === "app_sync") {
+        if (priorRun.status === "queued" || priorRun.status === "dispatched") {
+          await enqueueAppSyncRun(db, {
+            accountId: priorRun.accountId,
+            workspaceId: priorRun.workspaceId,
+            taskId: priorRun.taskId,
+            runId: priorRun.id,
+          });
+          return { action: "handed_off", runId: priorRun.id };
+        }
+        return scheduledRunTerminalResult(priorRun.error);
+      }
       if (priorRun?.actionKind === "agent_turn") {
         if (priorRun.admissionDiagnostic || priorRun.admissionRefusal) {
           return scheduledAdmissionRefusalResult(priorRun);
@@ -426,26 +499,20 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           }
           throw new Error("scheduled agent run is missing accepted execution truth");
         }
+        // A queued run accepted for a Knowledge source sync schedule (removed)
+        // settles failed once instead of recovering a session.
         if (
           priorRun.status === "queued" &&
-          isRetiredNativeGoogleDriveTask(acceptedExecution.task)
+          (acceptedExecution.task.action.kind !== "agent_turn" ||
+            acceptedExecution.task.agentConfig.knowledgeSource)
         ) {
           await markScheduledTaskRunFailedIfQueued(
             db,
             priorRun.workspaceId,
             priorRun.id,
-            GOOGLE_DRIVE_NATIVE_RETIRED_REASON,
+            KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR,
           );
-          return scheduledRunTerminalResult(GOOGLE_DRIVE_NATIVE_RETIRED_REASON);
-        }
-        if (priorRun.status === "queued" && isRetiredNativeAtlassianTask(acceptedExecution.task)) {
-          await markScheduledTaskRunFailedIfQueued(
-            db,
-            priorRun.workspaceId,
-            priorRun.id,
-            ATLASSIAN_NATIVE_RETIRED_REASON,
-          );
-          return scheduledRunTerminalResult(ATLASSIAN_NATIVE_RETIRED_REASON);
+          return scheduledRunTerminalResult(KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR);
         }
         await recordScheduledTaskFiredUsage(db, acceptedExecution, priorRun);
         if (priorRun.status === "dispatched") {
@@ -515,18 +582,35 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (!task) {
         return { action: "deleted" };
       }
-      if (isRetiredNativeGoogleDriveTask(task))
-        return { action: "blocked", reason: GOOGLE_DRIVE_NATIVE_RETIRED_REASON };
-      if (isRetiredNativeAtlassianTask(task))
-        return { action: "blocked", reason: ATLASSIAN_NATIVE_RETIRED_REASON };
-      if (task.action.kind !== "agent_turn") {
-        return { action: "blocked", reason: "legacy_source_schedule_requires_migration" };
+      if (task.action.kind === "app_sync") {
+        if (task.status !== "active") {
+          return { action: "blocked", reason: "scheduled_task_paused" };
+        }
+        const run = await createScheduledTaskRun(db, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          triggerType: input.triggerType,
+          producerKey: stableProducerKey,
+        });
+        if (run.status === "queued" || run.status === "dispatched") {
+          await enqueueAppSyncRun(db, {
+            accountId: run.accountId,
+            workspaceId: run.workspaceId,
+            taskId: run.taskId,
+            runId: run.id,
+          });
+          return { action: "handed_off", runId: run.id };
+        }
+        return scheduledRunTerminalResult(run.error);
+      }
+      // Schedules only run agent turns. A Knowledge source sync task can only
+      // be a stray row from a release before its removal; it never runs and
+      // never starts a chat.
+      if (task.action.kind !== "agent_turn" || task.agentConfig.knowledgeSource) {
+        return { action: "blocked", reason: "scheduled_execution_unrepresentable" };
       }
       if (task.status !== "active") {
         return { action: "blocked", reason: "scheduled_task_paused" };
-      }
-      if (task.agentConfig.knowledgeSource && knowledgeSourceSyncEffectivelyPaused(task)) {
-        return { action: "blocked", reason: "knowledge_source_paused" };
       }
       const structuredAlertOccurrence = scheduledAlertOccurrenceIdentity({
         workspaceId: task.workspaceId,
@@ -564,9 +648,8 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       });
       const taskAuthoritySubjectId = task.ownerSubjectId;
       // Every pre-admission refusal below is recorded as a visible run receipt
-      // under this producer identity instead of throwing (a thrown activity is
-      // retried to exhaustion and leaves no run) or returning a bare blocked
-      // result (the occurrence silently disappears). Terminal refusals are
+      // under this producer identity instead of throwing (which unnecessarily
+      // retries dispatch) or returning a bare blocked result. Terminal refusals are
       // deterministic for this task revision and digest; transient ones
       // (`retryable`) are skipped and a later occurrence is admitted normally.
       // Redelivery replays the same receipt, so no occurrence gets two runs.
@@ -628,6 +711,28 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             taskAuthoritySubjectId,
           )
         : null;
+      // An event only the owner may see (their private meeting or chat, from
+      // their "This workspace" source) runs in an Only me chat of the owner,
+      // whatever the automation's visibility, like the meeting's own notes
+      // chat. A new chat is created Only me; an automation that continues a
+      // chat shared with the workspace skips it instead of posting it there.
+      const ownerOnlyRun =
+        input.triggerType === "event" &&
+        (await eventProducerOwnerOnly(db, task.workspaceId, stableProducerKey));
+      const onlyMeRunChat = task.visibility === "private" || ownerOnlyRun;
+      if (
+        ownerOnlyRun &&
+        (acceptedTargetSessionId
+          ? targetSessionExecutionBase !== null &&
+            targetSessionExecutionBase.visibility !== "user_private"
+          : task.runMode !== "new_session_per_run" && task.visibility !== "private")
+      ) {
+        return await refuseAdmission(
+          "owner_only_event",
+          true,
+          "an event only the automation's owner may see cannot run in a chat shared with the workspace",
+        );
+      }
       const settings = await settingsForTask(task, targetSessionExecutionBase?.model);
       // A task that names no model resolves the new-chat default at each fresh
       // occurrence (saved workspace default, then a usable connected
@@ -695,10 +800,53 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // accepted execution so retries and recovery never resolve again.
       let resolvedAgentConfig: ResolvedAgentConfig | null = null;
       let resolvedAgentInstructions: string | undefined;
+      // Built-in tools an agent's run gets on top of the defaults it follows
+      // (its Memory's `slack_agent_chats`), kept on the chat like an app
+      // chat's additions.
+      let agentFirstPartyAdditions: FirstPartyMcpToolName[] = [];
+      // A task saved before the secret permission names were unified may still
+      // hold their retired aliases. The chat a run creates stores the canonical
+      // names, so the accepted run must name the same set or the database
+      // refuses the chat as an authority change.
+      const firstPartyMcpPermissions = creatorPolicy?.firstPartyMcpPermissions
+        ? canonicalSecretPermissions(creatorPolicy.firstPartyMcpPermissions)
+        : [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS];
       const generatedTarget =
         task.runMode === "new_session_per_run" ||
         (task.runMode === "reusable_session" && task.reusableSessionId === null);
+      // A generated run creates its session on the task's explicit backend.
+      // Refuse one this deployment does not serve (a schedule saved before the
+      // create-time check, or a deployment whose configuration changed) instead
+      // of building that provider on the worker; the task must be edited.
+      if (
+        generatedTarget &&
+        task.agentConfig.sandboxBackend !== undefined &&
+        !sandboxBackendServed(settings, task.agentConfig.sandboxBackend)
+      ) {
+        return await refuseAdmission(
+          "machine_target_unavailable",
+          false,
+          unservedSandboxBackendMessage(settings, task.agentConfig.sandboxBackend),
+        );
+      }
       if (generatedTarget) {
+        // An agent's run is a chat with that agent: its Memory guidance and
+        // tools are part of what the run accepts, which the database checks
+        // the run's chat against when the run binds it.
+        const runAgent = task.agentConfig.agentId
+          ? await getAgent(
+              db,
+              { accountId: task.accountId, workspaceId: task.workspaceId },
+              task.agentConfig.agentId,
+            )
+          : null;
+        const runMemoryAccess = runAgent?.memoryEnabled
+          ? agentMemoryAccess(runAgent, {
+              private: onlyMeRunChat,
+              ownerSubjectId: task.ownerSubjectId,
+              memoryOff: false,
+            })
+          : null;
         try {
           const agentResolution = resolveSessionAgentConfigForCreate({
             settings,
@@ -710,7 +858,23 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             goal: task.agentConfig.goal !== undefined,
           });
           resolvedAgentConfig = agentResolution.config;
-          resolvedAgentInstructions = agentResolution.instructions;
+          // As in an app chat with the agent, the list-chats tool joins a
+          // selection that follows the defaults, under the deployment's
+          // ceiling, when the run's permissions can admit it; an explicit
+          // creator selection stays as chosen. The agent's Can use still
+          // narrows it below. A run whose owner can't be reached keeps an
+          // exact list instead of following the defaults (see
+          // `unreachableHuman`); the tool is in that list under the same
+          // ceiling and narrowing, since listing chats notifies nobody.
+          if (
+            runMemoryAccess?.listChats &&
+            !creatorPolicy?.firstPartyMcpTools &&
+            resolveFirstPartyMcpToolPolicy(settings).allowed.includes(AGENT_LIST_CHATS_TOOL) &&
+            agentListChatsToolPermitted(firstPartyMcpPermissions)
+          ) {
+            agentFirstPartyAdditions = [AGENT_LIST_CHATS_TOOL];
+            firstPartyMcpTools = [...new Set([...firstPartyMcpTools, AGENT_LIST_CHATS_TOOL])];
+          }
           const written = applySessionAgentConfigWriteThrough({
             config: resolvedAgentConfig,
             firstPartyMcpTools,
@@ -725,6 +889,18 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             firstPartyMcpTools,
             settings.mcpServers,
           );
+          // The guidance names the list-chats tool only when the chat has it.
+          resolvedAgentInstructions = runMemoryAccess
+            ? scheduledAgentRunInstructions(
+                agentResolution.instructions,
+                agentMemoryGuidance(runMemoryAccess, {
+                  listChatsTool: agentListChatsToolAvailable(
+                    firstPartyMcpTools,
+                    firstPartyMcpPermissions,
+                  ),
+                }),
+              )
+            : agentResolution.instructions;
         } catch (error) {
           const status =
             error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
@@ -736,9 +912,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           );
         }
       }
-      const firstPartyMcpPermissions = creatorPolicy?.firstPartyMcpPermissions
-        ? [...creatorPolicy.firstPartyMcpPermissions]
-        : [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS];
       // A fresh occurrence resolves the immutable owner's current accounts.
       // Retry/recovery above uses the already accepted occurrence snapshot.
       const connectionSettings = await settingsWithEnabledCapabilityMcpServers(
@@ -906,10 +1079,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
           );
         }
-        // A personal machine runs only its owner's Only me schedule. The scoped
-        // lookup returns a personal machine to its owner alone, and every attempt
-        // re-proves the owner's membership, workspace access and grant in the
-        // database before the machine is used.
+        // A personal machine runs only its owner's schedules, Only me or shared:
+        // a schedule runs as its owner. The scoped lookup returns a personal
+        // machine to its owner alone, and every attempt re-proves the owner's
+        // membership, workspace access and grant in the database before the
+        // machine is used.
         if (
           !machine ||
           machine.kind !== "selfhosted" ||
@@ -1183,6 +1357,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       }
       const causalHumanSubjectId =
         taskAuthoritySubjectId ?? xaiAuthoritySubjectId ?? claudeAuthoritySubjectId;
+      // A chat started for a task nobody owns has no person to notify or
+      // call, so it is not offered those tools. Its session keeps this exact
+      // list instead of following the defaults again at each turn.
+      const unreachableHuman = generatedTarget && !causalHumanSubjectId;
+      if (unreachableHuman)
+        firstPartyMcpTools = firstPartyMcpTools.filter(
+          (tool) => FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool] !== "notifications",
+        );
       if (
         xaiAuthoritySubjectId &&
         claudeAuthoritySubjectId &&
@@ -1193,16 +1375,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           false,
           "scheduled subscription pools have different causal humans",
         );
-      if (
-        task.agentConfig.knowledgeSource &&
-        causalHumanSubjectId !== task.agentConfig.knowledgeSource.initiatingSubjectId
-      ) {
-        return await refuseAdmission(
-          "scheduled_authority_unavailable",
-          false,
-          "Source schedule requires its connection owner's current human authorization; update the source schedule to authorize it",
-        );
-      }
       // Workspace/organization Rigs run through ordinary
       // workspace authority; only a user-owned resource needs the exact frozen
       // human, and the database admission fence re-proves the same rule for
@@ -1227,12 +1399,51 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           model: targetSessionExecution?.model ?? model,
           requestedAgentRuns: input.agentRunUsageIdempotencyKey ? 0 : 1,
           initiatingHumanSubjectId: causalHumanSubjectId,
+          // Runs are billed as whoever set the task up.
+          // An internal (legacy) account stays app even for a task it can't see.
+          billingOrigin: async () =>
+            fundedBillingOrigin(
+              task.accountId,
+              await readScheduledTaskBillingOrigin(db, {
+                accountId: task.accountId,
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+              }),
+            ),
         },
       );
       if (admissionDenial) {
+        if (admissionDenial === "account_denied") {
+          // Skipped, never failed: the task keeps its status and runs again
+          // as soon as the decision is reversed.
+          return await refuseAdmission(
+            "account_denied",
+            true,
+            "the organization is denied after a review",
+          );
+        }
+        if (admissionDenial === "subscription_api_unavailable") {
+          return await refuseAdmission(
+            "scheduled_model_unavailable",
+            false,
+            "Connected subscriptions are unavailable for API use; choose a credit-billed model.",
+          );
+        }
         // Credits and monthly limits clear on their own (top-up, new period):
         // skip this occurrence visibly; a later one is admitted normally.
-        return await refuseAdmission(admissionDenial, true, "agent run admission denied");
+        // A run receipt records API work without credits, an own key
+        // without paid credit for its fee, and an own subscription without a
+        // paid plan, as out of credits.
+        return await refuseAdmission(
+          admissionDenial === "api_credits_required" ||
+            admissionDenial === "byok_paid_credit_required" ||
+            admissionDenial === "byok_upgrade_required" ||
+            admissionDenial === "subscription_plan_required"
+            ? "insufficient_credits"
+            : admissionDenial,
+          true,
+          "agent run admission denied",
+        );
       }
       if (acceptedTargetSessionId && targetSessionExecutionBase) {
         // An occurrence that targets an existing task tree counts against
@@ -1324,22 +1535,47 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         input,
         creatorPolicy?.credentialRestriction,
       );
+      // Servers the task attaches to its chat are selected by that attach,
+      // as on session create.
+      if (generatedTarget && task.agentConfig.mcpServers?.length) {
+        taskTools = withSameRequestSessionMcpServerTools(
+          taskTools,
+          task.agentConfig.mcpServers.map((server) => ({ id: server.id, eager: server.eager })),
+        );
+      }
       const deferredEvents: Array<{
         sessionId: string;
         events: Awaited<ReturnType<typeof appendSessionEvents>>;
       }> = [];
+      // The repositories an agent's event run opens, resolved now: it asks
+      // GitHub, which must never happen inside the dispatch transaction.
+      const eventRepositoryResources = attachesEventRepositories(task, input)
+        ? await scheduledEventRepositoryResources(
+            db,
+            { workspaceId: task.workspaceId, taskId: task.id, producerKey: stableProducerKey },
+            eventRepositoryLookup(settings),
+          )
+        : [];
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
+        const generatedFirstPartyAdditions = [
+          ...new Set([
+            ...(scheduledSlackBotConnectionId(task.agentConfig)
+              ? SCHEDULED_SLACK_BOT_POSTING_TOOLS
+              : []),
+            ...agentFirstPartyAdditions,
+          ]),
+        ];
         const generatedSessionBinding = generatedTarget
           ? {
               toolPolicy: {
                 mode: "explicit" as const,
                 inheritedFromSessionId: null,
-                ...(!creatorPolicy?.firstPartyMcpTools
+                ...(!creatorPolicy?.firstPartyMcpTools && !unreachableHuman
                   ? {
                       firstPartyMode: "workspace_default" as const,
-                      ...(scheduledSlackBotConnectionId(task.agentConfig)
-                        ? { firstPartyAdditions: [...SCHEDULED_SLACK_BOT_POSTING_TOOLS] }
+                      ...(generatedFirstPartyAdditions.length
+                        ? { firstPartyAdditions: generatedFirstPartyAdditions }
                         : {}),
                     }
                   : {}),
@@ -1369,12 +1605,8 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           resolvedTools: taskTools,
           resolvedFirstPartyMcpTools: firstPartyMcpTools,
           resolvedFirstPartyMcpPermissions: firstPartyMcpPermissions,
-          ...(resolvedAgentConfig
-            ? {
-                resolvedAgentConfig,
-                ...(resolvedAgentInstructions !== undefined ? { resolvedAgentInstructions } : {}),
-              }
-            : {}),
+          ...(resolvedAgentConfig ? { resolvedAgentConfig } : {}),
+          ...(resolvedAgentInstructions !== undefined ? { resolvedAgentInstructions } : {}),
           resolvedVariableSet: null,
           resolvedRig: acceptedRig?.activeVersion
             ? {
@@ -1560,6 +1792,30 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 run: { ...run, status: "skipped" as const, error: "scheduled_workspace_paused" },
               };
             }
+            // `skip` on a new chat per run: an occurrence that finds the
+            // previous run's chat still working is skipped, like a busy chat.
+            if (
+              !run.sessionId &&
+              task.runMode === "new_session_per_run" &&
+              task.overlapPolicy === "skip" &&
+              (await scheduledTaskPreviousRunSessionBusy(dispatchDb, {
+                workspaceId: task.workspaceId,
+                taskId: task.id,
+                runId: run.id,
+              }))
+            ) {
+              await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
+                workspaceId: task.workspaceId,
+                runId: run.id,
+                sessionId: null,
+                error: "scheduled_session_not_idle",
+              });
+              return {
+                kind: "blocked" as const,
+                result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
+                run: { ...run, status: "skipped" as const, error: "scheduled_session_not_idle" },
+              };
+            }
             // RIG BINDING (M3): resolve the task's rig to its CURRENTLY-ACTIVE
             // version at FIRE time (not task-create time) and freeze that version
             // onto the new session — a task always runs the rig's latest active
@@ -1587,11 +1843,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             let sessionCreated = true;
             const taskMetadata = { ...task.agentConfig.metadata };
             delete taskMetadata[OPENGENI_SLACK_BOT_SESSION_METADATA_KEY];
+            // An agent's "Starts when": the run is a chat with that agent,
+            // with its Instructions, Memory and Can use, checked as the
+            // task's owner when the session binds.
             try {
               const sessionInput: Parameters<typeof createSession>[1] = {
                 accountId: task.accountId,
                 workspaceId: task.workspaceId,
                 initialMessage: task.agentConfig.prompt,
+                // No person answers during a run this task starts, unless it says so.
+                ...unattendedSettingFor(task.agentConfig),
                 resources: task.agentConfig.resources,
                 bundledSkillIds: task.agentConfig.bundledSkillIds,
                 tools: taskTools,
@@ -1602,9 +1863,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 ...(resolvedAgentInstructions !== undefined
                   ? { instructions: resolvedAgentInstructions }
                   : {}),
-                ...creatorSessionPolicy,
-                ...(task.agentConfig.knowledgeSource?.destination.kind === "personal" ||
-                task.visibility === "private"
+                ...(task.agentConfig.agentId
+                  ? {
+                      agent: {
+                        id: task.agentConfig.agentId,
+                        subjectId: task.ownerSubjectId,
+                      },
+                    }
+                  : {}),
+                ...scheduledGeneratedChatSettings(task.agentConfig, creatorSessionPolicy),
+                ...(onlyMeRunChat
                   ? {
                       visibility: "user_private" as const,
                       scheduledSourceRunId: run.id,
@@ -1745,6 +2013,27 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 throw new Error(
                   "scheduled alert occurrence Opengeni Slack bot binding does not match its canonical session",
                 );
+              }
+            }
+            // An agent's GitHub event run checks out the repositories its
+            // events are about, offered by the workspace's GitHub App
+            // allowlist now. The chat was admitted with exactly the task's
+            // resources; these join it before its first turn starts, as an
+            // attach does.
+            if (eventRepositoryResources.length > 0) {
+              const attached = await attachScheduledEventRepositories(
+                { db: dispatchDb, bus },
+                {
+                  workspaceId: task.workspaceId,
+                  runId: run.id,
+                  sessionId: session.id,
+                  deferPublication: deferPublications,
+                  resources: eventRepositoryResources,
+                },
+              );
+              if (attached.session) session = attached.session;
+              if (deferPublications && attached.events.length > 0) {
+                deferredEvents.push({ sessionId: session.id, events: attached.events });
               }
             }
             session = await seedScheduledGeneratedSessionRoute({
@@ -2269,9 +2558,171 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
     },
   };
   return {
-    dispatchScheduledTaskRun: (input: DispatchScheduledTaskRunInput) =>
-      retryScheduledTaskAdmission(() => activities.dispatchScheduledTaskRun(input)),
+    /**
+     * Paces an organization's scheduled starts (docs/scheduled-task-access.md,
+     * "Start pacing"): schedules due at the same instant start a couple of
+     * seconds apart instead of all opening connections and planning their
+     * first statements together. Best effort: a failure returns 0 so pacing
+     * never blocks a run.
+     */
+    reserveScheduledTaskStartSlot: async (input: {
+      accountId: string;
+      workspaceId: string;
+      taskId: string;
+    }): Promise<{ delayMs: number }> => {
+      try {
+        const { db, settings } = await services();
+        let delayMs = await reserveScheduledTaskStartSlot(db, {
+          accountId: input.accountId,
+          spacingMs: settings.scheduledTaskStartSpacingMs ?? 2_000,
+          maxDelayMs: settings.scheduledTaskStartMaxDelayMs ?? 60_000,
+        });
+        if (delayMs > 0) {
+          // Only a delayed start reads its schedule: an interval schedule is
+          // never held back for half its period or more.
+          const schedule = await readScheduledTaskScheduleSpec(db, input);
+          delayMs = Math.min(delayMs, scheduledTaskStartDelayCapMs(schedule));
+          console.info("scheduled task start paced", {
+            workspaceId: input.workspaceId,
+            taskId: input.taskId,
+            delayMs,
+          });
+        }
+        return { delayMs };
+      } catch (error) {
+        console.warn("scheduled task start pacing failed; starting now", {
+          workspaceId: input.workspaceId,
+          taskId: input.taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { delayMs: 0 };
+      }
+    },
+    recordScheduledTaskDispatchFailure: async (
+      input: Extract<DispatchScheduledTaskRunInput, { triggerType: "scheduled" | "event" }>,
+    ): Promise<void> => {
+      const { db } = await services();
+      try {
+        await recordScheduledTaskAdmissionRefusal(db, {
+          workspaceId: input.workspaceId,
+          taskId: input.taskId,
+          triggerType: input.triggerType,
+          producerKey: scheduledTaskRunProducerKey(input),
+          reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+          retryable: true,
+          onRecorded: async (tx, run, ownerSubjectId) => {
+            if (ownerSubjectId === null) return;
+            // Reuse the blocker receipt and its owner inbox notice. Commit
+            // them with the run, so a later fire or an older API reviewer
+            // cannot supersede the failure before the owner is told.
+            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review }) =>
+              review && review.state !== "clear"
+                ? { kind: "none", reviewedRunId: review.state === "notified" ? run.id : null }
+                : {
+                    kind: "block",
+                    state: "notified",
+                    reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
+                    message:
+                      "Opengeni could not start this run after several attempts. Open the automation to see the failed run.",
+                    blockedRunId: run.id,
+                    blockedSince: new Date(run.createdAt),
+                    reviewedRunId: run.id,
+                    notice: null,
+                    requireInboxNotice: true,
+                  },
+            );
+          },
+        });
+      } catch (error) {
+        // A workspace deleted while dispatch was retrying has no run history.
+        if (!(error instanceof WorkspaceNotFoundError && error.workspaceId === input.workspaceId)) {
+          throw error;
+        }
+      }
+    },
+    dispatchScheduledTaskRun: async (input: DispatchScheduledTaskRunInput) => {
+      const result = await retryScheduledTaskAdmission(() =>
+        activities.dispatchScheduledTaskRun(input),
+      );
+      // A pull request event's run that was refused before its chat started
+      // says so on the pull request (scheduled-refusal-pr-comments.ts). Best
+      // effort and not awaited: GitHub's latency never holds up dispatch.
+      if (input.triggerType === "event" && result.action === "blocked") {
+        let producerKey: string | null = null;
+        try {
+          producerKey = scheduledTaskRunProducerKey(input);
+        } catch {
+          producerKey = null;
+        }
+        if (producerKey) {
+          const key = producerKey;
+          void services()
+            .then(({ db, settings, observability }) =>
+              commentOnRefusedPullRequests(
+                {
+                  db,
+                  settings,
+                  lookup: eventRepositoryLookup(settings),
+                  warn: (message, fields) => observability.warn(message, fields),
+                },
+                { workspaceId: input.workspaceId, taskId: input.taskId, producerKey: key },
+              ),
+            )
+            .catch(() => undefined);
+        }
+      }
+      // A one-time event automation (such as a Linked panel wake) woke an
+      // existing chat that started in a Slack thread: its answer goes back to
+      // that thread. Recurring automations into the chat don't. Best effort;
+      // see docs/session-status-and-links.md.
+      if (input.triggerType === "event" && result.action === "signal") {
+        const { db, observability } = await services();
+        await reopenSlackThreadForOneTimeWake(db, {
+          ...result,
+          taskId: input.taskId,
+        }).catch((error: unknown) =>
+          observability.warn("Reopening the Slack thread for an event wake failed", {
+            sessionId: result.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      return result;
+    },
   };
+}
+
+/**
+ * Reopen the Slack thread delivery of a chat a one-time event automation just
+ * woke, from just before the wake's message, so only the woken run's answer
+ * posts there. Recurring automations into the chat leave the thread alone.
+ */
+export async function reopenSlackThreadForOneTimeWake(
+  db: Database,
+  wake: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    triggerEventId: string;
+    taskId: string;
+  },
+): Promise<"reopened" | "marked" | null> {
+  const task = await getScheduledTask(db, wake.workspaceId, wake.taskId);
+  if (!task?.events?.once) return null;
+  const interaction = await getSlackInteractionForSession(db, {
+    accountId: wake.accountId,
+    workspaceId: wake.workspaceId,
+    sessionId: wake.sessionId,
+  });
+  if (!interaction) return null;
+  const trigger = await getSessionEvent(db, wake.workspaceId, wake.triggerEventId);
+  if (!trigger || trigger.sessionId !== wake.sessionId) return null;
+  return await reopenSlackInteractionDeliveryAfter(db, {
+    id: interaction.id,
+    accountId: interaction.accountId,
+    workspaceId: interaction.workspaceId,
+    afterSequence: trigger.sequence - 1,
+  });
 }
 
 class IncidentTelemetryPreflightBlockedError extends Error {
@@ -2331,6 +2782,11 @@ function scheduledRunRecoveryTerminalError(
   }
   if (error instanceof SessionSpawnDeniedDbError) {
     return new ScheduledRunTerminalAuthorityError("scheduled_session_spawn_denied", error.message);
+  }
+  // The run's agent was deleted, or made Only me where this run is not its
+  // owner's Only me chat. Every attempt would be refused the same way.
+  if (error instanceof SessionAgentNotFoundError) {
+    return new ScheduledRunTerminalAuthorityError("scheduled_agent_unavailable", error.message);
   }
   if (error instanceof Error && error.message.startsWith("Session not found:")) {
     return new ScheduledRunTerminalAuthorityError(
@@ -2405,10 +2861,6 @@ function scheduledAdmissionRefusalResult(
 function scheduledRunTerminalResult(
   error: string | null,
 ): Extract<DispatchScheduledTaskRunResult, { action: "blocked" }> {
-  if (error === GOOGLE_DRIVE_NATIVE_RETIRED_REASON)
-    return { action: "blocked", reason: GOOGLE_DRIVE_NATIVE_RETIRED_REASON };
-  if (error === ATLASSIAN_NATIVE_RETIRED_REASON)
-    return { action: "blocked", reason: ATLASSIAN_NATIVE_RETIRED_REASON };
   if (error === "scheduled_authority_exhausted") {
     return { action: "blocked", reason: "scheduled_authority_exhausted" };
   }
@@ -2536,17 +2988,13 @@ async function recordScheduledTaskFiredUsage(
 }
 
 function personalMachineScheduleOwner(task: ScheduledTask, subjectId: string | null): boolean {
-  return (
-    task.visibility === "private" &&
-    task.ownerSubjectId !== null &&
-    task.ownerSubjectId === subjectId
-  );
+  return task.ownerSubjectId !== null && task.ownerSubjectId === subjectId;
 }
 
 /**
- * The owner and machine authority when an Only me schedule runs on its owner's
- * personal machine; null for a shared machine. Throws when a personal machine is
- * no longer usable by the owner, so the run fails closed.
+ * The owner and machine authority when a schedule runs on its owner's personal
+ * machine; null for a shared machine. Throws when a personal machine is no
+ * longer usable by the owner, so the run fails closed.
  */
 async function scheduledPersonalMachineOwner(
   db: Database,
@@ -2554,7 +3002,7 @@ async function scheduledPersonalMachineOwner(
   target: NonNullable<ScheduledTask["agentConfig"]["machineTarget"]>,
 ): Promise<{ subjectId: string; authorityId: string } | null> {
   const subjectId = task.ownerSubjectId;
-  if (task.visibility !== "private" || !subjectId) return null;
+  if (!subjectId) return null;
   const access = { accountId: task.accountId, workspaceId: task.workspaceId, subjectId };
   const machine = await getSandbox(db, access, target.targetSandboxId);
   if (machine?.scope !== "user") return null;
@@ -2662,14 +3110,21 @@ async function seedScheduledGeneratedSessionRoute(input: {
   );
   if (seeded.swapped) {
     if (personalOwner) {
-      // Saving an Only me schedule on your own machine is the consent. Each run
-      // gets a grant for exactly its own chat, so other chats keep asking.
+      // Picking your own machine on your schedule is the consent. Each run gets
+      // a grant for exactly its own chat, Only me or shared like the schedule.
+      // Other people's messages in a shared run chat still wait for the owner.
       const authorityEpoch = await getSessionAuthorityEpoch(input.db, {
         accountId: input.task.accountId,
         workspaceId: input.task.workspaceId,
         sessionId: input.session.id,
       });
       if (authorityEpoch === null) throw new Error("scheduled run chat has no authority epoch");
+      const visibility = await getSessionVisibility(
+        input.db,
+        input.task.workspaceId,
+        input.session.id,
+      );
+      if (visibility === null) throw new Error("scheduled run chat has no visibility");
       await issueSelfUserResourceGrant(input.db, {
         accountId: input.task.accountId,
         workspaceId: input.task.workspaceId,
@@ -2677,10 +3132,10 @@ async function seedScheduledGeneratedSessionRoute(input: {
         authorityId: personalOwner.authorityId,
         resourceKind: "connected_machine",
         mode: "session",
-        context: "user_private",
+        context: visibility,
         sessionId: input.session.id,
         expectedAuthorityEpoch: authorityEpoch,
-        workspaceSharedAcknowledged: false,
+        workspaceSharedAcknowledged: visibility === "workspace_shared",
       });
     }
     return await requireSession(input.db, input.task.workspaceId, input.session.id);
@@ -2760,11 +3215,37 @@ async function recoverBoundScheduledTaskDispatch(input: {
       );
     }
   }
+  // An agent's GitHub event run's chat may also hold the repositories its events are about.
+  const recoversEventRun = attachesEventRepositories(task, input.run);
+  const recoveredEventRepositoryIds = new Set<number>(
+    recoversEventRun
+      ? githubEventRepositories(
+          (await getEventOccurrenceForScheduledTaskRun(input.db, task.workspaceId, input.run.id))
+            ?.events ?? [],
+        ).map((repository) => repository.id)
+      : [],
+  );
   let session: Awaited<ReturnType<typeof createSession>>;
   if (input.run.sessionId) {
     session = await requireSession(input.db, task.workspaceId, input.run.sessionId);
     // Preserve the reusable chat's Slack routing.
     if (!generatedSession) assertReusableSessionBindingMatches(session, task);
+  } else if (
+    task.runMode === "new_session_per_run" &&
+    task.overlapPolicy === "skip" &&
+    (await scheduledTaskPreviousRunSessionBusy(input.db, {
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      runId: input.run.id,
+    }))
+  ) {
+    await markScheduledTaskRunSkippedIfQueued(input.db, {
+      workspaceId: task.workspaceId,
+      runId: input.run.id,
+      sessionId: null,
+      error: "scheduled_session_not_idle",
+    });
+    return { action: "blocked", reason: "scheduled_run_terminal" };
   } else if (generatedSession) {
     const rig = input.acceptedExecution.resolvedRig;
     if (rig) {
@@ -2792,6 +3273,8 @@ async function recoverBoundScheduledTaskDispatch(input: {
       accountId: task.accountId,
       workspaceId: task.workspaceId,
       initialMessage: task.agentConfig.prompt,
+      // The same rule as admission, from the same accepted task snapshot.
+      ...unattendedSettingFor(task.agentConfig),
       resources: task.agentConfig.resources,
       bundledSkillIds: task.agentConfig.bundledSkillIds,
       tools: input.acceptedExecution.resolvedTools,
@@ -2807,10 +3290,22 @@ async function recoverBoundScheduledTaskDispatch(input: {
       ...(input.acceptedExecution.resolvedAgentInstructions !== undefined
         ? { instructions: input.acceptedExecution.resolvedAgentInstructions }
         : {}),
-      ...scheduledCreatorSessionPolicyInput(recoveredCreatorPolicy?.sessionPolicy ?? null),
+      // The same agent as the first attempt, from the accepted task snapshot:
+      // without it the chat would lose the agent's Instructions, Can use and
+      // Memory tools while keeping its Memory guidance.
+      ...(task.agentConfig.agentId
+        ? { agent: { id: task.agentConfig.agentId, subjectId: task.ownerSubjectId } }
+        : {}),
+      ...scheduledGeneratedChatSettings(
+        task.agentConfig,
+        scheduledCreatorSessionPolicyInput(recoveredCreatorPolicy?.sessionPolicy ?? null),
+      ),
       ...(task.vaultPolicy ? { vaultPolicy: task.vaultPolicy } : {}),
-      ...(task.agentConfig.knowledgeSource?.destination.kind === "personal" ||
-      task.visibility === "private"
+      // The same Only me rule as admission: a private task, or an event only its owner may see.
+      ...(task.visibility === "private" ||
+      (input.run.triggerType === "event" &&
+        task.runMode === "new_session_per_run" &&
+        (await scheduledTaskRunOwnerOnly(input.db, task.workspaceId, input.run.id)))
         ? {
             visibility: "user_private" as const,
             scheduledSourceRunId: input.run.id,
@@ -2975,13 +3470,20 @@ async function recoverBoundScheduledTaskDispatch(input: {
       session.initialMessage !== task.agentConfig.prompt ||
       session.instructions !== (input.acceptedExecution.resolvedAgentInstructions ?? null) ||
       session.policyRole !== null ||
-      stableJson(session.skills) !== "[]" ||
+      stableJson(session.skills) !== stableJson(task.agentConfig.skills ?? []) ||
       stableJson(session.toolPolicy) !==
         stableJson(
           generatedBinding.toolPolicy ?? { mode: "explicit", inheritedFromSessionId: null },
         ) ||
       session.toolPolicyVersion !== 1 ||
-      session.mcpServers.length !== 0 ||
+      stableJson(
+        session.mcpServers
+          .map((server) => [server.id, server.url, server.headerNames.length])
+          .sort(),
+      ) !==
+        stableJson(
+          (task.agentConfig.mcpServers ?? []).map((server) => [server.id, server.url, 0]).sort(),
+        ) ||
       session.parentSessionId !== null ||
       session.rootSessionId !== session.id ||
       session.nestedAgentDepth !== 0 ||
@@ -2992,7 +3494,10 @@ async function recoverBoundScheduledTaskDispatch(input: {
       session.sandboxGroupId !== session.id ||
       session.channelId !== null ||
       session.codexCompactionMode !== generatedBinding.codexCompactionMode ||
-      stableJson(session.metadata) !== stableJson(expectedMetadata) ||
+      // Session reads project the frozen `started_unattended` column into the
+      // reserved unattended key; the scheduler never writes that key itself.
+      stableJson(withSessionUnattendedMetadata(session.metadata, false)) !==
+        stableJson(expectedMetadata) ||
       session.createdBy.kind !== "service" ||
       session.createdBy.subjectId !== "scheduler" ||
       stableJson(session.createdByContext) !==
@@ -3012,7 +3517,11 @@ async function recoverBoundScheduledTaskDispatch(input: {
       session.sandboxOs !== input.acceptedExecution.resolvedSandboxOs ||
       session.activeSandboxId !==
         (acceptedScheduledMachineTarget(input.acceptedExecution)?.targetSandboxId ?? null) ||
-      stableJson(session.resources) !== stableJson(task.agentConfig.resources) ||
+      !sessionResourcesMatchEventRun({
+        sessionResources: session.resources,
+        taskResources: task.agentConfig.resources,
+        eventRepositoryIds: recoveredEventRepositoryIds,
+      }) ||
       stableJson(session.tools) !== stableJson(input.acceptedExecution.resolvedTools) ||
       stableJson(session.firstPartyMcpTools) !==
         stableJson(input.acceptedExecution.resolvedFirstPartyMcpTools) ||
@@ -3033,6 +3542,25 @@ async function recoverBoundScheduledTaskDispatch(input: {
   }
   let workflowId = workflowIdForSession(session.id);
   if (generatedSession) {
+    // The repositories its events are about, if the dead dispatch had not
+    // attached them yet (an attach the chat already has is a no-op).
+    if (recoversEventRun) {
+      const attached = await attachScheduledEventRepositories(
+        { db: input.db, bus: input.bus },
+        {
+          workspaceId: task.workspaceId,
+          runId: input.run.id,
+          sessionId: session.id,
+          deferPublication: false,
+          resources: await scheduledEventRepositoryResources(
+            input.db,
+            { workspaceId: task.workspaceId, runId: input.run.id },
+            eventRepositoryLookup(input.settings),
+          ),
+        },
+      );
+      if (attached.session) session = attached.session;
+    }
     const goalSpec = task.agentConfig.goal ?? null;
     const started = await initializeSessionStartAtomically(input.db, {
       accountId: task.accountId,
@@ -3348,13 +3876,77 @@ function scheduledCreatorSessionPolicyInput(
   };
 }
 
-function knowledgeSourceSyncEffectivelyPaused(task: {
-  status: "active" | "paused";
-  metadata: Record<string, unknown>;
-}): boolean {
-  if (task.status === "paused") return true;
-  const value = task.metadata.knowledgeSourceSync;
-  if (!value || typeof value !== "object") return false;
-  const control = value as Record<string, unknown>;
-  return control.sourceEnabled === false || control.connectionPaused === true;
+/**
+ * Session-create settings of a chat the task starts: its creator session
+ * policy, narrowed by the chat settings the task names. Agent reach and
+ * Memory keep the narrower of the two, so a task never widens what its
+ * creating chat had. Attached servers carry no static headers.
+ */
+export function scheduledGeneratedChatSettings(
+  agentConfig: ScheduledTaskAgentConfig,
+  creatorPolicy: ReturnType<typeof scheduledCreatorSessionPolicyInput>,
+): ReturnType<typeof scheduledCreatorSessionPolicyInput> & {
+  mcpServers?: CreateSessionMcpServerInput[];
+  skills?: ReturnType<typeof SessionSkills.parse>;
+} {
+  const narrower = <Value extends string>(
+    order: readonly Value[],
+    left: Value | undefined,
+    right: Value | undefined,
+  ): Value | undefined =>
+    left === undefined
+      ? right
+      : right === undefined
+        ? left
+        : order.indexOf(left) <= order.indexOf(right)
+          ? left
+          : right;
+  const agentAccess = narrower(
+    ["session", "user", "workspace"] as const,
+    creatorPolicy.agentAccess,
+    agentConfig.agentAccess,
+  );
+  const memoryScope = narrower(
+    ["off", "workspace", "user"] as const,
+    creatorPolicy.memoryScope,
+    agentConfig.memoryScope,
+  );
+  return {
+    ...creatorPolicy,
+    ...(agentAccess !== undefined ? { agentAccess } : {}),
+    ...(memoryScope !== undefined ? { memoryScope } : {}),
+    ...(agentConfig.mcpServers?.length
+      ? {
+          mcpServers: agentConfig.mcpServers.map((server) => ({
+            id: server.id,
+            name: server.name ?? null,
+            url: server.url,
+            allowedTools: server.allowedTools ?? null,
+            timeoutMs: server.timeoutMs ?? null,
+            cacheToolsList: server.cacheToolsList ?? false,
+            requireApproval: server.requireApproval ?? null,
+            connectionRef: server.connectionRef ?? null,
+            headersEncrypted: {},
+          })),
+        }
+      : {}),
+    ...(agentConfig.skills?.length ? { skills: SessionSkills.parse(agentConfig.skills) } : {}),
+  };
+}
+
+/**
+ * A run with an agent gets that agent's Memory guidance after the task's own
+ * instructions, as an app chat with the agent does. Unchanged without
+ * guidance or without room within both the session's and the accepted
+ * snapshot's limits (the knowledge tools still enforce the rules).
+ */
+function scheduledAgentRunInstructions(
+  instructions: string | undefined,
+  guidance: string | null,
+): string | undefined {
+  if (!guidance) return instructions;
+  const own = instructions?.trim() ?? "";
+  const combined = own ? `${own}\n\n${guidance}` : guidance;
+  const limit = Math.min(SESSION_INSTRUCTIONS_MAX_CHARACTERS, AGENT_INSTRUCTIONS_MAX_CHARACTERS);
+  return combined.length <= limit ? combined : instructions;
 }

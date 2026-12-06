@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   contractForProfile,
   deploymentProfiles,
+  BEDROCK_PASSTHROUGH_ENV,
   CREDIT_MARGIN_BPS_PASSTHROUGH_ENV,
   EXTERNAL_BROWSER_PROVIDER_PASSTHROUGH_ENV,
   JEV_CODE_SEARCH_PASSTHROUGH_ENV,
@@ -48,6 +52,7 @@ describe("deployment contract", () => {
     ];
     const disabled = generateRuntimeArtifacts(contract, {}, {});
     expect(disabled.runtimeEnv).toContain("OPENGENI_SIGNUP_CHALLENGE_ENABLED=false");
+    expect(disabled.runtimeEnv).toContain("OPENGENI_SIGN_IN_CHALLENGE_ENABLED=false");
     expect(disabled.requiredEnvVars).not.toContain(keys[1]);
     const enabled = { OPENGENI_SIGNUP_CHALLENGE_ENABLED: "true" };
     const missing = generateRuntimeArtifacts(contract, {}, enabled);
@@ -74,6 +79,25 @@ describe("deployment contract", () => {
     expect(configured.helmValuesYaml).not.toContain("synthetic-private-key");
     expect(configured.summary).not.toHaveProperty("signupChallengeSecretKey");
     for (const key of keys) expect(configured.missingEnvVars).not.toContain(key);
+  });
+
+  test("Heedeo keys are optional and the secret key stays out of Helm values", () => {
+    const contract = contractForProfile("azure-existing-services", "managed-saas-staging");
+    expect(requiredRuntimeEnvVars(contract, {})).not.toContain("OPENGENI_HEEDEO_SECRET_KEY");
+    const configured = generateRuntimeArtifacts(
+      contract,
+      {},
+      {
+        OPENGENI_HEEDEO_PUBLISHABLE_KEY: "pk_synthetic-public",
+        OPENGENI_HEEDEO_SECRET_KEY: "sk_synthetic-private",
+        OPENGENI_HEEDEO_TIMEOUT_MS: "1500",
+      },
+    );
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_SECRET_KEY=sk_synthetic-private");
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_PUBLISHABLE_KEY=pk_synthetic-public");
+    expect(configured.runtimeEnv).toContain("OPENGENI_HEEDEO_TIMEOUT_MS=1500");
+    expect(configured.helmValuesYaml).not.toContain("sk_synthetic-private");
+    expect(configured.missingEnvVars).not.toContain("OPENGENI_HEEDEO_SECRET_KEY");
   });
 
   test("ships valid built-in profiles", () => {
@@ -183,6 +207,40 @@ describe("deployment contract", () => {
     expect(plan.requiredSecretKeys).toContain(
       "opengeni-migrations/OPENGENI_MIGRATIONS_DATABASE_URL",
     );
+  });
+
+  test("single-node bootstrap commands are ones kubectl accepts", () => {
+    // kubectl rejects --from-env-file combined with --from-file or
+    // --from-literal, which left Garage (and OpenSandbox's runtime keys)
+    // without their Secret.
+    for (const backend of ["selfhosted", "opensandbox"] as const) {
+      const contract = parseDeploymentContract({
+        ...deploymentProfiles["single-node-kubernetes"],
+        sandbox: { ...deploymentProfiles["single-node-kubernetes"].sandbox, backend },
+      });
+      const commands = stackPlanFor(contract).deployCommands;
+      for (const command of commands.filter((entry) => entry.includes("--from-env-file"))) {
+        expect(command).not.toMatch(/--from-file|--from-literal/);
+      }
+      expect(commands).toContain(
+        "kubectl -n opengeni apply -k .agent/generated/single-node/secrets",
+      );
+      const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
+      if (backend === "opensandbox") {
+        // kubectl encodes the values (no hand-built JSON), and an unset
+        // variable stops the command instead of saving an empty key.
+        expect(patch).toContain(
+          '--from-literal=OPENGENI_OPENSANDBOX_API_KEY="${OPENGENI_OPENSANDBOX_API_KEY:?}"',
+        );
+        expect(patch).toContain("--patch-file /dev/stdin");
+        expect(patch).not.toMatch(/ -p /);
+        expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
+          commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
+        );
+      } else {
+        expect(patch).toBeUndefined();
+      }
+    }
   });
 
   test("models Azure managed profile with external Temporal/NATS and Azure Blob storage", () => {
@@ -569,13 +627,20 @@ describe("deployment contract", () => {
       plan.deployCommands.some((command) => command.includes("deployment:runtime-artifacts")),
     ).toBe(true);
     expect(plan.deployCommands.some((command) => command.includes("opengeni-runtime"))).toBe(true);
-    expect(
-      plan.deployCommands.filter(
-        (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
-      ),
-    ).toHaveLength(1);
-    expect(plan.deployCommands.join("\n")).not.toContain("--set migrations.enabled=false");
-    expect(plan.deployCommands.join("\n")).not.toContain("wait --for=delete pod");
+    // Managed dependencies still need the first install without the
+    // application: the schema Job is post-install, so a first full install
+    // with --wait would wait for API/workers that need the schema first.
+    const applicationUpgrades = plan.deployCommands.filter(
+      (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
+    );
+    expect(applicationUpgrades).toHaveLength(2);
+    expect(applicationUpgrades[0]).toStartWith(
+      `existing_release="$(helm list --namespace opengeni --all --short --filter '^opengeni$')"`,
+    );
+    expect(applicationUpgrades[0]).toContain("--set migrations.enabled=false");
+    expect(applicationUpgrades[0]).toContain("--set api.enabled=false");
+    expect(applicationUpgrades[1]).toStartWith("helm upgrade --install opengeni");
+    expect(applicationUpgrades[1]).not.toContain("--set migrations.enabled=false");
     expect(
       plan.deployCommands.some((command) =>
         command.includes(".agent/generated/gcp-managed/helm-values.generated.yaml"),
@@ -609,6 +674,55 @@ describe("deployment contract", () => {
       plan.destroyCommands.some((command) => command.includes("helm uninstall opengeni-nats")),
     ).toBe(true);
     expect(plan.destroyCommands.at(-1)).toContain("terraform -chdir=deploy/terraform/gcp destroy");
+  });
+
+  test("bootstraps without the application only when Helm proves the release is absent", async () => {
+    const plan = stackPlanFor(deploymentProfiles["aws-managed"]);
+    const bootstrap = plan.deployCommands.find((command) =>
+      command.includes("--set migrations.enabled=false"),
+    );
+    expect(bootstrap).toBeDefined();
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-bootstrap-"));
+    try {
+      const calls = join(scratch, "calls.log");
+      // helm list prints $HELM_LIST and exits $HELM_LIST_EXIT; every other
+      // helm and kubectl call is recorded and succeeds.
+      for (const tool of ["helm", "kubectl"]) {
+        await writeFile(
+          join(scratch, tool),
+          [
+            "#!/bin/sh",
+            `echo "${tool} $*" >> "${calls}"`,
+            `if [ "${tool}" = helm ] && [ "$1" = list ]; then printf '%s' "$HELM_LIST"; exit "$HELM_LIST_EXIT"; fi`,
+            "exit 0",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+      }
+      const run = async (list: string, listExit: number) => {
+        await rm(calls, { force: true });
+        const child = Bun.spawn(["sh", "-c", bootstrap!], {
+          env: {
+            PATH: `${scratch}:${process.env.PATH ?? ""}`,
+            HELM_LIST: list,
+            HELM_LIST_EXIT: String(listExit),
+          },
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        const exitCode = await child.exited;
+        const log = await readFile(calls, "utf8").catch(() => "");
+        return { exitCode, upgraded: log.includes("helm upgrade") };
+      };
+      // A failed lookup (timeout, throttling, expired credentials) must never
+      // drain a live release; it stops the plan instead.
+      expect(await run("", 1)).toEqual({ exitCode: 1, upgraded: false });
+      expect(await run("opengeni\n", 0)).toEqual({ exitCode: 0, upgraded: false });
+      expect(await run("", 0)).toEqual({ exitCode: 0, upgraded: true });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   test("renders AWS Temporal TLS commands with concrete generated paths", () => {
@@ -848,6 +962,7 @@ describe("deployment contract", () => {
         OPENGENI_OPENAI_API_KEY: "openai",
         OPENGENI_OPENROUTER_API_KEY: "openrouter",
         OPENGENI_OPPER_API_KEY: "opper",
+        OPENGENI_SKILL_IMPORT_GITHUB_TOKEN: "github_pat_skill_import",
         OPENGENI_TEMPORAL_API_KEY: "temporal-api-key",
         OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64: "cm9v\ndC1jYQ==",
       },
@@ -877,6 +992,9 @@ describe("deployment contract", () => {
     );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPENROUTER_API_KEY=openrouter");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPPER_API_KEY=opper");
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_SKILL_IMPORT_GITHUB_TOKEN=github_pat_skill_import",
+    );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_TEMPORAL_TLS_ENABLED=false");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_TEMPORAL_API_KEY=temporal-api-key");
     expect(artifacts.runtimeEnv).toContain(
@@ -981,6 +1099,16 @@ describe("deployment contract", () => {
         OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET: "google-login-secret",
         OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID: "github-login-staging",
         OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET: "github-login-secret",
+        OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID: "ai.example.signin",
+        OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID: "APPLE-TEAM",
+        OPENGENI_MANAGED_AUTH_APPLE_KEY_ID: "APPLE-KEY",
+        OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER: "ai.example.app",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-login-staging",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nmicrosoft\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
         OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: testEnvironmentsEncryptionKey,
         OPENGENI_INTEGRATIONS_ENABLED: "true",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "integration-state",
@@ -996,6 +1124,7 @@ describe("deployment contract", () => {
         OPENGENI_TEAMS_BOT_CLIENT_ID: "teams-pilot-client",
         OPENGENI_TEAMS_BOT_CLIENT_SECRET: "teams-pilot-secret",
         OPENGENI_TEAMS_BOT_TENANT_ID: "teams-home-tenant",
+        OPENGENI_TEAMS_APP_NAME: "Opengeni Assistant",
 
         OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED: "true",
         OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID: "github-personal-staging",
@@ -1039,6 +1168,27 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID=github-login-staging",
     );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID=ai.example.signin",
+    );
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID=APPLE-TEAM");
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_MANAGED_AUTH_APPLE_KEY_ID=APPLE-KEY");
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER=ai.example.app",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID=microsoft-login-staging",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT=${"ab".repeat(32)}`,
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nmicrosoft\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.helmValuesYaml).not.toContain("PRIVATE KEY");
     expect(artifacts.runtimeEnv).not.toContain("OPENGENI_ACCESS_KEY=");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_PRODUCT_ACCESS_MODE=managed");
     expect(artifacts.runtimeEnv).toContain(
@@ -1059,6 +1209,8 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain("OPENGENI_SLACK_BOT_DISPLAY_NAME=Opengeni Staging");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_MICROSOFT_TEAMS_TOOLS_ENABLED=false");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_TEAMS_BOT_ENABLED=false");
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_TEAMS_BOT_SELF_SERVE_SETUP_ENABLED=false");
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED=false");
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_TEAMS_BOT_ALLOWED_CHANNEL_IDS=00000000-0000-4000-8000-000000000001:19:pilot@thread.tacv2",
     );
@@ -1069,6 +1221,7 @@ describe("deployment contract", () => {
       "OPENGENI_TEAMS_BOT_ALLOWED_TENANT_IDS=00000000-0000-4000-8000-000000000001",
     );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_TEAMS_BOT_CLIENT_SECRET=teams-pilot-secret");
+    expect(artifacts.runtimeEnv).toContain("OPENGENI_TEAMS_APP_NAME=Opengeni Assistant");
 
     expect(artifacts.runtimeEnv).toContain("OPENGENI_SLACK_COMMAND=/opengeni-staging");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED=true");
@@ -1493,6 +1646,12 @@ describe("deployment contract", () => {
         "OPENGENI_MODAL_IDLE_TIMEOUT_SECONDS",
         "OPENGENI_MODAL_SANDBOX_CPU",
         "OPENGENI_MODAL_SANDBOX_MEMORY_MIB",
+        "OPENGENI_MODAL_SANDBOX_CPU_LIMIT",
+        "OPENGENI_MODAL_SANDBOX_MEMORY_LIMIT_MIB",
+        "OPENGENI_MODAL_UNPAID_SANDBOX_CPU_LIMIT",
+        "OPENGENI_MODAL_UNPAID_SANDBOX_MEMORY_LIMIT_MIB",
+        "OPENGENI_MODAL_UNPAID_OUTBOUND_CIDR_ALLOWLIST",
+        "OPENGENI_MODAL_UNPAID_OUTBOUND_DOMAIN_ALLOWLIST",
         "OPENGENI_MODAL_REGIONS",
         "OPENGENI_MODAL_WORKSPACE_PERSISTENCE",
         "OPENGENI_SANDBOX_ROTATION_LEAD_MS",
@@ -1503,6 +1662,7 @@ describe("deployment contract", () => {
       expect.arrayContaining([
         "OPENGENI_SANDBOX_IDLE_GRACE_MS",
         "OPENGENI_SANDBOX_IDLE_COMMAND_CONTAINMENT_MS",
+        "OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS",
         "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS",
         "OPENGENI_SANDBOX_SNAPSHOT_INTERVAL_MS",
         "OPENGENI_SANDBOX_SNAPSHOT_TIMEOUT_MS",
@@ -1686,29 +1846,13 @@ describe("deployment contract", () => {
     const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
       OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED: "true",
       OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED: "true",
-      OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-      OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
     });
     expect(configured.runtimeEnv).toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=true");
     expect(configured.runtimeEnv).toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=true");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_DISCOVERY_ENABLED=false");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=false");
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=false",
-    );
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=true",
-    );
     expect(configured.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=");
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
   });
 
@@ -1801,7 +1945,9 @@ describe("deployment contract", () => {
       "OPENGENI_DECISION_MODEL_ID",
       "OPENGENI_DECISION_MODEL_API_KEY",
       "OPENGENI_DECISION_MODEL_BASE_URL",
+      "OPENGENI_DECISION_MODEL_ENDPOINT",
       "OPENGENI_DECISION_MODEL_AUTH",
+      "OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD",
       "OPENGENI_JEV_API_KEY",
       "OPENGENI_JEV_BASE_URL",
       "OPENGENI_JEV_MODEL",
@@ -1869,6 +2015,36 @@ describe("deployment contract", () => {
       expect(absent.runtimeEnv).not.toContain(`${key}=`);
       expect(absent.missingEnvVars).not.toContain(key);
     }
+  });
+
+  test("a Bedrock-only deployment passes its Bedrock settings and needs no OpenAI key", () => {
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const bedrock = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_BEDROCK_REGION: "eu-west-1",
+      OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN: "arn:aws:iam::123456789012:role/opengeni-users",
+      OPENGENI_OPENAI_MODEL: "bedrock/eu.anthropic.claude-opus-5-5",
+      OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/eu.anthropic.claude-opus-5-5",
+    });
+    expect(bedrock.runtimeEnv).toContain("OPENGENI_BEDROCK_REGION=eu-west-1");
+    expect(bedrock.runtimeEnv).toContain(
+      "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN=arn:aws:iam::123456789012:role/opengeni-users",
+    );
+    expect(bedrock.missingEnvVars).not.toContain("OPENGENI_OPENAI_API_KEY");
+    // An OpenAI model still allowed next to Bedrock still needs the key.
+    const mixed = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_BEDROCK_REGION: "eu-west-1",
+      OPENGENI_OPENAI_MODEL: "bedrock/eu.anthropic.claude-opus-5-5",
+      OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/eu.anthropic.claude-opus-5-5,gpt-5.5",
+    });
+    expect(mixed.missingEnvVars).toContain("OPENGENI_OPENAI_API_KEY");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    expect(absent.missingEnvVars).toContain("OPENGENI_OPENAI_API_KEY");
+    for (const key of BEDROCK_PASSTHROUGH_ENV) expect(absent.runtimeEnv).not.toContain(`${key}=`);
   });
 
   test("passes the optional credit margin override through without making it required", () => {

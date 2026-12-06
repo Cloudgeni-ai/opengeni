@@ -11,6 +11,15 @@ export {
   creditDebitAttributionForTurn,
   currentCreditDebitAttribution,
   withCreditDebitAttribution,
+  ambientBillingOrigin,
+  billingOriginOverride,
+  manualScheduledTaskRunBillingOrigin,
+  markScheduledTaskApiBilled,
+  readScheduledTaskBillingOrigin,
+  readSessionBillingOrigin,
+  readTurnBillingOrigin,
+  readTurnInitiatingHuman,
+  withBillingOriginOverride,
 } from "./credit-debit-attribution";
 
 const Claim = z.object({

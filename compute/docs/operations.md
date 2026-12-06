@@ -66,7 +66,16 @@ enabling it changes no session's backend.
 
    The password reaches the service in a variable of its own, so it needs
    no quoting. The service creates its tables at start and upgrades them
-   in place, recording their version. It also takes two Postgres advisory
+   in place, recording their version. For a managed database set
+   `database.sslmode: require` (the service takes `disable`, `prefer` and
+   `require`): the service, its sweep and every other `compute-control`
+   command then connect over TLS and check the database's certificate
+   against the image's system authorities, as `verify-full` would. For a
+   private authority, mount it and name it as `COMPUTE_CONTROL_DATABASE_CA`
+   in `extraEnv`, which reaches the sweep too (`--database-ca` on the
+   command line). Without `require` and without an authority the
+   connection is unencrypted, for a database beside the service. It also
+   takes two Postgres advisory
    locks (7231401 for its schema, and its leader lock); keep them free in
    a shared database.
    Its connections give up on a database the network stops answering:
@@ -79,8 +88,8 @@ enabling it changes no session's backend.
    `keepalives_idle` of exactly 7200 (the library's default, which reads
    as unset), get the bound. `keepalives=0` still turns keepalives off,
    and `keepalives_retries=0` is kept as given. A
-   replica that has read no hosts from the database for a lease term
-   cannot tell which hosts renew: it answers creates and wakes 503
+   replica that has read no hosts from the database for three renewal
+   intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
    `no_capacity`.
 2. **Its keys.** API keys are `team key` lines in a Secret
@@ -181,7 +190,10 @@ enabling it changes no session's backend.
    once most live hosts run it, so new sandboxes get the new programs
    without an app release; the control service's log says `new creates
    start from the image built with the fleet's guest programs`. Existing
-   sandboxes keep theirs. A host builds into its state directory's `prepare/`
+   sandboxes keep theirs. A built image is kept while a name starts new
+   sandboxes from it or a sandbox or template names it; an hour after
+   nothing does it is forgotten (`forgot a stored image nothing uses`),
+   and a rollback to its release builds it again (ADR 35). A host builds into its state directory's `prepare/`
    scratch space and needs `REGISTRY_TOKEN` (and `--registry-user`) only
    for a private registry. `computeControl.storedImages` (`name: <image
    id>`) still pins an image by hand, and is what a name starts from
@@ -193,7 +205,12 @@ enabling it changes no session's backend.
 9. **Checkpoints.** A running sandbox whose create names no sleep config
    (Opengeni's never does) is checkpointed to the store after every ten
    minutes it runs: losing its host costs it what it did since its newest
-   copy (ADR 18). `--checkpoint-every-s` (through
+   copy (ADR 18). A checkpoint copies the disk alone and never pauses the
+   VM (ADR 34). Memory is saved nowhere by default: an idle sandbox stays
+   paused in host RAM, its VM process ends when the host needs the memory,
+   and its next wake boots from its files. Memory is saved for a sandbox
+   in use that is handed off, for an explicit sleep, and for one created
+   with `keep_memory` (ADR 36). `--checkpoint-every-s` (through
    `computeControl.extraArgs`) sets that target for the fleet; 0 takes
    none.
 10. **Metrics.** Set `computeControl.metrics.port` (for example 9464) to
@@ -241,10 +258,14 @@ computeControl:
       iam.gke.io/gcp-service-account: opengeni-compute-control@example.iam.gserviceaccount.com
 ```
 
-The daily sweep of the store (ADR 17) runs as a CronJob from the same
-image and identity (`computeControl.sweep`). It deletes only from Google
-Cloud Storage; with an `az://` or `s3://` archive turn it off
-(`sweep.enabled: false`), which the chart requires.
+The hourly sweep of the store (ADR 17, 25, 28, 29) runs as a CronJob from the
+same image, identity and database (`computeControl.sweep`), as
+`compute-control sweep`: it reads the pointers the service keeps. It deletes on
+any archive, `gs://`, `az://` or `s3://`. Each run lists only the hours that
+became old enough since the last run, and deletes what replaced copies alone
+named; once a day it lists everything. It keeps its progress under `sweep/` in
+the store, gives up starting new listings after 40 minutes, leaves what failed
+to the next run, and logs each step, so a run that is slow shows where it is.
 
 ### Hosts
 
@@ -270,7 +291,15 @@ metadata. `install.sh` gets the host its certificate from the service
 instance's identity token, for `control_url`, and the service issues a
 week's certificate for that name; a daily timer renews it when fewer than
 four days are left, with a new token, so a host whose certificate expired
-gets a new one all the same. Terraform sets the group's first size; the service sizes it
+gets a new one all the same. A host reset during or just after its
+install (as a group update may do) can come back with what the install
+wrote in place but empty, so neither script takes a step as done because
+a file is there: at every boot the startup script checks the unpacked
+bundle whole against the `SHA256SUMS` it came with and fetches it again
+when it is not, and `install.sh` compares each installed file and unit
+with the bundle's or its pin and writes again what differs. Both write
+each file to a temporary name, flushed to the disk before its rename, so
+the next boot repairs the host with no hand work. Terraform sets the group's first size; the service sizes it
 from then on. The group has no auto-healing (the service decides when a
 host is lost and fences it), and a new template reaches hosts as they are
 replaced, or, when it changes only their metadata (such as the bundle),
@@ -322,9 +351,10 @@ release under `/opt/compute/releases/<version>` behind
 `/opt/compute/current`, once its `compute-host` has run on this host (a
 binary that cannot, say one built for another C library, is refused
 before anything switches to it); downloads Firecracker, its jailer and the guest
-kernel that `pins.env` names, checking each SHA-256; formats and mounts the
-state volume at `/var/lib/compute` the first time and records its
-filesystem UUID; builds the base image from `COMPUTE_BASE_IMAGE_REF`; and
+kernel that `pins.env` names, checking each SHA-256; mounts the state
+volume at `/var/lib/compute` the first time and records its filesystem
+UUID, in `/etc/compute/state-volume.uuid` and on the volume itself
+(`.compute-state-volume`); builds the base image from `COMPUTE_BASE_IMAGE_REF`; and
 installs three units:
 
 - `compute-host-setup.service` applies the kernel settings at every boot:
@@ -335,7 +365,8 @@ installs three units:
   the software watchdog (3 s, `nowayout`) where the machine has no
   hardware one, and no suspend;
 - `compute-guard.service`, never restarted on failure: it stops every VM
-  when the host's lease runs out, and the watchdog resets the machine if
+  that is not its sandbox's only copy when the host's lease runs out
+  (ADR 18), and the watchdog resets the machine if
   the guard itself ends or stalls. So that a host short of processors or
   memory (guests holding more than it has, the swap file busy) does not
   stall it into that reset, it runs at real-time priority, locks its own
@@ -347,7 +378,19 @@ installs three units:
 - `compute-host.service`, the agent, which checks before every start that
   the mounted state volume is the recorded one and that its certificate,
   Firecracker, kernel and base image are there (`check-host`), and runs
-  with `KillMode=process` so a restart leaves its VMs running.
+  with `KillMode=process` so a restart leaves its VMs running. Each start
+  records what it uses (`agent-inputs`: the release, `installed.env`,
+  `host.env`, `ca.pem`, the base image and the unit as systemd loaded it)
+  under `/run`, with the start's invocation id, and `install.sh` restarts
+  an agent only when that changed, when the running agent's start is not
+  the one recorded (a start by an earlier release's unit after a rollback
+  records nothing), or when the agent does not answer within a minute of
+  being left running; it logs why it restarts. So the startup script that
+  installs again at every boot on GCP leaves the agent systemd just
+  started running, rather than stopping its lease renewals and cutting
+  short the wakes it began. Files `host.env` names (such as credentials)
+  and `systemctl set-environment` are not part of what is recorded: after
+  changing only those, restart the agent yourself.
 
 #### A host that shares its machine
 
@@ -401,10 +444,9 @@ Opengeni's `compute` backend reads:
 | `OPENGENI_COMPUTE_LINK_URL` | the agent gateway's public `wss://` URL, the audience of the hosts' link tokens, so exactly the service's `--team-link` URL for Opengeni's team; the chart sets it from `computeControl.teamLinks[computeControl.opengeniTeam]` |
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | stored image names, as in `computeControl.storedImages` |
 
-The backend also needs `OPENGENI_SANDBOX_SELFHOSTED_ENABLED=true`, the relay
-(`OPENGENI_SELFHOSTED_RELAY_URL` and its token secret) and the agent
-op-stream (`OPENGENI_AGENT_OP_STREAM_ENABLED`, on by default); Opengeni
-refuses to start with `OPENGENI_SANDBOX_BACKEND=compute` while any is missing.
+The backend also needs `OPENGENI_SANDBOX_SELFHOSTED_ENABLED=true` and the relay
+(`OPENGENI_SELFHOSTED_RELAY_URL` and its token secret); Opengeni refuses to
+start with `OPENGENI_SANDBOX_BACKEND=compute` while either is missing.
 
 Every sandbox runs Opengeni's agent behind its host's link
 ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md)),
@@ -487,7 +529,42 @@ to hosts that offer them; other pools' teams reach none.
   registers. A stalled member and a draining host each keep their place
   in the group's size, so a growth asks for the hosts it is short on top
   of them, and the service does not suggest shrinking while a member is
-  stalled. List hosts with the operator key:
+  stalled. `--scale-max` bounds the hosts that take sandboxes: a draining
+  host takes none, so the group may grow past the maximum by one place for
+  each draining member it lists, and a host left draining never keeps the
+  group from growing. Mind cost and quota while several hosts drain at
+  once. A stalled member counts against the maximum. Undraining a host
+  while the group is past its maximum leaves it there until the leader
+  shrinks the group (below), or remove the drained host by hand.
+- **Shrinking.** Once the group has had more spare than it needs for
+  `--scale-shrink-after-s` (30 minutes by default, and as long since it
+  last grew or lost a host; 0 turns shrinking off), the leader drains
+  the live host with the most spare memory and removes its instance from
+  the group once it owns nothing and has drained for a quarter of an hour,
+  one host at a time, never below `--scale-min` (ADR 45). It picks the
+  host with the most memory free without ending VM processes, then the
+  fewest sandboxes, and shrinks only while every host reports
+  `keeps_memory`: upgrade hosts before the control service. A draining
+  host is given no new sandbox. Its drain keeps
+  programs: an idle sandbox still in memory is put to sleep with its
+  memory first, then handed off asked to keep its memory; one in use stays
+  until it is idle. The host is undrained if the group would grow, or if
+  its sandboxes have not all left within `--scale-drain-within-s` (six
+  hours; it then leaves that host be as long), but never while a drain
+  pass runs or once its removal was asked for. The store notes the
+  leader's drain, so a new leader goes on with it, and when it took a
+  host back as too slow, so a new leader leaves that host be too. With
+  the chart, `computeControl.scaling.shrinkAfterSeconds` sets
+  `--scale-shrink-after-s`. A host of the group
+  that you drain yourself (or drain again while the leader drains it)
+  is yours: the leader removes it only with
+  `--scale-adopt-drained-after-s` set (off by default). The leader logs
+  each step (`draining a host to remove it`, when what is left changes;
+  `removed a drained host from the group`, `took back a host on its way
+  out`) and reports `compute_fleet_shrink_*`; alert on
+  `compute_fleet_shrink_removals_total{outcome="failed"}` rising, on
+  `compute_fleet_shrink_skipped_hosts` above 0 for an hour, and on
+  `compute_fleet_shrink_held_back` at 1 for a day. Its service account needs nothing beyond what resizing needs. List hosts with the operator key:
 
   ```sh
   curl -s -H "X-API-Key: $operator_key" "$COMPUTE_API/v1/hosts" | jq
@@ -501,7 +578,9 @@ to hosts that offer them; other pools' teams reach none.
 
 - **Draining a host.** `POST /v1/hosts/<name>/drain` stops new sandboxes
   going there and hands off every sandbox on it that nothing holds awake;
-  each is adopted elsewhere on its next wake (ADR 18). The answer counts
+  each is adopted elsewhere on its next wake (ADR 18). An idle sandbox
+  goes with its files alone and boots there, unless it keeps its memory
+  (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
   drain again until none are left. Some never let go: a desktop someone
   keeps open, a program that never stops working. Once the sandboxes
@@ -515,11 +594,29 @@ to hosts that offer them; other pools' teams reach none.
   deleting the host recovers it from its latest archive. A host from
   before this option ignores it and leaves those sandboxes `left`.
   `POST /v1/sandboxes/<id>/move` takes
-  `"awake": true` too. `POST /v1/hosts/<name>/undrain` takes the host
+  `"awake": true` too. A move to a named host that refuses it as full
+  answers `no_capacity` and leaves the sandbox with no owner, for its next
+  wake to place where there is room; while that host reports nothing new,
+  another move there of one like it fails before its owner hands it off.
+  A drain also clears a sandbox its host owns but never took (an adopt
+  that never landed), once no adopt can still land there.
+  `POST /v1/hosts/<name>/undrain` takes the host
   back. A drained host stays drained until then, even if it is given up
   on meanwhile (its lease lapsed, or it was fenced) and registers again:
   it comes back draining, so a host on its way out never takes new
   sandboxes.
+- **Resizing a sandbox.** A deployment that creates sandboxes at a new
+  shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
+  with any of `vcpus`, `memory_mib`, `memory_request_mib`,
+  `cpu_request_millis` and `disk_mib` (each omitted stays) moves the
+  sandbox off its host as `/move` does and gives it the new shape, which
+  its next wake places and books (ADR 27). Its files stay. A new `vcpus`
+  or `memory_mib` ends its running programs: it boots afresh from its
+  disk. New requests or a longer disk keep them; its file system grows to
+  fill the disk as it wakes. `disk_mib` may only grow. A sandbox held
+  awake is refused as `busy` unless the body has `"awake": true`; one
+  woken again each time it is handed off answers `unavailable`, and
+  asking again is safe.
 - **Removing a host.** Drain it to zero, then delete the machine (on GCP,
   `gcloud compute instance-groups managed delete-instances` so the group
   does not replace it). Never delete a host that still owns sandboxes: the
@@ -535,9 +632,19 @@ to hosts that offer them; other pools' teams reach none.
   run. Meanwhile their wakes retry and new sandboxes go elsewhere. Then
   the service fences it (on GCP it resets the
   instance, or finds it stopped or gone, or restarted since: see below),
-  then clears its sandboxes'
-  owner with a raised epoch, and each wakes on another host from its
-  latest archived copy on its next request. It boots from that copy's
+  then gives up on it. Its sandboxes stay its own and wait for it
+  (ADR 32): their wakes fail with `unavailable`, saying the host stopped
+  answering, and `GET /v1/sandboxes/<id>` shows `waiting_for`. A host that
+  comes back keeps all of them, newer writes and all. Only once the host
+  is declared gone (its group found its instance deleted, or an operator
+  calls `POST /v1/hosts/<name>/gone`, which answers each sandbox that goes
+  on and when its stored copy was saved) are their owners cleared with a
+  raised epoch, and each wakes on another host from its
+  latest archived copy on its next request. Declare a host gone only once
+  its disks are known lost, or when getting the sandboxes back now matters
+  more than what they wrote since their copies. Each such sandbox then shows
+  `restored`, with a plain `notice` saying what point in time it went back
+  to; its wake's answer carries the same. It boots from that copy's
   files: its programs end and start afresh, and what it wrote since the
   copy is lost, which is why sandboxes archive soon after they go idle
   and are checkpointed while they run. Its memory is not brought back
@@ -545,7 +652,13 @@ to hosts that offer them; other pools' teams reach none.
   drain or move hands the latest state off, memory and all. The adopting
   host raises the `programs_lost` alarm for each sandbox whose memory it
   set aside, as a host does for a VM that died. Nothing has to be done by
-  hand, except replacing the machine where no group does it.
+  hand, except declaring a host gone that will not come back, and
+  replacing the machine where no group does it. A host declared gone
+  that comes back after all sets aside each copy it would otherwise
+  drop: the directory moves, whole, to `vm/aside/<id>-e<epoch>-<ms>`
+  under its state root, and the host logs an error naming it. Copy out
+  what is needed (its disk image holds the files), then delete it;
+  nothing deletes it otherwise.
   A GCP host whose machine restarted (its watchdog reset it, or it
   crashed) is given up on as soon as its lease lapses, with no second
   reset and no wait: its agent writes the machine's boot to the
@@ -571,7 +684,12 @@ to hosts that offer them; other pools' teams reach none.
   fence keeps failing is not given up on and stays `live` with a growing
   `compute_fleet_host_renewal_age_seconds`: alert on that, or on
   `compute_control_give_up_failures_total`, and fence it by hand (stop
-  the machine).
+  the machine). A drained host that owns no sandbox and whose instance
+  its group is deleting or abandoning (or no longer lists), such as one
+  the leader removes, reports no renewal age: its renewals stop as its
+  machine shuts down, as planned. That holds only while the leader's
+  looks at the group confirm it: after a failed look, or six looks (at
+  least a minute) without one, the host's age is reported again.
 
 ## Keys and certificates
 
@@ -778,6 +896,19 @@ before users move to compute from Modal:
 
 ## Storage
 
+- **A state volume is formatted only when it is blank.** With
+  `--state-device`, `install.sh` keeps a file system it finds on the
+  device: a host whose boot disk was rebuilt (a cloud restart that
+  recreates the boot disk from a newer image, losing
+  `/etc/compute/state-volume.uuid` and the mount entry) mounts its state
+  volume again, sandboxes and all, and records it anew. It formats only a
+  device with nothing on it, and refuses one with a file system holding
+  other files, or with anything else (a partition table, swap, an array
+  member), leaving it as it is. To start a host over on such a device,
+  losing what it holds, pass `--reformat-state-device DEV` instead, with
+  `/var/lib/compute` unmounted. The Google Cloud startup script likewise
+  assembles striped local SSDs that already carry an array instead of
+  creating one over them.
 - **Mount the state volume before the agent starts.** The agent creates its
   state root if the parent directory exists, so an unmounted volume looks
   like an empty host and the agent would start keeping new records on the
@@ -820,22 +951,81 @@ before users move to compute from Modal:
 
 - **Deleting a sandbox: its pointer goes last, its bytes later.** Removal
   records the intent, stops the VM, removes its network and then deletes
-  the pointer in object storage; a step that fails is tried again, and the
-  sandbox shows as removing (or blocked) until all are done. A daily sweep
-  (`compute-host sweep --store ... --delete`) then deletes the chunks and
-  manifests no pointer names that were stored more than about a week
-  before it began ([ADR 17](adr/0017-sweeping-unnamed-chunks.md)). Age
-  counts from when an object was last stored, so a copy archived long ago
-  goes at the first sweep after nothing names it. A chunk another sandbox
-  still names stays: identical content is shared.
+  its pointer; a step that fails is tried again, and the sandbox shows as
+  removing (or blocked) until all are done. An hourly sweep then deletes
+  the chunks and manifests no pointer names whose hour ended at least an
+  hour before it began, two to three hours after the last pointer naming
+  them went ([ADR 25](adr/0025-pointers-in-the-control-service-and-objects-by-day.md),
+  [28](adr/0028-stored-objects-carry-their-hour.md)); one named with a day,
+  by a host of an earlier release, once its day ended an hour before.
+  Objects in the old layout (`chunks/v1`, `manifests/v1`) go once they
+  were last stored more than a week before the sweep. A chunk another
+  sandbox still names stays: identical content is shared.
+- **Where pointers live.** In a fleet the control service keeps them, in
+  its database (`compute_pointers`); the sweep runs from the control image
+  (`compute-control sweep --store ... --delete`) with that database.
+  Upgrade the Helm chart together with the control image: the image no
+  longer carries `compute-host`, so an earlier chart's sweep job fails
+  against it rather than sweeping by the object store's pointers. A
+  host on its own keeps them in its object store, which must enforce
+  conditional writes (GCS, Azure, S3 itself; not Garage), and sweeps with
+  `compute-host sweep`. When a fleet first runs a release that keeps them
+  in the service, the service moves them in by itself once no host of an
+  earlier release is live, and marks the object store so that nothing
+  sweeps by the pointers left there; until then hosts of the new release
+  neither archive nor restore and the sweep refuses to start, so upgrade
+  every host soon after the service. `compute_control_pointers_imported`
+  says whether the move happened and
+  `compute_control_pointers_waiting_hosts` how many hosts of an earlier
+  release it waits for; `OpenGeniComputePointersWaiting` fires when that
+  stays above zero for 30 minutes. Right after the move, again a few
+  times over the next hour, and before each sweep that deletes, the
+  service adopts any pointer the object store still holds that it has
+  none of (one an import missed on a store that listed it late), and says
+  so. Objects of the old layout, which only those pointers name, are not
+  swept until a week after the move.
+- **Moving a fleet's archive to another store.** The pointers stay in the
+  service, so only chunks and manifests move: `compute-control
+  copy-archive --from <store> --to <store>` copies every one a pointer
+  names, checking each against its name as it reads it, and skips what
+  the other store holds already. What no pointer names (a sweep's
+  garbage), quarantined copies and the pointers an object store kept
+  stay behind, so it copies less than a whole-bucket copy and never
+  writes to the store it copies from. It needs the fleet's pointers in
+  the service, adopts any the import missed first, marks the other store
+  as one whose pointers the service keeps, and prints a report; it fails
+  if the other store lacks anything a pointer names, saying which
+  pointers or objects, and copying again picks up where it stopped. Each
+  store takes its provider's usual settings from the environment; for two
+  stores of one kind, such as two S3 stores, give the one copied to its
+  own in a file with `--to-env` (`AWS_ENDPOINT`, `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, one `NAME=value` a line). `--at-once` (16)
+  bounds the objects copied at a time; lower it when the stores serve
+  other traffic. To move: copy while hosts still archive to the old
+  store, which can take hours for a large archive; stop the service and
+  every host (or drain them) so no archive is in flight; copy again,
+  which copies only what was stored since; point `serve --archive` and
+  every host's `--store` at the new store; start them, wake a few
+  sandboxes, and run `compute-control sweep --store <new>` without
+  `--delete`, whose `stored` should equal its `named`. Keep the old store
+  until wakes from the new one have run for a while.
+- **One clock.** Hosts in a fleet name the day of what they store by the
+  fleet's clock, the database's, which the service tells with every
+  pointer answer, moved on between answers by the host's monotonic clock,
+  so a step of its system clock changes nothing; the sweep starts by it
+  too. A host or replica whose own clock is more than a minute from it
+  logs a warning, but stores safely.
+- **The archive store must keep what it acknowledges.** A host drops its
+  local copy once the store holds the chunks, so a store that acknowledges
+  a write before it is durable (Garage in its `dangerous` consistency
+  mode, which acknowledges once one node has it) can lose a stored copy if
+  a node fails in the moment before it passed a write on.
 - **Forgotten memory images** (30 days after last use by default) lose
   their pointer entry together with their working-set pack, and their
   chunks go at a following sweep under the same rule.
-- **Only GCS sweeps delete.** A sweep that deletes needs deletes on
-  condition, which we use on GCS; on Azure and S3 it refuses and only
-  reports, so unnamed chunks stay there until conditional deletes are
-  built for those stores. Deleting a pointer there leaves an empty one,
-  which reads as no copy.
+- **Every store's sweep deletes.** No delete is conditional: a host writes
+  only names of its current hour (a day on an earlier release), so a late
+  delete of an older name never takes a newer write.
 - **Provider retention comes on top.** GCS soft delete keeps deleted
   objects 7 days by default; set the bucket's policy to what we promise.
 - **Quarantined objects** (stored copies that failed their checksum, kept
@@ -843,8 +1033,9 @@ before users move to compute from Modal:
   lifecycle rule, for example deletion after 30 days.
 - **Watch the sweep.** It stops before deleting anything when a pointer or
   manifest cannot be read, by design: deleting around an unreadable entry
-  could take chunks it names. Alert when no sweep has succeeded for two
-  days; its error names the key that stopped it.
+  could take chunks it names. Alert when no sweep has succeeded for three
+  hours: what replaced copies named piles up meanwhile. Its error names
+  the key that stopped it.
 
 ## Observing
 
@@ -887,6 +1078,111 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     `observability.prometheusRule.enabled`), scoping each host to its
     release through the leader's `compute_fleet_host_info`, and the
     **Opengeni · Compute** dashboard shows them.
+- **What the control service counts of each host.** The leader reports,
+  from the fleet's store, each host's agent restarts
+  (`compute_fleet_host_agent_restarts`). Each run of a host's agent tells
+  when it started (`run`, with what it can take on), and the store counts
+  every later run it hears of once, whichever replica hears it and in
+  whatever order renewals arrive: its agent stopped by its watchdog when
+  stuck, crashed, upgraded or the host rebooted. A run that stops before
+  it first says what it can take on is not counted, and hosts of an
+  earlier release tell none. A restarted agent keeps the lease it held, so
+  its epoch (`compute_fleet_host_epoch`) moves only when the host
+  registers afresh: after a reboot, or once it was given up on. Every
+  replica also reports, for each host it holds, those fresh
+  registrations (`compute_control_host_registrations_total`) and the
+  requests the host refused as full
+  (`compute_control_host_refusals_total`, by `kind`: `wake` of a sandbox
+  it holds, `place` of one created on it or given to it to adopt). These
+  need no host metrics, so they alert with `computeControl.metrics.port`
+  alone:
+  - `OpenGeniComputeHostAgentRestarting`: a host's agent restarts changed
+    at least `computeControl.alerts.agentRestarts` (2) times in six hours,
+    for a minute. The count is kept in the store, so it survives
+    compute-control rollouts and changes of leader. Only restarts nobody
+    asked for count: the watchdog stopping the agent, a crash, a stop that
+    hung, or the machine going down. An agent asked to stop (an upgrade, a
+    `systemctl restart`, a planned reboot) leaves a mark in the host's root
+    once its stop is done, and the next run tells the service it found it,
+    so any number of releases a day fires nothing. A host of an earlier
+    release leaves no mark, so the upgrade onto this one still counts once.
+  - `OpenGeniComputeHostRefusingWakes`: a host refused
+    `computeControl.alerts.refusedWakes` (3) wakes or more as full in half
+    an hour, and refused one in the last ten minutes, for a quarter of an
+    hour; a single burst that stops does not fire it.
+  - `OpenGeniComputeHostUnreachable` (critical): a host has not renewed
+    its 30-second lease for over 20 seconds, for a minute, and keeps
+    firing for 15 minutes after, so a host the leader gives up (its
+    series then goes) is still delivered past Alertmanager's group wait.
+    The leader waits for a silent host that holds sandboxes for its
+    give-up time (`give_up_after`, 120 seconds by default); a silent host
+    with no sandboxes is usually given up before this fires and raises
+    `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
+    slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
+    planned reboot that keeps a host holding sandboxes away for over about
+    80 seconds fires it too; silence it for planned maintenance.
+  - `OpenGeniComputeFleetFull`: the host group is at its maximum size
+    (`compute_fleet_group_size` against `compute_fleet_group_max_size`)
+    and no live host can promise `computeControl.alerts.spareMemoryMib`
+    more (free plus reclaimable memory; 4096 by default, about one
+    sandbox's memory request), for a quarter of an hour. It looks at
+    memory only, and exists only for a group the service sizes; 0 turns
+    it off.
+  - `OpenGeniComputeCreatesFailing`: over
+    `computeControl.alerts.createFailureRatio` (a tenth) of
+    `POST /v1/sandboxes` that did not fail for the caller's own mistake
+    failed, for lack of room or in the service, a host or the store, over
+    half an hour with `computeControl.alerts.createMinimum` (5) or more
+    and at least two failures.
+    Creates through the E2B front door are not counted.
+- **Read a host's journal in Cloud Logging.** The host's journal reaches
+  its serial console (the GCE Ubuntu image forwards the system log to the
+  console; staging's hosts show `compute-host` lines there), and the
+  Terraform module turns on the instance's
+  serial port logging (`journal_to_cloud_logging`, on by default), so
+  Cloud Logging keeps it (30 days by default) with nothing running on
+  the host, and it stays readable after the host is gone:
+
+  ```sh
+  gcloud logging read --project <project> --freshness 1h \
+    'logName="projects/<project>/logs/serialconsole.googleapis.com%2Fserial_port_1_output"
+     AND labels."compute.googleapis.com/resource_name"="<host name>"
+     AND textPayload:"compute-host"'
+  ```
+
+  Search for `wake refused: host full`, `is stuck`, or `compute.alarm` the
+  same way. Hosts made from an earlier template ship theirs once the
+  project's or the instance's metadata has `serial-port-logging-enable`
+  set to `TRUE`, without a restart. An organization policy
+  (`compute.disableSerialPortLogging`) can forbid it, and then refuses to
+  create hosts from a template that asks for it; set
+  `journal_to_cloud_logging` to false there and read the console with
+  `gcloud compute instances get-serial-port-output`.
+- **Distinguish booking headroom from filesystem space.**
+  `compute_fleet_host_disk_booking_headroom_bytes` is what more wakes may book after
+  subtracting worst-case sandbox growth and the host's reserve from available
+  space, not the filesystem's free bytes. Placement also counts
+  `compute_fleet_host_disk_reclaimable_bytes`: saved idle copies and unused
+  caches it can safely release. Both remain useful capacity diagnostics.
+  A small unbooked fraction on one host does not prove a full filesystem or
+  failed fleet placement, so it does not alert by itself.
+  `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
+  host alarms and unhealthy-sandbox alerts remain.
+  `compute_fleet_host_disk_available_bytes` measures the state filesystem's
+  available bytes before bookings and reserve. `OpenGeniComputeHostDiskLow`
+  alerts when this falls below 10% of that filesystem for 15 minutes.
+  Monitor any separate backing filesystem independently: this reading covers
+  the state volume only.
+  Total filesystem size is part of the host description sampled at agent
+  startup. Restart the host agent after resizing its state filesystem so
+  the percentage denominator and advertised capacity reflect the new size;
+  an online resize alone does not refresh that description.
+  Upgrade the control service, host bundles, chart and dashboard together.
+  The former `compute_fleet_host_disk_free_bytes` metric is renamed to booking
+  headroom; update custom queries to the explicit new name. Older hosts omit
+  the new filesystem reading, so no physical-space series or disk alert exists
+  for them until upgraded. Missing is unknown; a reported zero is a full disk.
+  The wire field `disk_free_mib` retains its booking meaning for compatibility.
 - **Run a collector next to each host.** Pass `--otlp-endpoint
   http://127.0.0.1:4318` to send events as OTLP log records and metrics
   every ten seconds (`--otlp-metrics-every`); add `--otlp-header
@@ -906,16 +1202,55 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   - any increase of `compute.alarm.count`. Each occurrence also writes a
     `compute.alarm` event naming the sandbox (or the stored object's key),
     so group alerts on that.
+    A `programs_lost` alarm for a VM the host did not end on purpose
+    comes with a `compute.vm.lost` event for the same sandbox, written
+    before the VM is torn down, since its logs may go with it.
+    `compute.vm.end` says how it was lost: `vm_exited` (its process ended
+    on its own: the guest rebooted, which its kernel does on a panic, or
+    the VMM failed or was killed), `memory_lost` (its memory could no
+    longer be served), `guest_stopped` (it took no connection: halted,
+    powered off or hung), `ended_for_memory` or `fenced` (the host's
+    guard killed it because the host's lease ran out before it froze;
+    that also raises the `fenced` alarm). `compute.vm.guest_said`,
+    `.vmm_said` and `.pager_said` hold the last lines of the guest's
+    console, the VMM's own messages and its pager's log, which usually
+    say why.
+  - any `fenced` alarm, and the host log's warning `renewals to the
+    control service go unanswered`: a host whose renewals went
+    unanswered for most of its lease term (30 s) freezes its VMs three
+    seconds before the term runs out, and kills those that do not freeze
+    in time, all but those that are their sandbox's only copy (never
+    archived, such as a CI runner's), which run on. The service's histogram
+    `compute_fleet_host_renewal_gap_seconds`, by host, records how long
+    each host went unheard; gaps of more than 15 s say the link or the
+    host is close to that.
   - `compute.canary.count` with outcome `failed` or `timed_out`, and a
     `compute.canary.last_run` older than one rotation plus a period for
     any path, which also catches an agent that died or hangs. A rotation
     is four periods (three on a host without a store), since each run
     takes the next path, so with `--canary-every 5m` that is 25 minutes.
-  - `compute.sample.age` above a minute: the agent's loop is stuck.
+  - `compute.sample.age` above a minute: the agent's loop is stuck. In a
+    fleet the agent's process then stops itself for systemd to start it
+    again (log line `the agent has not said what the host can take on
+    for a minute`), keeping the VMs and the lease; repeated restarts mean
+    a host that needs a person. A stop that hangs a minute more ends the
+    process at once (log line `the stuck agent's process has not stopped
+    in a minute`).
   - `compute.step.oldest_age` above the step's usual time, for example
     ten minutes for an archive.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
-    unsavable need a person.
+    unsavable need a person. A sandbox blocked as `not recovered, tried
+    again later` after an agent restart is tried again on its own, about
+    every five minutes once earlier tries failed, for as long as it stays
+    blocked (log lines `sandbox still not recovered` and `recovered a
+    sandbox on a later try`); `not recovered` alone is not tried again.
+    While its VM may still run, a blocked sandbox holds its full size on
+    the host, and a host the service gave up does not register again
+    while anything is blocked, except sandboxes whose VMs are held frozen
+    (`not recovered while its VM is held frozen`): it lists those, and
+    the service's rulings end or keep them before the guard thaws them.
+    Each round of tries holds the agent up to the two seconds a VMM is
+    given to answer.
   - any increase of `compute.export.dropped`: the collector is slow, away
     or refusing; events are still in the journal.
   - `compute.memory.stalled` above zero in its `severe` bucket (40 % and
@@ -935,19 +1270,43 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   sandboxes may keep and how many it holds back (`compute.memory.level`,
   `.held_back`), how many the kernel cannot hold to their bound while the
   host is pressed, such as sandboxes full of data that does not compress
-  (`compute.memory.over_bound`), what sandboxes being put to sleep and
+  (`compute.memory.over_bound`), how many it is still bringing down to it
+  then, slow to start because it ages a VM's pages before it compresses
+  any (`compute.memory.bringing_down`; a sandbox counts there for up to a
+  minute without coming down before it counts over its bound and its
+  guest is shrunk), what sandboxes being put to sleep and
   spares ending are giving back (`compute.memory.relief`, which the levels
   count as available), the shortfall even with everyone at their request
   and that counted, which guests are shrunk for
   (`compute.memory.shortfall`), and the guest shrinks by answer,
   what they freed and the programs they ended (`compute.memory.shrink.*`,
   `compute.memory.processes.ended`). Each shrink is a `compute.memory.shrink`
-  event naming its sandbox and the programs ended, and each running
+  event naming its sandbox, the programs ended and its cause
+  (`compute.memory.cause`): `short`, the host short of memory with every
+  sandbox held to its request, which says the host is too full for what it
+  runs, or `over_bound`, a sandbox the kernel could not hold to its bound,
+  which says that sandbox's memory does not compress. The log line asking
+  the guest names the same cause, with the shortfall or what it holds over
+  its bound. Each running
   sandbox's summary carries its peak use, request, compressed and swapped
   memory and its stall: a kind of job that keeps peaking far above its
   request, or stalling, wants a larger request. A sandbox that only stalls
   itself is never shrunk for it: the severe-stall alert names the host,
   and the sandbox summaries there show which one.
+- **Disk relief** ([ADR 30](adr/0030-disk-relief-for-admission.md)): what
+  a host frees for a create, adopt or wake without losing anything, idle
+  sandboxes' local copies that object storage holds and templates and
+  cached images nothing uses, is in its status (`disk.reclaimable`, bytes)
+  and its lease report (`disk_reclaimable_mib`), which the leader reports
+  as `compute_fleet_host_disk_reclaimable_bytes` and placement counts as
+  free disk. Each thing that goes is a `compute.disk.freed` event with its
+  kind (`copy`, `template` or `image`), the bytes it was measured to free
+  (`compute.disk.bytes`, a lower bound, 0 if never measured) and why
+  (`compute.disk.reason`): `relief` for room something booked, `unused`
+  for the week rule, `sleep` for a sandbox's own sleep policy. Many
+  `relief` events say the host's disk is too small for what it runs, and
+  templates removed that way are built again by the next create of their
+  shape.
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
@@ -1006,6 +1365,16 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   A release that lets hosts leave out something they used to send, which
   an older service would refuse, says so, and then the service goes
   first.
+  A release that changes the lease terms (as the one that raised T from
+  10 s to 30 s did) also goes service first, and every host follows
+  promptly: a host's VMs must stop before the service gives up on it, so
+  a host must never hold a longer term than the service it renews with.
+  Until it is upgraded, a host renews the lease it holds but cannot
+  register again, since hosts only register under terms equal to their
+  own: one whose lease runs out meanwhile (cut off, or an agent restart
+  longer than its term) keeps its VMs frozen until it is upgraded. Never
+  roll the service back below such a release while hosts run it: roll
+  the hosts back first.
 - **The agent** can be replaced at any time; running VMs keep running
   ([ADR 9](adr/0009-vms-outlive-the-agent.md)), and a host in a fleet
   keeps its lease however many sandboxes it has: the old agent renews
@@ -1028,7 +1397,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `--config`, the installed
   configuration stays):
   it installs the release beside the old ones, points
-  `/opt/compute/current` at it and restarts the agent; VMs keep running.
+  `/opt/compute/current` at it and restarts the agent (unless it runs all
+  of that already); VMs keep running.
   A release whose binary does not run on the host is refused first, and
   the running release, guard and agent are left as they are: the guard
   handed over to a binary that cannot start would let the watchdog reset
@@ -1098,10 +1468,16 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   image needs it. Status shows the runtime the agent launches new VMs
   under, not the runtime of every saved image; each image records its own.
 - **The host kernel**: Firecracker does not promise that a memory image
-  restores under another host kernel. Before rolling a new host image out,
-  save sandboxes on the old one and wake them on the new one (with the
-  `save_wake` and `lab` tests and a store both hosts share), and keep the
-  old image to roll back to.
+  restores under another host kernel, and one made under a newer kernel
+  can be refused under an older one (KVM saved registers the older one
+  does not set). The runtime names the kernel, so warm templates are
+  rebuilt after a kernel change, and a saved image refused for another
+  kernel or processor is given up after a few wakes in a row: the sandbox
+  boots from its disk and its programs are lost, which the host alarms on.
+  So prefer kernel upgrades to rollbacks. Before rolling a new host image
+  out, save sandboxes on the old one and wake them on the new one (with
+  the `save_wake` and `lab` tests and a store both hosts share), and keep
+  the old image to roll back to.
 - **The guest kernel** a VM booted with stays through every save and wake;
   only a fresh boot picks up a new one. A sandbox's own disk then boots
   with the newest kernel, so a new guest kernel must be tested against the
@@ -1260,10 +1636,19 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   never sets a VM's `memory.high` below what it holds, so such a VM's
   `memory.high` stays where the kernel could bring it, above its bound;
   `cat /sys/fs/cgroup/compute/<sandbox id>/memory.high` shows it. A sandbox
-  guaranteed all of its memory is never compressed. Give the host swap of at least a quarter of its
-  memory and a zswap pool of at least 20 %; the agent warns at start when
-  either is smaller, and on a host without swap running sandboxes are
-  never compressed. On a host shared with VMs or services beyond compute,
+  guaranteed all of its memory is never compressed. Give the host swap at
+  least as large as the sandboxes' memory (host-setup's default) and a
+  zswap pool of at least 20 %: every page zswap compresses takes a swap
+  slot at its original size, and guest memory compresses several times
+  over, so a smaller swap file fills while the pool is mostly empty, and
+  from then on nothing more is compressed and a host short of memory ends
+  VMs. The agent warns at start when either is smaller, reports the slots
+  (`compute.host.swap.total`, `compute.host.swap.free`), and a host with
+  under 15 % of them free for five minutes alerts
+  (`OpenGeniComputeHostSwapSlotsLow`). host-setup makes a swap file
+  smaller than it would now make anew at the next boot; on a running host,
+  swap a new file in while little of the old one is used. On a host
+  without swap running sandboxes are never compressed. On a host shared with VMs or services beyond compute,
   `--memory-total-mib` says how much of its memory compute may use: the
   capacity, the watermarks, both limits and the levels come from that
   share, so sandboxes never take memory promised to the rest. Keep the
@@ -1278,6 +1663,15 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
 - **Busy is busy.** A sandbox that keeps computing stays awake, whether it
   builds code or mines coins. Sleep policy does not decide who pays: usage
   for billing and account budgets belongs to the layer above.
+- **Local disk holds caches, which give way.** Templates (about a
+  sandbox's disk each, more with ready sandboxes), cached images and the
+  local copies of idle archived sandboxes stay on a host's state volume
+  until a create, adopt or wake needs the room, when the least recently
+  used go first ([ADR 30](adr/0030-disk-relief-for-admission.md)), or until
+  a week unused. Size the volume for what runs and wakes at once, with
+  room for the templates of the shapes in use; a volume that only fits
+  with relief keeps rebuilding templates and fetching images and copies
+  back.
 - **Certificates cost nothing.** The hosts' authority is a key the service
   holds; no managed certificate authority is billed.
 - **Sharing between customers.** Identical chunks are shared within a store

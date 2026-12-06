@@ -20,13 +20,19 @@
 import {
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
-  hasGitHubRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
+  sandboxFleetLimits,
+  sandboxPlanLimits,
+  settingsForSandboxPlanTier,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
 } from "@opengeni/config";
-import { githubAppBotIdentity } from "@opengeni/github";
+import {
+  sandboxActingPerson,
+  sandboxComputeRefusal,
+  sandboxComputeStandingFallbackObserver,
+} from "./compute-bounds";
 import type { AccessGrant, Session } from "@opengeni/contracts";
 import {
   acquireLease,
@@ -41,6 +47,7 @@ import {
   SandboxProviderReadLockUnavailableError,
   SandboxRigConflictError,
   SandboxPaidComputeAdmissionError,
+  SandboxOrganizationBoxLimitError,
   waitWhileLeaseWarming,
   withSandboxProviderReadLock,
   type Database,
@@ -88,7 +95,9 @@ import {
   codemodeTokenFileFromEnvironment,
   offlineAgentError,
   resolveConnectedMachineWorkspaceRoot,
+  gitSessionKey,
   withCodemodeTokenSession,
+  withGitSessionSession,
   withRunCredentialsSession,
   type ChannelASession,
   type EstablishedSandboxSession,
@@ -109,6 +118,7 @@ import {
   backgroundCommandWakeSender,
   type BackgroundCommandWakeSignal,
   type ChannelAMachineAuthority,
+  type RunOnMachine,
 } from "@opengeni/core";
 import { establishApiSandboxSpawner } from "./rematerialize";
 
@@ -116,7 +126,9 @@ export type ChannelAServices = {
   db: Database;
   settings: Settings;
   bus: EventBus;
-  objectStorage?: ObjectStorage | null;
+  /** Restores a parked sandbox's workspace archive when this operation starts it
+   * again; required so no route can forget it. */
+  objectStorage: ObjectStorage | null | undefined;
   observability?: Observability | undefined;
   /** Wakes a session waiting on a background command a request settles.
    * Absent: the periodic wake dispatcher delivers the committed wake. */
@@ -186,6 +198,11 @@ export type ChannelAContext = {
   allowOperationReplay?: boolean | undefined;
   /** Exact existing interaction provider; may not spawn/rotate on image drift. */
   retainedInstanceId?: string | undefined;
+  /** The callback addresses the session's own managed group box (a browser or
+   * desktop placed there), not its current route. A machine-home session then
+   * reaches that box even while it routes to a Connected Machine, exactly as
+   * it does when no machine is selected. */
+  managedHome?: boolean | undefined;
 };
 
 export type ChannelAOperationFailureReason =
@@ -629,9 +646,7 @@ export async function withFormerConnectedMachine<T>(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    bus.getOpStreamConnection
+    ...(enrollment.opStream === true && bus.getOpStreamConnection
       ? {
           opStream: {
             transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
@@ -644,6 +659,71 @@ export async function withFormerConnectedMachine<T>(
       : {}),
   });
   return { reached: true, value: await fn(built.session as ChannelASession) };
+}
+
+/**
+ * Run a file operation on the machine a `run_on` exec's code runs on, for a
+ * tool call that code made through Codemode (its token names the machine).
+ * The caller resolves the machine with `resolveRunOnMachine`, the same access
+ * check every run_on op makes. Like run_on, this addresses the machine's
+ * enrollment itself (epoch 0) and never follows or changes the session's
+ * active sandbox, so a path resolves where the calling code runs.
+ */
+export async function withRunOnMachine<T>(
+  services: ChannelAServices,
+  ctx: ChannelAContext,
+  machine: RunOnMachine,
+  fn: (handle: { service: SandboxChannelAService; lease: null }) => Promise<T>,
+): Promise<T> {
+  const { db, settings, bus } = services;
+  const { sandbox, enrollment } = machine;
+  try {
+    ctx.waitSignal?.throwIfAborted();
+    const built = await buildSelfhostedBackendSession({
+      workspaceId: sandbox.workspaceId,
+      agentId: sandbox.enrollmentId,
+      connectionInstanceId: enrollment.connectionInstanceId,
+      workspaceRoot: enrollment.workspaceRoot,
+      relay: relayConfigFromSettings(settings),
+      controlRpcFactory: () => new NatsControlRpc(async () => bus.getRequestConnection()),
+      epoch: 0,
+      timeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
+      execTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
+      operationResourcePolicy: enrollment.operationPolicy,
+      operationResourcePolicySupported:
+        enrollment.agentCapabilities.operationResourcePolicy === true,
+      operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
+      transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
+      transactionalFsWriteMachineSupported:
+        enrollment.agentCapabilities.transactionalFsWriteMachine === true,
+      browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+      runAsSupported: enrollment.agentCapabilities.runAs === true,
+      abandonCommand: directRequestAbandonCommand(db, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.session.id,
+      }),
+    });
+    const service = new SandboxChannelAService({
+      session: built.session as ChannelASession,
+      workspaceRoot: enrollment.workspaceRoot,
+      leaseEpoch: 0,
+      providerPathMode: "workspace-relative",
+      fileReadScope: "machine",
+      emit: async (events) => {
+        await appendAndPublishEvents(
+          db,
+          bus,
+          ctx.workspaceId,
+          ctx.session.id,
+          events.map((e) => ({ type: e.type as never, payload: e.payload })),
+        );
+      },
+    });
+    return await fn({ service, lease: null });
+  } catch (error) {
+    throw mapChannelAError(error, ctx.waitSignal);
+  }
 }
 
 /**
@@ -687,8 +767,11 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
-/** How often a request that joined a box still starting reads its lease. */
-const WARMING_POLL_INTERVAL_MS = 250;
+/** How often a request that joined a box still starting reads its lease while
+ * most starts finish; after that quick window it reads every
+ * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
+export const WARMING_POLL_INTERVAL_MS = 250;
+export const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
 
 async function withChannelAOperation<T>(
   services: ChannelAServices,
@@ -734,10 +817,7 @@ async function withChannelAOperation<T>(
       : settings;
   const environment = stableSandboxEnvironmentForRun(settingsForSession, { workspaceId });
   if (hasGitCredentialRepositorySelection(session.resources)) {
-    applyGitAuthPointerEnvironment(
-      environment,
-      hasGitHubRepositorySelection(session.resources) ? githubAppBotIdentity(settings) : null,
-    );
+    applyGitAuthPointerEnvironment(environment);
   }
 
   const runEstablished = async (
@@ -757,13 +837,19 @@ async function withChannelAOperation<T>(
     };
     const routingSession = routed.session as RoutingSandboxSession;
     const credentialSession = withRunCredentialsSession(routingSession as object, session.id);
-    const scopedSession = environment.OPENGENI_CODEMODE_TOKEN_FILE
+    const tokenScopedSession = environment.OPENGENI_CODEMODE_TOKEN_FILE
       ? withCodemodeTokenSession(
           credentialSession,
           codemodeTokenFileFromEnvironment(environment, session.id),
         )
       : credentialSession;
     const fileSystemAuthority = await routingSession.fileSystemAuthority();
+    // On a managed box several chats can share, this chat's commands use its
+    // own Git credential directory (pass, broker routes and gh selection).
+    const scopedSession =
+      fileSystemAuthority.backendKind === "selfhosted"
+        ? tokenScopedSession
+        : withGitSessionSession(tokenScopedSession, gitSessionKey(session.id));
     const fileSystemEpoch =
       fileSystemAuthority.backendKind === "selfhosted"
         ? fileSystemAuthority.activeEpoch
@@ -801,13 +887,15 @@ async function withChannelAOperation<T>(
     try {
       ctx.waitSignal?.throwIfAborted();
       const pointer = await readActiveSandbox(db, workspaceId, session.id);
-      if (!pointer?.activeSandboxId) {
+      if (!pointer?.activeSandboxId || (ctx.managedHome === true && !machineOnlyHome)) {
         if (machineOnlyHome) {
           throw new HTTPException(409, { message: "sandbox not available" });
         }
         // A machine-home session with no selected machine uses the deployment's
-        // managed group box, exactly like the worker turn path. Keep the durable
-        // home label honest; only this request's effective backend changes.
+        // managed group box, exactly like the worker turn path. A request for a
+        // controller placed on that box goes there even while a machine is
+        // selected. Keep the durable home label honest; only this request's
+        // effective backend changes.
         const groupBackend = managedSessionGroupBackend(
           settings.sandboxBackend,
           session.sandboxBackend,
@@ -897,9 +985,7 @@ async function withChannelAOperation<T>(
           workspaceId,
           sessionId: session.id,
         }),
-        ...(settings.agentOpStreamEnabled === true &&
-        enrollment?.opStream === true &&
-        bus.getOpStreamConnection
+        ...(enrollment?.opStream === true && bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -1015,6 +1101,15 @@ async function withChannelAOperation<T>(
       leaseTtlMs,
       warmingLeaseTtlMs: settings.sandboxWarmingTimeoutMs,
       captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
+      // A direct operation that would start a new box counts against the
+      // organization's running-box limit (429 at the limit).
+      sandboxPlanLimits: sandboxPlanLimits(settings),
+      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      sandboxFleetLimits: sandboxFleetLimits(settings),
+      // The person behind the operation (an agent attempt's initiating
+      // human): their other organizations count toward the per-person bounds.
+      actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
+      onComputeStandingFallback: sandboxComputeStandingFallbackObserver(services.observability),
       ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
     });
     // Close the commit/abort race before any provider handle is established.
@@ -1220,7 +1315,10 @@ async function withChannelAOperation<T>(
         );
         const result = await establishApiSandboxSpawner({
           db,
-          settings: providerSettings,
+          // A Free or unpaid organization's box gets the unpaid ceilings.
+          settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+            paidHistory: acquired.sandboxPaidHistory,
+          }),
           accountId,
           workspaceId,
           sandboxGroupId,
@@ -1257,6 +1355,7 @@ async function withChannelAOperation<T>(
         live = await waitWhileLeaseWarming(db, workspaceId, sandboxGroupId, {
           timeoutMs: settings.sandboxWarmingTimeoutMs,
           pollMs: WARMING_POLL_INTERVAL_MS,
+          maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
           signal: ctx.waitSignal,
         });
         // The spawner's commit to warm raises the epoch by one: that box is
@@ -1440,6 +1539,7 @@ export function mapChannelAError(error: unknown, waitSignal?: AbortSignal): unkn
   if (error instanceof HTTPException) return error;
   if (error instanceof SandboxPaidComputeAdmissionError)
     return new HTTPException(402, { message: error.message, cause: error });
+  if (error instanceof SandboxOrganizationBoxLimitError) return sandboxComputeRefusal(error);
   if (isChannelARequestCancellation(error, waitSignal))
     return new HTTPException(499 as never, {
       message: "request cancelled",
@@ -1565,6 +1665,20 @@ export function channelAOperationFailureDiagnostic(
     return {
       reason: "request_rejected",
       status: error.reasonCode === "authority_revoked" ? 403 : 409,
+      errorCode: "sandbox_channel_a_operation_failed",
+    };
+  }
+  // Compute admission refusals (insufficient credits as 402, the organization's
+  // running-box limit as 403 or 429) are deliberate answers, not server faults.
+  // Report the status the route returns so the log and metric match the response.
+  if (
+    error instanceof SandboxPaidComputeAdmissionError ||
+    error instanceof SandboxOrganizationBoxLimitError
+  ) {
+    const mapped = mapChannelAError(error, waitSignal);
+    return {
+      reason: "request_rejected",
+      status: mapped instanceof HTTPException ? mapped.status : 500,
       errorCode: "sandbox_channel_a_operation_failed",
     };
   }

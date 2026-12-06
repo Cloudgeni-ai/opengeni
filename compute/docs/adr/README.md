@@ -22,7 +22,7 @@ old one; old records stay as history.
 | 14 | [Requests, limits and admission](0014-requests-limits-and-admission.md) | Accepted |
 | 15 | [Placement and moving sandboxes between hosts](0015-placement-and-moves-between-hosts.md) | Accepted, built by 18 |
 | 16 | [Observability: wide events, small metrics, zero alarms](0016-observability.md) | Proposed |
-| 17 | [Sweeping the chunks no copy names](0017-sweeping-unnamed-chunks.md) | Accepted |
+| 17 | [Sweeping the chunks no copy names](0017-sweeping-unnamed-chunks.md) | Accepted, safety by 25 |
 | 18 | [The fleet: one service, leases in Postgres, fences on every write](0018-the-control-service-leases-and-fences.md) | Accepted, in progress |
 | 19 | [An E2B-compatible front door and our own guest init](0019-e2b-compatible-front-door-and-guest-init.md) | Accepted, in progress |
 | 20 | [Opengeni runs on compute through its e2b backend](0020-opengeni-runs-on-compute-through-its-e2b-backend.md) | Superseded by 21 for Opengeni |
@@ -30,7 +30,27 @@ old one; old records stay as history.
 | 22 | [Templates saved from sandboxes](0022-templates-saved-from-sandboxes.md) | Accepted |
 | 23 | [GitHub Actions runner pools: a fresh sandbox per job](0023-github-actions-runner-pools.md) | Accepted |
 | 24 | [Busy sandboxes are slowed, never frozen, and the host never runs out](0024-busy-sandboxes-are-slowed-never-frozen.md) | Accepted |
+| 25 | [Pointers live in the control service, and stored objects carry their day](0025-pointers-in-the-control-service-and-objects-by-day.md) | Accepted, periods by 28 |
 | 26 | [A host that shares its machine](0026-a-host-that-shares-its-machine.md) | Accepted |
+| 27 | [Resizing a sandbox](0027-resizing-a-sandbox.md) | Accepted |
+| 28 | [Stored objects carry their hour, and the sweep runs hourly](0028-stored-objects-carry-their-hour.md) | Accepted |
+| 29 | [A sweep lists each period once](0029-a-sweep-lists-each-period-once.md) | Accepted |
+| 30 | [Disk relief counts as room](0030-disk-relief-for-admission.md) | Accepted |
+| 31 | [An archive stores its chunks in packs](0031-an-archive-stores-its-chunks-in-packs.md) | Accepted |
+| 32 | [A lost host's sandboxes wait for it](0032-a-lost-hosts-sandboxes-wait-for-it.md) | Accepted |
+| 33 | [A restart stays where it is, and a hand-off yields to a wake](0033-a-restart-stays-where-it-is-and-a-hand-off-yields-to-a-wake.md) | Accepted |
+| 34 | [A checkpoint copies the disk alone](0034-a-checkpoint-copies-the-disk-alone.md) | Accepted |
+| 35 | [Built images nothing uses are forgotten](0035-built-images-nothing-uses-are-forgotten.md) | Accepted |
+| 36 | [Idle memory stays in RAM](0036-idle-memory-stays-in-ram.md) | Accepted |
+| 37 | [Compressing idle memory is asked for](0037-compressing-idle-memory-is-asked-for.md) | Accepted |
+| 38 | [A full owner hands a wake on](0038-a-full-owner-hands-a-wake-on.md) | Accepted |
+| 39 | [A fresh boot waits for nothing it does not use](0039-a-fresh-boot-waits-for-nothing-it-does-not-use.md) | Accepted |
+| 40 | [An image is built over the one before](0040-an-image-is-built-over-the-one-before.md) | Accepted |
+| 41 | [Every host keeps each new image ahead of its creates](0041-every-host-keeps-each-new-image-ahead.md) | Accepted |
+| 43 | [A fresh boot repairs a damaged file system](0043-a-fresh-boot-repairs-a-damaged-file-system.md) | Accepted |
+| 44 | [A request the kernel may compress is kept by `memory.min`](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md) | Accepted |
+| 45 | [The leader removes a spare host, keeping programs](0045-the-leader-removes-a-spare-host-keeping-programs.md) | Accepted |
+| 46 | [A full host tells a request it cannot wake](0046-a-full-host-tells-a-request-it-cannot-wake.md) | Accepted |
 
 ## Format
 

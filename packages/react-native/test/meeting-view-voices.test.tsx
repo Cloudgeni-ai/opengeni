@@ -19,6 +19,7 @@ const announced: string[] = [];
 
 class AnimatedValue {
   setValue() {}
+  stopAnimation() {}
   interpolate() {
     return this;
   }
@@ -61,6 +62,7 @@ mock.module("react-native", () => ({
     View: host("div"),
     Value: AnimatedValue,
     add: (value: unknown) => value,
+    multiply: (value: unknown) => value,
     timing: () => ({
       start: (done?: (result: { finished: boolean }) => void) => done?.({ finished: true }),
     }),
@@ -82,6 +84,7 @@ mock.module("react-native", () => ({
     isReduceMotionEnabled: async () => true,
     announceForAccessibility: (text: string) => void announced.push(text),
   },
+  AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
 }));
 mock.module("react-native-safe-area-context", () => ({
@@ -317,6 +320,27 @@ describe("meeting screen voices", () => {
       expect(screen.text()).not.toContain("Names aren't suggested");
     } finally {
       await screen.view.unmount();
+    }
+  });
+});
+
+describe("meeting screen with no speech", () => {
+  test("a meeting where no speech was found offers Delete meeting right there", async () => {
+    alerts.length = 0;
+    const fixture = createMeetingsFixture({ silent: true });
+    const view = await renderComponent(<Screen fixture={fixture} recordings={fixture.client} />);
+    try {
+      await waitFor(() =>
+        (view.container.textContent ?? "").includes("No speech was found in this recording."),
+      );
+      const button = [...view.container.querySelectorAll("button")].find(
+        (element) => element.getAttribute("aria-label") === "Delete meeting",
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      expect(alerts.at(-1)?.title).toBe("Delete meeting?");
+    } finally {
+      await view.unmount();
     }
   });
 });

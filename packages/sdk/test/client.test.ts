@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import sdkPackage from "../package.json";
 import { OpenGeniClient, type OpenGeniClientOptions } from "../src/client";
+import { OpenGeniClient as PublicClient } from "../src/index";
 import { OpenGeniDocumentAuthorityClient } from "../src/document-authority-client";
 import type { BrowserObservation, BrowserTargetListResponse } from "../src/interaction";
 import {
@@ -53,6 +55,83 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+test("HTTP and SSE requests identify the installed SDK without enabling strict contract mode", async () => {
+  const { fetch, requests } = recordingFetch(() => jsonResponse({ id: WORKSPACE_ID }));
+  const client = new OpenGeniClient({
+    baseUrl: "https://api.example.test",
+    apiKey: "fixture",
+    fetch,
+  });
+  await client.getWorkspace(WORKSPACE_ID);
+  const stream = await client.openEventStream(WORKSPACE_ID, SESSION_ID);
+  await stream.cancel();
+  expect(requests).toHaveLength(2);
+  expect(
+    requests.every((request) => request.headers["x-opengeni-sdk-version"] === sdkPackage.version),
+  ).toBe(true);
+});
+
+test("sets session model defaults with a keyed PUT and exposes the comparison conflict", async () => {
+  const expected = { model: "old-model", latencyMode: "standard" } as const;
+  const request = {
+    model: "new-model",
+    reasoningEffort: "high",
+    latencyMode: "fast",
+    expected,
+    idempotencyKey: "11111111-1111-4111-8111-111111111111",
+  } as const;
+  const response = {
+    sessionId: SESSION_ID,
+    model: request.model,
+    reasoningEffort: request.reasoningEffort,
+    latencyMode: request.latencyMode,
+    effectiveFrom: "future_turns" as const,
+    releasedCapacityWaitTurnId: null,
+  };
+  const current = { model: "other-model", reasoningEffort: "low", latencyMode: "standard" };
+  const { fetch, requests } = recordingFetch((sent) =>
+    JSON.parse(sent.body!).expected.model === expected.model
+      ? jsonResponse(response)
+      : jsonResponse(
+          {
+            error: {
+              code: "conflict",
+              message: "Settings changed",
+              retryable: false,
+              details: {
+                reason: "model_settings_mismatch",
+                current: { ...current, privateField: "ignored" },
+              },
+            },
+          },
+          409,
+        ),
+  );
+  const client = new PublicClient({
+    baseUrl: "https://api.example.test",
+    apiKey: "fixture",
+    fetch,
+  });
+  expect(await client.setSessionModelSettings(WORKSPACE_ID, SESSION_ID, request)).toEqual(response);
+  expect(requests[0]).toMatchObject({
+    method: "PUT",
+    url: `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}/model-settings`,
+    body: JSON.stringify(request),
+  });
+  const error = await client
+    .setSessionModelSettings(WORKSPACE_ID, SESSION_ID, {
+      ...request,
+      expected: { model: "stale-model" },
+    })
+    .catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(OpenGeniApiError);
+  expect(error).toMatchObject({ status: 409, retryable: false });
+  expect((error as OpenGeniApiError).details).toEqual({
+    reason: "model_settings_mismatch",
+    current,
+  });
+});
 
 function makeClient(
   responder: (request: RecordedRequest) => Response,
@@ -594,6 +673,37 @@ describe("OpenGeniClient", () => {
     await expect(request).rejects.toHaveProperty("name", "AbortError");
   });
 
+  test("a viewer attach forwards AbortSignal cancellation", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    let receivedBody: unknown;
+    const client = new OpenGeniClient({
+      baseUrl: "https://api.example.test",
+      fetch: async (_input, init) => {
+        receivedSignal = init?.signal ?? undefined;
+        receivedBody = JSON.parse(String(init?.body));
+        return await new Promise<Response>((_resolve, reject) => {
+          receivedSignal?.addEventListener(
+            "abort",
+            () => reject(receivedSignal?.reason ?? new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    });
+    const abort = new AbortController();
+    const request = client.attachViewer(
+      WORKSPACE_ID,
+      SESSION_ID,
+      { desktop: true },
+      { signal: abort.signal },
+    );
+    abort.abort();
+
+    expect(receivedSignal).toBe(abort.signal);
+    expect(receivedBody).toEqual({ desktop: true });
+    await expect(request).rejects.toHaveProperty("name", "AbortError");
+  });
+
   test("updateMachineOperationPolicy patches the exact revision-fenced contract", async () => {
     const enrollmentId = "11111111-1111-4111-8111-111111111111";
     const response = {
@@ -941,6 +1051,33 @@ describe("OpenGeniClient", () => {
     release();
     await Promise.all([...sessionReads, ...lineageReads, ...queueReads, ...goalReads]);
     expect(requests).toBe(4);
+  });
+
+  test("a fresh queue read waits for its own request instead of joining an older one", async () => {
+    let requests = 0;
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    const client = new OpenGeniClient({
+      baseUrl: "https://api.example.test",
+      fetch: async () => {
+        requests += 1;
+        const request = requests;
+        if (request === 1) await staleGate;
+        return jsonResponse({ version: request, stoppingPreviousAttempt: request === 1 });
+      },
+    });
+    const stale = client.getQueue(WORKSPACE_ID, SESSION_ID);
+    const joined = client.getQueue(WORKSPACE_ID, SESSION_ID);
+    const fresh = client.getQueue(WORKSPACE_ID, SESSION_ID, { fresh: true });
+    await Bun.sleep(1);
+    expect(requests).toBe(1);
+    releaseStale();
+    expect(await stale).toMatchObject({ version: 1, stoppingPreviousAttempt: true });
+    expect(await joined).toMatchObject({ version: 1 });
+    expect(await fresh).toMatchObject({ version: 2, stoppingPreviousAttempt: false });
+    expect(requests).toBe(2);
   });
 
   test("keeps a shared session read alive while another caller is still waiting", async () => {
@@ -2455,7 +2592,9 @@ describe("OpenGeniClient", () => {
             pinned: [],
             sessions: [],
             nextCursor: null,
-            ...(request.url.includes("channelId=") ? { filtersApplied: true } : {}),
+            ...(request.url.includes("channelId=") || request.url.includes("createdBySubjectId=")
+              ? { filtersApplied: true }
+              : {}),
           })
         : jsonResponse([]),
     );
@@ -2474,6 +2613,9 @@ describe("OpenGeniClient", () => {
       updatedBefore: "2026-09-05T00:00:00.000Z",
     });
     await client.getSessionLineage(WORKSPACE_ID, SESSION_ID);
+    await client.listSessionPage(WORKSPACE_ID, {
+      createdBy: { subjectId: "api_key:key-1" },
+    });
     expect(requests[0]!.url).toBe(
       `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions?limit=5&parentSessionId=null`,
     );
@@ -2491,6 +2633,10 @@ describe("OpenGeniClient", () => {
     );
     expect(requests[5]!.url).toBe(
       `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}/lineage`,
+    );
+    // Without a kind, every session the subject created, whichever kind it was frozen as.
+    expect(requests[6]!.url).toBe(
+      `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions?view=page&createdBySubjectId=api_key%3Akey-1`,
     );
   });
 
@@ -2590,16 +2736,16 @@ describe("OpenGeniClient", () => {
     ).rejects.toThrow("does not support filtered session lists");
   });
 
-  test("Site-filtered lists require explicit server support, including with other filters", async () => {
+  test("App-filtered lists require explicit server support, including with other filters", async () => {
     const old = makeClient(() =>
       jsonResponse({ pinned: [], sessions: [], nextCursor: null, filtersApplied: true }),
     );
     await expect(
       old.client.listSessions(WORKSPACE_ID, { originSiteId: SESSION_ID }),
-    ).rejects.toThrow("does not support Site-filtered session lists");
+    ).rejects.toThrow("does not support app-filtered session lists");
     await expect(
       old.client.listSessionPage(WORKSPACE_ID, { originSiteId: SESSION_ID, channelId: null }),
-    ).rejects.toThrow("does not support Site-filtered session lists");
+    ).rejects.toThrow("does not support app-filtered session lists");
     const modern = makeClient(() =>
       jsonResponse({
         pinned: [],
@@ -2619,7 +2765,7 @@ describe("OpenGeniClient", () => {
     ).resolves.toMatchObject({ originSiteId: SESSION_ID });
   });
 
-  test("rails can include Site conversations or receive them as Site rows", async () => {
+  test("rails can include app conversations or receive them as app rows", async () => {
     const siteGroups = [
       {
         siteId: SESSION_ID,
@@ -2659,13 +2805,13 @@ describe("OpenGeniClient", () => {
     expect(requests[2]!.url).not.toContain("siteConversations");
   });
 
-  test("Site access lists fail closed on older servers and owner management uses native routes", async () => {
+  test("App access lists fail closed on older servers and owner management uses native routes", async () => {
     const old = makeClient(() =>
       jsonResponse({ pinned: [], sessions: [], nextCursor: null, filtersApplied: true }),
     );
     await expect(
       old.client.listSessionPage(WORKSPACE_ID, { siteAccessId: SESSION_ID }),
-    ).rejects.toThrow("Site access-filtered");
+    ).rejects.toThrow("app access-filtered");
     const modern = makeClient(() =>
       jsonResponse({
         pinned: [],

@@ -1,4 +1,5 @@
 import type { OpenGeniClient, ToolGatewayIdentity } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import { useEffect, useMemo, useState } from "react";
 
 import { loadSiteSnapshot } from "../../sites-ui";
@@ -27,10 +28,10 @@ const PREVIEW_CHROME_HEIGHT = 50;
 
 /** Reads a Site needs to render; the console client, the SDK client, or a proxy. */
 export type SiteSnapshotClient = Pick<
-  OpenGeniClient,
+  ChatClient<OpenGeniClient>,
   "getWorkspaceArtifact" | "getWorkspaceArtifactHtml"
 > &
-  Partial<Pick<OpenGeniClient, "getWorkspaceArtifactContent">>;
+  Partial<Pick<ChatClient<OpenGeniClient>, "getWorkspaceArtifactContent">>;
 
 /** The exact saved Site a tool bridge is pinned to (absent for inline HTML). */
 export type SiteToolScope = {
@@ -100,7 +101,7 @@ function LoadedChatInteractiveBlock(props: ChatInteractiveBlockProps) {
       (value.versionId !== undefined &&
         (typeof value.versionId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.versionId)))
     )
-      throw new Error("Invalid Site reference");
+      throw new Error("Invalid app reference");
     return (
       <SiteEmbed
         key={`${props.workspaceId}:${value.siteId}:${value.versionId ?? "current"}`}
@@ -128,6 +129,7 @@ function InlineHtml({ content, toolBridge, theme }: ChatInteractiveBlockProps) {
       height={INLINE_PREVIEW_HEIGHT}
       autoHeight
       maxAutoHeight={INLINE_PREVIEW_MAX_HEIGHT}
+      loadingUntilPainted
       theme={theme}
     />
   );

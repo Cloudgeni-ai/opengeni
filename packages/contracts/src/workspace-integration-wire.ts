@@ -8,11 +8,14 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
   "turn.completed",
   "turn.failed",
   "turn.cancelled",
+  "turn.superseded",
   "session.status.changed",
   "session.requiresAction",
   "session.humanInput.requested",
   "session.notification.posted",
   "session.notification.withdrawn",
+  "session.agentCall.ringing",
+  "session.agentCall.settled",
   "usage.threshold_reached",
   "usage.exhausted",
   "usage.period_reset",
@@ -24,6 +27,10 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
   "recording.speakers.updated",
   "recording.notes.updated",
   "recording.deleted",
+  "app.record.added",
+  "app.record.changed",
+  "app.record.removed",
+  "app.sql.changed",
 ] as const;
 
 /**

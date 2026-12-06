@@ -1,10 +1,12 @@
 import type {
+  InboxEntry,
   InboxSettings,
-  ListInboxResponse,
   NativePushDevice,
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
@@ -13,6 +15,17 @@ import { AppState, Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import type { SettingsSection } from "@/settings-model";
+import {
+  useFullScreenRings,
+  useNativeVoipToken,
+  type FullScreenRings,
+} from "@opengeni/react-native";
+import { sharedCallAdapter } from "@/call";
+import {
+  apnsEnvironment,
+  pushRegistrationIsStale,
+  pushRegistrationProblem,
+} from "@/push-registration";
 
 /** The rules a person can turn on, in the order Settings shows them. */
 export const NOTIFICATION_RULES: Array<{ rule: NativePushRule; title: string; subtitle: string }> =
@@ -29,6 +42,18 @@ export const NOTIFICATION_RULES: Array<{ rule: NativePushRule; title: string; su
 
 const DEFAULT_RULES: NativePushRule[] = ["needs_input", "failed", "agent"];
 
+/** Agents ringing this phone: off until the person turns it on here. */
+const CALL_RULES: readonly NativePushRule[] = ["call", "call_members"];
+const isCallRule = (rule: NativePushRule) => CALL_RULES.includes(rule);
+
+/**
+ * Whether this build can ring for agent calls: PushKit and CallKit on iPhone,
+ * a call push and a system call on Android.
+ */
+function agentCallsSupported(): boolean {
+  return Boolean(sharedCallAdapter()?.incoming);
+}
+
 /** The data every Opengeni push carries, so a tap can open the right place. */
 export interface PushData {
   sessionId?: string;
@@ -38,6 +63,11 @@ export interface PushData {
   eventType?: string;
   /** The session event the push is about; opening lands on it. */
   sequence?: number;
+  /**
+   * A notice about something other than a chat (such as a subscription
+   * account that needs signing in again): the web address a tap opens.
+   */
+  url?: string;
 }
 
 function sessionPath(data: PushData): string {
@@ -86,7 +116,7 @@ void Notifications.setNotificationCategoryAsync("og.question", [
  * the app has to open (several open, or a question that needs the full form).
  */
 async function actOnNotification(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   data: PushData,
   action: string,
   text: string | undefined,
@@ -142,9 +172,13 @@ async function actOnNotification(
  * the person, and delivered notifications whose item was answered, decided or
  * withdrawn (here or anywhere else) leave Notification Center.
  */
-export async function syncInboxBadge(inbox: ListInboxResponse): Promise<void> {
+export async function syncInboxBadge(inbox: {
+  items: readonly InboxEntry[];
+  notices?: readonly InboxEntry[] | undefined;
+}): Promise<void> {
   const now = Date.now();
-  const awake = inbox.items.filter(
+  // Notices about something other than a chat count too while unread.
+  const awake = [...inbox.items, ...(inbox.notices ?? [])].filter(
     (item) => item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now,
   );
   const count = awake.filter(
@@ -190,20 +224,33 @@ async function devicePushToken(): Promise<string> {
   return typeof token.data === "string" ? token.data : JSON.stringify(token.data);
 }
 
+/** The APNs environment of this build's tokens; FCM ignores it. */
+function pushEnvironment(): Promise<"development" | "production"> {
+  return Platform.OS === "ios"
+    ? apnsEnvironment(Application.getIosPushNotificationServiceEnvironmentAsync, __DEV__)
+    : Promise.resolve(__DEV__ ? "development" : "production");
+}
+
 /**
  * The Notifications section of Settings for the active account: whether this
- * device gets pushes for it, and for which events. Each signed-in account
- * registers this device with its own credential, so every account's pushes
- * arrive and sign-out stops them.
+ * device gets pushes for it, and for which events; and whether agents may call
+ * this phone. Each signed-in account registers this device with its own
+ * credential, so every account's pushes arrive and sign-out stops them.
  */
-export function useNotificationSettingsSection(inbox: InboxSettingsState): SettingsSection | null {
+export function useNotificationSettingsSections(inbox: InboxSettingsState): {
+  notifications: SettingsSection | null;
+  agentCalls: SettingsSection | null;
+} {
   const { account, client, status } = useAccount();
+  const voipToken = useNativeVoipToken(sharedCallAdapter());
+  const fullScreenRings = useFullScreenRings(sharedCallAdapter());
   const [device, setDevice] = useState<NativePushDevice | null | undefined>(undefined);
   const [permission, setPermission] = useState<Notifications.PermissionStatus | null>(null);
   // Android 13+ reports "denied" before the first prompt; only a refusal the
   // system won't ask again for sends the person to system settings.
   const [canAskAgain, setCanAskAgain] = useState(true);
-  const [problem, setProblem] = useState<string | null>(null);
+  // Why the last change couldn't be saved, shown under the section it came from.
+  const [problem, setProblem] = useState<{ text: string; calls: boolean } | null>(null);
 
   useEffect(() => {
     if (status !== "ready") return;
@@ -235,7 +282,10 @@ export function useNotificationSettingsSection(inbox: InboxSettingsState): Setti
           setDevice(null);
           return;
         }
-        let granted = permission === "granted";
+        // Calls ring an iPhone through PushKit, which needs no notification
+        // permission; everything else does, Android's ring screen too.
+        let granted =
+          permission === "granted" || (Platform.OS === "ios" && rules.every(isCallRule));
         if (!granted) {
           const asked = await Notifications.requestPermissionsAsync();
           setPermission(asked.status);
@@ -248,89 +298,187 @@ export function useNotificationSettingsSection(inbox: InboxSettingsState): Setti
           await client.registerNativePushDevice({
             platform: Platform.OS === "android" ? "android" : "ios",
             appId: appId(),
-            environment: __DEV__ ? "development" : "production",
+            environment: await pushEnvironment(),
             token,
             rules,
+            voipToken: Platform.OS === "ios" ? voipToken : null,
           }),
         );
       } catch (caught) {
-        const message = caught instanceof Error ? caught.message : "";
-        setProblem(
-          /firebase|googleServicesFile|aps-environment|entitlement/iu.test(message)
-            ? "This build of the app isn't set up for push notifications."
-            : "Notifications couldn't be turned on. Try again.",
-        );
+        // A change that only touched calls reports under Calls from agents.
+        const before = device?.rules ?? [];
+        const changed = [
+          ...rules.filter((rule) => !before.includes(rule)),
+          ...before.filter((rule) => !rules.includes(rule)),
+        ];
+        setProblem({
+          text: pushRegistrationProblem(caught),
+          calls: changed.length > 0 && changed.every(isCallRule),
+        });
       }
     },
-    [client, permission],
+    [client, device, permission, voipToken],
   );
 
-  if (status !== "ready" || device === undefined) return null;
+  if (status !== "ready" || device === undefined) return { notifications: null, agentCalls: null };
   const rules = device?.rules ?? [];
+  const agentCalls = agentCallSection({
+    rules,
+    voipToken,
+    problem: problem?.calls ? problem.text : null,
+    fullScreenRings,
+    save: (next) => void save(next),
+  });
   if (permission === "denied" && !canAskAgain) {
     return {
-      id: "notifications",
-      title: "Notifications",
-      footer: "Notifications are off for Opengeni in system settings.",
-      rows: [
-        {
-          kind: "action",
-          id: "open-settings",
-          title: "Turn on in system settings",
-          symbol: "bell.badge",
-          onPress: () => void Linking.openSettings(),
-        },
-      ],
-    };
-  }
-  return {
-    id: "notifications",
-    title: "Notifications",
-    footer:
-      problem ??
-      inbox.problem ??
-      (device
-        ? "Sent to this device for sessions you start. Tap one to open the session."
-        : "Get a push when a session you started needs you."),
-    rows: device
-      ? NOTIFICATION_RULES.flatMap(({ rule, title, subtitle }) => [
+      agentCalls,
+      notifications: {
+        id: "notifications",
+        title: "Notifications",
+        footer: "Notifications are off for Opengeni in system settings.",
+        rows: [
           {
-            kind: "toggle" as const,
-            id: rule,
-            title,
-            subtitle,
-            value: rules.includes(rule),
-            onChange: (on: boolean) =>
-              void save(on ? [...rules, rule] : rules.filter((each) => each !== rule)),
-          },
-          // Right under "Needs you": let questions and approvals break through
-          // Focus. A person-wide server setting; only iPhone has Focus levels,
-          // and a server that doesn't keep it leaves it out.
-          ...(rule === "needs_input" &&
-          rules.includes("needs_input") &&
-          Platform.OS === "ios" &&
-          typeof inbox.settings?.timeSensitiveNeedsYou === "boolean"
-            ? [
-                {
-                  kind: "toggle" as const,
-                  id: "time-sensitive-needs-you",
-                  title: "Time-sensitive",
-                  subtitle: "Questions and approvals break through Focus",
-                  value: inbox.settings.timeSensitiveNeedsYou,
-                  onChange: (on: boolean) => void inbox.change({ timeSensitiveNeedsYou: on }),
-                },
-              ]
-            : []),
-        ])
-      : [
-          {
-            kind: "action" as const,
-            id: "enable",
-            title: "Turn on notifications",
-            symbol: "bell" as const,
-            onPress: () => void save(DEFAULT_RULES),
+            kind: "action",
+            id: "open-settings",
+            title: "Turn on in system settings",
+            symbol: "bell.badge",
+            onPress: () => void Linking.openSettings(),
           },
         ],
+      },
+    };
+  }
+  const notificationRules = rules.filter((rule) => !isCallRule(rule));
+  const callRules = rules.filter(isCallRule);
+  return {
+    agentCalls,
+    notifications: {
+      id: "notifications",
+      title: "Notifications",
+      footer:
+        (problem && !problem.calls ? problem.text : null) ??
+        inbox.problem ??
+        (notificationRules.length > 0
+          ? "Sent to this device for sessions you start. Tap one to open the session."
+          : "Get a push when a session you started needs you."),
+      rows:
+        notificationRules.length > 0
+          ? NOTIFICATION_RULES.flatMap(({ rule, title, subtitle }) => [
+              {
+                kind: "toggle" as const,
+                id: rule,
+                title,
+                subtitle,
+                value: rules.includes(rule),
+                onChange: (on: boolean) =>
+                  void save(on ? [...rules, rule] : rules.filter((each) => each !== rule)),
+              },
+              // Right under "Needs you": let questions and approvals break through
+              // Focus. A person-wide server setting; only iPhone has Focus levels,
+              // and a server that doesn't keep it leaves it out.
+              ...(rule === "needs_input" &&
+              rules.includes("needs_input") &&
+              Platform.OS === "ios" &&
+              typeof inbox.settings?.timeSensitiveNeedsYou === "boolean"
+                ? [
+                    {
+                      kind: "toggle" as const,
+                      id: "time-sensitive-needs-you",
+                      title: "Time-sensitive",
+                      subtitle: "Questions and approvals break through Focus",
+                      value: inbox.settings.timeSensitiveNeedsYou,
+                      onChange: (on: boolean) => void inbox.change({ timeSensitiveNeedsYou: on }),
+                    },
+                  ]
+                : []),
+            ])
+          : [
+              {
+                kind: "action" as const,
+                id: "enable",
+                title: "Turn on notifications",
+                symbol: "bell" as const,
+                onPress: () => void save([...DEFAULT_RULES, ...callRules]),
+              },
+            ],
+    },
+  };
+}
+
+/**
+ * Calls from agents: whether agents may ring this phone with the system's
+ * incoming-call screen. Off unless the person turns it on, per phone. On
+ * Android 14 and later the ring shows full screen only once the person allows
+ * it in system settings: turning calls on asks for that, and while it is
+ * missing the section says so and links to the setting.
+ */
+function agentCallSection(input: {
+  rules: NativePushRule[];
+  voipToken: string | null;
+  problem: string | null;
+  fullScreenRings: FullScreenRings;
+  save: (rules: NativePushRule[]) => void;
+}): SettingsSection | null {
+  if (!agentCallsSupported()) return null;
+  const { rules, voipToken, problem, save, fullScreenRings } = input;
+  const own = rules.includes("call");
+  const members = rules.includes("call_members");
+  const without = rules.filter((rule) => !isCallRule(rule));
+  // Android rings through the ordinary push token.
+  const notReady = Platform.OS === "ios" && !voipToken;
+  const phone = Platform.OS === "ios" ? "iPhone" : "phone";
+  const notFullScreen = own && !fullScreenRings.allowed;
+  return {
+    id: "agent-calls",
+    title: "Calls from agents",
+    footer:
+      problem ??
+      (notReady
+        ? "This iPhone isn't ready to take calls yet. Open the app again in a moment."
+        : notFullScreen
+          ? fullScreenRings.messages.message
+          : own
+            ? "Agents call only when something can't wait: it rings like a phone call, follows Focus, and answering opens a voice call in that chat. If you miss it, you get a notification."
+            : "Let an agent phone you when something can't wait, such as an outage or a decision blocking urgent work. Off until you turn it on."),
+    rows: [
+      {
+        kind: "toggle",
+        id: "agent-calls-own",
+        title: `Let agents call this ${phone}`,
+        subtitle: "Agents working for you",
+        value: own,
+        disabled: notReady && !own,
+        onChange: (on: boolean) => {
+          save(on ? [...without, "call"] : without);
+          if (on) fullScreenRings.ask();
+        },
+      },
+      ...(notFullScreen
+        ? [
+            {
+              kind: "action" as const,
+              id: "agent-calls-full-screen",
+              title: fullScreenRings.messages.title,
+              subtitle: "Opens system settings",
+              symbol: "gear" as const,
+              onPress: () => void fullScreenRings.openSettings(),
+            },
+          ]
+        : []),
+      ...(own
+        ? [
+            {
+              kind: "toggle" as const,
+              id: "agent-calls-members",
+              title: "Teammates' agents too",
+              subtitle: "Agents working for others in your workspaces",
+              value: members,
+              onChange: (on: boolean) =>
+                save(on ? [...without, "call", "call_members"] : [...without, "call"]),
+            },
+          ]
+        : []),
+    ],
   };
 }
 
@@ -350,6 +498,16 @@ let pendingOpen: { accountId: string; data: PushData } | null = null;
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     const data = notification.request.content.data as PushData | undefined;
+    // A data message with nothing to show, such as the end of a call's ring
+    // on a phone that cannot ring, stays silent.
+    if (!notification.request.content.title && !notification.request.content.body) {
+      return {
+        shouldShowBanner: false,
+        shouldShowList: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    }
     const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
     return {
       shouldShowBanner: !quiet,
@@ -372,7 +530,10 @@ export function NotificationRouting() {
 
   const open = useCallback(
     (data: PushData) => {
-      if (!data.sessionId) return;
+      if (!data.sessionId) {
+        if (data.url && /^https:\/\//iu.test(data.url)) void Linking.openURL(data.url);
+        return;
+      }
       const owner = data.subjectId
         ? accounts.find((each) => each.subjectId === data.subjectId && !each.signedOut)
         : account;
@@ -459,7 +620,8 @@ export function NotificationRouting() {
     return () => subscription.remove();
   }, [client, status]);
 
-  // Tokens rotate: re-register the current token for the active account.
+  // Tokens rotate: re-register the current tokens for the active account.
+  const voipToken = useNativeVoipToken(sharedCallAdapter());
   useEffect(() => {
     if (status !== "ready") return;
     let live = true;
@@ -467,23 +629,38 @@ export function NotificationRouting() {
       const device = await client.getNativePushDevice().catch(() => null);
       if (!live || !device || device.rules.length === 0) return;
       const { status: granted } = await Notifications.getPermissionsAsync();
-      if (granted !== "granted") return;
+      if (granted !== "granted" && !device.rules.every(isCallRule)) return;
       const token = await devicePushToken().catch(() => null);
-      if (!token || token === device.token) return;
+      if (!token || !live) return;
+      const environment = await pushEnvironment();
+      const callsVoipToken =
+        Platform.OS === "ios" && device.rules.some(isCallRule) ? voipToken : null;
+      if (
+        !live ||
+        !pushRegistrationIsStale(device, {
+          token,
+          voipToken: callsVoipToken,
+          environment,
+          appId: appId(),
+        })
+      ) {
+        return;
+      }
       await client
         .registerNativePushDevice({
           platform: Platform.OS === "android" ? "android" : "ios",
           appId: appId(),
-          environment: __DEV__ ? "development" : "production",
+          environment,
           token,
           rules: device.rules,
+          voipToken: Platform.OS === "ios" ? (voipToken ?? device.voipToken ?? null) : null,
         })
         .catch(() => undefined);
     })();
     return () => {
       live = false;
     };
-  }, [client, status]);
+  }, [client, status, voipToken]);
 
   return null;
 }
@@ -620,7 +797,7 @@ export function inboxSettingsSections({
  * when answered.
  */
 export async function markSessionInboxRead(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   sessionId: string,
 ): Promise<void> {
   const inbox = await client.listInbox().catch(() => null);
@@ -650,7 +827,7 @@ export async function markSessionInboxRead(
  * so the menu only offers it where it works.
  */
 export function useSessionRepliesMute(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   topLevel: boolean,

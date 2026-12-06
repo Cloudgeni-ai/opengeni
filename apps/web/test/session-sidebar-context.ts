@@ -162,6 +162,29 @@ if (previewParameters.get("scenario") === "keyboard-focus") {
   );
 }
 
+if (previewParameters.get("scenario") === "automation-runs") {
+  // Default is flooded by two automations, as in a workspace whose PR reviewer
+  // runs every few minutes. Their runs fold into one row each, so the next
+  // page of Default holds no new row until the runs end; the person's own
+  // chats are older than every run.
+  const run = (number: number, title: string, taskId: string, age: number): Session => ({
+    ...session(number, title, null, age),
+    metadata: { scheduledTaskId: taskId },
+  });
+  rows.splice(
+    rows.findIndex((row) => row.channelId === null),
+    1,
+    ...Array.from({ length: 140 }, (_, index) =>
+      index % 2 === 0
+        ? run(3000 + index, "PR reviewer: When a pull request opens", "pr-reviewer", index + 1)
+        : run(3000 + index, "Shadow PR reviewer", "shadow-reviewer", index + 1),
+    ),
+    ...Array.from({ length: 10 }, (_, index) =>
+      session(3200 + index, `Planning chat ${index + 1}`, null, 400 + index * 10),
+    ),
+  );
+}
+
 const siteConversationId = (number: number) =>
   `00000000-0000-4000-9000-${String(number).padStart(12, "0")}`;
 const usageSiteHtml = `<!doctype html><html><head><style>
@@ -242,7 +265,14 @@ if (sitesScenario) {
     session(7, "Pricing page copy", redesignId, 400),
     session(8, "Flaky checkout test", bugfixesId, 200),
     siteConversation(901, "Time filters across all graphs", usage, null, 2),
-    siteConversation(902, "Weekly active users by plan", usage, null, 180),
+    // `?splitApp=1`: one of the app's chats sits in another project.
+    siteConversation(
+      902,
+      "Weekly active users by plan",
+      usage,
+      previewParameters.get("splitApp") === "1" ? redesignId : null,
+      180,
+    ),
     siteConversation(903, "Export usage to CSV", usage, null, 2600),
     siteConversation(904, "Compare IPO filings", ipo, redesignId, 44),
   );
@@ -266,6 +296,19 @@ if (sitesScenario) {
       updatedAt: timeBefore(2880),
     },
   );
+  // `?manyApps=1`: three more apps, seven in all.
+  if (previewParameters.get("manyApps") === "1")
+    for (const [index, title] of [
+      "Churn dashboard",
+      "Roadmap tracker",
+      "Hiring pipeline",
+    ].entries())
+      createdSites.push({
+        siteId: `00000000-0000-4000-a000-00000000001${index}`,
+        title,
+        channelId: null,
+        updatedAt: timeBefore(3000 + index * 60),
+      });
   if (rowActionsScenario) {
     // A workstream whose agent spawned a chat, nested under it in the rail.
     const parent = rows.find((row) => row.title === "Slack community connection test")!;
@@ -444,6 +487,187 @@ if (previewParameters.get("scenario") === "hover") {
   );
 }
 
+if (previewParameters.get("scenario") === "unread-reply") {
+  // Managers that answered while their workers still run, next to the same
+  // states without a reply, so the row markers can be compared side by side.
+  const control = {
+    state: "active",
+    controlVersion: 1,
+    controlEtag: "preview",
+    directState: "active",
+    primaryBlocker: null,
+    additionalBlockerCount: 0,
+    blockers: [],
+    resumeOptions: [],
+    override: null,
+    settlement: null,
+  };
+  const tree = (overrides: Record<string, number> = {}) => ({
+    directChildren: 0,
+    totalDescendants: 0,
+    runningDescendants: 0,
+    queuedDescendants: 0,
+    waitingDescendants: 0,
+    attentionDescendants: 0,
+    pausedDescendants: 0,
+    failedDescendants: 0,
+    unreadDescendants: 0,
+    unreadFailedDescendants: 0,
+    truncated: false,
+    ...overrides,
+  });
+  const row = (number: number, title: string, age: number, overrides: Partial<Session>) =>
+    ({
+      ...session(number, title, null, age),
+      effectiveControl: control,
+      treeStats: tree(),
+      ...overrides,
+    }) as Session;
+  const inputWait = {
+    deadlineAt: new Date(now + 30 * 60_000).toISOString(),
+    reason: "Waiting for the workers to finish.",
+  };
+  const replied = row(4001, "Sidebar unread priority", 0, {
+    unread: true,
+    inputWait,
+    treeStats: tree({ directChildren: 2, totalDescendants: 2, runningDescendants: 2 }),
+  });
+  rows.splice(
+    0,
+    rows.length,
+    replied,
+    {
+      ...row(4002, "Implement the rail change", 1, { status: "running" }),
+      parentSessionId: replied.id,
+      rootSessionId: replied.id,
+    } as Session,
+    {
+      ...row(4003, "Review the rail change", 1, { status: "running" }),
+      parentSessionId: replied.id,
+      rootSessionId: replied.id,
+    } as Session,
+    row(4004, "Release notes draft", 3, {
+      unread: true,
+      treeStats: tree({ directChildren: 1, totalDescendants: 1, runningDescendants: 1 }),
+    }),
+    row(4005, "Nightly import check", 5, {
+      unread: true,
+      status: "running",
+    }),
+    row(4006, "Billing migration", 8, {
+      inputWait,
+      treeStats: tree({ directChildren: 1, totalDescendants: 1, runningDescendants: 1 }),
+    }),
+    row(4007, "Staging database approval", 12, {
+      unread: true,
+      treeStats: tree({ directChildren: 1, totalDescendants: 1, attentionDescendants: 1 }),
+    }),
+    row(4008, "Watch CI on the PR", 20, { inputWait }),
+    row(4009, "Quarterly cost report", 180, { unread: true }),
+  );
+}
+
+if (previewParameters.get("scenario") === "paused") {
+  // A working chat beside chats whose work Pause parked: the chat's own pause,
+  // a parent's pause reaching its workers, and a paused chat with nothing left.
+  const control = (state: "active" | "paused", directState: "active" | "paused" = state) => ({
+    state,
+    controlVersion: 1,
+    controlEtag: `preview-${state}`,
+    directState,
+    primaryBlocker: null,
+    additionalBlockerCount: 0,
+    blockers: [],
+    resumeOptions: [],
+    override: null,
+    settlement: null,
+  });
+  const tree = (overrides: Record<string, number> = {}) => ({
+    directChildren: 0,
+    totalDescendants: 0,
+    runningDescendants: 0,
+    queuedDescendants: 0,
+    waitingDescendants: 0,
+    attentionDescendants: 0,
+    pausedDescendants: 0,
+    pausedWorkDescendants: 0,
+    failedDescendants: 0,
+    unreadDescendants: 0,
+    unreadFailedDescendants: 0,
+    truncated: false,
+    ...overrides,
+  });
+  const row = (number: number, title: string, age: number, overrides: Partial<Session>) =>
+    ({
+      ...session(number, title, null, age),
+      effectiveControl: control("active"),
+      treeStats: tree(),
+      ...overrides,
+    }) as Session;
+  const manager = row(5003, "Nightly cost report", 2, {
+    effectiveControl: control("paused"),
+    treeStats: tree({
+      directChildren: 2,
+      totalDescendants: 2,
+      pausedDescendants: 2,
+      pausedWorkDescendants: 2,
+    }),
+  } as Partial<Session>);
+  // Finished its own work and is not paused; only the workers it started are.
+  const owner = row(5007, "Stale pull request sweep", 3, {
+    pinned: true,
+    pinnedAt: timeBefore(60),
+    treeStats: tree({
+      directChildren: 3,
+      totalDescendants: 3,
+      pausedDescendants: 3,
+      pausedWorkDescendants: 3,
+    }),
+  } as Partial<Session>);
+  const pausedWorker = (number: number, title: string) =>
+    ({
+      ...row(number, title, 3, {
+        activeTurnId: "turn-1",
+        effectiveControl: control("paused", "paused"),
+      } as Partial<Session>),
+      parentSessionId: owner.id,
+      rootSessionId: owner.id,
+    }) as Session;
+  rows.splice(
+    0,
+    rows.length,
+    owner,
+    pausedWorker(5008, "Close stale issues"),
+    pausedWorker(5009, "Rebase open pull requests"),
+    pausedWorker(5010, "Triage flaky checks"),
+    row(5001, "Ship the pause indicator", 0, { status: "running", activeTurnId: "turn-1" }),
+    row(5002, "Migrate the staging database", 1, {
+      activeTurnId: "turn-1",
+      effectiveControl: control("paused"),
+    } as Partial<Session>),
+    manager,
+    {
+      ...row(5004, "Collect AWS costs", 2, {
+        activeTurnId: "turn-1",
+        effectiveControl: control("paused", "active"),
+      } as Partial<Session>),
+      parentSessionId: manager.id,
+      rootSessionId: manager.id,
+    } as Session,
+    {
+      ...row(5005, "Collect GCP costs", 2, {
+        status: "queued",
+        effectiveControl: control("paused", "active"),
+      } as Partial<Session>),
+      parentSessionId: manager.id,
+      rootSessionId: manager.id,
+    } as Session,
+    row(5006, "Quarterly cost review", 30, {
+      effectiveControl: control("paused"),
+    } as Partial<Session>),
+  );
+}
+
 type RecordedOptions = Omit<SessionListPageOptions, "signal">;
 export type SessionSidebarEvidence = {
   listCalls: {
@@ -457,7 +681,6 @@ export type SessionSidebarEvidence = {
     workspaceId: string;
     sessionId: string;
     archived: boolean;
-    expectedVersion: number;
     previousChannelId: string | null;
     returnedChannelId: string | null;
   }[];
@@ -528,7 +751,8 @@ function filteredRows(options: SessionListPageOptions): Session[] {
     if (options.channelId !== undefined && row.channelId !== options.channelId) return false;
     if (
       options.createdBy &&
-      (row.createdBy.kind !== options.createdBy.kind ||
+      // Like the server: no kind matches every session the subject created.
+      ((options.createdBy.kind !== undefined && row.createdBy.kind !== options.createdBy.kind) ||
         row.createdBy.subjectId !== options.createdBy.subjectId)
     )
       return false;
@@ -638,7 +862,7 @@ export const client = {
   listChannels: async () =>
     [
       { id: redesignId, name: "Website redesign", position: 0 },
-      { id: bugfixesId, name: "Bugfixes", position: 1 },
+      { id: bugfixesId, name: "Bugfixes", position: 1, description: "Fixes for reported bugs." },
     ].map((project) => ({
       ...project,
       workspaceId,
@@ -714,15 +938,9 @@ export const client = {
         : {}),
     };
   },
-  updateSessionArchive: async (
-    workspace: string,
-    id: string,
-    request: { archived: boolean; expectedVersion: number },
-  ) => {
+  updateSessionArchive: async (workspace: string, id: string, request: { archived: boolean }) => {
     const row = rows.find((candidate) => candidate.id === id);
     if (!row) throw new Error("Preview session not found");
-    if (request.expectedVersion !== row.archiveVersion)
-      throw new Error("Preview archive version changed");
     const previousChannelId = row.channelId ?? null;
     row.archived = request.archived;
     row.archivedAt = request.archived ? new Date().toISOString() : null;
@@ -1084,7 +1302,6 @@ const context = {
   manualRepos: [],
   repositoryGroups: [],
   repositoryValidationError: null,
-  selectedInstallationId: null,
   busy: false,
   repoBusy: false,
   githubAppBusy: false,
@@ -1098,6 +1315,7 @@ const context = {
   },
   accessContext: {
     subjectId,
+    accountGrants: [],
     workspaceGrants: [
       {
         workspaceId,
@@ -1153,6 +1371,8 @@ export const useRail = () => ({
   isMobile: window.innerWidth < 768,
   setDrawerOpen: () => {},
 });
+// The settings shell reads the rail where it may be absent; it has no sidebar state here.
+export const useOptionalRail = () => null;
 
 declare global {
   interface Window {

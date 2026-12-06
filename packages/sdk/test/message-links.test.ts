@@ -1,11 +1,38 @@
 import { describe, expect, test } from "bun:test";
 import { openGeniConsolePath, parseOpenGeniLink, isReservedOpenGeniLink } from "../src/index";
+import { parseRetainedFileReference } from "../src/message-links";
 
 const WS = "11111111-1111-4111-8111-111111111111";
 const EDITABLE = "0123456789ABCDEF0123456789abcdef";
 const UUID = "22222222-2222-4222-8222-222222222222";
 
 describe("parseOpenGeniLink", () => {
+  test("an editable artifact reference uses the current workspace, not the file resolver", () => {
+    for (const href of [`artifact:${EDITABLE}`, `ARTIFACT:${EDITABLE.toUpperCase()}`]) {
+      const target = parseOpenGeniLink(href);
+      expect(target).toEqual({
+        kind: "editable-artifact",
+        artifactId: EDITABLE.toLowerCase(),
+        workspaceId: null,
+      });
+      expect(openGeniConsolePath(target!, WS)).toBe(
+        `/workspaces/${WS}/artifacts/editable/${EDITABLE.toLowerCase()}`,
+      );
+      expect(parseRetainedFileReference(href)).toBeNull();
+    }
+    for (const id of [
+      EDITABLE.slice(1),
+      EDITABLE + "0",
+      "g" + EDITABLE.slice(1),
+      EDITABLE + "/",
+      EDITABLE + "?version=2",
+      EDITABLE + "#top",
+    ]) {
+      expect(parseOpenGeniLink(`artifact:${id}`)).toBeNull();
+      expect(isReservedOpenGeniLink(`artifact:${id}`)).toBe(true);
+    }
+  });
+
   test("classifies every agent-authored Opengeni object link", () => {
     expect(parseOpenGeniLink(`artifact:${UUID}`)).toEqual({
       kind: "file",
@@ -108,6 +135,32 @@ describe("parseOpenGeniLink", () => {
       "session:not-an-id",
       `session:${UUID}/events`,
       `session:${UUID}x`,
+    ]) {
+      expect(parseOpenGeniLink(href)).toBeNull();
+      // A malformed reference is still reserved: it never navigates on the host origin.
+      expect(isReservedOpenGeniLink(href)).toBe(true);
+    }
+  });
+
+  test("a meeting reference names a recorded meeting, opened in the conversation's workspace", () => {
+    const upper = UUID.toUpperCase();
+    expect(parseOpenGeniLink(`meeting:${upper}`)).toEqual({
+      kind: "meeting",
+      recordingId: UUID,
+      workspaceId: null,
+    });
+    expect(parseOpenGeniLink(`MEETING:${UUID}`)).toEqual(parseOpenGeniLink(`meeting:${UUID}`));
+    expect(openGeniConsolePath(parseOpenGeniLink(`meeting:${UUID}`)!, WS)).toBe(
+      `/workspaces/${WS}/meetings/${UUID}`,
+    );
+    expect(
+      openGeniConsolePath({ kind: "meeting", recordingId: UUID, workspaceId: "other" }, WS),
+    ).toBe(`/workspaces/other/meetings/${UUID}`);
+    for (const href of [
+      "meeting:",
+      "meeting:not-an-id",
+      `meeting:${UUID}/transcript`,
+      `meeting:${UUID}x`,
     ]) {
       expect(parseOpenGeniLink(href)).toBeNull();
       // A malformed reference is still reserved: it never navigates on the host origin.

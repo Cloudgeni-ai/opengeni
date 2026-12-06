@@ -11,14 +11,18 @@
 //! host; [`PostgresStore`] is the store a fleet runs on. Both decide with
 //! the same rules ([`admits`] and [`rule`]).
 
+mod lost;
 mod memory;
+mod pointers;
 mod postgres;
 mod templates;
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use compute_fleet::{Change, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Verdict};
+use compute_fleet::{
+    Change, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Stamp, Verdict,
+};
 use compute_protocol::fleet::Verdict as Wire;
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Ruling};
 use compute_protocol::host::{Id, ImageId, SandboxConfig};
@@ -26,7 +30,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::e2b::lifecycle::Record;
 
-pub use memory::MemoryStore;
+pub use lost::{Forsaken, Gone, LostCopy, notice, rfc3339};
+pub use memory::{Called, MemoryStore};
+pub use pointers::{Found, Import, Imported, PointerRow};
 pub use postgres::{PostgresLead, PostgresStore};
 pub use templates::{Collector, Inserted, TEMPLATE_PREFIX, TemplateRow, valid_template_name};
 
@@ -63,6 +69,8 @@ pub struct Counted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostRow {
     pub id: HostId,
+    /// What it is, as it registered or last told it since
+    /// ([`Capacity::info`]).
     pub info: HostInfo,
     /// Its current registration.
     pub epoch: HostEpoch,
@@ -74,9 +82,63 @@ pub struct HostRow {
     pub seq: u64,
     /// What it last said it can take on.
     pub capacity: Capacity,
+    /// The latest run of its agent it told of ([`Capacity::run`]), in a
+    /// registration, a renewal or a report; `None` until a host that tells
+    /// it does. An earlier run heard late never replaces it.
+    pub run: Option<u64>,
+    /// Later runs of its agent it told of than the one before that started
+    /// without being asked for: each start of its agent after the first it
+    /// told of that followed its watchdog stopping it, a crash, a stop that
+    /// hung or losing its machine, counted once, whichever replica hears
+    /// it. A start after a stop it was asked for (an upgrade, a restart, a
+    /// planned reboot: [`Capacity::after_asked_stop`]) is no fault and is
+    /// not counted. Kept across its registrations.
+    pub restarts: u64,
     /// When the row last changed, by the store's change counter: replicas
     /// read the rows changed since they last looked.
     pub changed: u64,
+    /// While the leader drains it to remove it ([`Store::drain_to_remove`]):
+    /// when it began, by the service's clock in milliseconds, so that a
+    /// leader after the one that drained it goes on with that drain as its
+    /// own. `None` while it is not draining, or someone else drained it.
+    pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back because its sandboxes did not leave its
+    /// drain to remove it in time ([`Store::take_back_slow`]), by the
+    /// service's clock in milliseconds, so that a leader after the one that
+    /// took it back leaves it be as long. `None` once anyone drains or
+    /// undrains it again.
+    pub taken_back_ms: Option<u64>,
+}
+
+impl HostRow {
+    /// Takes in what the host says it can take on, with what it is now if
+    /// it says ([`Capacity::split`]).
+    pub fn told(&mut self, capacity: &Capacity) {
+        let (capacity, info) = capacity.split();
+        if let Some(info) = info {
+            self.info = info.told_again(&self.info);
+        }
+        self.ran(capacity.run, capacity.after_asked_stop);
+        self.capacity = capacity;
+    }
+
+    /// Takes in the run of its agent the host told of: a later one than
+    /// the latest is its agent starting again, counted once unless
+    /// `asked`, it followed a stop that was asked for; an earlier one,
+    /// heard late, changes nothing.
+    pub fn ran(&mut self, run: Option<u64>, asked: bool) {
+        let Some(run) = run else { return };
+        match self.run {
+            Some(latest) if run <= latest => {}
+            Some(_) => {
+                if !asked {
+                    self.restarts += 1;
+                }
+                self.run = Some(run);
+            }
+            None => self.run = Some(run),
+        }
+    }
 }
 
 /// What a sandbox was created as.
@@ -179,6 +241,11 @@ pub struct SandboxRow {
     pub class: Option<String>,
     /// When it was created, in milliseconds since the Unix epoch.
     pub created_ms: u64,
+    /// Its copy on a host given up for gone, if it went on from an older
+    /// stored copy since ([`LostCopy`]). Only the store writes it, as it
+    /// declares a host gone or rules on what a returning host lists;
+    /// every other write keeps it as it is.
+    pub lost: Option<LostCopy>,
     /// Raised by every write; each write is conditional on the version its
     /// writer read.
     pub version: u64,
@@ -208,6 +275,9 @@ pub enum Admission {
     },
     /// Its previous registration may still be running VMs.
     StillLive,
+    /// It keeps its pointers in the object store itself, and the service
+    /// holds the fleet's (ADR 25): what it wrote would never be seen.
+    Outdated,
 }
 
 /// What a registration attempt meets in the host's row.
@@ -231,12 +301,24 @@ pub(crate) fn admits(row: Option<(HostState, u64)>, attempt: u64) -> Admits {
     }
 }
 
-/// The ruling on a sandbox `host` lists, given the sandbox's row, and the
-/// change to the row it needs: a reclaim, which the store applies in the
-/// same transaction as the registration.
-pub(crate) fn rule(host: HostId, held: Held, row: Option<Ownership>) -> (Ruling, Option<Change>) {
-    let (verdict, change) = match compute_fleet::reconcile(host, OwnerEpoch(held.owner_epoch), row)
-    {
+/// The ruling on a sandbox `host` lists, given the sandbox's row and the
+/// loss it notes, if any, and the change to the row it needs: a reclaim,
+/// which the store applies in the same transaction as the registration
+/// (and which ends the loss: nobody took it since). A host that cannot
+/// set a copy aside (`sets_aside` false, from an earlier release) is told
+/// to drop it instead, loudly.
+pub(crate) fn rule(
+    host: HostId,
+    held: Held,
+    row: Option<(Ownership, Option<&LostCopy>)>,
+    sets_aside: bool,
+) -> (Ruling, Option<Change>) {
+    let declared = row
+        .and_then(|(_, lost)| lost)
+        .map(|lost| OwnerEpoch(lost.epoch));
+    let row = row.map(|(ownership, _)| ownership);
+    let listed = OwnerEpoch(held.owner_epoch);
+    let (verdict, change) = match compute_fleet::reconcile(host, listed, row, declared) {
         Verdict::Keep { epoch } => (
             Wire::Keep {
                 owner_epoch: epoch.0,
@@ -257,6 +339,16 @@ pub(crate) fn rule(host: HostId, held: Held, row: Option<Ownership>) -> (Ruling,
             None,
         ),
         Verdict::Drop => (Wire::Drop, None),
+        Verdict::SetAside if sets_aside => (Wire::SetAside, None),
+        Verdict::SetAside => {
+            tracing::error!(
+                host = host.0,
+                sandbox = %held.id,
+                "a host declared gone came back with a copy that may be newer than the one \
+                 its sandbox went on from, and cannot set it aside: it drops it"
+            );
+            (Wire::Drop, None)
+        }
     };
     (
         Ruling {
@@ -278,14 +370,18 @@ pub trait Store: Send + Sync + 'static {
 
     /// Registers a host, in one transaction: answers another copy of the
     /// attempt it last answered with the same answer, refuses while the
-    /// last registration is live, and otherwise gives a new host epoch,
+    /// last registration is live, refuses a host that keeps its pointers in
+    /// the object store once the store holds the fleet's
+    /// ([`Admission::Outdated`]), and otherwise gives a new host epoch,
     /// rules on every sandbox listed (applying reclaims) and stores the
     /// answer.
     fn register(&self, register: &Register) -> impl Future<Output = Result<Admission>> + Send;
 
     /// Accepts a renewal while it renews the host's current registration
     /// and the host is not given up on, and records its capacity. Only a
-    /// host named one of `names` may renew.
+    /// host named one of `names` may renew, and, once the store holds the
+    /// fleet's pointers, only with a capacity that says it keeps its
+    /// pointers in the service, if it gives one.
     fn renew(&self, renew: &Renew, names: &[String]) -> impl Future<Output = Result<bool>> + Send;
 
     /// Records a host's capacity, under the same conditions as a renewal,
@@ -303,11 +399,12 @@ pub trait Store: Send + Sync + 'static {
     /// registration named.
     fn renewals(&self) -> impl Future<Output = Result<Vec<Counted>>> + Send;
 
-    /// Gives up on `host` if its renewal count is still `renewals`, and in
-    /// the same transaction leaves each of its sandboxes without an owner
-    /// under a raised epoch, noting `at_ms` as when, for
-    /// [`Store::prune_hosts`]. Returns how many it had, or `None` when a
-    /// renewal came meanwhile or another replica gave up on it first.
+    /// Gives up on `host` if its renewal count is still `renewals`, noting
+    /// `at_ms` as when, for [`Store::prune_hosts`]. Its sandboxes stay its
+    /// own: they wait for it, since it may come back with copies newer
+    /// than the store's, until it registers again or is declared gone
+    /// ([`Store::declare_gone`]). Returns how many it owns, or `None` when
+    /// a renewal came meanwhile or another replica gave up on it first.
     fn give_up(
         &self,
         host: HostId,
@@ -315,9 +412,21 @@ pub trait Store: Send + Sync + 'static {
         at_ms: u64,
     ) -> impl Future<Output = Result<Option<usize>>> + Send;
 
-    /// Forgets the hosts given up on before `before_ms`, so hosts replaced
-    /// over time are not kept forever. Answers how many. Nothing is lost:
-    /// a host given up on owns no sandbox, a write naming a host the store
+    /// Gives up for gone the copies of `host`, a host given up on: in one
+    /// transaction, each sandbox it still owns is left without an owner
+    /// under a raised epoch, to go on from its newest stored copy, and
+    /// notes the loss ([`LostCopy`], `why` at `at_ms`). Returns those
+    /// sandboxes, or `None` if the host is not given up on (or unknown).
+    fn declare_gone(
+        &self,
+        host: HostId,
+        why: Gone,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<Option<Vec<Forsaken>>>> + Send;
+
+    /// Forgets the hosts given up on before `before_ms` that no sandbox
+    /// still waits for, so hosts replaced over time are not kept forever.
+    /// Answers how many. Nothing is lost: a write naming a host the store
     /// does not have is refused as one naming a host given up on
     /// ([`Write::OwnerLost`]), and a host registering again under a
     /// forgotten name is a new host.
@@ -331,13 +440,34 @@ pub trait Store: Send + Sync + 'static {
     /// live. A host already in `to` whose mark says otherwise (a build from
     /// before the mark drained or undrained it, or registered it again
     /// live, during a rollout) has its mark set as for `to`, so repeating
-    /// a drain or undrain repairs it.
+    /// a drain or undrain repairs it. Either way it is no longer the
+    /// leader's drain ([`HostRow::leader_drained_ms`]): a host the leader
+    /// drains that is drained again this way is the drainer's from then on.
     fn set_state(
         &self,
         host: HostId,
         from: HostState,
         to: HostState,
     ) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Drains a live host for the leader to remove it, noting that the
+    /// leader drained it at `at_ms` ([`HostRow::leader_drained_ms`]); one the
+    /// leader drains already keeps when that began. True if the host is the
+    /// leader's drain now: false if it is not known, given up on, or drained
+    /// by someone else.
+    fn drain_to_remove(
+        &self,
+        host: HostId,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Takes back a host the leader drained to remove it, whose sandboxes
+    /// did not leave in time: moves it from draining to live as
+    /// [`Store::set_state`] does, noting that the leader took it back at
+    /// `at_ms` ([`HostRow::taken_back_ms`]). True if it moved, or was
+    /// live already and is noted now.
+    fn take_back_slow(&self, host: HostId, at_ms: u64)
+    -> impl Future<Output = Result<bool>> + Send;
 
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;
@@ -347,11 +477,11 @@ pub trait Store: Send + Sync + 'static {
 
     /// Inserts a new sandbox, at the version it carries. False if one with
     /// its id exists. Refused if it names an owner the service has given
-    /// up on; see [`Write::OwnerLost`]. One created from a team's template
-    /// (its spec's image [`TEMPLATE_PREFIX`] then the template's id) is
-    /// inserted only while the template is there, ordered with its delete,
-    /// so the image it starts from is never forgotten under it; see
-    /// [`Write::TemplateGone`].
+    /// up on, or one that drains; see [`Write::OwnerLost`]. One created
+    /// from a team's template (its spec's image [`TEMPLATE_PREFIX`] then
+    /// the template's id) is inserted only while the template is there,
+    /// ordered with its delete, so the image it starts from is never
+    /// forgotten under it; see [`Write::TemplateGone`].
     fn insert(&self, row: &SandboxRow) -> impl Future<Output = Result<Write>> + Send;
 
     /// As [`Store::insert`], for `row.team`'s create request `request_id`,
@@ -373,8 +503,15 @@ pub trait Store: Send + Sync + 'static {
 
     /// Replaces a sandbox's row with `row`, raising its version by one, on
     /// condition that it is still at `row.version` and does not name an
-    /// owner the service has given up on.
+    /// owner the service has given up on, nor a draining host other than
+    /// its owner as stored.
     fn replace(&self, row: &SandboxRow) -> impl Future<Output = Result<Write>> + Send;
+
+    /// Writes `row`'s spec and ownership over a sandbox's row, raising its
+    /// version by one, on condition that it is still at `row.version` and
+    /// that neither it nor `row` names an owner: a sandbox's spec changes
+    /// only while no host holds it. False if it was not written.
+    fn respec(&self, row: &SandboxRow) -> impl Future<Output = Result<bool>> + Send;
 
     /// Deletes a sandbox's row on condition that it is at `version`.
     fn delete(&self, id: Id, version: u64) -> impl Future<Output = Result<bool>> + Send;
@@ -460,7 +597,9 @@ pub trait Store: Send + Sync + 'static {
 
     /// The stored image recorded as built from `source`, if one was: an
     /// OCI image (a reference pinned by digest), with the guest programs
-    /// it names if it names any ([`crate::images::built_key`]).
+    /// it names if it names any ([`crate::images::built_key`]). None while
+    /// that image is being forgotten ([`Store::collect_image`]): it is
+    /// built again once it is.
     fn image_built(&self, source: &str) -> impl Future<Output = Result<Option<ImageId>>> + Send;
 
     /// Records `image` as built from `source` at `at_ms`, unless an image
@@ -470,19 +609,27 @@ pub trait Store: Send + Sync + 'static {
     /// first recorded wins. Every name that uses a source is recorded, so
     /// two names sharing one each keep it as their latest.
     ///
+    /// A built image is kept while it is the latest some name uses, or a
+    /// template or a sandbox's config names it. Any other is a copy of
+    /// what its OCI image builds again, and is forgotten like a captured
+    /// image nothing uses ([`Store::collect_image`]), with the record of
+    /// its build. So this records the image beside the captured ones, and
+    /// `image` too when another was recorded first, which nothing uses.
+    /// Answers `None`, recording nothing, while the image recorded for
+    /// `source` is being forgotten: ask again once it is. Ordered with
+    /// [`Store::collect_image`] by the image's record.
+    ///
     /// A build is a captured image's bytes only once it is recorded: each
     /// build is a new file system with a random UUID (compute-image's
     /// `ext4::make`), so no disk can be captured with its bytes before a
-    /// sandbox starts from it, which it does only once recorded. A
-    /// recorded build is a use, which keeps a captured image of the same
-    /// bytes (see [`Store::collect_image`]).
+    /// sandbox starts from it, which it does only once recorded.
     fn record_built(
         &self,
         source: &str,
         name: &str,
         image: ImageId,
         at_ms: u64,
-    ) -> impl Future<Output = Result<ImageId>> + Send;
+    ) -> impl Future<Output = Result<Option<ImageId>>> + Send;
 
     /// The image of the source the name `name` was last recorded as using.
     fn latest_built(&self, name: &str) -> impl Future<Output = Result<Option<ImageId>>> + Send;
@@ -507,23 +654,23 @@ pub trait Store: Send + Sync + 'static {
     /// stays until it has been unused for a while.
     fn delete_template(&self, team: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Notes at `now_ms` which captured images are unused (no template,
-    /// sandbox or built image names them) and which are used again, and
-    /// answers those to collect: being collected, or unused since before
-    /// `before_ms`.
+    /// Notes at `now_ms` which captured and built images are unused (no
+    /// template or sandbox names them, and no name uses them as its
+    /// latest build) and which are used again, and answers those to
+    /// collect: being collected, or unused since before `before_ms`.
     fn unused_images(
         &self,
         now_ms: u64,
         before_ms: u64,
     ) -> impl Future<Output = Result<Vec<ImageId>>> + Send;
 
-    /// Claims captured image `image` for `collector` to forget, if it is
-    /// still unused and has been since before `before_ms`, or another
-    /// collector's claim on it lapsed; whether `collector` holds the claim
-    /// now (as it does when it claimed it before). Ordered by the image's
-    /// record with every use recorded of it (a template, a sandbox created
-    /// from one, an image built), so none is recorded from then on, and a
-    /// claim sees every use recorded before it.
+    /// Claims captured or built image `image` for `collector` to forget,
+    /// if it is still unused and has been since before `before_ms`, or
+    /// another collector's claim on it lapsed; whether `collector` holds
+    /// the claim now (as it does when it claimed it before). Ordered by
+    /// the image's record with every use recorded of it (a template, a
+    /// sandbox created from one, a name's build), so none is recorded from
+    /// then on, and a claim sees every use recorded before it.
     fn collect_image(
         &self,
         image: ImageId,
@@ -532,18 +679,72 @@ pub trait Store: Send + Sync + 'static {
     ) -> impl Future<Output = Result<bool>> + Send;
 
     /// Whether the collector `collector` (its id) still holds its claim
-    /// on captured image `image`.
+    /// on image `image`.
     fn collecting(
         &self,
         image: ImageId,
         collector: &str,
     ) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Deletes the record of captured image `image` once object storage
-    /// has forgotten it, if the collector `collector` (its id) still holds
-    /// its claim on it.
+    /// Deletes the record of image `image` once object storage has
+    /// forgotten it, and the record of every build that made it, if the
+    /// collector `collector` (its id) still holds its claim on it. Its OCI
+    /// images are built again when a name next uses them.
     fn collected(&self, image: ImageId, collector: &str)
     -> impl Future<Output = Result<()>> + Send;
+
+    /// Whether a host holds the registration of host epoch `epoch` (no two
+    /// registrations share one), is not given up on and is named one of
+    /// `names`: a host whose pointer requests the service answers.
+    fn registered(&self, epoch: u64, names: &[String])
+    -> impl Future<Output = Result<bool>> + Send;
+
+    /// Pointer `name`, or `None` when there is none.
+    fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send;
+
+    /// Keeps `pointer` under `owner` as `name` only if it is still version
+    /// `on` (with `None`, only if there is none): the version it is kept
+    /// as, or `None` when it changed or appeared meanwhile.
+    fn write_pointer(
+        &self,
+        name: &str,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+
+    /// The name of every pointer kept.
+    fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
+
+    /// When the fleet's pointers were moved into the store, if they were.
+    fn pointers_imported(&self) -> impl Future<Output = Result<Option<Imported>>> + Send;
+
+    /// Keeps each of `found`, pointers the object store still holds from
+    /// before the import, that the store has none of: answers how many it
+    /// kept. A pointer the store keeps always wins, as in the import.
+    fn adopt_pointers(&self, found: &[Found]) -> impl Future<Output = Result<usize>> + Send;
+
+    /// The fleet's clock: the time, in milliseconds since 1970, as the
+    /// store reads it (its database's clock), which every host names the
+    /// day of what it stores by and every sweep starts by.
+    fn clock_ms(&self) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Moves `found`, the pointers read from the object store `from`, into
+    /// the store and records them imported at `at_ms`, in one transaction,
+    /// a pointer already kept winning over one found: only while no live
+    /// or draining host keeps its pointers in the object store itself, and
+    /// ordered with every registration and renewal of such a host, so none
+    /// writes there after. Nor while such a host changed after `seen`, a
+    /// [`HostRow::changed`] read before `found` was: one that registered,
+    /// renewed or was given up on since may have written a pointer `found`
+    /// lacks. Answers the earlier import if there was one.
+    fn import_pointers(
+        &self,
+        found: &[Found],
+        from: &str,
+        at_ms: u64,
+        seen: u64,
+    ) -> impl Future<Output = Result<Import>> + Send;
 }
 
 /// How a conditional write of a sandbox's row went.
@@ -553,10 +754,13 @@ pub enum Write {
     /// Someone wrote it since it was read, or, for an insert, it exists.
     Conflict,
     /// It names as owner a host the service has given up on, or one it
-    /// does not have, such as a host given up on and since forgotten.
-    /// Giving up clears the owner of every sandbox the host owns in one
-    /// transaction, and this check is ordered with it, so no sandbox is
-    /// left owned by a host after it was given up on.
+    /// does not have, such as a host given up on and since forgotten. A
+    /// sandbox a host owned as it was given up on stays its own, waiting
+    /// for it, but nothing may give it one while it is given up on.
+    /// Likewise a draining host keeps the sandboxes it owns, but is given
+    /// none: one whose drain landed after it was picked for a sandbox
+    /// (whose hand-off to it can take minutes) could be removed under it,
+    /// so the sandbox goes elsewhere.
     OwnerLost,
     /// For an insert of a sandbox created from a team's template: the
     /// template was deleted since the create found it. Never for a
@@ -620,7 +824,7 @@ mod tests {
             taken: OwnerEpoch(2),
             whole: Some(OwnerEpoch(3)),
         };
-        let (ruling, change) = rule(host, held, Some(cleared));
+        let (ruling, change) = rule(host, held, Some((cleared, None)), true);
         let change = change.expect("a reclaim");
         assert_eq!(change.expect, cleared);
         assert_eq!(change.set.owner, Some(host));
@@ -630,7 +834,7 @@ mod tests {
                 owner_epoch: change.set.epoch.0
             }
         );
-        let (gone, none) = rule(host, held, None);
+        let (gone, none) = rule(host, held, None, true);
         assert_eq!((gone.verdict, none), (Wire::Drop, None));
         let taken_since = Ownership {
             owner: Some(HostId(5)),
@@ -638,7 +842,10 @@ mod tests {
             taken: OwnerEpoch(4),
             whole: Some(OwnerEpoch(4)),
         };
-        assert_eq!(rule(host, held, Some(taken_since)).0.verdict, Wire::Drop);
+        assert_eq!(
+            rule(host, held, Some((taken_since, None)), true).0.verdict,
+            Wire::Drop
+        );
         // Its own again since, but from a copy nothing vouched for since it
         // was lost: it starts from that copy's files.
         let lost_since = Ownership {
@@ -648,11 +855,37 @@ mod tests {
             whole: Some(OwnerEpoch(4)),
         };
         assert_eq!(
-            rule(host, held, Some(lost_since)).0.verdict,
+            rule(host, held, Some((lost_since, None)), true).0.verdict,
             Wire::Refetch {
                 owner_epoch: 6,
                 whole: false
             }
         );
+    }
+
+    #[test]
+    fn a_copy_from_before_its_host_was_declared_gone_is_set_aside() {
+        let host = HostId(4);
+        let id = Id(compute_fleet::SandboxId(9));
+        let held = Held { id, owner_epoch: 2 };
+        let lost = LostCopy {
+            host: "host-4".into(),
+            why: Gone::Declared,
+            at_ms: 1,
+            epoch: 3,
+            saved_ms: None,
+            set_aside_ms: None,
+        };
+        // Declared gone under 3, adopted elsewhere under 4.
+        let adopted = Ownership {
+            owner: Some(HostId(5)),
+            epoch: OwnerEpoch(4),
+            taken: OwnerEpoch(4),
+            whole: None,
+        };
+        let row = Some((adopted, Some(&lost)));
+        assert_eq!(rule(host, held, row, true).0.verdict, Wire::SetAside);
+        // A host of an earlier release cannot: it drops it, loudly.
+        assert_eq!(rule(host, held, row, false).0.verdict, Wire::Drop);
     }
 }

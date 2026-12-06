@@ -10,7 +10,14 @@ runs that create a chat, the task stores the chat's initial tool selection:
   account that can no longer be used). A pin narrows only its own connector;
   every other connector follows the owner's current accounts;
 - for a task an agent created, the creating session's Opengeni tools,
-  permissions and access policy (the creator policy, migration 0428).
+  permissions and access policy (the creator policy, migration 0428). A
+  person, key or app that creates the task over the API can set the same
+  creator selection with `agentConfig.firstPartyMcpTools` and
+  `agentConfig.firstPartyMcpPermissions`, as on session create: tools within
+  the deployment's allowed set, permissions the creating credential holds.
+  They are set once at creation and never stored in `agentConfig`; to change
+  them, or to give a task created without them the app's selection, create the
+  task again. Omitted, the runs follow the defaults as before.
 
 Only a person can pin, through the schedule editor or a human API call; agents,
 API keys and services receive 403. A schedule that posts into an existing chat
@@ -21,6 +28,11 @@ behind: a connector the workspace now gives every new schedule is missing,
 newer Opengeni tools are absent, or an account a person pinned was
 disconnected. This page describes how Opengeni shows that, how the owner
 refreshes it, and how the owner learns that a run could not use a connector.
+
+App data syncs (action `app_sync`, [app-sync.md](app-sync.md)) create no chat,
+so none of this applies to them: each run resolves the sync owner's (or, for a
+personal sync, each opted-in person's) current account of the connector and
+fails with a readable error in the run history when it can't use it.
 
 ## Scheduling a message in a chat
 
@@ -48,6 +60,18 @@ schedule; `new_session_per_run` creates a fresh chat per occurrence. Those modes
 take `agentConfig` creation settings. After a reusable chat exists, change its
 execution settings in that chat. The schedule editor and MCP summary identify
 those settings as inherited rather than displaying stale creation defaults.
+
+Those creation settings also take the chat settings a session create takes:
+`mcpServers` (session MCP servers by id and URL, without headers),
+`skills`, `memoryScope` and `agentAccess`. A generated chat gets them, and
+the run's dispatch fence checks that its skills and servers match the
+accepted snapshot. `memoryScope` and `agentAccess` only narrow: the chat gets
+the narrower of the setting and the creator's own policy. An existing-chat
+schedule rejects them. The agent schedule tools do not offer these fields.
+
+With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
+(`scheduled_session_not_idle`) while the chat of the task's previous run is
+still working, so a slow run is never doubled up.
 
 ## Editing messages and destinations
 
@@ -90,12 +114,20 @@ For exact complete message text, request `promptOffset: 0`, then follow
 pages preserve whitespace, Unicode and legacy text exactly. Restart the read if
 the task changes. Ordinary edits do not require recovering creation history.
 
-## Changing model defaults without replacing configuration
+## Changing model defaults or the agent without replacing configuration
 
 `scheduled_tasks_update`, the scheduled-task HTTP PATCH route and the SDK's
-`updateScheduledTask` accept `agentConfigPatch: { prompt?, model?, reasoningEffort? }`.
+`updateScheduledTask` accept `agentConfigPatch: { prompt?, model?, reasoningEffort?, agentId? }`.
 Supply at least one field. Omitted fields stay unchanged; null, unrelated fields,
 and combining the patch with a full `agentConfig` replacement are rejected.
+The exception is `agentId: null`, which runs the automation without an agent.
+A new `agentId` is checked like any change of agent: the owner must be able to
+use it, an Only me agent keeps the automation Only me, an existing-chat
+automation must post into one of that agent's chats (send `targetSessionId`
+with it to move), and an automation's own chat is replaced at its next run.
+The tool also takes `agentConfigPatch.agentName`, resolved like
+`scheduled_tasks_create`'s `agentConfig.agentName`. The automation form's
+agent picker sends the same change.
 The server merges against the complete stored configuration. Never reconstruct
 `agentConfig` from `scheduled_tasks_get`: that tool returns bounded text and
 previews, not a lossless replacement document.
@@ -113,6 +145,12 @@ Already-admitted occurrences retain their frozen execution settings. Text in a
 launcher prompt naming a child model is also unchanged; editing that instruction
 is a separate content change, not an effect of changing these defaults.
 
+Both scheduled and event-driven occurrences targeting a chat use that chat's
+effective model settings at admission. A saved settings change takes effect
+without waiting for another turn; an older queued turn starting later does not
+undo it. If the effective settings change while a fresh occurrence is being
+admitted, the database rejects the stale snapshot so the worker can read again.
+
 ## Who owns a schedule
 
 A schedule's owner is the person who saved it: a managed human (or a verified
@@ -122,7 +160,19 @@ the deployment's configured key, a delegated service, or a delegated bearer
 are ownerless: the key stays the audited creator (`createdBy` with
 `kind: "service"`), runs use service authority with workspace accounts only,
 and anyone holding `scheduled_tasks:manage` (including the key) may change or
-run them.
+run them. Nobody can be notified or called from an ownerless task's run, so
+the chats it starts are not offered `notify_user`, `notification_withdraw`,
+`inbox_tidy` or `call_user`, and keep that exact tool list rather than
+following the defaults at each turn. An app that wants its users notified
+creates their schedules as them (`asUser`), which makes them the owner.
+
+A creator may lock a schedule with `creatorLocked: true` when creating it.
+Only the same creator subject can then change, run or delete it;
+`scheduled_tasks:manage` alone is not enough, and agents always get 403. A
+workspace admin can still pause it. An agent cannot create a locked schedule
+(422). Products use it for schedules
+they manage on a workspace's behalf, so the workspace's own agents cannot edit
+them.
 
 Canonical code: `packages/core/src/domain/scheduled-task-access.ts`,
 `packages/db/src/scheduled-task-access.ts`, the routes in
@@ -146,11 +196,16 @@ organization allows Only me chats.
   owner. The run rechecks that the owner is still an active member who may
   create Only me chats; if not, the run fails closed instead of creating a
   shared chat.
-- A schedule that posts into an Only me chat, saves to the owner's personal
-  knowledge, or runs on the owner's own (personal) Connected Machine is always
-  Only me. Widening it is refused while that holds. See
+- A schedule that posts into an Only me chat or saves to the owner's personal
+  knowledge is always Only me. Widening it is refused while that holds.
+- A schedule runs as its owner, so one on the owner's own (personal) Connected
+  Machine may be Only me or Workspace. See
   [Connected Machines](connected-machines.md) for how each run re-proves the
   owner's access to the machine.
+- A schedule an agent saves with the owner's Your GitHub repositories runs as
+  them only while those repositories stay in the owner's chosen list (or All my
+  repositories) and the account stays connected; it never falls back to the
+  workspace's GitHub app. See [Personal GitHub](personal-github.md).
 - Unless the organization turns it off under Security, workspace admins see
   other people's Only me schedules only as a summary:
   the owner, how often it runs, its status, when it last ran and what its runs
@@ -162,6 +217,16 @@ organization allows Only me chats.
   With admin visibility off the list is empty and admins cannot pause them,
   exactly like private chats. A deployment can require it to stay on with
   `OPENGENI_PRIVACY_ADMIN_SCHEDULE_SUMMARIES_REQUIRED=true`.
+- A workspace admin can pause and resume someone else's Workspace schedule, or
+  one locked to the app or key that created it
+  (`POST …/scheduled-tasks/:taskId/pause` and `…/resume`, and the
+  `scheduled_tasks_pause` and `scheduled_tasks_resume` tools), so turning it
+  off and on needs the same permission. Resuming changes nothing else: the
+  schedule runs as its owner again, exactly as before the pause, and its event
+  triggers are re-armed. This also turns on one its owner paused. Each admin
+  pause and resume is audited (`scheduled_task.admin_paused` and
+  `scheduled_task.admin_resumed`, with the owner). Changing or running it stays
+  with its owner.
 
 The audience is not execution configuration: like the name and status it is
 left out of the execution digest, so changing it never invalidates accepted
@@ -311,7 +376,7 @@ that list. An edit that does not name a `toolPolicy` keeps the one the
 schedule has, so replacing `agentConfig` (for example with the tools a read
 returned) never turns the defaults into a fixed list. Agents cannot set
 `toolPolicy`; they omit `tools` to follow the defaults or list them to fix
-them. Knowledge syncs never follow the defaults.
+them.
 
 Migration 0754 moved schedules whose list nobody chose to follow the defaults:
 those an agent or a service created, which start their own session. Their
@@ -400,7 +465,56 @@ in-app:
 A proactive channel (email or a Slack message from the bot) would need its own
 durable delivery outbox and is not part of this change.
 
+## Start pacing
+
+Schedules of one organization that are due at the same instant start one
+after another, 2 seconds apart, instead of all at once: each start of a
+clock schedule reserves the organization's next free slot in
+`scheduled_task_start_pacing` (one row per organization, FORCE RLS, holding
+only the next slot time) and waits for it. The first start after a quiet spell
+goes at once, so a single schedule is never delayed. No start waits more than
+60 seconds: once the queue reaches that bound (the 31st start at the defaults),
+further starts share the last slot and start together. An interval schedule
+never waits half its own period or more, so a paced start cannot run into the
+schedule's next occurrence and be skipped or buffered by the overlap policy.
+Later occurrences of each schedule keep their own times. Event triggers,
+manual runs and retries are not paced. Reserving is best effort: if it fails, the run
+starts at once. A paced start is logged as `scheduled task start paced`.
+
+Pacing is per organization. Schedules of different organizations that are due
+at the same instant are not paced against each other and still start together.
+
+The maximum delay can be lowered but never raised above 120 seconds
+(`SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS`): the configuration rejects larger
+values and the workflow clamps any wait to the same limit.
+
+Rolling back to a release without pacing is not replay-safe for starts that are
+still waiting for their slot (at most the maximum delay, 60 seconds by
+default): those workflow runs fail replay on the older worker. Roll back
+outside a busy minute, or set `OPENGENI_SCHEDULED_TASK_START_SPACING_MS=0` and
+wait out the delay first.
+
+Why: 30 or more runs starting in the same second each open fresh database
+connections and plan their first statements against cold caches, which made
+one minute a day use most of the production database's CPU. Spreading them
+keeps that minute's concurrency, and with it the connection and planning
+cost, to a fraction. Operators tune or disable it with
+`OPENGENI_SCHEDULED_TASK_START_SPACING_MS` and
+`OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` ([`deployment.md`](deployment.md)).
+
 ## Runs waiting on a person
+
+A chat that a scheduled task or event trigger starts is unattended by default
+(see [`http-api.md`](http-api.md)): the agent is told nobody answers during the
+run, it gets no tool that waits for a person, and a call that needs approval
+is refused at once instead of waiting, so such a run does not wait on a person
+at all. The rest of this section applies to runs that are attended: tasks that
+set `agentConfig.unattended: false`, tasks that set
+`agentConfig.approvalTimeoutSeconds` without `unattended`, runs posted into an
+existing chat, chats whose **Work without me** switch is off, and turns after a
+person wrote into a chat that was unattended only by default (those turns keep
+the instructions and tools the chat started with; only their approvals and
+questions now wait for a person).
 
 A dispatched run whose own turn stops for a tool approval or a structured
 question stays `dispatched` (its lifecycle settles only when the turn

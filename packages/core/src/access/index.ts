@@ -2,6 +2,7 @@ import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/conf
 import {
   ExternalActorSelection,
   ExternalActorAttribution,
+  splitExternalIdentityProfile,
   type ExternalActorContinuation,
   type ExternalIdentity,
 } from "@opengeni/contracts/external-identities";
@@ -22,10 +23,13 @@ import {
   type Workspace,
 } from "@opengeni/contracts";
 import {
+  INTEGRATION_SETUP_PERMISSION,
   PERSONAL_INTEGRATION_SETUP_PERMISSION,
   permissionSetCovers,
 } from "@opengeni/contracts/personal-integration-setup";
 import {
+  ORGANIZATION_SUSPENDED_MESSAGE,
+  resolveOrganizationSuspension,
   bootstrapWorkspace,
   ensureManagedAccessForUser,
   getManagedUserProfilesByIds,
@@ -36,6 +40,10 @@ import {
   StatedExternalMembershipLastAdminError,
   USER_ISOLATION_WORKSPACE_SOURCE_PREFIX,
   lockExternalWorkspaceMembershipLifecycle,
+  externalIdentityReadGranted,
+  lockExternalWorkspaceMembershipLifecycleShared,
+  readExternalIdentity,
+  rememberEndUserLabel,
   resolveExternalIdentityLink,
   managedPersonalWorkspacePermissions,
   nestedPostgresSqlState,
@@ -43,6 +51,7 @@ import {
   withAccountRls,
   listWorkspacesForSubject,
   findActiveApiKeyByHash,
+  entraSsoApiKeyRefusal,
   getWorkspaceGrant,
   subjectHasLiveWorkspaceAuthorityInScope,
   requireWorkspace,
@@ -59,19 +68,35 @@ import {
   getManagedSession,
   getNativeAppManagedSession,
   NATIVE_APP_CREDENTIAL_PREFIX,
+  requestCarriesManagedSignInCookie,
 } from "../managed-session";
 import type { ManagedAuthSessionAdapter } from "../managed-auth-session-sets";
 import type { UserPresenceRecorder } from "../user-presence";
-import { MissingPermissionRefusal } from "./permission-refusal";
+import {
+  AuthenticationRequiredRefusal,
+  ClassifiedRefusal,
+  MissingPermissionRefusal,
+} from "./permission-refusal";
 import { serviceInitiatorFromHeaders } from "./service-initiator";
 import { rethrowExternalWorkspaceOperation } from "./external-membership-refusal";
+import { releaseAdmissionBlocksAfterAccessChange } from "../application/admission-release";
 
 export * from "./permission-refusal";
 import { sha256Hex } from "@opengeni/contracts/values";
 
 const bearerPrefix = "Bearer ";
 const accessContextByRequest = new WeakMap<Request, Promise<AccessContext | null>>();
+// Only bounded reads reuse workspace admission. Writers and explicit fresh
+// checks must observe authority changes made during their own operation.
+// No result survives its Request; permissions are checked at every call site.
+const readGrantsByRequest = new WeakMap<
+  Request,
+  WeakMap<object, Map<string, AccessGrantAuthorization>>
+>();
 const accessResolvedRequests = new WeakSet<Request>();
+// Requests whose resolved credential is an agent attempt's, for error mapping
+// that must not reinterpret a failure of any other caller.
+const agentAttemptRequests = new WeakSet<Request>();
 const developerSetupApiKeyContexts = new WeakSet<AccessContext>();
 const developerSetupAuthorizations = new WeakMap<AccessGrantAuthorization, AccessGrant>();
 const developerSetupGrants = new WeakSet<AccessGrant>();
@@ -130,13 +155,8 @@ export function requireApiKeyDelegationContext(
   const authority = accountScopedApiKeyWorkspaceAuthority(context);
   const external = externalActorContexts.get(context);
   const ceiling = authority ?? external;
-  if (
-    ceiling?.permissionMode === "explicit" &&
-    permissions.some((permission) => !ceilingCovers(ceiling.permissions, permission))
-  ) {
-    throw new HTTPException(403, {
-      message: "cannot delegate a permission outside the organization key policy",
-    });
+  if (ceiling?.permissionMode === "explicit") {
+    requirePermissionsWithinCeiling(ceiling.permissions, permissions);
   }
   if (
     ceiling?.permissionMode === "explicit" &&
@@ -182,18 +202,40 @@ export function requireApiKeyDelegationContext(
  * the value the cookie branch produced.
  */
 const canonicalManagedCookieContexts = new WeakSet<AccessContext>();
+/**
+ * Grants resolved for a person signed in to Opengeni's own web, desktop or
+ * mobile apps (a canonical managed or local human session). Funding origin
+ * only (`BillingOrigin` app): never an authorization input.
+ */
+const appCredentialGrants = new WeakSet<AccessGrant>();
+
+/** Was this exact grant resolved for a person signed in to Opengeni's own apps? */
+export function isAppCredentialGrant(grant: AccessGrant): boolean {
+  return appCredentialGrants.has(grant);
+}
+
+/**
+ * Mark the grants of a just-stamped canonical app context (cookie, native app
+ * credential or local install) so work they start outside a turn (a model
+ * call, dictation, a search) is billed as app use.
+ */
+function markAppCredentialGrants(context: AccessContext): void {
+  for (const grant of context.workspaceGrants) {
+    if (
+      isCanonicalManagedHumanSession(context, grant) ||
+      isCanonicalLocalHumanSession(context, grant)
+    ) {
+      appCredentialGrants.add(grant);
+    }
+  }
+}
 /** Downstream legacy credentials cannot encode a partially selected admin. */
 export function requireExplicitPermissionDelegation(
   grant: Pick<AccessGrant, "permissions" | "permissionMode">,
   requested: Permission[],
 ): void {
-  if (
-    grant.permissionMode === "explicit" &&
-    requested.some((permission) => !ceilingCovers(grant.permissions, permission))
-  ) {
-    throw new HTTPException(403, {
-      message: "cannot delegate a permission outside the organization key policy",
-    });
+  if (grant.permissionMode === "explicit") {
+    requirePermissionsWithinCeiling(grant.permissions, requested);
   }
   if (
     grant.permissionMode === "explicit" &&
@@ -231,8 +273,128 @@ const delegatedHumanAuthorizationSchema = z.object({
 
 const delegatedHumanRequests = new WeakMap<Request, DelegatedHumanAuthorization>();
 const delegatedHumanContexts = new WeakMap<AccessContext, DelegatedHumanAuthorization>();
+/**
+ * Proofs dispatched for an outside agent (a coding agent connected to the
+ * organization MCP server, or a personal API key used there), with the app
+ * data reach its connection allows. Grants resolved from such a proof carry
+ * {@link OUTSIDE_AGENT_GRANT_METADATA_KEY}.
+ */
+const outsideAgentProofs = new WeakMap<DelegatedHumanAuthorization, OutsideAgentReach>();
+
+/**
+ * What an outside agent may do with app data (read like a viewer, or manage),
+ * and the connected agent it is, when it signed in as one (a personal API key
+ * has none). Its writes are recorded as that connected agent.
+ */
+export type OutsideAgentReach = Readonly<{
+  appData: "viewer" | "manager";
+  connectionId?: string;
+}>;
+
+const CONNECTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function frozenReach(reach: OutsideAgentReach): OutsideAgentReach {
+  return Object.freeze({
+    appData: reach.appData === "manager" ? "manager" : "viewer",
+    ...(typeof reach.connectionId === "string" && CONNECTION_ID.test(reach.connectionId)
+      ? { connectionId: reach.connectionId.toLowerCase() }
+      : {}),
+  });
+}
+
+/** Grant metadata key naming an outside agent's reach (see {@link outsideAgentReach}). */
+export const OUTSIDE_AGENT_GRANT_METADATA_KEY = "outsideAgent";
+
+/**
+ * The outside-agent reach a grant was resolved with, or null for every other
+ * caller. Set only by the server from a verified OAuth connection; it narrows
+ * access, and its `connectionId` names the connected agent as the writer.
+ */
+export function outsideAgentReach(
+  grant: { metadata?: Record<string, unknown> | undefined } | null | undefined,
+): OutsideAgentReach | null {
+  const value = grant?.metadata?.[OUTSIDE_AGENT_GRANT_METADATA_KEY];
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return frozenReach(value as OutsideAgentReach);
+}
+
+function withOutsideAgentMetadata<T extends { metadata?: Record<string, unknown> | undefined }>(
+  grant: T,
+  proof: DelegatedHumanAuthorization,
+): T {
+  const reach = outsideAgentProofs.get(proof);
+  if (!reach) return grant;
+  return {
+    ...grant,
+    metadata: { ...grant.metadata, [OUTSIDE_AGENT_GRANT_METADATA_KEY]: { ...reach } },
+  };
+}
 /** Exact-workspace proofs for external users (see stampWorkspacePersonAuthorization). */
 const workspaceExternalPersonProofs = new WeakSet<DelegatedHumanAuthorization>();
+/** The verified Better Auth session (its id and user) behind a canonical managed-cookie context. */
+const managedCookieSessions = new WeakMap<
+  AccessContext,
+  { authUserId: string; authSessionId: string }
+>();
+
+type ManagedHumanClient = {
+  authUserId: string;
+  platform: import("@opengeni/contracts").AiProcessingConsentPlatform;
+  authMethod: "cookie" | "native_bearer";
+};
+const managedHumanClients = new WeakMap<AccessContext, ManagedHumanClient>();
+
+/** Client provenance from the authenticated Better Auth session, not request headers or grants. */
+export function managedHumanClientForAccessContext(
+  context: AccessContext,
+): ManagedHumanClient | null {
+  const client = managedHumanClients.get(context);
+  return client ? { ...client } : null;
+}
+
+function stampManagedHumanClient(
+  context: AccessContext,
+  authUserId: string,
+  session: Record<string, unknown> | undefined,
+  authMethod: ManagedHumanClient["authMethod"],
+): void {
+  if (context.subjectId !== `user:${authUserId}`) return;
+  const labels = {
+    ios: "iOS",
+    android: "Android",
+    macos: "macOS",
+    windows: "Windows",
+    linux: "Linux",
+    office: "Office add-in",
+  } as const;
+  const platform = (Object.keys(labels) as (keyof typeof labels)[]).find((key) => {
+    if (session?.nativeAppPlatform != null) return session.nativeAppPlatform === key;
+    // During rollout, old API replicas still mint device sessions without a
+    // platform field. Read their stored device label, not the incoming UA.
+    const prefix = `Opengeni app (${labels[key]}`;
+    return (
+      typeof session?.userAgent === "string" &&
+      (session.userAgent === `${prefix})` || session.userAgent.startsWith(`${prefix}; `))
+    );
+  });
+  managedHumanClients.set(context, { authUserId, platform: platform ?? "web", authMethod });
+}
+
+/**
+ * The person signed in in this browser session, with the session's id, from
+ * how access resolution actually authenticated the request (never from
+ * request headers). Null for an approved native app, an agent or API key
+ * acting as a person, organization and workspace API keys, services,
+ * host-signed delegation, external people and local installs.
+ */
+export function managedBrowserSessionForAccessContext(
+  context: AccessContext,
+): { authUserId: string; authSessionId: string } | null {
+  if (context.mode !== "managed" || !context.subjectId.startsWith("user:")) return null;
+  const session = managedCookieSessions.get(context);
+  if (!canonicalManagedCookieContexts.has(context) || !session) return null;
+  return { ...session };
+}
 const delegatedHumanProfileSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
@@ -275,6 +437,7 @@ const verifiedDelegatedHumanAuthorizations = new WeakMap<
 export function stampDelegatedHumanAuthorization(
   request: Request,
   input: DelegatedHumanAuthorization,
+  options: { outsideAgent?: OutsideAgentReach } = {},
 ): void {
   if (delegatedHumanRequests.has(request) || accessResolvedRequests.has(request)) {
     throw new HTTPException(403, { message: "request access authorization already resolved" });
@@ -297,6 +460,7 @@ export function stampDelegatedHumanAuthorization(
     workspaceScope,
   };
   Object.freeze(proof.permissions);
+  if (options.outsideAgent) outsideAgentProofs.set(proof, frozenReach(options.outsideAgent));
   delegatedHumanRequests.set(request, Object.freeze(proof));
 }
 
@@ -337,12 +501,17 @@ export function stampWorkspacePersonAuthorization(
     subjectId: string;
     permissions: Permission[];
   },
+  options: { outsideAgent?: OutsideAgentReach } = {},
 ): void {
   if (input.subjectId.startsWith("user:")) {
-    stampDelegatedHumanAuthorization(request, {
-      ...input,
-      workspaceScope: { kind: "selected", workspaceIds: [input.workspaceId] },
-    });
+    stampDelegatedHumanAuthorization(
+      request,
+      {
+        ...input,
+        workspaceScope: { kind: "selected", workspaceIds: [input.workspaceId] },
+      },
+      options,
+    );
     return;
   }
   if (delegatedHumanRequests.has(request) || accessResolvedRequests.has(request))
@@ -355,11 +524,12 @@ export function stampWorkspacePersonAuthorization(
         .regex(/^external_user:[^\s\u0000-\u001f\u007f]+$/),
     })
     .parse({ ...input, workspaceScope: { kind: "selected", workspaceIds: [input.workspaceId] } });
-  if (parsed.workspaceScope.kind !== "selected") throw new Error("Site workspace scope required");
+  if (parsed.workspaceScope.kind !== "selected") throw new Error("App workspace scope required");
   Object.freeze(parsed.permissions);
   Object.freeze(parsed.workspaceScope.workspaceIds);
   Object.freeze(parsed.workspaceScope);
   const proof = Object.freeze(parsed);
+  if (options.outsideAgent) outsideAgentProofs.set(proof, frozenReach(options.outsideAgent));
   workspaceExternalPersonProofs.add(proof);
   delegatedHumanRequests.set(request, proof);
 }
@@ -395,6 +565,29 @@ export async function stampPersonalApiKeyRequest(
     await sha256Hex(authorization.slice(bearerPrefix.length)),
   );
   if (!apiKey || apiKey.credentialKind !== "personal" || !apiKey.ownerSubjectId) return false;
+  // Entra SSO: Microsoft refused the owner at the daily check, or Require SSO
+  // covers them and they haven't signed in through it. Their next Microsoft
+  // sign-in through the organization restores the key.
+  if (apiKey.ownerSubjectId.startsWith("user:")) {
+    const refusal = await entraSsoApiKeyRefusal(
+      deps.db,
+      apiKey.ownerSubjectId.slice("user:".length),
+    );
+    if (refusal) {
+      throw new HTTPException(403, {
+        message:
+          refusal === "paused"
+            ? "This API key is paused because Microsoft no longer confirms its owner. Sign in to Opengeni with Microsoft to restore it."
+            : "Your organization requires single sign-on. Sign in to Opengeni with Microsoft to use this API key.",
+      });
+    }
+  }
+  // A suspended organization's API keys stop working (its people can still
+  // sign in and buy credit).
+  await assertOrganizationNotSuspended(deps.db, {
+    accountId: apiKey.accountId,
+    subjectId: apiKey.ownerSubjectId,
+  });
   stampDelegatedHumanAuthorization(request, {
     organizationId: apiKey.accountId,
     subjectId: apiKey.ownerSubjectId,
@@ -405,6 +598,28 @@ export async function stampPersonalApiKeyRequest(
     workspaceScope: apiKey.workspaceScope ?? { kind: "all" },
   });
   return true;
+}
+
+/**
+ * Refuse a cost path (an API key, a Sites publish, an invitation, an upload)
+ * for a suspended organization (resolveOrganizationSuspension) with 403 and a
+ * person-facing reason. `subjectId` is the acting person, whose own suspended
+ * organizations suspend the ones they run. A failed read admits: suspension is
+ * derived from a review decision and must never block a person by accident.
+ */
+export async function assertOrganizationNotSuspended(
+  db: Pick<AccessDeps, "db">["db"],
+  input: { accountId: string; subjectId?: string | null },
+): Promise<void> {
+  let suspended = false;
+  try {
+    suspended = await resolveOrganizationSuspension(db, input);
+  } catch {
+    return;
+  }
+  if (suspended) {
+    throw new HTTPException(403, { message: ORGANIZATION_SUSPENDED_MESSAGE });
+  }
 }
 
 /** Immutable verified dispatch bounds for this exact raw Request, not a grant. */
@@ -539,6 +754,8 @@ function attributionForExternalContext(context: AccessContext): ExternalActorAtt
   });
 }
 const resolvedAccessGrantAuthorizations = new WeakSet<object>();
+/** The resolved context behind each authorization, for organization administration. */
+const authorizationContexts = new WeakMap<AccessGrantAuthorization, AccessContext>();
 const verifiedExternalAuthorizations = new WeakMap<
   AccessGrantAuthorization,
   {
@@ -766,9 +983,59 @@ export async function requireAccessContext(c: Context, deps: AccessDeps): Promis
   }
   const context = await pending;
   if (!context) {
-    throw new HTTPException(401, { message: "authentication required" });
+    throw await authenticationRequired(c, deps);
+  }
+  if (context.workspaceGrants.some((grant) => grant.principalKind === "agent_attempt")) {
+    agentAttemptRequests.add(c.req.raw);
   }
   return context;
+}
+
+/** Whether this request authenticated with an agent attempt's credential. */
+export function requestAuthenticatedAsAgentAttempt(request: Request): boolean {
+  return agentAttemptRequests.has(request);
+}
+
+/**
+ * The `user:` person this request's own managed sign-in (the Better Auth
+ * browser session, or an approved native app credential) belongs to, or null.
+ * Bearer keys, delegated tokens, services and local access name no one here.
+ * Never throws: no, expired or unusable credentials mean nobody is signed in.
+ */
+export async function managedHumanSubjectForRequest(
+  c: Context,
+  deps: AccessDeps,
+): Promise<string | null> {
+  try {
+    const context = await requireAccessContext(c, deps);
+    return canonicalManagedCookieContexts.has(context) && context.subjectId.startsWith("user:")
+      ? context.subjectId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why a request resolved to no one: it sent no credential at all, a sign-in
+ * cookie or app credential that is no longer valid, or another credential
+ * that was not accepted. Reads only what the request sent.
+ */
+async function authenticationRequired(
+  c: Context,
+  deps: AccessDeps,
+): Promise<AuthenticationRequiredRefusal> {
+  const bearer = bearerToken(c);
+  if (bearer) {
+    return new AuthenticationRequiredRefusal(
+      bearer.startsWith(NATIVE_APP_CREDENTIAL_PREFIX) ? "session_expired" : "credential_invalid",
+    );
+  }
+  return new AuthenticationRequiredRefusal(
+    (await requestCarriesManagedSignInCookie(c.req.raw, deps.managedAuth))
+      ? "session_expired"
+      : "session_missing",
+  );
 }
 
 export async function requireAccessGrant(
@@ -792,9 +1059,10 @@ export async function requireFreshAccessGrant(
   workspaceId: string,
   permission?: Permission,
 ): Promise<AccessGrant> {
+  readGrantsByRequest.delete(c.req.raw);
   const context = await resolveAccessContext(c, deps);
   if (!context) {
-    throw new HTTPException(401, { message: "authentication required" });
+    throw await authenticationRequired(c, deps);
   }
   return (await accessGrantAuthorization(context, deps, workspaceId, permission)).grant;
 }
@@ -850,6 +1118,10 @@ export function accessGrantAuthorizationFromContext(
     canonicalLocalHumanSession: isCanonicalLocalHumanSession(context, grant),
   };
   resolvedAccessGrantAuthorizations.add(authorization);
+  authorizationContexts.set(authorization, context);
+  if (authorization.canonicalManagedHumanSession || authorization.canonicalLocalHumanSession) {
+    appCredentialGrants.add(grant);
+  }
   if (contextIntegrity && developerSetupApiKeyContexts.has(context)) {
     developerSetupAuthorizations.set(authorization, grant);
     developerSetupGrants.add(grant);
@@ -920,6 +1192,177 @@ export function requireAccountAdminAuthorizationStamp(
     accountGrant?.accountId !== grant.accountId ||
     accountGrant.subjectId !== grant.subjectId ||
     !accountGrant.permissions.includes("account:admin")
+  ) {
+    throw new MissingPermissionRefusal("account:admin");
+  }
+  return Object.freeze({
+    authorizationId: crypto.randomUUID(),
+    accountId: grant.accountId,
+    actorSubjectId: grant.subjectId,
+    permission: "account:admin" as const,
+  });
+}
+
+/**
+ * Organization administration: the organization's owner or one of its admins.
+ * It covers the organization's own resources that opt into it: organization
+ * Knowledge, documents and Skills, the company profile, the organization
+ * session list, and organization vaults (with their provider connections),
+ * machines and Sandbox Environments. Billing, roles, ownership and deleting the organization stay
+ * with `account:admin`, which only the owner holds.
+ *
+ * True for a literal `account:admin` grant on this organization (the owner,
+ * the single local administrator, an administering organization key), or for
+ * a person whose live role in this organization is owner or admin and who
+ * authenticated as themselves: the canonical managed cookie (or approved
+ * native app), or a verified agent acting as them (connected agent or personal
+ * API key) whose access setting literally includes `account:admin`, the same
+ * ceiling an owner's agent needs. The role comes from this organization's own
+ * grant, so being an admin in one organization grants nothing in another.
+ * Agent turns, services and keys never qualify through a role.
+ *
+ * Organization integrations (webhooks, the credential provider, other people's
+ * personal keys and connected agents, except the owner's) and member-level
+ * organization API keys and service accounts use it too; owner-level keys and
+ * admin service accounts stay with `account:admin`.
+ */
+export function holdsOrganizationAdministration(
+  context: AccessContext,
+  organizationId: string,
+): boolean {
+  const matching = context.accountGrants.filter(
+    (candidate) => candidate.accountId === organizationId,
+  );
+  if (matching.length !== 1) return false;
+  const accountGrant = matching[0]!;
+  if (accountGrant.subjectId !== context.subjectId) return false;
+  if (hasLiteralPermission(accountGrant.permissions, "account:admin")) return true;
+  if (accountGrant.role !== "owner" && accountGrant.role !== "admin") return false;
+  if (context.mode !== "managed" || !context.subjectId.startsWith("user:")) return false;
+  if (canonicalManagedCookieContexts.has(context)) return true;
+  const delegated = delegatedHumanContexts.get(context);
+  return (
+    delegated !== undefined &&
+    !workspaceExternalPersonProofs.has(delegated) &&
+    delegated.organizationId === organizationId &&
+    delegated.subjectId === context.subjectId &&
+    hasLiteralPermission(delegated.permissions, "account:admin")
+  );
+}
+
+/**
+ * Whether this person may hold a Console role as a member of this
+ * organization (docs/opengeni-console.md, "Roles"): their live role in it is
+ * `member` and they signed in to Opengeni as themselves (the canonical
+ * managed browser session or an approved native app credential). Their Console
+ * role itself (none, viewer or editor) is stored per organization; this only
+ * says the request is theirs. API keys, services, end users, agents and
+ * personal keys acting for a member, and people of other organizations never
+ * qualify. Owners and admins are covered by
+ * {@link holdsOrganizationAdministration} instead.
+ */
+export function holdsOrganizationMemberConsoleStanding(
+  context: AccessContext,
+  organizationId: string,
+): boolean {
+  if (context.mode !== "managed" || !context.subjectId.startsWith("user:")) return false;
+  if (!canonicalManagedCookieContexts.has(context)) return false;
+  const matching = context.accountGrants.filter(
+    (candidate) => candidate.accountId === organizationId,
+  );
+  if (matching.length !== 1) return false;
+  const accountGrant = matching[0]!;
+  return accountGrant.subjectId === context.subjectId && accountGrant.role === "member";
+}
+
+/**
+ * {@link holdsOrganizationAdministration} for a resolved workspace
+ * authorization, in that workspace's organization. A literal `account:admin`
+ * account grant keeps its existing meaning; the role path needs the exact
+ * authorization the resolver produced, with an intact context.
+ */
+export function authorizationHoldsOrganizationAdministration(
+  authorization: AccessGrantAuthorization,
+): boolean {
+  const { grant, accountGrant } = authorization;
+  if (accountGrant?.permissions.includes("account:admin") === true) return true;
+  const context = authorizationContexts.get(authorization);
+  return Boolean(
+    context &&
+    resolvedAccessGrantAuthorizations.has(authorization) &&
+    authorization.contextIntegrity &&
+    authorization.authenticatedSubjectId === grant.subjectId &&
+    accountGrant?.accountId === grant.accountId &&
+    accountGrant.subjectId === grant.subjectId &&
+    holdsOrganizationAdministration(context, grant.accountId),
+  );
+}
+
+/**
+ * Organization-level `permission` behind a workspace request, checked like the
+ * organization routes (`authorizeOrgAgentsCaller`): an organization key holding
+ * it (directly, or for one of its end users) whose scope includes the
+ * workspace, or the organization's owner or an admin. A workspace membership,
+ * a workspace key or a role on one workspace never counts.
+ *
+ * `endUsers: false` refuses an end user acting through the key (the external
+ * actor header): use it on routes the session proxy passes through from the
+ * browser, where the end user, not the product's server, decides the request.
+ * The same key without an actor (the product's server) still counts.
+ */
+export function authorizationHoldsOrganizationPermission(
+  authorization: AccessGrantAuthorization | undefined,
+  permission: Permission,
+  options: { endUsers?: boolean } = {},
+): boolean {
+  if (!authorization) return false;
+  const { grant } = authorization;
+  if (!resolvedAccessGrantAuthorizations.has(authorization) || !authorization.contextIntegrity) {
+    return false;
+  }
+  const context = authorizationContexts.get(authorization);
+  if (!context) return false;
+  const key = accountScopedApiKeyWorkspaceAuthority(context);
+  if (key) {
+    return (
+      key.accountId === grant.accountId &&
+      organizationWorkspaceInScope(key.workspaceScope, grant.workspaceId) &&
+      hasPermission(key.permissions, permission, key.permissionMode)
+    );
+  }
+  const external = externalActorContexts.get(context);
+  if (external) {
+    // `external.permissions` are the organization key's own, never the end
+    // user's stated workspace membership.
+    return (
+      options.endUsers !== false &&
+      external.identity.accountId === grant.accountId &&
+      organizationWorkspaceInScope(external.workspaceScope, grant.workspaceId) &&
+      hasPermission(external.permissions, permission, external.permissionMode)
+    );
+  }
+  return authorizationHoldsOrganizationAdministration(authorization);
+}
+
+/**
+ * Mint the organization-administration capability passed to database
+ * lifecycles (organization document backfills, authority reclassification and
+ * their audits). Same opaque stamp as {@link requireAccountAdminAuthorizationStamp}
+ * and the same database contract, whose `permission` label stays
+ * `account:admin`, but admitted for the organization's owner or admins. Billing
+ * and usage allowances keep the owner-only stamp.
+ */
+export function requireOrganizationAdministrationStamp(
+  authorization: AccessGrantAuthorization,
+): AccountAdminAuthorizationStamp {
+  const { grant, accountGrant } = authorization;
+  if (
+    !resolvedAccessGrantAuthorizations.has(authorization) ||
+    !authorization.contextIntegrity ||
+    authorization.authenticatedSubjectId !== grant.subjectId ||
+    accountGrant?.accountId !== grant.accountId ||
+    accountGrant.subjectId !== grant.subjectId ||
+    !authorizationHoldsOrganizationAdministration(authorization)
   ) {
     throw new MissingPermissionRefusal("account:admin");
   }
@@ -1037,6 +1480,28 @@ export async function requireAccessGrantAuthorization(
   permission?: Permission,
 ): Promise<AccessGrantAuthorization> {
   const context = await requireAccessContext(c, deps);
+  if (c.req.method === "GET" || c.req.method === "HEAD") {
+    let databases = readGrantsByRequest.get(c.req.raw);
+    if (!databases) readGrantsByRequest.set(c.req.raw, (databases = new WeakMap()));
+    let grants = databases.get(deps.db);
+    if (!grants) databases.set(deps.db, (grants = new Map()));
+    let authorization = grants.get(workspaceId);
+    if (!authorization) {
+      // Keep the first caller's permission for first-use admission: a request
+      // outside the default grant must not create a membership as a side effect.
+      authorization = await accessGrantAuthorization(context, deps, workspaceId, permission, {
+        firstUseMembership: true,
+      });
+      // Admission is permission-sensitive on first use. Share successes, not
+      // pending failures: a denied concurrent check cannot poison an allowed
+      // one. HTTP middleware admits before the route's read fan-out.
+      grants.set(workspaceId, authorization);
+    }
+    const required =
+      permission ?? (accountScopedApiKeyWorkspaceAuthority(context) ? "workspace:read" : undefined);
+    if (required) requirePermission(authorization.grant, required);
+    return authorization;
+  }
   // Request entry only: a fresh re-check of a live connection never re-creates
   // a membership that was removed while the connection was open.
   return await accessGrantAuthorization(context, deps, workspaceId, permission, {
@@ -1063,12 +1528,82 @@ export async function requireWorkspaceSettingsGrant(
   deps: AccessDeps,
   workspaceId: string,
 ): Promise<AccessGrant> {
+  const authorization = await requireWorkspaceSettingsAuthorization(c, deps, workspaceId);
+  return authorization.grant;
+}
+
+/**
+ * {@link requireWorkspaceSettingsGrant}, returning the whole authorization for
+ * a route that checks more about the request (who sent it, and how) after it.
+ */
+export async function requireWorkspaceSettingsAuthorization(
+  c: Context,
+  deps: AccessDeps,
+  workspaceId: string,
+): Promise<AccessGrantAuthorization> {
   const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
-  const grant = requireResolvedAccessGrantAuthorization(authorization, workspaceId);
-  if (await workspaceSettingsAuthorized(deps, authorization, workspaceId)) return grant;
+  requireResolvedAccessGrantAuthorization(authorization, workspaceId);
+  if (await workspaceSettingsAuthorized(deps, authorization, workspaceId)) return authorization;
   throw new MissingPermissionRefusal("workspace:admin", {
     message: WORKSPACE_SETTINGS_REFUSAL,
   });
+}
+
+/**
+ * Whether this grant may add integrations to its workspace (Members'
+ * `connections:write`, or an integration admin's `capabilities:manage`). See
+ * `INTEGRATION_SETUP_PERMISSION` for what that covers and what stays admin.
+ */
+export function hasIntegrationSetupPermission(
+  grant: Pick<AccessGrant, "permissions" | "permissionMode">,
+): boolean {
+  return (
+    hasPermission(grant.permissions, INTEGRATION_SETUP_PERMISSION, grant.permissionMode) ||
+    hasPermission(grant.permissions, "capabilities:manage", grant.permissionMode)
+  );
+}
+
+/** Whether this grant holds integration admin rights (`capabilities:manage`). */
+export function hasIntegrationAdminPermission(
+  grant: Pick<AccessGrant, "permissions" | "permissionMode">,
+): boolean {
+  return hasPermission(grant.permissions, "capabilities:manage", grant.permissionMode);
+}
+
+/**
+ * Whether this grant may remove an integration, plugin or integration source
+ * that `installerSubjectId` added. Integration admins remove anything; a
+ * member (`connections:write`) removes only what they added themselves. An
+ * unknown installer counts as an admin's.
+ */
+export function canRemoveIntegration(
+  grant: Pick<AccessGrant, "permissions" | "permissionMode" | "subjectId">,
+  installerSubjectId: string | null | undefined,
+): boolean {
+  if (hasIntegrationAdminPermission(grant)) return true;
+  return (
+    hasIntegrationSetupPermission(grant) &&
+    typeof installerSubjectId === "string" &&
+    installerSubjectId === grant.subjectId
+  );
+}
+
+/**
+ * The access check of every route that adds or removes an integration
+ * (plugins, API integrations, custom MCP servers, integration sources):
+ * `connections:write` or `capabilities:manage`. The route still keeps what
+ * stays admin work (auto-approval, changing what is already on) behind
+ * {@link hasIntegrationAdminPermission}.
+ */
+export async function requireIntegrationSetupAuthorization(
+  c: Context,
+  deps: AccessDeps,
+  workspaceId: string,
+): Promise<AccessGrantAuthorization> {
+  const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
+  requireResolvedAccessGrantAuthorization(authorization, workspaceId);
+  if (hasIntegrationSetupPermission(authorization.grant)) return authorization;
+  throw new MissingPermissionRefusal(INTEGRATION_SETUP_PERMISSION);
 }
 
 /**
@@ -1100,6 +1635,71 @@ export async function workspaceSettingsAuthorized(
       subjectId: authorization.authenticatedSubjectId,
     })) !== null
   );
+}
+
+/** The refusal of {@link requireWorkspaceContributorGrant}, a plain sentence. */
+export const WORKSPACE_CONTRIBUTOR_REFUSAL =
+  "Only people who can start chats here, acting as themselves, can change this.";
+
+/**
+ * Ordinary shared content of a workspace that anyone who works there may
+ * change for everyone, like a shared Skill or Knowledge entry: its
+ * instructions and the review of the agent's proposed changes to them, a
+ * shared workspace's name and its custom model entries. Whoever may change
+ * the workspace's settings may (see {@link workspaceSettingsAuthorized});
+ * otherwise a person of the organization who can start chats here
+ * (`sessions:create`), acting as themselves: signed in, or their own chat or
+ * connected agent or personal API key acting for them within what they
+ * allowed. Agents' own tokens, organization and workspace API keys, services
+ * and people from another product keep their own ways in (agent learning for
+ * instructions), so `sessions:create` alone never lets them change these.
+ */
+export async function workspaceContributionAuthorized(
+  deps: Pick<AccessDeps, "db">,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+): Promise<boolean> {
+  if (await workspaceSettingsAuthorized(deps, authorization, workspaceId)) return true;
+  if (!isResolvedAccessGrantAuthorization(authorization, workspaceId)) return false;
+  const { grant } = authorization;
+  const metadata = grant.metadata ?? {};
+  const person =
+    authorization.canonicalLocalHumanSession ||
+    (grant.subjectId.startsWith("user:") &&
+      (authorization.canonicalManagedHumanSession ||
+        isVerifiedDelegatedHumanAuthorization(authorization)));
+  return (
+    person &&
+    grant.principalKind === "human_session" &&
+    !grant.serviceInitiator &&
+    !grant.serviceInitiatorContext &&
+    metadata.turnId === undefined &&
+    metadata.attemptId === undefined &&
+    hasPermission(grant.permissions, "sessions:create", grant.permissionMode)
+  );
+}
+
+/** Require {@link workspaceContributionAuthorized}. */
+export async function requireWorkspaceContributorGrant(
+  c: Context,
+  deps: AccessDeps,
+  workspaceId: string,
+): Promise<AccessGrant> {
+  // A first-use external membership holds only the defaults, which never pass
+  // this rule (people from another product aren't contributors, and the
+  // defaults lack workspace:admin), so a refused request creates nothing.
+  const authorization = await accessGrantAuthorization(
+    await requireAccessContext(c, deps),
+    deps,
+    workspaceId,
+    undefined,
+    { firstUseMembership: true, firstUseRequires: "workspace:admin" },
+  );
+  const grant = requireResolvedAccessGrantAuthorization(authorization, workspaceId);
+  if (await workspaceContributionAuthorized(deps, authorization, workspaceId)) return grant;
+  throw new MissingPermissionRefusal("sessions:create", {
+    message: WORKSPACE_CONTRIBUTOR_REFUSAL,
+  });
 }
 
 /**
@@ -1255,6 +1855,13 @@ async function provisionExternalMemberOnFirstUse(
         revocationWatermark: external.revocationWatermark,
       },
     );
+    if (outcome === "created") {
+      // A returning external member's saved messages may wait for this.
+      await releaseAdmissionBlocksAfterAccessChange(
+        { db: deps.db },
+        { accountId: external.identity.accountId, workspaceId, change: "membership" },
+      );
+    }
     // Removed after this request authenticated: the removal wins.
     return outcome !== "superseded";
   } catch (error) {
@@ -1344,7 +1951,7 @@ async function applyStatedMembership(
       )
         return;
       try {
-        await applyStatedExternalWorkspaceMembership(
+        const outcome = await applyStatedExternalWorkspaceMembership(
           deps.db,
           {
             organizationId: external.identity.accountId,
@@ -1357,6 +1964,13 @@ async function applyStatedMembership(
             revocationWatermark: stated.revocationWatermark,
           },
         );
+        if (outcome === "created") {
+          // The host stated a membership back: saved messages waiting for it start.
+          await releaseAdmissionBlocksAfterAccessChange(
+            { db: deps.db },
+            { accountId: external.identity.accountId, workspaceId, change: "membership" },
+          );
+        }
       } catch (error) {
         if (error instanceof StatedExternalMembershipLastAdminError)
           throw new HTTPException(409, { message: error.message, cause: error });
@@ -1374,7 +1988,15 @@ async function accessGrantAuthorization(
   deps: AccessDeps,
   workspaceId: string,
   permission?: Permission,
-  options: { firstUseMembership?: boolean } = {},
+  options: {
+    firstUseMembership?: boolean;
+    /**
+     * What a first-use membership would need for the request to succeed when
+     * the route decides after resolving (no `permission`). First use creates
+     * nothing unless the defaults include it.
+     */
+    firstUseRequires?: Permission;
+  } = {},
 ): Promise<AccessGrantAuthorization> {
   // No named-subject or organization-key fallback may widen verified OAuth
   // bounds. These grants came from this resolution's live native access only.
@@ -1383,21 +2005,31 @@ async function accessGrantAuthorization(
       (candidate) => candidate.workspaceId === workspaceId,
     );
     if (!grant)
-      throw new HTTPException(403, { message: "delegated human workspace access denied" });
+      throw new ClassifiedRefusal(
+        403,
+        "delegated human workspace access denied",
+        "delegated_workspace_grant_missing",
+      );
     if (permission) requirePermission(grant, permission);
     return accessGrantAuthorizationFromContext(context, grant);
   }
   const external = externalActorContexts.get(context);
   if (external) {
     if (!organizationWorkspaceInScope(external.workspaceScope, workspaceId)) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+      throw new ClassifiedRefusal(
+        403,
+        "workspace is outside organization key scope",
+        "external_workspace_out_of_scope",
+      );
     }
     if (external.permissionMode === "explicit") {
       const workspace = await requireWorkspace(deps.db, workspaceId);
       if (workspace.kind !== "shared" || workspace.accountId !== external.identity.accountId)
-        throw new HTTPException(403, {
-          message: "organization policy requires a shared workspace",
-        });
+        throw new ClassifiedRefusal(
+          403,
+          "organization policy requires a shared workspace",
+          "external_shared_workspace_required",
+        );
     }
     const personal =
       workspaceId ===
@@ -1429,12 +2061,22 @@ async function accessGrantAuthorization(
       !grant &&
       !personal &&
       options.firstUseMembership === true &&
-      (await provisionExternalMemberOnFirstUse(deps, context, external, workspaceId, permission))
+      (await provisionExternalMemberOnFirstUse(
+        deps,
+        context,
+        external,
+        workspaceId,
+        permission ?? options.firstUseRequires,
+      ))
     ) {
       grant = await membershipGrant();
     }
     if (!grant || grant.accountId !== external.identity.accountId) {
-      throw new HTTPException(403, { message: "external workspace access denied" });
+      throw new ClassifiedRefusal(
+        403,
+        "external workspace access denied",
+        "external_workspace_grant_missing",
+      );
     }
     // Intersect effective permissions using the existing wildcard/literal
     // semantics on each side independently. Never return workspace:admin
@@ -1460,12 +2102,16 @@ async function accessGrantAuthorization(
   if (organizationKey) {
     const workspace = await getWorkspace(deps.db, workspaceId);
     if (!workspace) throw new HTTPException(404, { message: "workspace not found" });
-    if (
-      workspace.accountId !== organizationKey.accountId ||
-      workspace.kind !== "shared" ||
-      !organizationWorkspaceInScope(organizationKey.workspaceScope, workspace.id)
-    ) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+    const outOfScope =
+      workspace.accountId !== organizationKey.accountId
+        ? "organization_key_other_account"
+        : workspace.kind !== "shared"
+          ? "organization_key_shared_workspace_required"
+          : !organizationWorkspaceInScope(organizationKey.workspaceScope, workspace.id)
+            ? "organization_key_workspace_out_of_scope"
+            : null;
+    if (outOfScope) {
+      throw new ClassifiedRefusal(403, "workspace is outside organization key scope", outOfScope);
     }
     const grant: AccessGrant = {
       accountId: workspace.accountId,
@@ -1493,9 +2139,11 @@ async function accessGrantAuthorization(
     const authority = accountScopedApiKeyWorkspaceAuthority(context);
     const workspace = await requireWorkspace(deps.db, workspaceId);
     if (!authority || workspace.accountId !== authority.accountId || workspace.kind !== "shared") {
-      throw new HTTPException(403, {
-        message: "Developer setup requires a shared organization workspace",
-      });
+      throw new ClassifiedRefusal(
+        403,
+        "Developer setup requires a shared organization workspace",
+        "developer_setup_shared_workspace_required",
+      );
     }
     // A persisted creator/membership grant cannot widen the authenticated key
     // ceiling, including literal secret reads and inherited session authority.
@@ -1534,7 +2182,9 @@ async function accessGrantAuthorization(
         ...apiKeyServiceContexts.get(context),
       };
     } else {
-      throw new HTTPException(403, { message: "workspace access denied" });
+      // No grant for this subject here, and no organization key that reaches
+      // it: a key or person from another workspace, or a removed member.
+      throw new ClassifiedRefusal(403, "workspace access denied", "workspace_grant_missing");
     }
   }
   if (permission) {
@@ -1546,15 +2196,12 @@ async function accessGrantAuthorization(
 /**
  * Did the managed cookie authenticate this exact native person?
  *
- * A managed human's personal workspace carries no `workspace_memberships` row,
- * so seams that fence on one must consult the
- * `organization_memberships.personal_workspace_id` pointer instead. That is a
- * runtime property, not a schema one: migration 0219's `42501` is a
- * precondition inside the provisioning function rather than a constraint, and
- * the parity report records `personal_workspace_has_no_membership_row` as
- * `basis: "runtime"` - its own term for something nothing in the schema
- * prevents. It holds because every membership writer requires `members:manage`
- * on the target, which a personal-workspace grant deliberately omits. `AGENTS.md`
+ * A managed human's personal workspace holds only its owner's own
+ * `workspace_memberships` row (migrations 1159 and 1231), and the runtime's
+ * membership readers never count it, so seams that fence on a row must consult
+ * the `organization_memberships.personal_workspace_id` pointer instead. A row
+ * admits whoever names its subject; the pointer plus this provenance check
+ * admits only the verified owner. `AGENTS.md`
  * scopes that exception tightly: it "derives an owner-only personal-workspace
  * grant only for the canonical managed-cookie (Better Auth) session", and
  * "Bearer/delegated principals, API keys, and account or organization
@@ -1667,6 +2314,25 @@ export function hasLiteralPermission(
   return permissions.includes(permission);
 }
 
+/**
+ * Held only when listed or by a full organization key: `workspace:admin` alone
+ * (a workspace key, the Developer setup preset) never implies them.
+ */
+const FULL_ORGANIZATION_KEY_ONLY_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>([
+  "agents:manage",
+  "tool_credentials:write",
+]);
+
+/**
+ * What marks a `full` organization API key (apps/api routes/api-keys.ts), in
+ * both its raw permissions and its account-scoped workspace authority (which
+ * drops the account-only ones). The Developer setup preset can't manage keys.
+ */
+const FULL_ORGANIZATION_KEY_PERMISSIONS: readonly Permission[] = [
+  "workspace:admin",
+  "api_keys:manage",
+];
+
 export function hasPermission(
   permissions: readonly Permission[],
   permission: Permission,
@@ -1675,6 +2341,14 @@ export function hasPermission(
   if (!Array.isArray(permissions)) return false;
   if (permission === "secrets:read") {
     return permissions.includes("secrets:read");
+  }
+  // Console agents' write permissions: listed, or a full organization key
+  // (every permission a `full` key is minted with). Legacy `workspace:admin`
+  // alone, including the Developer setup preset, never implies them.
+  if (FULL_ORGANIZATION_KEY_ONLY_PERMISSIONS.has(permission)) {
+    if (permissions.includes(permission)) return true;
+    if (permissionMode === "explicit" || explicitPermissionSets.has(permissions)) return false;
+    return FULL_ORGANIZATION_KEY_PERMISSIONS.every((held) => permissions.includes(held));
   }
   const granted =
     permissions.includes(permission) ||
@@ -1705,6 +2379,33 @@ function grantsPersonalIntegrationSetup(
 /** A ceiling (organization key policy) covers a requested permission. */
 const ceilingCovers = (ceiling: readonly Permission[], permission: Permission): boolean =>
   permissionSetCovers(ceiling, permission);
+
+/**
+ * Refuse a delegation that states a permission the ceiling does not hold. A
+ * deprecated name keeps its exact meaning here, as it does for every legacy
+ * requirement (Q-16), so it is refused even when the ceiling holds its
+ * canonical equivalent; the refusal then names that equivalent so the caller
+ * can state it instead.
+ */
+function requirePermissionsWithinCeiling(
+  ceiling: readonly Permission[],
+  requested: readonly Permission[],
+): void {
+  const outside = requested.filter((permission) => !ceilingCovers(ceiling, permission));
+  if (outside.length === 0) return;
+  const deprecated = outside.find((permission) => {
+    const canonical = normalizePermission(permission) as Permission;
+    return canonical !== permission && ceilingCovers(ceiling, canonical);
+  });
+  if (deprecated) {
+    throw new HTTPException(403, {
+      message: `${deprecated} is a deprecated permission name; state ${normalizePermission(deprecated)} instead`,
+    });
+  }
+  throw new HTTPException(403, {
+    message: "cannot delegate a permission outside the organization key policy",
+  });
+}
 
 /**
  * Stored roles and API keys keep their legacy variable-set names (Q-16): a
@@ -1762,6 +2463,7 @@ async function resolveAccessContext(c: Context, deps: AccessDeps): Promise<Acces
       subjectLabel: "Local dev",
     });
     canonicalLocalHumanContexts.add(context);
+    markAppCredentialGrants(context);
     return context;
   }
 
@@ -1795,7 +2497,10 @@ async function resolveAccessContext(c: Context, deps: AccessDeps): Promise<Acces
       // A native app account: the person approved this device from a signed-in
       // browser, so it carries the same human authority as that browser.
       if (!deps.managedAuth) return null;
-      const session = await getNativeAppManagedSession(deps.managedAuth, bearer, deps.db);
+      const session = await getNativeAppManagedSession(deps.managedAuth, bearer, deps.db, {
+        request: c.req.raw,
+        appendSetCookie: (cookie) => c.header("set-cookie", cookie, { append: true }),
+      });
       if (!session?.user) return null;
       const context = await ensureManagedAccessForUser(deps.db, {
         userId: session.user.id,
@@ -1806,6 +2511,8 @@ async function resolveAccessContext(c: Context, deps: AccessDeps): Promise<Acces
         bindPendingInvitations: false,
       });
       canonicalManagedCookieContexts.add(context);
+      stampManagedHumanClient(context, session.user.id, session.session, "native_bearer");
+      markAppCredentialGrants(context);
       recordUserPresence(c, deps, context.subjectId);
       return context;
     }
@@ -1839,6 +2546,12 @@ async function resolveAccessContext(c: Context, deps: AccessDeps): Promise<Acces
         bindPendingInvitations: false,
       });
       canonicalManagedCookieContexts.add(context);
+      stampManagedHumanClient(context, session.user.id, session.session, "cookie");
+      const authSessionId = (session as { session?: { id?: unknown } }).session?.id;
+      const authUserId = (session as { user?: { id?: unknown } }).user?.id;
+      if (typeof authSessionId === "string" && typeof authUserId === "string")
+        managedCookieSessions.set(context, { authUserId, authSessionId });
+      markAppCredentialGrants(context);
       recordUserPresence(c, deps, context.subjectId);
       return context;
     }
@@ -1903,7 +2616,7 @@ async function resolveDelegatedHumanAccessContext(
     if (!grant || grant.accountId !== proof.organizationId)
       throw new HTTPException(403, { message: "this person can no longer use this workspace" });
     const bounded = Object.freeze({
-      ...grant,
+      ...withOutsideAgentMetadata(grant, proof),
       permissionMode: "explicit" as const,
       permissions: Object.freeze(
         explicitPermissions(
@@ -1995,7 +2708,7 @@ async function resolveDelegatedHumanAccessContext(
         delegatedHumanWorkspaceAllowed(proof, grant.workspaceId),
     )
     .map((grant) => ({
-      ...grant,
+      ...withOutsideAgentMetadata(grant, proof),
       permissions: intersectWorkspacePermissions(grant.permissions),
       permissionMode: "explicit" as const,
     }));
@@ -2059,6 +2772,8 @@ async function apiKeyAccessContext(
   if (apiKey.credentialKind === "personal") {
     throw new HTTPException(401, { message: "personal API key could not be verified" });
   }
+  // A suspended organization's API keys stop working.
+  await assertOrganizationNotSuspended(deps.db, { accountId: apiKey.accountId });
   const externalHeader = c.req.header("x-opengeni-external-actor");
   const service = serviceInitiatorFromHeaders(c.req.raw.headers);
   if (
@@ -2081,6 +2796,10 @@ async function apiKeyAccessContext(
     } catch {
       throw new HTTPException(400, { message: "invalid external actor selection" });
     }
+    // Display details (name, email) are never part of the identity.
+    const { identity: actorIdentity, profile: actorProfile } = splitExternalIdentityProfile(
+      selection.identity,
+    );
     const statedPermissions =
       selection.mode === "external" && selection.membership
         ? [...new Set(selection.membership.permissions)].sort()
@@ -2091,32 +2810,59 @@ async function apiKeyAccessContext(
     let identity: ExternalIdentity;
     let revocationWatermark: string | null = null;
     try {
-      ({ identity, revocationWatermark } = await withAccountRls(
-        deps.db,
-        apiKey.accountId,
-        async (tx) => {
-          // Provisioning locks the live membership after its identity lock.
-          // Claim the lifecycle prefix first so a membership-fenced session
-          // writer can recheck that identity without a lock inversion.
+      // A known user reads its identity under the membership fence held
+      // shared: ordered against every lifecycle writer and revoke (they hold
+      // it exclusively), but not against the organization's other requests,
+      // which would otherwise authenticate one at a time. Migration 1343
+      // activates the read; retain the prior grant-state fallback for rolling
+      // compatibility and first-use provisioning.
+      const known = await withAccountRls(deps.db, apiKey.accountId, async (tx) => {
+        if (!(await externalIdentityReadGranted(tx))) return null;
+        await lockExternalWorkspaceMembershipLifecycleShared(tx, apiKey.accountId);
+        const existing = await readExternalIdentity(tx, {
+          accountId: apiKey.accountId,
+          ...actorIdentity,
+        });
+        if (!existing) return null;
+        // Under the same fence as every revoke: a revoke stamped above this
+        // watermark happened after this request authenticated.
+        return {
+          identity: existing,
+          revocationWatermark: admits ? await readExternalWorkspaceRevocationWatermark(tx) : null,
+        };
+      });
+      ({ identity, revocationWatermark } =
+        known ??
+        (await withAccountRls(deps.db, apiKey.accountId, async (tx) => {
+          // First use provisions the identity. Provisioning locks the live
+          // membership after its identity lock. Claim the lifecycle prefix
+          // first so a membership-fenced session writer can recheck that
+          // identity without a lock inversion.
           await lockExternalWorkspaceMembershipLifecycle(tx, apiKey.accountId);
           const ensured = await ensureExternalIdentity(tx, {
             accountId: apiKey.accountId,
-            ...selection.identity,
+            ...actorIdentity,
           });
-          // Under the same fence as every revoke: a revoke stamped above this
-          // watermark happened after this request authenticated.
           return {
             identity: ensured,
             revocationWatermark: admits ? await readExternalWorkspaceRevocationWatermark(tx) : null,
           };
-        },
-      ));
+        })));
     } catch (error) {
       if (nestedPostgresSqlState(error) === "42501") {
         throw new HTTPException(403, { message: "external identity is unavailable" });
       }
       throw new HTTPException(503, { message: "external identity authority is unavailable" });
     }
+    // Console shows the product's own user id beside the end user's sessions.
+    // Display only and best effort: it never delays or fails authentication.
+    void rememberEndUserLabel(deps.db, {
+      accountId: identity.accountId,
+      subjectId: identity.subjectId,
+      source: identity.source,
+      externalId: identity.externalId,
+      ...actorProfile,
+    });
     const linked =
       selection.mode === "linked_native"
         ? await resolveExternalIdentityLink(deps.db, {
@@ -2311,6 +3057,9 @@ async function delegatedAccessContext(
           ...(payload.executionGeneration
             ? { executionGeneration: payload.executionGeneration }
             : {}),
+          // The machine running the token holder's process (a `run_on` exec),
+          // when it is not the session's active sandbox.
+          ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
         },
         ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
         ...(payload.serviceInitiatorContext

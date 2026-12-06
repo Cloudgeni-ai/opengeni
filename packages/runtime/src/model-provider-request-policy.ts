@@ -1,5 +1,10 @@
 import type { ConfiguredModel, ResolvedModelProvider } from "@opengeni/config";
-import { OPENGENI_GATEWAY_MODELS, gatewayRequestPolicyForUpstreamModel } from "@opengeni/config";
+import {
+  OPENGENI_GATEWAY_MODELS,
+  bedrockChatModelProfile,
+  gatewayRequestPolicyForUpstreamModel,
+  isDirectOpenAiApiBaseUrl,
+} from "@opengeni/config";
 import {
   CODEX_REQUEST_BODY_NORMALIZED_HEADER,
   CODEX_REQUEST_CALLER_STREAM_HEADER,
@@ -26,8 +31,13 @@ import {
   CodexSubscriptionUnavailableError,
   XaiSubscriptionUnavailableError,
 } from "./model-provider-errors";
-import type { ModelJsonRequestPolicy } from "./replayable-json-body";
+import { replayableJsonBodySource, type ModelJsonRequestPolicy } from "./replayable-json-body";
 import { geminiFunctionResponseRefPolicy } from "./gemini-function-response";
+import {
+  cacheableSystemPromptBody,
+  withCacheableSystemPrompt,
+  type SystemPromptRole,
+} from "./responses-system-prompt";
 import {
   chatReasoning,
   chatReasoningDetails,
@@ -159,7 +169,76 @@ export function normalizeVercelGatewayRequestBody(
   }
 }
 
-export function azureModelRequestPolicy({
+/**
+ * Opengeni keeps each chat's history itself and sends it in full with every
+ * request: provider item ids are stripped and reasoning round-trips encrypted,
+ * so nothing reads a provider-stored response back. Responses `store` defaults
+ * to true, which keeps every response object for 30 days, so ask the provider
+ * not to keep one. A request is left alone when its caller chose `store`, or
+ * when it points at stored state: `previous_response_id`, `conversation`, or
+ * input items that still carry provider ids (`openaiProviderItemIds=preserve`).
+ * Returns the storeless body, or null when nothing changes.
+ */
+export function storelessResponsesBody(
+  path: string,
+  body: Readonly<Record<string, unknown>>,
+): Record<string, unknown> | null {
+  if (!(path.split("?", 1)[0] ?? path).endsWith("/responses")) return null;
+  if (body.input === undefined || body.store !== undefined) return null;
+  if (body.previous_response_id != null || body.conversation != null) return null;
+  const referencesStoredItems =
+    Array.isArray(body.input) &&
+    body.input.some(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        typeof (item as Record<string, unknown>).id === "string",
+    );
+  return referencesStoredItems ? null : { ...body, store: false };
+}
+
+/** Applies {@link storelessResponsesBody} after another policy's projection. */
+export function withStorelessResponses(policy: ModelJsonRequestPolicy): ModelJsonRequestPolicy {
+  return (request) => {
+    const result = policy(request);
+    const storeless = storelessResponsesBody(request.path, result?.body ?? request.body);
+    return storeless ? { ...result, body: storeless } : result;
+  };
+}
+
+/**
+ * A workspace or organization OpenAI key, which always calls the OpenAI
+ * platform. The built-in provider never reaches this policy: its client is
+ * built from settings (`buildOpenAIClientFromSettings`), which checks the
+ * endpoint itself. An operator's registry provider is left alone even when it
+ * points at api.openai.com, as are OpenAI-compatible servers and gateways.
+ */
+export function isOpenAIPlatformResponsesProvider(provider: ResolvedModelProvider): boolean {
+  return (
+    provider.api === "responses" &&
+    provider.wireProfile === "openai" &&
+    (provider.kind === "direct-openai-workspace" || provider.kind === "direct-openai-organization")
+  );
+}
+
+/**
+ * The role of the leading system-prompt item on a provider's Responses route:
+ * `developer` where OpenAI runs the backend (Codex, the OpenAI platform,
+ * Azure OpenAI), as OpenAI documents for standing rules, and `system` on every
+ * other route (gateways, xAI, OpenAI-compatible servers). `system` is the role
+ * xAI documents and the one every chat template renders; a template that does
+ * not know `developer` can drop the message.
+ */
+export function systemPromptRoleForProvider(provider: ResolvedModelProvider): SystemPromptRole {
+  return provider.kind === "codex-subscription" ||
+    provider.wireProfile === "azure-openai" ||
+    isOpenAIPlatformResponsesProvider(provider) ||
+    isDirectOpenAiApiBaseUrl(provider.baseUrl)
+    ? "developer"
+    : "system";
+}
+
+function azureModelRequestProjection({
   body,
 }: {
   body: Readonly<Record<string, unknown>>;
@@ -228,6 +307,11 @@ export function azureModelRequestPolicy({
       : { body: projectedBody };
 }
 
+/** Azure's request projection, then storeless Responses (Azure accepts `store: false`). */
+export const azureModelRequestPolicy: ModelJsonRequestPolicy = withCacheableSystemPrompt(
+  withStorelessResponses(azureModelRequestProjection),
+);
+
 /**
  * Opper ids name Claude as a pool (`claude-sonnet-4-6`), a pinned route
  * (`aws/claude-sonnet-4-6-eu`, `anthropic/claude-…`, `vertexai/claude-…`) or a
@@ -252,6 +336,146 @@ function hasExplicitChatCacheControl(body: Record<string, unknown>): boolean {
         marked(message) || (Array.isArray(message?.content) && message.content.some(marked)),
     )
   );
+}
+
+/**
+ * Claude caches only up to explicit breakpoints, on Anthropic and on Bedrock
+ * alike; an OpenAI-compatible server that routes to Claude passes content-part
+ * `cache_control` through (LiteLLM and similar gateways map it to Bedrock
+ * cache points). Marks the system prompt, the end of the previous request's
+ * conversation and the newest message: three of Claude's four breakpoints.
+ * Earlier messages keep their exact form, so the cached prefix still matches.
+ * `marker` is the field set on each marked part; Bedrock's Chat Completions
+ * route takes `prompt_cache_breakpoint` in the same places.
+ */
+export function withClaudeChatCacheBreakpoints(
+  messages: readonly unknown[],
+  marker: Readonly<Record<string, unknown>> = { cache_control: { type: "ephemeral" } },
+): unknown[] | undefined {
+  const hasContent = (message: unknown) => {
+    const content = (message as { content?: unknown } | null)?.content;
+    return typeof content === "string"
+      ? content.length > 0
+      : Array.isArray(content) && content.length > 0;
+  };
+  const role = (message: unknown) => (message as { role?: unknown } | null)?.role;
+  const marks = new Set<number>();
+  let system = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (role(messages[index]) !== "system" && role(messages[index]) !== "developer") break;
+    if (hasContent(messages[index])) system = index;
+  }
+  if (system >= 0) marks.add(system);
+  let lastAssistant = -1;
+  for (let index = messages.length - 1; index > system; index -= 1) {
+    if (role(messages[index]) === "assistant") {
+      lastAssistant = index;
+      break;
+    }
+  }
+  for (const end of [lastAssistant, messages.length]) {
+    for (let index = end - 1; index > system; index -= 1) {
+      if (hasContent(messages[index])) {
+        marks.add(index);
+        break;
+      }
+    }
+  }
+  if (marks.size === 0) return undefined;
+  return messages.map((message, index) => {
+    if (!marks.has(index)) return message;
+    const content = (message as { content: unknown }).content;
+    const parts =
+      typeof content === "string" ? [{ type: "text", text: content }] : [...(content as unknown[])];
+    const last = parts.at(-1);
+    if (!last || typeof last !== "object") return message;
+    parts[parts.length - 1] = { ...(last as Record<string, unknown>), ...marker };
+    return { ...(message as Record<string, unknown>), content: parts };
+  });
+}
+
+const BEDROCK_CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: "explicit" } } as const;
+
+/**
+ * Internal header from the request policy to the Bedrock transport: the cache
+ * fields were added by Opengeni, so the transport may step back from them.
+ * Removed before signing; never sent.
+ */
+export const BEDROCK_INJECTED_CACHE_HEADER = "x-opengeni-bedrock-injected-cache";
+
+/** Compatible endpoints (by provider id) that refused content-part `cache_control`. */
+const cacheControlRefusingEndpoints = new Set<string>();
+
+function withoutCacheControl(part: unknown): unknown {
+  if (part === null || typeof part !== "object" || !Object.hasOwn(part, "cache_control"))
+    return part;
+  const { cache_control: _cache, ...rest } = part as Record<string, unknown>;
+  return rest;
+}
+
+/** The request as it was before the markers: a lone marked text part becomes text again. */
+function messagesWithoutCacheControl(body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...body,
+    messages: (body.messages as unknown[]).map((message) => {
+      const content = (message as { content?: unknown } | null)?.content;
+      if (!Array.isArray(content)) return message;
+      const only = content.length === 1 ? (content[0] as Record<string, unknown> | null) : null;
+      const restored =
+        only?.type === "text" &&
+        typeof only.text === "string" &&
+        Object.hasOwn(only, "cache_control") &&
+        Object.keys(only).length === 3
+          ? only.text
+          : content.map(withoutCacheControl);
+      return { ...(message as Record<string, unknown>), content: restored };
+    }),
+  };
+}
+
+/**
+ * A strict compatible server may reject the cache markers Opengeni adds for
+ * Claude. Retry that request once without them; when the retry succeeds, the
+ * endpoint gets no markers again in this process. Never fails a turn that
+ * would have worked without caching.
+ */
+export function compatibleCacheControlFallbackFetch(
+  providerId: string,
+  inner: typeof fetch,
+): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const response = await inner(input, init);
+    if (response.status !== 400 && response.status !== 422) return response;
+    const source = replayableJsonBodySource(init?.body)?.source;
+    if (
+      source === null ||
+      typeof source !== "object" ||
+      !Array.isArray((source as { messages?: unknown }).messages) ||
+      !JSON.stringify((source as { messages: unknown }).messages).includes('"cache_control"')
+    )
+      return response;
+    const text = await response
+      .clone()
+      .text()
+      .catch(() => "");
+    // Only a refusal that names the marker: removing it cannot fix anything else.
+    if (!/cache.?control/iu.test(text)) return response;
+    await response.body?.cancel().catch(() => undefined);
+    const headers = new Headers(init?.headers);
+    headers.delete("content-length");
+    const retried = await inner(input, {
+      ...init,
+      headers,
+      body: JSON.stringify(messagesWithoutCacheControl(source as Record<string, unknown>)),
+    });
+    if (retried.ok) cacheControlRefusingEndpoints.add(providerId);
+    return retried;
+  }) as typeof fetch;
+}
+
+/** Test seam: forget which endpoints refused cache markers. */
+export function resetCacheControlRefusingEndpoints(): void {
+  cacheControlRefusingEndpoints.clear();
 }
 
 /**
@@ -326,8 +550,44 @@ export function modelRequestPolicyForProvider(
       }
       return projected === body ? undefined : { body: projected };
     }
+    if (
+      (provider.kind === "direct-compatible-workspace" ||
+        provider.kind === "direct-compatible-organization") &&
+      (path.split("?", 1)[0] ?? path).endsWith("/chat/completions") &&
+      typeof body.model === "string" &&
+      /claude/iu.test(body.model) &&
+      Array.isArray(body.messages) &&
+      !hasExplicitChatCacheControl(body) &&
+      !cacheControlRefusingEndpoints.has(provider.id)
+    ) {
+      const messages = withClaudeChatCacheBreakpoints(body.messages);
+      return messages ? { body: { ...body, messages } } : undefined;
+    }
+    if (
+      provider.bedrock &&
+      (path.split("?", 1)[0] ?? path).endsWith("/chat/completions") &&
+      Array.isArray(body.messages)
+    ) {
+      // Bedrock caches open-weight models only at `prompt_cache_breakpoint`
+      // markers once `prompt_cache_options.mode` is explicit (docs/amazon-bedrock.md).
+      // Caller-owned cache fields win.
+      const profile = bedrockChatModelProfile(String(body.model ?? ""));
+      if (!profile || hasExplicitChatCacheControl(body) || body.prompt_cache_options != null)
+        return undefined;
+      const messages = withClaudeChatCacheBreakpoints(body.messages, BEDROCK_CACHE_BREAKPOINT);
+      return {
+        body: {
+          ...body,
+          ...(messages ? { messages } : {}),
+          ...(profile.cacheMode === "explicit"
+            ? { prompt_cache_options: { mode: "explicit" } }
+            : {}),
+        },
+        headers: { [BEDROCK_INJECTED_CACHE_HEADER]: "1" },
+      };
+    }
     if (provider.wireProfile === "azure-openai") {
-      return azureModelRequestPolicy({ body });
+      return azureModelRequestPolicy({ path, body });
     }
     if (provider.kind === "codex-subscription") {
       if (!(path.split("?", 1)[0] ?? path).endsWith("/responses")) {
@@ -395,10 +655,24 @@ export function modelRequestPolicyForProvider(
         headers: { [GATEWAY_REQUEST_BODY_NORMALIZED_HEADER]: "1" },
       };
     }
+    if (isOpenAIPlatformResponsesProvider(provider)) {
+      const storeless = storelessResponsesBody(path, body);
+      return storeless ? { body: storeless } : undefined;
+    }
     return undefined;
   };
+  const systemPromptRole = systemPromptRoleForProvider(provider);
   return (request) => {
-    const projected = chatModelRequestPolicy(request);
+    const chat = chatModelRequestPolicy(request);
+    // Every Responses route: the system prompt leads the cached prefix before
+    // any provider projection runs (Chat Completions already sends it as the
+    // first message, and Anthropic Messages renders `system` before messages).
+    const leading = cacheableSystemPromptBody(
+      request.path,
+      chat?.body ?? request.body,
+      systemPromptRole,
+    );
+    const projected = leading ? { ...chat, body: leading } : chat;
     const result =
       providerPolicy({ ...request, body: projected?.body ?? request.body }) ?? projected;
     // Upstream-model wire quirk, independent of route: Gemini reserves `$ref`

@@ -69,6 +69,8 @@ export function nextCheckLabel(deadlineAt: string, now: number): string | null {
 
 function lifecycleStatus(session: RailSession, waiting: boolean): SessionHoverFacts["status"] {
   switch (sessionDisplayStatus(session)) {
+    case "archived":
+      return { label: "Archived", tone: "neutral", live: false };
     case "blocked":
       return { label: "Stuck", tone: "danger", live: false };
     case "requires_action":
@@ -86,13 +88,20 @@ function lifecycleStatus(session: RailSession, waiting: boolean): SessionHoverFa
     default:
       return waiting
         ? { label: "Waiting", tone: "progress", live: false }
-        : { label: "Idle", tone: "success", live: false };
+        : { label: "Done", tone: "success", live: false };
   }
 }
 
 function pauseContext(session: RailSession): string | null {
   const control = session.effectiveControl;
-  if (!control || control.state !== "paused" || session.status === "cancelled") return null;
+  if (
+    !control ||
+    control.state !== "paused" ||
+    session.status === "cancelled" ||
+    sessionDisplayStatus(session) === "archived"
+  ) {
+    return null;
+  }
   if (control.settlement) return "Pausing";
   const blocker = control.primaryBlocker;
   if (blocker?.kind === "workspace") return "Workspace paused";
@@ -192,8 +201,14 @@ export function sessionHoverFacts(
       : lifecycle;
 
   const context: string[] = [];
-  if (session.status === "requires_action" && session.requiresActionSince) {
-    const waited = formatWaitDuration(session.requiresActionSince, now);
+  const waitingSince =
+    session.status === "requires_action"
+      ? session.requiresActionSince
+      : sessionDisplayStatus(session) === "requires_action"
+        ? session.awaitingConnectionSince
+        : null;
+  if (waitingSince) {
+    const waited = formatWaitDuration(waitingSince, now);
     if (waited) {
       context.push(
         sessionAdmissionBlocked(session)

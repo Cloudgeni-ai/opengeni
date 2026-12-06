@@ -55,6 +55,10 @@ beforeEach(async () => {
   context = await browser.newContext({ viewport: { width: 1160, height: 1100 } });
   page = await context.newPage();
   page.setDefaultTimeout(10_000);
+  // The preview serves no API; an App's connect card asks which tools need connecting.
+  await page.route("**/v1/workspaces/*/tools/site-setup", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: '{"items":[]}' }),
+  );
   pageErrors = [];
   consoleErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -77,6 +81,10 @@ const group = (name: string) => page.getByRole("group", { name, exact: true });
 const rows = (folder: Locator) => folder.locator("a[data-session-row]");
 const showMore = (name: string, count = 4) =>
   group(name).getByRole("button", { name: `Show ${count} more sessions in ${name}`, exact: true });
+// Show less is not a visible control: it is in the context menu of a group's
+// Show more control and header (right-click, control-click or long-press).
+const showLessItem = () => page.getByRole("menuitem", { name: "Show less", exact: true });
+const groupHeader = (name: string) => group(name).locator("[aria-expanded]").first();
 
 async function waitForRows(name: string, count: number) {
   await page.waitForFunction(
@@ -239,6 +247,127 @@ test("disclosure follows four-row cursors through the final partial step", async
   );
 }, 30_000);
 
+test("Show more reveals four new rows when the next chats are folded automation runs", async () => {
+  await page.goto(`${url}?scenario=automation-runs`);
+  // 140 runs of two automations fold into two rows; the person's chats are older.
+  await waitForRows("Default", 2);
+  const before = (await listCalls()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 6);
+  expect(await rows(group("Default")).nth(2).textContent()).toContain("Research conversation 1");
+  // Folded pages are read in larger steps, not one four-run request at a time.
+  const reads = (await listCalls()).slice(before);
+  expect(reads.length).toBeLessThanOrEqual(4);
+  expect(reads.slice(1).every((call) => call.options.limit === 50)).toBe(true);
+  await showMore("Default").click();
+  await waitForRows("Default", 10);
+  await capture("automation-runs-expanded");
+
+  expect(
+    await group("Default")
+      .getByRole("button", { name: /Show less/ })
+      .count(),
+  ).toBe(0);
+  await showMore("Default").click({ button: "right" });
+  await capture("automation-runs-show-less-menu");
+  await showLessItem().click();
+  await waitForRows("Default", 4);
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+  // The keyboard opens the same menu from the focused control.
+  await showMore("Default").focus();
+  await page.keyboard.press("Shift+F10");
+  await showLessItem().press("Enter");
+  await waitForRows("Default", 4);
+  // Focus returns to Show more once the menu's exit animation ends.
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Show 4 more sessions in Default",
+  );
+}, 30_000);
+
+test("Show less collapses a project the person expanded, also once every row is shown", async () => {
+  await openActive();
+  // Nothing to collapse yet: the header keeps the browser's own menu.
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect(await showMore("Website redesign").count()).toBe(0);
+  // With no Show more left, the header's context menu still collapses it.
+  await groupHeader("Website redesign").click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  // The loaded rows come back at once, without another read.
+  const before = (await listCalls()).length;
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect((await listCalls()).length).toBe(before);
+
+  // The project's actions menu offers it too.
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // On touch, a long-press opens the same menu.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  const box = (await groupHeader("Website redesign").boundingBox())!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true };
+  const point = { clientX: box.x + 20, clientY: box.y + box.height / 2 };
+  await groupHeader("Website redesign").dispatchEvent("pointerdown", { ...touch, ...point });
+  await showLessItem().waitFor();
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // A collapsed project shows none of its rows, so it offers no Show less.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  await groupHeader("Website redesign").click();
+  await group("Website redesign").locator('[aria-expanded="false"]').first().waitFor();
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await page.getByRole("menuitem", { name: /pin project/i }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await groupHeader("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+
+  // A described project's header keeps its description tooltip under the menu.
+  await groupHeader("Bugfixes").hover();
+  await page.getByRole("tooltip").filter({ hasText: "Fixes for reported bugs." }).first().waitFor();
+}, 30_000);
+
+test("ungrouped, Show less is in the Session view menu", async () => {
+  await openActive();
+  await selectView("Group by", "None");
+  const list = group("Sessions");
+  await rows(list).first().waitFor();
+  const shown = await rows(list).count();
+  const view = page.getByRole("button", { name: /^Session view/ });
+  await view.click();
+  await page.getByRole("menuitem", { name: "Archived", exact: true }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await list.getByRole("button", { name: /^Show \d+ more/ }).click();
+  await page.waitForFunction(
+    (count) =>
+      [...document.querySelectorAll('[role="group"][aria-label="Sessions"] a[data-session-row]')]
+        .length > count,
+    shown,
+  );
+  await view.click();
+  await showLessItem().click();
+  await waitForRows("Sessions", shown);
+}, 30_000);
+
 test("keyboard navigation follows only rendered rows and exhaustion restores folder focus", async () => {
   await openActive();
   const defaultRows = rows(group("Default"));
@@ -332,7 +461,7 @@ test("All isolates archives in the last collapsed folder and uses archive filing
   expect(archiveCall?.options.sortBy).toBeUndefined();
 }, 30_000);
 
-test("Archived filter opens only the archive folder; restore retains the original project", async () => {
+test("Archived filter opens only the archive folder; an archived chat's menu offers no Restore (that is in the chat)", async () => {
   await openActive();
   await selectView("Status", "Archived");
   await waitForRows("Archived", 4);
@@ -346,29 +475,17 @@ test("Archived filter opens only the archive folder; restore retains the origina
   expect(await group("Website redesign").count()).toBe(0);
   expect(await group("Bugfixes").count()).toBe(0);
   await rows(archived).first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Restore", exact: true }).click();
-  await page.waitForFunction(() => window.sessionSidebarQa.archiveCalls.length === 1);
-  expect(await page.evaluate(() => window.sessionSidebarQa.archiveCalls)).toEqual([
-    {
-      workspaceId,
-      sessionId: "00000000-0000-4000-9000-000000000401",
-      archived: false,
-      expectedVersion: 1,
-      mode: "hide_for_me",
-      confirmPause: false,
-      clientEventId: expect.stringMatching(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-      ),
-      previousChannelId: redesignId,
-      returnedChannelId: redesignId,
-    },
-  ]);
+  await page.getByRole("menuitem", { name: "Delete chat", exact: true }).waitFor();
+  expect(await page.getByRole("menuitem", { name: "Restore", exact: true }).count()).toBe(0);
+  expect(await page.getByRole("menuitem", { name: /^Archive/ }).count()).toBe(0);
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => window.sessionSidebarQa.archiveCalls)).toEqual([]);
   await selectView("Status", "Active");
-  await group("Website redesign").getByText("Archived design kickoff", { exact: true }).waitFor();
+  await group("Website redesign").waitFor();
   expect(await group("Archived").count()).toBe(0);
-  expect(await group("Default").getByText("Archived design kickoff", { exact: true }).count()).toBe(
-    0,
-  );
+  expect(
+    await group("Website redesign").getByText("Archived design kickoff", { exact: true }).count(),
+  ).toBe(0);
 }, 30_000);
 
 test("a discovered creator auto-hydrates to four before disclosure and expands independently to eight", async () => {
@@ -834,6 +951,97 @@ test("stale pagination completion does not restore focus or grow a new browse ge
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 }, 30_000);
 
+test("a chat's unread reply shows over its working sub-sessions, which still say so", async () => {
+  const row = (number: number) =>
+    page.locator(
+      `a[data-session-row="00000000-0000-4000-9000-${String(number).padStart(12, "0")}"]`,
+    );
+  const marker = (number: number) => row(number).locator("[data-session-row-metadata] [title]");
+  for (const desktop of ["browser", "macos"]) {
+    for (const theme of ["light", "dark"]) {
+      await page.goto(`${url}?scenario=unread-reply&theme=${theme}&desktop=${desktop}`);
+      await row(4001).waitFor();
+      // The disclosure is remembered across the reloads below.
+      const more = page.getByRole("button", { name: /^Show 3\smore sessions/ });
+      if (await more.count()) await more.click();
+      await row(4009).waitFor();
+
+      // The manager answered while two workers run and it waits on them.
+      expect(await marker(4001).getAttribute("title")).toBe("1 unread · 2 working");
+      expect(await marker(4001).locator(".bg-session-update").count()).toBe(1);
+      expect(await marker(4001).locator(".animate-spin, .lucide-hourglass").count()).toBe(0);
+      expect(await row(4001).getAttribute("aria-label")).toContain("1 unread · 2 working");
+      // The same with a worker running.
+      expect(await marker(4004).getAttribute("title")).toBe("1 unread · 1 working");
+      // Its own turn keeps the spinner: progress posted mid-turn is not the answer.
+      expect(await marker(4005).getAttribute("title")).toBe("1 working");
+      expect(await marker(4005).locator(".animate-spin").count()).toBe(1);
+      // Without an unread reply the row still shows the work.
+      expect(await marker(4006).getAttribute("title")).toBe("1 working");
+      expect(await marker(4006).locator(".animate-spin").count()).toBe(1);
+      expect(await marker(4008).locator(".lucide-hourglass").count()).toBe(1);
+      // Something that needs you still comes first.
+      expect(await marker(4007).getAttribute("title")).toBe("1 needs you");
+      expect(await marker(4009).getAttribute("title")).toBe("1 unread");
+      await capture(`unread-reply-${desktop}-${theme}`);
+
+      // Expanded, each worker keeps its own spinner.
+      await row(4001)
+        .locator("xpath=..")
+        .getByRole("button", { name: "Expand spawned sessions" })
+        .click();
+      await row(4002).waitFor();
+      // Focus on the toggle swaps the row's metadata for its quick actions.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      for (const worker of [4002, 4003])
+        expect(await marker(worker).locator(".animate-spin").count()).toBe(1);
+      await capture(`unread-reply-${desktop}-${theme}-expanded`);
+      await row(4001)
+        .locator("xpath=..")
+        .getByRole("button", { name: "Collapse spawned sessions" })
+        .click();
+      await row(4002).waitFor({ state: "detached" });
+    }
+  }
+}, 60_000);
+
+test("an idle parent of paused workers is not shown paused; its workers are", async () => {
+  const row = (number: number) =>
+    page.locator(
+      `a[data-session-row="00000000-0000-4000-9000-${String(number).padStart(12, "0")}"]`,
+    );
+  const paused = (number: number) => row(number).locator("[data-og-rail-paused]");
+  await page.goto(`${url}?scenario=paused&theme=light`);
+  await row(5007).waitFor();
+  await page.mouse.move(1150, 10);
+
+  // Pinned, finished and never paused itself; all three of its workers are paused.
+  expect(await paused(5007).count()).toBe(0);
+  expect(await row(5007).locator("[data-session-row-metadata] [title]").count()).toBe(0);
+  expect(await row(5007).getAttribute("aria-label")).not.toContain("paused");
+  // A paused manager holding its workers' parked work, and a chat's own parked turn, still show it.
+  expect(await paused(5003).count()).toBe(1);
+  expect(await paused(5002).count()).toBe(1);
+  await capture("paused-parent-collapsed");
+
+  // The workers' pause is still one hover away, and on each worker's own row.
+  await row(5007).hover();
+  const card = page.locator("[data-session-row-hover-details]");
+  await card.waitFor();
+  expect(await card.innerText()).toContain("3 sub-agents · 3 paused");
+  await page.mouse.move(1150, 10);
+  await card.waitFor({ state: "detached" });
+  await row(5007)
+    .locator("xpath=..")
+    .getByRole("button", { name: "Expand spawned sessions" })
+    .click();
+  await row(5008).waitFor();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  for (const worker of [5008, 5009, 5010]) expect(await paused(worker).count()).toBe(1);
+  expect(await paused(5007).count()).toBe(0);
+  await capture("paused-parent-expanded");
+}, 30_000);
+
 test("the row hover explains status, model and activity from the compact list row", async () => {
   await page.goto(`${url}?scenario=hover&theme=light`);
   const row = (number: number) =>
@@ -846,7 +1054,7 @@ test("the row hover explains status, model and activity from the compact list ro
   await card.waitFor();
   const working = await card.innerText();
   expect(working).toContain("Astra strategy takeover - preserve and improve Grocery Bot");
-  expect(working).toContain("Running");
+  expect(working).toContain("Working");
   expect(working).toContain("GPT-6 Astra · Max reasoning");
   expect(working).toContain("5 sub-agents · 1 needs you · 1 unread failure · 2 running · 1 paused");
   expect(working).toContain("2 background commands running");
@@ -904,7 +1112,7 @@ const conversationId = (n: number) => `00000000-0000-4000-9000-${String(n).padSt
 const sidebar = () => page.getByRole("complementary", { name: "Workspace sidebar" });
 const sitePanel = () => page.getByRole("complementary", { name: "Chat", exact: true });
 const siteRow = (title: string) =>
-  sidebar().getByRole("link", { name: new RegExp(`^Open ${title}\\. Site`) });
+  sidebar().getByRole("link", { name: new RegExp(`^Open ${title}\\. App`) });
 const railConversation = (title: string) =>
   sidebar().getByRole("link", { name: new RegExp(`^Open ${title}\\.`) });
 const usageConversations = [
@@ -924,6 +1132,234 @@ async function expectEachConversationOnce(titles: string[]) {
   );
   expect(await counts()).toEqual(titles.map(() => 1));
 }
+
+test("with apps not grouped, the list waits for that choice instead of drawing app rows first", async () => {
+  await page.goto(`${url}?scenario=sites&theme=light&appRows=pending`, { timeout: 60_000 });
+  await sidebar().locator(".animate-pulse").first().waitFor();
+  // Record every Site row the list ever draws from here on.
+  await page.evaluate(() => {
+    const seen = { siteRows: 0 };
+    Object.assign(window, { appRowsSeen: seen });
+    new MutationObserver(() => {
+      seen.siteRows = Math.max(seen.siteRows, document.querySelectorAll("[data-site-row]").length);
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  // The list reads meanwhile but draws nothing until the choice is known.
+  await page.waitForTimeout(500);
+  expect(await sidebar().locator("[data-site-row], a[data-session-row]").count()).toBe(0);
+  await page.evaluate(() =>
+    (
+      window as unknown as { sessionSidebarAppRows: (value: boolean) => void }
+    ).sessionSidebarAppRows(false),
+  );
+  // An app's chats are ordinary chats; no app row was ever drawn.
+  await railConversation("Time filters across all graphs").waitFor();
+  expect(await siteRow("Opengeni usage").count()).toBe(0);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { appRowsSeen: { siteRows: number } }).appRowsSeen.siteRows,
+    ),
+  ).toBe(0);
+}, 60_000);
+
+const appsSection = () => sidebar().getByRole("region", { name: "Apps", exact: true });
+const sessionsList = () => sidebar().getByRole("region", { name: "Sessions", exact: true });
+
+test("with apps in their own section, Apps is a peer section below Sessions", async () => {
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.goto(`${url}?scenario=sites&theme=light&apps=section`, { timeout: 60_000 });
+  await railConversation("Slack community connection test").waitFor();
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  // Sessions leaves the apps out, their chats with them; Apps lists only apps.
+  expect(await sessionsList().locator("[data-site-row]").count()).toBe(0);
+  for (const title of usageConversations)
+    expect(
+      await sessionsList()
+        .getByRole("link", { name: new RegExp(`^Open ${title}\\.`) })
+        .count(),
+    ).toBe(0);
+  expect(await appsSection().locator("a[data-session-row]:not([data-site-row] a)").count()).toBe(0);
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(4);
+  // Below Sessions, with the same header and no divider; four apps need no Show more.
+  const header = (name: string) =>
+    sidebar()
+      .locator("span")
+      .filter({ hasText: new RegExp(`^${name}$`) })
+      .first();
+  const style = (name: string) =>
+    header(name).evaluate((node) => {
+      const css = getComputedStyle(node);
+      return [css.fontSize, css.fontWeight, css.color, node.getBoundingClientRect().left];
+    });
+  expect(await style("Apps")).toEqual(await style("Sessions"));
+  const appsBox = (await appsSection().boundingBox())!;
+  const sessionsBox = (await sessionsList().boundingBox())!;
+  expect(appsBox.y).toBeGreaterThanOrEqual(sessionsBox.y + sessionsBox.height);
+  expect(appsBox.y - (sessionsBox.y + sessionsBox.height)).toBeLessThan(16);
+  expect(
+    await appsSection().evaluate((node) => {
+      const css = getComputedStyle(node);
+      return [css.borderTopWidth, css.borderBottomWidth];
+    }),
+  ).toEqual(["0px", "0px"]);
+  expect(
+    await appsSection()
+      .getByRole("button", { name: /^Show / })
+      .count(),
+  ).toBe(0);
+  // An app's chats open under it, in the Apps section.
+  await appsSection()
+    .getByRole("button", { name: "Expand 3 conversations from Opengeni usage", exact: true })
+    .click();
+  for (const title of usageConversations)
+    await appsSection()
+      .getByRole("link", { name: new RegExp(`^Open ${title}\\.`) })
+      .waitFor();
+  // The keyboard moves through its chats, and on from Sessions into the section.
+  const appChat = (title: string) =>
+    appsSection().getByRole("link", { name: new RegExp(`^Open ${title}\\.`) });
+  await appChat(usageConversations[0]!).focus();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(
+    () => document.activeElement?.closest("[data-sessions-apps-section]") !== null,
+  );
+  expect(
+    await appChat(usageConversations[1]!).evaluate((row) => row === document.activeElement),
+  ).toBe(true);
+  await sessionsList().locator("a[data-session-row]").last().focus();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(
+    () => document.activeElement?.closest("[data-sessions-apps-section]") !== null,
+  );
+  expect(
+    await appsSection()
+      .locator("a[data-session-row]")
+      .first()
+      .evaluate((row) => row === document.activeElement),
+  ).toBe(true);
+
+  // The view menu moves apps back into Sessions: no Apps section, app rows in the list.
+  await page.getByRole("button", { name: /^Session view/ }).click();
+  await page.getByRole("menuitem", { name: /^Apps/ }).click();
+  await page.getByRole("menuitemradio", { name: "In Sessions", exact: true }).click();
+  await sessionsList().locator("[data-site-row]").first().waitFor();
+  expect(await appsSection().count()).toBe(0);
+  // And Own section brings it back.
+  await page.getByRole("button", { name: /^Session view/ }).click();
+  await page.getByRole("menuitem", { name: /^Apps/ }).click();
+  await page.getByRole("menuitemradio", { name: "Own section", exact: true }).click();
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  expect(await sessionsList().locator("[data-site-row]").count()).toBe(0);
+}, 90_000);
+
+test("the Apps section shows its first five apps and Show more for the rest", async () => {
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.goto(`${url}?scenario=sites&theme=light&apps=section&manyApps=1`, {
+    timeout: 60_000,
+  });
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
+  // Five apps and Show more stay in view below Sessions without scrolling.
+  await railConversation("Slack community connection test").waitFor();
+  const more = appsSection().getByRole("button", { name: "Show 2 more", exact: true });
+  const moreBox = (await more.boundingBox())!;
+  expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(900);
+  await capture("apps-section-more");
+  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).click();
+  await appsSection().getByRole("button", { name: "Show less", exact: true }).waitFor();
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(7);
+  await appsSection().getByRole("button", { name: "Show less", exact: true }).click();
+  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).waitFor();
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
+}, 90_000);
+
+test("with an Apps section, Sessions still fills the rail's spare height", async () => {
+  await page.setViewportSize({ width: 1160, height: 1400 });
+  for (const apps of ["hidden", "section"]) {
+    await page.goto(`${url}?scenario=sites&theme=light&apps=${apps}&fill=1`, { timeout: 60_000 });
+    await railConversation("Slack community connection test").waitFor();
+    // Every Default chat loads to use the spare height; none waits behind Show more.
+    await page.waitForFunction(
+      () =>
+        !document.querySelector(
+          '[role="group"][aria-label="Default"] button[aria-label^="Show "]',
+        ) &&
+        ![...document.querySelectorAll('[role="group"][aria-label="Default"] button')].some(
+          (button) => /^Show \d+ more/.test(button.textContent ?? ""),
+        ),
+    );
+  }
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  // Filling leaves room for the Apps section below it.
+  const appsBox = (await appsSection().boundingBox())!;
+  expect(appsBox.y + appsBox.height).toBeLessThanOrEqual(1400);
+}, 90_000);
+
+test("the Apps section at desktop and phone widths", async () => {
+  for (const [name, size] of [
+    ["desktop", { width: 1160, height: 900 }],
+    ["narrow", { width: 390, height: 844 }],
+  ] as const) {
+    await page.setViewportSize(size);
+    await page.goto(`${url}?scenario=sites&theme=light&apps=section`, { timeout: 60_000 });
+    await railConversation("Slack community connection test").waitFor();
+    await appsSection().locator("[data-site-row]").first().waitFor();
+    // Its header and rows fit the sidebar's width.
+    const fits = await appsSection().evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return [...node.querySelectorAll("a, button")].every((child) => {
+        const inner = child.getBoundingClientRect();
+        return inner.width === 0 || (inner.left >= box.left - 1 && inner.right <= box.right + 1);
+      });
+    });
+    expect(fits).toBe(true);
+    await capture(`apps-section-${name}`);
+  }
+}, 60_000);
+
+test("the Apps section follows the list's view: every grouping, Needs you and Archived", async () => {
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.goto(`${url}?scenario=sites&theme=light&apps=section`, { timeout: 60_000 });
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  for (const grouping of ["Last activity", "Created date", "Creator", "None", "Project"]) {
+    await selectView("Group by", grouping);
+    await appsSection()
+      .getByRole("link", { name: /^Open Opengeni usage\. App/ })
+      .waitFor();
+    expect(await sessionsList().locator("[data-site-row]").count()).toBe(0);
+  }
+  // Archived lists no apps, and Needs you only apps with a chat that needs
+  // the person (none here): the section takes no room then.
+  for (const status of ["Archived", "Needs you"]) {
+    await selectView("Status", status);
+    await appsSection().waitFor({ state: "detached" });
+    expect(await siteRow("Opengeni usage").count()).toBe(0);
+  }
+  await selectView("Status", "Active");
+  await appsSection().locator("[data-site-row]").first().waitFor();
+}, 90_000);
+
+test("the Apps section lists an app once when its chats are in several projects", async () => {
+  await page.setViewportSize({ width: 1160, height: 900 });
+  await page.goto(`${url}?scenario=sites&theme=light&apps=section&splitApp=1`, {
+    timeout: 60_000,
+  });
+  await appsSection().locator("[data-site-row]").first().waitFor();
+  await selectView("Group by", "Project");
+  await appsSection()
+    .getByRole("button", { name: "Expand 3 conversations from Opengeni usage", exact: true })
+    .click();
+  expect(
+    await appsSection()
+      .getByRole("link", { name: /^Open Opengeni usage\. App/ })
+      .count(),
+  ).toBe(1);
+  // Its chats from both projects open under the one row.
+  for (const title of usageConversations)
+    await appsSection()
+      .getByRole("link", { name: new RegExp(`^Open ${title}\\.`) })
+      .waitFor();
+}, 90_000);
 
 test("a Site row keeps its conversations nested whichever session is selected", async () => {
   await page.goto(`${url}?scenario=sites&theme=light`);
@@ -977,7 +1413,7 @@ test("a Site a chat made sits in that chat's project, and opening a Site keeps i
   // "Pricing page copy" made it in Website redesign; nobody has asked it
   // anything, so the row has no count and nothing to disclose.
   await group("Website redesign")
-    .getByRole("link", { name: "Open Pricing calculator. Site", exact: true })
+    .getByRole("link", { name: "Open Pricing calculator. App", exact: true })
     .waitFor();
   expect(
     await sidebar()
@@ -1119,8 +1555,12 @@ test("the Site view starts below the desktop window bar", async () => {
     await page.frameLocator("iframe").first().getByText("Weekly active users").first().waitFor();
     // Only the Site's own column: previews in its chat keep their spacing.
     expect(await page.locator("[data-site-column] [aria-label='Chat']").count()).toBe(0);
-    const toolbar = page.locator("[data-site-column] [data-artifact-toolbar]");
-    const first = await toolbar.locator(":scope > div > *").first().boundingBox();
+    // The Site's header row starts its column (this page has no window-bar
+    // row to lift it into).
+    const first = await page
+      .locator("[data-site-column] [data-site-header] > *")
+      .first()
+      .boundingBox();
     expect(first).not.toBeNull();
     await expectWindowTop(page, desktop);
     return first!;
@@ -1138,7 +1578,8 @@ test("the Site view starts below the desktop window bar", async () => {
     if (desktop === "macos" && rail === "collapsed") {
       await capture("site-view-macos-collapsed-rail");
       // Full screen starts below the bar too, with its usual spacing.
-      await page.getByRole("button", { name: "Open Site full screen" }).click();
+      await page.getByRole("button", { name: "More app actions" }).click();
+      await page.getByRole("menuitem", { name: "Open app full screen" }).click();
       const back = await page.getByRole("button", { name: "Back", exact: true }).boundingBox();
       expect(back!.x).toBeLessThan(30);
       expect(back!.y).toBeGreaterThanOrEqual(WINDOW_BAR_HEIGHT);
@@ -1159,11 +1600,19 @@ test("the Site publish form starts below the desktop window bar in a narrow Site
         "og.site-view.chat:v1:sidebar-preview",
         JSON.stringify({ width: 720, collapsed: false }),
       );
+      // The chat is open for this person and Site.
+      localStorage.setItem(
+        "og.site-view.chat-open:v1:sidebar-preview",
+        JSON.stringify({ [path.split("/").pop()!]: true }),
+      );
       history.pushState(null, "", path);
       dispatchEvent(new PopStateEvent("popstate"));
     }, `/workspaces/${workspaceId}/sites/${usageSiteId}`);
     await page.frameLocator("iframe").first().getByText("Weekly active users").first().waitFor();
-    await page.locator("[data-site-column]").getByRole("button", { name: "Publish" }).click();
+    await page
+      .locator("[data-site-column] [data-site-header]")
+      .getByRole("button", { name: "Share" })
+      .click();
     const form = page.locator("[data-site-column] [data-slot='form-frame'] > form");
     const header = form.locator(":scope > header");
     const back = header.getByRole("button").first();
@@ -1223,7 +1672,7 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
     {
       box: siteRowBox(usageSiteId),
       actions: siteRowBox(usageSiteId).locator("[data-site-quick-actions]"),
-      names: ["Pin Site", "Archive Site"],
+      names: ["Pin app", "Archive app"],
     },
   ];
   for (const row of targets) {
@@ -1249,7 +1698,7 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   }
 
   // Tooltips name each action.
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin Site", exact: true }).hover();
+  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).hover();
   expect((await page.getByRole("tooltip").first().innerText()).trim()).toBe("Pin");
   await capture("row-actions-site-hover");
 
@@ -1263,11 +1712,11 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Pin Site",
+    "Pin app",
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Archive Site",
+    "Archive app",
   );
 }, 30_000);
 
@@ -1275,16 +1724,16 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
   await openRowActions();
   const pinned = () => group("Pinned");
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin Site", exact: true }).click();
+  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).click();
   await pinned()
-    .getByRole("link", { name: /^Open Opengeni usage\. Site\. Pinned/u })
+    .getByRole("link", { name: /^Open Opengeni usage\. App\. Pinned/u })
     .waitFor();
   expect(await siteRow("Opengeni usage").count()).toBe(1);
   await page.waitForFunction(() =>
     window.sessionSidebarQa.siteSidebarCalls.some((call) => call.pinned === true),
   );
   // The toggle names its next action instead of also announcing a state.
-  const unpin = pinned().getByRole("button", { name: "Unpin Site", exact: true });
+  const unpin = pinned().getByRole("button", { name: "Unpin app", exact: true });
   expect(await unpin.getAttribute("aria-pressed")).toBeNull();
 
   // A spawned chat is pinned as its own shortcut, by keyboard.
@@ -1300,15 +1749,15 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
     return !folder?.querySelector("[data-site-row]");
   });
   await group("Default")
-    .getByRole("link", { name: /^Open Opengeni usage\. Site,/u })
+    .getByRole("link", { name: /^Open Opengeni usage\. App,/u })
     .waitFor();
 }, 30_000);
 
 test("Archive hides a Site row for this person with Undo; a spawned row archives its workstream", async () => {
   await openRowActions();
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Archive Site", exact: true }).click();
-  await page.getByText("Site archived", { exact: true }).waitFor();
+  await siteRowBox(usageSiteId).getByRole("button", { name: "Archive app", exact: true }).click();
+  await page.getByText("App archived", { exact: true }).waitFor();
   await page.getByText("Hidden from your sidebar only.", { exact: true }).waitFor();
   expect(await siteRow("Opengeni usage").count()).toBe(0);
   // Its conversations leave with it.
@@ -1325,7 +1774,7 @@ test("Archive hides a Site row for this person with Undo; a spawned row archives
   // Archiving from the right-click menu hands focus to the next row, not <body>.
   await siteRowBox(usageSiteId).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
-  await page.getByText("Site archived", { exact: true }).waitFor();
+  await page.getByText("App archived", { exact: true }).waitFor();
   await page.waitForFunction((siteId) => {
     const active = document.activeElement;
     return Boolean(
@@ -1341,7 +1790,7 @@ test("Archive hides a Site row for this person with Undo; a spawned row archives
   await sessionRowBox(childId)
     .getByRole("button", { name: "Archive workstream", exact: true })
     .click();
-  await page.getByText("Chat archived", { exact: true }).waitFor();
+  await page.getByText(/^Archived “/).waitFor();
   await page.waitForFunction(
     (id) => !document.querySelector(`a[data-session-row="${id}"]`),
     parentId,
@@ -1375,10 +1824,12 @@ async function dragRowToProject(row: Locator, project: string) {
 }
 
 test("a Site row moves to another project or Default like a chat row, by menu or by dragging", async () => {
-  await page.goto(`${url}?scenario=sites&theme=light`);
+  // `publish`: a member who may publish, so the row also offers Duplicate.
+  await page.goto(`${url}?scenario=sites&theme=light&publish`);
   await siteInProject("Website redesign", pricingSiteId).waitFor();
 
-  // Right-click offers the chat row's Move to project list, current project checked.
+  // Right-click offers the Site's actions and the chat row's Move to project
+  // list, current project checked.
   await siteInProject("Website redesign", pricingSiteId)
     .locator("a")
     .first()
@@ -1386,7 +1837,11 @@ test("a Site row moves to another project or Default like a chat row, by menu or
   const menu = page.getByRole("menu");
   await menu.getByText("Move to project", { exact: true }).waitFor();
   expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+    "Copy link",
+    "Copy title",
     "Pin",
+    "Duplicate",
+    "App details",
     "Archive",
     "Default",
     "Website redesign",
@@ -1446,7 +1901,7 @@ test("a Site row moves to another project or Default like a chat row, by menu or
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "Bugfixes", exact: true }).click();
   await page
-    .getByText("Couldn't move the Site. Its previous project was restored.", { exact: true })
+    .getByText("Couldn't move the app. Its previous project was restored.", { exact: true })
     .waitFor();
   await siteInProject("Website redesign", pricingSiteId).waitFor();
   expect(await siteInProject("Bugfixes", pricingSiteId).count()).toBe(0);

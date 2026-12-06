@@ -17,6 +17,54 @@ The extension privacy notice is [PRIVACY.md](PRIVACY.md). Store descriptions
 must disclose the local agent requirement and the forwarding of browser data
 to the configured deployment.
 
+## Controlled tabs
+
+While an agent controls a tab (the extension's debugger is attached), the tab
+shows the agent's cursor as its icon and, if the person turned on "Tab group
+for agent tabs" in the extension menu, sits in a grey tab group named after
+the product, one per window, so the tab strip shows which tabs are in use.
+Both end once control has stayed ended for a moment. The tab group needs
+Chrome's optional `tabGroups` permission. Chrome warns about that permission
+and turns an extension off when an update newly requires a permission it
+warns about, so new permissions must always be optional.
+
+- `src/tab-group.ts`: a tab leaves the group and goes back to where it was,
+  or to the person's own group it came from (made again if the tab was its
+  only one). A tab the person drags out stays out until that control ends,
+  and a tab opened from a controlled tab leaves the group unless an agent
+  takes it. The group's title ends in an unseen zero-width mark, so a group
+  the person names after the product is never taken for it. A window's group
+  is found by its controlled tabs, or else by that title and colour, so a
+  group left by an earlier run is reused rather than joined by another. Chrome
+  keeps every group among the person's saved groups (chips in the bookmarks
+  bar) until it is dissolved. A group holding no controlled tab is dissolved
+  whenever the extension sees it: when it starts, when control ends, and when
+  Chrome opens one again (session restore, or the person clicking its chip),
+  which deletes the saved chip too. A tab the agent closes leaves the group
+  first, but a group still open when its window closes or Chrome quits stays
+  a closed saved group, which no extension API can list or delete; clicking
+  its chip lets the extension remove it. Turning the tab group off puts its
+  tabs back as when control ends. Two installs of the same brand in one
+  profile (a store and a development build) share the title, so each takes
+  the other's group for one left behind; keep one of them on.
+- `src/tab-icon.ts`: the page's own icon links are set aside and the cursor
+  added once each page has loaded, and they are put back exactly, with any
+  icon the page set meanwhile. Titles and content are left alone. Pages load
+  the cursor from the extension (`web_accessible_resources`, at a URL that
+  changes per browser session, hence Chrome 130 or later) because many
+  sites' Content-Security-Policy refuses `data:` icons. Sites cannot probe
+  for that URL, but a page showing the cursor can read it, and so that it is
+  controlled; it stays the same until Chrome restarts or the extension
+  reloads, so sites could use it to link visits made while controlled. Pages
+  the extension cannot script (Chrome's own pages, the Web Store, PDFs) keep
+  their icon.
+
+Both are kept in local storage, so tabs get their place and icon back after
+the extension updates or reloads. Chrome's debugger notification, with its
+Cancel button, stays the way to stop every agent at once. Disabling or removing
+the extension during control leaves the group, and the cursor until the page
+reloads, since Chrome runs no extension code then.
+
 ## Site permissions
 
 `contentSettings` is an optional permission. The extension asks for it only when
@@ -88,19 +136,28 @@ public key) fixes the unpacked build's extension ID.
 Then `bun scripts/build.ts --store --brand path/to/brand.json --out path/to/dist`
 writes `<packageName>-store.zip` for the product's own Chrome Web Store item.
 Every name a person sees (manifest, popup, toolbar titles and connection
-messages) comes from the brand. The native host identifier and protocol stay
-the same, so the brand works with the Opengeni agent unchanged; list the
-store's item ID in the agent's allowed extensions (`browserExtensionIds` in
-the desktop kit, or `OPENGENI_AGENT_BROWSER_EXTENSION_IDS` for standalone
-installs).
+messages) comes from the brand. Branded builds use the native host
+`ai.opengeni.browser.<extension-id>`; Opengeni Browser keeps
+`ai.opengeni.browser`. The protocol is the same. List each branded store or
+unpacked extension ID in `browserExtensionIds` in the desktop kit, or in
+`OPENGENI_AGENT_BROWSER_EXTENSION_IDS` for standalone service installs.
+Update the branded extension and its agent together so both use the new name.
 
 ## Publish an update
 
-Run `bun run typecheck`, `bun test`, and `bun run build:store`. Upload the ZIP
-to the existing item's Package tab. Apply the description and links from
-`store/listing.json`, upload the new icon, promo images and screenshots, then
-save the draft and submit it for review with automatic publishing enabled.
-The version in `package.json` must be higher than the published version.
+Publishing is automatic. When main changes the version in `package.json`
+(Changesets does this), the Publish browser extension workflow builds the
+store ZIP and submits it for review with automatic publishing, replacing an
+older version still waiting for review. It first checks that a released agent
+supports the extension's protocol (see below); if not, it waits, and each
+completed agent release runs it again. A run that fails, for example because
+the store dashboard asks for a justification of a new permission, opens a
+"Chrome Web Store publish failed" issue; fix the cause and rerun the workflow.
+It can also be run by hand, with a staged publish or to replace a pending
+review.
+
+Store listing edits (description and links from `store/listing.json`, icons,
+promo images and screenshots) are still made by hand in the dashboard.
 
 Keep distribution **Public**, select all available regions, and leave mature
 content disabled for this extension. After Google approves and publishes the
@@ -108,3 +165,21 @@ update, verify the version and graphics on the
 [public listing](https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch)
 and confirm it appears in [store search](https://chromewebstore.google.com/search/opengeni).
 Google review and search indexing are separate; indexing can take a few hours.
+
+## Extension and agent compatibility
+
+Chrome updates an installed extension on its own schedule, and people update
+their agent on theirs, so new extensions meet old agents and old extensions
+meet new agents. `bridge-compat.json` lists every protocol an installed
+extension uses to reach the agent: its bridge version and native host name,
+per build, and the first agent release that supports it.
+
+- A new agent keeps supporting every protocol in the list that is not
+  retired. The agent test `installed_extension_protocols_stay_supported`
+  fails otherwise.
+- The extension may only use a listed protocol (`test/bridge-compat.test.ts`),
+  and the store release waits until a released agent supports it.
+- To change the protocol, add a new entry with the agent release that first
+  supports it, and keep the old one. Retire the old entry (`retiredOn`,
+  `retiredBy`) no sooner than 60 days after its replacement was released.
+  Never delete an entry.

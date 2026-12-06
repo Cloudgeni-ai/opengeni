@@ -4,10 +4,14 @@ import {
   type ModalSandboxSession,
   type ModalSandboxSessionState,
 } from "@openai/agents-extensions/sandbox/modal";
-import { effectiveModalIdleTimeoutSeconds } from "@opengeni/config";
+import { imageOutputFromBytes } from "@openai/agents-core/sandbox/internal";
+import { createHash } from "node:crypto";
+import { posix } from "node:path";
+import { effectiveModalIdleTimeoutSeconds, modalSandboxResourceBounds } from "@opengeni/config";
 import type { Settings } from "@opengeni/config";
 import {
   canonicalModalCheckpointProviderBinding,
+  decodeNativeSnapshotRef,
   type ModalCheckpointProviderBinding,
 } from "@opengeni/contracts";
 import { CAPABILITY_DESCRIPTORS } from "../capabilities";
@@ -41,6 +45,7 @@ import {
 import { ModalProcessObservationUnavailableError, SandboxConfigError } from "../errors";
 export { ModalProcessObservationUnavailableError } from "../errors";
 import { markTypedExecHandleLoss } from "../exec-banner";
+import { installModalWorkspaceTarStreams } from "./modal-workspace-tar-stream";
 import {
   REPEATABLE_CONFIGURED_WORKSPACE_CAPTURE,
   providerWorkspacePersistence,
@@ -135,6 +140,10 @@ type MutableModalSnapshotSandbox = {
 
 type ModalWorkspaceCaptureOptions = {
   requestId: string;
+  /** Hard provider-side timeout for this one capture. A zero-holder drain
+   * passes its own (longer) budget so the caller's wait never doubles as
+   * Modal's deadline; other captures keep the session's configured value. */
+  providerTimeoutMs?: number;
 };
 
 type MutableModalSandboxSession = {
@@ -158,11 +167,20 @@ type MutableModalSandboxSession = {
     workspacePersistence?: string;
     snapshotFilesystemTimeoutMs?: number;
   };
+  hydrateWorkspace?: (data: Uint8Array, options?: unknown) => Promise<void>;
   execCommand?: ChannelASession["execCommand"];
   getSynchronousCommandOutput?: ChannelASession["getSynchronousCommandOutput"];
   cancelPendingExecCommand?: () => Promise<void>;
   readFile?: ChannelASession["readFile"];
   listDir?: ChannelASession["listDir"];
+  viewImage?: (args: { path: string; runAs?: string }) => Promise<unknown>;
+  // Pinned Agents Extensions 0.14.3: the adapter's own file read, the one its
+  // viewImage and readFile use after path validation.
+  readSandboxFile?: (path: string) => Promise<Uint8Array>;
+  // Pinned Agents Extensions 0.14.3: the apply_patch host, and the path
+  // validator its editor and pathExists call through `remotePathResolver`.
+  createEditor?: (runAs?: string) => unknown;
+  resolveRemotePath?: (path?: string, options?: unknown) => Promise<string>;
   persistWorkspace?: (options?: ModalWorkspaceCaptureOptions) => Promise<Uint8Array>;
   writeStdin?: (args: {
     sessionId: number;
@@ -178,6 +196,7 @@ const modalFilesystemRetentionWrappedSandboxes = new WeakSet<object>();
 const modalDirectoryRetentionWrappedSandboxes = new WeakSet<object>();
 const modalSnapshotRequestIds = new WeakMap<object, string>();
 const modalDirectorySnapshotTimeouts = new WeakMap<object, number | undefined>();
+const modalProviderSnapshotTimeouts = new WeakMap<object, number>();
 const MODAL_TURN_SHELL_MARKER = "/tmp/opengeni-turn-shell/";
 
 type ModalPendingExecStart = {
@@ -255,6 +274,67 @@ function installModalListDirCompatibility(session: MutableModalSandboxSession): 
         : entry.path,
       type: entry.type === "file" || entry.type === "dir" ? entry.type : "other",
     }));
+  };
+}
+
+/**
+ * `view_image` reads whatever the agent's own shell can read in the box, as it
+ * does on Connected Machine and compute sandboxes. The adapter's viewImage
+ * first confines the path to the manifest root (or a manifest path grant, which
+ * Modal create refuses), so an image the shell had just rendered to `/tmp` was
+ * refused with SandboxInvalidManifestPathError although the same box reads it.
+ * Resolve the path the way the shell does (absolute as given, relative from the
+ * workspace root, the shell's working directory) and read it with the
+ * adapter's own file read, which runs inside the box as the shell's user. That
+ * also drops the adapter's separate validation command, one round trip per
+ * image. A `runAs` read keeps the adapter's user-scoped path.
+ */
+function installModalShellPathViewImage(session: MutableModalSandboxSession): void {
+  if (typeof session.viewImage !== "function" || typeof session.readSandboxFile !== "function") {
+    return;
+  }
+  const viewImage = session.viewImage.bind(session);
+  session.viewImage = async (args) => {
+    const root = session.state?.manifest?.root;
+    if (args.runAs || !root?.startsWith("/") || typeof session.readSandboxFile !== "function") {
+      return await viewImage(args);
+    }
+    const path = posix.resolve(root, args.path.trim());
+    return imageOutputFromBytes(args.path, await session.readSandboxFile(path));
+  };
+}
+
+/**
+ * `apply_patch` writes wherever the agent's own shell can write in the box, as
+ * it does on Connected Machine and compute sandboxes. The adapter's editor
+ * confines every path to the manifest root (or a manifest path grant, which
+ * Modal create refuses), so a scratch script under `/tmp`, where the agent's
+ * instructions put throwaway work, was refused with "escapes the workspace
+ * root" although the same box's shell writes it. The editor here is the
+ * adapter's own, built over a view of the session whose path resolver
+ * resolves the way the shell does (absolute as given, relative from the
+ * workspace root, the shell's working directory); its reads, writes, deletes
+ * and existence probe stay the adapter's, inside the box as the shell's user.
+ * That also drops the validator's remote command, one round trip per path. A
+ * `runAs` editor keeps the adapter's user-scoped path.
+ */
+function installModalShellPathEditor(session: MutableModalSandboxSession): void {
+  const createEditor = session.createEditor;
+  if (typeof createEditor !== "function" || typeof session.resolveRemotePath !== "function") {
+    return;
+  }
+  session.createEditor = (runAs) => {
+    const root = session.state?.manifest?.root;
+    if (runAs || !root?.startsWith("/")) return createEditor.call(session, runAs);
+    const resolveLikeShell = async (path?: string): Promise<string> =>
+      posix.resolve(root, (path ?? "").trim());
+    // Everything else, including the live provider sandbox that a snapshot
+    // hydration replaces, is read through the prototype from the session.
+    const shellPathView = Object.create(session, {
+      remotePathResolver: { value: resolveLikeShell },
+      resolveRemotePath: { value: resolveLikeShell },
+    }) as MutableModalSandboxSession;
+    return createEditor.call(shellPathView, runAs);
   };
 }
 
@@ -467,8 +547,9 @@ function installModalNativeSnapshotRetention(session: MutableModalSandboxSession
       if (!requestId) {
         throw new Error("Modal native workspace capture requires a durable request id");
       }
+      const timeoutMs = modalProviderSnapshotTimeouts.get(session) ?? legacyParams;
       return await snapshotFilesystem.call(sandbox, {
-        ...(legacyParams === undefined ? {} : { timeoutMs: legacyParams }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ttlMs: null,
         snapshotId: requestId,
       });
@@ -627,6 +708,34 @@ function installModalPendingExecCancellation(session: MutableModalSandboxSession
 }
 
 /**
+ * Let a session that saves portable tars restore a directory snapshot. Modal
+ * mounts a directory snapshot over the workspace of any live sandbox, but the
+ * SDK accepts one only while the session's own saves are directory snapshots
+ * too. A deployment that moved to tar persistence must still restore each
+ * session's last native snapshot, so the session presents the snapshot's mode
+ * for the mount alone: every later save is a tar of the mounted workspace.
+ */
+function installModalDirectorySnapshotHydrationForTar(session: MutableModalSandboxSession): void {
+  if (typeof session.hydrateWorkspace !== "function") return;
+  const hydrateWorkspace = session.hydrateWorkspace.bind(session);
+  session.hydrateWorkspace = async (data: Uint8Array, options?: unknown) => {
+    const state = session.state;
+    if (
+      state?.workspacePersistence !== "tar" ||
+      decodeNativeSnapshotRef(data)?.provider !== "modal_snapshot_directory"
+    ) {
+      return await hydrateWorkspace(data, options);
+    }
+    state.workspacePersistence = "snapshot_directory";
+    try {
+      return await hydrateWorkspace(data, options);
+    } finally {
+      state.workspacePersistence = "tar";
+    }
+  };
+}
+
+/**
  * Bridge the pinned Agents Extensions Modal adapter to Modal 0.9's provider
  * contracts. The wrapper re-checks the private provider sandbox on every
  * capture because snapshot_filesystem hydration replaces that object.
@@ -645,6 +754,8 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
   installModalPendingExecCancellation(mutable);
   installModalSynchronousCommandCollection(mutable, () => mutable.sandbox);
   installModalListDirCompatibility(mutable);
+  installModalShellPathViewImage(mutable);
+  installModalShellPathEditor(mutable);
   if (
     mutable.modal?.cpClient &&
     mutable.modal.version &&
@@ -672,6 +783,7 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
       ),
     );
   }
+  installModalDirectorySnapshotHydrationForTar(mutable);
   const persistWorkspace = mutable.persistWorkspace.bind(session);
   mutable.persistWorkspace = async (options?: ModalWorkspaceCaptureOptions) => {
     assertPinnedModalSdk(mutable);
@@ -692,10 +804,20 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
     if (options && nativePersistence) {
       modalSnapshotRequestIds.set(session, options.requestId);
     }
+    const providerTimeoutMs =
+      options?.providerTimeoutMs !== undefined &&
+      Number.isSafeInteger(options.providerTimeoutMs) &&
+      options.providerTimeoutMs > 0
+        ? options.providerTimeoutMs
+        : undefined;
+    if (providerTimeoutMs !== undefined && nativePersistence) {
+      modalProviderSnapshotTimeouts.set(session, providerTimeoutMs);
+    }
     const directoryTimeout =
       mutable.state?.workspacePersistence === "snapshot_directory"
-        ? mutable.state.snapshotFilesystemTimeoutMs
+        ? (providerTimeoutMs ?? mutable.state.snapshotFilesystemTimeoutMs)
         : undefined;
+    const savedDirectoryTimeout = mutable.state?.snapshotFilesystemTimeoutMs;
     const directoryTimeoutWasPresent =
       mutable.state?.workspacePersistence === "snapshot_directory" &&
       Object.hasOwn(mutable.state, "snapshotFilesystemTimeoutMs");
@@ -710,9 +832,10 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
       return await persistWorkspace();
     } finally {
       modalSnapshotRequestIds.delete(session);
+      modalProviderSnapshotTimeouts.delete(session);
       if (mutable.state?.workspacePersistence === "snapshot_directory") {
         if (directoryTimeoutWasPresent) {
-          Reflect.set(mutable.state, "snapshotFilesystemTimeoutMs", directoryTimeout);
+          Reflect.set(mutable.state, "snapshotFilesystemTimeoutMs", savedDirectoryTimeout);
         } else {
           delete mutable.state.snapshotFilesystemTimeoutMs;
         }
@@ -720,10 +843,19 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
       }
     }
   };
+  installModalWorkspaceTarStreams(mutable);
   modalRetentionWrappedSessions.add(session);
   installModalCommandStartRetention(session);
   return session;
 }
+
+/** A create with no durable admission callback (cold starts from the viewer,
+ * Channel A, rematerialization and rig verification) still takes the bounded
+ * path; it simply records nothing before dispatch. */
+const UNRECORDED_MODAL_CREATE: ModalCreateLifecycle = {
+  beforeDispatch: async () => {},
+  onCreated: async () => {},
+};
 
 export class OpenGeniModalSandboxClient extends ModalSandboxClient {
   readonly #snapshotFilesystemTimeoutMs: number | undefined;
@@ -735,12 +867,29 @@ export class OpenGeniModalSandboxClient extends ModalSandboxClient {
     this.#createOptions = { ...options };
   }
 
+  /**
+   * Every Modal box starts through Opengeni's own create. The pinned Agents
+   * adapter's create builds its own Modal client: it sends only the CPU and
+   * memory reservation, never the ceilings or egress allowlists, and it
+   * bypasses the create boundary that refuses a SandboxCreate without
+   * ceilings, so a box it started could use a whole host.
+   */
   override async create(
     args?: Parameters<ModalSandboxClient["create"]>[0],
     manifestOptions?: Parameters<ModalSandboxClient["create"]>[1],
   ): Promise<ModalSandboxSession> {
-    const session = await super.create(args, manifestOptions);
-    return installOpenGeniModalSnapshotPolicy(session);
+    if (manifestOptions !== undefined) {
+      throw new SandboxConfigError(
+        "modal",
+        "Modal create does not take positional manifest options",
+      );
+    }
+    return await createModalSessionWithLifecycle(
+      this.#createOptions,
+      args,
+      UNRECORDED_MODAL_CREATE,
+      installOpenGeniModalSnapshotPolicy,
+    );
   }
 
   async createWithLifecycle(
@@ -876,11 +1025,26 @@ export const modalProvider: ProviderRegistration = {
     // and the reaper — not Modal's idle-reap — governs teardown (and snapshots
     // /workspace first).
     options.idleTimeoutMs = effectiveModalIdleTimeoutSeconds(settings) * 1000;
-    if (settings.modalSandboxCpu !== undefined) {
-      options.cpu = settings.modalSandboxCpu;
+    // Every new box carries hard CPU and memory ceilings (and an unpaid
+    // organization's box its lower ceilings and optional egress allowlists).
+    // Missing or zero ceilings throw here, and the create boundary refuses a
+    // SandboxCreate without them, so no box starts unbounded.
+    let bounds: ReturnType<typeof modalSandboxResourceBounds>;
+    try {
+      bounds = modalSandboxResourceBounds(settings);
+    } catch (error) {
+      throw new SandboxConfigError(
+        "modal",
+        error instanceof Error ? error.message : "Modal sandbox ceilings are invalid",
+      );
     }
-    if (settings.modalSandboxMemoryMiB !== undefined) {
-      options.memoryMiB = settings.modalSandboxMemoryMiB;
+    options.cpu = bounds.cpu;
+    options.cpuLimit = bounds.cpuLimit;
+    options.memoryMiB = bounds.memoryMiB;
+    options.memoryLimitMiB = bounds.memoryLimitMiB;
+    if (bounds.outboundCidrAllowlist || bounds.outboundDomainAllowlist) {
+      options.outboundCidrAllowlist = bounds.outboundCidrAllowlist ?? [];
+      options.outboundDomainAllowlist = bounds.outboundDomainAllowlist ?? [];
     }
     if (settings.modalRegions !== undefined) {
       options.regions = [...settings.modalRegions];
@@ -1082,8 +1246,11 @@ function isModalNotFoundError(error: unknown): boolean {
 async function modalCheckpointProviderBindingForClient(
   settings: Settings,
   modal: ModalClientLike,
+  callOptions?: { timeoutMs: number },
 ): Promise<ModalCheckpointProviderBinding> {
-  const identity = await modal.cpClient.workspaceNameLookup({});
+  const identity = callOptions
+    ? await modal.cpClient.workspaceNameLookup({}, callOptions)
+    : await modal.cpClient.workspaceNameLookup({});
   const workspaceName = identity.workspaceName || identity.username;
   if (!workspaceName) {
     throw new Error("Modal credential resolved no workspace identity");
@@ -1170,13 +1337,118 @@ export async function resolveModalCheckpointProviderBinding(
   settings: Settings,
   createClient: (settings: Settings) => Promise<ModalClientLike> = createModalClient,
 ): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
+  return await resolveModalProviderBindingWithClient(settings, createClient);
+}
+
+async function resolveModalProviderBindingWithClient(
+  settings: Settings,
+  createClient: (settings: Settings) => Promise<ModalClientLike>,
+  callOptions?: { timeoutMs: number },
+): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
   const modal = await createClient(settings);
   try {
-    const binding = await modalCheckpointProviderBindingForClient(settings, modal);
+    const binding = await modalCheckpointProviderBindingForClient(settings, modal, callOptions);
     return canonicalModalCheckpointProviderBinding(binding)!;
   } finally {
     modal.close();
   }
+}
+
+type ModalTurnBindingLookup = Promise<{ key: string; binding: ModalCheckpointProviderBinding }>;
+
+const modalTurnBindings = new Map<string, ModalTurnBindingLookup>();
+const failedModalTurnBindings = new Map<string, { at: number; error: unknown }>();
+
+/** How long a turn's failed Modal identity lookup is remembered, so an
+ * unreachable Modal API costs one lookup, not one per turn. */
+export const MODAL_TURN_BINDING_FAILURE_CACHE_MS = 30_000;
+
+/** A turn's lookup, including client setup and the SDK's own retries, ends
+ * by this deadline: the result is shared by every later turn in the process,
+ * so a stalled call must fail fast instead of holding them all. Pass only
+ * `timeoutMs` to the SDK; Modal 0.9.0 drops the deadline when `retries: 0`
+ * is also given. */
+export const MODAL_TURN_BINDING_TIMEOUT_MS = 3_000;
+
+async function withModalTurnDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Modal identity lookup timed out after ${timeoutMs} ms`)),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function modalTurnBindingCacheKey(settings: Settings): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        settings.modalTokenId ?? "",
+        settings.modalTokenSecret ?? "",
+        settings.modalEnvironment ?? "",
+      ]),
+    )
+    .digest("hex");
+}
+
+/**
+ * The Modal workspace behind the configured credential, for a turn's Rig
+ * provider-image selection. Every turn of a Rig session with a ready Modal
+ * image needs it before the session's settings load, so it is resolved once
+ * per process and credential (a credential cannot move to another Modal
+ * workspace) instead of opening a new client and calling Modal on every turn.
+ * The lookup is bounded by `MODAL_TURN_BINDING_TIMEOUT_MS`. A failure or
+ * timeout is remembered briefly; the turn then boots the plain image and runs
+ * setup. A success is kept until the process restarts (a renamed Modal
+ * workspace keeps selecting that same workspace's image until then).
+ * Snapshot deletion, adoption and lease probes keep asking through
+ * `resolveModalCheckpointProviderBinding`.
+ */
+export async function resolveModalTurnProviderBinding(
+  settings: Settings,
+  createClient: (settings: Settings) => Promise<ModalClientLike> = createModalClient,
+  now: () => number = Date.now,
+  timeoutMs: number = MODAL_TURN_BINDING_TIMEOUT_MS,
+): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
+  const cacheKey = modalTurnBindingCacheKey(settings);
+  const cached = modalTurnBindings.get(cacheKey);
+  if (cached) return await cached;
+  const failed = failedModalTurnBindings.get(cacheKey);
+  if (failed && now() - failed.at < MODAL_TURN_BINDING_FAILURE_CACHE_MS) throw failed.error;
+  const pending = withModalTurnDeadline(
+    resolveModalProviderBindingWithClient(settings, createClient, { timeoutMs }),
+    timeoutMs,
+  ).then(({ key, binding }) => Object.freeze({ key, binding: Object.freeze({ ...binding }) }));
+  modalTurnBindings.set(cacheKey, pending);
+  try {
+    const resolved = await pending;
+    failedModalTurnBindings.delete(cacheKey);
+    return resolved;
+  } catch (error) {
+    if (modalTurnBindings.get(cacheKey) === pending) {
+      modalTurnBindings.delete(cacheKey);
+      // Once per failed lookup, not per waiting turn: Rig turns on this
+      // process use the plain image and setup for the next 30 s.
+      console.warn("[modal] turn provider binding unavailable; using the plain image", {
+        error: error instanceof Error ? error.message : String(error),
+        retryAfterMs: MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+      });
+    }
+    failedModalTurnBindings.set(cacheKey, { at: now(), error });
+    throw error;
+  }
+}
+
+/** Test-only: forget every turn's resolved or failed Modal identity. */
+export function __resetModalTurnProviderBindingsForTest(): void {
+  modalTurnBindings.clear();
+  failedModalTurnBindings.clear();
 }
 
 /** Positive discovery only. A missing/expired provider listing never proves

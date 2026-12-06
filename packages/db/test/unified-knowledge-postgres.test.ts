@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS } from "@opengeni/contracts";
 import {
+  changeKnowledgeEntryReach,
   prepareKnowledgeFile,
   updateScheduledTaskForApi,
   syncUpdatedScheduledTask,
@@ -10,7 +11,8 @@ import {
 import { parseDocumentBytes, type DocumentServices } from "@opengeni/documents";
 import type { ObjectStorage } from "@opengeni/storage";
 import { knowledgeContractPdf } from "./fixtures/knowledge-pdf";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
+import { quarantineTest } from "@opengeni/testing/quarantine";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDb,
@@ -23,6 +25,7 @@ import {
   getFilesForSubject,
   listFilesForSubject,
   nestedPostgresSqlState,
+  updateFileReach,
   withSessionRlsActorContext,
   withRlsContext,
   KnowledgeEntryIdRequiredError,
@@ -43,12 +46,15 @@ import {
   listAgentLearningOverrides,
   getAgentInstruction,
   getKnowledgeEntry,
+  getKnowledgeEntries,
+  getKnowledgeEntryReach,
   listKnowledgeEntries,
   listKnowledgeReviewBatches,
   restoreKnowledgeEntry,
   reviewKnowledgeEntry,
   saveAgentLearningSettings,
   saveKnowledgeEntry,
+  setKnowledgeEntryReach,
   reviewKnowledgeEntries,
   saveAgentInstruction,
   reviewAgentInstruction,
@@ -56,6 +62,9 @@ import {
   promoteTaskNoteToKnowledge,
   type KnowledgeContext,
 } from "../src/knowledge-entries";
+
+// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
+const test = quarantineTest(bunTest, import.meta.path, { deadlineMs: 100_000 });
 
 let shared: SharedTestDatabase | null = null;
 let client: ReturnType<typeof createDb>;
@@ -92,6 +101,16 @@ async function fixture() {
       },
     };
   return { accountId, workspaceId, subjectId, human };
+}
+/** The fixture person's Personal workspace in its organization. */
+async function personalWorkspace(f: Awaited<ReturnType<typeof fixture>>) {
+  const id = crypto.randomUUID();
+  await shared!
+    .admin`INSERT INTO workspaces(id,account_id,name) VALUES(${id},${f.accountId},'Personal')`;
+  await shared!
+    .admin`INSERT INTO organization_memberships(account_id,subject_id,status,personal_workspace_id)
+    VALUES(${f.accountId},${f.subjectId},'active',${id})`;
+  return id;
 }
 async function attempt(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -367,6 +386,101 @@ describe("unified Knowledge storage", () => {
       await fails(save(resumed, "Must remain Off"), "42501");
     });
   }
+
+  test("a continuation follows the modes its chat accepted most recently, not an older cause", async () => {
+    const f = await fixture();
+    const reviewed = {
+      knowledge: "automatic",
+      instructions: "review_first",
+      skills: "automatic",
+    } as const;
+    const automatic = {
+      knowledge: "automatic",
+      instructions: "automatic",
+      skills: "automatic",
+    } as const;
+    await saveAgentLearningSettings(client.db, f.human, {
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 0,
+      settings: reviewed,
+    });
+    const { agent, session } = await attempt(f, null);
+    expect((await freezeAgentLearningPolicy(client.db, agent)).effective).toEqual(reviewed);
+    await saveAgentLearningSettings(client.db, f.human, {
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 1,
+      settings: automatic,
+    });
+
+    let previous = agent.actor;
+    async function nextTurn(position: number, source: "user" | "system") {
+      const turnId = crypto.randomUUID(),
+        attemptId = crypto.randomUUID();
+      await shared!.admin.begin(async (tx) => {
+        await tx`SELECT set_config('opengeni.session_inference_claim','1',true)`;
+        await tx`UPDATE session_turn_attempts SET state='closed',outcome='completed',closed_at=now() WHERE id=${previous.attemptId}`;
+        await tx`UPDATE session_turns SET status='completed',active_attempt_id=NULL WHERE id=${previous.turnId}`;
+        await tx`INSERT INTO session_turns(id,account_id,workspace_id,session_id,trigger_event_id,temporal_workflow_id,
+          status,source,position,prompt,model,reasoning_effort,sandbox_backend,execution_generation,
+          initiator_kind,initiator_subject_id,initiator_context,initiating_human_subject_id)
+          VALUES(${turnId},${f.accountId},${f.workspaceId},${session.id},${crypto.randomUUID()},${`follow-${turnId}`},
+          'running',${source},${position},'Continue','test-model','medium','none',1,
+          ${source === "user" ? "subject" : "service"},${source === "user" ? f.subjectId : "worker"},'{}',${f.subjectId})`;
+        await tx`UPDATE sessions SET active_turn_id=${turnId},status='running' WHERE id=${session.id}`;
+        await tx`UPDATE session_turns SET active_attempt_id=${attemptId} WHERE id=${turnId}`;
+        await tx`INSERT INTO session_turn_attempts(id,account_id,workspace_id,session_id,turn_id,execution_generation,state,
+          temporal_workflow_id,temporal_workflow_run_id,temporal_activity_id,verified_control_revision,mcp_approval_policies)
+          VALUES(${attemptId},${f.accountId},${f.workspaceId},${session.id},${turnId},1,'running',${`follow-${turnId}`},
+          ${`run-${attemptId}`},${`activity-${attemptId}`},0,'{}')`;
+      });
+      previous = { ...agent.actor, turnId, attemptId };
+      return { ...agent, actor: previous };
+    }
+    async function deliverChildResult(turn: typeof agent, causeTurnId: string, position: number) {
+      expect(
+        await appendSessionHistoryItems(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          turnId: turn.actor.turnId,
+          expectedExecutionGeneration: 1,
+          expectedAttemptId: turn.actor.attemptId,
+          items: [{ position, item: { role: "user", content: "The child finished" } }],
+        }),
+      ).toBe(true);
+      const [history] = await shared!
+        .admin`SELECT id FROM session_history_items WHERE turn_id=${turn.actor.turnId}`;
+      await shared!
+        .admin`INSERT INTO session_system_updates(account_id,workspace_id,session_id,kind,source_id,dedupe_key,summary,payload,
+        lineage,state,delivered_turn_id,delivered_history_item_id,delivered_at)
+        VALUES(${f.accountId},${f.workspaceId},${session.id},'child_terminal_result',${crypto.randomUUID()},${crypto.randomUUID()},
+        'The child finished','{}',${shared!.admin.json({ parentTurnId: causeTurnId })},'delivered',${turn.actor.turnId},
+        ${history!.id},now())`;
+    }
+
+    // The person writes again after the change: that turn resolves the new modes.
+    const human = await nextTurn(2, "user");
+    expect((await freezeAgentLearningPolicy(client.db, human)).effective).toEqual(automatic);
+
+    // A child started by the first turn finishes later. Its result keeps the
+    // first turn as its cause but follows what the chat accepted since.
+    const childResult = await nextTurn(3, "system");
+    await deliverChildResult(childResult, agent.actor.turnId, 1);
+    expect(await freezeAgentLearningPolicy(client.db, childResult)).toMatchObject({
+      producerTurnId: agent.actor.turnId,
+      effective: automatic,
+    });
+
+    // So does every later continuation of that chain.
+    const laterResult = await nextTurn(4, "system");
+    await deliverChildResult(laterResult, childResult.actor.turnId, 2);
+    expect(await freezeAgentLearningPolicy(client.db, laterResult)).toMatchObject({
+      producerTurnId: childResult.actor.turnId,
+      effective: automatic,
+    });
+  });
 
   test("a child's first turn can narrow workspace learning to its personal owner", async () => {
     const f = await fixture();
@@ -783,9 +897,9 @@ describe("unified Knowledge storage", () => {
 
   test("personal knowledge and defaults survive deletion of their originating workspace", async () => {
     const f = await fixture();
-    const destination = crypto.randomUUID();
-    await shared!
-      .admin`INSERT INTO workspaces(id,account_id,name) VALUES(${destination},${f.accountId},'Other workspace')`;
+    // A new personal entry works where it was added and in its owner's
+    // Personal workspace (1196), which keeps it when the other one goes.
+    const destination = await personalWorkspace(f);
     const personal = await save(f.human, "Company research retained privately", {
       scope: "personal",
     });
@@ -1016,6 +1130,28 @@ describe("unified Knowledge storage", () => {
     const elsewhere = crypto.randomUUID();
     await shared!
       .admin`INSERT INTO workspaces(id,account_id,name) VALUES(${elsewhere},${f.accountId},'Another workspace')`;
+    // A new Only me file works only where it was stored until its owner turns
+    // it on in another workspace.
+    await withSessionRlsActorContext(owned, async () => {
+      const page = await listFilesForSubject(client.db, {
+        ...request,
+        workspaceId: elsewhere,
+        scope: "personal",
+      });
+      expect(page.files).toEqual([]);
+    });
+    expect(
+      (
+        await updateFileReach(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          fileId,
+          reachWorkspaceIds: [elsewhere],
+          actorSubjectId: f.subjectId,
+          auditSubjectId: f.subjectId,
+        })
+      ).kind,
+    ).toBe("changed");
     await withSessionRlsActorContext(owned, async () => {
       const page = await listFilesForSubject(client.db, {
         ...request,
@@ -1100,9 +1236,7 @@ describe("unified Knowledge storage", () => {
     expect(
       await getKnowledgeOriginalFile(client.db, sharedAgent.agent, source.receipt.entryId),
     ).toBeNull();
-    const destination = crypto.randomUUID();
-    await shared!
-      .admin`INSERT INTO workspaces(id,account_id,name) VALUES(${destination},${f.accountId},'Other workspace')`;
+    const destination = await personalWorkspace(f);
     await shared!.admin`DELETE FROM workspaces WHERE id=${f.workspaceId}`;
     const reader = { ...f.human, workspaceId: destination };
     expect(
@@ -1179,9 +1313,124 @@ describe("unified Knowledge storage", () => {
       entryId: company.entryId,
       expectedVersion: company.version,
     });
+    // What was only inside Acme went with it; Renewal stays in Billing.
     expect(ids(await listKnowledgeEntries(client.db, f.human, { rootOnly: true }))).toEqual(
-      [contracts.entryId, product.entryId, loose.entryId, personal.entryId].sort(),
+      [product.entryId, loose.entryId].sort(),
     );
+    expect(
+      ids(await listKnowledgeEntries(client.db, f.human, { groupId: product.entryId })),
+    ).toEqual([finding.entryId]);
+  });
+
+  test("archiving a collection archives what is only inside it, and restoring brings it back", async () => {
+    const f = await fixture();
+    const create = (title: string, kind: "group" | "note", groupIds: string[] = []) =>
+      saveKnowledgeEntry(client.db, f.human, {
+        operationId: crypto.randomUUID(),
+        entryId: crypto.randomUUID(),
+        expectedVersion: 0,
+        entry: { title, kind, content: `${title} description`, groupIds },
+      });
+    const experiment = await create("Synthetic experiment", "group");
+    const lab = await create("Laboratory collections", "group", [experiment.entryId]);
+    const atlas = await create("Atlas", "group", [lab.entryId]);
+    const finding = await create("Atlas finding", "note", [atlas.entryId]);
+    const other = await create("Real product", "group");
+    const alsoElsewhere = await create("Shared finding", "note", [atlas.entryId, other.entryId]);
+    const cited = await create("Cited finding", "note", [atlas.entryId]);
+    const citing = await saveKnowledgeEntry(client.db, f.human, {
+      operationId: crypto.randomUUID(),
+      entryId: crypto.randomUUID(),
+      expectedVersion: 0,
+      entry: {
+        title: "Citing note",
+        kind: "note",
+        content: "Builds on the cited finding",
+        relationships: [{ entryId: cited.entryId, relation: "related_to" }],
+      },
+    });
+    const earlier = await create("Already archived", "group", [lab.entryId]);
+    const earlierArchive = await archiveKnowledgeEntry(client.db, f.human, {
+      operationId: crypto.randomUUID(),
+      entryId: earlier.entryId,
+      expectedVersion: earlier.version,
+    });
+    const roots = async () =>
+      (await listKnowledgeEntries(client.db, f.human, { rootOnly: true })).entries
+        .map((entry) => entry.id)
+        .sort();
+    const archived = async (id: string) =>
+      (await getKnowledgeEntries(client.db, f.human, [id], { view: "archived" }))[0]?.archived ??
+      false;
+    const operationId = crypto.randomUUID();
+    const archive = () =>
+      archiveKnowledgeEntry(client.db, f.human, {
+        operationId,
+        entryId: experiment.entryId,
+        expectedVersion: experiment.version,
+      });
+    const receipt = await archive();
+    expect(receipt.outcome).toBe("archived");
+    // Nothing only inside surfaces at the top level, and agents stop using it. The cited
+    // note stays live without a live collection, so it is listed at the top level.
+    expect(await roots()).toEqual([other.entryId, citing.entryId, cited.entryId].sort());
+    for (const id of [lab.entryId, atlas.entryId, finding.entryId])
+      expect(await archived(id)).toBe(true);
+    // Held or cited by something live outside it: stays.
+    expect(await archived(alsoElsewhere.entryId)).toBe(false);
+    expect(await archived(cited.entryId)).toBe(false);
+    expect(
+      (await listKnowledgeEntries(client.db, f.human, { groupId: other.entryId })).entries.map(
+        (entry) => entry.id,
+      ),
+    ).toEqual([alsoElsewhere.entryId]);
+    expect((await archive()).replayed).toBe(true);
+
+    // Undo restores the collection and everything archived with it.
+    await restoreKnowledgeEntry(client.db, f.human, {
+      operationId: crypto.randomUUID(),
+      entryId: experiment.entryId,
+      revisionId: experiment.revisionId,
+      expectedVersion: receipt.version,
+    });
+    expect(await roots()).toEqual([experiment.entryId, other.entryId, citing.entryId].sort());
+    for (const id of [lab.entryId, atlas.entryId, finding.entryId])
+      expect(await archived(id)).toBe(false);
+    expect(
+      (await listKnowledgeEntries(client.db, f.human, { groupId: atlas.entryId })).entries
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual([finding.entryId, alsoElsewhere.entryId, cited.entryId].sort());
+    // A collection archived on its own before stays archived.
+    expect(await archived(earlier.entryId)).toBe(true);
+    expect(earlierArchive.outcome).toBe("archived");
+  });
+
+  test("an agent archiving a collection takes what is only inside it along", async () => {
+    const f = await fixture();
+    const { agent } = await attempt(f, "automatic");
+    const create = (title: string, kind: "group" | "note", groupIds: string[] = []) =>
+      saveKnowledgeEntry(client.db, f.human, {
+        operationId: crypto.randomUUID(),
+        entryId: crypto.randomUUID(),
+        expectedVersion: 0,
+        entry: { title, kind, content: `${title} description`, groupIds },
+      });
+    const collection = await create("Benchmark run", "group");
+    const nested = await create("Benchmark findings", "group", [collection.entryId]);
+    const note = await create("Benchmark note", "note", [nested.entryId]);
+    const receipt = await archiveKnowledgeEntry(client.db, agent, {
+      operationId: crypto.randomUUID(),
+      entryId: collection.entryId,
+      expectedVersion: collection.version,
+    });
+    expect(receipt.outcome).toBe("archived");
+    const live = await getKnowledgeEntries(client.db, f.human, [nested.entryId, note.entryId]);
+    expect(live).toEqual([null, null]);
+    const gone = await getKnowledgeEntries(client.db, f.human, [nested.entryId, note.entryId], {
+      view: "archived",
+    });
+    expect(gone.map((entry) => entry?.archived)).toEqual([true, true]);
   });
 
   test("collection cycles are rejected across published, proposed and restored membership", async () => {
@@ -1246,6 +1495,13 @@ describe("unified Knowledge storage", () => {
       expectedVersion: 0,
       entry: { title: "Acme", kind: "group", content: "" },
     });
+    // Also in a live collection, so archiving Acme doesn't take it along.
+    const kept = await saveKnowledgeEntry(client.db, f.human, {
+      operationId: crypto.randomUUID(),
+      entryId: crypto.randomUUID(),
+      expectedVersion: 0,
+      entry: { title: "Contracts", kind: "group", content: "" },
+    });
     const fact = await saveKnowledgeEntry(client.db, f.human, {
       operationId: crypto.randomUUID(),
       entryId: crypto.randomUUID(),
@@ -1254,7 +1510,7 @@ describe("unified Knowledge storage", () => {
         title: "Renewal",
         kind: "fact",
         content: "Renewal on 1 December",
-        groupIds: [group.entryId],
+        groupIds: [group.entryId, kept.entryId],
         relationships: [{ entryId: group.entryId, relation: "applies_to" }],
       },
     });
@@ -1271,7 +1527,7 @@ describe("unified Knowledge storage", () => {
     const read = await getKnowledgeEntry(client.db, f.human, fact.entryId);
     expect(read?.revision.entry).toMatchObject({
       content: "Renewal on 1 December",
-      groupIds: [],
+      groupIds: [kept.entryId],
       relationships: [],
     });
     expect(
@@ -1279,7 +1535,7 @@ describe("unified Knowledge storage", () => {
     ).toEqual([]);
     const stored = await shared!
       .admin`SELECT body FROM knowledge_entry_revisions WHERE id=${fact.revisionId}`;
-    expect(stored[0]?.body.groupIds).toEqual([group.entryId]);
+    expect(stored[0]?.body.groupIds).toEqual([group.entryId, kept.entryId]);
   });
 
   test("Review first saves without pausing and keeps the published revision until exact approval", async () => {
@@ -1558,6 +1814,31 @@ describe("unified Knowledge storage", () => {
           operationId: crypto.randomUUID(),
           skillId: crypto.randomUUID(),
           stableKey: `human-${crypto.randomUUID()}`,
+        })
+      ).outcome,
+    ).toBe("applied");
+    // A connected agent's upload is a person's save that follows Agent learning
+    // (migration 1516): Off refuses it, Review first leaves it pending.
+    const follow = () => ({
+      ...request,
+      learningPolicy: "follow",
+      operationId: crypto.randomUUID(),
+      skillId: crypto.randomUUID(),
+      stableKey: `follow-${crypto.randomUUID()}`,
+    });
+    await fails(applySkillLifecycle(client.db, f.human, follow()), "42501");
+    await saveAgentLearningSettings(client.db, f.human, {
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 2,
+      settings: { knowledge: "automatic", instructions: "review_first", skills: "review_first" },
+    });
+    expect((await applySkillLifecycle(client.db, f.human, follow())).outcome).toBe("pending");
+    expect(
+      (
+        await applySkillLifecycle(client.db, f.human, {
+          ...follow(),
+          learningPolicy: undefined,
         })
       ).outcome,
     ).toBe("applied");
@@ -2625,5 +2906,226 @@ describe("unified Knowledge storage", () => {
       }),
       "42501",
     );
+  });
+});
+
+describe("where Knowledge works (1196)", () => {
+  /** The fixture's workspace A, shared workspaces B and C, and the person's
+   * Personal workspace P. The person is a member of A and B. */
+  async function organization() {
+    const f = await fixture();
+    const workspace = async (name: string) => {
+      const id = crypto.randomUUID();
+      await shared!
+        .admin`INSERT INTO workspaces(id,account_id,name) VALUES(${id},${f.accountId},${name})`;
+      await shared!
+        .admin`INSERT INTO workspace_inference_controls(workspace_id,account_id) VALUES(${id},${f.accountId})`;
+      return id;
+    };
+    const b = await workspace("B");
+    const c = await workspace("C");
+    const p = await personalWorkspace(f);
+    for (const id of [f.workspaceId, b])
+      await shared!.admin`INSERT INTO workspace_memberships(account_id,workspace_id,subject_id)
+        VALUES(${f.accountId},${id},${f.subjectId})`;
+    const as = (
+      workspaceId: string,
+      writeScopes: Array<"workspace" | "personal" | "organization"> = f.human.actor.writeScopes,
+    ): KnowledgeContext => ({ ...f.human, workspaceId, actor: { ...f.human.actor, writeScopes } });
+    return { f, a: f.workspaceId, b, c, p, as };
+  }
+  type Org = Awaited<ReturnType<typeof organization>>;
+  const add = async (context: KnowledgeContext, scope: "organization" | "workspace" | "personal") =>
+    (
+      await saveKnowledgeEntry(client.db, context, {
+        operationId: crypto.randomUUID(),
+        entryId: crypto.randomUUID(),
+        expectedVersion: 0,
+        scope,
+        entry: { kind: "fact", title: `Reach ${scope}`, content: "Where this works" },
+      })
+    ).entryId;
+  /** Whether a person (or `context`) in each workspace can open and list it. */
+  const where = async (org: Org, entryId: string, context = org.as) => {
+    const seen: Record<"a" | "b" | "c" | "p", boolean> = { a: false, b: false, c: false, p: false };
+    for (const key of ["a", "b", "c", "p"] as const) {
+      const here = context(org[key]);
+      const opened = (await getKnowledgeEntry(client.db, here, entryId)) !== null;
+      const listed = (await listKnowledgeEntries(client.db, here, { limit: 50 })).entries.some(
+        (entry) => entry.id === entryId,
+      );
+      expect(listed).toBe(opened);
+      seen[key] = opened;
+    }
+    return seen;
+  };
+  const reach = (allowedWorkspaceIds: string[] | null, allowPersonalWorkspaces: boolean) => ({
+    allowedWorkspaceIds,
+    allowPersonalWorkspaces,
+  });
+
+  test("an organization entry works everywhere until its organization picks workspaces", async () => {
+    const org = await organization();
+    const id = await add(org.as(org.a), "organization");
+    expect(await where(org, id)).toEqual({ a: true, b: true, c: true, p: true });
+    expect(await getKnowledgeEntryReach(client.db, org.as(org.b), id)).toEqual({
+      entryId: id,
+      scope: "organization",
+      originWorkspaceId: org.a,
+      reach: reach(null, true),
+      canChange: true,
+    });
+
+    // Changed from B, which then loses it; A always keeps it and isn't stored.
+    const changed = await setKnowledgeEntryReach(client.db, org.as(org.b), {
+      entryId: id,
+      reach: reach([org.c, org.a, org.c], false),
+    });
+    expect(changed.reach).toEqual(reach([org.c], false));
+    expect(await where(org, id)).toEqual({ a: true, b: false, c: true, p: false });
+    expect(await getKnowledgeEntryReach(client.db, org.as(org.b), id)).toBeNull();
+
+    await setKnowledgeEntryReach(client.db, org.as(org.a), {
+      entryId: id,
+      reach: reach(null, false),
+    });
+    expect(await where(org, id)).toEqual({ a: true, b: true, c: true, p: false });
+    await setKnowledgeEntryReach(client.db, org.as(org.a), { entryId: id, reach: reach([], true) });
+    expect(await where(org, id)).toEqual({ a: true, b: false, c: false, p: true });
+
+    // Not a revision: the entry keeps its version. The change is audited.
+    expect((await getKnowledgeEntry(client.db, org.as(org.a), id))?.version).toBe(1);
+    const audits = await shared!.admin<{ subject_id: string; metadata: unknown }[]>`
+      SELECT subject_id, metadata FROM audit_events WHERE account_id=${org.f.accountId}
+        AND action='knowledge.reach.changed' AND target_id=${id} ORDER BY occurred_at, id`;
+    expect(audits).toHaveLength(3);
+    expect(audits[0]).toEqual({
+      subject_id: org.f.subjectId,
+      metadata: { scope: "organization", from: reach(null, true), to: reach([org.c], false) },
+    });
+
+    // Without organization write access: visible, but not changeable.
+    const reader = org.as(org.a, ["workspace", "personal"]);
+    expect((await getKnowledgeEntryReach(client.db, reader, id))?.canChange).toBe(false);
+    await fails(
+      setKnowledgeEntryReach(client.db, reader, { entryId: id, reach: reach(null, true) }),
+      "42501",
+    );
+  });
+
+  test("a new personal entry works where it was added, in Personal and where its owner turns it on", async () => {
+    const org = await organization();
+    const id = await add(org.as(org.a), "personal");
+    expect(await where(org, id)).toEqual({ a: true, b: false, c: false, p: true });
+    expect((await getKnowledgeEntryReach(client.db, org.as(org.p), id))?.reach).toEqual(
+      reach([], true),
+    );
+
+    await setKnowledgeEntryReach(client.db, org.as(org.p), {
+      entryId: id,
+      reach: reach([org.b], true),
+    });
+    expect(await where(org, id)).toEqual({ a: true, b: true, c: false, p: true });
+    await setKnowledgeEntryReach(client.db, org.as(org.p), {
+      entryId: id,
+      reach: reach(null, true),
+    });
+    expect(await where(org, id)).toEqual({ a: true, b: true, c: true, p: true });
+
+    // Personal always has it.
+    await fails(
+      setKnowledgeEntryReach(client.db, org.as(org.p), { entryId: id, reach: reach([], false) }),
+      "22023",
+    );
+    // Nobody else sees it, so nobody else reads or changes where it works.
+    const other = {
+      ...org.as(org.a),
+      actor: { ...org.f.human.actor, subjectId: `user:${crypto.randomUUID()}` },
+    };
+    expect(await getKnowledgeEntryReach(client.db, other, id)).toBeNull();
+    await fails(
+      setKnowledgeEntryReach(client.db, other, { entryId: id, reach: reach(null, true) }),
+      "42501",
+    );
+  });
+
+  test("existing personal entries keep working everywhere", async () => {
+    const org = await organization();
+    const id = await add(org.as(org.a), "personal");
+    await shared!.admin`UPDATE knowledge_entries SET reach_workspace_ids=NULL WHERE id=${id}`;
+    expect(await where(org, id)).toEqual({ a: true, b: true, c: true, p: true });
+    const organizationEntry = await add(org.as(org.a), "organization");
+    const [stored] = await shared!.admin<
+      { allowed_workspace_ids: string[] | null; allow_personal_workspaces: boolean }[]
+    >`SELECT allowed_workspace_ids, allow_personal_workspaces
+      FROM knowledge_entries WHERE id=${organizationEntry}`;
+    expect({ ...stored }).toEqual({ allowed_workspace_ids: null, allow_personal_workspaces: true });
+  });
+
+  test("workspace Knowledge stays in its workspace", async () => {
+    const org = await organization();
+    const id = await add(org.as(org.a), "workspace");
+    expect(await getKnowledgeEntryReach(client.db, org.as(org.a), id)).toEqual({
+      entryId: id,
+      scope: "workspace",
+      originWorkspaceId: org.a,
+      reach: null,
+      canChange: false,
+    });
+    await fails(
+      setKnowledgeEntryReach(client.db, org.as(org.a), { entryId: id, reach: reach(null, true) }),
+      "22023",
+    );
+  });
+
+  test("an agent that learns for its person finds their personal Knowledge only where it works", async () => {
+    const org = await organization();
+    // Added in Personal, so workspace A doesn't have it yet.
+    const id = await add(org.as(org.p), "personal");
+    const { agent } = await attempt(org.f, "automatic", true);
+    expect(await getKnowledgeEntry(client.db, agent, id)).toBeNull();
+    await setKnowledgeEntryReach(client.db, org.as(org.p), {
+      entryId: id,
+      reach: reach([org.a], true),
+    });
+    expect((await getKnowledgeEntry(client.db, agent, id))?.id).toBe(id);
+    // Agents never read or change where Knowledge works.
+    await fails(getKnowledgeEntryReach(client.db, agent, id), "42501");
+    await fails(
+      setKnowledgeEntryReach(client.db, agent, { entryId: id, reach: reach(null, true) }),
+      "42501",
+    );
+  });
+
+  test("the host checks the picked workspaces: shared ones for the organization, the owner's own for them", async () => {
+    const org = await organization();
+    const organizationEntry = await add(org.as(org.a), "organization");
+    const change = (context: KnowledgeContext, entryId: string, value: ReturnType<typeof reach>) =>
+      withSessionRlsActorContext({ subjectId: org.f.subjectId }, () =>
+        changeKnowledgeEntryReach({ db: client.db }, context, entryId, value),
+      );
+    const refused = async (action: Promise<unknown>, status: number) => {
+      const error = await action.then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect((error as { status?: number } | null)?.status).toBe(status);
+    };
+    // A Personal workspace isn't one of the organization's shared workspaces.
+    await refused(change(org.as(org.a), organizationEntry, reach([org.p], false)), 422);
+    expect(
+      (await change(org.as(org.a), organizationEntry, reach([org.b, org.c], false))).reach,
+    ).toEqual(reach([org.b, org.c].sort(), false));
+
+    const personalEntry = await add(org.as(org.a), "personal");
+    // C is not one of the owner's workspaces; their Personal one always has it.
+    await refused(change(org.as(org.a), personalEntry, reach([org.c], true)), 422);
+    expect((await change(org.as(org.a), personalEntry, reach([org.b, org.p], true))).reach).toEqual(
+      reach([org.b], true),
+    );
+    await refused(change(org.as(org.a), personalEntry, reach([], false)), 422);
+    const workspaceEntry = await add(org.as(org.a), "workspace");
+    await refused(change(org.as(org.a), workspaceEntry, reach(null, true)), 409);
+    await refused(change(org.as(org.b), workspaceEntry, reach(null, true)), 404);
   });
 });

@@ -132,16 +132,30 @@ impl From<Durability> for DurabilityName {
 /// How a sandbox sleeps: idle milliseconds before each rule applies, and an
 /// omitted rule never applies. The default never sleeps. See
 /// [`SleepRules`] for what each rule does.
+///
+/// A sandbox's memory is saved nowhere unless `keep_memory` says so: idle,
+/// it stays paused in host RAM, and when the host needs that memory its VM
+/// process ends and its next wake boots fresh from its files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SleepConfig {
     /// Pause the VM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_after_ms: Option<u64>,
-    /// Save to local disk while the VM stays paused.
+    /// From when the sandbox may be put away: its VM process ended for
+    /// memory, and what is kept of it copied to object storage. With
+    /// `keep_memory`, its memory is saved to local disk at this time while
+    /// the VM stays paused; without, nothing is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_after_ms: Option<u64>,
-    /// Copy the saved state to object storage.
+    /// Save the sandbox's memory, so its programs survive the end of its
+    /// VM process and a wake continues them. Omitted, memory stays in host
+    /// RAM alone. A host that does not know this field refuses it, so one
+    /// that would not keep the memory never takes such a sandbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_memory: bool,
+    /// Copy what is kept, the files and any saved memory, to object
+    /// storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_after_ms: Option<u64>,
     /// End the VM process even without memory pressure.
@@ -154,14 +168,37 @@ pub struct SleepConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forget_after_ms: Option<u64>,
     /// Let memory pressure compress the paused VM's memory, on hosts that
-    /// can.
-    #[serde(default)]
+    /// can, before it ends the VM process. Off unless asked for (ADR 37).
+    /// A host that does not know this field refuses it, as with
+    /// `keep_memory`.
+    #[serde(
+        default,
+        rename = "compress_paused",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     pub compress: bool,
+    /// The `compress` of earlier releases, read and dropped. Their
+    /// recommended settings had it on for every sandbox, so a stored `true`
+    /// says nothing anyone chose; reading it as off turns compression off
+    /// for the sandboxes created before (ADR 37).
+    #[serde(default, rename = "compress", skip_serializing)]
+    pub earlier_compress: Dropped,
     /// Copy the sandbox to object storage after it ran this many
     /// milliseconds since its last copy there, while it runs; counts running
     /// time, not idle time (see [`SleepRules::checkpoint_every`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_every_ms: Option<u64>,
+}
+
+/// A setting of earlier releases that is read, whatever it held, and never
+/// written again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Dropped;
+
+impl<'de> Deserialize<'de> for Dropped {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
+    }
 }
 
 impl SleepConfig {
@@ -182,12 +219,23 @@ impl SleepConfig {
         Self {
             pause_after_ms: ms(rules.pause_after),
             save_after_ms: ms(rules.save_after),
+            keep_memory: rules.keep_memory,
             archive_after_ms: ms(rules.archive_after),
             drop_after_ms: ms(rules.drop_after),
             evict_after_ms: ms(rules.evict_after),
             forget_after_ms: ms(rules.forget_after),
             compress: rules.compress_under_pressure,
+            earlier_compress: Dropped,
             checkpoint_every_ms: ms(rules.checkpoint_every),
+        }
+    }
+
+    /// These settings for a sandbox whose memory is saved.
+    #[must_use]
+    pub const fn keeping_memory(self) -> Self {
+        Self {
+            keep_memory: true,
+            ..self
         }
     }
 
@@ -198,6 +246,7 @@ impl SleepConfig {
         SleepRules {
             pause_after: after(self.pause_after_ms),
             save_after: after(self.save_after_ms),
+            keep_memory: self.keep_memory,
             archive_after: after(self.archive_after_ms),
             drop_after: after(self.drop_after_ms),
             evict_after: after(self.evict_after_ms),
@@ -693,6 +742,31 @@ pub enum Request {
         /// this field ignores it and refuses an awake sandbox as busy.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         awake: bool,
+        /// Keep its programs even while it is idle: it is saved with its
+        /// memory where it stands, as an explicit sleep saves it, whatever
+        /// its rules say, so they carry on on the host that adopts it. The
+        /// host decides by the sandbox as it is when the hand-off arrives,
+        /// so one that woke and paused again since the caller last looked
+        /// keeps the programs it ran meanwhile. A host from before this
+        /// field ignores it, and hands an idle sandbox off as its rules say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_memory: bool,
+    },
+    /// Boot a sandbox afresh from its disk where it is, keeping its files:
+    /// any step under way that would keep its running programs is
+    /// cancelled, its VM ends without being saved, and its saved memory
+    /// image is deleted here and from the store's copy, so its next wake,
+    /// on this host, boots it from its files. Nothing is stored first, so
+    /// it takes as long as ending a VM, however slow the store is; the
+    /// files here, its newest copy, stay. Answered once the VM has ended
+    /// and the image is gone; a wake asked meanwhile waits for that, then
+    /// boots it. Refused with [`ErrorCode::Busy`] while the sandbox is
+    /// being created, removed or handed off, with [`ErrorCode::Broken`]
+    /// for a broken sandbox, and by a host from before this request with
+    /// [`ErrorCode::Invalid`].
+    Restart {
+        /// Its id.
+        id: Id,
     },
     /// Report every sandbox and host counters.
     Status,
@@ -708,6 +782,29 @@ pub enum Request {
         /// The OCI image, pinned by digest: `registry/repository@sha256:…`,
         /// optionally with its tag before the digest.
         image: String,
+        /// The image creates of this name start from now, usually built
+        /// from the OCI image's version before. A host that keeps it builds
+        /// by changing a copy of it, so the two images share all but what
+        /// changed and hosts and the store holding it need only that (ADR
+        /// 40); one that does not builds a new file system.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<ImageId>,
+    },
+    /// Have the stored image `image` on this host ahead of the creates
+    /// that will start from it, so none waits for its fetch (ADR 41):
+    /// fetched in the background unless the host has it, with the image
+    /// `before` it as the seed when the host has that (only the chunks that
+    /// differ are downloaded), and then the templates of every shape the
+    /// host keeps a template of on `before` built on `image` too. Answered
+    /// at once with [`Reply::Done`], before any of it; a host with no
+    /// store has nothing to fetch and does nothing. Refused by a host from
+    /// before this request with [`ErrorCode::Invalid`].
+    Keep {
+        /// The image.
+        image: ImageId,
+        /// The image creates of its name started from until now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<ImageId>,
     },
     /// Store a copy of a sandbox's disk as a sandbox image, from which
     /// creates may start
@@ -1053,6 +1150,11 @@ pub struct CpuStatus {
     pub reserved: u64,
     /// Millicores a wake can still reserve.
     pub free: u64,
+    /// Processors the VMs of sandboxes awake or waking have in all, which
+    /// may be more than the host has when they share them. Missing from
+    /// what a host of an earlier release wrote: none.
+    #[serde(default)]
+    pub vcpus: u64,
 }
 
 /// How much of a host's local disk the next saves of VMs not saved yet may
@@ -1067,6 +1169,14 @@ pub struct DiskStatus {
     pub reserve: u64,
     /// Bytes more wakes may book.
     pub free: u64,
+    /// Bytes beyond [`DiskStatus::free`] that a new sandbox could book now
+    /// by disk relief (ADR 30): what the host frees without losing
+    /// anything, idle sandboxes' local copies that object storage holds
+    /// and templates and cached images nothing uses, as its admission
+    /// counts it. Missing from what a host of an earlier release wrote,
+    /// which then counts none.
+    #[serde(default)]
+    pub reclaimable: u64,
     /// Inodes available at the last reading.
     pub inodes_available: u64,
     /// Inodes booked for saves.
@@ -1121,8 +1231,8 @@ pub enum TemplateState {
     Ready,
     /// Being built; new sandboxes boot cold meanwhile.
     Building,
-    /// The last build failed; new sandboxes boot cold, and a later one
-    /// tries again.
+    /// The last build failed, or was put off for want of room; new
+    /// sandboxes boot cold, and a later one tries again.
     Failed,
     /// Unused for long enough that the host gave it and its ready
     /// sandboxes up; the next create of the shape boots cold and builds it
@@ -1137,6 +1247,13 @@ pub struct BlockedSandbox {
     pub id: Id,
     /// What went wrong.
     pub problem: String,
+    /// For one whose VM was found held frozen, as the guard leaves VMs
+    /// once the lease has run out, so that the agent could not take it
+    /// back: the owner epoch its record names. A registration lists it
+    /// with that epoch, and the service's ruling decides whether its VM
+    /// is ended or taken back once the lease lets it run again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_owner_epoch: Option<u64>,
 }
 
 /// A step's name on the wire.
@@ -1149,6 +1266,7 @@ pub fn step_name(step: Step) -> &'static str {
         Step::Fetch => "fetch",
         Step::Pause => "pause",
         Step::Drop => "drop",
+        Step::End => "end",
         Step::Compress => "compress",
         Step::Save => "save",
         Step::Archive => "archive",
@@ -1220,6 +1338,18 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(awake, Request::HandOff { awake: true, .. }));
+        let keep: Request = serde_json::from_str(
+            r#"{"op":"hand_off","id":"0193f3c27a1b7cde8f00112233445566","owner_epoch":3,"keep_memory":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            keep,
+            Request::HandOff {
+                awake: false,
+                keep_memory: true,
+                ..
+            }
+        ));
         assert!(
             serde_json::from_str::<Request>(
                 r#"{"op":"hand_off","id":"0193f3c27a1b7cde8f00112233445566"}"#
@@ -1340,10 +1470,52 @@ mod tests {
             ..SleepConfig::default()
         })
         .unwrap();
-        assert_eq!(json, r#"{"pause_after_ms":10000,"compress":false}"#);
+        assert_eq!(json, r#"{"pause_after_ms":10000}"#);
         let parsed: SleepConfig = serde_json::from_str(r#"{"pause_after_ms":5}"#).unwrap();
         assert_eq!(parsed.rules().pause_after, Some(Duration::from_millis(5)));
         assert!(serde_json::from_str::<SleepConfig>(r#"{"pause":5}"#).is_err());
+    }
+
+    /// Compression is asked for by its own name, and the `compress` that
+    /// earlier recommended settings wrote for every sandbox is read as off
+    /// and never written again (ADR 37).
+    #[test]
+    fn compression_is_only_what_was_asked_for() {
+        const { assert!(!SleepConfig::RECOMMENDED.compress) };
+        let earlier: SleepConfig =
+            serde_json::from_str(r#"{"pause_after_ms":10000,"compress":true}"#).unwrap();
+        assert!(!earlier.rules().compress_under_pressure);
+        let written = serde_json::to_string(&earlier).unwrap();
+        assert_eq!(written, r#"{"pause_after_ms":10000}"#);
+
+        let asked = SleepConfig {
+            compress: true,
+            ..SleepConfig::RECOMMENDED
+        };
+        let json = serde_json::to_string(&asked).unwrap();
+        assert!(json.contains(r#""compress_paused":true"#), "{json}");
+        assert!(!json.contains(r#""compress":"#), "{json}");
+        let parsed: SleepConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, asked);
+        assert!(parsed.rules().compress_under_pressure);
+    }
+
+    /// Memory is kept only where the settings say so, and settings that do
+    /// not are written as a host of an earlier release reads them.
+    #[test]
+    fn sleep_settings_keep_memory_only_when_they_say_so() {
+        let plain = serde_json::to_string(&SleepConfig::RECOMMENDED).unwrap();
+        assert!(!plain.contains("keep_memory"), "{plain}");
+        let parsed: SleepConfig = serde_json::from_str(&plain).unwrap();
+        assert_eq!(parsed, SleepConfig::RECOMMENDED);
+        assert!(!parsed.rules().keep_memory);
+
+        let kept = SleepConfig::RECOMMENDED.keeping_memory();
+        let json = serde_json::to_string(&kept).unwrap();
+        assert!(json.contains(r#""keep_memory":true"#), "{json}");
+        let parsed: SleepConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, kept);
+        assert!(parsed.rules().keep_memory);
     }
 
     #[test]

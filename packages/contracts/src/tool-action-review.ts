@@ -15,6 +15,39 @@ const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
     })
     .strict(),
 );
+/**
+ * One record a review names as what the action acts on. The server's
+ * reviews name them from trusted provider metadata (`provider_metadata`); a
+ * host that builds its own review (`loadReview`) names them from its own
+ * records (`host`). Never from the call's arguments.
+ */
+const ToolReviewSample = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: z.string().max(256),
+      title: z.string().max(256),
+      subtitle: z.string().max(256).optional(),
+      provenance: z.enum(["provider_metadata", "host"]),
+    })
+    .strict(),
+);
+
+/**
+ * Access the connected account still lacks for the action, read from the
+ * account's own grant when the review was prepared. Approving first asks the
+ * provider for exactly these scopes on that account; the approval still
+ * covers only this one call.
+ */
+export const ToolReviewAccessNeeded = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      providerDomain: z.string().min(1).max(256),
+      connectionId: z.string().min(1).max(256),
+      scopes: z.array(z.string().min(1).max(2048)).min(1).max(32),
+    })
+    .strict(),
+);
+export type ToolReviewAccessNeeded = z.infer<typeof ToolReviewAccessNeeded>;
 
 /** Trusted adapter hints, never read from agent arguments or tool output. */
 export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
@@ -51,12 +84,67 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         .optional(),
       samples: z.array(ToolReviewSelectionLabel).max(3).optional(),
       /**
+       * What an app action changes, as facts the server read from its own
+       * records when the approval was prepared ("Connection: Gmail",
+       * "Account: anna@example.com"); never text from the call's arguments.
+       * Other first-party calls the worker reviews state their target the
+       * same way ("Repository", "Branch"), under fixed labels. When present,
+       * the card lists these facts and the raw arguments stay in Details.
+       */
+      targetFacts: z
+        .array(
+          z
+            .object({
+              label: z.string().max(64),
+              value: z.string().max(256),
+            })
+            .strict(),
+        )
+        .max(12)
+        .optional(),
+      /**
        * Provider metadata for the whole selection, read when the review was
        * prepared. Only the details page reads it; entries may be missing.
        */
       selectionLabels: z
         .array(ToolReviewSelectionLabel)
         .max(TOOL_REVIEW_SELECTION_LABELS_MAX)
+        .optional(),
+      accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * An update's current values, read by the server from its own records
+       * when the approval was prepared: only the fields the call sets, never
+       * a secret. With the call's values they show what changes
+       * (`ToolActionReview.changes`). `revision` is the record's version then.
+       */
+      before: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          revision: z.string().max(64).optional(),
+          /** Who it was read as: they see it again without another read. */
+          subjectId: z.string().max(256).optional(),
+          /**
+           * `paired_read`: read with a paired read as `subjectId`, possibly of
+           * their own data (a draft), so only they see it again; nobody else
+           * by their own access to the record.
+           */
+          source: z.literal("paired_read").optional(),
+        })
+        .strict()
+        .optional(),
+      /**
+       * What the fields read as after the update, where that isn't the value
+       * the call sends (a patch merged into the current value, changes
+       * applied to a list), computed with `before` from the same read.
+       * `replaces` names the sent fields such a result stands for.
+       */
+      after: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          replaces: z.array(z.string().max(128)).max(32).optional(),
+          merges: z.array(z.string().max(128)).max(32).optional(),
+        })
+        .strict()
         .optional(),
     })
     .strict(),
@@ -201,13 +289,71 @@ export const ToolReviewField = /* @__PURE__ */ defineSchema(() =>
     .object({
       path: primitives.string,
       label: primitives.string,
+      /**
+       * The argument name the label stands for ("subject", "isReminderOn"),
+       * when the field is one, so a host can name it in its own language.
+       * Absent for facts the server states under its own label.
+       */
+      key: z.string().max(256).optional(),
       preview: primitives.string,
+      /** The value when it is a plain yes or no, so a host says it in its own language. */
+      booleanValue: z.boolean().optional(),
       count: z.number().int().nonnegative().optional(),
       truncated: primitives.boolean,
       protected: primitives.optionalBoolean,
     })
     .strict(),
 );
+/**
+ * Why the action waits or is blocked, as a code a host can word itself; the
+ * English sentence stays in `reason`.
+ */
+export const ToolReviewReasonCode = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    "asks_by_setting",
+    "asks_by_default",
+    "blocked_by_setting",
+    "blocked_by_conflict",
+    "blocked_by_default",
+  ]),
+);
+export type ToolReviewReasonCode = z.infer<typeof ToolReviewReasonCode>;
+/**
+ * The agent whose Can use rule made a call ask or blocked it, with that rule
+ * (docs/agents.md). Absent when the connection's own settings decided. The
+ * `reasonCode` stays `asks_by_default` or `blocked_by_default` for hosts that
+ * don't read it.
+ */
+export const ToolReviewAgentRule = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      agentId: z.string().max(256),
+      agentName: z.string().max(256),
+      connector: z.string().max(512),
+      tool: z.string().max(256),
+      permission: z.enum(["ask", "block"]),
+    })
+    .strict(),
+);
+export type ToolReviewAgentRule = z.infer<typeof ToolReviewAgentRule>;
+/**
+ * One field an update changes, as display text, so every surface shows the
+ * same old → new and line diff. `format`: `text` for long or multi-line text
+ * and `list` for one item per line (both read as a line diff), `value` for a
+ * short value (read as old → new). `before`/`after` are null when it has none.
+ */
+export const ToolReviewChange = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      key: z.string().max(256),
+      label: z.string().max(256),
+      format: z.enum(["text", "list", "value"]),
+      before: z.string().max(262_144).nullable(),
+      after: z.string().max(262_144).nullable(),
+    })
+    .strict(),
+);
+export type ToolReviewChange = z.infer<typeof ToolReviewChange>;
 export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -217,19 +363,75 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       revision: primitives.string,
       status: ToolReviewStatus,
       title: primitives.string,
+      /**
+       * The tool's own name without its server prefix ("create_event"), so a
+       * host can name the action and its fields in its own language.
+       */
+      toolName: z.string().max(256).optional(),
       accountLabel: z.string().optional(),
       consequence: z.string().optional(),
+      /**
+       * What kind of consequence `consequence` states, so a card can mark it:
+       * `irreversible` (it can't be undone) or `external` (it reaches people
+       * or systems outside, such as sending a message). Absent: a plain note.
+       */
+      consequenceKind: z.enum(["irreversible", "external"]).optional(),
       effects: z.array(primitives.string),
       selectionCount: z.number().int().nonnegative().optional(),
       selectionKind: z.enum(["messages", "threads"]).optional(),
-      samples: ToolReviewContext.shape.samples,
+      /**
+       * Up to three of the records the action acts on, by name; with
+       * `selectionCount`, the card adds "and N more".
+       */
+      samples: z.array(ToolReviewSample).max(3).optional(),
       fields: z.array(ToolReviewField),
       moreFields: primitives.nonnegativeInteger,
       reason: primitives.string,
+      reasonCode: ToolReviewReasonCode.optional(),
+      agentRule: ToolReviewAgentRule.optional(),
       createdAt: primitives.string,
       updatedAt: primitives.string,
       approveLabel: primitives.string,
+      /**
+       * Set when `approveLabel` is the plain default ("Approve action", or
+       * "Allow" for an app action), so a host shows its own word for it.
+       * Absent when the label names the action ("Move to Trash").
+       */
+      approveLabelCode: z.enum(["approve_action", "allow"]).optional(),
       availableActions: z.array(z.enum(["approve", "reject"])),
+      /**
+       * Who alone can approve this waiting action, when not everyone who can
+       * control the chat may: it runs on someone's own (Only me) account.
+       * `account_owner` means another person, so this viewer can only decline;
+       * `you` means the viewer, shown in chats shared with the workspace.
+       */
+      approvedBy: z.enum(["you", "account_owner"]).optional(),
+      /** The account owner's name, with `approvedBy: "account_owner"`, when known. */
+      accountOwnerLabel: z.string().optional(),
+      /**
+       * Access the action's account lacked when it was held for review, which
+       * approving asks the provider for first (see `ToolReviewAccessNeeded`).
+       * It stays after the decision, so a review rendered again looks the same.
+       */
+      accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * What an update changes: each field it sets that differs from the
+       * value the server read when it was requested, old and new as display
+       * text (see `toolReviewChanges`). Absent when nothing was read.
+       */
+      changes: z.array(ToolReviewChange).max(32).optional(),
+      /**
+       * With `changes`: the other fields the update sets, by label, whose
+       * current value wasn't read, so they show only as sent.
+       */
+      otherFields: z.array(z.string().max(64)).max(16).optional(),
+      /**
+       * The record changed after the version the call expects, so allowing it
+       * fails its version check and the changes may not match what it replaces.
+       */
+      changedSinceRequested: primitives.optionalBoolean,
+      /** For an app action: whether it creates, updates or removes something. */
+      changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
     })
     .strict(),
@@ -261,6 +463,18 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
 );
 export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 
+export {
+  TOOL_REVIEW_CHANGED,
+  TOOL_REVIEW_HIDDEN,
+  toolReviewBeforeValues,
+  toolReviewChangeFacts,
+  toolReviewChangeSummary,
+  toolReviewChangedSinceRequested,
+  toolReviewChanges,
+  toolReviewOtherFields,
+  type ToolReviewAfter,
+  type ToolReviewBefore,
+} from "./tool-review-changes";
 export {
   decodeReviewArguments,
   safeReviewValue,

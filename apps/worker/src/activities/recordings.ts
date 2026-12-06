@@ -8,11 +8,14 @@ import {
   labelWordsFromTurns,
   mergeRecordingTranscriptionPieces,
   planRecordingTracks,
+  planRecordingSoundPieces,
   planRecordingTranscriptionPieces,
   recordingDiarizationKind,
   recordingSpeakerLabels,
   recordingTextWords,
+  recordingTranscriptionFailureLogAttributes,
   RecordingTranscriptionError,
+  sendRecordingTranscriptionRequest,
   transcriptLanguages,
   TranscriptionBillingRefusedError,
   TranscriptionServiceError,
@@ -28,46 +31,60 @@ import {
   type RecordingTranscriptionProvider,
   type RecordingTranscriptionProviderRegistry,
   type RecordingTranscriptionRequest,
+  type RecordingTranscriptionRequestFailure,
+  type RecordingSoundRange,
   type RecordingTranscriptionResult,
   type RecordingTrackWords,
   type RecordingWordAligner,
   type TranscriptionBilling,
-  type TranscriptionSegmenter,
   type TranscriptionService,
 } from "@opengeni/core";
 import {
   asRecordingTranscriptionError,
-  createFfmpegTranscriptionSegmenter,
   createSpeechToTextDeployment,
   createTranscriptionService,
   dictationProviders,
+  speechToTextProcessingResidency,
+  type DictationProvider,
   type SpeechToTextDeployment,
-  TranscriptionSegmenterError,
-  wavDurationSeconds,
 } from "@opengeni/core/transcription-service";
 import {
   beginRecordingAudioExpiry,
+  withCreditDebitAttribution,
   claimRecordingTranscriptVersion,
   completeRecordingAudioExpiry,
   completeRecordingTranscriptVersion,
   failRecordingTranscriptVersion,
+  recordingTranscriptVersionLeaseHeld,
+  beginRecordingTranscriptFinish,
+  fillRecordingUnrecordedStretches,
   getRecordingTrackPreparedObject,
   getRecording,
   getWorkspace,
   listDeletingRecordingObjectKeys,
   listDueRecordingRetention,
+  listRecordingChunks,
+  listRecordingTranscriptPieceResults,
   listStalledRecordingWork,
+  listUncompactedRecordingTracks,
+  listUntouchedMeetingSummarySessions,
   loadOrganizationModelProviderApiKey,
   loadWorkspaceProviderApiKey,
   markRecordingDeleting,
+  markRecordingTrackChunkObjectsDeleted,
   memberVoiceprints,
   purgeDeletingRecording,
   recordingPreparedTrackObjectKey,
+  recordingSpeakerScanObjectKey,
   RecordingNotFoundError,
+  requestSessionArchive,
+  SessionArchiveBlockedError,
   recordingVoiceChannel,
+  saveRecordingTranscriptPieceResult,
   setRecordingTrackPrepared,
   voiceMatchingVoiceprints,
   type Database,
+  type RecordingTranscriptPieceResult,
   type RecordingSpeakerVoice,
   type StalledRecordingWork,
   type TrackSpeaker,
@@ -77,7 +94,6 @@ import {
   resolveWorkspaceRecordingSettings,
   resolveWorkspaceVoiceInputEnabled,
   DICTATION_RETENTION_MILLISECONDS,
-  TRANSCRIPTION_PROVIDER_SEGMENT_SECONDS,
   WorkspaceVoiceInputSettings,
 } from "@opengeni/contracts";
 import {
@@ -87,31 +103,52 @@ import {
 } from "@opengeni/config";
 import { findInferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { ObjectStorage } from "@opengeni/storage";
+import {
+  measureRecordingTiming,
+  recordRecordingTiming,
+  recordingTimingContext,
+  startRecordingTiming,
+  withRecordingTiming,
+} from "@opengeni/observability";
 import { createHash } from "node:crypto";
 import {
   measureRecordingStage,
   RecordingUsage,
   reportRecordingProcessing,
-  runMeasuredCommand,
   withRecordingUsage,
   type RecordingProcessingReport,
 } from "./recording-usage";
 import {
+  ARCHIVAL_AUDIO_FORMAT,
+  detectRecordingSound,
   prepareRecordingTrackAudio,
   preparedAudioFormat,
   recordingAudioContainer,
   RecordingAudioError,
   RECORDING_PIECE_BYTES_PER_SECOND,
   renderRecordingAudioPiece,
+  SPEECH_PCM_FORMAT,
+  transcodeRecordingAudio,
   type RecordingPieceFormat,
 } from "./recording-audio";
+import { mapConcurrently } from "./concurrently";
+import {
+  DICTATION_PIECE_CONCURRENCY,
+  DICTATION_PIECES,
+  dictationPiecePlan,
+  pcmWavPiece,
+  planDictationPieces,
+  readPcmWav,
+} from "./dictation-pieces";
 import type { ControlActivityServices } from "./types";
 import { startMeetingSummary } from "./meeting-summary";
 import {
   createLocalAligner,
   createLocalDiarizer,
+  memoizeWhenAvailable,
   recordingAlignerConfig,
   recordingSpeakersConfig,
+  RecordingSpeakersError,
 } from "./recording-speakers";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -149,6 +186,15 @@ export type RecordingTranscriptOutcome = (
 const TRANSCRIPT_LEASE_SECONDS = 3 * 60 * 60;
 
 const MINUTE_MILLISECONDS = 60_000;
+/** At most this many pieces of one meeting track are sent to the model at once. */
+const MEETING_PIECE_CONCURRENCY = 4;
+/**
+ * The longest piece of a meeting track sent in one request when its speakers
+ * don't come from the model, well under the hours a model may take: a long
+ * request is one long wait that, when it fails, is lost whole, while pieces
+ * this long are each back in seconds to a minute and heard a few at once.
+ */
+export const MEETING_PIECE_MAX_MILLISECONDS = 20 * MINUTE_MILLISECONDS;
 
 /**
  * How long one transcript may take from the moment it was asked for, waiting
@@ -167,11 +213,19 @@ export function recordingTranscriptBudgetMilliseconds(audioMilliseconds: number)
 }
 
 /**
- * Names this worker's prepared track files (`track-1.timeline.webm`). Bump it
- * when the preparation changes what a model or the player hears, so files
- * made the old way are built again instead of reused.
+ * Names a meeting's kept track files (`track-1.opus16.m4a`). Bump it when
+ * the preparation changes what a model or the player hears, so files made
+ * the old way are built again instead of reused: from the uploaded pieces
+ * while they are kept, else from the old file. Files made before meetings
+ * were kept compact are named `timeline`.
  */
-const PREPARED_AUDIO_REVISION = "timeline";
+const KEPT_AUDIO_REVISION = "opus16";
+/** Revisions whose files are on the recording's timeline, with its holes filled. */
+const TIMELINE_KEPT_REVISIONS = ["timeline", KEPT_AUDIO_REVISION] as const;
+/** How a kept track file's key ends. */
+export const KEPT_AUDIO_SUFFIX = `.${KEPT_AUDIO_REVISION}.${ARCHIVAL_AUDIO_FORMAT.extension}`;
+/** The longest one compaction sweep keeps converting before it leaves the rest for the next. */
+const COMPACTION_SWEEP_MILLISECONDS = 2 * MINUTE_MILLISECONDS;
 
 export type RecordingActivityOptions = {
   /** Providers to offer instead of the deployment's own, such as fakes in tests. */
@@ -195,8 +249,6 @@ export type RecordingActivityOptions = {
    * deployment's configured voice input providers, with credit billing.
    */
   dictationTranscription?: (settings: Settings, db: Database) => TranscriptionService;
-  /** Cuts a dictation into provider-sized WAV pieces; defaults to ffmpeg. */
-  dictationSegmenter?: (settings: Settings) => TranscriptionSegmenter;
   /** Credit charges for meetings on deployment-funded models; defaults to voice input billing. */
   billing?: (settings: Settings, db: Database) => TranscriptionBilling;
   /** Starts the built-in meeting summary once a meeting's transcript is ready. */
@@ -210,9 +262,15 @@ export type RecordingActivityOptions = {
    * charged; defaults to one, two and four seconds.
    */
   saveRetryDelaysMilliseconds?: readonly number[];
+  /**
+   * How often a transcript in progress checks it still holds its version,
+   * which a newer version takes over; defaults to every 15 seconds.
+   */
+  leaseCheckMilliseconds?: number;
 };
 
 const SAVE_RETRY_DELAYS_MILLISECONDS = [1_000, 2_000, 4_000] as const;
+const LEASE_CHECK_MILLISECONDS = 15_000;
 
 /** The workspace's own key for the provider, else its organization's. */
 async function loadRecordingProviderApiKey(
@@ -248,6 +306,14 @@ class PermanentRecordingFailure extends Error {
   }
 }
 
+/** A step's program was stopped from outside, so the attempt is retried. */
+function isInterruption(error: unknown): boolean {
+  return (
+    (error instanceof RecordingAudioError && error.code === "interrupted") ||
+    (error instanceof RecordingSpeakersError && error.interrupted)
+  );
+}
+
 function shiftWords(
   words: readonly RecordingTranscribedWord[],
   offsetMilliseconds: number,
@@ -262,6 +328,7 @@ function shiftWords(
 
 /** The prepared formats as a model names them. */
 function preparedPieceFormat(extension: string): RecordingPieceFormat {
+  if (extension === "wav") return "wav";
   return extension === "m4a" ? "mp4" : "webm";
 }
 
@@ -269,9 +336,106 @@ function preparedPieceFormat(extension: string): RecordingPieceFormat {
 const WRITABLE_PIECE_FORMATS: readonly RecordingPieceFormat[] = ["flac", "wav", "webm", "mp4"];
 
 /**
+ * One track's view of the pieces kept for a version: reuses a kept piece
+ * asked the same question, and saves each new one.
+ */
+export function trackPieceResults(input: {
+  kept: readonly RecordingTranscriptPieceResult[];
+  trackNumber: number;
+  save: (piece: RecordingTranscriptPieceResult) => Promise<void>;
+  onReused?: (pieceIndex: number) => void;
+}): RecordingPieceResults {
+  return {
+    reuse: (pieceIndex, requestKey) => {
+      const found = input.kept.find(
+        (piece) =>
+          piece.trackNumber === input.trackNumber &&
+          piece.pieceIndex === pieceIndex &&
+          piece.requestKey === requestKey,
+      );
+      const result = found ? keptTranscriptionResult(found.result) : null;
+      if (result) input.onReused?.(pieceIndex);
+      return result;
+    },
+    keep: async (pieceIndex, requestKey, result) => {
+      await input.save({
+        trackNumber: input.trackNumber,
+        pieceIndex,
+        requestKey,
+        result: result as unknown as Record<string, unknown>,
+      });
+    },
+  };
+}
+
+/** A kept piece read back; anything not shaped like a result is asked again. */
+function keptTranscriptionResult(value: unknown): RecordingTranscriptionResult | null {
+  if (!value || typeof value !== "object") return null;
+  const result = value as Partial<RecordingTranscriptionResult>;
+  if (!Array.isArray(result.words) || !Array.isArray(result.languages)) return null;
+  if (typeof result.diarized !== "boolean") return null;
+  return {
+    languages: result.languages.filter(
+      (language): language is string => typeof language === "string",
+    ),
+    audioMilliseconds:
+      typeof result.audioMilliseconds === "number" ? result.audioMilliseconds : null,
+    diarized: result.diarized,
+    words: result.words,
+    ...(typeof result.text === "string" ? { text: result.text } : {}),
+    ...(result.usage ? { usage: result.usage } : {}),
+  };
+}
+
+/**
+ * Pieces a version's earlier attempts already got back from the provider.
+ * `reuse` answers a piece only when it was asked the same question.
+ */
+export type RecordingPieceResults = {
+  reuse: (pieceIndex: number, requestKey: string) => RecordingTranscriptionResult | null;
+  keep: (
+    pieceIndex: number,
+    requestKey: string,
+    result: RecordingTranscriptionResult,
+  ) => Promise<void>;
+};
+
+/**
+ * What one piece asks a model, as a hash: the model and options, where the
+ * piece starts and ends, the format it is sent in and the audio itself.
+ */
+export function recordingPieceRequestKey(input: {
+  model: string;
+  request: Pick<RecordingTranscriptionRequest, "language" | "diarize" | "maxSpeakers" | "keyterms">;
+  audioSha256: string;
+  startMilliseconds: number;
+  endMilliseconds: number;
+  whole: boolean;
+  format: RecordingPieceFormat | null;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        1,
+        input.model,
+        input.request.language ?? null,
+        input.request.diarize ?? null,
+        input.request.maxSpeakers ?? null,
+        input.request.keyterms ?? null,
+        input.audioSha256,
+        input.whole ? null : [input.startMilliseconds, input.endMilliseconds],
+        input.format,
+      ]),
+    )
+    .digest("hex");
+}
+
+/**
  * Transcribe one track with a model, converting it when the model needs
  * another format and sending it in overlapping pieces when it is longer
- * than the model takes in one request.
+ * than the model takes in one request. With `pieces`, a piece an earlier
+ * attempt already got back is reused, and each new one is kept as soon as
+ * it is back, so a lost worker never pays for the same audio twice.
  */
 export async function transcribeTrack(input: {
   provider: RecordingTranscriptionProvider;
@@ -287,16 +451,86 @@ export async function transcribeTrack(input: {
   aligner?: RecordingWordAligner | null;
   /** Adds each aligned piece's placement counts and scores. */
   onAligned?: (aligned: RecordingAlignedWords) => void;
+  pieces?: RecordingPieceResults;
+  /**
+   * The track's stretches with sound: only those are sent, in pieces of
+   * their own, and none means nothing is sent. Omitted, the whole track is.
+   * Speakers the model told apart don't carry across pieces, so this is for
+   * tracks whose speakers come from elsewhere.
+   */
+  sound?: ReadonlyArray<RecordingSoundRange> | null;
+  /**
+   * Pieces no longer than `maxMilliseconds`, cut in one of `pauses` near it
+   * where there is one. Only for tracks whose speakers don't come from the
+   * model, since its speakers don't carry across pieces.
+   */
+  pieceLimit?: {
+    maxMilliseconds: number;
+    pauses: ReadonlyArray<RecordingSoundRange>;
+  } | null;
+  /** Adds the milliseconds of audio each piece sent to the model. */
+  onSent?: (milliseconds: number) => void;
+  /** Each provider request that failed, for the operator's log. */
+  onFailedRequest?: (failure: RecordingTranscriptionRequestFailure) => void;
 }): Promise<RecordingTranscriptionResult> {
-  const { source, format, maxPieceMilliseconds } = pieceShape(input.spec, input.audio.extension);
-  const pieces = planRecordingTranscriptionPieces(input.durationMilliseconds, maxPieceMilliseconds);
-  const parts: Array<{
-    piece: (typeof pieces)[number];
-    result: RecordingTranscriptionResult;
-  }> = [];
-  for (const [index, piece] of pieces.entries()) {
+  const shape = pieceShape(input.spec, input.audio.extension);
+  const { source, format } = shape;
+  const maxPieceMilliseconds = input.pieceLimit
+    ? Math.min(
+        shape.maxPieceMilliseconds ?? Number.POSITIVE_INFINITY,
+        input.pieceLimit.maxMilliseconds,
+      )
+    : shape.maxPieceMilliseconds;
+  const pauses = input.pieceLimit?.pauses ?? [];
+  const pieces = input.sound
+    ? planRecordingSoundPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        input.sound,
+        pauses,
+      )
+    : planRecordingTranscriptionPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        undefined,
+        pauses,
+      );
+  if (pieces.length === 0) {
+    return {
+      languages: [],
+      audioMilliseconds: input.durationMilliseconds,
+      diarized: false,
+      words: [],
+    };
+  }
+  const audioSha256 = input.pieces
+    ? createHash("sha256").update(input.audio.bytes).digest("hex")
+    : "";
+  // Pieces are heard a few at once: a long meeting's pieces one after another
+  // took as long as all their requests together.
+  const parts = await mapConcurrently(pieces, MEETING_PIECE_CONCURRENCY, async (piece, index) => {
     input.onPiece?.(index);
-    const whole = pieces.length === 1;
+    const whole =
+      pieces.length === 1 &&
+      piece.startMilliseconds === 0 &&
+      piece.endMilliseconds >= Math.ceil(input.durationMilliseconds);
+    const requestKey = input.pieces
+      ? recordingPieceRequestKey({
+          model: input.spec.model,
+          request: input.request,
+          audioSha256,
+          startMilliseconds: piece.startMilliseconds,
+          endMilliseconds: piece.endMilliseconds,
+          whole,
+          format,
+        })
+      : "";
+    const reused = input.pieces?.reuse(index, requestKey) ?? null;
+    // A text-only model's piece kept before its words were placed is placed
+    // again, which needs its audio; everything else is reused as it is.
+    if (reused && (reused.words.length > 0 || !input.aligner)) {
+      return { piece, result: reused };
+    }
     const audio =
       whole && !format
         ? input.audio
@@ -314,7 +548,8 @@ export async function transcribeTrack(input: {
           ).then((rendered) => ({
             bytes: rendered.bytes,
             mimeType: rendered.mimeType,
-            fileName: `${input.audio.fileName.replace(/\.[^.]+$/u, "")}-${index}.${rendered.extension}`,
+            // The whole track in another container keeps the track's name.
+            fileName: `${input.audio.fileName.replace(/\.[^.]+$/u, "")}${whole ? "" : `-${index}`}.${rendered.extension}`,
           }));
     // Each piece is its own provider request: a subscription provider sends
     // one request identity at most once, so pieces must not share it.
@@ -322,21 +557,36 @@ export async function transcribeTrack(input: {
       input.request.scope && !whole
         ? { ...input.request.scope, requestId: `${input.request.scope.requestId}:p${index}` }
         : input.request.scope;
-    const result = await measureRecordingStage("transcribe", () =>
-      input.provider.transcribe(
-        {
-          ...input.request,
-          ...(scope ? { scope } : {}),
-          audio: { bytes: audio.bytes, mimeType: audio.mimeType, fileName: audio.fileName },
-        },
-        input.credentials,
-      ),
-    ).catch((error: unknown) => {
-      throw asRecordingTranscriptionError(error);
-    });
-    parts.push({ piece, result: await alignPiece(input, audio, result) });
-  }
-  return mergeRecordingTranscriptionPieces(parts);
+    let result = reused;
+    if (!result) {
+      result = await measureRecordingStage("transcribe", () =>
+        sendRecordingTranscriptionRequest({
+          provider: input.provider,
+          request: {
+            ...input.request,
+            ...(scope ? { scope } : {}),
+            audio: { bytes: audio.bytes, mimeType: audio.mimeType, fileName: audio.fileName },
+          },
+          credentials: input.credentials,
+          audioMilliseconds: piece.endMilliseconds - piece.startMilliseconds,
+          ...(input.onFailedRequest ? { onFailure: input.onFailedRequest } : {}),
+        }),
+      ).catch((error: unknown) => {
+        throw asRecordingTranscriptionError(error);
+      });
+      // Kept the moment it is paid for: placing a text-only model's words
+      // can take as long as the audio, and a worker lost meanwhile must not
+      // ask again.
+      await input.pieces?.keep(index, requestKey, result);
+      input.onSent?.(piece.endMilliseconds - piece.startMilliseconds);
+    }
+    const aligned = await alignPiece(input, audio, result);
+    if (aligned !== result) await input.pieces?.keep(index, requestKey, aligned);
+    return { piece, result: aligned };
+  });
+  const merged = mergeRecordingTranscriptionPieces(parts);
+  // Leaving quiet out doesn't shorten the track.
+  return input.sound ? { ...merged, audioMilliseconds: input.durationMilliseconds } : merged;
 }
 
 /**
@@ -364,6 +614,33 @@ async function alignPiece(
 }
 
 /**
+ * The longest dictation piece every model that may hear it takes in one
+ * request, by length and by the size of a 16 kHz WAV piece (the largest
+ * form a piece is sent in), capped by the service's own limits.
+ */
+export function dictationPieceLimitMilliseconds(
+  providers: readonly DictationProvider[],
+  service: { maxDurationSeconds: number; maxSizeBytes: number },
+): number {
+  const wavBytesPerSecond = RECORDING_PIECE_BYTES_PER_SECOND.wav!;
+  const bytesToMilliseconds = (bytes: number) =>
+    Math.floor(((bytes * 0.9) / wavBytesPerSecond) * 1_000);
+  const limits = [
+    service.maxDurationSeconds * 1_000,
+    bytesToMilliseconds(service.maxSizeBytes),
+    ...providers.flatMap(({ model }) => [
+      ...(model.capabilities.maxDurationSeconds === null
+        ? []
+        : [model.capabilities.maxDurationSeconds * 1_000]),
+      ...(model.capabilities.maxFileBytes === null
+        ? []
+        : [bytesToMilliseconds(model.capabilities.maxFileBytes)]),
+    ]),
+  ];
+  return Math.min(...limits);
+}
+
+/**
  * The format a model is sent a track in (null keeps the prepared one) and
  * the longest piece it takes in one request.
  */
@@ -378,12 +655,22 @@ function pieceShape(
   const source = preparedPieceFormat(extension);
   const accepted = spec.audioFormats;
   let format: RecordingPieceFormat | null = null;
-  if (accepted && !accepted.includes(source)) {
+  if (source === "wav" && (!accepted || accepted.includes("flac"))) {
+    // The same samples in half the upload, and quick to write: FLAC of an
+    // hour takes seconds, where Opus takes most of a minute. A model that
+    // names no formats takes FLAC like any other speech API.
+    format = "flac";
+  } else if (accepted && !accepted.includes(source)) {
     format = WRITABLE_PIECE_FORMATS.find((candidate) => accepted.includes(candidate)) ?? null;
     if (!format) throw new PermanentRecordingFailure("model_unavailable");
+  } else if (!accepted && source === "mp4") {
+    // A meeting's kept file is Opus in MP4. A model that names no formats
+    // gets the same Opus in WebM, which every speech API that reads Opus
+    // takes; MP4 is mostly expected to hold AAC. Only the container changes.
+    format = "webm";
   }
   const { maxDurationSeconds, maxFileBytes } = spec.capabilities;
-  const bytesPerSecond = format ? RECORDING_PIECE_BYTES_PER_SECOND[format] : undefined;
+  const bytesPerSecond = RECORDING_PIECE_BYTES_PER_SECOND[format ?? source];
   const limits = [
     maxDurationSeconds === null ? null : maxDurationSeconds * 1_000,
     // Converted audio has a known rate; keep a tenth spare under the file limit.
@@ -438,6 +725,56 @@ function meetingCharge(
   return spec.creditPricing ? { pricing: spec.creditPricing } : null;
 }
 
+/**
+ * Wait for every track's work, then fail with the first track's failure, if
+ * any: a track that fails never leaves another still running unseen, which a
+ * retry would otherwise race.
+ */
+async function everyTrack(work: ReadonlyArray<Promise<void>>): Promise<void> {
+  const settled = await Promise.allSettled(work);
+  for (const result of settled) if (result.status === "rejected") throw result.reason;
+}
+
+/**
+ * One uploaded chunk's bytes. With `read`, a chunk is downloaded once for
+ * everything made from the track's pieces in this attempt.
+ */
+async function readTrackChunk(
+  storage: ObjectStorage,
+  chunk: { chunkNumber: number; objectKey: string },
+  read?: Map<number, Uint8Array>,
+): Promise<Uint8Array | null> {
+  const known = read?.get(chunk.chunkNumber);
+  if (known) return known;
+  const bytes = (await storage.getObjectBytes(chunk.objectKey))?.bytes ?? null;
+  if (bytes && read) read.set(chunk.chunkNumber, bytes);
+  return bytes;
+}
+
+/** A meeting that sent no audio for this long is not scanned until it does. */
+export const SPEAKER_SCAN_IDLE_MILLISECONDS = 15 * 60_000;
+
+/** How far into the track a speaker scan reaches (its header, at 16 kHz). */
+export function speakerScanMilliseconds(scan: Uint8Array): number {
+  if (scan.byteLength < 24) return 0;
+  const view = new DataView(scan.buffer, scan.byteOffset, scan.byteLength);
+  return Math.floor(Number(view.getBigUint64(16, true)) / 16);
+}
+
+/**
+ * Whether enough new audio arrived to scan again: a minute, or a tenth of
+ * what was scanned (at most five minutes) once a meeting runs long, since
+ * every scan reads the track from its start. After the meeting ends, at most
+ * that much is left for the final transcript to go through.
+ */
+export function speakerScanDue(input: {
+  audioMilliseconds: number;
+  scannedMilliseconds: number;
+}): boolean {
+  const step = Math.max(60_000, Math.min(input.scannedMilliseconds / 10, 5 * 60_000));
+  return input.audioMilliseconds - input.scannedMilliseconds >= step;
+}
+
 export function createRecordingActivities(
   services: () => Promise<ControlActivityServices>,
   options: RecordingActivityOptions = {},
@@ -469,41 +806,39 @@ export function createRecordingActivities(
     }
     return defaultBilling.billing;
   };
-  let defaultDiarizer: { settings: Settings; diarizer: RecordingDiarizer | null } | null = null;
-  const diarizerFor = (settings: Settings): RecordingDiarizer | null => {
-    if (options.diarizer) return options.diarizer(settings);
-    if (defaultDiarizer?.settings !== settings) {
-      const config = recordingSpeakersConfig(settings);
-      defaultDiarizer = { settings, diarizer: config ? createLocalDiarizer(config) : null };
-    }
-    return defaultDiarizer.diarizer;
-  };
-  let defaultAligner: { settings: Settings; aligner: RecordingWordAligner | null } | null = null;
-  const alignerFor = (settings: Settings): RecordingWordAligner | null => {
-    if (options.aligner) return options.aligner(settings);
-    if (defaultAligner?.settings !== settings) {
-      const config = recordingAlignerConfig(settings);
-      defaultAligner = { settings, aligner: config ? createLocalAligner(config) : null };
-    }
-    return defaultAligner.aligner;
-  };
+  const defaultDiarizer = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingSpeakersConfig(settings);
+    return config ? createLocalDiarizer(config) : null;
+  });
+  const diarizerFor = (settings: Settings): RecordingDiarizer | null =>
+    options.diarizer ? options.diarizer(settings) : defaultDiarizer(settings);
+  const defaultAligner = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingAlignerConfig(settings);
+    return config ? createLocalAligner(config) : null;
+  });
+  const alignerFor = (settings: Settings): RecordingWordAligner | null =>
+    options.aligner ? options.aligner(settings) : defaultAligner(settings);
   let defaultDictation: {
     settings: Settings;
     service: TranscriptionService;
-    segmenter: TranscriptionSegmenter;
   } | null = null;
-  const dictationFor = (settings: Settings, db: Database) => {
+  const dictationFor = (
+    settings: Settings,
+    db: Database,
+    observability: ControlActivityServices["observability"],
+  ) => {
     if (defaultDictation?.settings !== settings) {
       defaultDictation = {
         settings,
         service: options.dictationTranscription
           ? options.dictationTranscription(settings, db)
-          : createTranscriptionService({ settings, db, deployment: deploymentFor(settings, db) }),
-        segmenter: options.dictationSegmenter
-          ? options.dictationSegmenter(settings)
-          : createFfmpegTranscriptionSegmenter({
-              ffmpegPath: settings.voiceInputFfmpegPath,
-              runCommand: runMeasuredCommand,
+          : createTranscriptionService({
+              settings,
+              db,
+              deployment: deploymentFor(settings, db),
+              // A dictation's piece may be longer than a one-shot dictation.
+              maxDurationSeconds: DICTATION_PIECES.maxMilliseconds / 1_000,
+              warn: (message, attributes) => observability.warn(message, attributes),
             }),
       };
     }
@@ -529,6 +864,22 @@ export function createRecordingActivities(
   ): Promise<RecordingTranscriptOutcome> {
     const { db, objectStorage, settings, observability } = await services();
     const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
+    /** A track's speaker scan made while the meeting was recorded, if any. */
+    const speakerScan = async (
+      storage: ObjectStorage,
+      trackNumber: number,
+    ): Promise<Uint8Array | null> => {
+      const key = recordingSpeakerScanObjectKey({
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        trackNumber,
+      });
+      return await storage
+        .getObjectBytes(key)
+        .then((found) => found?.bytes ?? null)
+        // Without it every window is scanned now, which is only slower.
+        .catch(() => null);
+    };
     const leased = await claimRecordingTranscriptVersion(db, {
       ...actor,
       versionId: input.versionId,
@@ -537,6 +888,11 @@ export function createRecordingActivities(
     });
     if (!leased) return { outcome: "skipped" };
     const job = leased;
+    // A meeting finalized before tracks kept where they have no audio gets
+    // them now, so its transcript can show where a voice is missing.
+    if (job.recording.purpose === "meeting") {
+      await fillRecordingUnrecordedStretches(db, { ...actor, recordingId: input.recordingId });
+    }
     // The whole transcript, retries included, has a time budget scaled to the
     // audio's length. Past it the version fails as timed_out, with a retry,
     // instead of reading Transcribing for as long as attempts keep starting.
@@ -549,10 +905,36 @@ export function createRecordingActivities(
       () => budget.abort(new PermanentRecordingFailure("timed_out")),
       Math.max(0, Math.min(deadline - now(), 2_147_483_647)),
     );
-    /** Temporal's cancellation, or the budget running out, whichever comes first. */
+    // A newer version replaces this one by taking its lease. The work stops
+    // then, aborting its provider requests and alignment, since nothing it
+    // makes can be kept or saved any more.
+    const replaced = new AbortController();
+    const leaseHeld = () =>
+      recordingTranscriptVersionLeaseHeld(db, {
+        ...actor,
+        versionId: input.versionId,
+        processingOwner: input.processingOwner,
+      });
+    let checkingLease = false;
+    const leaseTimer = setInterval(() => {
+      if (checkingLease || replaced.signal.aborted) return;
+      checkingLease = true;
+      void leaseHeld()
+        .then((held) => {
+          if (!held) replaced.abort(new Error("A newer transcript version replaced this one"));
+        })
+        // A failed check proves nothing; the next one asks again.
+        .catch(() => undefined)
+        .finally(() => {
+          checkingLease = false;
+        });
+    }, options.leaseCheckMilliseconds ?? LEASE_CHECK_MILLISECONDS);
+    /** Temporal's cancellation, the budget running out, or a newer version, whichever comes first. */
     const jobSignal = (): AbortSignal => {
       const temporal = cancellation();
-      return temporal ? AbortSignal.any([temporal, budget.signal]) : budget.signal;
+      return AbortSignal.any(
+        temporal ? [temporal, budget.signal, replaced.signal] : [budget.signal, replaced.signal],
+      );
     };
     // A dictation is kept only long enough for its owner to take the text.
     const expiry =
@@ -573,9 +955,12 @@ export function createRecordingActivities(
         workspaceId: input.workspaceId,
         recordingId: input.recordingId,
         versionId: input.versionId,
-        errorCode,
-        // The stored code is all the user sees; the cause is what an operator needs.
-        providerId: job.version.providerId,
+        correlationId: input.versionId,
+        // Not `errorCode`, which the observability boundary reads as an
+        // operational error and keeps nothing else of. The stored code is all
+        // the user sees; each failed provider request logs what it said.
+        reason: errorCode,
+        provider: job.version.providerId,
         model: job.version.model,
         ...(cause instanceof Error ? { error: cause.message.slice(0, 1_000) } : {}),
       });
@@ -583,15 +968,24 @@ export function createRecordingActivities(
     };
     const usage = new RecordingUsage();
     const startedAt = performance.now();
+    const purpose = job.recording.purpose === "dictation" ? "dictation" : "meeting";
+    const timing = { ...recordingTimingContext(input.recordingId, purpose), attempt: job.attempt };
+    if (job.queuedMilliseconds !== null) {
+      recordRecordingTiming(observability, timing, "queue_wait", job.queuedMilliseconds);
+    }
+    const endProcessing = startRecordingTiming(observability, timing, "worker_processing");
+    const endRetry =
+      job.attempt > 1 ? startRecordingTiming(observability, timing, "worker_retry") : null;
     const telemetry: Omit<
       RecordingProcessingReport,
       "outcome" | "errorCode" | "wallSeconds" | "stages"
     > = {
-      purpose: job.recording.purpose === "dictation" ? "dictation" : "meeting",
+      purpose,
       provider: job.version.providerId,
       model: job.version.model,
       funding: "none",
-      audioSeconds: 0,
+      audioSeconds: job.recording.durationMilliseconds / 1_000,
+      sentAudioSeconds: null,
       queueSeconds: job.queuedMilliseconds === null ? null : job.queuedMilliseconds / 1_000,
       preparedBytes: 0,
       providerCostUsd: null,
@@ -601,6 +995,11 @@ export function createRecordingActivities(
       ourDiarizerFailed: false,
       alignment: null,
     };
+    /**
+     * Meeting tracks' kept copies being written beside the transcript, each
+     * its kept file once written; the attempt ends after them.
+     */
+    const keeping: Array<Promise<{ trackNumber: number; objectKey: string } | null>> = [];
     let finished: RecordingTranscriptOutcome | null = null;
     let retryCode = "unknown";
     // Set once the transcript is being charged and saved. From then on the
@@ -608,7 +1007,22 @@ export function createRecordingActivities(
     let finishing = false;
     try {
       finished = await withRecordingUsage(usage, () => {
-        const work = transcribeClaimed();
+        const work = withCreditDebitAttribution(job.creditAttribution ?? { kind: "unknown" }, () =>
+          withRecordingTiming(
+            {
+              observability,
+              context: timing,
+              providerRegion: (id) => {
+                const residency = speechToTextProcessingResidency(
+                  settings,
+                  deploymentFor(settings, db).route(id),
+                );
+                return residency.regions.length === 1 ? residency.regions[0] : residency.geography;
+              },
+            },
+            transcribeClaimed,
+          ),
+        );
         // The losing side of the race must not become an unhandled rejection.
         work.catch(() => undefined);
         // A step that doesn't listen for the abort still can't outlast the budget.
@@ -618,14 +1032,75 @@ export function createRecordingActivities(
           if (budget.signal.aborted) timedOut();
           else budget.signal.addEventListener("abort", timedOut, { once: true });
         });
-        return Promise.race([work, outOfTime]);
+        // Replaced, it ends at once. A replace refuses a version marked as
+        // finishing, so work that had begun finishing only finds its lease
+        // gone and charges and saves nothing.
+        const superseded = new Promise<RecordingTranscriptOutcome>((resolve, reject) => {
+          const stop = () =>
+            (finishing ? work : Promise.resolve({ outcome: "skipped" } as const)).then(
+              resolve,
+              reject,
+            );
+          if (replaced.signal.aborted) stop();
+          else replaced.signal.addEventListener("abort", stop, { once: true });
+        });
+        return Promise.race([work, outOfTime, superseded]);
       });
+      if (
+        finished.outcome === "complete" &&
+        job.version.versionNumber === 1 &&
+        job.recording.captureEndedAt
+      ) {
+        const duration = now() - Date.parse(job.recording.captureEndedAt);
+        // Capture time can be an imported timestamp or be skewed. Keep this estimate
+        // separate from the client's monotonic Stop-to-transcript measurement.
+        if (duration >= 0 && duration <= 7 * 24 * 60 * 60 * 1_000) {
+          recordRecordingTiming(observability, timing, "capture_end_to_transcript", duration, {
+            recordingTimingSource: "capture_timestamp",
+          });
+        }
+      }
       return finished;
     } catch (error) {
       if (error instanceof ApplicationFailure && error.type) retryCode = error.type;
       throw error;
     } finally {
       clearTimeout(budgetTimer);
+      clearInterval(leaseTimer);
+      const timingOutcome =
+        finished?.outcome === "skipped" ? "cancelled" : (finished?.outcome ?? "retry");
+      endProcessing(timingOutcome);
+      endRetry?.(timingOutcome);
+      // The transcript is out; its tracks' kept copies are finished before
+      // the attempt ends, so none is left half written for the next one.
+      // Once the transcript is settled the uploaded pieces they replace go;
+      // a retry still needs them to decode the very same samples.
+      if (keeping.length > 0) {
+        const kept = await withHeartbeat(() => Promise.all(keeping));
+        if (finished && finished.outcome !== "skipped" && objectStorage) {
+          for (const track of kept) {
+            if (!track) continue;
+            await withHeartbeat(() =>
+              deleteTrackChunkObjects({
+                db,
+                objectStorage,
+                actor,
+                recordingId: input.recordingId,
+                trackNumber: track.trackNumber,
+                objectKey: track.objectKey,
+              }),
+            ).catch((error: unknown) => {
+              // The retention sweep deletes them later.
+              observability.warn("couldn't delete a kept track's uploaded pieces", {
+                workspaceId: input.workspaceId,
+                recordingId: input.recordingId,
+                trackNumber: track.trackNumber,
+                error: errorMessage(error),
+              });
+            });
+          }
+        }
+      }
       reportRecordingProcessing(
         observability,
         {
@@ -648,38 +1123,97 @@ export function createRecordingActivities(
     }
 
     /**
-     * The built-in meeting summary. A failure is only logged: the meeting
-     * keeps its transcript and shows "No notes yet", and its owner can still
-     * ask an agent to write them.
+     * A meeting track as speech PCM: from its uploaded pieces while they
+     * exist, starting its kept copy from the same downloaded pieces beside
+     * the transcript, otherwise from its kept audio. The pieces stay until
+     * this attempt's transcript is settled, so a retry decodes exactly the
+     * same samples and reuses every piece already heard.
      */
-    async function summarize(): Promise<void> {
+    async function speechTrackAudio(
+      keep: Omit<Parameters<typeof preparedTrackAudio>[0], "signal" | "chunkBytes" | "keepChunks">,
+      signal: AbortSignal,
+    ): Promise<{
+      bytes: Uint8Array;
+      mimeType: string;
+      extension: string;
+      durationMilliseconds: number;
+    }> {
+      const decoded = async (bytes: Uint8Array, extension: string) => {
+        const pcm = await transcodeRecordingAudio({
+          audio: { bytes, extension },
+          format: SPEECH_PCM_FORMAT,
+          ffmpegPath: settings.voiceInputFfmpegPath,
+          signal,
+        });
+        return {
+          bytes: pcm.bytes,
+          mimeType: pcm.mimeType,
+          extension: pcm.extension,
+          durationMilliseconds: pcm.durationMilliseconds ?? keep.knownDurationMilliseconds,
+        };
+      };
+      heartbeat({ phase: "preparing", trackNumber: keep.trackNumber });
+      const fromKept = async (chunkBytes?: Map<number, Uint8Array>) => {
+        const stored = await preparedTrackAudio({ ...keep, signal, chunkBytes });
+        telemetry.preparedBytes += stored.storedBytes;
+        return await decoded(stored.bytes, stored.extension);
+      };
+      const existing = await getRecordingTrackPreparedObject(keep.db, {
+        ...keep.actor,
+        recordingId: keep.recordingId,
+        trackNumber: keep.trackNumber,
+      });
+      // A re-run, or a track kept compact already: only its kept audio is left.
+      if (existing?.chunkObjectsDeleted) return await fromKept();
+      const chunkBytes = new Map<number, Uint8Array>();
+      let pcm: Awaited<ReturnType<typeof prepareRecordingTrackAudio>>;
       try {
-        // Choosing the model can ask Codex upstream: keep the activity alive.
-        const outcome = await withHeartbeat(async () =>
-          (options.startMeetingSummary ?? startMeetingSummary)(await services(), {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            recordingId: input.recordingId,
-            versionId: input.versionId,
-            ownerSubjectId: input.ownerSubjectId,
-          }),
-        );
-        observability.info("meeting summary", {
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          versionId: input.versionId,
-          ...(outcome.started
-            ? { started: true, sessionId: outcome.sessionId, model: outcome.model }
-            : { started: false, reason: outcome.reason }),
+        pcm = await prepareRecordingTrackAudio({
+          chunks: keep.chunks,
+          mimeType: keep.mimeType,
+          format: SPEECH_PCM_FORMAT,
+          ffmpegPath: settings.voiceInputFfmpegPath,
+          signal,
+          onProgress: () => heartbeat({ phase: "preparing", trackNumber: keep.trackNumber }),
+          readChunk: (chunk) => readTrackChunk(keep.objectStorage, chunk, chunkBytes),
         });
       } catch (error) {
-        observability.warn("meeting summary not started", {
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          versionId: input.versionId,
-          ...(error instanceof Error ? { error: error.message.slice(0, 1_000) } : {}),
-        });
+        // The pieces went meanwhile: another worker kept the track compact.
+        if (!(error instanceof RecordingAudioError) || error.code !== "missing_chunk") throw error;
+        return await fromKept(chunkBytes);
       }
+      // Only the worker stopping stops it, never the transcript's budget:
+      // the audio is kept whatever becomes of the transcript.
+      keeping.push(
+        preparedTrackAudio({ ...keep, signal: cancellation(), chunkBytes, keepChunks: true }).then(
+          (stored) => {
+            telemetry.preparedBytes += stored.storedBytes;
+            return { trackNumber: keep.trackNumber, objectKey: keptTrackObjectKey(keep) };
+          },
+          (error: unknown) => {
+            // Its pieces stay, so the next version or the retention sweep keeps it.
+            observability.warn("couldn't keep a meeting track's compact audio yet", {
+              workspaceId: input.workspaceId,
+              recordingId: input.recordingId,
+              versionId: input.versionId,
+              trackNumber: keep.trackNumber,
+              error: errorMessage(error),
+            });
+            return null;
+          },
+        ),
+      );
+      return {
+        bytes: pcm.bytes,
+        mimeType: pcm.mimeType,
+        extension: pcm.extension,
+        durationMilliseconds: pcm.durationMilliseconds,
+      };
+    }
+
+    /** The built-in meeting summary of the version just made. */
+    async function summarize(): Promise<void> {
+      await startSummary(input, withHeartbeat);
     }
 
     async function transcribeClaimed(): Promise<RecordingTranscriptOutcome> {
@@ -723,6 +1257,10 @@ export function createRecordingActivities(
         ) {
           throw new PermanentRecordingFailure("region_restricted");
         }
+        await deployment.assertEligible?.(job.version.providerId, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+        });
         const resolved = await deployment.credentials(job.version.providerId, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
@@ -749,7 +1287,9 @@ export function createRecordingActivities(
         let providerDiarized = false;
         let ourDiarized = false;
         let audioMilliseconds = 0;
-        const languages = new Set<string>();
+        // Audio actually sent to the model, which is what it bills.
+        let sentMilliseconds = 0;
+        const languages: string[] = [];
         const ourDiarizer = diarizerFor(settings);
         // Recognizing voices needs every speaker's voice vector, which only
         // our diarizer gives, so it tells the speakers apart whatever the model.
@@ -762,13 +1302,70 @@ export function createRecordingActivities(
           source: (typeof job.recording.tracks)[number]["source"];
           result: RecordingDiarizerResult;
         }> = [];
-        for (const plan of plans) {
-          const track = job.recording.tracks.find((item) => item.trackNumber === plan.trackNumber)!;
-          const chunks = job.chunks.filter((chunk) => chunk.trackNumber === plan.trackNumber);
-          if (chunks.length === 0) continue;
-          const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
-          const audio = await measureRecordingStage("prepare", () =>
-            preparedTrackAudio({
+        // What an earlier attempt of this version already paid for.
+        const kept = await listRecordingTranscriptPieceResults(db, {
+          ...actor,
+          versionId: input.versionId,
+          processingOwner: input.processingOwner,
+        });
+        const piecesFor = (trackNumber: number): RecordingPieceResults =>
+          trackPieceResults({
+            kept,
+            trackNumber,
+            onReused: (pieceIndex) =>
+              observability.info("reused a transcribed piece from an earlier attempt", {
+                workspaceId: input.workspaceId,
+                recordingId: input.recordingId,
+                versionId: input.versionId,
+                trackNumber,
+                pieceIndex,
+              }),
+            save: async (piece) => {
+              await saveRecordingTranscriptPieceResult(db, {
+                ...actor,
+                versionId: input.versionId,
+                processingOwner: input.processingOwner,
+                ...piece,
+              }).catch((error: unknown) => {
+                // Not keeping it only costs a retry the same request again.
+                observability.warn("couldn't keep a transcribed piece for retries", {
+                  workspaceId: input.workspaceId,
+                  recordingId: input.recordingId,
+                  versionId: input.versionId,
+                  trackNumber,
+                  error: errorMessage(error),
+                });
+              });
+            },
+          });
+        // Every track is decoded once, straight to the speech PCM it is
+        // heard, told apart and searched for sound in: seconds even for an
+        // hour. Its compact kept copy takes most of a minute to encode for
+        // an hour, so it is written beside the transcript from the same
+        // downloaded pieces, and the transcript never waits for it. Until it
+        // is kept the player waits and the uploaded pieces stay.
+        const prepared: Array<{
+          plan: (typeof plans)[number];
+          track: (typeof job.recording.tracks)[number];
+          offsetMilliseconds: number;
+          audio: {
+            bytes: Uint8Array;
+            mimeType: string;
+            extension: string;
+            durationMilliseconds: number;
+          };
+        }> = [];
+        // Tracks are prepared, then transcribed, side by side: the worker has
+        // the cores, and a meeting with computer audio has two.
+        await everyTrack(
+          plans.map(async (plan) => {
+            const track = job.recording.tracks.find(
+              (item) => item.trackNumber === plan.trackNumber,
+            )!;
+            const chunks = job.chunks.filter((chunk) => chunk.trackNumber === plan.trackNumber);
+            if (chunks.length === 0) return;
+            const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
+            const keep = {
               db,
               objectStorage,
               settings,
@@ -782,92 +1379,169 @@ export function createRecordingActivities(
                 0,
                 track.durationMilliseconds - offsetMilliseconds,
               ),
-              signal,
               store: true,
-            }),
-          );
-          telemetry.preparedBytes += audio.storedBytes;
-          heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber });
-          // The model's own diarization is still requested when it has one, so
-          // a failure of ours falls back to it.
-          const diarize = capabilities.diarization;
-          const useOurs =
-            ourDiarizer !== null &&
-            (requested.diarizer === "ours" || !capabilities.diarization || recognizeVoices);
-          const trackAudio = {
-            bytes: audio.bytes,
-            mimeType: audio.mimeType,
-            fileName: `track-${plan.trackNumber}.${audio.extension}`,
-          };
-          const request = {
-            model: found.spec.model,
-            language: requested.language,
-            diarize,
-            maxSpeakers: requested.maxSpeakers,
-            keyterms: capabilities.keyterms ? requested.keyterms : undefined,
-            signal,
-            scope: {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              subjectId: input.ownerSubjectId,
-              // Each attempt asks afresh: a provider never sends a request
-              // identity twice, so reusing the last attempt's would refuse
-              // every retry after a lost worker or a provider failure.
-              requestId: `${input.versionId}:a${job.attempt}:${plan.trackNumber}`,
-            },
-          };
-          const onPiece = (piece: number) =>
-            heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber, piece });
-          const runOurs = () =>
-            useOurs
-              ? measureRecordingStage("diarize", () =>
-                  ourDiarizer.diarize(trackAudio, { maxSpeakers: requested.maxSpeakers, signal }),
-                ).catch((error: unknown) => {
-                  if (signal?.aborted) throw error;
-                  telemetry.ourDiarizerFailed = true;
-                  observability.warn("our diarizer failed; using the model's speakers", {
-                    workspaceId: input.workspaceId,
-                    recordingId: input.recordingId,
-                    versionId: input.versionId,
-                    trackNumber: plan.trackNumber,
-                    error: errorMessage(error),
-                  });
-                  return null;
-                })
-              : Promise.resolve(null);
-          const [result, ours] = await withHeartbeat(async () => {
-            return await Promise.all([
-              transcribeTrack({
-                provider: found.provider,
-                spec: found.spec,
-                audio: { ...trackAudio, extension: audio.extension },
-                durationMilliseconds: audio.durationMilliseconds,
-                ffmpegPath: settings.voiceInputFfmpegPath,
-                credentials,
-                onPiece,
-                request,
-                aligner,
-                onAligned: (aligned) => addAlignment(telemetry, aligned),
-              }),
-              runOurs(),
-            ]);
-          });
-          let words = result.words;
-          if (ours) {
-            words = labelWordsFromTurns(result.words, ours.turns);
-            ourDiarized = true;
-            trackVoices.push({ trackNumber: plan.trackNumber, source: track.source, result: ours });
-          } else if (diarize && result.diarized) {
-            providerDiarized = true;
-          }
-          for (const language of result.languages) languages.add(language);
-          audioMilliseconds += result.audioMilliseconds ?? audio.durationMilliseconds;
-          trackWords.push({
-            trackNumber: plan.trackNumber,
-            recorder: plan.recorderLabel ? { label: plan.recorderLabel, speaker: null } : null,
-            words: shiftWords(words, offsetMilliseconds),
-          });
-        }
+            };
+            const audio = await measureRecordingStage("prepare", () =>
+              measureRecordingTiming("audio_prepare", () => speechTrackAudio(keep, signal)),
+            );
+            prepared.push({ plan, track, offsetMilliseconds, audio });
+          }),
+        );
+        prepared.sort((left, right) => left.plan.trackNumber - right.plan.trackNumber);
+        await everyTrack(
+          prepared.map(async ({ plan, track, offsetMilliseconds, audio }) => {
+            heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber });
+            // The model's own diarization is still requested when it has one, so
+            // a failure of ours falls back to it.
+            const diarize = capabilities.diarization;
+            const useOurs =
+              ourDiarizer !== null &&
+              (requested.diarizer === "ours" || !capabilities.diarization || recognizeVoices);
+            const trackAudio = {
+              bytes: audio.bytes,
+              mimeType: audio.mimeType,
+              fileName: `track-${plan.trackNumber}.${audio.extension}`,
+            };
+            const request = {
+              model: found.spec.model,
+              language: requested.language,
+              diarize,
+              maxSpeakers: requested.speakers ?? requested.maxSpeakers,
+              keyterms: capabilities.keyterms ? requested.keyterms : undefined,
+              signal,
+              scope: {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                subjectId: input.ownerSubjectId,
+                // Each attempt asks afresh: a provider never sends a request
+                // identity twice, so reusing the last attempt's would refuse
+                // every retry after a lost worker or a provider failure.
+                requestId: `${input.versionId}:a${job.attempt}:${plan.trackNumber}`,
+              },
+            };
+            const onPiece = (piece: number) =>
+              heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber, piece });
+            // Long quiet stretches (the computer's audio in a room meeting, a
+            // microphone while its person listens) hold no words, so they are
+            // never sent: a silent track not at all, and the rest only when the
+            // speakers come from our diarizer or nowhere, since a model's own
+            // speakers don't carry across the pieces.
+            const detected = await withHeartbeat(() =>
+              measureRecordingStage("convert", () =>
+                detectRecordingSound({
+                  audio,
+                  durationMilliseconds: audio.durationMilliseconds,
+                  ffmpegPath: settings.voiceInputFfmpegPath,
+                  signal,
+                }),
+              ),
+            ).catch((error: unknown) => {
+              if (signal?.aborted) throw error;
+              observability.warn("couldn't find a track's quiet stretches; sending all of it", {
+                workspaceId: input.workspaceId,
+                recordingId: input.recordingId,
+                versionId: input.versionId,
+                trackNumber: plan.trackNumber,
+                error: errorMessage(error),
+              });
+              return null;
+            });
+            const sound = detected?.sound ?? null;
+            const silent = sound !== null && sound.length === 0;
+            const sendOnly = silent || useOurs || !diarize ? sound : null;
+            // Speakers that don't come from the model don't need it to hear
+            // the track whole, so a long track goes in pieces of a bounded
+            // length, cut in its pauses.
+            const pieceLimit =
+              useOurs || !diarize
+                ? {
+                    maxMilliseconds: MEETING_PIECE_MAX_MILLISECONDS,
+                    pauses: detected?.pauses ?? [],
+                  }
+                : null;
+            const runOurs = () =>
+              useOurs && !silent
+                ? measureRecordingStage("diarize", async () =>
+                    ourDiarizer.diarize(trackAudio, {
+                      // What was scanned while the meeting was recorded.
+                      cache: await speakerScan(objectStorage, plan.trackNumber),
+                      durationMilliseconds: audio.durationMilliseconds,
+                      // A known head count is exact only when everyone is on
+                      // this one track; split across tracks, it is each one's
+                      // upper bound.
+                      ...(requested.speakers !== undefined && prepared.length === 1
+                        ? { speakers: requested.speakers }
+                        : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
+                      signal,
+                    }),
+                  ).catch((error: unknown) => {
+                    // Stopped with the worker: the retry runs it again, so the
+                    // transcript never silently loses our speakers.
+                    if (signal?.aborted) throw error;
+                    if (error instanceof RecordingSpeakersError && error.interrupted) throw error;
+                    telemetry.ourDiarizerFailed = true;
+                    observability.warn("our diarizer failed; using the model's speakers", {
+                      workspaceId: input.workspaceId,
+                      recordingId: input.recordingId,
+                      versionId: input.versionId,
+                      trackNumber: plan.trackNumber,
+                      error: errorMessage(error),
+                    });
+                    return null;
+                  })
+                : Promise.resolve(null);
+            const [result, ours] = await withHeartbeat(async () => {
+              return await Promise.all([
+                transcribeTrack({
+                  provider: found.provider,
+                  spec: found.spec,
+                  audio: { ...trackAudio, extension: audio.extension },
+                  durationMilliseconds: audio.durationMilliseconds,
+                  ffmpegPath: settings.voiceInputFfmpegPath,
+                  credentials,
+                  onPiece,
+                  request,
+                  aligner,
+                  onAligned: (aligned) => addAlignment(telemetry, aligned),
+                  pieces: piecesFor(plan.trackNumber),
+                  sound: sendOnly,
+                  pieceLimit,
+                  onSent: (milliseconds) => {
+                    sentMilliseconds += milliseconds;
+                  },
+                  onFailedRequest: (failure) =>
+                    observability.warn(
+                      "Transcription provider request failed",
+                      recordingTranscriptionFailureLogAttributes(failure),
+                    ),
+                }),
+                runOurs(),
+              ]);
+            });
+            let words = result.words;
+            if (ours) {
+              words = labelWordsFromTurns(result.words, ours.turns);
+              ourDiarized = true;
+              trackVoices.push({
+                trackNumber: plan.trackNumber,
+                source: track.source,
+                result: ours,
+              });
+            } else if (diarize && result.diarized) {
+              providerDiarized = true;
+            }
+            languages.push(...result.languages);
+            audioMilliseconds += result.audioMilliseconds ?? audio.durationMilliseconds;
+            trackWords.push({
+              trackNumber: plan.trackNumber,
+              recorder: plan.recorderLabel ? { label: plan.recorderLabel, speaker: null } : null,
+              words: shiftWords(words, offsetMilliseconds),
+            });
+          }),
+        );
+        // In track order, whichever finished first.
+        trackWords.sort((left, right) => left.trackNumber - right.trackNumber);
+        trackVoices.sort((left, right) => left.trackNumber - right.trackNumber);
         // With voice recognition on, the person recording's remembered voice
         // picks theirs among the voices on their own microphone.
         const ownerVoices =
@@ -916,12 +1590,13 @@ export function createRecordingActivities(
         });
         const costUsdMicros = estimateRecordingTranscriptionCostMicros(
           found.spec,
-          audioMilliseconds,
+          sentMilliseconds,
           {
             keyterms: capabilities.keyterms && (requested.keyterms?.length ?? 0) > 0,
           },
         );
         telemetry.audioSeconds = audioMilliseconds / 1_000;
+        telemetry.sentAudioSeconds = sentMilliseconds / 1_000;
         telemetry.diarization = diarization;
         telemetry.speakers = new Set(
           segments.flatMap((segment) => (segment.speakerLabel ? [segment.speakerLabel] : [])),
@@ -949,11 +1624,19 @@ export function createRecordingActivities(
             trackSpeakers.push({ label, memberSubjectId: input.ownerSubjectId, displayName });
           }
         }
-        const stage = await measureRecordingStage("finish", async () => {
-          // Past the budget the version has failed: work that kept going
-          // regardless is neither charged nor saved.
-          budget.signal.throwIfAborted();
+        /** Charges and saves the version, unless a newer one has taken its lease. */
+        const finish = async (): Promise<{ outcome: "complete" | "skipped" }> => {
+          // From here the budget waits for this to end rather than failing
+          // the version under a charge.
           finishing = true;
+          // Marked as finishing, it is never replaced, so once charged it is
+          // also saved; a newer version that came first has taken the lease.
+          const marked = await beginRecordingTranscriptFinish(db, {
+            ...actor,
+            versionId: input.versionId,
+            processingOwner: input.processingOwner,
+          });
+          if (!marked) return { outcome: "skipped" };
           const creditCostMicros = charge
             ? await settleMeetingCredits({
                 billing: billingFor(settings, db),
@@ -986,18 +1669,54 @@ export function createRecordingActivities(
             voices,
           });
           telemetry.credits = creditCostMicros === null ? null : creditCostMicros / 1_000_000;
-          return completed ? ({ outcome: "complete" } as const) : ({ outcome: "skipped" } as const);
+          return completed ? { outcome: "complete" } : { outcome: "skipped" };
+        };
+        const stage = await measureRecordingStage("finish", async () => {
+          // Past the budget the version has failed: work that kept going
+          // regardless is neither charged nor saved.
+          budget.signal.throwIfAborted();
+          if (replaced.signal.aborted) return { outcome: "skipped" } as const;
+          return await finish();
         });
-        if (stage.outcome === "complete") await summarize();
+        if (stage.outcome === "complete") {
+          // The scan made while recording has served its purpose; kept, it
+          // would only store voice features beside the audio.
+          await Promise.all(
+            plans.map((plan) =>
+              objectStorage
+                .deleteObject(
+                  recordingSpeakerScanObjectKey({
+                    workspaceId: input.workspaceId,
+                    recordingId: input.recordingId,
+                    trackNumber: plan.trackNumber,
+                  }),
+                )
+                .catch(() => undefined),
+            ),
+          );
+          await summarize();
+        }
         return stage;
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return { outcome: "skipped" };
+        // A newer version replaced this one; whatever the abort broke is moot.
+        if (replaced.signal.aborted && !finishing) return { outcome: "skipped" };
         // Out of time: whatever the abort broke, the reason is the budget.
         // Once it is being charged and saved it is never failed for time.
         // The save is retried here, so only a database that stays down past
         // those retries leaves it to Temporal; past the budget that retry
         // fails it as timed_out. The charge is settled once by its source id.
         if (budget.signal.aborted && !finishing) return await fail("timed_out", error);
+        // The worker is stopping (a deploy or a lost pod) and cancelled this
+        // attempt, which kills its ffmpeg and model processes. That is never
+        // the recording's fault: another worker retries it from the start,
+        // reusing whatever audio and transcripts were already saved.
+        if (cancellation()?.aborted || isInterruption(error)) {
+          throw ApplicationFailure.retryable(
+            `Processing was interrupted: ${errorMessage(error)}`,
+            "interrupted",
+          );
+        }
         // EU-only refused the route before any audio was sent; a retry gets
         // the same answer, and the job never moves to another provider.
         if (findInferenceRegionRestrictedError(error))
@@ -1010,19 +1729,28 @@ export function createRecordingActivities(
           return await fail(error.code, error);
         }
         if (error instanceof RecordingTranscriptionError) {
-          if (!error.retryable) return await fail(`provider_${error.code}`, error);
+          // A request that times out has already been sent again on its
+          // provider's own schedule (sendRecordingTranscriptionRequest), and
+          // the same audio times out the same way, so retrying the whole job
+          // later only takes hours to reach the same answer. Other transient
+          // failures (no connection, server errors, rate limits) are retried.
+          if (!error.retryable || error.code === "timeout") {
+            return await fail(`provider_${error.code}`, error);
+          }
           throw ApplicationFailure.retryable(error.message, `provider_${error.code}`);
         }
         // A dictation's voice input refused to bill it: nothing was sent, and
         // retrying won't change the answer until the payer's credits do.
         if (error instanceof TranscriptionBillingRefusedError) return await fail(error.code, error);
         if (error instanceof TranscriptionServiceError) {
+          if (error.subscriptionCode) return await fail(error.subscriptionCode, error);
+          // What the provider said, where voice input's own code is coarser:
+          // an account out of credit is not a service that is down.
+          if (error.providerCode && !error.retryable) {
+            return await fail(`provider_${error.providerCode}`, error);
+          }
           if (!error.retryable) return await fail(`voice_${error.code}`, error);
           throw ApplicationFailure.retryable(error.message, `voice_${error.code}`);
-        }
-        if (error instanceof TranscriptionSegmenterError) {
-          if (!error.retryable) return await fail(error.code, error);
-          throw ApplicationFailure.retryable(error.message, error.code);
         }
         throw error;
       }
@@ -1042,7 +1770,7 @@ export function createRecordingActivities(
         throw new PermanentRecordingFailure("policy_blocked");
       }
       const voiceInput = WorkspaceVoiceInputSettings.safeParse(workspace?.settings.voiceInput).data;
-      const { service, segmenter } = dictationFor(settings, db);
+      const { service } = dictationFor(settings, db, observability);
       const track = claimed.recording.tracks[0];
       const chunks = claimed.chunks.filter((chunk) => chunk.trackNumber === track?.trackNumber);
       const signal = jobSignal();
@@ -1054,7 +1782,7 @@ export function createRecordingActivities(
         text: string;
         words: never[];
       }> = [];
-      const languages = new Set<string>();
+      const languages: string[] = [];
       let audioMilliseconds = 0;
       let creditCostMicros = 0;
       let charged = false;
@@ -1063,113 +1791,165 @@ export function createRecordingActivities(
       if (track && chunks.length > 0) {
         const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
         const audio = await measureRecordingStage("prepare", () =>
-          preparedTrackAudio({
-            db,
-            objectStorage: storage,
-            settings,
-            actor: actor,
-            recordingId: input.recordingId,
-            trackNumber: track.trackNumber,
-            mimeType: track.mimeType,
-            chunks,
-            offsetMilliseconds,
-            knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
-            signal,
-            store: false,
-          }),
+          measureRecordingTiming("audio_prepare", () =>
+            preparedTrackAudio({
+              db,
+              objectStorage: storage,
+              settings,
+              actor: actor,
+              recordingId: input.recordingId,
+              trackNumber: track.trackNumber,
+              mimeType: track.mimeType,
+              chunks,
+              offsetMilliseconds,
+              knownDurationMilliseconds: Math.max(
+                0,
+                track.durationMilliseconds - offsetMilliseconds,
+              ),
+              signal,
+              store: false,
+            }),
+          ),
         );
         telemetry.preparedBytes += audio.storedBytes;
-        if (!(await segmenter.available())) throw new PermanentRecordingFailure("unavailable");
-        const providerSegmentSeconds = Math.min(
-          TRANSCRIPTION_PROVIDER_SEGMENT_SECONDS,
-          service.limits().maxDurationSeconds,
-        );
         const pinned = claimed.version.providerId !== "host" ? claimed.version.providerId : null;
+        // A dictation that named its model (a desktop shortcut's own) is heard
+        // by exactly that model, never another provider's.
+        const named = claimed.recording.transcription?.providerId
+          ? { providerId: claimed.version.providerId, model: claimed.version.model }
+          : null;
+        const plan = dictationPiecePlan(
+          dictationPieceLimitMilliseconds(
+            named ? offered.filter((provider) => provider.id === named.providerId) : offered,
+            service.limits(),
+          ),
+        );
         const attribution = claimed.creditAttribution ?? { kind: "unknown" as const };
         heartbeat({ phase: "transcribing", trackNumber: track.trackNumber });
-        const segmented = segmenter.segment({
-          sourceMimeType: audio.mimeType,
-          totalDurationMilliseconds: Math.max(1, Math.round(audio.durationMilliseconds)),
-          providerSegmentSeconds,
-          chunks: (async function* () {
-            yield audio.bytes;
-          })(),
-          signal,
-        });
-        // Stepped by hand so cutting the pieces is measured apart from hearing them.
-        const pieces = segmented[Symbol.asyncIterator]();
-        try {
-          for (;;) {
-            const next = await measureRecordingStage("segment", () => pieces.next());
-            if (next.done) break;
-            const piece = next.value;
-            const trustedSeconds = wavDurationSeconds(piece.bytes) ?? undefined;
-            const result = await withHeartbeat(() =>
-              measureRecordingStage("transcribe", () =>
-                service.transcribe({
-                  workspaceId: input.workspaceId,
-                  accountId: input.accountId,
-                  subjectId: input.ownerSubjectId,
-                  audio: piece.bytes,
-                  mimeType: piece.mimeType,
-                  durationSeconds: piece.durationMilliseconds / 1_000,
-                  // The language the dictation was started in; detected when none.
-                  ...(claimed.version.options.language
-                    ? { language: claimed.version.options.language }
-                    : {}),
-                  // The person's vocabulary, for a model that takes it.
-                  ...(claimed.version.options.keyterms?.length
-                    ? { keyterms: claimed.version.options.keyterms }
-                    : {}),
-                  // A fresh request per attempt; billing stays per piece below.
-                  requestId: `${input.versionId}:a${claimed.attempt}:${piece.segmentNumber}`,
-                  ...(signal ? { signal } : {}),
-                  preferredProvider: pinned ?? voiceInput?.preferredProvider,
-                  fallbackEnabled: voiceInput?.fallbackEnabled,
-                  billing: {
-                    // One settlement per piece of this version, however many
-                    // attempts the activity takes: a retry that hears it again
-                    // settles the same unit, so the payer is billed once.
-                    sourceId: `${input.recordingId}:${input.versionId}:${piece.segmentNumber}`,
-                    attribution,
-                    trustedDurationSeconds: trustedSeconds,
-                  },
-                }),
-              ),
+        // A dictation short enough to be heard whole goes out as recorded,
+        // compressed, in one request. A longer one is decoded once to 16 kHz
+        // PCM and cut at the speaker's pauses.
+        const pieces: Array<{
+          segmentNumber: number;
+          bytes: Uint8Array;
+          mimeType: string;
+          startMilliseconds: number;
+          durationMilliseconds: number;
+        }> =
+          audio.durationMilliseconds <= plan.wholeMilliseconds
+            ? [
+                {
+                  segmentNumber: 0,
+                  bytes: audio.bytes,
+                  mimeType: audio.mimeType,
+                  startMilliseconds: 0,
+                  durationMilliseconds: audio.durationMilliseconds,
+                },
+              ]
+            : await measureRecordingStage("segment", async () => {
+                const rendered = await renderRecordingAudioPiece({
+                  audio: { bytes: audio.bytes, extension: audio.extension },
+                  startMilliseconds: 0,
+                  endMilliseconds: audio.durationMilliseconds,
+                  whole: true,
+                  format: "wav",
+                  ffmpegPath: settings.voiceInputFfmpegPath,
+                  signal,
+                });
+                const wav = readPcmWav(rendered.bytes);
+                if (!wav) throw new PermanentRecordingFailure("invalid_audio");
+                const perMillisecond = wav.sampleRate / 1_000;
+                const cuts = planDictationPieces(wav, plan);
+                return cuts.slice(1).flatMap((end, index) => {
+                  const start = cuts[index]!;
+                  return end > start
+                    ? [
+                        {
+                          segmentNumber: index,
+                          bytes: pcmWavPiece(wav, start, end),
+                          mimeType: "audio/wav",
+                          startMilliseconds: start / perMillisecond,
+                          durationMilliseconds: (end - start) / perMillisecond,
+                        },
+                      ]
+                    : [];
+                });
+              });
+        // Every piece is heard at once, so a long dictation is ready about as
+        // soon as its longest piece is.
+        const heardPieces = await withHeartbeat(() =>
+          mapConcurrently(pieces, DICTATION_PIECE_CONCURRENCY, async (piece) => {
+            const { durationMilliseconds } = piece;
+            const result = await measureRecordingStage("transcribe", () =>
+              service.transcribe({
+                workspaceId: input.workspaceId,
+                accountId: input.accountId,
+                subjectId: input.ownerSubjectId,
+                audio: piece.bytes,
+                mimeType: piece.mimeType,
+                durationSeconds: durationMilliseconds / 1_000,
+                // The language the dictation was started in; detected when none.
+                ...(claimed.version.options.language
+                  ? { language: claimed.version.options.language }
+                  : {}),
+                // The person's vocabulary, for a model that takes it.
+                ...(claimed.version.options.keyterms?.length
+                  ? { keyterms: claimed.version.options.keyterms }
+                  : {}),
+                // A fresh request per attempt; billing stays per piece below.
+                requestId: `${input.versionId}:a${claimed.attempt}:${piece.segmentNumber}`,
+                ...(signal ? { signal } : {}),
+                ...(named
+                  ? named
+                  : {
+                      preferredProvider: pinned ?? voiceInput?.preferredProvider,
+                      fallbackEnabled: voiceInput?.fallbackEnabled,
+                    }),
+                billing: {
+                  // One settlement per piece of this version, however many
+                  // attempts the activity takes: a retry that hears it again
+                  // settles the same unit, so the payer is billed once.
+                  sourceId: `${input.recordingId}:${input.versionId}:${piece.segmentNumber}`,
+                  attribution,
+                  trustedDurationSeconds: durationMilliseconds / 1_000,
+                },
+              }),
             );
-            creditCostMicros += result.creditCostMicros ?? 0;
-            const heard = offered.find((provider) => provider.id === result.providerId);
-            if (heard) {
-              telemetry.provider = heard.id;
-              telemetry.model = heard.model.model;
-              telemetry.funding = heard.provider.funding;
-            }
-            if (
-              heard?.provider.funding === "deployment" &&
-              voiceInputCreditBillingActive(settings)
-            ) {
-              charged = true;
-            }
-            const pieceCost = heard
-              ? estimateRecordingTranscriptionCostMicros(heard.model, piece.durationMilliseconds)
-              : null;
-            if (pieceCost !== null) listCostMicros = (listCostMicros ?? 0) + pieceCost;
-            for (const language of result.languages ?? []) languages.add(language);
-            audioMilliseconds += piece.durationMilliseconds;
-            const text = result.text.trim();
-            if (!text) continue;
-            const startMilliseconds = offsetMilliseconds + piece.startMilliseconds;
-            segments.push({
-              startMilliseconds,
-              endMilliseconds: startMilliseconds + piece.durationMilliseconds,
-              trackNumber: track.trackNumber,
-              speakerLabel: null,
-              text,
-              words: [],
-            });
+            return {
+              result,
+              durationMilliseconds,
+              startMilliseconds: piece.startMilliseconds,
+            };
+          }),
+        );
+        for (const { result, durationMilliseconds, startMilliseconds: pieceStart } of heardPieces) {
+          creditCostMicros += result.creditCostMicros ?? 0;
+          const heard = offered.find((provider) => provider.id === result.providerId);
+          if (heard) {
+            telemetry.provider = heard.id;
+            telemetry.model = heard.model.model;
+            telemetry.funding = heard.provider.funding;
           }
-        } finally {
-          await pieces.return?.();
+          if (heard?.provider.funding === "deployment" && voiceInputCreditBillingActive(settings)) {
+            charged = true;
+          }
+          const pieceCost = heard
+            ? estimateRecordingTranscriptionCostMicros(heard.model, durationMilliseconds)
+            : null;
+          if (pieceCost !== null) listCostMicros = (listCostMicros ?? 0) + pieceCost;
+          languages.push(...(result.languages ?? []));
+          audioMilliseconds += durationMilliseconds;
+          const text = result.text.trim();
+          if (!text) continue;
+          const startMilliseconds = offsetMilliseconds + Math.round(pieceStart);
+          segments.push({
+            startMilliseconds,
+            endMilliseconds: startMilliseconds + Math.round(durationMilliseconds),
+            trackNumber: track.trackNumber,
+            speakerLabel: null,
+            text,
+            words: [],
+          });
         }
       }
       telemetry.audioSeconds = audioMilliseconds / 1_000;
@@ -1278,12 +2058,60 @@ export function createRecordingActivities(
     }
   }
 
+  /** Where a track's kept audio is stored, in the current kept format. */
+  function keptTrackObjectKey(input: {
+    actor: { workspaceId: string };
+    recordingId: string;
+    trackNumber: number;
+  }): string {
+    return recordingPreparedTrackObjectKey({
+      workspaceId: input.actor.workspaceId,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+      extension: `${KEPT_AUDIO_REVISION}.${ARCHIVAL_AUDIO_FORMAT.extension}`,
+    });
+  }
+
   /**
-   * The track's prepared file: reused when an earlier version made it,
-   * otherwise built from the chunks and stored for playback and re-runs.
-   * Without `store` it is only built: a dictation's text is waited for, its
-   * audio is never played back here, and the dictation is deleted soon
-   * after, so a slow or busy object store doesn't hold up the text.
+   * The track's kept audio when it is already in the current kept format,
+   * deleting uploaded pieces an earlier attempt left unless `keepChunks`;
+   * null otherwise.
+   */
+  async function currentKeptTrackAudio(input: {
+    db: Database;
+    objectStorage: ObjectStorage;
+    actor: { workspaceId: string; subjectId: string };
+    recordingId: string;
+    trackNumber: number;
+    keepChunks?: boolean | undefined;
+  }): Promise<Uint8Array | null> {
+    const objectKey = keptTrackObjectKey(input);
+    const existing = await getRecordingTrackPreparedObject(input.db, {
+      ...input.actor,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+    });
+    if (existing?.objectKey !== objectKey) return null;
+    const stored = await input.objectStorage.getObjectBytes(existing.objectKey);
+    if (!stored || stored.bytes.byteLength !== existing.bytes) return null;
+    if (!existing.chunkObjectsDeleted && !input.keepChunks) {
+      await deleteTrackChunkObjects({ ...input, objectKey });
+    }
+    return stored.bytes;
+  }
+
+  /**
+   * The track's prepared file. A meeting's is its kept audio
+   * (`ARCHIVAL_AUDIO_FORMAT`): reused when an earlier version made it,
+   * otherwise built from the uploaded pieces, or from the old kept file once
+   * those are gone, and stored for playback and re-runs. Once it is stored
+   * the uploaded pieces are deleted, so a meeting keeps one compact file per
+   * track.
+   *
+   * Without `store` it is only built, in the source's codec: a dictation's
+   * text is waited for, its audio is never played back here, and the
+   * dictation is deleted soon after, so a slow or busy object store doesn't
+   * hold up the text.
    */
   async function preparedTrackAudio(input: {
     db: Database;
@@ -1303,6 +2131,10 @@ export function createRecordingActivities(
     knownDurationMilliseconds: number;
     signal: AbortSignal | undefined;
     store: boolean;
+    /** Chunks already read for this track, by number; read ones are added. */
+    chunkBytes?: Map<number, Uint8Array> | undefined;
+    /** Leave the uploaded pieces; whoever asked deletes them later. */
+    keepChunks?: boolean | undefined;
   }): Promise<{
     bytes: Uint8Array;
     mimeType: string;
@@ -1313,45 +2145,102 @@ export function createRecordingActivities(
   }> {
     const container = recordingAudioContainer(input.mimeType);
     if (!container) throw new PermanentRecordingFailure("invalid_audio");
-    const format = preparedAudioFormat(container);
-    // Files made before tracks kept their timeline (holes closed up when a
-    // model decoded them) have the old name and are built again.
-    const objectKey = recordingPreparedTrackObjectKey({
-      workspaceId: input.actor.workspaceId,
+    const fromChunks = (format = preparedAudioFormat(container)) =>
+      prepareRecordingTrackAudio({
+        chunks: input.chunks,
+        mimeType: input.mimeType,
+        format,
+        ffmpegPath: input.settings.voiceInputFfmpegPath,
+        signal: input.signal,
+        onProgress: () => heartbeat({ phase: "preparing", trackNumber: input.trackNumber }),
+        readChunk: (chunk) => readTrackChunk(input.objectStorage, chunk, input.chunkBytes),
+      });
+    if (!input.store) {
+      heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
+      return { ...(await fromChunks()), storedBytes: 0 };
+    }
+    const format = ARCHIVAL_AUDIO_FORMAT;
+    const track = {
+      ...input.actor,
       recordingId: input.recordingId,
       trackNumber: input.trackNumber,
-      extension: `${PREPARED_AUDIO_REVISION}.${format.extension}`,
-    });
-    const existing = input.store
-      ? await getRecordingTrackPreparedObject(input.db, {
-          ...input.actor,
-          recordingId: input.recordingId,
-          trackNumber: input.trackNumber,
-        })
-      : null;
-    if (existing?.objectKey === objectKey) {
-      const stored = await input.objectStorage.getObjectBytes(existing.objectKey);
-      if (stored && stored.bytes.byteLength === existing.bytes) {
-        return {
+    };
+    const objectKey = keptTrackObjectKey(input);
+    const current = await currentKeptTrackAudio(input);
+    if (current) {
+      return {
+        bytes: current,
+        mimeType: format.mimeType,
+        extension: format.extension,
+        durationMilliseconds: input.knownDurationMilliseconds,
+        storedBytes: 0,
+      };
+    }
+    const existing = await getRecordingTrackPreparedObject(input.db, track);
+    heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
+    /** The old kept file, written again in the kept format, when the pieces are gone. */
+    const fromKept = async (kept: { objectKey: string }) => {
+      const stored = await input.objectStorage.getObjectBytes(kept.objectKey);
+      if (!stored) {
+        throw new RecordingAudioError(
+          `Track ${input.trackNumber}'s kept audio is missing`,
+          "missing_chunk",
+        );
+      }
+      const transcoded = await transcodeRecordingAudio({
+        audio: {
           bytes: stored.bytes,
-          mimeType: format.mimeType,
-          extension: format.extension,
-          durationMilliseconds: input.knownDurationMilliseconds,
-          storedBytes: 0,
-        };
+          extension: kept.objectKey.split(".").at(-1) ?? "webm",
+        },
+        format,
+        ffmpegPath: input.settings.voiceInputFfmpegPath,
+        signal: input.signal,
+      });
+      return {
+        ...transcoded,
+        durationMilliseconds: transcoded.durationMilliseconds ?? input.knownDurationMilliseconds,
+      };
+    };
+    let prepared: {
+      bytes: Uint8Array;
+      mimeType: string;
+      extension: string;
+      durationMilliseconds: number;
+    };
+    // A kept file already on the recording's timeline is written again from
+    // itself: one read instead of every piece. Files made before tracks kept
+    // their timeline closed up the capture's holes, so those are built again
+    // from the pieces while they are kept.
+    const keptName = existing?.objectKey.split("/").at(-1) ?? "";
+    const onTimeline =
+      existing !== null &&
+      (existing.chunkObjectsDeleted ||
+        TIMELINE_KEPT_REVISIONS.some((revision) =>
+          keptName.startsWith(`track-${input.trackNumber}.${revision}.`),
+        ));
+    if (existing && onTimeline) {
+      try {
+        prepared = await fromKept(existing);
+      } catch (error) {
+        if (
+          existing.chunkObjectsDeleted ||
+          !(error instanceof RecordingAudioError) ||
+          error.code !== "missing_chunk"
+        )
+          throw error;
+        prepared = await fromChunks(format);
+      }
+    } else {
+      try {
+        prepared = await fromChunks(format);
+      } catch (error) {
+        // Another worker kept the track compact meanwhile and deleted the pieces.
+        if (!(error instanceof RecordingAudioError) || error.code !== "missing_chunk") throw error;
+        const now = await getRecordingTrackPreparedObject(input.db, track);
+        if (!now?.chunkObjectsDeleted) throw error;
+        prepared = await fromKept(now);
       }
     }
-    heartbeat({ phase: "preparing", trackNumber: input.trackNumber });
-    const prepared = await prepareRecordingTrackAudio({
-      chunks: input.chunks,
-      mimeType: input.mimeType,
-      ffmpegPath: input.settings.voiceInputFfmpegPath,
-      signal: input.signal,
-      onProgress: () => heartbeat({ phase: "preparing", trackNumber: input.trackNumber }),
-      readChunk: async (chunk) =>
-        (await input.objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
-    });
-    if (!input.store) return { ...prepared, storedBytes: 0 };
     await input.objectStorage.putObject({
       key: objectKey,
       contentType: prepared.mimeType,
@@ -1360,9 +2249,7 @@ export function createRecordingActivities(
     });
     try {
       await setRecordingTrackPrepared(input.db, {
-        ...input.actor,
-        recordingId: input.recordingId,
-        trackNumber: input.trackNumber,
+        ...track,
         objectKey,
         bytes: prepared.bytes.byteLength,
         durationMilliseconds: input.offsetMilliseconds + prepared.durationMilliseconds,
@@ -1377,7 +2264,139 @@ export function createRecordingActivities(
     if (existing && existing.objectKey !== objectKey) {
       await input.objectStorage.deleteObject(existing.objectKey).catch(() => undefined);
     }
+    if (!input.keepChunks) await deleteTrackChunkObjects({ ...input, objectKey });
     return { ...prepared, storedBytes: prepared.bytes.byteLength };
+  }
+
+  /**
+   * Tell the speakers apart in a meeting's audio while it is still being
+   * recorded, so after it ends only the last minutes are left to go through.
+   * Each audio track's windows so far are kept beside its audio, and the
+   * next scan and the final transcript reuse them. `again` is false once
+   * there is nothing more to do: the meeting ended, it never uses our
+   * diarizer, or no audio has arrived for a long while.
+   */
+  async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
+    const { db, objectStorage, settings, observability } = await services();
+    const diarizer = diarizerFor(settings);
+    if (!objectStorage || !diarizer?.scan) return { again: false };
+    const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
+    const recording = await getRecording(db, { ...actor, recordingId: input.recordingId }).catch(
+      (error: unknown) => {
+        if (error instanceof RecordingNotFoundError) return null;
+        throw error;
+      },
+    );
+    if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
+      return { again: false };
+    }
+    const signal = cancellation();
+    let lastArrival = 0;
+    for (const track of recording.tracks) {
+      if (track.kind === "video") continue;
+      const chunks = await listRecordingChunks(db, {
+        ...actor,
+        recordingId: input.recordingId,
+        trackNumber: track.trackNumber,
+      });
+      // The audio from the first chunk up to the first one not uploaded yet.
+      const contiguous: typeof chunks = [];
+      for (const chunk of chunks) {
+        if (chunk.state !== "uploaded" || chunk.chunkNumber !== contiguous.length) break;
+        contiguous.push(chunk);
+      }
+      for (const chunk of chunks) {
+        lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
+      }
+      if (contiguous.length === 0) continue;
+      const first = contiguous[0]!;
+      const last = contiguous[contiguous.length - 1]!;
+      const audioMilliseconds =
+        last.startMilliseconds + last.durationMilliseconds - first.startMilliseconds;
+      const key = recordingSpeakerScanObjectKey({
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        trackNumber: track.trackNumber,
+      });
+      const previous = (await objectStorage.getObjectBytes(key))?.bytes ?? null;
+      const scannedMilliseconds = previous ? speakerScanMilliseconds(previous) : 0;
+      if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
+      const started = performance.now();
+      heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
+      const audio = await prepareRecordingTrackAudio({
+        chunks: contiguous,
+        mimeType: track.mimeType,
+        // Decoded only: re-encoding an hour of audio for each scan took most
+        // of a minute, and the speaker models hear 16 kHz PCM anyway.
+        format: SPEECH_PCM_FORMAT,
+        ffmpegPath: settings.voiceInputFfmpegPath,
+        signal,
+        onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
+        readChunk: async (chunk) =>
+          (await objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
+      });
+      const scan = await diarizer.scan(
+        {
+          bytes: audio.bytes,
+          mimeType: audio.mimeType,
+          fileName: `track-${track.trackNumber}.${audio.extension}`,
+        },
+        { cache: previous, durationMilliseconds: audioMilliseconds, signal },
+      );
+      await objectStorage.putObject({
+        key,
+        contentType: "application/octet-stream",
+        body: scan,
+        sha256: createHash("sha256").update(scan).digest("hex"),
+      });
+      observability.info("scanned a meeting's speakers while it records", {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        trackNumber: track.trackNumber,
+        audioMilliseconds,
+        previouslyScannedMilliseconds: scannedMilliseconds,
+        scannedMilliseconds: speakerScanMilliseconds(scan),
+        elapsedMilliseconds: Math.round(performance.now() - started),
+      });
+    }
+    // A recorder that stopped sending without ending the meeting.
+    const lastHeard = Math.max(lastArrival, new Date(recording.startedAt).getTime());
+    return { again: Date.now() - lastHeard < SPEAKER_SCAN_IDLE_MILLISECONDS };
+  }
+
+  /**
+   * The track's kept file (`objectKey`) is stored and recorded: delete its
+   * uploaded pieces, then note that they are gone. Deleting a missing object
+   * succeeds, so a stop between the two only repeats the deletes next time.
+   * The chunk rows stay; they place the track on the recording's timeline.
+   */
+  async function deleteTrackChunkObjects(input: {
+    db: Database;
+    objectStorage: ObjectStorage;
+    actor: { workspaceId: string; subjectId: string };
+    recordingId: string;
+    trackNumber: number;
+    objectKey: string;
+  }): Promise<number> {
+    const track = {
+      ...input.actor,
+      recordingId: input.recordingId,
+      trackNumber: input.trackNumber,
+    };
+    const chunks = await listRecordingChunks(input.db, track);
+    const prefix = `workspaces/${input.actor.workspaceId}/recordings/${input.recordingId}/`;
+    let deleted = 0;
+    for (const chunk of chunks) {
+      if (!chunk.objectKey.startsWith(prefix)) continue;
+      await input.objectStorage.deleteObject(chunk.objectKey);
+      deleted += 1;
+      if (deleted % 100 === 0) heartbeat({ phase: "compacting", deleted });
+    }
+    await markRecordingTrackChunkObjectsDeleted(input.db, {
+      ...track,
+      objectKey: input.objectKey,
+    });
+    return deleted;
   }
 
   /** Retries ran out on a retryable failure: fail the version with its last cause. */
@@ -1412,6 +2431,64 @@ export function createRecordingActivities(
   }
 
   /**
+   * Start the built-in meeting summary for one ready transcript version. A
+   * failure is only logged: the meeting keeps its transcript and shows "No
+   * notes yet", and its owner can still ask an agent to write them.
+   * `keepAlive` heartbeats while it works, since choosing the model can ask
+   * Codex upstream.
+   */
+  async function startSummary(
+    input: RecordingWorkInput & { versionId: string },
+    keepAlive: <T>(work: () => Promise<T>) => Promise<T>,
+  ): Promise<void> {
+    const { observability } = await services();
+    try {
+      const outcome = await keepAlive(async () =>
+        (options.startMeetingSummary ?? startMeetingSummary)(await services(), {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          versionId: input.versionId,
+          ownerSubjectId: input.ownerSubjectId,
+        }),
+      );
+      observability.info("meeting summary", {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+        ...(outcome.started
+          ? { started: true, sessionId: outcome.sessionId, model: outcome.model }
+          : { started: false, reason: outcome.reason }),
+      });
+    } catch (error) {
+      observability.warn("meeting summary not started", {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+        ...(error instanceof Error ? { error: error.message.slice(0, 1_000) } : {}),
+      });
+    }
+  }
+
+  /**
+   * The built-in summary of a meeting imported as text, whose transcript was
+   * ready the moment it was made: the same summary, under the same settings
+   * and conditions, as a recorded meeting gets once its transcript is ready.
+   */
+  async function summarizeImportedRecording(
+    input: RecordingWorkInput & { versionId: string },
+  ): Promise<void> {
+    await startSummary(input, async (work) => {
+      const timer = setInterval(() => heartbeat({ phase: "summarizing" }), 30_000);
+      try {
+        return await work();
+      } finally {
+        clearInterval(timer);
+      }
+    });
+  }
+
+  /**
    * A dictation's day is up: delete it as its owner would, unless it is
    * already gone. Only dictations; anything else is left alone.
    */
@@ -1429,6 +2506,48 @@ export function createRecordingActivities(
       throw error;
     }
     return await deleteRecordingMedia(input);
+  }
+
+  /**
+   * Archive a deleted meeting's built-in summary chats that nobody wrote in,
+   * as the meeting's owner. A summary chat still waiting to run (for model
+   * capacity, say) would otherwise wake to a meeting that is gone, and a
+   * finished one would keep pointing at it. Returns each Archive, so the
+   * workflow stops the work still running in those chats now; the archiver
+   * stores them later as usual. Repeating it finds nothing new.
+   */
+  async function archiveDeletedMeetingSummaries(input: RecordingWorkInput): Promise<
+    Array<{
+      accountId: string;
+      workspaceId: string;
+      sessionId: string;
+      subjectId: string;
+      archivedAt: string;
+    }>
+  > {
+    const { db } = await services();
+    const sessionIds = await listUntouchedMeetingSummarySessions(db, {
+      workspaceId: input.workspaceId,
+      subjectId: input.ownerSubjectId,
+      recordingId: input.recordingId,
+    });
+    const archived = [];
+    for (const sessionId of sessionIds) {
+      const scope = {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId,
+        subjectId: input.ownerSubjectId,
+      };
+      try {
+        const request = await requestSessionArchive(db, scope);
+        if (request) archived.push({ ...scope, archivedAt: request.archivedAt.toISOString() });
+      } catch (error) {
+        // A chat kept live on purpose stays; the meeting is deleted anyway.
+        if (!(error instanceof SessionArchiveBlockedError)) throw error;
+      }
+    }
+    return archived;
   }
 
   /**
@@ -1489,13 +2608,16 @@ export function createRecordingActivities(
   /**
    * Apply each workspace's recording retention: delete the audio of meetings
    * past their audio period (the transcript stays), and delete meetings past
-   * their transcript period, as their owner would.
+   * their transcript period, as their owner would. Then bring meetings kept
+   * the earlier way to one compact file per track, for a bounded time.
    */
   async function applyRecordingRetention(): Promise<{
     found: number;
     audioDeleted: number;
     recordingsDeleted: number;
     failed: number;
+    /** Earlier meetings brought to one compact file per track. */
+    compaction: Awaited<ReturnType<typeof compactKeptRecordingAudio>>;
   }> {
     const { db, objectStorage, startRecordingWorkflow, observability } = await services();
     const due = await listDueRecordingRetention(db, 50);
@@ -1547,12 +2669,111 @@ export function createRecordingActivities(
         });
       }
     }
-    return { found: due.length, audioDeleted, recordingsDeleted, failed };
+    const compaction = await compactKeptRecordingAudio(Date.now() + COMPACTION_SWEEP_MILLISECONDS);
+    return {
+      found: due.length,
+      audioDeleted,
+      recordingsDeleted,
+      failed,
+      compaction,
+    };
+  }
+
+  /**
+   * Bring finished meetings kept the earlier way to one compact file per
+   * track: write each track's kept file again in `ARCHIVAL_AUDIO_FORMAT` and
+   * delete its uploaded pieces, as a new transcript does. It starts no
+   * track after `deadline`, so a sweep stays short and the next one goes on.
+   */
+  async function compactKeptRecordingAudio(deadline: number): Promise<{
+    found: number | null;
+    compacted: number;
+    failed: number;
+    bytesBefore: number;
+    bytesAfter: number;
+  }> {
+    const { db, objectStorage, settings, observability } = await services();
+    const result = {
+      found: null as number | null,
+      compacted: 0,
+      failed: 0,
+      bytesBefore: 0,
+      bytesAfter: 0,
+    };
+    if (!objectStorage) return result;
+    const due = await listUncompactedRecordingTracks(db, {
+      keptSuffix: KEPT_AUDIO_SUFFIX,
+    });
+    result.found = due.length;
+    for (const item of due) {
+      if (Date.now() >= deadline) break;
+      const actor = {
+        workspaceId: item.workspaceId,
+        subjectId: item.ownerSubjectId,
+      };
+      try {
+        const [recording, chunks, before] = await Promise.all([
+          getRecording(db, { ...actor, recordingId: item.recordingId }),
+          listRecordingChunks(db, {
+            ...actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+          }),
+          getRecordingTrackPreparedObject(db, {
+            ...actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+          }),
+        ]);
+        const track = recording.tracks.find((entry) => entry.trackNumber === item.trackNumber);
+        if (!track || track.kind !== "audio" || chunks.length === 0 || !before) continue;
+        const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
+        const kept = await preparedTrackAudio({
+          db,
+          objectStorage,
+          settings,
+          actor,
+          recordingId: item.recordingId,
+          trackNumber: item.trackNumber,
+          mimeType: track.mimeType,
+          chunks,
+          offsetMilliseconds,
+          knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
+          signal: cancellation(),
+          store: true,
+        });
+        const piecesBytes = before.chunkObjectsDeleted ? 0 : track.totalBytes;
+        result.compacted += 1;
+        result.bytesBefore += before.bytes + piecesBytes;
+        result.bytesAfter += kept.bytes.byteLength;
+        observability.info("recording audio kept compact", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          trackNumber: item.trackNumber,
+          durationMilliseconds: track.durationMilliseconds,
+          bytesBefore: before.bytes + piecesBytes,
+          bytesAfter: kept.bytes.byteLength,
+        });
+      } catch (error) {
+        if (error instanceof RecordingNotFoundError) continue;
+        result.failed += 1;
+        observability.warn("keeping recording audio compact failed", {
+          workspaceId: item.workspaceId,
+          recordingId: item.recordingId,
+          trackNumber: item.trackNumber,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error),
+        });
+      }
+    }
+    return result;
   }
 
   return {
     transcribeRecordingVersion,
+    scanRecordingSpeakers,
     failRecordingTranscript,
+    summarizeImportedRecording,
+    archiveDeletedMeetingSummaries,
     deleteRecordingMedia,
     expireDictation,
     recoverRecordingWorkflows,

@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "5.5.1",
+  "version": "6.45.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -41,6 +41,10 @@
       "types": "./src/model-call.ts",
       "default": "./src/model-call.ts"
     },
+    "./bedrock": {
+      "types": "./src/bedrock.ts",
+      "default": "./src/bedrock.ts"
+    },
     "./gmail-rest-mcp": {
       "types": "./src/gmail-rest-mcp.ts",
       "default": "./src/gmail-rest-mcp.ts"
@@ -77,9 +81,10 @@
   },
   "dependencies": {
     "@alibaba-group/opensandbox": "0.1.11",
-    "@grpc/grpc-js": "1.14.4",
+    "@aws-sdk/credential-provider-node": "3.972.78",
+    "@grpc/grpc-js": "1.14.7",
     "@modelcontextprotocol/client": "2.3.1",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@noble/hashes": "^1.8.0",
     "@openai/agents": "0.14.3",
     "@openai/agents-core": "0.14.3",
@@ -92,21 +97,24 @@
     "@opengeni/contracts": "workspace:*",
     "@opengeni/decisions": "workspace:*",
     "@opengeni/interaction": "workspace:*",
+    "@opengeni/jev": "workspace:*",
     "@opengeni/network": "workspace:*",
     "@opengeni/observability": "workspace:*",
     "@opengeni/sdk": "workspace:*",
     "@opengeni/tool-gateway": "workspace:*",
     "@opengeni/vaults": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
+    "@smithy/signature-v4": "5.6.12",
     "debug": "4.4.3",
     "e2b": "2.56.0",
+    "libheif-js": "1.23.5",
     "modal": "0.9.0",
     "openai": "6.47.0",
     "postal-mime": "2.7.5",
     "protobufjs": "7.6.5",
-    "sharp": "0.34.5",
+    "sharp": "0.35.5",
     "ws": "8.21.1",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@daytonaio/sdk": "0.162.0",
@@ -115,5 +123,8 @@
     "@runloop/api-client": "1.16.2",
     "tsup": "^8.5.0",
     "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22.19"
   }
 }

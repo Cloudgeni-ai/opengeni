@@ -3,7 +3,9 @@ import {
   forwardRef,
   useContext,
   useId,
+  useMemo,
   useRef,
+  useState,
   type ComponentPropsWithoutRef,
   type ComponentRef,
   type ReactNode,
@@ -18,7 +20,15 @@ import { SECTION_TITLE_CLASS } from "./section";
 import { Sheet, SheetClose, SheetDescription, SheetTitle, SheetTrigger } from "./sheet";
 import { Skeleton } from "./skeleton";
 import { cn } from "../lib/cn";
+import { ModalLayer, useDialogModal } from "../lib/modal-layer";
 import { containedPortal } from "./portal-container";
+import {
+  WindowBarOwnerReportContext,
+  WindowBarPlaceContext,
+  WindowBarTitleBoundary,
+  type WindowBarCrumb,
+  type WindowBarPlace,
+} from "./window-bar-title";
 
 const DialogContainedPortal = containedPortal(DialogPrimitive.Portal);
 
@@ -93,48 +103,53 @@ export const DetailSheetContent = /* @__PURE__ */ forwardRef<
   // has nothing to return focus to. Remember what had focus as the sheet
   // opened (the row) and go back there on close.
   const returnTo = useRef<HTMLElement | null>(null);
+  const modal = useDialogModal();
   return (
     <DialogContainedPortal>
-      <DialogPrimitive.Overlay
+      <ModalLayer
+        modal={modal}
         data-slot="detail-sheet-overlay"
-        className="fixed inset-0 z-50 bg-black/50 transition-opacity duration-200 starting:opacity-0"
-      />
-      <DialogPrimitive.Content
-        ref={ref}
-        data-slot="detail-sheet"
-        data-window-layer
-        {...props}
-        onOpenAutoFocus={(event) => {
-          // Focus hasn't moved yet: this is still the row that opened the sheet.
-          const active = document.activeElement;
-          returnTo.current =
-            active instanceof HTMLElement && active !== document.body ? active : null;
-          onOpenAutoFocus?.(event);
-          if (event.defaultPrevented) return;
-          // Land on the sheet itself: screen readers hear its title and
-          // description, and no control lights up before anyone asks.
-          event.preventDefault();
-          (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
-        }}
-        onCloseAutoFocus={(event) => {
-          onCloseAutoFocus?.(event);
-          if (event.defaultPrevented) return;
-          const target = returnTo.current;
-          returnTo.current = null;
-          if (target?.isConnected) {
-            event.preventDefault();
-            target.focus({ preventScroll: true });
-          }
-        }}
-        className={cn(
-          SHEET_PANEL,
-          "fixed inset-y-0 right-0 z-50 h-full w-full border-border outline-hidden sm:w-[520px] sm:max-w-[calc(100vw-2rem)] sm:border-l",
-          "transition-transform duration-200 ease-out starting:translate-x-full",
-          className,
-        )}
+        className="fixed inset-0 z-50 bg-black/50 transition-colors duration-200 starting:bg-transparent"
       >
-        <PresentationContext.Provider value="sheet">{children}</PresentationContext.Provider>
-      </DialogPrimitive.Content>
+        <DialogPrimitive.Content
+          ref={ref}
+          data-slot="detail-sheet"
+          data-window-layer
+          {...props}
+          onOpenAutoFocus={(event) => {
+            // Focus hasn't moved yet: this is still the row that opened the sheet.
+            const active = document.activeElement;
+            returnTo.current =
+              active instanceof HTMLElement && active !== document.body ? active : null;
+            onOpenAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            // Land on the sheet itself: screen readers hear its title and
+            // description, and no control lights up before anyone asks.
+            event.preventDefault();
+            (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+          }}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            const target = returnTo.current;
+            returnTo.current = null;
+            if (target?.isConnected) {
+              event.preventDefault();
+              target.focus({ preventScroll: true });
+            }
+          }}
+          className={cn(
+            SHEET_PANEL,
+            "fixed inset-y-0 right-0 z-50 h-full w-full border-border outline-hidden sm:w-[520px] sm:max-w-[calc(100vw-2rem)] sm:border-l",
+            "transition-transform duration-200 ease-out starting:translate-x-full",
+            className,
+          )}
+        >
+          <PresentationContext.Provider value="sheet">
+            <WindowBarTitleBoundary>{children}</WindowBarTitleBoundary>
+          </PresentationContext.Provider>
+        </DialogPrimitive.Content>
+      </ModalLayer>
     </DialogContainedPortal>
   );
 });
@@ -184,14 +199,54 @@ export interface DetailBackLink {
 /** A deep-linkable detail page on the standard 960px column. */
 export function DetailPage({
   back,
+  section,
   children,
   className,
 }: {
   /** "Variable sets": the list this page belongs to. */
   back?: DetailBackLink | undefined;
+  /**
+   * The section the macOS window bar's trail starts with, when it isn't the
+   * one the page's route is in: an agent's Memory, opened from the agent,
+   * reads "Agents › Meeting preparation › Memory".
+   */
+  section?: WindowBarCrumb | undefined;
   children: ReactNode;
   className?: string | undefined;
 }) {
+  // The latest links, so the trail's crumbs never call a stale handler.
+  const latest = useRef({ back, section });
+  latest.current = { back, section };
+  const backLabel = typeof back?.label === "string" ? back.label : null;
+  const backHref = back?.href;
+  const backClicks = Boolean(back?.onClick);
+  const sectionLabel = section?.label;
+  const sectionHref = section?.href;
+  const sectionClicks = Boolean(section?.onClick);
+  const place = useMemo<WindowBarPlace>(
+    () => ({
+      parent: backLabel
+        ? {
+            label: backLabel,
+            href: backHref,
+            onClick: backClicks ? () => latest.current.back?.onClick?.() : undefined,
+          }
+        : null,
+      section: sectionLabel
+        ? {
+            label: sectionLabel,
+            href: sectionHref,
+            onClick: sectionClicks ? () => latest.current.section?.onClick?.() : undefined,
+          }
+        : undefined,
+    }),
+    [backLabel, backHref, backClicks, sectionLabel, sectionHref, sectionClicks],
+  );
+  // In the macOS app the back link is a step in the window bar's trail
+  // ("Knowledge › Meeting preparation"), so the page doesn't draw it twice;
+  // only while this page's own header names the bar, so a page still loading
+  // keeps its way back.
+  const [headerInBar, setHeaderInBar] = useState(false);
   return (
     <div
       data-slot="detail-page"
@@ -200,8 +255,12 @@ export function DetailPage({
         className,
       )}
     >
-      {back ? <BackLink back={back} /> : null}
-      <PresentationContext.Provider value="page">{children}</PresentationContext.Provider>
+      {back && !(headerInBar && place.parent) ? <BackLink back={back} /> : null}
+      <WindowBarPlaceContext.Provider value={place}>
+        <WindowBarOwnerReportContext.Provider value={setHeaderInBar}>
+          <PresentationContext.Provider value="page">{children}</PresentationContext.Provider>
+        </WindowBarOwnerReportContext.Provider>
+      </WindowBarPlaceContext.Provider>
     </div>
   );
 }
@@ -293,7 +352,7 @@ export function DetailHeader({
           {leading ? <LogoTileSizeProvider size="lg">{leading}</LogoTileSizeProvider> : null}
           <div className={cn("min-w-0 flex-1", leading && "pt-1.5")}>
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <Title className="min-w-0 text-xl leading-7 font-semibold tracking-[-0.5px] break-words text-fg">
+              <Title className="min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg">
                 {title}
               </Title>
               {status}
@@ -371,7 +430,7 @@ export function DetailHeader({
       ) : null}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <Title className="min-w-0 text-lg leading-6.5 font-semibold tracking-[-0.25px] break-words text-fg">
+          <Title className="min-w-0 text-lg leading-6.5 font-semibold tracking-[-0.012em] break-words text-fg">
             {title}
           </Title>
           {status}
@@ -442,8 +501,10 @@ export function DetailSection({
       className={cn("min-w-0", spacing, className)}
     >
       {title || action ? (
-        <div className="flex min-w-0 items-center justify-between gap-4">
-          <div className="min-w-0">
+        // On a narrow page a long action wraps under the title instead of
+        // squeezing the description into a sliver beside it.
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="min-w-0 grow basis-[min(100%,14rem)]">
             {title ? (
               <Heading
                 id={headingId}

@@ -1,4 +1,5 @@
 import { t } from "@opengeni/react/app/lib/console-text";
+import { ClaudeCodeApiIntro } from "./claude-code-api-intro";
 import { ConnectedSubscriptionUsagePool } from "./subscription-usage-pool";
 import { AccountGroupHeading } from "@/components/models/subscription-account-ui";
 import { ModelsRefreshControl } from "./models-refresh-control";
@@ -14,7 +15,6 @@ import {
   type ClaudePlaces,
   type OrganizationClaudePool,
 } from "./claude-subscription-models";
-import { DirectModelProviderConnections } from "@/components/direct-model-provider-connections";
 import { ElevenLabsVoiceConnection } from "@/components/models/elevenlabs-voice-connection";
 import { RealtimeVoiceSettingsRows } from "@/components/models/realtime-voice-settings";
 import type {
@@ -36,7 +36,7 @@ import {
   useProviderConnection,
   type ProviderConnection,
 } from "@/components/ai-gateway-connection";
-import { codexUsageReadings, useCodexSubscriptions } from "@/components/codex-connection";
+import { codexUsageWindows, useCodexSubscriptions } from "@/components/codex-connection";
 import { useConnectionAccess } from "@/components/connection-access-settings";
 import { DefaultSessionModelPreferenceRow } from "@/components/default-session-model";
 import {
@@ -112,6 +112,20 @@ import {
 } from "@/components/models/supergrok-models";
 import { useOrganizationCodexSubscriptions } from "@/components/organization-codex-subscriptions";
 import { useOrganizationProviderConnection } from "@/components/organization-model-provider-connection";
+import {
+  COMPATIBLE_ENDPOINT_CHOICE,
+  CompatibleEndpointConnectPage,
+  CompatibleEndpointView,
+  organizationEndpointConnect,
+  useOrganizationCompatibleEndpoints,
+} from "@/components/models/organization-compatible-endpoints";
+import { OrganizationAnthropicApiKeys } from "@/components/models/organization-anthropic-api-keys";
+import {
+  WorkspaceModelKeyRows,
+  useWorkspaceModelKeyConnect,
+  useWorkspaceModelKeys,
+  workspaceEndpointConnect,
+} from "@/components/models/workspace-model-keys";
 import { useSuperGrokSubscriptions } from "@/components/supergrok-connection";
 import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
 import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
@@ -121,7 +135,7 @@ import { ListRow, RowList } from "@opengeni/react/ui/list-row";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRowGroup } from "@opengeni/react/ui/setting-row";
-import { UsageReadout, usageResets } from "@opengeni/react/ui/usage-meter";
+import { SubscriptionUsageCell } from "@opengeni/react/app/components/models/subscription-usage";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { billingClassForModel, payerSummaryForModel } from "@opengeni/react/app/lib/model-policy";
 import {
@@ -134,6 +148,8 @@ import {
 } from "@opengeni/react/app/lib/models-route";
 import { useFocusOnNavigation } from "@/lib/use-focus-on-navigation";
 import { useWorkspaceModelCatalog } from "@opengeni/react/app/lib/use-workspace-model-catalog";
+import { OwnSubscriptionPlanNote } from "@opengeni/react/app/components/credits/own-subscription-plan-notice";
+import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
 import { useOrganizationModelDefaults } from "./use-organization-model-defaults";
 import {
   AccountRuleLocksPage,
@@ -143,7 +159,6 @@ import {
   type WorkspaceModelAccountSettingsState,
 } from "./model-account-settings";
 import { ModelsScopePicker } from "./models-scope-picker";
-import { PersonalFallbackPreference } from "./model-account-policy-controls";
 import { compactionSummary } from "./model-compaction-page";
 
 /* ----------------------------------------------------------------------------
@@ -239,9 +254,15 @@ export function useOrganizationModelAccounts({
       },
     }),
   };
+  // The organization's OpenAI-compatible endpoints: it can connect several.
+  const orgCompatible = useOrganizationCompatibleEndpoints({
+    client,
+    organizationId: orgId,
+    enabled: gatewaysEnabled,
+  });
   // Which workspaces can use what is being connected, per provider.
   const [audiences, setAudiences] = useState<Partial<Record<string, ConnectAudience>>>({});
-  return { orgCodex, orgGrok, orgClaude, orgGateways, audiences, setAudiences };
+  return { orgCodex, orgGrok, orgClaude, orgGateways, orgCompatible, audiences, setAudiences };
 }
 
 export type OrganizationModelAccounts = ReturnType<typeof useOrganizationModelAccounts>;
@@ -269,6 +290,7 @@ export function WorkspaceModelsPageBody({
   organizationId,
   organizationName,
   canManageSettings,
+  canManageCustomModels = canManageSettings,
   canAdministerWorkspace,
   canManageConnections,
   canManageOrganizationModels,
@@ -293,8 +315,14 @@ export function WorkspaceModelsPageBody({
   organizationId?: string | undefined;
   /** Its name, or "your organization" when it has none. */
   organizationName: string;
-  /** Workspace admins: default model, Allowed models, custom models. */
+  /** Workspace admins: default model and Allowed models. */
   canManageSettings: boolean;
+  /**
+   * Add and remove the workspace's custom model entries: anyone who can start
+   * chats in a shared workspace, as well as its settings managers. Defaults
+   * to `canManageSettings`.
+   */
+  canManageCustomModels?: boolean;
   /**
    * The viewer holds `workspace:admin` here. A Personal workspace's owner
    * manages its settings without that grant, so a regular member's own
@@ -320,6 +348,7 @@ export function WorkspaceModelsPageBody({
 }) {
   const { client, clientConfig } = useAppContext();
   const claudeEnabled = clientConfig.claudeSubscriptionEnabled === true;
+  const claudeCodeApiEnabled = clientConfig.claudeCodeApiKeyEnabled === true;
   const scope = useMemo(
     () => ({
       anchorWorkspaceId,
@@ -350,10 +379,11 @@ export function WorkspaceModelsPageBody({
   });
   // A person's own subscriptions are kept in their Personal workspace and
   // serve them anywhere in the organization (SUB-OWN-03). On a shared
-  // workspace's page anyone who connects their own lists and manages them
-  // here too, read through their Personal workspace.
+  // workspace's page everyone who can connect accounts, owners and admins
+  // included, lists and manages their own here too, read through their
+  // Personal workspace, and turns each on for their own messages here (D-53).
   const ownWorkspaceId =
-    workspacePage && !personal && !organizationAdmin && canManageConnections
+    workspacePage && !personal && canManageConnections
       ? workspaces.find((each) => each.personal)?.id
       : undefined;
   const ownScope = {
@@ -378,7 +408,8 @@ export function WorkspaceModelsPageBody({
     config: PROVIDER_CONNECTION_CONFIGS[id],
     workspaceId,
     canManageConnection: canManageWorkspaceKeys,
-    canManageCustomModels: canManageSettings,
+    canManageCustomModels,
+    canManageAccess: canManageSettings,
     onConnectionChange: connectionChanged,
     enabled,
   });
@@ -412,11 +443,40 @@ export function WorkspaceModelsPageBody({
     }),
   };
 
+  // A workspace's own OpenAI, Azure OpenAI and custom endpoint keys: its
+  // admins connect them with the same steps as the organization's, and the
+  // API requires workspace administration for them.
+  const canConnectWorkspaceKeys = canManageConnections && canAdministerWorkspace;
+  const workspaceKeys = useWorkspaceModelKeys(
+    client,
+    workspaceId,
+    workspacePage || !organizationAdmin,
+  );
+  const workspaceKeyConnect = {
+    openai: useWorkspaceModelKeyConnect({
+      client,
+      workspaceId,
+      provider: "openai",
+      canManage: canConnectWorkspaceKeys,
+    }),
+    azure_openai: useWorkspaceModelKeyConnect({
+      client,
+      workspaceId,
+      provider: "azure_openai",
+      canManage: canConnectWorkspaceKeys,
+    }),
+  };
+
   /* The organization's own accounts: read only for people who manage them. */
   const orgId = organizationId ?? "";
-  const { orgCodex, orgGrok, orgClaude, orgGateways, audiences, setAudiences } =
+  const { orgCodex, orgGrok, orgClaude, orgGateways, orgCompatible, audiences, setAudiences } =
     organizationAccounts;
   const catalog = useWorkspaceModelCatalog(workspaceId);
+  // Connecting a subscription says when the organization's plan doesn't
+  // include using it, with the plan and price from the plan catalog.
+  const subscriptionPlanNote = catalog.ownSubscriptionPlan ? (
+    <OwnSubscriptionPlanNote plan={catalog.ownSubscriptionPlan} />
+  ) : null;
   const credits = useOpenGeniCredits(organizationId);
   // What every workspace follows until it changes it: owners and admins only.
   const organizationDefaults = useOrganizationModelDefaults(
@@ -431,6 +491,22 @@ export function WorkspaceModelsPageBody({
   );
 
   const backToList = () => nav.openAccount(undefined);
+  // Another workspace's own subscription account shared with this one: its
+  // tag names that workspace where known, and this workspace's admins can stop
+  // using it here (a Personal workspace is never shared with).
+  const sharedByName = (id: string) => workspaces.find((candidate) => candidate.id === id)?.name;
+  const removeShared =
+    canManageSettings && !personal
+      ? (kind: "codex" | "supergrok" | "claude_subscription") => async (accountId: string) => {
+          await client.removeModelConnectionFromWorkspace({
+            workspaceId,
+            kind,
+            connectionId: accountId,
+          });
+          await notifyModelConnectionsChanged(client).catch(() => undefined);
+          toast.success(`Removed from ${workspaceName}`);
+        }
+      : null;
   // "Models for: [Defaults ▾]", on the Defaults (or Overview) and on each workspace's page.
   const scopePicker = (
     <ModelsScopePicker
@@ -440,6 +516,10 @@ export function WorkspaceModelsPageBody({
       onSelect={(id) => nav.openWorkspace(id)}
     />
   );
+  // Where your own subscriptions work for your own messages, chosen from this
+  // page: from your Personal workspace for everything listed there, and from a
+  // shared workspace for your own accounts listed with its accounts.
+  const ownReach = { workspaceId };
   const codexPlaces: CodexPlaces = {
     personal,
     workspaceName,
@@ -452,6 +532,9 @@ export function WorkspaceModelsPageBody({
       personal && organizationAdmin
         ? (id) => nav.openView("model-access", accountKey("codex", id, true))
         : undefined,
+    ownReach: personal ? ownReach : undefined,
+    workspaceNameOf: sharedByName,
+    removeFromWorkspace: removeShared?.("codex"),
     backToList,
   };
   const orgCodexPlaces: OrgCodexPlaces = {
@@ -473,6 +556,9 @@ export function WorkspaceModelsPageBody({
     sharePersonal: organizationAdmin
       ? (id) => nav.openView("model-access", accountKey("supergrok", id, true))
       : undefined,
+    ownReach: personal ? ownReach : undefined,
+    workspaceName: sharedByName,
+    removeFromWorkspace: removeShared?.("supergrok"),
     backToList,
   };
   const orgGrokPlaces: SuperGrokPlaces = {
@@ -496,6 +582,9 @@ export function WorkspaceModelsPageBody({
     sharePersonal: organizationAdmin
       ? (id) => nav.openView("model-access", accountKey("claude", id, true))
       : undefined,
+    ownReach: personal ? ownReach : undefined,
+    workspaceName: sharedByName,
+    removeFromWorkspace: removeShared?.("claude_subscription"),
     backToList,
   };
   const orgClaudePlaces: ClaudePlaces = {
@@ -521,6 +610,8 @@ export function WorkspaceModelsPageBody({
     personal: true,
     scope: ownLabels,
     openConnect: () => nav.openView("connect:codex", account),
+    ownReach,
+    removeFromWorkspace: undefined,
   };
   const ownGrokPlaces: SuperGrokPlaces = {
     ...grokPlaces,
@@ -528,11 +619,15 @@ export function WorkspaceModelsPageBody({
     openConnect: (id) =>
       nav.openView("connect:supergrok", id ? accountKey("supergrok", id) : account),
     sharePersonal: undefined,
+    ownReach,
+    removeFromWorkspace: undefined,
   };
   const ownClaudePlaces: ClaudePlaces = {
     ...claudePlaces,
     scope: ownLabels,
     sharePersonal: undefined,
+    ownReach,
+    removeFromWorkspace: undefined,
   };
   const ownCodexRows = {
     ...ownCodex,
@@ -698,7 +793,10 @@ export function WorkspaceModelsPageBody({
         ? !grok.unavailable && grok.loading
         : provider === "claude_subscription"
           ? claude.loading
-          : (GATEWAYS as readonly string[]).includes(provider) &&
+          : // A workspace's own OpenAI, Azure OpenAI and endpoint keys always add one.
+            provider !== "openai" &&
+            provider !== "azure_openai" &&
+            (GATEWAYS as readonly string[]).includes(provider) &&
             !gateways[provider as GatewayId].settled;
   // Once a sign-in-again step opens it stays open, even after the account
   // turns active again while its page is still being opened.
@@ -750,6 +848,15 @@ export function WorkspaceModelsPageBody({
         className={FLUSH_DETAIL_PAGE_CLASS}
       >
         <DetailPageHeader title="Claude subscriptions are not enabled" />
+      </DetailPage>
+    );
+  } else if (step?.claudeCodeApi && !claudeCodeApiEnabled) {
+    page = (
+      <DetailPage
+        back={{ label: "Models", onClick: backToList }}
+        className={FLUSH_DETAIL_PAGE_CLASS}
+      >
+        <DetailPageHeader title="Claude Code (API key) is not enabled" />
       </DetailPage>
     );
   } else if (legacyClaude && (legacyPool.loading || legacyPool.loadError || !legacyAccountId)) {
@@ -823,19 +930,26 @@ export function WorkspaceModelsPageBody({
     // Personal workspace and serve them anywhere in the organization.
     page = (
       <ConnectPickerPage
-        target="workspace"
-        title={onlyMe ? "Connect your own subscription" : "Connect provider"}
+        title="Connect provider"
         subtitle={
           personal
             ? "It pays for models in your Personal workspace, so only you use it."
             : onlyMe
-              ? "Only you use it."
-              : `Connect a subscription or an API key for everyone in ${workspaceName}.`
+              ? "A subscription you connect here is yours: only you use it."
+              : `Connect it for everyone in ${workspaceName}.`
         }
-        codexAvailable
-        grok={grok.unavailable ? "hidden" : "available"}
-        claude={claudeEnabled ? "available" : "hidden"}
-        gateways={onlyMe ? undefined : gateways}
+        choices={connectChoices({
+          subscriptions: { grokUnavailable: grok.unavailable, claudeEnabled },
+          claudeCodeApiEnabled,
+          gateway: (id) => {
+            if (id === "openai" || id === "azure_openai")
+              return canConnectWorkspaceKeys ? "available" : API_KEYS_FOR_ADMINS;
+            if (!canManageWorkspaceKeys || !gateways[id].canManageConnection)
+              return API_KEYS_FOR_ADMINS;
+            return gateways[id].connected ? "connected" : "available";
+          },
+          compatible: canConnectWorkspaceKeys ? "available" : API_KEYS_FOR_ADMINS,
+        })}
         backLabel={listLabel}
         onClose={backToList}
         onPick={(provider) => nav.openView(`connect:${provider}`)}
@@ -847,13 +961,20 @@ export function WorkspaceModelsPageBody({
     // workspaces, Personal workspaces included, on the next step.
     page = (
       <ConnectPickerPage
-        target="organization"
         title="Connect provider"
         subtitle={`Connect it once for ${organizationName}, then choose who can use it.`}
-        codexAvailable
-        grok={orgGrok.unavailable ? "not_enabled" : "available"}
-        claude={claudeEnabled ? "available" : "hidden"}
-        gateways={orgGateways}
+        choices={connectChoices({
+          subscriptions: { grokUnavailable: orgGrok.unavailable, claudeEnabled },
+          claudeCodeApiEnabled,
+          gateway: (id) =>
+            orgGateways[id].hidden || !orgGateways[id].canManageConnection
+              ? undefined
+              : orgGateways[id].connected
+                ? "connected"
+                : "available",
+          compatible: orgCompatible.enabled ? "available" : undefined,
+        })}
+        backLabel={listLabel}
         onClose={backToList}
         onPick={(provider) => nav.openView(`connect-org:${provider}`)}
         onOpenConnected={(provider) => nav.openAccount(accountKey("gateway", provider, true))}
@@ -869,7 +990,9 @@ export function WorkspaceModelsPageBody({
     // sign in or paste the key.
     const provider = step.provider;
     const accessKind =
-      provider === "codex" || provider === "supergrok" ? provider : ORGANIZATION_KIND[provider];
+      provider === "codex" || provider === "supergrok" || provider === "openai_compatible"
+        ? provider
+        : ORGANIZATION_KIND[provider];
     const audience: ConnectAudience = audiences[provider] ?? EVERYONE;
     const signingIn =
       provider === "codex"
@@ -881,6 +1004,8 @@ export function WorkspaceModelsPageBody({
             : false;
     const fields = (
       <>
+        {subscriptionProvider(provider) ? subscriptionPlanNote : null}
+        {step.claudeCodeApi ? <ClaudeCodeApiIntro /> : null}
         <ConnectAudienceFields
           organizationName={organizationName}
           here={connectHere}
@@ -894,8 +1019,9 @@ export function WorkspaceModelsPageBody({
       </>
     );
     const blockedReason = audienceBlockedReason(audience);
-    // "All workspaces" changes nothing, so signing an existing account in
-    // again keeps its Available in; "Only selected workspaces" always applies.
+    // The default (all workspaces, Personal ones too) changes nothing, so
+    // signing an existing account in again keeps its Available in; any other
+    // choice always applies.
     const limitAfterConnect = async (connectionId: string | null) => {
       if (!connectionId) return;
       const applied = await applyConnectAudience(
@@ -909,8 +1035,10 @@ export function WorkspaceModelsPageBody({
             ? accountKey(provider, connectionId, true)
             : provider === "claude_subscription"
               ? accountKey("claude", connectionId, true)
-              : accountKey("gateway", provider, true);
-        toast.error("Connected, but it couldn't be limited to those workspaces", {
+              : provider === "openai_compatible"
+                ? accountKey("compatible", connectionId, true)
+                : accountKey("gateway", provider, true);
+        toast.error("Connected, but its Available in couldn't be saved", {
           description: "Every workspace can use it until you change Available in.",
           action: {
             label: "Change Available in",
@@ -919,7 +1047,18 @@ export function WorkspaceModelsPageBody({
         });
       }
     };
-    if (provider === "codex") {
+    if (provider === "openai_compatible") {
+      page = (
+        <CompatibleEndpointConnectPage
+          connect={organizationEndpointConnect(orgCompatible)}
+          onClose={backToList}
+          onConnected={(id) => nav.openAccount(accountKey("compatible", id, true))}
+          fields={fields}
+          blockedReason={blockedReason}
+          afterSave={(id) => limitAfterConnect(id)}
+        />
+      );
+    } else if (provider === "codex") {
       page = (
         <OrgCodexConnectPage
           codex={orgCodex}
@@ -984,6 +1123,12 @@ export function WorkspaceModelsPageBody({
           onClose={back}
           onConnected={(id) => (id ? orgClaudePlaces.openAccount(id) : backToList())}
         />
+      ) : provider === "openai_compatible" ? (
+        <CompatibleEndpointConnectPage
+          connect={organizationEndpointConnect(orgCompatible)}
+          onClose={back}
+          onConnected={(id) => nav.openAccount(accountKey("compatible", id, true))}
+        />
       ) : (
         <ProviderConnectPage
           key={`org:${provider}`}
@@ -1006,20 +1151,61 @@ export function WorkspaceModelsPageBody({
         {workspaceOwnedNote(provider, { workspaceName, personal })}
       </p>
     ) : onlyMe ? (
-      <p className="m-0 text-sm leading-5 text-fg-muted">{OWN_SUBSCRIPTION_NOTE}</p>
+      <p className="m-0 text-sm leading-5 text-fg-muted">{ownSubscriptionNote(workspaceName)}</p>
     ) : // A subscription's admin chooses who uses it below.
     workspaceAdminConnects && provider !== "supergrok" && provider !== "claude_subscription" ? (
       <p className="m-0 text-sm leading-5 text-fg-muted">
         {`It will belong to ${workspaceName}: everyone here can use it. ${workspaceName}'s admins and ${organizationName}'s owners and admins can change or remove it.`}
       </p>
     ) : undefined;
+    // A subscription says what using it needs, above its sign-in.
+    const subscriptionFields =
+      subscriptionPlanNote && subscriptionProvider(provider) ? (
+        <>
+          {subscriptionPlanNote}
+          {note}
+        </>
+      ) : (
+        note
+      );
+    // A workspace's own key is added, not replaced: it opens the list again.
+    const keyConnected = () => {
+      connectionChanged();
+      backToList();
+    };
     page =
-      provider === "codex" ? (
+      (provider === "openai" || provider === "azure_openai" || provider === "openai_compatible") &&
+      !canConnectWorkspaceKeys ? (
+        <DetailPage
+          back={{ label: listLabel, onClick: backToList }}
+          className={FLUSH_DETAIL_PAGE_CLASS}
+        >
+          <DetailPageHeader title={`Only ${workspaceName}'s admins can add API keys`} />
+          <p className="mt-2 text-sm text-fg-muted">
+            {`Ask an admin of ${workspaceName} or of ${organizationName} to connect it.`}
+          </p>
+        </DetailPage>
+      ) : provider === "openai_compatible" ? (
+        <CompatibleEndpointConnectPage
+          connect={workspaceEndpointConnect(client, workspaceId)}
+          onClose={backToList}
+          onConnected={keyConnected}
+          fields={note}
+        />
+      ) : provider === "openai" || provider === "azure_openai" ? (
+        <ProviderConnectPage
+          key={`workspace:${provider}`}
+          state={workspaceKeyConnect[provider]}
+          onClose={backToList}
+          onConnected={keyConnected}
+          fields={note}
+        />
+      ) : provider === "codex" ? (
         <CodexConnectPage
           codex={codex}
           places={codexPlaces}
           onClose={backToList}
-          fields={note}
+          fields={subscriptionFields}
           scope={onlyMe || (key?.provider === "codex" && ownKey) ? "user" : undefined}
         />
       ) : provider === "supergrok" ? (
@@ -1027,7 +1213,7 @@ export function WorkspaceModelsPageBody({
           grok={grok}
           places={grokPlaces}
           onClose={backToList}
-          fields={note}
+          fields={subscriptionFields}
           // Your own in a Personal workspace, as a member, or signing your
           // own in again; a shared workspace's admin chooses.
           scope={
@@ -1047,7 +1233,7 @@ export function WorkspaceModelsPageBody({
           allowPrivate={!personal}
           onClose={account ? () => nav.openAccount(account) : backToList}
           onConnected={(id) => (id ? claudePlaces.openAccount(id) : backToList())}
-          fields={note}
+          fields={subscriptionFields}
         />
       ) : (
         <ProviderConnectPage
@@ -1055,7 +1241,16 @@ export function WorkspaceModelsPageBody({
           state={gateways[provider]}
           onClose={backToList}
           onConnected={() => nav.openAccount(accountKey("gateway", provider))}
-          fields={note}
+          fields={
+            step.claudeCodeApi ? (
+              <>
+                <ClaudeCodeApiIntro />
+                {note}
+              </>
+            ) : (
+              note
+            )
+          }
         />
       );
   } else if (view === "account-rule-locks" && !workspacePage && organizationAdmin) {
@@ -1141,13 +1336,43 @@ export function WorkspaceModelsPageBody({
     if (key.organization) {
       page =
         key.provider === "codex" ? (
-          <OrgCodexAccessPage codex={orgCodex} accountId={key.id} onClose={back} />
+          <OrgCodexAccessPage
+            codex={orgCodex}
+            accountId={key.id}
+            organizationName={organizationName}
+            onClose={back}
+          />
         ) : key.provider === "supergrok" ? (
-          <SuperGrokAccessPage grok={orgGrok} accountId={key.id} client={client} onClose={back} />
+          <SuperGrokAccessPage
+            grok={orgGrok}
+            accountId={key.id}
+            client={client}
+            organizationName={organizationName}
+            onClose={back}
+          />
         ) : key.provider === "claude" ? (
-          <ClaudeAccessPage claude={orgClaude} accountId={key.id} onClose={back} />
+          <ClaudeAccessPage
+            claude={orgClaude}
+            accountId={key.id}
+            organizationName={organizationName}
+            onClose={back}
+          />
+        ) : key.provider === "compatible" ? (
+          <CompatibleEndpointView endpoints={orgCompatible} connectionId={key.id}>
+            {(state) => (
+              <ProviderAccessPage
+                state={state}
+                organizationName={organizationName}
+                onClose={back}
+              />
+            )}
+          </CompatibleEndpointView>
         ) : (
-          <ProviderAccessPage state={orgGateways[key.id as GatewayId]} onClose={back} />
+          <ProviderAccessPage
+            state={orgGateways[key.id as GatewayId]}
+            organizationName={organizationName}
+            onClose={back}
+          />
         );
     } else {
       page =
@@ -1207,11 +1432,37 @@ export function WorkspaceModelsPageBody({
         }
       />
     );
+  } else if (key?.provider === "compatible") {
+    page = (
+      <CompatibleEndpointView endpoints={orgCompatible} connectionId={key.id}>
+        {(state) => (
+          <OrganizationGatewayPage
+            state={state}
+            labels={labels}
+            onBack={backToList}
+            onConnect={() => nav.openView("connect-org:openai_compatible")}
+            onEditAccess={() => nav.openView("model-access", account)}
+          />
+        )}
+      </CompatibleEndpointView>
+    );
   } else if (key?.provider === "gateway") {
     page = key.organization ? (
       <OrganizationGatewayPage
         state={orgGateways[key.id]}
         labels={labels}
+        keys={
+          key.id === "anthropic" &&
+          organizationId &&
+          organizationAdmin &&
+          orgGateways.anthropic.connected ? (
+            <OrganizationAnthropicApiKeys
+              client={client}
+              organizationId={organizationId}
+              canManage={orgGateways.anthropic.canManageConnection}
+            />
+          ) : null
+        }
         footnote={
           organizationAdmin &&
           canManageConnections &&
@@ -1264,6 +1515,7 @@ export function WorkspaceModelsPageBody({
           orgGrok={orgGrok}
           orgClaude={orgClaude}
           orgGateways={orgGateways}
+          orgCompatible={orgCompatible}
           liveCodexUsage={Object.fromEntries(
             codex.accounts
               .filter((candidate) => candidate.source === "organization")
@@ -1280,6 +1532,7 @@ export function WorkspaceModelsPageBody({
     const listedOrgGateways = organizationAdmin
       ? GATEWAYS.filter((id) => providerListed(orgGateways[id]))
       : [];
+    const listedOrgEndpoints = organizationAdmin ? orgCompatible.endpoints : [];
     // People who can't read the organization's keys see the ones that reach
     // this workspace, from the models it can use.
     const readyOrgKeys = organizationAdmin
@@ -1295,8 +1548,8 @@ export function WorkspaceModelsPageBody({
       codexListedCount(codex),
       superGrokListedCount(grok),
       claudeEnabled ? claudeListedCount(claude) : 0,
-      listedGateways.length,
-      listedOrgGateways.length,
+      listedGateways.length + workspaceKeys.keys.length,
+      listedOrgGateways.length + listedOrgEndpoints.length,
       readyOrgKeys.length,
       // Your own subscriptions, kept in your Personal workspace.
       ownWorkspaceId
@@ -1317,6 +1570,7 @@ export function WorkspaceModelsPageBody({
           (!ownGrok.unavailable && ownGrok.loading) ||
           (claudeEnabled && ownClaude.loading))) ||
       (!organizationAdmin && catalog.loading) ||
+      workspaceKeys.loading ||
       GATEWAYS.some((id) => !gateways[id].hidden && !gateways[id].settled);
     // Owners and admins add accounts for everyone; others their own (see memberConnects).
     const canConnect = organizationAdmin || memberConnects;
@@ -1330,7 +1584,6 @@ export function WorkspaceModelsPageBody({
             workspaceName={personal ? "your Personal workspace" : workspaceName}
             defaultRules={accountRules.overview?.organization.values}
             accountRules={workspaceAccountRules}
-            organizationId={organizationId}
             personal={personal}
             organizationName={organizationName}
             revision={revision}
@@ -1405,6 +1658,22 @@ export function WorkspaceModelsPageBody({
                     onOpen={() => nav.openAccount(accountKey("gateway", id, true))}
                   />
                 ))}
+                {listedOrgEndpoints.map((endpoint) => (
+                  <CompatibleEndpointView
+                    key={`org:compatible:${endpoint.id}`}
+                    endpoints={orgCompatible}
+                    connectionId={endpoint.id}
+                  >
+                    {(state) => (
+                      <OrganizationGatewayRow
+                        state={state}
+                        labels={labels}
+                        workspace={here}
+                        onOpen={() => nav.openAccount(accountKey("compatible", endpoint.id, true))}
+                      />
+                    )}
+                  </CompatibleEndpointView>
+                ))}
                 {readyOrgKeys.map((id) => (
                   <ListRow
                     key={`org:${id}`}
@@ -1425,30 +1694,25 @@ export function WorkspaceModelsPageBody({
                     onOpen={() => nav.openAccount(accountKey("gateway", id))}
                   />
                 ))}
+                <WorkspaceModelKeyRows
+                  client={client}
+                  workspaceId={workspaceId}
+                  keys={workspaceKeys.keys}
+                  scope={labels.workspace}
+                  canManage={canConnectWorkspaceKeys}
+                  onChange={connectionChanged}
+                />
               </RowList>
             }
             providerSections={
               <>
                 {workspacePage ? (
                   <Section
-                    title="OpenAI and Azure OpenAI"
-                    description="Use your own API key for models in this workspace."
-                  >
-                    <DirectModelProviderConnections
-                      key={workspaceId}
-                      workspaceId={workspaceId}
-                      canManage={canManageConnections && organizationAdmin}
-                      onConnectionChange={connectionChanged}
-                    />
-                  </Section>
-                ) : null}
-                {workspacePage ? (
-                  <Section
                     title="Voice"
                     description={
                       personal
-                        ? "Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
-                        : `How each voice model sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
+                        ? "Voice models are only used in voice chat. Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
+                        : `Voice models are only used in voice chat. Choose how each one sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
                     }
                   >
                     <ElevenLabsVoiceConnection
@@ -1470,6 +1734,10 @@ export function WorkspaceModelsPageBody({
                   <Section title="Codex">
                     <CodexSettingRows
                       codex={codex}
+                      // A Personal workspace's settings are its owner's, as the server says.
+                      canChangeSettings={
+                        personal ? workspaceAccountRules.settings?.canEdit === true : undefined
+                      }
                       showRotation={Boolean(
                         workspaceAccountRules.settings &&
                         !workspaceAccountRules.settings.values.rotation.codex,
@@ -1530,22 +1798,15 @@ export function WorkspaceModelsPageBody({
   );
 }
 
-/** A Codex account's weekly usage, as a workspace that uses it reads it. */
+/** A Codex account's reported usage windows, as a workspace that uses it reads them. */
 function codexUsageReadout(
   codex: ReturnType<typeof useCodexSubscriptions>,
   accountId: string,
 ): ReactNode {
   const live = codex.usageMap[accountId];
   if (!live?.usage) return null;
-  const readings = codexUsageReadings(live.usage, codex.now);
-  const weekly = readings[0]!;
-  return weekly.percent === null ? null : (
-    <UsageReadout
-      percent={weekly.percent}
-      window="this week"
-      resets={usageResets(readings, weekly.label)}
-    />
-  );
+  const windows = codexUsageWindows(live.usage, codex.now);
+  return windows.length === 0 ? null : <SubscriptionUsageCell windows={windows} now={codex.now} />;
 }
 
 function modelCount(count: number): string {
@@ -1587,6 +1848,7 @@ function OrganizationGatewayRow({
 function OrganizationGatewayPage({
   state,
   labels,
+  keys,
   footnote,
   onBack,
   onConnect,
@@ -1594,6 +1856,8 @@ function OrganizationGatewayPage({
 }: {
   state: ProviderConnection;
   labels: ModelsScopeLabels;
+  /** The organization Anthropic API connection's several API keys. */
+  keys?: ReactNode;
   footnote?: ReactNode;
   onBack: () => void;
   onConnect: () => void;
@@ -1610,6 +1874,7 @@ function OrganizationGatewayPage({
       onBack={onBack}
       onConnect={onConnect}
       onEditAccess={onEditAccess}
+      keys={state.connected ? keys : null}
       footnote={state.connected ? footnote : null}
     />
   );
@@ -1645,9 +1910,10 @@ export function payerPhrase(
   }
 }
 
-/** Where a person's own subscription pays, connected from a shared workspace. */
-const OWN_SUBSCRIPTION_NOTE =
-  "It will be yours: it pays for your work in your Personal workspace and in chats you keep to yourself. Nobody else can use it.";
+/** Where a person's own subscription pays, connected from a shared workspace (D-53). */
+function ownSubscriptionNote(workspaceName: string): string {
+  return `It will be yours. It pays for your Personal workspace and for the messages you send in ${workspaceName}, where it starts turned on. Nobody else can use it.`;
+}
 
 /** What an account owned by this workspace is, on its connect step, for owners and admins. */
 function workspaceOwnedNote(
@@ -1656,15 +1922,19 @@ function workspaceOwnedNote(
 ): string {
   const here = where.personal ? "your Personal workspace" : where.workspaceName;
   if (provider === "codex") {
-    return `This account will belong to ${here} only. Use it for Codex Apps or to redeem usage limit resets. To share an account with other workspaces, connect it from Connect provider.`;
+    return where.personal
+      ? `This account will belong to ${here} only. Use it for Codex Apps or to redeem usage limit resets.`
+      : `This account will belong to ${here}. Use it for Codex Apps or to redeem usage limit resets. ${here}'s admins can also share it with other workspaces they manage.`;
   }
   if (where.personal && provider !== "supergrok" && provider !== "claude_subscription") {
     return "This key will belong to your Personal workspace, so only you use it.";
   }
-  if (where.personal && provider === "supergrok") {
-    return "This account will be yours: it pays for your work in your Personal workspace and in chats you keep to yourself.";
+  if (where.personal && (provider === "supergrok" || provider === "claude_subscription")) {
+    return "This account will be yours: it pays for your work in your Personal workspace, and for your own messages in other workspaces where you turn it on.";
   }
-  return `This ${provider === "supergrok" || provider === "claude_subscription" ? "account" : "key"} will belong to ${here} only, for a team that pays with its own. To share one with other workspaces, connect it from Connect provider.`;
+  if (provider === "supergrok" || provider === "claude_subscription")
+    return `This account will belong to ${here}, for a team that pays with its own. ${here}'s admins can also share it with other workspaces they manage.`;
+  return `This key will belong to ${here} only, for a team that pays with its own. To share one with other workspaces, connect it from Connect provider.`;
 }
 
 /** On an organization key's page: when a key owned by this workspace is the right tool. */
@@ -1707,7 +1977,6 @@ function ModelsList({
   workspaceName,
   defaultRules,
   accountRules,
-  organizationId,
   personal,
   organizationName,
   revision,
@@ -1729,8 +1998,7 @@ function ModelsList({
   /** The default subscription rules, when this person can read them. */
   defaultRules?: ModelAccountSettingValues | undefined;
   accountRules: WorkspaceModelAccountSettingsState;
-  organizationId: string | undefined;
-  /** A Personal workspace follows the organization's account rules and has none of its own. */
+  /** A Personal workspace: its account rules show only to its owner, who can change them. */
   personal: boolean;
   /** The organization whose defaults this workspace follows until it changes them. */
   organizationName: string;
@@ -1805,7 +2073,7 @@ function ModelsList({
         onEditAllowed={onEditAllowed}
         onEditCompaction={onEditCompaction}
       />
-      {personal ? null : (
+      {personal && accountRules.settings?.canEdit !== true ? null : (
         <WorkspaceAccountRulesSection
           organizationName={organizationName}
           workspaceName={workspaceName}
@@ -1813,13 +2081,6 @@ function ModelsList({
           state={accountRules}
         />
       )}
-      <PersonalFallbackPreference
-        organizationId={organizationId}
-        allowed={
-          accountRules.settings?.values.personalConnectionsAllowed === true &&
-          accountRules.settings.values.personalFallbackAllowed
-        }
-      />
       {providerSections}
     </SectionStack>
   );
@@ -1883,103 +2144,155 @@ function WorkspaceDefaultsSection({
 type ConnectChoice =
   | "anthropic"
   | "claude_subscription"
+  | "claude_code_api"
   | "codex"
   | "supergrok"
   | "vercel"
   | "openrouter"
   | "opper"
   | "openai"
-  | "azure_openai";
+  | "azure_openai"
+  | "openai_compatible";
+
+/** Providers people connect with their own subscription, which needs a paid plan to use. */
+function subscriptionProvider(provider: string): boolean {
+  return provider === "codex" || provider === "supergrok" || provider === "claude_subscription";
+}
+
+/** API keys at a shared workspace are a setting, so its admins add them. */
+const API_KEYS_FOR_ADMINS: ConnectChoiceState = { unavailable: "Only admins can add API keys" };
+
+/** Connect provider's choices: the same providers for every page and viewer. */
+function connectChoices({
+  subscriptions,
+  claudeCodeApiEnabled,
+  gateway,
+  compatible,
+}: {
+  subscriptions: { grokUnavailable: boolean; claudeEnabled: boolean };
+  /** The "Claude Code (API key)" row is offered (a deployment flag). */
+  claudeCodeApiEnabled: boolean;
+  gateway: (id: GatewayId) => ConnectChoiceState | undefined;
+  compatible: ConnectChoiceState | undefined;
+}): Partial<Record<ConnectChoice, ConnectChoiceState>> {
+  const choices: Partial<Record<ConnectChoice, ConnectChoiceState>> = {
+    codex: "available",
+    supergrok: subscriptions.grokUnavailable
+      ? { unavailable: "Not enabled on this server" }
+      : "available",
+  };
+  if (subscriptions.claudeEnabled) choices.claude_subscription = "available";
+  // The same Anthropic API-key connection as the Anthropic row, so it is
+  // available, connected or unavailable exactly when that row is.
+  const claudeCodeApi = claudeCodeApiEnabled ? gateway("anthropic") : undefined;
+  if (claudeCodeApi) choices.claude_code_api = claudeCodeApi;
+  for (const id of GATEWAYS) {
+    const state = gateway(id);
+    if (state) choices[id] = state;
+  }
+  if (compatible) choices.openai_compatible = compatible;
+  return choices;
+}
+
+/** What a viewer can do with one provider in Connect provider. */
+export type ConnectChoiceState =
+  | "available"
+  /** Already connected: its row opens its page. */
+  | "connected"
+  /** The row stays, disabled, saying why. */
+  | { unavailable: string };
 
 /**
- * Connect account: every provider as a row (logo, name, how you pay). A row
- * opens that provider's own connect step; a provider that is already
- * connected opens its page instead. A provider this server has turned off
- * stays in the list, disabled, so people know it exists.
+ * Every provider people connect, in one order and with one wording, on the
+ * organization's Models page and on a workspace's. Subscriptions first, then
+ * the cloud and API keys, then any OpenAI-compatible endpoint.
+ */
+const CONNECT_CHOICES: readonly {
+  id: ConnectChoice;
+  title: string;
+  summary: string;
+  note?: string;
+}[] = [
+  { id: "codex", title: "Codex", summary: providerPaymentSummary("codex", "Codex") },
+  { id: "claude_subscription", title: "Claude subscription", summary: "Pay with your Claude plan" },
+  {
+    id: "claude_code_api",
+    title: "Claude Code (API key)",
+    summary: "Use the API credits your Claude plan includes",
+    note: "Max and Team plans",
+  },
+  {
+    id: "supergrok",
+    title: "SuperGrok",
+    summary: providerPaymentSummary("supergrok", "SuperGrok"),
+  },
+  ...(["azure_openai", "openai", "anthropic", "openrouter", "vercel", "opper"] as const).map(
+    (id) => {
+      const title = ORGANIZATION_PROVIDER_META[ORGANIZATION_KIND[id]].title;
+      return { id, title, summary: providerPaymentSummary(id, title) };
+    },
+  ),
+  {
+    id: "openai_compatible",
+    title: COMPATIBLE_ENDPOINT_CHOICE.title,
+    summary: COMPATIBLE_ENDPOINT_CHOICE.summary,
+  },
+];
+
+/** Providers whose connected row opens their page instead of a new connect step. */
+const OPENS_WHEN_CONNECTED: ReadonlySet<ConnectChoice> = new Set([
+  "vercel",
+  "openrouter",
+  "opper",
+  "openai",
+  "azure_openai",
+  "anthropic",
+  "claude_subscription",
+  "claude_code_api",
+]);
+
+/**
+ * Connect provider: every provider as a row (logo, name, how you pay), the
+ * same list wherever it is opened. A row opens that provider's own connect
+ * step; a provider that is already connected opens its page instead. A
+ * provider the viewer can't connect here stays in the list, disabled, with the
+ * reason, so people know it exists; one missing from `choices` isn't offered.
  */
 export function ConnectPickerPage({
   title,
   subtitle,
-  codexAvailable,
+  choices,
   codexNote,
-  grok,
-  claude = "hidden",
-  gateways,
   backLabel = "Models",
   onClose,
   onPick,
   onOpenConnected,
 }: {
-  /** Who what's connected is for: everyone in the organization, or this workspace. */
-  target: "organization" | "workspace";
   title: string;
   subtitle: string;
-  codexAvailable: boolean;
+  /** What the viewer can do with each provider; a missing one isn't listed. */
+  choices: Partial<Record<ConnectChoice, ConnectChoiceState>>;
   /** A second fact on the Codex row: what connecting it here changes. */
   codexNote?: string | undefined;
-  /**
-   * "not_enabled": this server has SuperGrok off. "not_in_personal": a Personal
-   * workspace can't hold its own SuperGrok account (an owner or admin can
-   * connect one for Personal workspaces). "hidden": the viewer can't connect it.
-   */
-  grok: "available" | "not_enabled" | "not_in_personal" | "hidden";
-  claude?: "available" | "hidden";
-  gateways?: Partial<Record<GatewayId, ProviderConnection>> | undefined;
   backLabel?: string;
   onClose: () => void;
   onPick: (provider: ConnectChoice) => void;
   /** Opens a provider that is already connected. */
   onOpenConnected?: ((provider: GatewayId) => void) | undefined;
 }) {
-  const choices: ProviderConnectChoice[] = [
-    ...(codexAvailable
-      ? [
-          {
-            id: "codex" as const,
-            title: "Codex",
-            summary: providerPaymentSummary("codex", "Codex"),
-            note: codexNote,
-          },
-        ]
-      : []),
-    ...(grok !== "hidden"
-      ? [
-          {
-            id: "supergrok" as const,
-            title: "SuperGrok",
-            summary: providerPaymentSummary("supergrok", "SuperGrok"),
-            unavailable:
-              grok === "not_enabled"
-                ? "Not enabled on this server"
-                : grok === "not_in_personal"
-                  ? "Only owners and admins can add it for Personal workspaces"
-                  : undefined,
-          },
-        ]
-      : []),
-    ...(claude === "available"
-      ? [
-          {
-            id: "claude_subscription" as const,
-            title: "Claude subscription",
-            summary: "Pay with your Claude plan",
-          },
-        ]
-      : []),
-    ...(gateways
-      ? GATEWAYS.filter((id) => gateways[id]?.canManageConnection && !gateways[id]?.hidden).map(
-          (id) => ({
-            id,
-            title: gateways[id]!.config.title,
-            summary:
-              id === "anthropic" || id === "claude_subscription"
-                ? gateways[id]!.config.summary
-                : providerPaymentSummary(id, gateways[id]!.config.title),
-            connected: gateways[id]!.connected,
-          }),
-        )
-      : []),
-  ];
+  const rows: ProviderConnectChoice[] = CONNECT_CHOICES.flatMap((choice) => {
+    const state = choices[choice.id];
+    if (!state) return [];
+    return [
+      {
+        ...choice,
+        ...(choice.id === "codex" && codexNote ? { note: codexNote } : {}),
+        ...(choice.id === "openai_compatible" ? { note: COMPATIBLE_ENDPOINT_CHOICE.note } : {}),
+        connected: state === "connected",
+        unavailable: typeof state === "object" ? state.unavailable : undefined,
+      },
+    ];
+  });
   return (
     <DetailPage
       back={{ label: backLabel, onClick: onClose }}
@@ -1992,7 +2305,7 @@ export function ConnectPickerPage({
         meta={<p className="m-0 text-sm text-fg-muted">{subtitle}</p>}
       />
       <div className="mt-6 min-w-0">
-        {choices.length === 0 ? (
+        {rows.length === 0 ? (
           <EmptyState
             variant="inline"
             title="Nothing to connect."
@@ -2000,17 +2313,13 @@ export function ConnectPickerPage({
           />
         ) : (
           <ProviderConnectList
-            choices={choices}
+            choices={rows}
             onOpen={(choice) =>
-              choice.connected &&
-              (choice.id === "vercel" ||
-                choice.id === "openrouter" ||
-                choice.id === "opper" ||
-                choice.id === "openai" ||
-                choice.id === "azure_openai" ||
-                choice.id === "anthropic" ||
-                choice.id === "claude_subscription")
-                ? onOpenConnected?.(choice.id)
+              choice.connected && OPENS_WHEN_CONNECTED.has(choice.id as ConnectChoice)
+                ? // Claude Code (API key) is the Anthropic connection.
+                  onOpenConnected?.(
+                    (choice.id === "claude_code_api" ? "anthropic" : choice.id) as GatewayId,
+                  )
                 : onPick(choice.id as ConnectChoice)
             }
           />

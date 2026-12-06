@@ -14,7 +14,7 @@ beforeEach(() => {
 const docs = "https://docs.example.test/";
 
 describe("rail footer account menu", () => {
-  test("is identity, Appearance, Help & feedback, Desktop app, Excel add-in, then the account action", async () => {
+  test("is identity, Appearance, Simplified interface, Customize sidebar, Help & feedback, Desktop app, Excel add-in, then the account action", async () => {
     const unmount = await renderOpenAccountMenu({
       managed: false,
       analytics: true,
@@ -23,14 +23,16 @@ describe("rail footer account menu", () => {
     try {
       const sequence = menuSequence();
       expectNoAdjacentSeparators(sequence);
-      expect(sequence).toHaveLength(8);
+      expect(sequence).toHaveLength(10);
       expect(sequence[1]).toBe("|");
       expect(sequence[2]).toContain("Appearance");
-      expect(sequence[3]).toContain("Help & feedback");
-      expect(sequence[4]).toContain("Desktop app");
-      expect(sequence[5]).toContain("Excel add-in");
-      expect(sequence[6]).toBe("|");
-      expect(sequence[7]).toContain("access");
+      expect(sequence[3]).toContain("Simplified interface");
+      expect(sequence[4]).toContain("Customize sidebar");
+      expect(sequence[5]).toContain("Help & feedback");
+      expect(sequence[6]).toContain("Desktop app");
+      expect(sequence[7]).toContain("Excel add-in");
+      expect(sequence[8]).toBe("|");
+      expect(sequence[9]).toContain("access");
     } finally {
       await unmount();
     }
@@ -53,7 +55,7 @@ describe("rail footer account menu", () => {
     }
   });
 
-  test("lists Invitations, with its own separator, only while some are pending", async () => {
+  test("lists Invitations only while some are pending, with My things in the account group", async () => {
     const pendingUnmount = await renderOpenAccountMenu({
       managed: true,
       analytics: false,
@@ -64,7 +66,8 @@ describe("rail footer account menu", () => {
       const sequence = menuSequence();
       expectNoAdjacentSeparators(sequence);
       expect(sequence[2]).toBe("Invitations2");
-      expect(sequence[3]).toBe("|");
+      expect(sequence[3]).toBe("My things");
+      expect(sequence[4]).toBe("|");
     } finally {
       await pendingUnmount();
     }
@@ -78,9 +81,41 @@ describe("rail footer account menu", () => {
       const sequence = menuSequence();
       expectNoAdjacentSeparators(sequence);
       expect(sequence.join("|")).not.toContain("Invitations");
-      expect(sequence[2]).toContain("Appearance");
+      expect(sequence[2]).toBe("My things");
+      expect(sequence[3]).toBe("|");
+      expect(sequence[4]).toContain("Appearance");
     } finally {
       await idleUnmount();
+    }
+  });
+
+  test("lists Billing and receipts after My things only for people who can see billing", async () => {
+    const ownerUnmount = await renderOpenAccountMenu({
+      managed: true,
+      analytics: false,
+      documentationUrl: docs,
+      canReadBilling: true,
+    });
+    try {
+      const sequence = menuSequence();
+      expectNoAdjacentSeparators(sequence);
+      expect(sequence[2]).toBe("My things");
+      expect(sequence[3]).toBe("Billing and receipts");
+      expect(sequence[4]).toBe("Opengeni Console");
+      expect(sequence[5]).toBe("|");
+    } finally {
+      await ownerUnmount();
+    }
+    document.body.replaceChildren();
+    const memberUnmount = await renderOpenAccountMenu({
+      managed: true,
+      analytics: false,
+      documentationUrl: docs,
+    });
+    try {
+      expect(menuSequence().join("|")).not.toContain("Billing");
+    } finally {
+      await memberUnmount();
     }
   });
 

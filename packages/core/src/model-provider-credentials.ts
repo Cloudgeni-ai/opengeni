@@ -4,6 +4,7 @@ import {
   claudeProviderId,
   withClaudeConnectionCatalog,
   withClaudeConnectionCredential,
+  withOrganizationAnthropicApiKeys,
   withDirectModelProviders,
   type Settings,
   WORKSPACE_GATEWAY_MODEL_ID_PREFIX,
@@ -25,12 +26,14 @@ import {
   withOrganizationDirectCatalogProvider,
   withOrganizationDirectCredential,
   withOrganizationAzureOpenAIEntraCredential,
+  withOrganizationCompatibleProviders,
   withOrganizationOpperCatalogProvider,
   withOrganizationOpperCredential,
   withWorkspaceOpperCatalogProvider,
   withWorkspaceOpperCredential,
   withXaiSubscriptionCatalogProvider,
 } from "@opengeni/config";
+import { retainedClaudeUpstreamModelId } from "./model-catalog";
 import {
   getWorkspaceGatewayCustomModelForExecution,
   getWorkspaceOpenRouterCustomModelForExecution,
@@ -44,6 +47,7 @@ import {
   listOrganizationModelProviderCustomModelsForWorkspace,
   getOrganizationModelProviderCustomModelForExecution,
   loadOrganizationModelProviderApiKey,
+  loadOrganizationAnthropicApiKeysForExecution,
   loadOrganizationModelProviderCredential,
   getOrganizationModelProviderCatalogForWorkspace,
   listWorkspaceProviderCustomModels,
@@ -52,6 +56,8 @@ import {
   type Database,
   isWorkspaceEuOnly,
   loadModelProviderExecutionInputs,
+  decryptOrganizationCompatibleEndpointKeys,
+  listOrganizationCompatibleEndpointsForWorkspace,
   type ModelProviderExecutionInputs,
 } from "@opengeni/db";
 
@@ -274,9 +280,12 @@ export async function settingsWithOrganizationProviderCredentials(
         workspaceId,
         providerKind,
       }));
-    const upstreamModelId = retainedProductModelId?.startsWith(prefix)
-      ? retainedProductModelId.slice(prefix.length)
-      : null;
+    const upstreamModelId =
+      providerKind === "claude_subscription"
+        ? retainedClaudeUpstreamModelId(retainedProductModelId, providerKind, "organization")
+        : retainedProductModelId?.startsWith(prefix)
+          ? retainedProductModelId.slice(prefix.length)
+          : null;
     const retained = upstreamModelId
       ? await getOrganizationModelProviderCustomModelForExecution(db, {
           accountId,
@@ -375,6 +384,20 @@ export async function settingsWithOrganizationProviderCredentials(
       models,
     });
   }
+  // The organization's own OpenAI-compatible endpoints this workspace can
+  // use, each with its own decrypted key (none without an encryption key).
+  result = withOrganizationCompatibleProviders(
+    result,
+    decryptOrganizationCompatibleEndpointKeys(
+      settings,
+      prepared?.organizationCompatibleEndpoints ??
+        (await listOrganizationCompatibleEndpointsForWorkspace(db, {
+          accountId,
+          workspaceId,
+          includeCredentials: environmentsEncryptionKeyBytes(settings) !== null,
+        })),
+    ),
+  );
   for (const kind of CLAUDE_CONNECTION_KINDS) {
     if (kind === "claude_subscription" && !settings.claudeSubscriptionEnabled) continue;
     const models = await buildModels(kind, claudeProviderId(kind) + "/");
@@ -392,8 +415,21 @@ export async function settingsWithOrganizationProviderCredentials(
             },
             prepared,
           );
-    if (credential)
+    if (credential) {
       result = withClaudeConnectionCredential(result, kind, credential, "organization", undefined);
+      // An Anthropic API connection with several keys: each session keeps
+      // one of them. Claude subscription providers never get these keys.
+      const apiKeys =
+        kind === "anthropic"
+          ? await loadOrganizationAnthropicApiKeysForExecution(
+              db,
+              settings,
+              { accountId, workspaceId },
+              prepared,
+            )
+          : null;
+      if (apiKeys) result = withOrganizationAnthropicApiKeys(result, apiKeys);
+    }
     const workspaceModels = prepared
       ? [...prepared.workspaceModels[kind]]
       : await listWorkspaceProviderCustomModels(db, {
@@ -401,16 +437,18 @@ export async function settingsWithOrganizationProviderCredentials(
           workspaceId,
           providerKind: kind,
         });
-    const workspacePrefix = claudeProviderId(kind, "workspace") + "/";
-    const workspaceModelId = retainedProductModelId?.startsWith(workspacePrefix)
-      ? retainedProductModelId
-      : null;
-    if (workspaceModelId) {
+    const workspaceUpstreamModelId = retainedClaudeUpstreamModelId(
+      retainedProductModelId,
+      kind,
+      "workspace",
+    );
+    const workspaceModelId = workspaceUpstreamModelId === null ? null : retainedProductModelId!;
+    if (workspaceUpstreamModelId !== null) {
       const retained = await getWorkspaceProviderCustomModelForExecution(db, {
         accountId,
         workspaceId,
         providerKind: kind,
-        upstreamModelId: workspaceModelId.slice(workspacePrefix.length),
+        upstreamModelId: workspaceUpstreamModelId,
       });
       if (retained && !workspaceModels.some((model) => model.id === retained.id))
         workspaceModels.push(retained);
@@ -481,6 +519,14 @@ export async function settingsWithModelProviderCredentials(
     settings: Settings;
     productModelId: string | null | undefined;
     codexSubscriptionActive: boolean;
+    /**
+     * This attempt's provider inputs, read by the caller alongside its other
+     * reads. Used only when read for the same account, workspace, subscription
+     * and credential settings this overlay derives; otherwise (or when that
+     * read failed) they are read here.
+     */
+    preparedInputs?: Promise<ModelProviderExecutionInputs>;
+    recheckExhaustedAnthropicKeys?: boolean;
   },
 ): Promise<Settings> {
   const { accountId, workspaceId, productModelId } = input;
@@ -493,12 +539,27 @@ export async function settingsWithModelProviderCredentials(
   const xaiSettings = codexSettings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionProvider(codexSettings)
     : codexSettings;
-  const prepared = await loadModelProviderExecutionInputs(db, {
-    accountId,
-    workspaceId,
+  const inputs = {
     claudeSubscriptionEnabled: xaiSettings.claudeSubscriptionEnabled,
     loadOrganizationCredentials: environmentsEncryptionKeyBytes(xaiSettings) !== null,
-  });
+    ...(input.recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
+  };
+  const early = input.preparedInputs
+    ? await input.preparedInputs.then(
+        (read) =>
+          read.accountId === accountId &&
+          read.workspaceId === workspaceId &&
+          read.claudeSubscriptionEnabled === inputs.claudeSubscriptionEnabled &&
+          read.loadOrganizationCredentials === inputs.loadOrganizationCredentials &&
+          (read.recheckExhaustedAnthropicKeys ?? false) ===
+            (inputs.recheckExhaustedAnthropicKeys ?? false)
+            ? read
+            : null,
+        () => null,
+      )
+    : null;
+  const prepared =
+    early ?? (await loadModelProviderExecutionInputs(db, { accountId, workspaceId, ...inputs }));
   // EU-only inference (`settingsWithInferenceResidency`, read in the same
   // transaction as the rest): set before any overlay that resolves a route.
   const residencySettings = withInferenceResidencyRequirement(xaiSettings, prepared.euOnly);

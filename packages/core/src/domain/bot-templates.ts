@@ -1,36 +1,60 @@
 import {
+  AGENTS_PER_WORKSPACE_MAX,
   SessionAvatar,
+  slackAgentNameKey,
+  slackAgentNameProblem,
+  slackAgentNameProblemText,
   type BotTemplateVisibility,
   type ParsedCreateBotTemplateRequest,
   type ParsedUpdateBotTemplateRequest,
   type WorkspaceBotTemplate,
 } from "@opengeni/contracts";
 import {
-  BotTemplateLimitError,
-  createBotTemplate,
-  deleteBotTemplate,
-  getBotTemplate,
-  listBotTemplates,
-  updateBotTemplate,
-  type BotTemplateRecord,
+  AgentEditRefusedError,
+  AgentLimitError,
+  AgentPrivateOwnerError,
+  createAgent,
+  deleteAgent,
+  getAgent,
+  getWorkspace,
+  listAgents,
+  listAgentSlackInstalls,
+  updateAgent,
+  type AgentRecord,
   type Database,
 } from "@opengeni/db";
 import type { AccessGrant } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { hasPermission } from "../access";
+import {
+  agentEditableBy,
+  agentManageableBy,
+  agentViewerCanMakePrivate,
+  agentVisibleTo,
+} from "./agents";
 import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
 
 /**
- * Bot templates saved in a workspace. A shared one is for everyone in the
- * workspace to start bots from; whoever saved it, an admin, or a
- * workspace-level caller may change or delete it. An Only me one exists only
- * for whoever saved it, like an Only me chat: nobody else reads, finds or
- * changes it. The server stores templates and never starts a chat from one:
- * the client opens a new chat with the template's setup instructions as its
- * first message and gives it the template's name, description and avatar.
+ * Bot templates: the compatibility view of agents (docs/agents.md) for the
+ * `/bot-templates` endpoints and the `bot_template_save` tool. Every agent the
+ * reader can use is a template; its setup instructions are the agent's First
+ * message. Saving one makes an agent with that First message and no
+ * Instructions.
+ *
+ * Who may change one follows the agents rule: whoever made it, an admin, a
+ * workspace-level caller, or anyone in the workspace when its "Who can edit"
+ * is everyone; who can use it, and deleting it, stay with the first three.
+ * An Only me one exists only for its owner. The server
+ * never starts a chat from one: the client opens a new chat with the setup
+ * instructions as its first message.
  */
 
-export type BotTemplateViewer = { subjectId: string | null; admin: boolean };
+/**
+ * Who reads a template: the person (null for a service), whether they
+ * administer the workspace, and whether they may start chats there, which is
+ * what saving and changing templates needs.
+ */
+export type BotTemplateViewer = { subjectId: string | null; admin: boolean; contributor: boolean };
 
 /** The person a grant reads templates as (or the person an agent acts for). */
 export async function botTemplateViewerForGrant(
@@ -40,43 +64,54 @@ export async function botTemplateViewerForGrant(
   return {
     subjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
     admin: hasPermission(grant.permissions, "workspace:admin", grant.permissionMode),
+    contributor: hasPermission(grant.permissions, "sessions:create", grant.permissionMode),
   };
 }
 
+/** A template's access for the viewer: `manage` when they may change it. */
 export function botTemplateAccess(
   viewer: BotTemplateViewer,
-  template: Pick<BotTemplateRecord, "createdBySubjectId">,
+  agent: Pick<AgentRecord, "createdBySubjectId" | "ownerSubjectId" | "visibility"> & {
+    editAccess?: AgentRecord["editAccess"];
+  },
 ): "manage" | "use" {
-  if (viewer.admin || viewer.subjectId === null) return "manage";
-  return template.createdBySubjectId !== null && template.createdBySubjectId === viewer.subjectId
-    ? "manage"
-    : "use";
+  return agentEditableBy(viewer, agent) ? "manage" : "use";
 }
 
-function forViewer(viewer: BotTemplateViewer, template: BotTemplateRecord): WorkspaceBotTemplate {
-  const avatar = SessionAvatar.safeParse(template.avatar);
+/** Whether the viewer may make the template Only me. */
+export function botTemplateViewerCanMakePrivate(
+  viewer: BotTemplateViewer,
+  agent: Pick<AgentRecord, "createdBySubjectId" | "ownerSubjectId" | "visibility">,
+): boolean {
+  return agentViewerCanMakePrivate(viewer, agent);
+}
+
+function forViewer(viewer: BotTemplateViewer, agent: AgentRecord): WorkspaceBotTemplate {
+  const avatar = SessionAvatar.safeParse(agent.avatar);
   return {
-    id: template.id,
-    workspaceId: template.workspaceId,
-    name: template.name,
-    description: template.description,
+    id: agent.id,
+    workspaceId: agent.workspaceId,
+    name: agent.name,
+    description: agent.description,
     avatar: avatar.success ? avatar.data : null,
-    setupInstructions: template.setupInstructions,
-    visibility: template.visibility,
-    sourceSessionId: template.sourceSessionId,
-    createdBySubjectId: template.createdBySubjectId,
-    viewerAccess: botTemplateAccess(viewer, template),
-    createdAt: template.createdAt.toISOString(),
-    updatedAt: template.updatedAt.toISOString(),
+    // Agents have one text now: a template's setup text is its Instructions.
+    setupInstructions: agent.content?.instructions ?? "",
+    visibility: agent.visibility,
+    sourceSessionId: agent.sourceSessionId,
+    // An Only me template belongs to whoever saved it.
+    createdBySubjectId:
+      agent.visibility === "private" ? agent.ownerSubjectId : agent.createdBySubjectId,
+    viewerAccess: botTemplateAccess(viewer, agent),
+    viewerCanMakePrivate: botTemplateViewerCanMakePrivate(viewer, agent),
+    createdAt: agent.createdAt.toISOString(),
+    updatedAt: agent.updatedAt.toISOString(),
   };
 }
 
-/** Whether the viewer may see the template at all. */
-function visibleTo(viewer: BotTemplateViewer, template: BotTemplateRecord): boolean {
-  return (
-    template.visibility === "workspace" ||
-    (viewer.subjectId !== null && template.createdBySubjectId === viewer.subjectId)
-  );
+async function homeOf(db: Database, workspaceId: string) {
+  const workspace = await getWorkspace(db, workspaceId);
+  if (!workspace) throw new HTTPException(404, { message: "bot template not found" });
+  return { accountId: workspace.accountId, workspaceId };
 }
 
 async function requireTemplate(
@@ -84,12 +119,13 @@ async function requireTemplate(
   workspaceId: string,
   templateId: string,
   viewer: BotTemplateViewer,
-): Promise<BotTemplateRecord> {
-  const template = await getBotTemplate(db, workspaceId, templateId);
-  if (!template || !visibleTo(viewer, template)) {
+): Promise<{ home: { accountId: string; workspaceId: string }; agent: AgentRecord }> {
+  const home = await homeOf(db, workspaceId);
+  const agent = await getAgent(db, home, templateId);
+  if (!agent || !agentVisibleTo(viewer, agent)) {
     throw new HTTPException(404, { message: "bot template not found" });
   }
-  return template;
+  return { home, agent };
 }
 
 function requireOwnerForPrivate(
@@ -104,12 +140,26 @@ function requireOwnerForPrivate(
   }
 }
 
-function requireManage(viewer: BotTemplateViewer, template: BotTemplateRecord): void {
-  if (botTemplateAccess(viewer, template) !== "manage") {
-    throw new HTTPException(403, {
-      message: "Only whoever saved this bot template, or a workspace admin, can change it",
-    });
+const EDIT_REFUSED = "Only whoever made this agent, or a workspace admin, can change it.";
+const MANAGE_REFUSED =
+  "Only whoever made this agent, or a workspace admin, can change who can use it or delete it.";
+
+function requireManage(viewer: BotTemplateViewer, agent: AgentRecord): void {
+  if (botTemplateAccess(viewer, agent) !== "manage") {
+    throw new HTTPException(403, { message: EDIT_REFUSED });
   }
+}
+
+/** Changing who can use it, or deleting it: its creator or an admin. */
+function requireOwnerOrAdmin(viewer: BotTemplateViewer, agent: AgentRecord): void {
+  if (!agentManageableBy(viewer, agent)) {
+    throw new HTTPException(403, { message: MANAGE_REFUSED });
+  }
+}
+
+function editRefused(error: unknown, message: string): never {
+  if (error instanceof AgentEditRefusedError) throw new HTTPException(403, { message });
+  throw error;
 }
 
 export async function listBotTemplatesForViewer(
@@ -117,9 +167,12 @@ export async function listBotTemplatesForViewer(
   workspaceId: string,
   viewer: BotTemplateViewer,
 ): Promise<WorkspaceBotTemplate[]> {
-  return (await listBotTemplates(db, workspaceId, viewer.subjectId)).map((template) =>
-    forViewer(viewer, template),
-  );
+  const home = await homeOf(db, workspaceId);
+  // The old gallery opens a template as composer text, in a chat not bound to
+  // the agent, so it lists only agents made as templates.
+  return (await listAgents(db, home, { viewerSubjectId: viewer.subjectId, withContent: true }))
+    .filter((agent) => agent.origin === "bot_template")
+    .map((agent) => forViewer(viewer, agent));
 }
 
 export async function getBotTemplateForViewer(
@@ -128,7 +181,7 @@ export async function getBotTemplateForViewer(
   templateId: string,
   viewer: BotTemplateViewer,
 ): Promise<WorkspaceBotTemplate> {
-  return forViewer(viewer, await requireTemplate(db, workspaceId, templateId, viewer));
+  return forViewer(viewer, (await requireTemplate(db, workspaceId, templateId, viewer)).agent);
 }
 
 export async function createBotTemplateForViewer(input: {
@@ -141,21 +194,31 @@ export async function createBotTemplateForViewer(input: {
   const { db, request, viewer, workspaceId } = input;
   requireOwnerForPrivate(viewer, request.visibility);
   try {
-    const created = await createBotTemplate(db, {
-      accountId: input.accountId,
-      workspaceId,
-      name: request.name,
-      description: request.description,
-      avatar: request.avatar,
-      setupInstructions: request.setupInstructions,
-      visibility: request.visibility,
-      sourceSessionId: request.sourceSessionId,
-      createdBySubjectId: viewer.subjectId,
-    });
-    return forViewer(viewer, created);
+    const { agent } = await createAgent(
+      db,
+      { accountId: input.accountId, workspaceId },
+      {
+        visibility: request.visibility,
+        ownerSubjectId: request.visibility === "private" ? viewer.subjectId : null,
+        name: request.name,
+        description: request.description,
+        avatar: request.avatar,
+        // A template's setup text is its Instructions.
+        instructions: request.setupInstructions,
+        memoryEnabled: false,
+        origin: "bot_template",
+        sourceSessionId: request.sourceSessionId,
+        createdBySubjectId: viewer.subjectId,
+        maxPerWorkspace: AGENTS_PER_WORKSPACE_MAX,
+      },
+    );
+    return forViewer(viewer, agent);
   } catch (error) {
-    if (error instanceof BotTemplateLimitError) {
+    if (error instanceof AgentLimitError) {
       throw new HTTPException(409, { message: error.message });
+    }
+    if (error instanceof AgentPrivateOwnerError) {
+      throw new HTTPException(422, { message: error.message });
     }
     throw error;
   }
@@ -169,26 +232,72 @@ export async function updateBotTemplateForViewer(input: {
   request: ParsedUpdateBotTemplateRequest;
 }): Promise<WorkspaceBotTemplate> {
   const { db, request, viewer, workspaceId } = input;
-  const template = await requireTemplate(db, workspaceId, input.templateId, viewer);
-  requireManage(viewer, template);
-  // Making a template Only me keeps it with whoever saved it, not the caller.
-  if (request.visibility === "private" && template.createdBySubjectId === null) {
-    throw new HTTPException(422, {
+  const { home, agent } = await requireTemplate(db, workspaceId, input.templateId, viewer);
+  requireManage(viewer, agent);
+  const makesPrivate = request.visibility === "private" && agent.visibility !== "private";
+  if (makesPrivate && !botTemplateViewerCanMakePrivate(viewer, agent)) {
+    throw new HTTPException(agent.createdBySubjectId === null ? 422 : 403, {
       message:
-        "This template was saved for the workspace, not by a person, so it can't become Only me.",
+        agent.createdBySubjectId === null
+          ? "This template was saved for the workspace, not by a person, so it can't become Only me."
+          : "Only whoever saved this bot template, or a workspace admin, can make it Only me.",
     });
   }
-  const updated = await updateBotTemplate(db, {
-    workspaceId,
-    templateId: template.id,
-    name: request.name,
-    description: request.description,
-    avatar: request.avatar,
-    setupInstructions: request.setupInstructions,
-    visibility: request.visibility,
+  const changesVisibility =
+    request.visibility !== undefined && request.visibility !== agent.visibility;
+  if (changesVisibility) requireOwnerOrAdmin(viewer, agent);
+  const renamesSlackHandle =
+    request.name !== undefined && slackAgentNameKey(request.name) !== slackAgentNameKey(agent.name);
+  // Making it Only me takes it out of Slack (see updateAgent).
+  if (renamesSlackHandle) {
+    const inSlack = (await listAgentSlackInstalls(db, home, [agent.id])).length > 0;
+    const problem =
+      inSlack && request.name !== undefined ? slackAgentNameProblem(request.name) : null;
+    if (problem && request.name !== undefined) {
+      throw new HTTPException(422, { message: slackAgentNameProblemText(request.name, problem) });
+    }
+  }
+  if (changesVisibility && agent.memoryEnabled) {
+    throw new HTTPException(409, {
+      message: "This agent remembers across chats. Turn Memory off to change who can use it.",
+    });
+  }
+  const outcome = await updateAgent(db, home, {
+    agentId: agent.id,
+    expectedVersion: null,
+    actorSubjectId: viewer.subjectId,
+    // Rechecked under the row lock: who can edit it may have just changed.
+    authorize: (current) =>
+      changesVisibility ? agentManageableBy(viewer, current) : agentEditableBy(viewer, current),
+    patch: {
+      ...(request.name !== undefined ? { name: request.name } : {}),
+      ...(request.description !== undefined ? { description: request.description } : {}),
+      ...(request.avatar !== undefined ? { avatar: request.avatar } : {}),
+      ...(request.setupInstructions !== undefined
+        ? { instructions: request.setupInstructions }
+        : {}),
+      ...(changesVisibility && request.visibility !== undefined
+        ? {
+            visibility: request.visibility,
+            ownerSubjectId: request.visibility === "private" ? agent.createdBySubjectId : null,
+          }
+        : {}),
+    },
+  }).catch((error: unknown) => {
+    if (error instanceof AgentPrivateOwnerError) {
+      throw new HTTPException(422, { message: error.message });
+    }
+    return editRefused(error, changesVisibility ? MANAGE_REFUSED : EDIT_REFUSED);
   });
-  if (!updated) throw new HTTPException(404, { message: "bot template not found" });
-  return forViewer(viewer, updated);
+  if (outcome.kind === "slack_name_taken") {
+    throw new HTTPException(409, {
+      message: "Another agent in Slack already has this name.",
+    });
+  }
+  if (outcome.kind !== "updated") {
+    throw new HTTPException(404, { message: "bot template not found" });
+  }
+  return forViewer(viewer, outcome.agent);
 }
 
 export async function deleteBotTemplateForViewer(input: {
@@ -197,14 +306,17 @@ export async function deleteBotTemplateForViewer(input: {
   templateId: string;
   viewer: BotTemplateViewer;
 }): Promise<void> {
-  const template = await requireTemplate(
+  const { home, agent } = await requireTemplate(
     input.db,
     input.workspaceId,
     input.templateId,
     input.viewer,
   );
-  requireManage(input.viewer, template);
-  if (!(await deleteBotTemplate(input.db, input.workspaceId, template.id))) {
+  requireOwnerOrAdmin(input.viewer, agent);
+  const deleted = await deleteAgent(input.db, home, agent.id, (current) =>
+    agentManageableBy(input.viewer, current),
+  ).catch((error: unknown) => editRefused(error, MANAGE_REFUSED));
+  if (!deleted) {
     throw new HTTPException(404, { message: "bot template not found" });
   }
 }

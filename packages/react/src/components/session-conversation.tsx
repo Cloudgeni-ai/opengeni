@@ -1,10 +1,12 @@
 import {
+  OpenGeniApiError,
   resolveWorkspaceVoiceInputEnabled,
   SESSION_SCOPE_HEADER,
   type ClientVoiceInputConfig,
   type OpenGeniClient,
   type SessionEvent,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import {
   lazy,
   Suspense,
@@ -18,7 +20,9 @@ import {
 } from "react";
 import type { SiteSnapshotClient } from "./artifacts/chat-interactive-block";
 import type { ClientOverride } from "../session-context";
-import { ModelPolicyPicker, type ModelPolicyPickerProps } from "./model-policy-picker";
+import { type ModelPolicyPickerProps } from "./model-policy-picker";
+import { ComposerModelPicker, type ModelLevel } from "./model-level-picker";
+
 import { ConversationRenderBoundary } from "./conversation-render-boundary";
 import { LazyPart } from "./lazy-part";
 import {
@@ -40,6 +44,7 @@ import { useRealtimeVoiceModels } from "../hooks/use-realtime-voice-models";
 import type { SessionRealtimeControl } from "../realtime/realtime-control";
 import { EMBEDDED_GENIE_LOADING, type GenieLoadingOptions } from "../timeline/genie-loading";
 import { ApprovalSurface } from "./approval-surface";
+import { savedToolReviewLoaders } from "./saved-tool-reviews";
 import { ChatComposer, type ChatComposerProps } from "./chat-composer";
 import {
   browserInteractiveAnswerStore,
@@ -52,6 +57,7 @@ import type {
 import { SessionChrome, type SessionChromeProps } from "./session-chrome";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
 import { AuthNeededRow } from "./auth-needed-row";
+import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import {
   inChatConnectDecision,
@@ -61,7 +67,7 @@ import {
 } from "./conversation-capability-connect";
 import type { SessionMcpCapabilityCardProps } from "./session-mcp-capability-card";
 import type { SessionIntegrationCapabilityCardProps } from "./session-integration-capability-card";
-import type { AuthNeededItem } from "../timeline";
+import { timelineLivePause, type AuthNeededItem } from "../timeline";
 import { ProviderRecoveryNotice } from "./provider-recovery-notice";
 import { currentProviderRecovery } from "../lib/provider-recovery";
 import {
@@ -75,6 +81,11 @@ import {
 } from "./open-geni-links";
 import type { UserMessageDisclosureLabels } from "./user-message-body";
 import { cn } from "../lib/cn";
+import {
+  resolveAgentSignals,
+  type AgentSignals,
+  type ResolvedAgentSignals,
+} from "../session-agents-model";
 import { useComposerWithStreamState } from "../lib/use-calm-service-failure";
 import { SessionProxyScope, type SessionProxyBaseUrl } from "./session-proxy-scope";
 import { useErrorMessage } from "../lib/error-message";
@@ -86,6 +97,19 @@ import {
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { ClientPaymentPageActivity } from "../timeline/payment-page-activity";
 import { ThisComputerCard, type ThisComputerCardProps } from "./this-computer/this-computer-card";
+
+/** What a host may set on the composer's model control. */
+export type SessionModelPickerProps = Pick<
+  ModelPolicyPickerProps,
+  "groupPresentation" | "messages"
+> & {
+  /**
+   * Show these levels (for example Standard and Thorough, each one model and
+   * effort) instead of the full picker. Omit or pass an empty list to keep the
+   * full picker; that is the switch for people who should see every option.
+   */
+  levels?: readonly ModelLevel[] | undefined;
+};
 
 export type SessionConversationLabels = {
   /** Banner action after a refresh failure; the conversation stays mounted. */
@@ -102,7 +126,7 @@ const DEFAULT_CONVERSATION_LABELS = (t: OpenGeniText): SessionConversationLabels
   sitePreviewUnavailable: t("sessionConversation.sitePreviewUnavailable"),
 });
 
-export type SessionConversationProps = ClientOverride &
+export type SessionConversationProps = ClientOverride<ChatClient> &
   SessionProxyBaseUrl & {
     /**
      * `null` while your server is still creating the session. Render the
@@ -111,7 +135,7 @@ export type SessionConversationProps = ClientOverride &
      * so the prompt and its startup row stay put and nothing flashes.
      */
     sessionId: string | null;
-    /** See `useSessionConversation`'s `pendingPrompt`. Read once per conversation. */
+    /** See `useSessionConversation`'s `pendingPrompt`. Kept from the id on, once per conversation. */
     pendingPrompt?: UseSessionConversationOptions["pendingPrompt"];
     /** Product-owned desktop connection flow for computer offers. No console URLs or shell commands are assumed. */
     computerConnection?: Omit<ThisComputerCardProps, "rationale">;
@@ -213,8 +237,25 @@ export type SessionConversationProps = ClientOverride &
      * reports `modelSelection: true` (`createSessionProxyHandler({ modelSelection: true })`).
      */
     modelPicker?: boolean | undefined;
-    /** Model-picker appearance only; visibility, policy and delivery remain owned here. */
-    modelPickerProps?: Pick<ModelPolicyPickerProps, "groupPresentation" | "messages"> | undefined;
+    /**
+     * Model-picker appearance and choices; visibility, policy and delivery
+     * remain owned here. `levels` replaces the full picker with the host's
+     * short list of levels (see `ModelLevel`); omit it for the full picker.
+     */
+    modelPickerProps?: SessionModelPickerProps | undefined;
+    /**
+     * Show how the agent works behind the scenes: above the composer, the
+     * goal pill and the agents and commands segments a host passes in
+     * `chromeProps`; on each turn row, the live step and step facets.
+     * Defaults to true. Set `false` for end users to whom a paused goal, a
+     * count of helper agents, a running command or a tool step means
+     * nothing: turn rows then read only "Working · 8s" / "Worked for 8s".
+     * Or hide only some of them, for example `{ goal: false }` to drop the
+     * goal pill and keep helper agents and turn-row detail (see
+     * `AgentSignalOptions`). Queued messages, the agent's wait, incoming
+     * updates, approvals and the agent's questions always show.
+     */
+    agentSignals?: AgentSignals | undefined;
     /** Localized actions for already-sent user-message disclosure. */
     userMessageDisclosureLabels?: UserMessageDisclosureLabels | undefined;
     loadSkillReview?: HumanInputSurfaceProps["loadSkillReview"];
@@ -279,7 +320,11 @@ export type SessionConversationProps = ClientOverride &
       HumanInputSurfaceProps,
       "messages" | "autoFocus" | "decisionButtons" | "allowedSaveTo" | "className"
     >;
-    /** Product approval presentation; permission decisions remain stock. */
+    /**
+     * Product approval presentation; permission decisions remain stock.
+     * Where `loadReview` resolves `null` (or is omitted), the card shows the
+     * server's saved review of the action, which the conversation reads itself.
+     */
     approvalProps?: Omit<
       ComponentProps<typeof ApprovalSurface>,
       "approvals" | "onApprove" | "onReject" | "responding" | "error"
@@ -401,6 +446,7 @@ function ConversationView({
   realtimeVoiceProps,
   genieLoading,
   modelPickerProps,
+  agentSignals,
   userMessageDisclosureLabels,
   loadSkillReview,
   className,
@@ -418,6 +464,8 @@ function ConversationView({
   onRetry,
 }: SessionConversationViewProps & { onRetry: () => void }) {
   const t = useOpenGeniText();
+  const signals = resolveAgentSignals(agentSignals);
+  const hostChrome = withoutHiddenSignals(chromeProps, signals);
   const {
     sessionId,
     config,
@@ -490,6 +538,30 @@ function ConversationView({
     labelOverrides?.sitePreviewUnavailable ?? DEFAULT_CONVERSATION_LABELS(t).sitePreviewUnavailable,
   );
   const retainedLoaders = useRetainedLoaders(context.client, context.workspaceId, sessionId);
+  // Approval cards read the server's saved review of each action, after any
+  // review of the host's own: a Code Mode request carries no inline arguments.
+  // A client without saved reviews (a hand-written session client) keeps the
+  // host's loaders as they are.
+  const hostLoadReview = approvalProps?.loadReview;
+  const hostLoadDetails = approvalProps?.loadDetails;
+  const { client: reviewClient, workspaceId: reviewWorkspaceId } = context;
+  const reviewLoaders = useMemo(() => {
+    const client = reviewClient;
+    const workspaceId = reviewWorkspaceId;
+    if (!sessionId || !client.getToolActionReview || !client.getToolReviewDetails) return null;
+    return savedToolReviewLoaders({
+      readReview: async (approvalId) =>
+        await client.getToolActionReview!(workspaceId, sessionId, approvalId),
+      readDetails: async (review, path, offset) =>
+        await client.getToolReviewDetails!(workspaceId, sessionId, review.id, {
+          actionDigest: review.actionDigest,
+          path,
+          offset,
+        }),
+      loadReview: hostLoadReview,
+      loadDetails: hostLoadDetails,
+    });
+  }, [reviewClient, reviewWorkspaceId, sessionId, hostLoadReview, hostLoadDetails]);
   const transcription = useComposerTranscription(
     context.client,
     context.workspaceId,
@@ -545,6 +617,8 @@ function ConversationView({
   );
   const renderStockAuthNeeded = (item: AuthNeededItem) => {
     if (!sessionId || importedArchive) return undefined;
+    // A request asked again further down shows as one line here.
+    if (item.askedAgainLater && item.capability) return <AuthNeededRow item={item} />;
     const decision = inChatConnectDecision(item, connectSupport, config.chatConnections);
     if (decision.kind === "unavailable") return <AuthNeededRow item={item} setupUnavailable />;
     if (decision.kind === "integration") {
@@ -572,6 +646,7 @@ function ConversationView({
           capabilityId={decision.item.id}
           name={decision.item.name}
           personalOnly={decision.personalOnly}
+          reconnectConnectionId={capabilityReconnectConnectionId(item)}
           rationale={item.capability?.rationale ?? ""}
           // OAuth returns to this exact host page; the card follows the
           // attempt's durable state, so the page needs no return handler.
@@ -688,6 +763,12 @@ function ConversationView({
           >
             <MessageTimeline
               renderMessageText={renderMessageText}
+              artifactScope={{
+                client: context.client,
+                workspaceId: context.workspaceId,
+                sessionId: sessionId ?? undefined,
+                override: resolveLink,
+              }}
               resolveLink={links}
               renderInteractiveBlock={
                 renderInteractiveBlock === false
@@ -707,10 +788,15 @@ function ConversationView({
               events={feed.events}
               items={conversation.timeline}
               turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
+              agentSignals={signals.turnDetail}
               renderAuthNeeded={(item) =>
                 timelineProps?.renderAuthNeeded?.(item) ??
                 (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                  <ThisComputerCard {...computerConnection} rationale={item.capability.rationale} />
+                  <ThisComputerCard
+                    {...computerConnection}
+                    rationale={item.capability.rationale}
+                    stepKey={item.id}
+                  />
                 ) : (
                   renderStockAuthNeeded(item)
                 ))
@@ -718,6 +804,7 @@ function ConversationView({
               emptyState={timelineProps?.emptyState}
               renderMessageSender={timelineProps?.renderMessageSender}
               status={status}
+              pause={timelineLivePause(voiceControl)}
               hasOlder={feed.hasOlder}
               loadingOlder={feed.loadingOlder}
               onLoadOlder={feed.loadOlder}
@@ -736,38 +823,57 @@ function ConversationView({
           </InteractiveAnswerProvider>
         )}
         {importedArchive ? (
-          <p className="shrink-0 px-4 py-2 text-center text-sm text-og-muted" role="status">
+          <p className="shrink-0 px-4 py-2 text-center text-sm text-og-fg-muted" role="status">
             {t("sessionConversation.archivedConversationReadOnly")}
           </p>
         ) : (
           <>
             <div
               // Above the timeline's floating navigation, which may never paint
-              // over a decision card.
-              className="relative z-20 min-h-0 max-h-[40%] shrink-0 overflow-y-auto empty:hidden"
+              // over a decision card. As tall as its content, up to all the
+              // room above the composer: the timeline gives way first, then an
+              // approval card's facts scroll between its title and buttons.
+              // Anything else that cannot give up height scrolls here.
+              className="relative z-20 flex min-h-0 flex-col overflow-y-auto empty:hidden"
               data-og-conversation-inputs=""
             >
               {approvals.length > 0 && !terminal ? (
                 <ApprovalSurface
                   className="mx-auto max-w-3xl"
                   {...approvalProps}
+                  {...reviewLoaders}
                   approvals={approvals}
+                  // A refusal rejects, so the card (or Approve all) names it
+                  // and keeps the action waiting.
                   onApprove={async (approval, answer) => {
-                    await control.approve(approval.id, undefined, answer);
+                    await control.approve(approval.id, undefined, answer, { throwOnError: true });
                   }}
                   onReject={async (approval) => {
-                    await control.reject(approval.id);
+                    await control.reject(approval.id, undefined, { throwOnError: true });
                   }}
                   responding={control.responding}
-                  error={control.error}
+                  // A 409 means it was already decided: nothing to show.
+                  error={
+                    control.error instanceof OpenGeniApiError && control.error.status === 409
+                      ? null
+                      : control.error
+                  }
                 />
               ) : null}
               <ProviderRecoveryNotice
-                className="mx-auto max-w-3xl px-1"
+                className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
               {/* Links in agent questions resolve like links in its replies. */}
-              <OpenGeniLinkProvider resolveLink={links}>
+              <OpenGeniLinkProvider
+                resolveLink={links}
+                artifactScope={{
+                  client: context.client,
+                  workspaceId: context.workspaceId,
+                  sessionId: sessionId ?? undefined,
+                  override: resolveLink,
+                }}
+              >
                 <HumanInputSurface
                   className="mx-auto max-w-3xl"
                   autoFocus={false}
@@ -791,17 +897,18 @@ function ConversationView({
                 client={context.client}
                 workspaceId={context.workspaceId}
                 events={feed.events}
+                goal={signals.goal}
                 chrome={
                   terminal
                     ? {
-                        ...chromeProps,
+                        ...hostChrome,
                         queue,
                         sessionStatus: status,
                         readOnly: true,
                         onOpenSession,
                       }
                     : {
-                        ...chromeProps,
+                        ...hostChrome,
                         queue,
                         composer,
                         queuedRecall,
@@ -843,7 +950,8 @@ function ConversationView({
                 controlsStart={
                   composerProps?.controlsStart ??
                   (showModelPicker && composer.policy && (
-                    <ModelPolicyPicker
+                    <ComposerModelPicker
+                      levels={modelPickerProps?.levels}
                       groupPresentation={modelPickerProps?.groupPresentation}
                       messages={modelPickerProps?.messages}
                       rows={catalog.rows}
@@ -902,13 +1010,42 @@ type ConversationChromeProps = {
   client: unknown;
   workspaceId: string;
   events: UseGoalOptions["events"];
+  /** Show the goal pill (and read the goal) when the client can reach goals. */
+  goal: boolean;
   chrome: Omit<ComponentProps<typeof SessionChrome>, "goal">;
 };
+
+type ConversationChromeExtras = NonNullable<SessionConversationProps["chromeProps"]>;
+
+/**
+ * The host's chrome extras without the segments it hides, in the composer's
+ * readable column: the row lines up with the composer in a wide panel.
+ */
+function withoutHiddenSignals(
+  chrome: SessionConversationProps["chromeProps"],
+  signals: ResolvedAgentSignals,
+): ConversationChromeExtras {
+  const {
+    agentsPanel,
+    agentsSignal,
+    commandsPanel,
+    commandsCount,
+    className,
+    ...rest
+  }: ConversationChromeExtras = chrome ?? {};
+  return {
+    ...rest,
+    ...(signals.agents ? { agentsPanel, agentsSignal } : {}),
+    ...(signals.commands ? { commandsPanel, commandsCount } : {}),
+    className: cn("mx-auto max-w-3xl", className),
+  };
+}
 
 /** Session chrome with the goal pill and its Pause/Resume/Clear when the client can reach goals. */
 function ConversationChrome(props: ConversationChromeProps) {
   const goals = props.client as Partial<Record<"getGoal" | "updateGoal" | "deleteGoal", unknown>>;
   const canReachGoals =
+    props.goal &&
     typeof goals.getGoal === "function" &&
     typeof goals.updateGoal === "function" &&
     typeof goals.deleteGoal === "function";
@@ -981,7 +1118,7 @@ function useDefaultInteractiveBlock(
       getWorkspaceArtifactHtml: (...args) => get().getWorkspaceArtifactHtml(...args),
       getWorkspaceArtifactContent: (...args) => {
         const target = get();
-        if (!target.getWorkspaceArtifactContent) throw new Error("Site version unavailable");
+        if (!target.getWorkspaceArtifactContent) throw new Error("App version unavailable");
         return target.getWorkspaceArtifactContent(...args);
       },
     };
@@ -1008,7 +1145,7 @@ function useDefaultInteractiveBlock(
 
 type RetainedLoaderClient = Partial<
   Pick<
-    OpenGeniClient,
+    ChatClient<OpenGeniClient>,
     | "createRetainedArtifactDownloadUrl"
     | "downloadRetainedArtifact"
     | "downloadRetainedScreenshot"
@@ -1086,7 +1223,9 @@ export function useComposerTranscription(
     key: string;
     enabled: boolean;
   } | null>(null);
-  const reader = client as Partial<Pick<OpenGeniClient, "getWorkspace" | "transcribeAudio">>;
+  const reader = client as Partial<
+    Pick<ChatClient<OpenGeniClient>, "getWorkspace" | "transcribeAudio">
+  >;
   const supported = capability !== null && typeof reader.transcribeAudio === "function";
   useEffect(() => {
     if (!supported) return;
@@ -1118,8 +1257,8 @@ export function useComposerTranscription(
     () =>
       supported
         ? {
-            client: reader as Pick<OpenGeniClient, "transcribeAudio"> &
-              Partial<Pick<OpenGeniClient, "requestJson">>,
+            client: reader as Pick<ChatClient<OpenGeniClient>, "transcribeAudio"> &
+              Partial<Pick<ChatClient<OpenGeniClient>, "requestJson">>,
             workspaceId,
             capability,
             workspaceEnabled:

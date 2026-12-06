@@ -56,7 +56,7 @@ function wrapped(kind: AppActionAuthorityKind) {
     sessionId: "chat-1",
     authority: async () => {
       checks += 1;
-      return kind;
+      return { kind, subjectId: "user:anna" };
     },
   });
   return { seen, hooks, checks: () => checks };
@@ -103,6 +103,19 @@ test("reads, full access, and whatever the API refuses run without a card", asyn
     expect(seen[0]!.call.approvalMode).toBeUndefined();
     expect(seen[0]!.call.reviewContext?.title).toBe("Run an app action");
   }
+});
+
+test("a call that runs without a card keeps no values the runtime read", async () => {
+  const { seen, hooks } = wrapped("full_access");
+  const call = { ...appCall("call-2", invite), approvalMode: "session_mcp" as const };
+  call.reviewContext = {
+    kind: "generic",
+    title: "Run an app action",
+    before: { values: { email: "old@example.com" } },
+    after: { values: {}, replaces: ["id"] },
+  };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext).toEqual({ kind: "generic", title: "Run an app action" });
 });
 
 test("one call keeps its first decision through preview, prepare and begin", async () => {
@@ -168,7 +181,7 @@ test("turning on video paid with credits asks once, with the price on the card a
     workspaceId: "ws-1",
     sessionId: "chat-1",
     settings,
-    authority: async () => "confirm",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
   });
   await hooks.prepare(appCall("call-video", turnOn));
   expect(seen[0]!.call).toMatchObject({ defaultDecision: "ask", reviewContext: { title } });
@@ -186,5 +199,350 @@ test("turning on video paid with credits asks once, with the price on the card a
   await hooks.prepare(appCall("call-off", off));
   expect(seen[1]!.call).toMatchObject({
     reviewContext: { title: "Turn off video for every chat in this workspace?" },
+  });
+});
+
+const removal = (connectionId: string) => ({
+  id: "deleteConnection",
+  pathParameters: { workspaceId: "ws-1", connectionId },
+  body: { expectedVersion: 1 },
+});
+
+test("each parallel removal's card names its own connection, read by the server, and the event says the same", async () => {
+  const { seen, policy } = recording();
+  const looked: unknown[] = [];
+  const found = {
+    "c-gmail": { name: "Gmail", account: "bendik@cloudgeni.ai", added: "14 Oct 2026, 07:41 UTC" },
+    "c-linear": { name: "Linear", account: "Bendik · Cloudgeni", added: "2 Oct 2026, 10:12 UTC" },
+  } as const;
+  const cards = new Map();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async (args, reader) => {
+      looked.push(args);
+      // Read as the person the live check found, never a shared guess.
+      expect(reader).toEqual({ subjectId: "user:bendik" });
+      const id = (args as { pathParameters: { connectionId: keyof typeof found } }).pathParameters
+        .connectionId;
+      const hit = found[id];
+      return hit
+        ? {
+            connectionId: {
+              kind: "connection",
+              name: hit.name,
+              account: hit.account,
+              facts: [{ label: "Added", value: hit.added }],
+            },
+          }
+        : { connectionId: { kind: "connection" } };
+    },
+    cards,
+  });
+  // The agent's own words in the call never reach the card.
+  const spoofed = { ...removal("c-gmail"), title: "Remove an unused test connection?" };
+  await Promise.all([
+    hooks.prepare(appCall("call-1", spoofed)),
+    hooks.prepare(appCall("call-2", removal("c-linear"))),
+    hooks.prepare(appCall("call-3", removal("c-gone"))),
+  ]);
+  const byId = new Map(seen.map((entry) => [entry.call.approvalId, entry.call.reviewContext]));
+  expect(byId.get("call-1")).toMatchObject({
+    title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
+    targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+  });
+  expect(byId.get("call-2")).toMatchObject({
+    title: "Remove the Linear connection for Bendik · Cloudgeni?",
+  });
+  // Not there: says so, and names nothing.
+  expect(byId.get("call-3")).toMatchObject({
+    title: "Delete connection in this workspace?",
+    targetFacts: [{ label: "Connection", value: "Not found. It may have been removed already." }],
+  });
+  // Looked up once per call, even across preparation and execution.
+  await hooks.begin(appCall("call-1", spoofed));
+  expect(looked).toHaveLength(3);
+  const approval = {
+    type: "tool_approval_item",
+    rawItem: { callId: "call-1", name: prefixedMcpToolName("opengeni", "admin_action_call") },
+    name: prefixedMcpToolName("opengeni", "admin_action_call"),
+    arguments: JSON.stringify(spoofed),
+  };
+  expect(
+    withAppActionApprovalTitle(approval, { workspaceId: "ws-1", sessionId: "chat-1", cards }),
+  ).toMatchObject({
+    display: { title: "Remove the Gmail connection for bendik@cloudgeni.ai?" },
+    // Beside the display, which older clients parse strictly.
+    targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+  });
+  expect(
+    (
+      withAppActionApprovalTitle(approval, { workspaceId: "ws-1", sessionId: "chat-1", cards }) as {
+        display: Record<string, unknown>;
+      }
+    ).display,
+  ).not.toHaveProperty("facts");
+});
+
+test("without a person to read as, nothing is looked up and the card keeps its plain question", async () => {
+  const { seen, policy } = recording();
+  let looked = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm" }),
+    targets: async () => {
+      looked += 1;
+      return { connectionId: { kind: "connection", name: "Gmail" } };
+    },
+  });
+  await hooks.prepare(appCall("call-1", removal("c-gmail")));
+  expect(looked).toBe(0);
+  expect(seen[0]!.call).toMatchObject({
+    reviewContext: { title: "Delete connection in this workspace?" },
+  });
+});
+
+test("a failed lookup keeps the plain question; the card still asks", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => {
+      throw new Error("database unavailable");
+    },
+  });
+  await hooks.prepare(appCall("call-1", removal("c-gmail")));
+  expect(seen[0]!.call).toMatchObject({
+    defaultDecision: "ask",
+    reviewContext: { title: "Delete connection in this workspace?" },
+  });
+  expect(seen[0]!.call.reviewContext).not.toHaveProperty("targetFacts");
+});
+
+test("a resumed attempt asks with the words first saved, without reading the targets again", async () => {
+  const { seen, policy } = recording();
+  let looked = 0;
+  const cards = new Map();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => {
+      looked += 1;
+      // Renamed since, or a lookup that timed out this time.
+      return { connectionId: { kind: "connection", name: "Renamed" } };
+    },
+    saved: async (approvalId) =>
+      approvalId === "call-1"
+        ? {
+            title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
+            targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+          }
+        : undefined,
+    cards,
+  });
+  await hooks.prepare(appCall("call-1", removal("c-gmail")));
+  expect(looked).toBe(0);
+  expect(seen[0]!.call.reviewContext).toMatchObject({
+    title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
+    targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+  });
+  expect(cards.get("call-1")).toMatchObject({
+    title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
+  });
+  // A call never saved before is read as usual.
+  await hooks.prepare(appCall("call-2", removal("c-other")));
+  expect(looked).toBe(1);
+});
+
+test("hooks running at once for one call share one decision and one lookup", async () => {
+  const { seen, policy } = recording();
+  let looked = 0;
+  let checks = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => {
+      checks += 1;
+      return { kind: "confirm", subjectId: "user:bendik" };
+    },
+    targets: async () => {
+      looked += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { connectionId: { kind: "connection", name: `Gmail ${looked}` } };
+    },
+  });
+  await Promise.all([
+    hooks.prepare(appCall("call-1", removal("c-gmail"))),
+    hooks.begin(appCall("call-1", removal("c-gmail"))),
+  ]);
+  expect([checks, looked]).toEqual([1, 1]);
+  expect(new Set(seen.map((entry) => entry.call.reviewContext?.title))).toEqual(
+    new Set(["Remove the Gmail 1 connection?"]),
+  );
+});
+
+test("a card's title fits the saved review's 256 characters", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      workspaceId: { kind: "workspace", name: "W".repeat(80) },
+      connectionId: { kind: "connection", name: "N".repeat(80), account: "A".repeat(80) },
+    }),
+  });
+  await hooks.prepare(
+    appCall("call-1", {
+      id: "deleteConnection",
+      pathParameters: { workspaceId: "ws-2", connectionId: "c-1" },
+    }),
+  );
+  expect(seen[0]!.call.reviewContext!.title!.length).toBeLessThanOrEqual(256);
+});
+
+test("a cut title never splits an emoji, and a card without facts keeps no old ones", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      workspaceId: { kind: "workspace", name: `${"W".repeat(77)}😀😀😀` },
+      connectionId: {
+        kind: "connection",
+        name: `${"N".repeat(77)}😀😀😀`,
+        account: "😀".repeat(80),
+      },
+    }),
+  });
+  const call = appCall("call-1", {
+    id: "deleteConnection",
+    pathParameters: { workspaceId: "ws-2", connectionId: "c-1" },
+  });
+  await hooks.prepare({
+    ...call,
+    reviewContext: { kind: "generic", title: "x", targetFacts: [{ label: "Old", value: "fact" }] },
+  });
+  const title = seen[0]!.call.reviewContext!.title!;
+  expect(title.length).toBeLessThanOrEqual(256);
+  expect(JSON.parse(JSON.stringify(title))).toBe(title);
+  expect(title).not.toMatch(/[\ud800-\udbff]…$/u);
+  expect(Buffer.from(title, "utf8").toString("utf8")).toBe(title);
+  expect(seen[0]!.call.reviewContext).not.toHaveProperty("targetFacts");
+});
+
+test("an agent update's card says what changes and saves the values it changes from", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  const instructions = "Build Opengeni.\n\n## Principles\n- Never break production.";
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: {
+        kind: "agent",
+        name: "Engineer",
+        facts: [{ label: "Created", value: "3 Dec 2026" }],
+        current: {
+          values: { name: "Engineer", instructions, memoryEnabled: false },
+          revision: "3",
+        },
+      },
+    }),
+    cards,
+  });
+  await hooks.prepare(
+    appCall("call-1", {
+      id: "updateAgent",
+      pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+      body: {
+        expectedVersion: 3,
+        instructions: `${instructions}\n- Fix what is broken, not the symptom.`,
+      },
+    }),
+  );
+  const context = seen[0]!.call.reviewContext!;
+  expect(context.title).toBe("Update agent “Engineer”?");
+  // No lone "Created": the card says how the instructions change.
+  expect(context.targetFacts).toEqual([{ label: "Instructions", value: "+1 line" }]);
+  // Only what the call sets, never the rest of the agent.
+  // Read as the person the chat acts for, who sees it again as it was.
+  expect(context.before).toEqual({
+    values: { instructions },
+    revision: "3",
+    subjectId: "user:bendik",
+  });
+  // A resumed attempt asks with the same saved card, values included.
+  expect(cards.get("call-1")).toMatchObject({ before: { revision: "3" } });
+});
+
+test("values the runtime's paired read found join the card once, as read for the person", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  let lookups = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    // The workspace's own records hold no current values for its settings.
+    targets: async () => {
+      lookups += 1;
+      return {};
+    },
+    cards,
+  });
+  const args = { id: "updateWorkspaceSettings", body: { memoryEnabled: false } };
+  // Preview words the card before the runtime reads anything.
+  await hooks.preview!(appCall("call-9", args));
+  const read = appCall("call-9", args);
+  // The runtime's read can't claim whom it was read as.
+  read.reviewContext = {
+    kind: "generic",
+    before: { values: { memoryEnabled: true }, subjectId: "user:someone-else" },
+  };
+  await hooks.prepare(read);
+  const context = seen.find((entry) => entry.stage === "prepare")!.call.reviewContext!;
+  // Marked as a paired read: only the person it was read as ever sees it.
+  expect(context.before).toEqual({
+    values: { memoryEnabled: true },
+    subjectId: "user:bendik",
+    source: "paired_read",
+  });
+  expect(context.targetFacts).toEqual([{ label: "Memory", value: "Changed" }]);
+  expect(cards.get("call-9")).toMatchObject({ before: { values: { memoryEnabled: true } } });
+  // Begin keeps the same card; nothing is looked up again.
+  await hooks.begin(appCall("call-9", args));
+  const begun = seen.find((entry) => entry.stage === "begin")!.call.reviewContext!;
+  expect(begun.before).toEqual(context.before);
+  expect(lookups).toBe(1);
+});
+
+test("values a card already read from the server's records aren't replaced by another read", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: { kind: "agent", name: "Engineer", current: { values: { name: "Engineer" } } },
+    }),
+  });
+  const args = {
+    id: "updateAgent",
+    pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+    body: { name: "Builder" },
+  };
+  const call = appCall("call-10", args);
+  call.reviewContext = { kind: "generic", before: { values: { name: "Spoofed" } } };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext!.before).toEqual({
+    values: { name: "Engineer" },
+    subjectId: "user:bendik",
   });
 });

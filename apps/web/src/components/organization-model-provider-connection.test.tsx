@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { ChatClient } from "@opengeni/sdk";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -55,15 +56,17 @@ function Harness({
   client,
   organizationId = "org",
   enabled = true,
+  providerKind = "openrouter",
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string;
   enabled?: boolean;
+  providerKind?: "openrouter" | "azure_openai" | "openai";
 }) {
   state = useOrganizationProviderConnection({
     client,
     organizationId,
-    providerKind: "openrouter",
+    providerKind,
     enabled,
   });
   return null;
@@ -90,7 +93,7 @@ test("organization reads deduplicate across readers and stay fresh for five minu
       models++;
       return { models: [model("first")] };
     },
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   const retain = retainSharedQueries(client);
   try {
     await act(async () =>
@@ -131,12 +134,12 @@ test("disabled reads, clients and organization identities do not share data", as
       return connection();
     },
     listOrganizationProviderCustomModels: async (org: string) => ({ models: [model(org)] }),
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   const pending = deferred<OrganizationModelProviderConnection>();
   const second = {
     getOrganizationModelProviderConnection: () => pending.promise,
     listOrganizationProviderCustomModels: async () => ({ models: [model("second-client")] }),
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   await act(async () => root.render(<Harness client={first} enabled={false} />));
   expect(reads).toBe(0);
   await act(async () => root.render(<Harness client={first} />));
@@ -171,7 +174,7 @@ test("connection and custom-model mutations update readers and invalidate retain
     deleteOrganizationProviderCustomModel: async (_org: string, _kind: string, id: string) => {
       models = models.filter((item) => item.id !== id);
     },
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   const retain = retainSharedQueries(client);
   try {
     await act(async () => root.render(<Harness client={client} />));
@@ -207,7 +210,7 @@ test("a pre-clear mutation writer cannot restore an old connection or model", as
     listOrganizationProviderCustomModels: async () => (cleared ? noModels.promise : { models: [] }),
     upsertOrganizationModelProviderConnection: () => saved.promise,
     createOrganizationProviderCustomModel: () => added.promise,
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   await act(async () => root.render(<Harness client={client} />));
   let saving!: Promise<boolean>, adding!: Promise<void>;
   await act(async () => {
@@ -245,7 +248,7 @@ test("a refused re-read drops cached connection and custom models", async () => 
       read();
       return { models: [model("private")] };
     },
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   await act(async () => root.render(<Harness client={client} />));
   refused = true;
   await act(async () => invalidateSharedQueries(client, ["model-settings"]));
@@ -253,4 +256,46 @@ test("a refused re-read drops cached connection and custom models", async () => 
   expect(state.customModels).toEqual([]);
   expect(state.error?.message).toBe("Forbidden");
   expect(state.customModelsError?.message).toBe("Forbidden");
+});
+
+test("OpenAI and Azure models can be added as embeddings models", async () => {
+  const requests: Record<string, unknown>[] = [];
+  let models: OrganizationProviderCustomModel[] = [];
+  const client = {
+    getOrganizationModelProviderConnection: async () => connection(),
+    listOrganizationProviderCustomModels: async () => ({ models }),
+    createOrganizationProviderCustomModel: async (
+      _org: string,
+      _kind: string,
+      input: { upstreamModelId: string; kind?: string },
+    ) => {
+      requests.push(input);
+      const saved = {
+        ...model(input.upstreamModelId),
+        kind: input.kind ?? "chat",
+        listPriceKnown: true,
+        listPrice: { basis: "model", modelId: input.upstreamModelId },
+      } as OrganizationProviderCustomModel;
+      models = [...models, saved];
+      return saved;
+    },
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
+  await act(async () => root.render(<Harness client={client} providerKind="azure_openai" />));
+  expect(state.modelKind?.value).toBe("chat");
+  expect(state.modelSlugPlaceholder).toBeUndefined();
+  await act(async () => state.addCustomModel("gpt-chat"));
+  await act(async () => state.modelKind?.set("embedding"));
+  expect(state.modelSlugPlaceholder).toBe("text-embedding-3-large");
+  expect(state.modelSlugHelp).toContain("embeddings deployment");
+  await act(async () => state.addCustomModel("text-embedding-3-large"));
+  expect(requests.map(({ upstreamModelId, kind }) => ({ upstreamModelId, kind }))).toEqual([
+    { upstreamModelId: "gpt-chat", kind: undefined },
+    { upstreamModelId: "text-embedding-3-large", kind: "embedding" },
+  ]);
+  expect(state.customModels.map((item) => state.customModelDetail?.(item))).toEqual([
+    "Priced like gpt-chat",
+    "Embeddings · Priced like text-embedding-3-large",
+  ]);
+  await act(async () => root.render(<Harness client={client} providerKind="openrouter" />));
+  expect(state.modelKind).toBeUndefined();
 });

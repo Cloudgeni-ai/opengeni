@@ -1,4 +1,5 @@
 import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./agent-turn/provider-recovery-policy";
+import { settleRecordedModelUsage } from "./agent-turn/model-usage";
 import {
   settleSessionAttemptInterruptions,
   applySessionTurnSettlement,
@@ -12,6 +13,10 @@ import {
   reconcileCompletedSandboxSetup,
   peekSessionWork as peekSessionWorkDb,
   isSessionDefinitivelyDeleted,
+  isSessionExecutionReadOnly,
+  nestedPostgresMessage,
+  nestedPostgresSqlState,
+  safeDatabaseErrorFacts,
   settleSessionInputWait as settleSessionInputWaitDb,
   countQueuedTurns,
   getSessionAttemptActivityRef,
@@ -27,7 +32,7 @@ import {
   SANDBOX_SETUP_RECOVERY_LIMIT,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
-import { CancelledFailure } from "@temporalio/activity";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
 import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
@@ -42,6 +47,7 @@ import {
   validProviderOverloadRecoveryDelay,
 } from "./agent-turn/provider-recovery-policy";
 import { writeSessionUsageReceipts } from "./agent-turn/session-usage-custody";
+import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import type {
   ControlActivityServices,
   ExpireSessionHumanInputInput,
@@ -67,6 +73,7 @@ import type {
   SettleSessionInputWaitInput,
   SettleSessionInputWaitResult,
 } from "./types";
+import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } from "./types";
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;
@@ -81,6 +88,7 @@ export type SessionStateActivityOverrides = Partial<{
   reconcileCompletedSandboxSetup: typeof reconcileCompletedSandboxSetup;
   peekSessionWork: typeof peekSessionWorkDb;
   isSessionDefinitivelyDeleted: typeof isSessionDefinitivelyDeleted;
+  isSessionExecutionReadOnly: typeof isSessionExecutionReadOnly;
   settleSessionInputWait: typeof settleSessionInputWaitDb;
   countQueuedTurns: typeof countQueuedTurns;
   getSessionAttemptActivityRef: typeof getSessionAttemptActivityRef;
@@ -98,6 +106,7 @@ export type SessionStateActivityOverrides = Partial<{
   notifyParentOfChildIdle: typeof notifyParentOfChildIdle;
   recordTurnsQueuedGauge: typeof recordTurnsQueuedGauge;
   recordWorkerDeathRecoveryMetrics: typeof recordWorkerDeathRecoveryMetrics;
+  settleRecordedModelUsage: typeof settleRecordedModelUsage;
 }>;
 
 // Crash-loop guard for worker-death re-dispatch: a turn that takes a worker
@@ -105,6 +114,8 @@ export type SessionStateActivityOverrides = Partial<{
 // and the session fails for real on the next death. A plain constant by
 // design — this is a pathology bound, not a run-length limit.
 export const WORKER_DEATH_MAX_REDISPATCHES = 3;
+/** How far back an idle session looks for responses whose ledger is still owed. */
+export const OWED_MODEL_USAGE_IDLE_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
 export function createSessionStateActivities(
   services: () => Promise<ControlActivityServices>,
@@ -130,6 +141,8 @@ export function createSessionStateActivities(
   const peekSessionWorkFn = overrides.peekSessionWork ?? peekSessionWorkDb;
   const isSessionDefinitivelyDeletedFn =
     overrides.isSessionDefinitivelyDeleted ?? isSessionDefinitivelyDeleted;
+  const isSessionExecutionReadOnlyFn =
+    overrides.isSessionExecutionReadOnly ?? isSessionExecutionReadOnly;
   const reconcileCompletedSandboxSetupFn =
     overrides.reconcileCompletedSandboxSetup ?? reconcileCompletedSandboxSetup;
   const settleSessionInputWaitFn = overrides.settleSessionInputWait ?? settleSessionInputWaitDb;
@@ -158,11 +171,50 @@ export function createSessionStateActivities(
   const recordTurnsQueuedGaugeFn = overrides.recordTurnsQueuedGauge ?? recordTurnsQueuedGauge;
   const recordWorkerDeathRecoveryMetricsFn =
     overrides.recordWorkerDeathRecoveryMetrics ?? recordWorkerDeathRecoveryMetrics;
+  const settleRecordedModelUsageFn = overrides.settleRecordedModelUsage ?? settleRecordedModelUsage;
+
+  /**
+   * Finish any owed ledger writes of recorded model responses (see
+   * settleRecordedModelUsage). Best-effort: a failure never blocks the
+   * session's own settlement, and every later attempt, failure, recovery and
+   * idle boundary of the session tries again.
+   */
+  async function settleOwedModelUsage(
+    activityServices: Pick<ControlActivityServices, "settings" | "db" | "observability">,
+    scope: Omit<Parameters<typeof settleRecordedModelUsage>[2], "observability">,
+    boundary: "attempt_failure" | "worker_death" | "session_idle",
+  ): Promise<void> {
+    try {
+      await settleRecordedModelUsageFn(activityServices.settings, activityServices.db, {
+        ...scope,
+        observability: activityServices.observability,
+      });
+    } catch (error) {
+      try {
+        activityServices.observability?.warn?.("recorded model usage settlement failed", {
+          boundary,
+          workspaceId: scope.workspaceId,
+          sessionId: scope.sessionId,
+          ...(scope.attemptId ? { attemptId: scope.attemptId } : {}),
+          errorName: error instanceof Error ? error.name : "unknown",
+        });
+      } catch {
+        // Logging is best-effort; the boundary's own settlement proceeds.
+      }
+    }
+  }
 
   async function failSessionAttempt(
     input: FailSessionAttemptInput,
   ): Promise<FailSessionAttemptResult> {
     const { db, bus, settings, observability, wakeSessionWorkflow } = await services();
+    // The failed attempt may have recorded usage whose ledger writes did not
+    // finish (a billing failure after its usage commit).
+    await settleOwedModelUsage(
+      { settings, db, observability },
+      { workspaceId: input.workspaceId, sessionId: input.sessionId, attemptId: input.attemptId },
+      "attempt_failure",
+    );
     let session: Awaited<ReturnType<typeof requireSession>>;
     try {
       session = await requireSessionFn(db, input.workspaceId, input.sessionId);
@@ -216,6 +268,9 @@ export function createSessionStateActivities(
           workflowId,
           attemptId: input.attemptId,
           fence: input.admissionFence,
+          ...(input.admissionWakeRevision !== undefined
+            ? { wakeRevision: input.admissionWakeRevision }
+            : {}),
           reason: input.preClaimFailure.reason,
           sqlState: input.preClaimFailure.sqlState ?? null,
         });
@@ -239,6 +294,9 @@ export function createSessionStateActivities(
                 admissionFailure: {
                   disposition: "permanent" as const,
                   code: input.preClaimFailure.code,
+                  ...(input.preClaimFailure.errorClass
+                    ? { errorClass: input.preClaimFailure.errorClass }
+                    : {}),
                 },
               }
             : {}),
@@ -328,7 +386,10 @@ export function createSessionStateActivities(
     const recoveredClaimCode = postClaimIdentityMatches
       ? postClaimRecovery!.code
       : input.preClaimFailure?.disposition === "retryable" &&
-          input.preClaimFailure.code !== "claim_invariant"
+          input.preClaimFailure.code !== "claim_invariant" &&
+          // A contract-skew parse failure aborts the claim transaction; it is
+          // never a lost commit of a claimed attempt.
+          input.preClaimFailure.code !== "contract_skew"
         ? input.preClaimFailure.code
         : input.preClaimFailureDisposition === "retryable"
           ? "legacy_retryable_preclaim_database_failure"
@@ -506,7 +567,7 @@ export function createSessionStateActivities(
   async function reconcileSessionAttemptQuiescenceActivity(
     input: ReconcileSessionAttemptQuiescenceInput,
   ): Promise<ReconcileSessionAttemptQuiescenceResult> {
-    const { db, bus, inspectSessionAttemptActivity } = await services();
+    const { db, bus, inspectSessionAttemptActivity, settings } = await services();
     const activityRef = await getSessionAttemptActivityRefFn(db, {
       ...input,
       temporalWorkflowId: input.workflowId,
@@ -526,6 +587,9 @@ export function createSessionStateActivities(
       temporalWorkflowRunId: activityRef.workflowRunId,
       temporalActivityId: activityRef.activityId,
       activitySettled: true,
+      // A worker-shutdown closure's process has exited once this has passed.
+      workerProcessExitDeadlineMs: resolveWorkerShutdownTiming("turn", settings)
+        .processExitDeadlineMs,
     });
     if (result.events.length > 0) {
       await publishDurableSessionEventsFn(
@@ -604,6 +668,14 @@ export function createSessionStateActivities(
    */
   async function recoverDispatch(input: RecoverDispatchInput): Promise<RecoverDispatchResult> {
     const { settings, db, bus, observability, wakeSessionWorkflow } = await services();
+    // The dead attempt may have made a response's usage durable before its
+    // ledger writes. Settle them now (idempotent per source), also for a turn
+    // that gets no further attempt.
+    await settleOwedModelUsage(
+      { settings, db, observability },
+      { workspaceId: input.workspaceId, sessionId: input.sessionId, attemptId: input.attemptId },
+      "worker_death",
+    );
     const result = await recoverSessionDispatchFn(db, input.workspaceId, {
       sessionId: input.sessionId,
       attemptId: input.attemptId,
@@ -846,6 +918,18 @@ export function createSessionStateActivities(
 
   async function markSessionIdle(input: MarkSessionIdleInput): Promise<void> {
     const { db, bus, settings, observability, wakeSessionWorkflow } = await services();
+    // The session's work is settled: finish any of its recent responses whose
+    // ledger writes are still owed (for example a turn whose billing failed
+    // and whose failure settlement could not finish them either).
+    await settleOwedModelUsage(
+      { settings, db, observability },
+      {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        since: new Date(Date.now() - OWED_MODEL_USAGE_IDLE_WINDOW_MS),
+      },
+      "session_idle",
+    );
     let settled: Awaited<ReturnType<typeof settleSessionIdleWithParentOutbox>>;
     try {
       settled = await settleSessionIdleWithParentOutboxFn(db, input.workspaceId, input.sessionId);
@@ -896,6 +980,43 @@ export function createSessionStateActivities(
     }
   }
 
+  /**
+   * An archived (or archiving) or imported session refuses every turn,
+   * attempt and wake write in the database, so a control write that failed
+   * against one fails identically on every Temporal retry. Re-prove that state
+   * in worker scope (never from error text), log what the database refused,
+   * and end the activity with a non-retryable failure the session workflow
+   * handles by closing. Any other failure is rethrown unchanged and retries.
+   */
+  async function failNonRetryableIfReadOnly<T>(
+    input: { accountId: string; workspaceId: string; sessionId: string },
+    activityName: string,
+    settle: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await settle();
+    } catch (error) {
+      if (error instanceof CancelledFailure) throw error;
+      const { db, observability } = await services();
+      // A failed proof read is no proof: keep the original failure (and its
+      // ordinary retry) rather than replacing it with the probe's error.
+      const readOnly = await isSessionExecutionReadOnlyFn(db, input).catch(() => false);
+      if (!readOnly) throw error;
+      try {
+        observability.warn(sessionReadOnlyRefusalLog(activityName, error), {
+          "opengeni.session_id": input.sessionId,
+        });
+      } catch {
+        // Logging must not turn a terminal outcome back into a retry.
+      }
+      throw ApplicationFailure.create({
+        message: SESSION_READ_ONLY_FAILURE_MESSAGE,
+        type: SESSION_READ_ONLY_FAILURE_TYPE,
+        nonRetryable: true,
+      });
+    }
+  }
+
   return {
     failSessionAttempt,
     // These can already be scheduled when quiescent deletion commits. In
@@ -904,9 +1025,16 @@ export function createSessionStateActivities(
       settleUnlessDeleted(input, { action: "stale" as const }, () =>
         settleSessionInterruptions(input),
       ),
+    // A late proof can also reach a session archived after its turn was
+    // cancelled; its receipt can then never commit (see above).
     persistSessionAttemptQuiescence: (input: PersistSessionAttemptQuiescenceInput) =>
-      settleUnlessDeleted(input, undefined, () => persistSessionAttemptQuiescence(input)),
-    reconcileSessionAttemptQuiescence: reconcileSessionAttemptQuiescenceActivity,
+      failNonRetryableIfReadOnly(input, "persistSessionAttemptQuiescence", () =>
+        settleUnlessDeleted(input, undefined, () => persistSessionAttemptQuiescence(input)),
+      ),
+    reconcileSessionAttemptQuiescence: (input: ReconcileSessionAttemptQuiescenceInput) =>
+      failNonRetryableIfReadOnly(input, "reconcileSessionAttemptQuiescence", () =>
+        reconcileSessionAttemptQuiescenceActivity(input),
+      ),
     reconcileSettledSessionAttempt: reconcileSettledSessionAttemptActivity,
     recoverDispatch: (input: RecoverDispatchInput) =>
       settleUnlessDeleted(input, { action: "stale" as const }, () => recoverDispatch(input)),
@@ -919,6 +1047,29 @@ export function createSessionStateActivities(
     expireScheduledRunHumanWait,
     markSessionIdle,
   };
+}
+
+/** A constant reason our own PL/pgSQL raised (for example
+ * `SESSION_ARCHIVED_READ_ONLY`), never driver prose that can quote data. */
+const DATABASE_REASON_CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
+
+/** One operator-readable line naming what the database refused: the error
+ * class, SQLSTATE, the fixed reason and the database functions that raised
+ * it. Never SQL text, parameters or free-form messages. */
+export function sessionReadOnlyRefusalLog(activityName: string, error: unknown): string {
+  const sqlState = nestedPostgresSqlState(error);
+  const reason = nestedPostgresMessage(error);
+  const functions = safeDatabaseErrorFacts(error).plpgsql?.join(",");
+  const name =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+      ? error.name
+      : "unknown";
+  return (
+    `Session control activity refused, session is read-only: activity=${activityName} error=${name}` +
+    ` sqlState=${sqlState ?? "none"}` +
+    (reason && DATABASE_REASON_CODE.test(reason) ? ` reason=${reason}` : "") +
+    (functions ? ` functions=${functions}` : "")
+  );
 }
 
 async function refreshQueuedTurnsGauge(

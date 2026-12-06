@@ -18,8 +18,10 @@ describe("action descriptions", () => {
   });
 
   test("every subscription, model and vault connection action has a description", () => {
+    // Agents never see a browser-only action, so it needs none.
     const missing = ACTION_CATALOG.filter(
-      (entry) => DESCRIBED_ACTION_PATH.test(entry.path) && !actionDescription(entry),
+      (entry) =>
+        DESCRIBED_ACTION_PATH.test(entry.path) && !entry.browserOnly && !actionDescription(entry),
     ).map((entry) => `${entry.method} ${entry.path}`);
     expect(missing).toEqual([]);
   });
@@ -81,13 +83,13 @@ describe("action descriptions", () => {
     const entry = ACTION_CATALOG.find(
       (candidate) => candidate.id === "updateConnectorToolPermissions",
     )!;
-    expect(describeAction(entry).description).toContain("on a published Site address it can't ask");
+    expect(describeAction(entry).description).toContain("on a published app address it can't ask");
     expect(describeAction(entry).input.some((input) => input.schema !== undefined)).toBe(true);
   });
 
   // Actions that change something but take no body: the path says it all.
   const BODYLESS =
-    /\/(activate|usage\/refresh|refresh|verify|connect\/start|reset-credits\/(prepare|redeem))$|\/organizations\/:organizationId\/(codex|supergrok)\/connect\/start$/;
+    /\/(activate|usage\/refresh|refresh|verify|serve-again|connect\/start|reset-credits\/(prepare|redeem))$|\/organizations\/:organizationId\/(codex|supergrok)\/connect\/start$/;
 
   test("every subscription, model and vault connection change shows the body to send", () => {
     const missing = ACTION_CATALOG.filter(
@@ -133,6 +135,7 @@ describe("action descriptions", () => {
       "allowedModels",
       "allowedPeople",
       "allowedWorkspaces",
+      "moveToOrganization",
       "sharePersonal",
       "version",
     ]);

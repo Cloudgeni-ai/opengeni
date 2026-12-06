@@ -11,7 +11,7 @@ export interface DictationWords {
   transcribing: string;
   /** The button that finishes a dictation and types the text. */
   finish: string;
-  /** The button that cancels a dictation; Escape does the same. */
+  /** The button that cancels a dictation. */
   cancel: string;
   /** The button that closes a message. */
   close: string;
@@ -20,6 +20,8 @@ export interface DictationWords {
   allow: string;
   /** Opens the app's window. */
   open: string;
+  /** Opens the dictation settings, where a failed dictation is fixed. English when absent. */
+  settings?: string;
   /** No signed-in page to record with. `{product}` is the app's name. */
   signIn: string;
   /** The page that was recording closed or went to another page. */
@@ -44,11 +46,12 @@ export const ENGLISH_DICTATION_WORDS: DictationWords = {
   starting: "Starting…",
   transcribing: "Transcribing…",
   finish: "Finish and type it",
-  cancel: "Cancel (Esc)",
+  cancel: "Cancel",
   close: "Close",
   retry: "Try again",
   allow: "Allow",
   open: "Open",
+  settings: "Open settings",
   signIn: "Open {product} and sign in to dictate.",
   pageClosed: "Dictation stopped because the page closed. Try again.",
   noStart: "{product} didn't start recording. Try again.",

@@ -35,6 +35,20 @@ const MIGRATION_APPLICATION_ROLES_SETTING = "opengeni.migration_application_role
 const MAX_MIGRATION_APPLICATION_ROLES = 16;
 const batchedBackfillDirective =
   /^-- opengeni:batched-backfill batch-size=(\d+) lock-timeout=(\d+(?:ms|s|min)) statement-timeout=(\d+(?:ms|s|min))$/;
+/**
+ * Transaction-local settings a batched backfill over a FORCE-RLS table needs
+ * to see its rows as the migration owner (docs/force-rls-migration-backfills.md).
+ * Closed per file: each value opens only that file's own owner policy arm.
+ */
+const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  // organization_memberships' organization_tenancy_lifecycle policy arm.
+  "1232_personal_workspace_owner_membership_backfill.sql": {
+    "opengeni.organization_tenancy_lifecycle": "organization_membership_lifecycle",
+  },
+  "1242_billing_credit_recipients_backfill.sql": {
+    "opengeni.organization_tenancy_lifecycle": "organization_membership_lifecycle",
+  },
+};
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\b/is;
@@ -250,6 +264,9 @@ export async function executeMigrationFile(
               '1',
               true
             )`;
+          for (const [setting, value] of Object.entries(BATCHED_BACKFILL_SETTINGS[file] ?? {})) {
+            await transaction`select pg_catalog.set_config(${setting}, ${value}, true)`;
+          }
           return await transaction.unsafe(batchedBackfill.statement);
         });
         if (result.length === 0) break;
@@ -381,21 +398,22 @@ async function baselineSqlForSession(
   return text.replace(baselineVectorStatement, "\n");
 }
 
-function preinstalledVectorPolicy(options: MigrationRuntimeOptions | undefined): boolean {
-  if (options !== undefined) return options.preinstalledVector === true;
+/** An explicit option wins; an option the caller left out falls back to the
+ * deployment environment, as the command-line runner passes only its phase. */
+export function preinstalledVectorPolicy(options: MigrationRuntimeOptions | undefined): boolean {
+  if (options?.preinstalledVector !== undefined) return options.preinstalledVector;
   const configured = process.env.OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR;
   if (configured === undefined || configured === "false") return false;
   if (configured === "true") return true;
   throw new Error("OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR must be true or false");
 }
 
-function deploymentDepthPolicy(
+export function deploymentDepthPolicy(
   options: MigrationRuntimeOptions | undefined,
 ): DeploymentDepthPolicy {
   const raw =
-    options === undefined
-      ? process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined
-      : options.maxNestedAgentDepth;
+    options?.maxNestedAgentDepth ??
+    (process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined);
   if (raw === undefined) {
     return { maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH, source: "default" };
   }

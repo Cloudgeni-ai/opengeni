@@ -1,30 +1,65 @@
+export * from "./model-inference";
+export * from "./ai-processing-consent";
+export type * from "./appearance";
+export type * from "./decision-types";
+export * from "./billing-credit-notifications";
+export * from "./account-deletion";
+import { BillingCreditNotification } from "./billing-credit-notifications";
+import {
+  FIRST_PARTY_MCP_TOOL_ALIASES,
+  FIRST_PARTY_MCP_TOOL_ALIAS_NAMES,
+  firstPartyMcpToolAliasTarget,
+} from "./first-party-tool-aliases";
 import * as primitives from "./primitives";
 import {
   WORKSPACE_CONTROL_REASON_MAX_BYTES,
   workspaceControlUtf8Bytes,
 } from "./workspace-control-event";
 export * from "./workspace-control-event";
+export * from "./billing-auto-top-up";
+export * from "./billing-card-verification";
 export * from "./secret-value";
+export * from "./citation-urls";
+export * from "./claude-cite-tags";
+export * from "./provider-citation-handles";
+export * from "./machine-access";
+export * from "./no-reply";
+export * from "./connection-card-notice";
+import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
+import {
+  ApiIntegrationAuthPreview,
+  ApiIntegrationProtocol,
+  InlineOpenApiDocumentSource,
+  IntegrationSource,
+  IntegrationSourceInput,
+} from "./integration-sources";
+export * from "./integration-sources";
 import { defineSchema } from "./define-schema";
+import { CONNECTION_LABEL_MAX_LENGTH } from "./connection-account-label";
 import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
-import { SessionSkills } from "./session-skills";
-export { SessionSkills } from "./session-skills";
-import { ConnectionResponse } from "./connection-response";
-export { ConnectionResponse } from "./connection-response";
-import { DEFAULT_FIRST_PARTY_MCP_TOOLS as DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF } from "./first-party-mcp-tools";
-import {
-  OPENGENI_API_CONTRACT_HEADER,
-  OPENGENI_API_CONTRACT_REVISION,
-} from "./api-contract";
-export const DEFAULT_FIRST_PARTY_MCP_TOOLS: readonly FirstPartyMcpToolName[] =
-  DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF;
-export { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "./api-contract";
 export * from "./session-target";
+export * from "./session-links";
+export * from "./github-built-in-tools";
+import { SessionWaitingOn } from "./session-links";
 export * from "./turn-serving-policy";
-import { AzureOpenAIEndpoint } from "./direct-model-provider";
+import {
+  AzureOpenAIEndpoint,
+  CompatibleModelApi,
+  CompatibleModelApiKey,
+  CompatibleModelBaseUrl,
+  CompatibleModelName,
+  DirectModelName,
+  CompatibleModelReasoning,
+} from "./direct-model-provider";
 import { modelLogoUrl } from "./model-display";
+import {
+  isClaudeSubscriptionProviderId,
+  LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  modelIdListIncludes,
+} from "./claude-subscription-model-ids";
 import { CustomMcpSetupRequest } from "./prepared-mcp-setup";
 import {
   ClaudeProviderAccountAuthoritySnapshotV1,
@@ -38,14 +73,25 @@ export {
   ClaudeSubscriptionAccountsResponse,
 } from "./subscription-account-pools";
 export * from "./direct-model-provider";
+export * from "./reasoning-effort";
+import { ReasoningEffort } from "./reasoning-effort";
 export * from "./artifact-catalog";
 export * from "./file-access";
 import { FileAccess } from "./file-access";
 export * from "./app-shot";
 import { AppShotCapture } from "./app-shot";
 export * from "./site-data";
+export * from "./app-sync";
+export * from "./app-webhook";
+import { AppSyncAction, AppSyncLastRun, AppSyncRunSummary, AppSyncSettings } from "./app-sync";
 export * from "./site-publishing";
+export * from "./app-assets";
+export * from "./app-server";
 export * from "./site-sql";
+export * from "./app-package";
+export * from "./app-templates";
+export * from "./ready-made-setup";
+export * from "./sidebar-layout";
 export * from "./claude-subscription-usage";
 export * from "./subscription-usage-pool";
 export * from "./claude-subscription-oauth";
@@ -68,12 +114,14 @@ export * from "./opening-tools";
 import { SessionUsageLimit, SessionUsageLimitMicros } from "./session-usage-limits";
 import { SessionGoalReportRequirements } from "./session-goal-reports";
 export * from "./organization-integration-policy";
+export * from "./organization-connectors";
 import { SkillReviewReference, skillReviewHumanInput } from "./skills";
 import { AgentLearningOverrides } from "./agent-learning";
 export * from "./skills";
 export * from "./agent-config";
 export * from "./first-party-tool-authorization";
 export * from "./model-availability";
+export * from "./repository-availability";
 export * from "./model-residency";
 import { ClientModelResidencyV1 } from "./model-residency";
 import { InferenceFeatureAvailability } from "./inference-residency";
@@ -97,11 +145,30 @@ import {
   SKILL_MAX_FILES,
   SKILL_MAX_FILE_BYTES,
   SKILL_MAX_TOTAL_BYTES,
+  INLINE_SKILLS_MAX,
 } from "./skill-files";
+export { INLINE_SKILLS_MAX } from "./skill-files";
 export * from "./model-connection-access";
 export * from "./subscription-account-actions";
 export * from "./sandbox-provider-command";
 import { z } from "zod";
+import {
+  ConnectionResponse as ConnectionResponseLeaf,
+} from "./connection-response";
+import {
+  DEFAULT_FIRST_PARTY_MCP_TOOLS as DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF,
+} from "./first-party-mcp-tools";
+import {
+  SessionSkills as SessionSkillsLeaf,
+} from "./session-skills";
+import {
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_API_CONTRACT_REVISION,
+} from "./api-contract";
+export * from "./api-contract";
+export * from "./connection-response";
+export * from "./first-party-mcp-tools";
+export * from "./session-skills";
 import {
   FIRST_PARTY_ATTEMPT_TOOL_FAMILY_NAMES,
   FIRST_PARTY_FUNCTION_TOOL_FAMILY_NAMES,
@@ -128,11 +195,13 @@ export const HostMcpCreateSelections = /* @__PURE__ */ defineSchema(() =>
 );
 export type HostMcpCreateSelection = z.input<typeof HostMcpCreateSelections>[number];
 import { Permission } from "./permissions";
-import { VaultFieldName, VaultName, VaultPolicy } from "./vaults";
+import { SessionOrgAgent } from "./organization-agents";
+import { SECRET_SAVE_TO, VaultFieldName, VaultName, VaultPolicy } from "./vaults";
 import { GeneratePasswordSpec } from "./secret-generator";
 import { OrganizationApiKeyPreset } from "./api-key-presets";
 import { OrganizationAccessPolicy, OrganizationWorkspaceScope } from "./organization-access";
 export * from "./organization-access";
+export * from "./api-key-delegation";
 import { ScopedKnowledgeScope } from "./scoped-knowledge";
 export { siteSessionPath, SiteSessionPathError } from "./site-session-http";
 import {
@@ -159,6 +228,7 @@ export * from "./slack-bot-scopes";
 export * from "./slack-task-policy";
 export * from "./atlassian";
 export * from "./connector-destinations";
+export * from "./nango";
 export * from "./connector-attachments";
 export * from "./memory-slack-delivery";
 export * from "./image-generation";
@@ -171,6 +241,7 @@ export * from "./product-lifecycle-facts";
 export * from "./tool-catalog";
 export * from "./mcp-structured-content";
 export * from "./mcp-oauth";
+export * from "./mcp-auto-connect";
 export * from "./tool-result-spill";
 export * from "./interaction";
 export * from "./interaction-action-deadline";
@@ -184,10 +255,15 @@ export * from "./session-topology-primitives";
 export * from "./agent-topology";
 export * from "./work-claims";
 export * from "./product-analytics";
+export * from "./billing-origin";
 export * from "./desktop-app";
 export * from "./event-triggers";
 export * from "./automation-templates";
 export * from "./bots";
+export * from "./slack-agents";
+export * from "./agents";
+export * from "./organization-agents";
+export * from "./slack-agent-updates";
 export * from "./mcp-elicitation";
 import { McpElicitationContent, type McpElicitationApprovalRequest } from "./mcp-elicitation";
 import {
@@ -200,15 +276,16 @@ import {
 export * from "./vaults";
 export * from "./vault-provider-wire";
 export * from "./secret-references";
-export * from "./secret-value-masking";
-export * from "./secret-shape-masking";
 export * from "./secret-resolution";
+export * from "./shared-service-connections";
 export * from "./secret-use-approvals";
 export * from "./secret-generator";
 export * from "./secret-totp";
 export * from "./credential-profiles";
 
 export {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -878,10 +955,6 @@ export const CAPABILITY_DESCRIPTORS: Record<SandboxBackend, CapabilityDescriptor
   },
 };
 
-export const ReasoningEffort = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
-);
-
 /** Provider service-tier / latency mode selected for a turn or session default. */
 export const LatencyMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["standard", "priority", "fast", "ultrafast"]),
@@ -896,7 +969,6 @@ export type LatencyMode = z.infer<typeof LatencyMode>;
 export function modelServiceTierCatalogEntry(slug: string, tierId: string): string {
   return `${slug}@${tierId}`;
 }
-export type ReasoningEffort = z.infer<typeof ReasoningEffort>;
 
 export const ErrorCode = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -945,6 +1017,48 @@ export const ErrorEnvelope = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type ErrorEnvelope = z.infer<typeof ErrorEnvelope>;
+
+/**
+ * `details.code` when a native app's push registration can never be
+ * delivered on this deployment: it doesn't list the app's bundle identifier
+ * or package name, or it has no push credentials for the platform. Retrying
+ * won't help; the deployment's push setup has to change.
+ */
+export const NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE = "native_push_unavailable";
+
+/**
+ * Why a request was refused as `unauthenticated` (HTTP 401) for want of a
+ * sign-in, carried as the error envelope's `details.code`:
+ *
+ * - `session_missing`: the request carried no sign-in cookie, app credential
+ *   or other credential.
+ * - `session_expired`: it carried a sign-in cookie or app credential that no
+ *   longer signs anyone in (expired, signed out or revoked).
+ * - `credential_invalid`: it carried another credential, such as an API key
+ *   or a delegated token, that was not accepted.
+ *
+ * The first two mean the caller's own sign-in is gone: a signed-in client
+ * should stop its background work and sign in again.
+ */
+export const AUTHENTICATION_REQUIRED_REASONS = [
+  "session_missing",
+  "session_expired",
+  "credential_invalid",
+] as const;
+export type AuthenticationRequiredReason = (typeof AUTHENTICATION_REQUIRED_REASONS)[number];
+
+/** Does this error envelope say the caller's own sign-in is gone? */
+export function isSignInLostRejection(envelope: unknown): boolean {
+  const error =
+    envelope && typeof envelope === "object" ? (envelope as { error?: unknown }).error : undefined;
+  if (!error || typeof error !== "object") return false;
+  const { code, details } = error as { code?: unknown; details?: unknown };
+  const reason =
+    details && typeof details === "object" ? (details as { code?: unknown }).code : undefined;
+  return (
+    code === "unauthenticated" && (reason === "session_missing" || reason === "session_expired")
+  );
+}
 
 /** A denied child can be one greater than the persisted PostgreSQL int ceiling. */
 export const NestedAgentDepthAttemptValue = /* @__PURE__ */ defineSchema(() =>
@@ -1020,9 +1134,13 @@ export const DEFAULT_FIRST_PARTY_MCP_PERMISSIONS = [
  */
 export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "set_session_title",
+  "set_waiting_on",
+  "session_links_add",
+  "session_links_remove",
   "notify_user",
   "notification_withdraw",
   "inbox_tidy",
+  "call_user",
   "goal_set",
   "goal_update",
   "goal_progress",
@@ -1041,6 +1159,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "meetings_search",
   "meeting_read",
   "meeting_notes_save",
+  "meeting_update",
   "instruction_policy_save",
   "instruction_policy_get",
   "memory_search",
@@ -1080,6 +1199,8 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "project_reorder",
   "project_delete",
   "session_set_project",
+  "sidebar_layout_get",
+  "sidebar_layout_update",
   "admin_actions_search",
   "admin_action_describe",
   "admin_action_call",
@@ -1096,6 +1217,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "command_wait",
   "command_read",
   "session_create",
+  "session_queue_message",
   "session_send_message",
   "session_message_status",
   "session_target_get",
@@ -1147,6 +1269,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "custom_mcp_setup_request",
   "github_connect_link",
   "github_repositories_list",
+  "github_repository_attach",
   "social_connections_list",
   "social_posts_recent",
   "social_daily_analysis_context",
@@ -1194,6 +1317,10 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "slack_bot_delete_message",
   "slack_bot_prepare_message",
   "slack_bot_send_prepared_message",
+  "slack_agent_handoff",
+  "slack_agent_suggest",
+  "slack_agent_chats",
+  "slack_agent_propose",
   "fiken_companies_list",
   "fiken_contacts_list",
   "fiken_contact_create",
@@ -1215,6 +1342,54 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "artifacts_rollback",
   "artifacts_archive",
   "artifacts_restore",
+  "app_data_describe",
+  "app_data_define_collection",
+  "app_data_query",
+  "app_data_write",
+  "app_data_import",
+  "app_data_export",
+  "app_data_reset",
+  "app_sync_save",
+  "app_sync_list",
+  "app_sync_delete",
+  "app_sync_run",
+  "app_sync_opt_in",
+  "app_webhook_save",
+  "app_webhook_list",
+  "app_webhook_delete",
+  "app_server_runs",
+  "app_server_run",
+  "app_files_list",
+  "app_files_upload",
+  "app_files_delete",
+  "app_publication_get",
+  "app_publication_update",
+  "app_publication_apply_fix",
+  "app_hostname_check",
+  "app_sql_inspect",
+  "app_sql_enable",
+  "app_sql_migrate",
+  "app_sql_define_query",
+  "app_sql_query",
+  "app_sql_run",
+  "app_sql_execute",
+  "app_sql_export",
+  "app_sql_import",
+  "app_sql_reset",
+  "app_export",
+  "app_install",
+  "app_upgrade",
+  "sandbox_file_publish",
+  "editable_artifact_list",
+  "editable_artifact_create",
+  "editable_artifact_import",
+  "editable_artifact_get",
+  "editable_artifact_inspect",
+  "editable_artifact_apply",
+  "editable_artifact_export",
+  "editable_artifact_export_status",
+  // Former names of the app_* tools (FIRST_PARTY_MCP_TOOL_ALIASES): stored
+  // selections and callers built before the rename still parse and run them.
   "site_data_describe",
   "site_data_define_collection",
   "site_data_query",
@@ -1239,15 +1414,6 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "site_sql_export",
   "site_sql_import",
   "site_sql_reset",
-  "sandbox_file_publish",
-  "editable_artifact_list",
-  "editable_artifact_create",
-  "editable_artifact_import",
-  "editable_artifact_get",
-  "editable_artifact_inspect",
-  "editable_artifact_apply",
-  "editable_artifact_export",
-  "editable_artifact_export_status",
 ] as const;
 export const FirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
   z.enum(FIRST_PARTY_MCP_TOOL_NAMES),
@@ -1309,6 +1475,10 @@ export const RETIRED_AGENT_LEARNING_TOOL_NAMES = [
   "preference_propose",
   "remember",
   "remember_confirm",
+  // The organization profile (identity and mission) is retired; workspace
+  // instructions carry standing guidance instead.
+  "company_profile_propose",
+  "company_profile_confirm",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 const retiredLearningTools = new Set<FirstPartyMcpToolName>(RETIRED_AGENT_LEARNING_TOOL_NAMES);
 
@@ -1325,13 +1495,58 @@ export const RETIRED_SECRET_TOOL_NAMES = [
   "environment_set_variable",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 const retiredSecretTools = new Set<FirstPartyMcpToolName>(RETIRED_SECRET_TOOL_NAMES);
-const RETIRED_SECRET_TOOL_SUCCESSORS = {
+
+/**
+ * Session tools renamed so an agent's two ways of messaging a session read
+ * like a person's Queue and Steer. Stored tool selections naming the old name
+ * still parse and select its successor; the remote server never registers the
+ * old name, so it is not an alias a model can call.
+ */
+export const RETIRED_SESSION_TOOL_NAMES = [
+  "session_send_message",
+] as const satisfies readonly FirstPartyMcpToolName[];
+const retiredSessionTools = new Set<FirstPartyMcpToolName>(RETIRED_SESSION_TOOL_NAMES);
+
+export {
+  FIRST_PARTY_MCP_TOOL_ALIASES,
+  FIRST_PARTY_MCP_TOOL_ALIAS_NAMES,
+  currentFirstPartyToolIdentity,
+  currentFirstPartyToolReference,
+  firstPartyMcpToolAliasTarget,
+  firstPartyMcpToolAliasesOf,
+} from "./first-party-tool-aliases";
+// Every alias and its successor are first-party tool names.
+void (FIRST_PARTY_MCP_TOOL_ALIASES satisfies Partial<
+  Record<FirstPartyMcpToolName, FirstPartyMcpToolName>
+>);
+
+const RETIRED_TOOL_SUCCESSORS = {
   variable_set_list: "secret_search",
   environment_list: "secret_search",
   variable_set_get_variable: "secret_get",
   variable_set_set_variable: "secret_save",
   environment_set_variable: "secret_save",
-} as const satisfies Record<(typeof RETIRED_SECRET_TOOL_NAMES)[number], FirstPartyMcpToolName>;
+  session_send_message: "session_queue_message",
+  ...FIRST_PARTY_MCP_TOOL_ALIASES,
+} as const satisfies Record<
+  | (typeof RETIRED_SECRET_TOOL_NAMES)[number]
+  | (typeof RETIRED_SESSION_TOOL_NAMES)[number]
+  | keyof typeof FIRST_PARTY_MCP_TOOL_ALIASES,
+  FirstPartyMcpToolName
+>;
+
+/**
+ * The current name of a first-party tool that was renamed one-to-one, or
+ * undefined. Clients built against an older contract still send the old name;
+ * it stands for its successor wherever a selection is checked or stored.
+ */
+export function renamedFirstPartyMcpToolSuccessor(
+  name: FirstPartyMcpToolName,
+): FirstPartyMcpToolName | undefined {
+  return Object.hasOwn(RETIRED_TOOL_SUCCESSORS, name)
+    ? RETIRED_TOOL_SUCCESSORS[name as keyof typeof RETIRED_TOOL_SUCCESSORS]
+    : undefined;
+}
 
 /** Runtime interpretation only: never rewrite accepted conversation/tool receipts. */
 export function currentAgentLearningToolSelection(
@@ -1355,7 +1570,7 @@ export function currentAgentLearningToolSelection(
     selected.add("instruction_policy_save");
     selected.add("instruction_policy_get");
   }
-  for (const [retired, successor] of Object.entries(RETIRED_SECRET_TOOL_SUCCESSORS)) {
+  for (const [retired, successor] of Object.entries(RETIRED_TOOL_SUCCESSORS)) {
     if (selected.has(retired as FirstPartyMcpToolName)) selected.add(successor);
   }
   // Only already-selected legacy confirmations survive for paused turn recovery.
@@ -1363,7 +1578,10 @@ export function currentAgentLearningToolSelection(
   return [...selected].filter(
     (name) =>
       name === "remember_confirm" ||
-      (!retiredLearningTools.has(name) && !retiredSecretTools.has(name)),
+      (!retiredLearningTools.has(name) &&
+        !retiredSecretTools.has(name) &&
+        !retiredSessionTools.has(name) &&
+        firstPartyMcpToolAliasTarget(name) === undefined),
   );
 }
 
@@ -1375,6 +1593,8 @@ const FIRST_PARTY_COMPATIBILITY_ONLY_TOOL_NAMES = [
   "atlassian_get",
   ...RETIRED_AGENT_LEARNING_TOOL_NAMES,
   ...RETIRED_SECRET_TOOL_NAMES,
+  ...RETIRED_SESSION_TOOL_NAMES,
+  ...FIRST_PARTY_MCP_TOOL_ALIAS_NAMES,
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 const FIRST_PARTY_COMPATIBILITY_ONLY_TOOL_NAME_SET = new Set<FirstPartyMcpToolName>(
@@ -1440,7 +1660,13 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_S
  * Connector-wide tools are explicit-only except prepared bot sending. Ordinary
  * chats may select the bot's explicit channel without borrowing a personal
  * account; accepted turn/task policies and permission ceilings remain fixed.
+ * The first-party MCP lists the selected bot tools only while the workspace has
+ * a Slack bot available, and an attended bot send follows the person's own
+ * Slack send permission.
  */
+export const DEFAULT_FIRST_PARTY_MCP_TOOLS: readonly FirstPartyMcpToolName[] =
+  DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF;
+
 export function prefixedMcpToolName(registryId: string, toolName: string): string {
   return `${registryId}__${toolName}`;
 }
@@ -1497,7 +1723,14 @@ export const SessionTenancyVisibility = /* @__PURE__ */ defineSchema(() =>
 
 export const UserResourceAuthorityScope = /* @__PURE__ */ defineSchema(() => z.literal("user"));
 export const UserResourceKind = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["connection", "document", "variable_set", "rig", "connected_machine"]),
+  z.enum([
+    "connection",
+    "document",
+    "variable_set",
+    "rig",
+    "connected_machine",
+    "subscription_connection",
+  ]),
 );
 export type UserResourceKind = z.infer<typeof UserResourceKind>;
 
@@ -1507,6 +1740,9 @@ export const USER_RESOURCE_ACTION_BY_KIND = {
   variable_set: "variable_set.use",
   rig: "rig.use",
   connected_machine: "connected_machine.use",
+  // An `always` grant in a workspace turns a person's own Codex, Claude or
+  // SuperGrok subscription on for their own turns there.
+  subscription_connection: "subscription_connection.use",
 } as const satisfies Record<UserResourceKind, string>;
 
 export const UserResourceLifecycleGrantMode = /* @__PURE__ */ defineSchema(() =>
@@ -1582,6 +1818,7 @@ export const UserResourceAuthorityGrant = /* @__PURE__ */ defineSchema(() =>
       "variable_set.use",
       "rig.use",
       "connected_machine.use",
+      "subscription_connection.use",
     ]),
     mode: UserResourceLifecycleGrantMode,
     context: SessionTenancyVisibility,
@@ -1622,7 +1859,9 @@ export const IssueUserResourceGrantRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       scope: UserResourceAuthorityScope,
-      resourceKind: UserResourceKind.exclude(["connection"]),
+      /** `connection` turns your own login on for your messages in this
+       * workspace; it takes only `always` (D-54). */
+      resourceKind: UserResourceKind,
       mode: ManagedUserResourceGrantMode,
       context: SessionTenancyVisibility,
       sessionId: z.string().uuid().nullable().optional(),
@@ -1630,6 +1869,13 @@ export const IssueUserResourceGrantRequest = /* @__PURE__ */ defineSchema(() =>
       workspaceSharedAcknowledged: primitives.boolean.default(false),
     })
     .superRefine((value, context) => {
+      if (value.resourceKind === "connection" && value.mode !== "always") {
+        context.addIssue({
+          code: "custom",
+          path: ["mode"],
+          message: "an own login is turned on for a workspace with always",
+        });
+      }
       if (value.context === "workspace_shared" && !value.workspaceSharedAcknowledged) {
         context.addIssue({
           code: "custom",
@@ -1675,6 +1921,102 @@ export const RevokeUserResourceGrantQuery = /* @__PURE__ */ defineSchema(() =>
     scope: UserResourceAuthorityScope,
   }),
 );
+/**
+ * Your own things that you turn on workspace by workspace: your logins
+ * (`connection`), model plans (`subscription_connection`) and machines
+ * (`connected_machine`). "Where it works" lists each workspace you belong to
+ * in the organization and whether the thing works there for your own
+ * messages. Nobody else's messages ever use it.
+ */
+export const OwnResourceReachKind = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["connection", "subscription_connection", "connected_machine"]),
+);
+export const OwnResourceReachQuery = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    resourceKind: OwnResourceReachKind,
+    resourceId: primitives.uuid,
+  }),
+);
+export const OwnResourceReachWorkspace = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaceId: primitives.uuid,
+    name: z.string(),
+    /** Your Personal workspace. */
+    personal: primitives.boolean,
+    /** The workspace this was asked from. */
+    current: primitives.boolean,
+    /** It works here for your own messages. */
+    on: primitives.boolean,
+    /** Always on here and can't be turned off: logins and plans in your Personal workspace. */
+    alwaysOn: primitives.boolean,
+    /** You may turn it on or off here. Turning off is always allowed when it is on. */
+    canChange: primitives.boolean,
+    /**
+     * A connector's login whose connector this shared workspace hasn't turned
+     * on: nothing here uses it yet, even when it is on. Turning it on here
+     * turns the connector on too, for each person's own account, where you
+     * may. Absent otherwise.
+     */
+    connectorOff: primitives.boolean.optional(),
+  }),
+);
+export const OwnResourceReachResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    resourceKind: OwnResourceReachKind,
+    resourceId: primitives.uuid,
+    /** Personal first, then by name. */
+    workspaces: z.array(OwnResourceReachWorkspace),
+  }),
+);
+export const SetOwnResourceReachRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      resourceKind: OwnResourceReachKind,
+      resourceId: primitives.uuid,
+      on: primitives.boolean,
+    })
+    .strict(),
+);
+export const SetOwnResourceReachResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspace: OwnResourceReachWorkspace,
+  }),
+);
+/**
+ * One of your own logins, model plans or machines, with where it works. "My
+ * things" lists them all at once for the organization.
+ */
+export const OwnResource = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    resourceKind: OwnResourceReachKind,
+    resourceId: primitives.uuid,
+    /** A login's or plan's account (its email when known), or a machine's name. */
+    name: z.string(),
+    /**
+     * Login: the service it signs in to (its provider domain). Plan: the
+     * provider (`codex`, `claude`, `xai`). Machine: null.
+     */
+    provider: z.string().nullable(),
+    /** Plan only: the plan the provider reports, when known. */
+    plan: z.string().nullable(),
+    /** Personal first, then by name. Only workspaces where you can see it. */
+    workspaces: z.array(OwnResourceReachWorkspace),
+  }),
+);
+export const OwnResourcesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** Logins, then plans, then machines, each by name. */
+    resources: z.array(OwnResource),
+  }),
+);
+export type OwnResourceReachKind = z.infer<typeof OwnResourceReachKind>;
+export type OwnResourceReachQuery = z.infer<typeof OwnResourceReachQuery>;
+export type OwnResourceReachWorkspace = z.infer<typeof OwnResourceReachWorkspace>;
+export type OwnResourceReachResponse = z.infer<typeof OwnResourceReachResponse>;
+export type SetOwnResourceReachRequest = z.infer<typeof SetOwnResourceReachRequest>;
+export type SetOwnResourceReachResponse = z.infer<typeof SetOwnResourceReachResponse>;
+export type OwnResource = z.infer<typeof OwnResource>;
+export type OwnResourcesResponse = z.infer<typeof OwnResourcesResponse>;
 export type UserResourceAuthorityGrant = z.infer<typeof UserResourceAuthorityGrant>;
 export type UserResourceAuthoritySummary = z.infer<typeof UserResourceAuthoritySummary>;
 export type ListUserResourceAuthoritiesQuery = z.infer<typeof ListUserResourceAuthoritiesQuery>;
@@ -2577,12 +2919,27 @@ export const WorkspaceSessionToolDefaultsPatch = /* @__PURE__ */ defineSchema(()
     .strict(),
 );
 
+/** A model a dictation can name, such as for one desktop dictation shortcut. */
+export const DictationModelOption = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      providerId: VoiceInputProviderId,
+      providerName: primitives.string.trim().min(1).max(128),
+      model: primitives.string.trim().min(1).max(128),
+      name: primitives.string.trim().min(1).max(128),
+    })
+    .strict(),
+);
+export type DictationModelOption = z.infer<typeof DictationModelOption>;
+
 /** Client-safe voice-input capability projection. Never includes provider secrets. */
 export const ClientVoiceInputConfig = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       available: primitives.boolean,
       providers: z.array(VoiceInputProviderId).optional(),
+      /** Every model a dictation may name, of each ready provider. */
+      models: z.array(DictationModelOption).max(64).optional(),
       maxDurationSeconds: z.number().int().positive().max(600),
       maxSizeBytes: primitives.positiveInteger.max(25 * 1024 * 1024),
       acceptedMimeTypes: z.array(primitives.string.trim().min(1).max(128)).min(1).max(32),
@@ -2620,6 +2977,7 @@ export const VOICE_INPUT_ACCEPTED_MIME_TYPES = [
 ] as const;
 
 export * from "./recordings";
+export * from "./meeting-sharing";
 
 /** Per-session / workspace Codex compaction strategy. */
 export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
@@ -2687,6 +3045,9 @@ export const SlackChannelRoute = /* @__PURE__ */ defineSchema(() =>
     // Unbounded like `Workspace.name` itself: a cap here would reject a row the
     // database happily holds.
     targetWorkspaceName: z.string().min(1).nullable(),
+    /** Set when a Slack agent answers in this channel. */
+    slackAgentId: primitives.nullableUuid.default(null),
+    slackAgentName: z.string().min(1).nullable().default(null),
     source: z.enum(["picker", "admin"]),
     updatedAt: primitives.string,
   }),
@@ -2715,6 +3076,11 @@ export const UpdateSlackChannelRoutesRequest = /* @__PURE__ */ defineSchema(() =
           slackChannelId: z.string().min(1).max(64),
           /** Null clears the route, so the channel asks once again. */
           targetWorkspaceId: primitives.nullableUuid,
+          /**
+           * A Slack agent that answers in this channel. Its own workspace must
+           * equal `targetWorkspaceId`. Omitted or null: plain Opengeni.
+           */
+          slackAgentId: primitives.nullableUuid.optional(),
         }),
       )
       .max(200),
@@ -3057,7 +3423,8 @@ export type WorkspaceRealtimeVoicePatch = z.infer<typeof WorkspaceRealtimeVoiceP
 /**
  * Model defaults an organization owner or admin sets once for every workspace
  * in the organization. Each workspace follows them until it sets its own
- * value; a workspace value always wins, field by field and model by model.
+ * value; a workspace value always wins, field by field and model by model,
+ * except the allowlists: those are a ceiling a workspace can only narrow.
  * Subscriptions and keys are not defaults: they stay organization resources
  * that are shared with workspaces.
  */
@@ -3065,9 +3432,15 @@ export const OrganizationModelDefaults = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** Model and reasoning for new chats and schedules; null leaves it automatic. */
     sessionDefaults: WorkspaceSessionDefaults.nullable(),
-    /** Provider allowlist for workspaces without their own policy; null allows every provider. */
+    /**
+     * Provider allowlist for every workspace; a workspace's own policy can
+     * only narrow it. Null allows every provider.
+     */
     allowedProviders: z.array(z.string().min(1).max(128)).max(64).nullable(),
-    /** Exact model allowlist for workspaces without their own policy; null allows every model. */
+    /**
+     * Exact model allowlist for every workspace; a workspace's own policy can
+     * only narrow it. Null allows every model.
+     */
     allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable(),
     /** Automatic compaction trigger by exact model id. */
     modelCompactionThresholds: z.record(z.string().min(1).max(512), ModelCompactionTokenThreshold),
@@ -3320,10 +3693,12 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
 }
 
 /**
- * The workspace default agent identity as the settings page shows it: an
- * explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed. Legacy personas stay
- * live at compose time; only explicit defaults are frozen into new sessions.
+ * The workspace default agent identity as the settings page used to show it:
+ * an explicit default identity, else the legacy white-label persona
+ * (`agentInstructions`) with the CORE placeholder removed.
+ *
+ * @deprecated The workspace agent identity is retired. Opengeni no longer
+ * applies it to new chats; standing guidance belongs in workspace instructions.
  */
 export function resolveWorkspaceDefaultAgentIdentity(
   settings: unknown,
@@ -3490,7 +3865,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       slackOrchestrationNotices: WorkspaceSlackOrchestrationNoticeSettings.optional(),
       defaultSandboxImage: WorkspaceDefaultSandboxImage.nullable().optional(),
       defaultExecutionTarget: WorkspaceDefaultExecutionTarget.nullable().optional(),
-      // Agent defaults for new sessions; null clears them.
+      // Agent defaults for new sessions; null clears them. Their `identity`
+      // is accepted but ignored (retired).
       sessionAgentDefaults: WorkspaceAgentDefaults.nullable().optional(),
       // False blocks every model billed in Opengeni credits in this workspace.
       allowCreditModels: primitives.optionalBoolean,
@@ -3529,10 +3905,12 @@ export const UpdateWorkspaceModelPolicyRequest = /* @__PURE__ */ defineSchema(()
 export type UpdateWorkspaceModelPolicyRequest = z.infer<typeof UpdateWorkspaceModelPolicyRequest>;
 
 /**
- * The model policy a workspace runs with (`allowedProviders`/`allowedModels`)
- * and where it comes from: its own saved policy, the organization's default it
- * follows, or no restriction at all. `organization` is what the workspace would
- * follow after removing its own policy.
+ * A workspace's model allowlists (`allowedProviders`/`allowedModels`) and
+ * where they come from: its own saved policy, the organization's list it uses
+ * as is, or no restriction at all. `organization` is the organization's list,
+ * a ceiling for every workspace: a workspace's own policy only narrows it, so
+ * a model runs only when both allow it. The workspace's catalog reports the
+ * combined verdict per model (`policyAllowed`, `organizationAllowed`).
  */
 export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -3551,6 +3929,12 @@ export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
      * including credit models added later.
      */
     allowCreditModels: primitives.boolean,
+    /**
+     * Whether this deployment bills Opengeni credits. When false nothing
+     * spends credits, so the switch blocks nothing and clients hide it.
+     * Omitted by older servers.
+     */
+    creditBilling: primitives.optionalBoolean,
   }),
 );
 export type WorkspaceModelPolicyResponse = z.infer<typeof WorkspaceModelPolicyResponse>;
@@ -3658,8 +4042,21 @@ export const WorkspaceOpperCustomModelsResponse = /* @__PURE__ */ defineSchema((
 );
 export type WorkspaceOpperCustomModelsResponse = z.infer<typeof WorkspaceOpperCustomModelsResponse>;
 
-export const CreateOrganizationProviderCustomModelRequest =
-  CreateWorkspaceGatewayCustomModelRequest;
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export const OrganizationCustomModelKind = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["chat", "embedding"]),
+);
+export type OrganizationCustomModelKind = z.infer<typeof OrganizationCustomModelKind>;
+export const CreateOrganizationProviderCustomModelRequest = /* @__PURE__ */ defineSchema(() =>
+  CreateWorkspaceGatewayCustomModelRequest.extend({
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind: OrganizationCustomModelKind.optional(),
+  }),
+);
 export type CreateOrganizationProviderCustomModelRequest = z.infer<
   typeof CreateOrganizationProviderCustomModelRequest
 >;
@@ -3668,16 +4065,104 @@ export const DeleteOrganizationProviderCustomModelRequest =
 export type DeleteOrganizationProviderCustomModelRequest = z.infer<
   typeof DeleteOrganizationProviderCustomModelRequest
 >;
-export const OrganizationProviderCustomModel = WorkspaceGatewayCustomModel;
+/**
+ * An administrator's own list rate for a connected model, in USD micros
+ * (1 USD = 1,000,000) per 1M tokens. Without a cached-input rate, cached
+ * input is priced as input.
+ */
+export const ConnectedModelListPricing = /* @__PURE__ */ defineSchema(() => {
+  const rate = z.number().int().min(0).max(1_000_000_000_000);
+  return z
+    .object({
+      inputMicrosPerMillionTokens: rate,
+      cachedInputMicrosPerMillionTokens: rate.optional(),
+      cacheWriteMicrosPerMillionTokens: rate.optional(),
+      outputMicrosPerMillionTokens: rate,
+    })
+    .strict();
+});
+export type ConnectedModelListPricing = z.infer<typeof ConnectedModelListPricing>;
+
+/**
+ * What a connected model's usage costs, for usage estimates, spend limits
+ * and Insights (never a charge): the catalogue model whose list rate it
+ * shares, such as an Azure deployment's base model, or the administrator's
+ * own rate.
+ */
+export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
+  z.discriminatedUnion("basis", [
+    z
+      .object({
+        basis: z.literal("model"),
+        modelId: primitives.string
+          .min(1)
+          .max(256)
+          .regex(/^[!-~]+$/),
+      })
+      .strict(),
+    z.object({ basis: z.literal("custom"), pricing: ConnectedModelListPricing }).strict(),
+  ]),
+);
+export type ConnectedModelListPrice = z.infer<typeof ConnectedModelListPrice>;
+
+export const OrganizationProviderCustomModel = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceGatewayCustomModel.extend({
+    /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+    kind: OrganizationCustomModelKind.optional(),
+    /**
+     * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
+     * report no cost): the price the model was given, or null.
+     */
+    listPrice: ConnectedModelListPrice.nullable().optional(),
+    /**
+     * OpenAI, Azure OpenAI and OpenAI-compatible models only: whether its
+     * usage gets a cost estimate. False means its calls are recorded as
+     * unpriced and spend limits can't count them.
+     */
+    listPriceKnown: z.boolean().optional(),
+  }),
+);
 export type OrganizationProviderCustomModel = z.infer<typeof OrganizationProviderCustomModel>;
 export const OrganizationProviderCustomModelsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     models: z.array(OrganizationProviderCustomModel),
+    /**
+     * OpenAI and Azure OpenAI only: catalogue models with a known list rate
+     * that a model can be priced from.
+     */
+    priceBasisModelIds: z.array(primitives.string).optional(),
   }),
 );
 export type OrganizationProviderCustomModelsResponse = z.infer<
   typeof OrganizationProviderCustomModelsResponse
 >;
+/** Set or clear (null) what an organization model's usage costs. */
+export const SetOrganizationCustomModelListPriceRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      expectedVersion: primitives.positiveInteger,
+      listPrice: ConnectedModelListPrice.nullable(),
+    })
+    .strict(),
+);
+export type SetOrganizationCustomModelListPriceRequest = z.infer<
+  typeof SetOrganizationCustomModelListPriceRequest
+>;
+/**
+ * Set or clear (null) what a workspace model key's model costs. Its price is
+ * not part of the key's version, so no version is expected.
+ */
+export const SetWorkspaceModelKeyListPriceRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ listPrice: ConnectedModelListPrice.nullable() }).strict(),
+);
+export type SetWorkspaceModelKeyListPriceRequest = z.infer<
+  typeof SetWorkspaceModelKeyListPriceRequest
+>;
+/** Catalogue models with a known list rate that a connected model can be priced like. */
+export const ModelPriceBasisModelsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ priceBasisModelIds: z.array(primitives.string) }),
+);
+export type ModelPriceBasisModelsResponse = z.infer<typeof ModelPriceBasisModelsResponse>;
 
 export const OrganizationModelProviderKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -3778,6 +4263,13 @@ export const UpsertOrganizationModelProviderConnectionRequest = /* @__PURE__ */ 
        * its `/openai/v1` URL). Arbitrary proxy endpoints are refused.
        */
       endpoint: AzureOpenAIEndpoint.optional(),
+      /**
+       * OpenAI and Azure OpenAI only: models (Azure deployment names) to offer
+       * with the connection. Each is checked with a short request using this
+       * key (or sign-in) before anything is saved, then saved with the
+       * connection in one step. Models it already offers are kept as they are.
+       */
+      models: z.array(DirectModelName).min(1).max(16).optional(),
       claudeIdentity: z
         .object({
           accountUuid: primitives.uuid,
@@ -3800,6 +4292,199 @@ export const RevokeOrganizationModelProviderConnectionRequest = /* @__PURE__ */ 
 );
 export type RevokeOrganizationModelProviderConnectionRequest = z.infer<
   typeof RevokeOrganizationModelProviderConnectionRequest
+>;
+
+/**
+ * One API key of an organization's Anthropic API connection, which can hold
+ * several. The connection's own key is the first; each session keeps one key
+ * while it serves. Never includes the key itself.
+ */
+export const OrganizationAnthropicApiKey = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.string.min(1).max(64),
+    /** Null for the connection's own key. */
+    label: primitives.string.max(128).nullable(),
+    /** Whether this is the connection's own key (replaced or disconnected with the connection). */
+    connectionKey: z.boolean(),
+    /** The Anthropic organization the key belongs to, when known. */
+    anthropicOrganizationId: primitives.string.max(128).nullable(),
+    /**
+     * When Anthropic refused the key because its organization is out of
+     * credits. Null while it serves. A refused key stays out until it is let
+     * serve again.
+     */
+    creditRefusedAt: primitives.dateTime.nullable(),
+    createdAt: primitives.dateTime,
+  }),
+);
+export type OrganizationAnthropicApiKey = z.infer<typeof OrganizationAnthropicApiKey>;
+export const OrganizationAnthropicApiKeysResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The connection's version; its own key's id changes when the key is replaced. */
+    connectionVersion: primitives.positiveInteger,
+    keys: z.array(OrganizationAnthropicApiKey).max(64),
+  }),
+);
+export type OrganizationAnthropicApiKeysResponse = z.infer<
+  typeof OrganizationAnthropicApiKeysResponse
+>;
+export const AddOrganizationAnthropicApiKeyRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** An Anthropic API key (`sk-ant-api…`), checked with Anthropic before it is saved. */
+      apiKey: primitives.string.trim().min(1).max(8192),
+      /** A name to tell the key apart, such as the Anthropic account it belongs to. */
+      label: primitives.string
+        .trim()
+        .min(1)
+        .max(128)
+        .regex(/^[^\r\n|]+$/),
+    })
+    .strict(),
+);
+export type AddOrganizationAnthropicApiKeyRequest = z.infer<
+  typeof AddOrganizationAnthropicApiKeyRequest
+>;
+export const UpdateOrganizationAnthropicApiKeyRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      label: primitives.string
+        .trim()
+        .min(1)
+        .max(128)
+        .regex(/^[^\r\n|]+$/),
+    })
+    .strict(),
+);
+export type UpdateOrganizationAnthropicApiKeyRequest = z.infer<
+  typeof UpdateOrganizationAnthropicApiKeyRequest
+>;
+
+/**
+ * One model of an organization's OpenAI-compatible endpoint, with the
+ * reasoning levels it accepts (null when it declares none, so chats get no
+ * reasoning choice for it).
+ */
+export const OrganizationCompatibleEndpointModel = /* @__PURE__ */ defineSchema(() =>
+  OrganizationProviderCustomModel.extend({ reasoning: CompatibleModelReasoning.nullable() }),
+);
+export type OrganizationCompatibleEndpointModel = z.infer<
+  typeof OrganizationCompatibleEndpointModel
+>;
+
+/**
+ * An organization's own OpenAI-compatible endpoint: an organization model
+ * account like its OpenAI key, of which it can connect several. Its key (if
+ * it has one) is write-only; its base URL, API format and name are non-secret.
+ */
+export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.uuid,
+    status: z.enum(["active", "revoked"]),
+    version: primitives.positiveInteger,
+    /** The base URL, usually ending in `/v1`. */
+    baseUrl: z.string().url(),
+    api: CompatibleModelApi,
+    label: primitives.nullableString,
+    /** Whether requests carry an API key; false for an endpoint that needs none. */
+    hasKey: z.boolean(),
+    /** The endpoint's active models. */
+    models: z.array(OrganizationCompatibleEndpointModel),
+    createdAt: primitives.dateTime,
+    updatedAt: primitives.dateTime,
+  }),
+);
+export type OrganizationCompatibleEndpoint = z.infer<typeof OrganizationCompatibleEndpoint>;
+export const OrganizationCompatibleEndpointsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    endpoints: z.array(OrganizationCompatibleEndpoint),
+    /** Catalogue models with a known list rate that a model can be priced like. */
+    priceBasisModelIds: z.array(primitives.string).optional(),
+  }),
+);
+export type OrganizationCompatibleEndpointsResponse = z.infer<
+  typeof OrganizationCompatibleEndpointsResponse
+>;
+/**
+ * Connect an OpenAI-compatible endpoint with its first model. The API checks
+ * the model with a short test request to the endpoint before saving. Without
+ * `reasoning`, the model's reasoning levels are read from the endpoint's
+ * model listing when it publishes them; `null` declares none. Omit `apiKey`
+ * (or send it empty) for an endpoint that needs none, such as a local
+ * Ollama or LM Studio server: its requests then carry no Authorization
+ * header. `baseUrl` must be public HTTPS unless the deployment allows
+ * private network targets (self-host), where http and private, LAN and
+ * localhost addresses work too.
+ */
+export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      operationId: primitives.uuid,
+      baseUrl: CompatibleModelBaseUrl,
+      apiKey: CompatibleModelApiKey.optional(),
+      model: CompatibleModelName,
+      api: CompatibleModelApi.default("chat"),
+      label: primitives.string
+        .trim()
+        .min(1)
+        .max(60)
+        .regex(/^[^\r\n|]+$/)
+        .optional(),
+      reasoning: CompatibleModelReasoning.nullable().optional(),
+    })
+    .strict(),
+);
+export type CreateOrganizationCompatibleEndpointRequest = z.input<
+  typeof CreateOrganizationCompatibleEndpointRequest
+>;
+/**
+ * Replace an endpoint's key, add one to an endpoint connected without a key,
+ * or (with an empty key) stop sending one; the API checks it against one of
+ * the endpoint's models first.
+ */
+export const ReplaceOrganizationCompatibleEndpointKeyRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      operationId: primitives.uuid,
+      expectedVersion: primitives.positiveInteger,
+      apiKey: CompatibleModelApiKey,
+    })
+    .strict(),
+);
+export type ReplaceOrganizationCompatibleEndpointKeyRequest = z.infer<
+  typeof ReplaceOrganizationCompatibleEndpointKeyRequest
+>;
+/**
+ * Add a model to an endpoint; the API checks it with the endpoint's key
+ * first. `reasoning` works as when connecting the endpoint.
+ */
+export const CreateOrganizationCompatibleEndpointModelRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      operationId: primitives.uuid,
+      upstreamModelId: CompatibleModelName,
+      reasoning: CompatibleModelReasoning.nullable().optional(),
+    })
+    .strict(),
+);
+export type CreateOrganizationCompatibleEndpointModelRequest = z.input<
+  typeof CreateOrganizationCompatibleEndpointModelRequest
+>;
+/**
+ * Set the reasoning levels of one endpoint model: given levels, `null` for
+ * none, or omitted to read them again from the endpoint's model listing.
+ */
+export const SetOrganizationCompatibleEndpointModelReasoningRequest =
+  /* @__PURE__ */ defineSchema(() =>
+    z
+      .object({
+        expectedVersion: primitives.positiveInteger,
+        reasoning: CompatibleModelReasoning.nullable().optional(),
+      })
+      .strict(),
+  );
+export type SetOrganizationCompatibleEndpointModelReasoningRequest = z.input<
+  typeof SetOrganizationCompatibleEndpointModelReasoningRequest
 >;
 
 const turnInitiatorIdentityFields = {
@@ -4017,6 +4702,11 @@ export const DelegatedAccessTokenPayload = /* @__PURE__ */ defineSchema(() =>
       // attempt still owns the signed turn.
       attemptId: primitives.optionalUuid,
       executionGeneration: z.number().int().positive().optional(),
+      // The machine whose process holds this token, when it is not the
+      // session's active sandbox: a `run_on` exec on another enrolled machine.
+      // Tools that take a path in "this" workspace resolve it there. Older
+      // verifiers ignore it and fall back to the active sandbox.
+      executionSandboxId: primitives.optionalUuid,
       exp: primitives.positiveInteger,
     })
     .superRefine((payload, ctx) => {
@@ -4045,6 +4735,13 @@ export const DelegatedAccessTokenPayload = /* @__PURE__ */ defineSchema(() =>
           code: z.ZodIssueCode.custom,
           path: ["principalKind"],
           message: "nested-agent depth claims require an agent_attempt principal",
+        });
+      }
+      if (payload.executionSandboxId !== undefined && payload.principalKind !== "agent_attempt") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["executionSandboxId"],
+          message: "executionSandboxId requires an agent_attempt principal",
         });
       }
       if (
@@ -4114,6 +4811,14 @@ const delegatedAccessTokenPrefix = "ogd_";
 const delegatedServiceAccessTokenPrefix = "ogd2_";
 const delegatedRestrictedAccessTokenPrefix = "ogd3_";
 
+/**
+ * The longest a delegated access token (`ogd_`, `ogd2_`, `ogd3_`) may stay
+ * valid: 24 hours (ADA CASA / OWASP ASVS 2.2.3). Tokens carry no issue time,
+ * so the verifier refuses any token whose expiry is further than this from
+ * now. Every Opengeni minter issues tokens of an hour or less.
+ */
+export const DELEGATED_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
+
 export async function signDelegatedAccessToken(
   secret: string,
   payload: DelegatedAccessTokenPayload,
@@ -4139,6 +4844,34 @@ export async function verifyDelegatedAccessToken(
   secret: string,
   token: string,
   nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<DelegatedAccessTokenPayload | null> {
+  const payload = await signedDelegatedAccessTokenPayload(secret, token);
+  if (
+    !payload ||
+    payload.exp < nowSeconds ||
+    payload.exp - nowSeconds > DELEGATED_ACCESS_TOKEN_MAX_LIFETIME_SECONDS
+  ) {
+    return null;
+  }
+  return payload;
+}
+
+/**
+ * The claims of a delegated access token whose signature, prefix and shape
+ * verify (after dropping tool and permission names this build doesn't know),
+ * whatever its expiry. It names who sent a refused token (request telemetry)
+ * and is never authority: only `verifyDelegatedAccessToken` admits a token.
+ */
+export async function signedDelegatedAccessTokenClaims(
+  secret: string,
+  token: string,
+): Promise<DelegatedAccessTokenPayload | null> {
+  return await signedDelegatedAccessTokenPayload(secret, token);
+}
+
+async function signedDelegatedAccessTokenPayload(
+  secret: string,
+  token: string,
 ): Promise<DelegatedAccessTokenPayload | null> {
   const prefix = token.startsWith(delegatedRestrictedAccessTokenPrefix)
     ? delegatedRestrictedAccessTokenPrefix
@@ -4170,8 +4903,8 @@ export async function verifyDelegatedAccessToken(
   } catch {
     return null;
   }
-  const payload = DelegatedAccessTokenPayload.safeParse(decoded);
-  if (!payload.success || payload.data.exp < nowSeconds) {
+  const payload = DelegatedAccessTokenPayload.safeParse(withoutUnknownSignedVocabulary(decoded));
+  if (!payload.success) {
     return null;
   }
   if (
@@ -4189,6 +4922,46 @@ export async function verifyDelegatedAccessToken(
   return payload.data;
 }
 
+/**
+ * Rolling deploys run a newer minter (turn worker) beside older verifiers (API
+ * pods). A release that adds a first-party tool name or permission otherwise
+ * makes every older verifier reject the newer worker's whole token, so turns
+ * fail their first-party MCP connect until the rollout ends. Both lists only
+ * narrow authority here: a permission this build does not know grants nothing
+ * in it, and a tool it does not know is not served by it. After the HMAC check,
+ * drop just those unknown string values. A present tool list stays present (an
+ * absent list must never widen to the default catalog), a token left with no
+ * known permission is still refused, and every other claim parses strictly.
+ * Minting and the shared schema keep rejecting unknown values.
+ */
+function withoutUnknownSignedVocabulary(decoded: unknown): unknown {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return decoded;
+  const claims = decoded as Record<string, unknown>;
+  const knownStrings = (value: unknown, known: (entry: string) => boolean): unknown =>
+    Array.isArray(value)
+      ? value.filter((entry) => typeof entry !== "string" || known(entry))
+      : value;
+  return {
+    ...claims,
+    ...("permissions" in claims
+      ? {
+          permissions: knownStrings(
+            claims["permissions"],
+            (entry) => Permission.safeParse(entry).success,
+          ),
+        }
+      : {}),
+    ...("firstPartyMcpTools" in claims
+      ? {
+          firstPartyMcpTools: knownStrings(
+            claims["firstPartyMcpTools"],
+            (entry) => FirstPartyMcpToolName.safeParse(entry).success,
+          ),
+        }
+      : {}),
+  };
+}
+
 // --- Calling-workspace proof (EU-only content flow) ---
 //
 // When an agent in an Opengeni workspace calls Opengeni's own MCP endpoints as
@@ -4200,6 +4973,9 @@ export async function verifyDelegatedAccessToken(
 // nothing: it only lets the endpoint refuse.
 export const OPENGENI_CALLING_WORKSPACE_HEADER = "x-opengeni-calling-workspace" as const;
 const callingWorkspaceProofPrefix = "ogcw_";
+// Strict on purpose: the worker mints this proof and older API pods verify it
+// during a rollout, so a new claim must ship in two releases (verifiers that
+// accept it first, minters that send it next) or old pods refuse the call.
 const CallingWorkspaceProofPayload = z
   .object({
     accountId: z.string().min(1),
@@ -4415,17 +5191,17 @@ export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
     code: "attached_browser_unavailable",
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "No Chrome profile is connected through the browser extension.",
+    problem: "Their own Chrome isn't connected yet, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
-    nextStep: `connect their computer as a Connected Machine, then add the browser extension to Chrome: ${OPENGENI_BROWSER_EXTENSION_URL}`,
+    nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },
   {
     code: "personal_machine_permission_required",
     capabilityId: "api:connected-machine",
     problem:
-      "This is a personal (Only me) machine, and its owner has not allowed this chat to use it yet.",
-    rationale: "Allow this chat to use your computer.",
-    nextStep: "open this chat in Opengeni and allow it to use their machine",
+      "This is a personal (Only me) machine, and its owner has not turned it on for agents in this workspace yet.",
+    rationale: "Let your agents use your computer in this workspace.",
+    nextStep: "allow their machine for agents in this workspace, from this chat",
   },
 ];
 
@@ -4436,33 +5212,99 @@ export function userSetupBlocker(code: string | null | undefined): UserSetupBloc
 }
 
 /**
+ * Where the person who should use a setup card reads the chat, judged from the
+ * product surface the turn entered through. `here`: they read this chat where
+ * its cards show (the web app, a host app embedding the chat, a Site, voice, or
+ * the host's own API, whose user can't open the console anyway). `elsewhere`:
+ * they read it somewhere the card does not show (Slack, a worker, scheduled or
+ * automation chat, an MCP client). `unknown`: no surface was recorded. Used for
+ * wording only, never to decide what anyone may do.
+ *
+ * A turn no person entered (scheduled, automation, another agent) in a chat a
+ * person last wrote to from a host app (`personSurface` embedded, api_key or
+ * site) is also `here`: that person reads the result in the host app, where
+ * the card shows and the console link would not open. In a chat a person last
+ * wrote to from the console (web, Slack, voice), or that no person wrote to,
+ * such a turn stays `elsewhere`.
+ */
+export type SetupCardReader = "here" | "elsewhere" | "unknown";
+
+export function setupCardReader(
+  surface: SessionTurnSurface | null | undefined,
+  personSurface?: SessionTurnSurface | null | undefined,
+): SetupCardReader {
+  const hostChat =
+    personSurface === "embedded" || personSurface === "api_key" || personSurface === "site";
+  switch (surface) {
+    case "web":
+    case "embedded":
+    case "site":
+    case "voice":
+    case "api_key":
+      return "here";
+    case "slack":
+      return "elsewhere";
+    case "scheduled":
+    case "automation":
+    case "agent":
+    case "mcp":
+    case "system":
+      return hostChat ? "here" : "elsewhere";
+    default:
+      return hostChat ? "here" : "unknown";
+  }
+}
+
+/**
  * What the agent reads once the setup card is posted. The card is in this
- * chat's timeline, but the person may be reading the chat elsewhere (Slack, a
- * worker or scheduled chat), so the text names the chat link rather than
- * promising the card is in front of them. Finishing the card sends a message
- * that continues the chat, so the agent has nothing to wait for or retry.
+ * chat's timeline. When the person reads the chat there, the agent only points
+ * to the card. When they may read it elsewhere (Slack, a worker or scheduled
+ * chat), it hands them the chat link, if the deployment has one. The text never
+ * names a product, because a host app embedding the chat has its own name.
+ * Finishing the card sends a message that continues the chat, so the agent has
+ * nothing to wait for or retry.
  */
 export function userSetupCardShownMessage(
   blocker: UserSetupBlocker,
-  chatUrl: string | null = null,
+  where: { reader: SetupCardReader; chatUrl?: string | null | undefined } = { reader: "unknown" },
 ): string {
-  const elsewhere = chatUrl
-    ? `If they are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), give them this link to it: ${chatUrl}. `
-    : "If they are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), tell them to open this chat in Opengeni to use it. ";
+  const plain =
+    "do not describe its buttons or steps, do not use technical terms, and do not post another card. ";
+  const open = where.chatUrl
+    ? `give them this link to it: ${where.chatUrl}`
+    : "tell them to open this chat to use it";
+  const point =
+    where.reader === "here"
+      ? `They are reading this chat where the card shows: tell them in one short, plain sentence to use it; ${plain}`
+      : where.reader === "elsewhere"
+        ? `They are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), so ${open}, in one short, plain sentence; ${plain}`
+        : `If they are reading this chat where the card shows, tell them in one short, plain sentence to use it; ${plain}` +
+          `If they are reading it somewhere else (for example Slack, or this is a worker or scheduled chat), ${open}. `;
   return (
-    `${blocker.problem} ` +
-    "A card that fixes this is now posted in this chat in Opengeni. " +
-    "If they are reading this chat in Opengeni, tell them in one short sentence to use it there; do not describe its buttons or steps, and do not post another card. " +
-    elsewhere +
+    `${blocker.problem} A card that fixes this is now posted in this chat. ${point}` +
     "Do not wait for it and do not retry: finishing the card sends a message that continues this chat."
   );
 }
 
-/** What the agent reads when the setup card could not be posted for it. */
-export function userSetupCardUnpostedMessage(blocker: UserSetupBlocker): string {
+/**
+ * What the agent reads when the setup card could not be posted for it.
+ * `cardTool` says whether the agent has capability_authorization_request:
+ * the message names that tool only when it may exist (undefined: unknown).
+ * `installUrl` is where this deployment's browser extension installs from.
+ */
+export function userSetupCardUnpostedMessage(
+  blocker: UserSetupBlocker,
+  cardTool?: boolean,
+  installUrl?: string,
+): string {
+  const card =
+    cardTool === false
+      ? ""
+      : `post the setup card with capability_authorization_request (capabilityId ${blocker.capabilityId})${cardTool ? "" : " if that tool is available"}, and `;
+  const install = blocker.purpose === "chrome" && installUrl ? ` (${installUrl})` : "";
   return (
-    `${blocker.problem} The person can fix this. Offer the fix in this reply: post the setup card with capability_authorization_request (capabilityId ${blocker.capabilityId}) if that tool is available, ` +
-    `and tell them the exact next step: ${blocker.nextStep}. ` +
+    `${blocker.problem} The person can fix this. Offer the fix in this reply: ${card}` +
+    `tell them the exact next step: ${blocker.nextStep}${install}. ` +
     "Do not only report that it is unavailable."
   );
 }
@@ -4947,6 +5789,11 @@ export const PersonalApiKey = /* @__PURE__ */ defineSchema(() =>
     expiresAt: primitives.nullableString,
     lastUsedAt: primitives.nullableString,
     createdAt: primitives.string,
+    /**
+     * Listed keys: whether the caller can revoke this one. Everyone revokes
+     * their own; owners and admins anyone's, except only an owner an owner's.
+     */
+    canRevoke: primitives.boolean.optional(),
   }),
 );
 export type PersonalApiKey = z.infer<typeof PersonalApiKey>;
@@ -5078,6 +5925,29 @@ export const SlackUserLinkAccessRequest = /* @__PURE__ */ defineSchema(() =>
     completedAt: primitives.string.datetime({ offset: true }).nullable(),
     createdAt: primitives.string.datetime({ offset: true }),
     updatedAt: primitives.string.datetime({ offset: true }),
+    /**
+     * The Slack account this request links, shown to the person linking while
+     * it is prepared so they see whose account it is. Names it by display
+     * name, real name and unique Slack username plus the Slack workspace, when
+     * Slack says who it is.
+     */
+    slackAccountLabel: z.string().min(1).max(256).nullable().optional(),
+    /**
+     * Whether the person linking may link this Slack account now by confirming
+     * it (`POST …/user-link-intents/:requestId/link` with this request's
+     * `version`). Preparing a request never links it, so a link someone else
+     * sent can't attach the sender's Slack account to whoever opens it.
+     */
+    canLink: z.boolean().optional(),
+    /**
+     * @deprecated Use `canLink` and `slackAccountLabel`. Set when `canLink` is
+     * true because the person is a member of the organization without access
+     * to the workspace.
+     */
+    organizationMemberLink: z
+      .object({ slackAccountLabel: z.string().min(1).max(256).nullable() })
+      .nullable()
+      .optional(),
   }),
 );
 export type SlackUserLinkAccessRequest = z.infer<typeof SlackUserLinkAccessRequest>;
@@ -5124,6 +5994,8 @@ export const UsageEventType = /* @__PURE__ */ defineSchema(() =>
     "agent_run.completed",
     "model.tokens",
     "model.cost",
+    "model.provider_cost",
+    "model.estimated_provider_cost",
     "file.uploaded",
     "file.deleted",
     "document.indexed",
@@ -5162,6 +6034,8 @@ export const UsageEvent = /* @__PURE__ */ defineSchema(() =>
     recordedAt: primitives.string,
     exportedToBillingAt: primitives.nullableString,
     billingProviderEventId: primitives.nullableString,
+    /** Caller attribution only; does not select the payer or workspace. */
+    tenantLabel: z.string().optional(),
   }),
 );
 export type UsageEvent = z.infer<typeof UsageEvent>;
@@ -6060,6 +6934,13 @@ export const McpPersonalConnectionDelegation = /* @__PURE__ */ defineSchema(() =
           credentialBindingId: primitives.uuid,
           connectionAuthorityGeneration: primitives.positiveInteger,
           selectionGeneration: primitives.positiveInteger,
+          /**
+           * "All my repositories" was on when this work was accepted: any
+           * repository the person can access on GitHub, up to this access,
+           * rechecked live (mode and GitHub permission) on every use. The
+           * listed repositories are the ones attached to the work.
+           */
+          allRepositoriesAccess: GitRepositoryAccess.optional(),
           repositories: z
             .array(
               z
@@ -6073,7 +6954,6 @@ export const McpPersonalConnectionDelegation = /* @__PURE__ */ defineSchema(() =
                 })
                 .strict(),
             )
-            .min(1)
             .max(100),
         })
         .strict()
@@ -6120,12 +7000,22 @@ export const McpPersonalConnectionDelegation = /* @__PURE__ */ defineSchema(() =
         });
       }
       const repositories = delegation.personalGitHubRepositorySelection?.repositories ?? [];
+      if (
+        repositories.length === 0 &&
+        delegation.personalGitHubRepositorySelection?.allRepositoriesAccess === undefined
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["personalGitHubRepositorySelection", "repositories"],
+          message: "personal GitHub delegation requires a repository or All my repositories",
+        });
+      }
       const repositoryIds = new Set<string>();
       const canonicalUrls = new Set<string>();
       repositories.forEach((repository, index) => {
         const canonicalUrl = repository.canonicalUrl.toLowerCase();
         if (
-          !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9_.-]{1,100}$/u.test(
+          !/^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})\/[A-Za-z0-9_.-]{1,100}$/u.test(
             repository.fullName,
           ) ||
           repository.canonicalUrl !== `https://github.com/${repository.fullName}`
@@ -6371,7 +7261,9 @@ export type McpCredentialAuthNeededReason =
   | CredentialAuthNeededReason
   | "personal_authority_unavailable"
   | "unsupported_auth"
-  | "resource_scope_unavailable";
+  | "resource_scope_unavailable"
+  /** A shared key's vault item is missing or out of the connection's reach. */
+  | "designated_credential_unavailable";
 
 export type ConnectionCredentialPlacement = {
   carrier: "header" | "query" | "cookie";
@@ -6499,6 +7391,11 @@ export type GitHubAppApiPort = {
    * only on `installationIds` (one GitHub instance per port): the API caches
    * it briefly per installation set and shares it across workspaces, which
    * apply their own bindings and allowlists to it on every read.
+   *
+   * Workspace allowlists follow this list, so it must be the installations'
+   * live, uncached list from GitHub, and a failure must throw rather than
+   * return an empty list (which would read as "the installation shares
+   * nothing").
    */
   listRepositories?: (input: { installationIds?: number[] }) => Promise<GitHubRepository[]>;
   /**
@@ -6554,6 +7451,7 @@ export {
   SubscriptionPlanCatalog,
   BillingPlanBalance,
 } from "./subscription-plans";
+export { seatUpgradePlan, type SeatUpgradeCandidate } from "./seat-upgrade";
 export {
   BillingSubscriptionCatalog,
   CreateSubscriptionCheckoutRequest,
@@ -6572,6 +7470,34 @@ export const BillingBalance = /* @__PURE__ */ defineSchema(() =>
     updatedAt: primitives.string,
     /** General credits, including unrestricted legacy grants. May be negative after use. */
     generalBalanceMicros: z.number().int().optional(),
+    /**
+     * Credits: general credit outside the monthly plan allowance (top-ups,
+     * operator and unrestricted legacy grants). API usage spends only this.
+     * May be negative after use.
+     */
+    creditsMicros: z.number().int().optional(),
+    /**
+     * Credit debt that API work ran up (negative credits, up to the account's
+     * API spending). Plan credit never repays it, so app use still sees the
+     * whole plan credit. Absent means none.
+     */
+    apiDebtMicros: primitives.nonnegativeInteger.optional(),
+    /**
+     * Paid credit the bring-your-own-key platform fee may draw: an active
+     * paid plan's remaining credit (app use only) and credits that were paid
+     * for (top-ups and operator grants) and not yet spent, never Free,
+     * signup or promotional credit. Ordinary spending draws promotional
+     * credits first. `paidCreditsMicros` is present only on fee reads.
+     */
+    paidPlanCreditMicros: primitives.nonnegativeInteger.optional(),
+    paidCreditsMicros: primitives.nonnegativeInteger.optional(),
+    /** Own-key platform fees charged this calendar month (UTC). Absent means none. */
+    byokPlatformFeeMonthMicros: primitives.nonnegativeInteger.optional(),
+    /**
+     * Own-key fees that ran past paid credit (parallel calls settle after
+     * use). The next top-up repays it; promotional credit never does.
+     */
+    byokFeeDebtMicros: primitives.nonnegativeInteger.optional(),
     promotionalCredits: z.array(PromotionalCreditBalance).optional(),
     heldCreditMicros: primitives.nonnegativeInteger.optional(),
     heldGeneralCreditMicros: primitives.nonnegativeInteger.optional(),
@@ -6655,6 +7581,53 @@ export const CreateBillingPortalResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type CreateBillingPortalResponse = z.infer<typeof CreateBillingPortalResponse>;
 
+/** Query for one page of an organization's payments, newest first. */
+export const ListBillingReceiptsQuery = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    accountId: primitives.optionalUuid,
+    /** The nextCursor of the previous page. */
+    cursor: z
+      .string()
+      .regex(/^ch_[A-Za-z0-9]{1,250}$/)
+      .optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(10),
+  }),
+);
+export type ListBillingReceiptsQuery = z.input<typeof ListBillingReceiptsQuery>;
+
+/**
+ * One successful payment and where to download its receipt: plan invoices,
+ * credit purchases and automatic top-ups alike. Amounts are in the currency's
+ * smallest unit (cents for USD).
+ */
+export const BillingReceipt = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.string,
+    createdAt: primitives.dateTime,
+    kind: z.enum(["plan", "credits", "auto_top_up", "other"]),
+    /** What the payment was for, in a few words. */
+    description: primitives.string,
+    amount: primitives.nonnegativeInteger,
+    currency: primitives.string,
+    amountRefunded: primitives.nonnegativeInteger,
+    refunded: primitives.boolean,
+    /** Stripe's receipt for the payment. */
+    receiptUrl: z.string().url().nullable(),
+    /** The invoice page and PDF when the payment paid an invoice. */
+    invoiceUrl: z.string().url().nullable(),
+    invoicePdfUrl: z.string().url().nullable(),
+  }),
+);
+export type BillingReceipt = z.infer<typeof BillingReceipt>;
+
+export const ListBillingReceiptsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    receipts: z.array(BillingReceipt),
+    nextCursor: primitives.nullableString,
+  }),
+);
+export type ListBillingReceiptsResponse = z.infer<typeof ListBillingReceiptsResponse>;
+
 export const RepositoryResourceRef = /* @__PURE__ */ defineSchema(() =>
   z.object({
     kind: z.literal("repository"),
@@ -6682,9 +7655,9 @@ export const RepositoryResourceRef = /* @__PURE__ */ defineSchema(() =>
      * Best-effort materialization. When true, a failed clone of this repository
      * logs a warning and the session continues without it instead of failing
      * sandbox setup. Opengeni sets it on repositories it attaches on the
-     * person's behalf (a Slack task's recently used repositories); a repository
-     * a caller names explicitly stays strict unless the caller opts in. Only
-     * `true` is stored.
+     * person's behalf (a Slack task's repositories from the person's new-chat
+     * form); a repository a caller names explicitly stays strict unless the
+     * caller opts in. Only `true` is stored.
      */
     optional: primitives.optionalBoolean,
   }),
@@ -6815,6 +7788,115 @@ export function gitRemoteIdentity(
     : normalizedUri;
 }
 
+/**
+ * Comparison key for "the same repository" across stored session resources,
+ * provider-bound turn resources and provider repository identities. It
+ * ignores letter case and a trailing `.git`, so a bare stored URI and its
+ * bound form compare equal. An unparsable URI has no key.
+ */
+export function repositoryMembershipKey(uri: string): string | null {
+  try {
+    return normalizeRepositoryTransportUri(uri)
+      .replace(/\.git$/i, "")
+      .toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `resources` currently attach the repository at `uri`. */
+export function resourcesIncludeRepository(
+  resources: readonly ResourceRef[],
+  uri: string,
+): boolean {
+  const key = repositoryMembershipKey(uri);
+  return (
+    key !== null &&
+    resources.some(
+      (resource) => resource.kind === "repository" && repositoryMembershipKey(resource.uri) === key,
+    )
+  );
+}
+
+/**
+ * A repository a person (or an API caller) removed from a session. The record
+ * lasts until a person attaches the repository again: until then an agent
+ * cannot re-attach it (through a message, a child session or a goal
+ * continuation), queued turns and older resource snapshots leave it out, and
+ * child sessions created later inherit the record. `sandboxCleanupPending`
+ * is true until a managed-sandbox turn has removed the repository folder and
+ * credential binding from the sandbox.
+ */
+export const SessionRemovedRepository = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Identifies this removal; cleanup settles exactly this entry. */
+      id: primitives.uuid,
+      resource: RepositoryResourceRef,
+      removedAt: primitives.string,
+      sandboxCleanupPending: z.boolean(),
+    })
+    .strict(),
+);
+export type SessionRemovedRepository = z.infer<typeof SessionRemovedRepository>;
+
+/**
+ * Most removal records one session keeps, one per repository. Past the bound
+ * the oldest records whose cleanup already ran are dropped first; an agent
+ * could then attach a repository whose record was dropped.
+ */
+export const SESSION_REMOVED_REPOSITORIES_MAX = 500;
+
+/** Stored removal records, skipping unreadable entries (an unreadable value is empty). */
+export function parseSessionRemovedRepositories(value: unknown): SessionRemovedRepository[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const parsed = SessionRemovedRepository.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** The removal record for the repository at `uri`, if it was removed. */
+export function findSessionRemovedRepository(
+  removed: readonly SessionRemovedRepository[],
+  uri: string,
+): SessionRemovedRepository | undefined {
+  const key = repositoryMembershipKey(uri);
+  if (key === null) return undefined;
+  return removed.find((entry) => repositoryMembershipKey(entry.resource.uri) === key);
+}
+
+/**
+ * Keep the newest record per repository and stay within
+ * `SESSION_REMOVED_REPOSITORIES_MAX`, dropping settled records before
+ * records whose sandbox cleanup is still pending.
+ */
+export function boundSessionRemovedRepositories(
+  removed: readonly SessionRemovedRepository[],
+): SessionRemovedRepository[] {
+  const newest = new Map<string, SessionRemovedRepository>();
+  for (const entry of removed) {
+    const key = repositoryMembershipKey(entry.resource.uri);
+    if (key === null) continue;
+    newest.delete(key);
+    newest.set(key, entry);
+  }
+  const entries = [...newest.values()];
+  let excess = entries.length - SESSION_REMOVED_REPOSITORIES_MAX;
+  if (excess <= 0) return entries;
+  const dropped = new Set<SessionRemovedRepository>();
+  for (const pending of [false, true]) {
+    for (const entry of entries) {
+      if (excess <= 0) break;
+      if (entry.sandboxCleanupPending === pending) {
+        dropped.add(entry);
+        excess -= 1;
+      }
+    }
+  }
+  return entries.filter((entry) => !dropped.has(entry));
+}
+
 /** Provider-aware Git credential-helper path aliases, without a leading slash. */
 export function gitRemotePathAliases(
   uri: string,
@@ -6868,6 +7950,18 @@ export const MODEL_ATTACHMENT_IMAGE_MAX_DIMENSION_FIELD =
   "opengeni_attachment_image_max_dimension" as const;
 /** Bound stamped on newly accepted user messages with attachments. */
 export const MODEL_ATTACHMENT_IMAGE_MAX_DIMENSION = 2000;
+/**
+ * Private durable field on user history items: image formats that model
+ * providers cannot read but whose attachments this message shows the model as
+ * a converted JPEG ("heif": HEIC/HEIF photos). Stamped when the message is
+ * accepted, so supporting a format later never adds an image to a message an
+ * earlier request already sent. Items without it show such files by reference
+ * only.
+ */
+export const MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD =
+  "opengeni_attachment_converted_image_formats" as const;
+/** Converted formats stamped on newly accepted user messages with attachments. */
+export const MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS: readonly string[] = ["heif"];
 
 export const ResourceRef = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [RepositoryResourceRef, FileResourceRef]),
@@ -7024,6 +8118,14 @@ export const FileAsset = /* @__PURE__ */ defineSchema(() =>
      * themselves. Null for older shared files and output made without a person.
      */
     ownerSubjectId: z.string().min(1).max(1024).nullable().optional(),
+    /**
+     * An Only me file's other workspaces of the organization where it also
+     * works, besides the one that stores it and its owner's Personal
+     * workspace; null for every workspace (files from before this list
+     * existed). Absent for workspace files, which work only in their
+     * workspace.
+     */
+    reachWorkspaceIds: z.array(primitives.uuid).nullable().optional(),
     id: primitives.uuid,
     workspaceId: primitives.uuid,
     status: FileStatus,
@@ -7118,6 +8220,13 @@ export const UpdateFileVisibilityResponse = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type UpdateFileVisibilityResponse = z.infer<typeof UpdateFileVisibilityResponse>;
+
+export const UpdateFileReachResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    file: FileAsset,
+  }),
+);
+export type UpdateFileReachResponse = z.infer<typeof UpdateFileReachResponse>;
 
 export const FileDownloadUrlResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -8219,7 +9328,11 @@ export function latencyModeForMetadata(
   fallback: LatencyMode = "standard",
 ): LatencyMode {
   const value = metadata.latencyMode;
-  return value === "standard" || value === "priority" || value === "fast" ? value : fallback;
+  // Every LatencyMode; the scheduled-run admission trigger maps session
+  // metadata with the same list.
+  return (LatencyMode.options as readonly unknown[]).includes(value)
+    ? (value as LatencyMode)
+    : fallback;
 }
 
 export function stableJson(value: unknown): string {
@@ -8470,6 +9583,16 @@ export const SessionGoalPausedReason = /* @__PURE__ */ defineSchema(() =>
     "allowance",
     /** The task's root usage limit is reached; raising it never resumes automatically. */
     "session_usage_limit",
+    /**
+     * Legacy (#8488): an automatic continuation's model was refused by every
+     * usable account's plan. New pauses for that failure use `continuation_failed`;
+     * existing rows keep this value.
+     */
+    "model_plan",
+    /** An automatic continuation failed in a way that needs a person (its recovery hint). */
+    "continuation_failed",
+    /** The goal's last `GOAL_CONTINUATION_FAILURE_LIMIT` automatic continuations all failed. */
+    "continuation_failure_limit",
   ]),
 );
 export type SessionGoalPausedReason = z.infer<typeof SessionGoalPausedReason>;
@@ -8496,18 +9619,24 @@ export const SessionGoalContinuationReason = /* @__PURE__ */ defineSchema(() =>
     // Idle backoff: consecutive no-input continuations are paced, and the next
     // evaluation is armed as a delayed workflow wake at `nextAttemptAt`.
     "backoff_pending",
+    // The last turn ended with a terminal context-compaction failure, and the
+    // input pending at that failure (this goal's own continuation included)
+    // stays held until a person or newer input starts another attempt.
+    "compaction_failed",
     "missing_obligation",
   ]),
 );
 export type SessionGoalContinuationReason = z.infer<typeof SessionGoalContinuationReason>;
 
 /**
- * Why a paused goal became active again. `api` is the operator PATCH; the
- * system resumes only a `max_auto_continuations` pause, and only because new
- * external input arrived: a child result, scheduled occurrence, media result,
- * Agent message, Agent Steer, or human/API Send/Steer. The cap is pacing,
- * never user intent, so a `user_pause`/`api`/`agent`/`limits` pause is never
- * auto-resumed.
+ * Why a paused goal became active again. `api` is the operator PATCH. The
+ * system resumes a `max_auto_continuations` pause when any new external input
+ * arrives (a child result, scheduled occurrence, media result, Agent message,
+ * Agent Steer, or human/API Send/Steer), and a failed-continuation pause
+ * (`continuation_failed`, `continuation_failure_limit`, legacy `model_plan`)
+ * only when a person or Agent directs the session (Send/Steer, Agent message
+ * or Steer). The cap and failures are not user intent; a
+ * `user_pause`/`api`/`agent`/`limits` pause is never auto-resumed.
  */
 export const SessionGoalResumedReason = /* @__PURE__ */ defineSchema(() =>
   z.enum(["api", "external_input"]),
@@ -8560,6 +9689,174 @@ export type GoalAdmissionPausedReason =
   | "usage_policy"
   | "allowance"
   | "session_usage_limit";
+
+/**
+ * Legacy pause reason (#8488) for an automatic continuation refused because no
+ * usable model account's plan includes its model. That failure now pauses with
+ * `continuation_failed` like every failure that needs a person; existing rows
+ * keep this value and resume like it.
+ */
+export const MODEL_PLAN_GOAL_PAUSED_REASON = "model_plan" as const;
+
+/** Pause reason for an automatic continuation whose failure needs a person. */
+export const CONTINUATION_FAILED_GOAL_PAUSED_REASON = "continuation_failed" as const;
+/** Pause reason for a run of failed automatic continuations (the backstop). */
+export const CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON = "continuation_failure_limit" as const;
+/** Consecutive failed automatic continuations that pause a goal, whatever their code. */
+export const GOAL_CONTINUATION_FAILURE_LIMIT = 5;
+
+/** Pause reasons a person's or Agent's directed message resumes (see `SessionGoalResumedReason`). */
+export const GOAL_CONTINUATION_FAILURE_PAUSED_REASONS: readonly string[] = [
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+  MODEL_PLAN_GOAL_PAUSED_REASON,
+];
+
+/**
+ * What a failed turn needs to recover, stamped on `turn.failed` as
+ * `recoveryHint`: `user` (a person must act; an automatic goal continuation
+ * pauses), `reset` (it recovers by itself at `resetsAt`), `automatic` (it
+ * may recover by itself; the goal keeps its paced continuation), or `wait`
+ * (the turn only waited for model capacity or an account lease and gave up;
+ * the goal keeps its paced continuation and the turn does not count toward
+ * `GOAL_CONTINUATION_FAILURE_LIMIT`).
+ */
+export type TurnFailureRecoveryHint = "user" | "reset" | "automatic" | "wait";
+
+const TURN_FAILURE_RECOVERY_HINTS: readonly TurnFailureRecoveryHint[] = [
+  "user",
+  "reset",
+  "automatic",
+  "wait",
+];
+
+export function isTurnFailureRecoveryHint(value: unknown): value is TurnFailureRecoveryHint {
+  return TURN_FAILURE_RECOVERY_HINTS.includes(value as TurnFailureRecoveryHint);
+}
+
+/** A `turn.failed` `resetsAt` as a date, or null when absent or not an ISO time. */
+export function turnFailureResetsAt(payload: unknown): Date | null {
+  const value =
+    payload !== null && typeof payload === "object"
+      ? (payload as { resetsAt?: unknown }).resetsAt
+      : undefined;
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time) : null;
+}
+
+/**
+ * The recovery a `turn.failed` payload needs. A failure that stopped the
+ * session needs a person. Otherwise an explicit `recoveryHint` from the
+ * failure's producer wins, then a known reset time, then the long-standing
+ * `recovery: "user_message"` marker; anything else may recover by itself.
+ */
+export function turnFailureRecoveryHint(
+  payload: unknown,
+  options: { sessionFailed: boolean },
+): TurnFailureRecoveryHint {
+  if (options.sessionFailed) return "user";
+  const record =
+    payload !== null && typeof payload === "object"
+      ? (payload as { recoveryHint?: unknown; recovery?: unknown })
+      : {};
+  if (isTurnFailureRecoveryHint(record.recoveryHint)) return record.recoveryHint;
+  if (turnFailureResetsAt(payload)) return "reset";
+  return record.recovery === "user_message" ? "user" : "automatic";
+}
+
+const GOAL_CONTINUATION_FAILED_SESSION_RATIONALE =
+  "The goal's last automatic turn failed and stopped the chat. Send a message to continue.";
+const GOAL_CONTINUATION_FAILED_RATIONALE =
+  "The goal's last automatic turn failed. Send a message or resume the goal to continue.";
+const GOAL_CONTINUATION_FAILED_SUFFIX =
+  " The goal is paused until you send a message or resume it.";
+
+/**
+ * The rationale a goal shows when its continuation's failure needs a person:
+ * the failure's own copy, then how the paused goal continues (failure copy
+ * describes the turn, not the goal), within the rationale byte limit.
+ */
+export function goalContinuationFailedRationale(
+  payload: unknown,
+  options: { sessionFailed: boolean },
+): string {
+  if (options.sessionFailed) return GOAL_CONTINUATION_FAILED_SESSION_RATIONALE;
+  const error =
+    payload !== null && typeof payload === "object"
+      ? (payload as { error?: unknown }).error
+      : undefined;
+  const raw = typeof error === "string" ? error : "";
+  // A trailing diagnostic envelope (` ({...json})`, as compaction failures
+  // carry) is for operators; the rationale keeps the sentence before it.
+  const envelope = raw.indexOf(" ({");
+  const sentence = (envelope >= 0 ? raw.slice(0, envelope) : raw).trim();
+  if (!sentence) return GOAL_CONTINUATION_FAILED_RATIONALE;
+  const copy = `${sentence[0]!.toUpperCase()}${sentence.slice(1)}${/[.!?…]$/.test(sentence) ? "" : "."}`;
+  const suffixBytes = sessionGoalUtf8Bytes(GOAL_CONTINUATION_FAILED_SUFFIX);
+  if (sessionGoalUtf8Bytes(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
+    return `${copy}${GOAL_CONTINUATION_FAILED_SUFFIX}`;
+  }
+  // One pass: keep whole code points up to the budget left for the ellipsis.
+  const budget = SESSION_GOAL_RATIONALE_MAX_BYTES - sessionGoalUtf8Bytes("…") - suffixBytes;
+  let bounded = "";
+  let bytes = 0;
+  for (const point of copy) {
+    const size = sessionGoalUtf8Bytes(point);
+    if (bytes + size > budget) break;
+    bounded += point;
+    bytes += size;
+  }
+  return `${bounded.trimEnd()}…${GOAL_CONTINUATION_FAILED_SUFFIX}`;
+}
+
+/** The rationale a goal shows when the failure backstop pauses it. */
+export const GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE = `The goal's last ${GOAL_CONTINUATION_FAILURE_LIMIT} automatic turns failed. Send a message or resume the goal to continue.`;
+
+/**
+ * The rationale a goal shows while its chat is stopped by a failure. Reads
+ * project it for active goals whose failure did not pause them.
+ */
+export const GOAL_SESSION_FAILED_RATIONALE =
+  "The chat stopped after a failed turn. Send a message to continue.";
+
+/**
+ * How reads show a goal whose chat a failure stopped. An active goal there
+ * cannot continue until someone sends a message, so it reads as paused
+ * (`continuation_failed`). New failed continuations pause the goal when they
+ * settle; this covers goals that stopped before that and failures settled
+ * outside the turn settlement (a pre-claim failure, exhausted worker
+ * re-dispatch, or a person's own failed turn). The stored row is unchanged:
+ * the next message revives the chat and the goal continues.
+ * Only the fields the record already has are replaced.
+ */
+export function projectGoalStoppedBySessionFailure<
+  T extends { status: string; pausedReason?: string | null; rationale?: string | null },
+>(goal: T, sessionStatus: string): T {
+  if (goal.status !== "active" || sessionStatus !== "failed") return goal;
+  return {
+    ...goal,
+    status: "paused",
+    ...("pausedReason" in goal ? { pausedReason: CONTINUATION_FAILED_GOAL_PAUSED_REASON } : {}),
+    ...("rationale" in goal ? { rationale: GOAL_SESSION_FAILED_RATIONALE } : {}),
+  };
+}
+
+/**
+ * Whether a failure stopped this goal's chat, so goal Resume cannot continue
+ * it: only a message (or Retry) revives the chat. Covers an active goal
+ * (read as paused) and one its failed continuation paused.
+ */
+export function goalStoppedWithFailedChat(
+  goal: { status: string; pausedReason?: string | null },
+  sessionStatus: string | null | undefined,
+): boolean {
+  return (
+    sessionStatus === "failed" &&
+    (goal.status === "active" ||
+      (goal.status === "paused" && goal.pausedReason === CONTINUATION_FAILED_GOAL_PAUSED_REASON))
+  );
+}
 
 export const SessionGoal = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -8653,10 +9950,43 @@ export const SetSessionModelRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type SetSessionModelRequest = z.infer<typeof SetSessionModelRequest>;
 
+export const SessionModelSettings = /* @__PURE__ */ defineSchema(() =>
+  z.strictObject({
+    model: z.string().min(1).max(512),
+    reasoningEffort: ReasoningEffort,
+    latencyMode: LatencyMode,
+  }),
+);
+export type SessionModelSettings = z.infer<typeof SessionModelSettings>;
+
+/** Replace the session defaults, optionally comparing fields from a session read. */
+export const SetSessionModelSettingsRequest = /* @__PURE__ */ defineSchema(() =>
+  SessionModelSettings.extend({
+    expected: SessionModelSettings.partial().optional(),
+    idempotencyKey: primitives.uuid,
+  }),
+);
+export type SetSessionModelSettingsRequest = z.infer<typeof SetSessionModelSettingsRequest>;
+
+export const SetSessionModelSettingsResponse = /* @__PURE__ */ defineSchema(() =>
+  SessionModelSettings.extend({
+    sessionId: primitives.uuid,
+    effectiveFrom: z.literal("future_turns"),
+    releasedCapacityWaitTurnId: primitives.uuid.nullable(),
+  }),
+);
+export type SetSessionModelSettingsResponse = z.infer<typeof SetSessionModelSettingsResponse>;
+
 /**
  * Replace the complete durable session tool policy, or explicitly opt back in
  * to current workspace defaults. MCP servers and individual Opengeni tools
  * advance atomically under one policy version.
+ *
+ * `firstPartyMcpPermissions`, when supplied, replaces the session's
+ * first-party permission set under the same version, so a newly granted tool
+ * and the permission it needs arrive together. The caller must hold every
+ * permission; a child stays within its parent and an agent may only narrow.
+ * Omission keeps the current set.
  */
 export const UpdateSessionToolPolicyRequest = /* @__PURE__ */ defineSchema(() =>
   z.union([
@@ -8666,6 +9996,7 @@ export const UpdateSessionToolPolicyRequest = /* @__PURE__ */ defineSchema(() =>
         // When supplied, edit only connector exclusions and preserve built-in tools.
         // Omission explicitly resets the complete policy to workspace defaults.
         excludedMcpServerIds: SessionExcludedMcpServerIds.optional(),
+        firstPartyMcpPermissions: z.array(Permission).min(1).max(100).optional(),
         expectedVersion: primitives.positiveInteger,
       })
       .strict(),
@@ -8674,6 +10005,7 @@ export const UpdateSessionToolPolicyRequest = /* @__PURE__ */ defineSchema(() =>
         mode: z.literal("explicit"),
         tools: z.array(ToolRef).max(64),
         firstPartyMcpTools: z.array(FirstPartyMcpToolName),
+        firstPartyMcpPermissions: z.array(Permission).min(1).max(100).optional(),
         expectedVersion: primitives.positiveInteger,
       })
       .strict(),
@@ -8687,13 +10019,25 @@ export type UpdateSessionToolPolicyRequest = z.infer<typeof UpdateSessionToolPol
  * server finds the latest card for this capability, checks the capability is
  * now usable in the chat and that the person has not written since, and then
  * wakes the agent once so it continues the request that needed it.
+ *
+ * `connectionId` instead names a connected account's own card (expired access,
+ * or more access a tool needs) that the person just reconnected or allowed:
+ * the server finds the latest card for that account and checks the account is
+ * active with the access the card asked for.
  */
 export const ContinueAfterCapabilitySetupRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      capabilityId: z.string().trim().min(1).max(512),
-    })
-    .strict(),
+  z.union([
+    z
+      .object({
+        capabilityId: z.string().trim().min(1).max(512),
+      })
+      .strict(),
+    z
+      .object({
+        connectionId: z.string().trim().min(1).max(512),
+      })
+      .strict(),
+  ]),
 );
 export type ContinueAfterCapabilitySetupRequest = z.infer<
   typeof ContinueAfterCapabilitySetupRequest
@@ -8783,17 +10127,34 @@ export const UpdateSessionAttentionRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type UpdateSessionAttentionRequest = z.infer<typeof UpdateSessionAttentionRequest>;
 
-/** A member's personal archive state for a root chat. */
+/**
+ * Archive a root chat and its sub-chats for everyone (`archived: true`), or
+ * bring it back (`archived: false`). A few seconds after archiving, the chat's
+ * remaining work is stopped and its content moves to long-term storage; it
+ * stays readable and searchable. Bringing it back within those seconds undoes
+ * the Archive exactly; later, the chat and the sub-chats archived with it
+ * become live again and stored content is restored in the background
+ * (`retention.archive.restoring` until done). Archive is refused (409
+ * `session_archive_blocked`, blockers of kind `active_sub_chat`) while a
+ * sub-chat is still in use, unless every such sub-chat is listed in
+ * `confirmActiveSubChats`. Needs session control.
+ */
 export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       archived: primitives.boolean,
-      /** Stable for retries of one intent; use a fresh ID for a later intentional archive. */
+      /**
+       * Ids of sub-chats still in use that should be archived (and stopped)
+       * too. Only after a refusal named them; ignored when unarchiving.
+       */
+      confirmActiveSubChats: z.array(primitives.uuid).max(1000).optional(),
+      /** Ignored; repeating an Archive changes nothing. Kept for older clients. */
       clientEventId: z.string().min(1).max(200).optional(),
-      /** Hiding alone never changes shared execution. Ordinary archive pauses first. */
+      /** Ignored; there is one kind of archive. Kept for older clients. */
       mode: z.enum(["pause_and_archive", "hide_for_me"]).optional(),
-      /** Required when the locked chat tree has active work. Restore never resumes. */
+      /** Ignored; archiving stops running work itself. Kept for older clients. */
       confirmPause: z.boolean().optional(),
+      /** Ignored. Kept for older clients. */
       expectedVersion: z.number().int().nonnegative().optional(),
     })
     .strict(),
@@ -8814,6 +10175,8 @@ export const SessionRetention = /* @__PURE__ */ defineSchema(() =>
         .object({
           state: z.enum(["archiving", "archived"]),
           archivedAt: primitives.nullableString,
+          /** Someone restored the chat; its stored content is being put back. */
+          restoring: z.literal(true).optional(),
         })
         .strict()
         .nullable(),
@@ -8989,6 +10352,11 @@ export const CodexRealtimeWebrtcRequest = /* @__PURE__ */ defineSchema(() =>
     browserActivation: z.literal("required").optional(),
     sdp: primitives.nonEmptyString.max(1024 * 1024),
     version: CodexRealtimeWebrtcVersion,
+    /**
+     * @deprecated Accepted from clients of earlier releases and ignored: the
+     * voice gets the session agent's own identity and instructions from the
+     * server, on every provider path.
+     */
     instructions: z.string().max(32_768).optional(),
     voice: CodexRealtimeVoice.optional(),
   }).strict(),
@@ -9229,6 +10597,7 @@ export type SyncSessionRealtimeLedgerResponse = z.infer<typeof SyncSessionRealti
 
 export const WorkspaceRealtimeModelCatalogItem = /* @__PURE__ */ defineSchema(() =>
   z.object({
+    incomingPreparation: z.boolean().optional(),
     id: SessionRealtimeModel,
     label: primitives.nonEmptyString,
     provider: z.enum([
@@ -9290,7 +10659,9 @@ export type WorkspaceRealtimeModelCatalogResponse = z.infer<
   typeof WorkspaceRealtimeModelCatalogResponse
 >;
 
-export const SessionRealtimeState = /* @__PURE__ */ defineSchema(() => z.enum(["active", "ended"]));
+export const SessionRealtimeState = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["preparing", "active", "ended"]),
+);
 export type SessionRealtimeState = z.infer<typeof SessionRealtimeState>;
 
 export const SessionRealtimeEndReason = /* @__PURE__ */ defineSchema(() =>
@@ -9321,6 +10692,13 @@ export const BeginSessionRealtimeRequest = /* @__PURE__ */ defineSchema(() =>
   SessionRealtimeOwnerProof.extend({
     operationId: primitives.uuid,
     model: SessionRealtimeModel,
+    incomingCall: z
+      .object({
+        callId: primitives.uuid,
+        device: z.string().min(1).max(300),
+        answered: z.boolean().optional(),
+      })
+      .optional(),
   }),
 );
 export type BeginSessionRealtimeRequest = z.infer<typeof BeginSessionRealtimeRequest>;
@@ -9422,6 +10800,8 @@ export const SessionAuthorizationOperation = /* @__PURE__ */ defineSchema(() =>
     "session.personal_resource.grant",
     /** Create, refresh or stop a read-only share link anyone holding it can open. */
     "session.share_link.write",
+    /** Remove repositories attached to the session (and its child sessions). */
+    "session.resources.write",
   ]),
 );
 export type SessionAuthorizationOperation = z.infer<typeof SessionAuthorizationOperation>;
@@ -10026,6 +11406,49 @@ export function renderUserMessageContentForModel(
   ];
 }
 
+/**
+ * The Opengeni credits one turn charged, carried as `usage` on its terminal
+ * event (`turn.completed`, `turn.failed`, `turn.cancelled`,
+ * `turn.superseded`), on the turn webhooks' `data`, and on the turn itself.
+ * Amounts are integer USD micros (1,000,000 = $1).
+ *
+ * - `creditsMicros`: every credit debit of this session's turn: model calls
+ *   (title and compaction calls made within it too), web search, image
+ *   generation, the bring-your-own-key platform fee and anything else.
+ *   Subscription and customer-key calls cost 0 apart from that fee. `null`
+ *   when a charge of the turn has no recorded price; it is never a false 0.
+ * - `breakdown`: the known amounts by kind; they add up to `creditsMicros`
+ *   when it is known.
+ * - `tokens`: input and output tokens of the turn's model calls.
+ *
+ * Sub-agents are separate sessions and report on their own turn events.
+ * Absent on turns from before this field existed. Stripped from what end-user
+ * browsers receive through the session proxy and published Sites.
+ */
+export const TurnUsage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    creditsMicros: primitives.nonnegativeInteger.nullable(),
+    tokens: z.object({
+      input: primitives.nonnegativeInteger,
+      output: primitives.nonnegativeInteger,
+    }),
+    breakdown: z.object({
+      model: primitives.nonnegativeInteger,
+      webSearch: primitives.nonnegativeInteger,
+      imageGeneration: primitives.nonnegativeInteger,
+      other: primitives.nonnegativeInteger,
+    }),
+  }),
+);
+export type TurnUsage = z.infer<typeof TurnUsage>;
+
+/** The turn's `usage` read from an event payload, or null when absent or malformed. */
+export function turnUsageFromPayload(payload: unknown): TurnUsage | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const parsed = TurnUsage.safeParse((payload as Record<string, unknown>).usage);
+  return parsed.success ? parsed.data : null;
+}
+
 export const SessionTurn = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -10068,6 +11491,12 @@ export const SessionTurn = /* @__PURE__ */ defineSchema(() =>
       finishedAt: primitives.nullableString,
       createdAt: primitives.string,
       updatedAt: primitives.string,
+      /**
+       * The credits this turn charged, from its terminal event. Null while it
+       * runs and on turns from before this field existed. The turns API fills
+       * it; other reads of a turn may leave it out.
+       */
+      usage: TurnUsage.nullable().optional(),
     })
     .superRefine((turn, ctx) => {
       if (turn.prompt.length === 0 && turn.annotations.length === 0) {
@@ -10222,6 +11651,21 @@ export const SteerSessionQueueItemRequest = /* @__PURE__ */ defineSchema(() =>
      * already-waiting Steer into an immediate one.
      */
     interrupt: primitives.optionalBoolean,
+    /**
+     * Other waiting prompts to Steer with this one. All of them keep their
+     * queue order and reach the agent together, with no extra interruption.
+     * Prompts that already left the queue (this one included) or wait for a
+     * personal machine's owner are skipped; a changed one refuses the command.
+     */
+    together: z
+      .array(
+        z.object({
+          turnId: primitives.uuid,
+          expectedTurnVersion: primitives.positiveInteger,
+        }),
+      )
+      .max(200)
+      .optional(),
   }),
 );
 export type SteerSessionQueueItemRequest = z.infer<typeof SteerSessionQueueItemRequest>;
@@ -10269,6 +11713,21 @@ export const SaveComposerDraftRequest = /* @__PURE__ */ defineSchema(() =>
 export type SaveComposerDraftRequest = z.infer<typeof SaveComposerDraftRequest>;
 
 /**
+ * How a person's message reaches the agent. `send` starts a turn when nothing
+ * runs and otherwise waits behind the current one. `steer` has the current
+ * turn read it at its next step. `steer_or_send` lets the server decide,
+ * atomically with the session's turn state: it steers when a turn is running
+ * (or accepted and about to start), and otherwise sends, so a message reaches
+ * a running turn however stale the sender's view of the session is. A paused
+ * chat keeps it waiting, as a Send. The accepted event records which one the
+ * server chose (`delivery` and `routing`).
+ */
+export const SessionPromptDelivery = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["send", "steer", "steer_or_send"]),
+);
+export type SessionPromptDelivery = z.infer<typeof SessionPromptDelivery>;
+
+/**
  * Submit one exact established-session draft. Content is repeated only as an
  * integrity fence for outcome-unknown idempotent replay; the matching durable
  * draft revision remains authoritative and is atomically rotated on acceptance.
@@ -10290,9 +11749,14 @@ export const SubmitComposerDraftRequest = /* @__PURE__ */ defineSchema(() =>
       // A draft that follows the chat's settings is submitted without them.
       .partial({ model: true, reasoningEffort: true, latencyMode: true })
       .extend({
-        expectedDraftRevision: primitives.positiveInteger,
+        // The draft revision this message was composed from. The message is
+        // never refused over the draft; once it is accepted the draft is
+        // cleared only while it is still at this revision or holds exactly what
+        // was sent. At this revision a withdrawn queued message is replaced.
+        // 0 means the sender saw no saved draft.
+        expectedDraftRevision: primitives.nonnegativeInteger,
         clientEventId: SessionOperationKey,
-        delivery: z.enum(["send", "steer"]),
+        delivery: SessionPromptDelivery,
         controlEtag: z.string().min(1).optional(),
         modelContext: primitives.string.trim().min(1).max(32768).optional(),
         // The sender's IANA time zone; the model sees the message's local time.
@@ -10574,7 +12038,8 @@ export const SESSION_SYSTEM_UPDATE_WAKE_CLASS: Record<
   child_requires_action: "immediate",
   child_requires_action_resolved: "deferred",
   child_paused: "deferred",
-  child_waiting_capacity: "deferred",
+  // Produced only for a long wait, which the parent must hear about now.
+  child_waiting_capacity: "immediate",
   child_progress: "deferred",
   secret_use_approval_decided: "immediate",
   capability_setup_completed: "immediate",
@@ -10633,8 +12098,21 @@ export const CHILD_PROGRESS_NOTE_MAX_BYTES = 4 * 1024;
  * can act instead of a parent that cannot (new lineage `escalatedFromSessionId`),
  * its resolution follows it there, and it also wakes a parent whose goal is
  * completed.
+ *
+ * 3: `child_waiting_capacity` is produced only for a long wait (reset far
+ * away, unknown, or needing a person), carries `resetsAt`, and wakes the
+ * parent immediately instead of riding its next claim.
+ *
+ * 4: a waiting child produces a further `child_waiting_capacity` for the same
+ * waiter when a later check finds its reset later than the parent was told
+ * (the time passed without capacity, or a longer limit binds) or unknown; its
+ * dedupe key adds that reset (`…:<waiterId>:<resetsAt|unknown>`).
+ *
+ * 5: new Codex wait notices can name an actionable cause or rate limit. If
+ * the cause changes, a new notice adds the child's waiting-event sequence to
+ * its dedupe key. Previously stored summaries keep their original text.
  */
-export const CHILD_LIFECYCLE_NOTICE_PROTOCOL_REVISION = 2;
+export const CHILD_LIFECYCLE_NOTICE_PROTOCOL_REVISION = 5;
 
 /**
  * The byte limit of each `boundedUtf8String` check, keyed by the check, so the
@@ -10763,8 +12241,10 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude"]),
+      provider: z.enum(["codex", "xai", "claude", "api_key"]),
       nextCheckAt: primitives.nullableString,
+      /** When capacity is expected back; null when nothing says. Absent from older rows. */
+      resetsAt: primitives.nullableString.optional(),
     })
     .passthrough(),
 );
@@ -11067,6 +12547,12 @@ export const SessionSystemUpdatePayload = /* @__PURE__ */ defineSchema(() =>
             commandId: primitives.uuid,
           })
           .strict(),
+        /**
+         * The start and end of the retained output as text, with a marker
+         * naming any omitted middle and its command_read cursor. Absent on
+         * results recorded before results carried output.
+         */
+        output: boundedUtf8String(16 * 1024).optional(),
         notice: z.string().optional(),
       })
       .passthrough(),
@@ -11259,6 +12745,14 @@ export const SCHEDULED_OCCURRENCE_TASK_LABEL = "[Opengeni scheduled task occurre
 export const SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE =
   "If something blocks this task, first try to fix it within your authority. If it stays blocked, notify the schedule's owner once with what blocks it and exactly what would unblock it, using the notification key schedule-<scheduled task ID> so a later occurrence updates that notice instead of alerting again. If no later occurrence can succeed until a person acts, also pause this schedule. If you cannot notify or pause, say so in your result.";
 
+/**
+ * An automation acts in a person's chat; a run with nothing for them should
+ * not interrupt it. The chat leaves out a run whose whole final response is
+ * the no-reply token (see `isNoReplyText`). Rendered only into new
+ * occurrences; delivered ones keep their text.
+ */
+export const SCHEDULED_OCCURRENCE_QUIET_GUIDANCE = `The person in this chat sees your final response. When this occurrence leaves nothing for them to see or do (nothing new happened, or nothing needed doing), make your entire final response exactly ${NO_REPLY_SENTINEL} and the run stays out of their chat. Never answer ${NO_REPLY_SENTINEL} for a blocker, a failure, a question for them, or something you did that they would want to know about.`;
+
 /** The model-facing name of the tool that reads stored events in full. */
 export const EVENTS_GET_MODEL_TOOL_NAME = "opengeni__events_get" as const;
 
@@ -11348,6 +12842,7 @@ function renderScheduledOccurrenceTaskBatch(
     ...renderSessionSystemUpdateDeliveredAt(options),
     "The scheduled instructions below are the task for this turn. Earlier completed goals, occurrences, conversation, and tool outputs are historical context and do not complete this occurrence. When the task depends on mutable external state, query that state during this occurrence instead of reusing an earlier result.",
     SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+    SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
     ...occurrences.flatMap((occurrence, index) => {
       if (!occurrence) return [];
       return [
@@ -11824,6 +13319,88 @@ export const RigVerificationHealth = /* @__PURE__ */ defineSchema(() =>
 );
 export type RigVerificationHealth = z.infer<typeof RigVerificationHealth>;
 
+/**
+ * Where an organization machine or rig works: always in the workspace it was
+ * connected from or made in (`homeWorkspaceId`), plus every shared workspace
+ * of the organization (`allowedWorkspaceIds: null`) or the listed ones, and
+ * members' Personal workspaces when `allowPersonalWorkspaces` is on, and every
+ * workspace the organization's product manages (including ones it creates
+ * later) when `allowManagedWorkspaces` is on (migration 1512; servers before
+ * it omit the field). Only organization machines and rigs have it.
+ */
+export const OrganizationComputeReach = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    homeWorkspaceId: primitives.uuid,
+    allowedWorkspaceIds: z.array(primitives.uuid).nullable(),
+    allowPersonalWorkspaces: primitives.boolean,
+    /** Absent (older servers) means off. */
+    allowManagedWorkspaces: primitives.boolean.optional(),
+  }),
+);
+export type OrganizationComputeReach = z.infer<typeof OrganizationComputeReach>;
+
+/**
+ * PUT /v1/workspaces/:workspaceId/machines/:enrollmentId/reach and
+ * PUT /v1/workspaces/:workspaceId/rigs/:rigId/reach: an organization owner or
+ * admin changes where an organization machine or rig works. The ids are the
+ * organization's shared workspaces; its home workspace always has it.
+ * `allowManagedWorkspaces` omitted keeps the current setting.
+ */
+export const UpdateOrganizationComputeReachRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      allowedWorkspaceIds: z.array(primitives.uuid).max(1000).nullable(),
+      allowPersonalWorkspaces: primitives.boolean,
+      allowManagedWorkspaces: primitives.boolean.optional(),
+    })
+    .strict(),
+);
+export type UpdateOrganizationComputeReachRequest = z.infer<
+  typeof UpdateOrganizationComputeReachRequest
+>;
+
+/** The reach an organization machine or rig has after the change. */
+export const OrganizationComputeReachResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ reach: OrganizationComputeReach }),
+);
+export type OrganizationComputeReachResponse = z.infer<typeof OrganizationComputeReachResponse>;
+
+/**
+ * An organization machine or rig, wherever it works: its name and where it
+ * works, for Organization settings > Shared. Machines carry the id of their
+ * sandbox, which machine pages open by.
+ */
+export const OrganizationComputeSummary = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.uuid,
+    name: primitives.string,
+    sandboxId: primitives.uuid.nullable().optional(),
+    reach: OrganizationComputeReach,
+  }),
+);
+export type OrganizationComputeSummary = z.infer<typeof OrganizationComputeSummary>;
+
+/**
+ * GET /v1/workspaces/:workspaceId/organization-machines: every organization
+ * machine, wherever it works, for organization owners and admins. `complete`
+ * is always true; servers before migration 1272 could list only the ones that
+ * work in the requested workspace and sent false.
+ */
+export const ListOrganizationMachinesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ machines: z.array(OrganizationComputeSummary), complete: primitives.boolean }),
+);
+export type ListOrganizationMachinesResponse = z.infer<typeof ListOrganizationMachinesResponse>;
+
+/**
+ * GET /v1/workspaces/:workspaceId/organization-rigs: every organization
+ * sandbox environment, wherever it works, for organization owners and admins.
+ * `complete` as for machines.
+ */
+export const ListOrganizationRigsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ rigs: z.array(OrganizationComputeSummary), complete: primitives.boolean }),
+);
+export type ListOrganizationRigsResponse = z.infer<typeof ListOrganizationRigsResponse>;
+
 export const Rig = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -11844,6 +13421,8 @@ export const Rig = /* @__PURE__ */ defineSchema(() =>
     versionCount: primitives.nonnegativeInteger,
     createdAt: primitives.string,
     updatedAt: primitives.string,
+    /** Where it works; present only for organization rigs. */
+    reach: OrganizationComputeReach.nullable().optional(),
   }),
 );
 export type Rig = z.infer<typeof Rig>;
@@ -11950,6 +13529,12 @@ export const Channel = /* @__PURE__ */ defineSchema(() =>
     avatar: SessionAvatar.nullable().default(null),
     pinned: primitives.boolean,
     sortOrder: primitives.nonnegativeInteger,
+    /**
+     * Who sees it, like a chat: the workspace, or only its owner ("private",
+     * Only me). Only its owner sees an Only me project, which holds only their
+     * own Only me chats and Sites. Absent from servers that predate it.
+     */
+    visibility: z.enum(["private", "workspace"]).default("workspace"),
     createdBy: primitives.nullableString,
     createdAt: primitives.string,
     updatedAt: primitives.string,
@@ -11962,6 +13547,11 @@ export const CreateChannelRequest = /* @__PURE__ */ defineSchema(() =>
     name: primitives.string.trim().min(1).max(80),
     description: z.string().max(2000).optional(),
     avatar: SessionAvatar.nullable().optional(),
+    /**
+     * Omitted, a person's project is shared with the workspace and an agent's
+     * follows its chat: Only me when made in an Only me chat.
+     */
+    visibility: z.enum(["private", "workspace"]).optional(),
   }),
 );
 export type CreateChannelRequest = z.infer<typeof CreateChannelRequest>;
@@ -11973,6 +13563,12 @@ export const UpdateChannelRequest = /* @__PURE__ */ defineSchema(() =>
     /** null clears it; omitted keeps it. */
     avatar: SessionAvatar.nullable().optional(),
     pinned: primitives.optionalBoolean,
+    /**
+     * "workspace" shares the owner's Only me project with the workspace. A
+     * shared project cannot be made Only me; only its owner, signed in,
+     * changes it.
+     */
+    visibility: z.literal("workspace").optional(),
   }),
 );
 export type UpdateChannelRequest = z.infer<typeof UpdateChannelRequest>;
@@ -12042,9 +13638,30 @@ export const ToolAuthNeededReason = /* @__PURE__ */ defineSchema(() =>
     // The workspace's explicitly designated credential (for example Codex Apps)
     // cannot be used; distinct from a token refresh failure.
     "designated_credential_unavailable",
+    // The connected account lacks access this tool needs and its access is
+    // fixed (managed outside Opengeni), so it cannot be given more here. Sent
+    // as `accountReason` beside the legacy-safe `unsupported_auth`.
+    "account_scope_fixed",
   ]),
 );
 export type ToolAuthNeededReason = z.infer<typeof ToolAuthNeededReason>;
+
+/**
+ * The reason fields of a `tool.auth_needed` notice for a tool whose access the
+ * connected account lacks. An account whose access can be extended gets the
+ * step-up `insufficient_scope`; a fixed-access account gets the legacy-safe
+ * `unsupported_auth` (older clients show the tools as unavailable, with no
+ * action) and the exact `accountReason` for newer clients.
+ */
+export function toolScopeShortfallReason(
+  fixedAccess: boolean,
+):
+  | { reason: "insufficient_scope" }
+  | { reason: "unsupported_auth"; accountReason: "account_scope_fixed" } {
+  return fixedAccess
+    ? { reason: "unsupported_auth", accountReason: "account_scope_fixed" }
+    : { reason: "insufficient_scope" };
+}
 
 export const ScheduledTaskStatus = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "paused"]),
@@ -12064,8 +13681,9 @@ export type ScheduledTaskRunMode = z.infer<typeof ScheduledTaskRunMode>;
 /**
  * What a run does when the automation's previous run is still working. Only an
  * automation that continues a chat (`existing_session`, `reusable_session`)
- * can overlap; a run in a new chat always runs on its own, whatever the
- * choice. `steer`, the default for new automations, hands this automation's
+ * can overlap; a run in a new chat runs on its own, except that `skip` drops
+ * it while the chat of the automation's previous run is still working.
+ * `steer`, the default for new automations, hands this automation's
  * own running turn over at its next model step, like a person's Steer, so the
  * agent sees the new run with the work so far; a turn anyone else started
  * still finishes first, and the run follows it. In a chat, `allow_concurrent`
@@ -12084,7 +13702,7 @@ export const ScheduledTaskTriggerType = /* @__PURE__ */ /* @__PURE__ */ defineSc
 export type ScheduledTaskTriggerType = z.infer<typeof ScheduledTaskTriggerType>;
 
 export const ScheduledTaskActionKind = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
-  z.enum(["agent_turn", "knowledge_source_sync"]),
+  z.enum(["agent_turn", "knowledge_source_sync", "app_sync"]),
 );
 export type ScheduledTaskActionKind = z.infer<typeof ScheduledTaskActionKind>;
 
@@ -12133,6 +13751,10 @@ export type KnowledgeSourceSyncConnectionAuthority = z.infer<
   typeof KnowledgeSourceSyncConnectionAuthority
 >;
 
+/**
+ * @deprecated Integration Knowledge sync was removed. The shape stays in the
+ * public schema until the next SDK major; requests carrying it return 410.
+ */
 export const KnowledgeSourceSyncAction = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -12153,20 +13775,11 @@ export const KnowledgeSourceSyncAction = /* @__PURE__ */ /* @__PURE__ */ defineS
 );
 export type KnowledgeSourceSyncAction = z.infer<typeof KnowledgeSourceSyncAction>;
 
-export const KnowledgeSourceSyncScheduleControl = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      sourceEnabled: KnowledgeSourceSyncEnabled,
-      connectionPaused: KnowledgeSourceSyncDisabled,
-    })
-    .strict(),
-);
-export type KnowledgeSourceSyncScheduleControl = z.infer<typeof KnowledgeSourceSyncScheduleControl>;
-
 export const ScheduledTaskAction = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("agent_turn") }).strict(),
     KnowledgeSourceSyncAction,
+    AppSyncAction,
   ]),
 );
 export type ScheduledTaskAction = z.infer<typeof ScheduledTaskAction>;
@@ -12338,6 +13951,8 @@ export type IncidentTelemetryPreflight = z.infer<typeof IncidentTelemetryPreflig
  * They bound create/update requests and freshly accepted occurrence snapshots;
  * already-stored tasks are read back through the unbounded storage shape so a
  * legacy row can never become unreadable or undispatchable by a later cap.
+ * Inline `agentConfig.skills` are outside these byte caps: they are bounded by
+ * the Skill limits, exactly as on session create (see ScheduledTaskSkill).
  */
 export const SCHEDULED_TASK_NAME_MAX_BYTES = 512;
 export const SCHEDULED_TASK_PROMPT_MAX_BYTES = 64 * 1024;
@@ -12374,6 +13989,19 @@ function scheduledTaskJsonUtf8Bytes(value: unknown): number {
   } catch {
     return Number.POSITIVE_INFINITY;
   }
+}
+
+/**
+ * An agent config without its inline Skills, for the byte caps. A chat the
+ * task starts takes the same Skills a session create does, so they are bounded
+ * by the Skill limits rather than by the size of the rest of the config.
+ */
+function scheduledTaskAgentConfigWithoutSkills(agentConfig: unknown): unknown {
+  if (!agentConfig || typeof agentConfig !== "object" || Array.isArray(agentConfig)) {
+    return agentConfig;
+  }
+  const { skills: _skills, ...rest } = agentConfig as Record<string, unknown>;
+  return rest;
 }
 
 /**
@@ -12429,6 +14057,14 @@ export const ScheduledTaskMetadataInput =
     "scheduled task metadata",
   );
 
+/**
+ * Task metadata the server writes when an automation's agent changes while it
+ * has its own chat: that chat stays with the agent it began with, so the next
+ * run starts a new chat with the new agent. The value is `{ sessionId,
+ * agentId, changedAt }`: the previous chat, its agent (null: none) and when.
+ */
+export const SCHEDULED_TASK_AGENT_CHAT_CHANGE_METADATA_KEY = "_opengeniAgentChatChange";
+
 /** A Slack public or private channel ID. Direct messages are not destinations. */
 export const ScheduledTaskSlackChannelId = /* @__PURE__ */ defineSchema(() =>
   primitives.string.regex(/^[CG][A-Z0-9]{2,63}$/, "must be a Slack channel ID such as C0123456789"),
@@ -12471,9 +14107,16 @@ function scheduledTaskAgentConfigShape(bounded: boolean) {
     })
     .strict();
   return {
+    /**
+     * The workspace agent each run's chat is with (an agent's "Starts when"):
+     * it runs with that agent's Instructions, Memory and Can use. Checked
+     * against the task owner's access when the task is saved and at each
+     * run. An existing chat must be bound to the agent; the automation's own
+     * chat is replaced when the agent changes.
+     */
+    agentId: primitives.uuid.optional(),
     bundledSkillIds: BundledSkillSelection.optional(),
-    // Frozen with the ordinary scheduled run. This selects a connector source;
-    // fetching happens only through that run's live agent tool.
+    /** @deprecated Integration Knowledge sync was removed; a request carrying it returns 410. */
     knowledgeSource: KnowledgeSourceSyncAction.optional(),
     prompt: bounded
       ? scheduledTaskBoundedString(SCHEDULED_TASK_PROMPT_MAX_BYTES, "scheduled task prompt")
@@ -12536,10 +14179,87 @@ function scheduledTaskAgentConfigShape(bounded: boolean) {
       .min(SCHEDULED_TASK_APPROVAL_TIMEOUT_MIN_SECONDS)
       .max(SCHEDULED_TASK_APPROVAL_TIMEOUT_MAX_SECONDS)
       .optional(),
+    // Whether the chats this task starts run unattended (no person answers
+    // during the run). Omitted: unattended by default, unless
+    // approvalTimeoutSeconds is set (see scheduledTaskRunUnattendedSetting).
+    // Runs posted into an existing chat follow that chat.
+    unattended: primitives.optionalBoolean,
     // Agent configuration for every generated session; resolved at dispatch
     // (the whole-row execution digest covers it). Omitted keeps legacy.
     agent: AgentConfigRequest.optional(),
+    /**
+     * Remote MCP servers attached to each chat the task starts, as on session
+     * create. Static headers are not stored: credentials come from the
+     * workspace credential provider or `connectionRef`.
+     */
+    mcpServers: z.array(ScheduledTaskMcpServer).max(SESSION_MCP_SERVERS_MAX).optional(),
+    /** Memory, agent reach and inline Skills of each chat the task starts, as on session create. */
+    memoryScope: SessionMemoryScope.optional(),
+    agentAccess: SessionAgentAccess.optional(),
+    // Validated on save like session create Skills (SessionSkills) and stored
+    // normalized; only the shape is declared here so Skill YAML validation
+    // stays out of browser bundles, like UpdateSessionSkillsRequest.
+    skills: z.array(ScheduledTaskSkill).max(INLINE_SKILLS_MAX).optional(),
   };
+}
+
+/** A session-create MCP server without static headers, for chats a task starts. */
+export const ScheduledTaskMcpServer = /* @__PURE__ */ defineSchema(() =>
+  SessionMcpServerInput.omit({ headers: true }).strict(),
+);
+export type ScheduledTaskMcpServer = z.infer<typeof ScheduledTaskMcpServer>;
+
+/**
+ * An inline Skill for each chat a task starts, in the session create Skill
+ * shape: files own the metadata (a top-level SKILL.md is required), and the
+ * full Skill validation runs when the task is saved.
+ */
+export const ScheduledTaskSkill = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    name: z.string().min(1).max(64).optional(),
+    description: z.string().min(1).max(1024).optional(),
+    activationMode: z.enum(["workspace_managed", "session_selected"]).optional(),
+    files: z
+      .array(
+        z.object({
+          path: z.string().min(1).max(512),
+          content: primitives.string.max(SKILL_MAX_FILE_BYTES),
+        }),
+      )
+      .min(1)
+      .max(SKILL_MAX_FILES),
+  }),
+);
+export type ScheduledTaskSkill = z.infer<typeof ScheduledTaskSkill>;
+
+/** Chat settings that only a chat the task starts can carry. */
+const SCHEDULED_TASK_GENERATED_CHAT_FIELDS = [
+  "mcpServers",
+  "memoryScope",
+  "agentAccess",
+  "skills",
+  "firstPartyMcpTools",
+  "firstPartyMcpPermissions",
+] as const;
+
+/** Set once when a task is created; see ScheduledTaskAgentConfigInput. */
+const SCHEDULED_TASK_CREATE_ONLY_FIELDS = [
+  "firstPartyMcpTools",
+  "firstPartyMcpPermissions",
+] as const;
+
+function refineScheduledTaskGeneratedChatFields(
+  agentConfig: Partial<Record<(typeof SCHEDULED_TASK_GENERATED_CHAT_FIELDS)[number], unknown>>,
+  context: z.RefinementCtx,
+): void {
+  for (const field of SCHEDULED_TASK_GENERATED_CHAT_FIELDS) {
+    if (agentConfig[field] === undefined) continue;
+    context.addIssue({
+      code: "custom",
+      path: ["agentConfig", field],
+      message: `${field} cannot be used with an existing-session target; that chat keeps its own`,
+    });
+  }
 }
 
 function refineScheduledTaskAgentConfig(
@@ -12587,82 +14307,65 @@ export const ScheduledTaskAgentConfig = /* @__PURE__ */ /* @__PURE__ */ defineSc
 );
 export type ScheduledTaskAgentConfig = z.infer<typeof ScheduledTaskAgentConfig>;
 
-/** Legacy actions are readable for migration/cleanup, never new dispatch. */
-export function scheduledTaskKnowledgeSource(task: {
-  action: ScheduledTaskAction;
-  agentConfig: { knowledgeSource?: KnowledgeSourceSyncAction | undefined };
-}): KnowledgeSourceSyncAction | null {
-  return task.action.kind === "knowledge_source_sync"
-    ? task.action
-    : (task.agentConfig.knowledgeSource ?? null);
-}
-
-export function requireScheduledTaskKnowledgeSource(
-  task: Parameters<typeof scheduledTaskKnowledgeSource>[0],
-): KnowledgeSourceSyncAction {
-  const source = scheduledTaskKnowledgeSource(task);
-  if (!source) throw new Error("Scheduled task has no selected Knowledge source");
-  return source;
-}
-
-export function knowledgeSourceAgentConfig(
-  source: KnowledgeSourceSyncAction,
-  existing?: ScheduledTaskAgentConfig,
-): ScheduledTaskAgentConfig {
-  return {
-    prompt:
-      "Fetch the selected source with knowledge_source_fetch. Read the retained source content and save useful facts, decisions, requirements or incidents with knowledge_save, linking evidence and relevant groups. Correct existing knowledge when the source changes. Continue fetching when the tool reports more content. Follow this task's Agent learning settings and summarize what changed.",
-    resources: [],
-    tools: [],
-    metadata: {},
-    ...existing,
-    knowledgeSource: source,
-  };
-}
-
 /** Ingress-bounded agent config for create/update requests. */
 export const ScheduledTaskAgentConfigInput = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
-  z.object(scheduledTaskAgentConfigShape(true)).superRefine((value, context) => {
-    if (value.executionTarget && (value.machineTarget || value.sandboxBackend !== undefined)) {
-      context.addIssue({
-        code: "custom",
-        path: ["executionTarget"],
-        message: "workspace_default cannot be combined with machineTarget or sandboxBackend",
-      });
-    }
-    if (value.machineTarget && value.sandboxBackend !== undefined) {
-      context.addIssue({
-        code: "custom",
-        path: ["machineTarget"],
-        message: "machineTarget cannot be combined with sandboxBackend",
-      });
-    }
-    if (value.sandboxBackend === "selfhosted") {
-      context.addIssue({
-        code: "custom",
-        path: ["sandboxBackend"],
-        message:
-          "Omit sandboxBackend and select machineTarget for a separate agent; existing-chat schedules inherit the chat's machine",
-      });
-    }
-    if (scheduledTaskJsonUtf8Bytes(value) > SCHEDULED_TASK_AGENT_CONFIG_MAX_BYTES) {
-      context.addIssue({
-        code: "custom",
-        message: `scheduled task agent config exceeds ${SCHEDULED_TASK_AGENT_CONFIG_MAX_BYTES} UTF-8 bytes`,
-      });
-    }
-    if (
-      scheduledOccurrencePayloadUtf8Bytes(value) >
-      SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES -
-        SCHEDULED_TASK_OCCURRENCE_PAYLOAD_INGRESS_HEADROOM_BYTES
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: `scheduled task prompt, resources, and tools exceed the ${SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES - SCHEDULED_TASK_OCCURRENCE_PAYLOAD_INGRESS_HEADROOM_BYTES} UTF-8 byte occurrence payload`,
-      });
-    }
-    refineScheduledTaskAgentConfig(value, context);
-  }),
+  z
+    .object({
+      ...scheduledTaskAgentConfigShape(true),
+      /**
+       * Opengeni tools and permissions of each chat the task starts, as on
+       * session create. Set once at creation and kept as the task's creator
+       * selection, never in its stored agentConfig. Omitted: an agent's task
+       * keeps its own chat's selection and any other task follows the
+       * defaults. Permissions must be held by the creating credential.
+       */
+      firstPartyMcpTools: z.array(FirstPartyMcpToolName).optional(),
+      firstPartyMcpPermissions: z.array(Permission).min(1).optional(),
+    })
+    .superRefine((value, context) => {
+      if (value.executionTarget && (value.machineTarget || value.sandboxBackend !== undefined)) {
+        context.addIssue({
+          code: "custom",
+          path: ["executionTarget"],
+          message: "workspace_default cannot be combined with machineTarget or sandboxBackend",
+        });
+      }
+      if (value.machineTarget && value.sandboxBackend !== undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["machineTarget"],
+          message: "machineTarget cannot be combined with sandboxBackend",
+        });
+      }
+      if (value.sandboxBackend === "selfhosted") {
+        context.addIssue({
+          code: "custom",
+          path: ["sandboxBackend"],
+          message:
+            "Omit sandboxBackend and select machineTarget for a separate agent; existing-chat schedules inherit the chat's machine",
+        });
+      }
+      if (
+        scheduledTaskJsonUtf8Bytes(scheduledTaskAgentConfigWithoutSkills(value)) >
+        SCHEDULED_TASK_AGENT_CONFIG_MAX_BYTES
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: `scheduled task agent config exceeds ${SCHEDULED_TASK_AGENT_CONFIG_MAX_BYTES} UTF-8 bytes`,
+        });
+      }
+      if (
+        scheduledOccurrencePayloadUtf8Bytes(value) >
+        SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES -
+          SCHEDULED_TASK_OCCURRENCE_PAYLOAD_INGRESS_HEADROOM_BYTES
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: `scheduled task prompt, resources, and tools exceed the ${SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES - SCHEDULED_TASK_OCCURRENCE_PAYLOAD_INGRESS_HEADROOM_BYTES} UTF-8 byte occurrence payload`,
+        });
+      }
+      refineScheduledTaskAgentConfig(value, context);
+    }),
 );
 export type ScheduledTaskAgentConfigInput = z.infer<typeof ScheduledTaskAgentConfigInput>;
 
@@ -12840,6 +14543,12 @@ export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
     /** Vaults every run may resolve secret references from (the task vault is always included). */
     vaultPolicy: VaultPolicy.default({ mode: "all" }),
     metadata: z.record(primitives.string, z.unknown()),
+    /**
+     * Present and true when the task was created locked: only its creator (the
+     * same key or signed service identity) can change, run, resume or delete
+     * it, never an agent. A workspace admin can still pause it.
+     */
+    creatorLocked: z.literal(true).optional(),
     createdAt: primitives.string,
     updatedAt: primitives.string,
     /** Read-only response projection; never stored and never execution authority. */
@@ -12965,7 +14674,11 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
       resolvedFirstPartyMcpPermissions: z.array(Permission),
       /** Agent configuration resolved for generated sessions; absent = legacy. */
       resolvedAgentConfig: ResolvedAgentConfig.optional(),
-      /** Effective instructions from the `agent.instructions` alias, when set. */
+      /**
+       * The generated chat's effective instructions: the `agent.instructions`
+       * alias, followed by the bound agent's Memory guidance when it has
+       * Memory on. The chat is created with exactly these.
+       */
       resolvedAgentInstructions: primitives.nonEmptyString
         .max(AGENT_INSTRUCTIONS_MAX_CHARACTERS)
         .optional(),
@@ -13122,7 +14835,16 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
     })
     .strict()
     .superRefine((value, context) => {
-      if (scheduledTaskJsonUtf8Bytes(value) > SCHEDULED_TASK_ACCEPTED_EXECUTION_MAX_BYTES) {
+      // The task's inline Skills are bounded by the Skill limits it was saved
+      // under, so a task that passed ingress can always be accepted.
+      const measured = {
+        ...value,
+        task: {
+          ...value.task,
+          agentConfig: scheduledTaskAgentConfigWithoutSkills(value.task.agentConfig),
+        },
+      };
+      if (scheduledTaskJsonUtf8Bytes(measured) > SCHEDULED_TASK_ACCEPTED_EXECUTION_MAX_BYTES) {
         context.addIssue({
           code: "custom",
           message: `scheduled accepted execution exceeds ${SCHEDULED_TASK_ACCEPTED_EXECUTION_MAX_BYTES} UTF-8 bytes`,
@@ -13194,7 +14916,13 @@ export type KnowledgeSourceSyncRunSummary = z.infer<typeof KnowledgeSourceSyncRu
  * `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `monthly_agent_run_limit`,
  * `session_usage_limit` (an existing-session task reached its per-task usage
  * limit; admitted again once a person raises or clears it)
- * (transient). Readers must tolerate new reasons.
+ * (transient), and for event runs `chain_limit` (too deep a chain of
+ * automations), `duplicate_agent_run` (another automation of the same
+ * agent took the delivery) and `owner_only_event` (an event only the
+ * automation's owner may see, such as their private meeting, would have run in
+ * a chat shared with the workspace). `scheduled_dispatch_exhausted` records a failed
+ * occurrence whose dispatch retries have run out; it is `retryable: true`
+ * because later occurrences can still start. Readers must tolerate new reasons.
  */
 export const ScheduledTaskAdmissionRefusal = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z
@@ -13296,6 +15024,8 @@ export const ScheduledTaskRun = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() 
     actionKind: ScheduledTaskActionKind.default("agent_turn"),
     knowledgeSyncRunId: KnowledgeSourceSyncUuid.nullable().default(null),
     knowledgeSummary: KnowledgeSourceSyncRunSummary.nullable().default(null),
+    /** App data sync runs: what the run read and wrote. */
+    syncSummary: AppSyncRunSummary.nullable().optional(),
     completedAt: primitives.nullableString.default(null),
     error: primitives.nullableString,
     admissionDiagnostic: ConnectionAccountSelectionDiagnostic.nullable().optional(),
@@ -13466,6 +15196,12 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
       metadata: ScheduledTaskMetadataInput.default({}),
       /** Event triggers and the event run policy. Use schedule `{ type: "manual" }` for an event-only automation. */
       events: ScheduledTaskEventsInput.optional(),
+      /**
+       * Lock the task to its creator: only the same key or signed service
+       * identity can later change, run, resume or delete it, and no agent can.
+       * A workspace admin can still pause it. Set once at creation.
+       */
+      creatorLocked: z.boolean().optional(),
     })
     .superRefine((value, context) => {
       if (value.runMode === "existing_session" && !value.targetSessionId) {
@@ -13499,6 +15235,9 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
           path: ["agentConfig", "goal"],
           message: "agentConfig.goal cannot be used with an existing-session target",
         });
+      }
+      if (value.runMode === "existing_session") {
+        refineScheduledTaskGeneratedChatFields(value.agentConfig, context);
       }
       if (value.runMode === "existing_session" && value.agentConfig.executionTarget) {
         context.addIssue({
@@ -13534,7 +15273,14 @@ const CreateKnowledgeSourceSyncScheduledTaskRequest = /* @__PURE__ */ /* @__PURE
         action: { kind: "agent_turn" as const },
         runMode: "new_session_per_run" as const,
         targetSessionId: null,
-        agentConfig: knowledgeSourceAgentConfig(value.action),
+        // Integration Knowledge sync was removed; core refuses this shape with 410.
+        agentConfig: {
+          prompt: "Integration Knowledge sync was removed.",
+          resources: [],
+          tools: [],
+          metadata: {},
+          knowledgeSource: value.action,
+        } satisfies ScheduledTaskAgentConfig as ScheduledTaskAgentConfig,
         rigId: null,
       })),
 );
@@ -13555,6 +15301,8 @@ export const CreateSessionScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */
       metadata: ScheduledTaskMetadataInput.default({}),
       /** Event triggers that also post into the chat; `once` makes this a "wake me when". */
       events: ScheduledTaskEventsInput.optional(),
+      /** Lock the task to its creator; see the agent-task request. */
+      creatorLocked: z.boolean().optional(),
     })
     .strict()
     .superRefine((value, context) => {
@@ -13582,6 +15330,109 @@ export const CreateScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */ define
   ]),
 );
 export type CreateScheduledTaskRequest = z.infer<typeof CreateScheduledTaskRequest>;
+
+/**
+ * An App data sync as a plain, portable definition: what App export writes
+ * and install reads. It names the tool but no account or person; an installed
+ * sync starts paused until someone confirms the account it runs on.
+ */
+export const AppSyncDefinition = /* @__PURE__ */ defineSchema(() =>
+  AppSyncSettings.extend({
+    name: z.string().trim().min(1).max(200),
+    schedule: ScheduledTaskScheduleSpec.describe(
+      "When it runs: manual, once, interval (everySeconds, at least 300) or calendar.",
+    ),
+    events: ScheduledTaskEventsInput.optional().describe(
+      "Event triggers that also start a run, like any automation.",
+    ),
+  }),
+);
+export type AppSyncDefinition = z.infer<typeof AppSyncDefinition>;
+export type AppSyncDefinitionInput = z.input<typeof AppSyncDefinition>;
+
+/** Create a sync. */
+export const AppSyncCreateRequest = /* @__PURE__ */ defineSchema(() =>
+  AppSyncDefinition.extend({
+    /** Optional with a Site SQL `target`: it defaults to the table's name. */
+    collection: AppSyncSettings.shape.collection.optional(),
+    status: ScheduledTaskStatus.default("active"),
+    /**
+     * Shared syncs: the owner's account to run on (an `id` from their
+     * accounts of the connector). Omitted, it runs on the route it was saved
+     * with, else the owner's first own account. Not part of a definition, so
+     * packages stay portable.
+     */
+    account: z.string().min(1).max(256).optional(),
+  }),
+);
+export type AppSyncCreateRequest = z.input<typeof AppSyncCreateRequest>;
+
+/** Change a sync: only the fields given change. */
+export const AppSyncUpdateRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      name: z.string().trim().min(1).max(200),
+      collection: AppSyncSettings.shape.collection,
+      mode: z.enum(["shared", "personal"]),
+      tool: AppSyncSettings.shape.tool,
+      arguments: AppSyncSettings.shape.arguments.unwrap(),
+      recordsPath: AppSyncSettings.shape.recordsPath.unwrap(),
+      key: AppSyncSettings.shape.key,
+      fields: AppSyncSettings.shape.fields.unwrap(),
+      schedule: ScheduledTaskScheduleSpec,
+      events: ScheduledTaskEventsInput,
+      status: ScheduledTaskStatus,
+      target: AppSyncSettings.shape.target.unwrap().nullable(),
+      paging: AppSyncSettings.shape.paging.unwrap().nullable(),
+      maxRecords: AppSyncSettings.shape.maxRecords.unwrap().nullable(),
+      removeMissing: AppSyncSettings.shape.removeMissing.unwrap(),
+      account: z.string().min(1).max(256),
+    })
+    .partial(),
+);
+export type AppSyncUpdateRequest = z.input<typeof AppSyncUpdateRequest>;
+
+/** A sync as its App's managers see it. */
+export const AppSync = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.uuid,
+    siteId: primitives.uuid,
+    name: z.string(),
+    status: ScheduledTaskStatus,
+    mode: z.enum(["shared", "personal"]),
+    collection: z.string(),
+    tool: AppSyncSettings.shape.tool,
+    arguments: z.record(z.string(), z.unknown()),
+    recordsPath: z.string().nullable(),
+    key: z.string(),
+    fields: z.array(z.string()).nullable(),
+    target: AppSyncSettings.shape.target.unwrap().nullable().optional(),
+    paging: AppSyncSettings.shape.paging.unwrap().nullable().optional(),
+    maxRecords: z.number().int().nullable().optional(),
+    removeMissing: z.boolean().optional(),
+    /** Shared syncs: the owner's chosen account, when they chose one. */
+    account: z.string().nullable().optional(),
+    schedule: ScheduledTaskScheduleSpec,
+    events: ScheduledTaskEvents.nullable(),
+    ownerSubjectId: z.string(),
+    /** Personal syncs: how many people opted in. */
+    subscribers: z.number().int().nonnegative().nullable(),
+    lastRun: AppSyncLastRun.nullable(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  }),
+);
+export type AppSync = z.infer<typeof AppSync>;
+
+export const AppSyncListResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ syncs: z.array(AppSync) }),
+);
+export type AppSyncListResponse = z.infer<typeof AppSyncListResponse>;
+
+export const AppSyncRunResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ syncId: primitives.uuid, lastRun: AppSyncLastRun }),
+);
+export type AppSyncRunResponse = z.infer<typeof AppSyncRunResponse>;
 
 /** Reviewable access consequences of moving a schedule to another chat. */
 export const ScheduledTaskTargetAccessChange = /* @__PURE__ */ defineSchema(() =>
@@ -13644,10 +15495,12 @@ export const UpdateScheduledTaskRequest =
             prompt: ScheduledTaskAgentConfigInput.shape.prompt.optional(),
             model: scheduledTaskBoundedString(512, "scheduled task model").optional(),
             reasoningEffort: ReasoningEffort.optional(),
+            /** The agent each run's chat is with; null runs without one. */
+            agentId: primitives.uuid.nullable().optional(),
           })
           .strict()
           .refine((patch) => Object.keys(patch).length > 0, {
-            message: "agentConfigPatch requires prompt, model or reasoningEffort",
+            message: "agentConfigPatch requires prompt, model, reasoningEffort or agentId",
           })
           .optional(),
         status: ScheduledTaskStatus.optional(),
@@ -13685,6 +15538,14 @@ export const UpdateScheduledTaskRequest =
             message: "agentConfigPatch cannot be combined with agentConfig replacement",
           });
         }
+        for (const field of SCHEDULED_TASK_CREATE_ONLY_FIELDS) {
+          if (value.agentConfig?.[field] === undefined) continue;
+          context.addIssue({
+            code: "custom",
+            path: ["agentConfig", field],
+            message: `${field} is set when a task is created; create the task again to change it`,
+          });
+        }
         if (value.targetSessionId && value.runMode && value.runMode !== "existing_session") {
           context.addIssue({
             code: "custom",
@@ -13719,6 +15580,12 @@ export const UpdateScheduledTaskRequest =
             path: ["agentConfig", "goal"],
             message: "agentConfig.goal cannot be used with an existing-session target",
           });
+        }
+        if (
+          value.agentConfig &&
+          (value.runMode === "existing_session" || Boolean(value.targetSessionId))
+        ) {
+          refineScheduledTaskGeneratedChatFields(value.agentConfig, context);
         }
         if (
           value.agentConfig?.executionTarget &&
@@ -13832,6 +15699,8 @@ export const SessionSkill = /* @__PURE__ */ defineSkillContractSchema(() =>
 export type SessionSkill = z.infer<typeof SessionSkill>;
 export type SessionSkillInput = z.input<typeof SessionSkill>;
 
+export const SessionSkills = SessionSkillsLeaf;
+
 /** No header synthesis: stored files must still pass the canonical contract. */
 export const StoredSessionSkills = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.preprocess(projectStoredSkillMetadata, SessionSkills),
@@ -13846,12 +15715,38 @@ export const StoredSessionSkills = /* @__PURE__ */ defineSkillContractSchema(() 
 export const UpdateSessionSkillsRequest = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z
     .object({
-      skills: z.array(z.unknown()).max(32),
+      skills: z.array(z.unknown()).max(INLINE_SKILLS_MAX),
       expectedVersion: primitives.positiveInteger,
     })
     .strict(),
 );
 export type UpdateSessionSkillsRequest = z.infer<typeof UpdateSessionSkillsRequest>;
+
+/**
+ * `POST /v1/workspaces/:workspaceId/sessions/:sessionId/resources/remove`:
+ * remove attached repositories from a session and its child sessions. Each
+ * entry names a repository by its URI; matching ignores letter case and a
+ * trailing `.git`. Access ends on the next Git or GitHub call and the next
+ * turn removes the repository folder from the sandbox.
+ */
+export const RemoveSessionResourcesRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      resources: z
+        .array(
+          z
+            .object({
+              kind: z.literal("repository"),
+              uri: primitives.nonEmptyString,
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(32),
+    })
+    .strict(),
+);
+export type RemoveSessionResourcesRequest = z.infer<typeof RemoveSessionResourcesRequest>;
 
 function projectStoredSkillMetadata(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
@@ -13973,6 +15868,20 @@ export const ConnectionKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type ConnectionKind = z.infer<typeof ConnectionKind>;
 
+/**
+ * Safe diagnostics MCP setup records on an active connection when this
+ * deployment refused or could not find the connector's address, shown in
+ * connection settings. They describe the address, never the credential: the
+ * connection stays active, every later setup tries again, and the first setup
+ * that reaches the address clears the diagnostic.
+ */
+export const MCP_DESTINATION_CONNECTION_ERRORS = {
+  blocked:
+    "This deployment does not allow the connector’s address. It is tried again each time the connector is used, so it works once the address is allowed.",
+  unresolvable:
+    "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
+} as const;
+
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "needs_reauth", "revoked", "error"]),
 );
@@ -14059,6 +15968,12 @@ export const FikenOAuthStartResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type FikenOAuthStartResponse = z.infer<typeof FikenOAuthStartResponse>;
 
+/** A person's name for a connection as sent; the server trims it and drops control characters. */
+export const ConnectionLabelInput = /* @__PURE__ */ defineSchema(() =>
+  z.string().max(CONNECTION_LABEL_MAX_LENGTH),
+);
+export type ConnectionLabelInput = z.infer<typeof ConnectionLabelInput>;
+
 export const ConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -14081,10 +15996,49 @@ export const ConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
     verifiedInstallAt: primitives.string.datetime({ offset: true }).nullable().optional(),
     verifiedInstallVersion: z.number().int().positive().nullable().optional(),
     metadata: z.record(primitives.string, z.unknown()),
+    /**
+     * The name the person gave this connection, such as "Team inbox key".
+     * People and agents see it when the provider doesn't say which account a
+     * connection is (API keys, services without an identity); a provider
+     * identity such as an email always comes first. Absent when unnamed.
+     */
+    label: z.string().min(1).max(CONNECTION_LABEL_MAX_LENGTH).nullable().optional(),
+    /**
+     * Whether this OAuth MCP account can be told apart from another account of
+     * the same service: `verified` (its account is known), `reconnect` (the
+     * service identifies accounts but this one predates that or its check
+     * failed; sign in again once before adding another), or `single` (the
+     * service doesn't say which account it is, so each person can connect
+     * one). Absent for other connections and from older servers.
+     */
+    accountIdentity: z.enum(["verified", "reconnect", "single"]).optional(),
+    /**
+     * A workspace's own OpenAI, Azure OpenAI or OpenAI-compatible model key
+     * only (those providers report no cost): the price its model was given,
+     * or null. Absent for other connections and from older servers.
+     */
+    listPrice: ConnectedModelListPrice.nullable().optional(),
+    /**
+     * A workspace's own model key only, in workspace connection lists:
+     * whether its model's usage gets a cost estimate. False means its calls
+     * are recorded as unpriced and spend limits can't count them.
+     */
+    listPriceKnown: z.boolean().optional(),
     createdBySubjectId: primitives.nullableString,
     updatedBySubjectId: primitives.nullableString,
     createdAt: primitives.string,
     updatedAt: primitives.string,
+    /**
+     * Your own login only: whether it works for your messages in the workspace
+     * this list was read from. It does in your Personal workspace and in each
+     * shared workspace where it is turned on; it starts on where it was added.
+     */
+    turnedOnHere: z.boolean().optional(),
+    /**
+     * The standing grant that turns your own login on here; revoke it to stop
+     * using the login here. Null in your Personal workspace, which needs none.
+     */
+    turnedOnHereGrantId: primitives.uuid.nullable().optional(),
   }),
 );
 export type ConnectionMetadata = z.infer<typeof ConnectionMetadata>;
@@ -14210,6 +16164,8 @@ export const CreateConnectionRequest = /* @__PURE__ */ defineSchema(() =>
     grantedScopes: z.array(primitives.nonEmptyString).default([]),
     expiresAt: primitives.string.datetime({ offset: true }).nullable().optional(),
     metadata: z.record(primitives.string, z.unknown()).default({}),
+    /** A name for this connection, shown when the provider gives no account identity. */
+    label: ConnectionLabelInput.nullable().optional(),
     operationId: primitives.optionalUuid,
     /** For direct OpenAI/Azure keys: run a short provider check before saving. */
     verifyModelAccess: primitives.optionalBoolean,
@@ -14282,11 +16238,20 @@ export const UpdateConnectionRequest = /* @__PURE__ */ defineSchema(() =>
     grantedScopes: z.array(primitives.nonEmptyString).optional(),
     expiresAt: primitives.string.datetime({ offset: true }).nullable().optional(),
     metadata: z.record(primitives.string, z.unknown()).optional(),
+    /**
+     * Rename the connection: the name shown when the provider gives no account
+     * identity. Null or blank removes it. Send it on its own; a rename never
+     * changes the credential, its version or what already-accepted work uses.
+     */
+    label: ConnectionLabelInput.nullable().optional(),
     expectedVersion: z.number().int().positive().optional(),
     operationId: primitives.optionalUuid,
   }),
 );
 export type UpdateConnectionRequest = z.infer<typeof UpdateConnectionRequest>;
+
+export const ConnectionResponse = ConnectionResponseLeaf;
+export type ConnectionResponse = z.infer<typeof ConnectionResponse>;
 
 export const ListConnectionsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -14309,6 +16274,11 @@ export const OAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
        * active account for this provider. Never combined with connectionId. */
       newAccount: z.literal(true).optional(),
       ownership: ConnectionOwnership.optional(),
+      /** The catalog capability this sign-in is for. When it finishes, the
+       * callback turns the capability on with the new account (as the person
+       * who started it, with the same checks as enabling it), so setup is done
+       * even if no page loads afterwards. */
+      capabilityId: z.string().min(1).max(512).optional(),
       oauthClient: z
         .object({
           clientId: primitives.nonEmptyString,
@@ -14345,7 +16315,13 @@ export const IntegrationClientMetadata = /* @__PURE__ */ defineSchema(() =>
     client_name: z.enum(["Opengeni", "OpenGeni"]),
     redirect_uris: z.array(z.string().url()),
     token_endpoint_auth_method: z.literal("none"),
-    grant_types: z.array(z.enum(["authorization_code", "refresh_token"])),
+    grant_types: z.array(
+      z.enum([
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      ]),
+    ),
     response_types: z.array(z.literal("code")),
   }),
 );
@@ -14413,7 +16389,11 @@ export const CapabilityLifecycle = /* @__PURE__ */ defineSchema(() =>
     status: CapabilityLifecycleStatus,
     readiness: CapabilityReadiness,
     detail: primitives.nullableString.default(null),
-    managedBy: z.enum(["deployment", "platform", "workspace"]).nullable().default(null),
+    /** `organization`: an organization connector that reaches this workspace (OR-11). */
+    managedBy: z
+      .enum(["deployment", "platform", "workspace", "organization"])
+      .nullable()
+      .default(null),
   }),
 );
 export type CapabilityLifecycle = z.infer<typeof CapabilityLifecycle>;
@@ -14509,6 +16489,15 @@ export const CapabilityCatalogItem = /* @__PURE__ */ defineSchema(() =>
     metadata: z.record(primitives.string, z.unknown()).default({}),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
+    /**
+     * Whether the viewer may remove this custom MCP server from the workspace
+     * (`DELETE …/capabilities/:id/installation`): integration admins remove
+     * any, a member only one they turned on, while it is on. One that is not
+     * on, such as a server that never connected, is deleted by integration
+     * admins (`DELETE …/capabilities/:id`). Set by the workspace catalog list;
+     * older servers omit it.
+     */
+    canRemove: primitives.boolean.optional(),
   }),
 );
 export type CapabilityCatalogItem = z.infer<typeof CapabilityCatalogItem>;
@@ -14557,6 +16546,14 @@ export const CapabilityInstallation = /* @__PURE__ */ defineSchema(() =>
 );
 export type CapabilityInstallation = z.infer<typeof CapabilityInstallation>;
 
+/** `DELETE …/capabilities/:capabilityId/installation`: the installation that was removed. */
+export const RemoveCapabilityInstallationResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ removed: CapabilityInstallation }).strict(),
+);
+export type RemoveCapabilityInstallationResponse = z.infer<
+  typeof RemoveCapabilityInstallationResponse
+>;
+
 export const CreateCapabilityCatalogItemRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: z.string().min(1).optional(),
@@ -14571,6 +16568,21 @@ export const CreateCapabilityCatalogItemRequest = /* @__PURE__ */ defineSchema((
     installUrl: z.string().url().optional(),
     authModel: z.string().min(1).optional(),
     metadata: z.record(primitives.string, z.unknown()).default({}),
+    /**
+     * The catalog entry whose Connect card asked for this connection's
+     * inputs. The endpoint must then follow that entry's rule (see
+     * `@opengeni/contracts/capability-connect-inputs`), or the request is refused.
+     */
+    connectFor: z.string().min(1).max(512).optional(),
+    /**
+     * With `connectFor`: the values the person entered on that card, by
+     * input id. The API turns them into the endpoint by the entry's rule.
+     * Ignored without `connectFor`.
+     */
+    connectInputs: z
+      .record(z.string().min(1).max(64), z.string().max(2048))
+      .refine((values) => Object.keys(values).length <= 8, "At most 8 inputs.")
+      .optional(),
   }),
 );
 export type CreateCapabilityCatalogItemRequest = z.infer<typeof CreateCapabilityCatalogItemRequest>;
@@ -14597,6 +16609,11 @@ export const CapabilityCatalogResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     items: z.array(CapabilityCatalogItem),
     installations: z.array(CapabilityInstallation),
+    /**
+     * Who the organization lets turn integrations on: members (the default)
+     * or only integration admins. Older servers omit it; treat that as members.
+     */
+    memberIntegrationSetup: z.enum(["members", "admins"]).optional(),
   }),
 );
 export type CapabilityCatalogResponse = z.infer<typeof CapabilityCatalogResponse>;
@@ -14743,6 +16760,12 @@ export const ListInstalledSkillsResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListInstalledSkillsResponse = z.infer<typeof ListInstalledSkillsResponse>;
 
+/** GET /v1/workspaces/:workspaceId/skills/library: reviewed library skills, `enabled` once added. */
+export const ListLibrarySkillsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ skills: z.array(CapabilityCatalogItem).max(1000) }).strict(),
+);
+export type ListLibrarySkillsResponse = z.infer<typeof ListLibrarySkillsResponse>;
+
 export const SkillUninstallPreview = /* @__PURE__ */ defineSchema(() =>
   z.object({
     capabilityId: primitives.nonEmptyString,
@@ -14771,11 +16794,6 @@ export const UninstallSkillResult = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type UninstallSkillResult = z.infer<typeof UninstallSkillResult>;
-
-export const ApiIntegrationProtocol = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["openapi", "graphql"]),
-);
-export type ApiIntegrationProtocol = z.infer<typeof ApiIntegrationProtocol>;
 
 export const IntegrationDefinitionProvenance = /* @__PURE__ */ defineSchema(() =>
   z.enum(["curated", "workspace"]),
@@ -14929,6 +16947,11 @@ export const IntegrationFacetBindingSummary = /* @__PURE__ */ defineSchema(() =>
       updatedAt: primitives.string.datetime({ offset: true }),
       directlyOwned: primitives.boolean,
       owners: z.array(CapabilityComponentOwner),
+      /**
+       * Whether the viewer may remove it: integration admins remove anything,
+       * a member only what they added. Older servers omit it.
+       */
+      canRemove: primitives.boolean.optional(),
     })
     .strict(),
 );
@@ -15005,76 +17028,6 @@ export const IntegrationFacetRemovalResult = /* @__PURE__ */ defineSchema(() =>
 );
 export type IntegrationFacetRemovalResult = z.infer<typeof IntegrationFacetRemovalResult>;
 
-export const IntegrationSource = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("kind", [
-    z
-      .object({
-        kind: z.literal("definition"),
-        definitionId: z.string().min(1).max(128),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("openapi"),
-        url: z.string().url().max(2048),
-        baseUrl: z.string().url().max(2048).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("graphql"),
-        endpoint: z.string().url().max(2048),
-        name: z.string().min(1).max(200).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("auto"),
-        url: z.string().url().max(2048),
-        baseUrl: z.string().url().max(2048).optional(),
-      })
-      .strict(),
-  ]),
-);
-export type IntegrationSource = z.infer<typeof IntegrationSource>;
-
-/** Custom OpenAPI documents must fit the same 8 MiB bound as fetched specs. */
-export const INLINE_OPENAPI_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * An OpenAPI 3.x document supplied in the request body (JSON or YAML text)
- * instead of fetched from a URL. `sourceKey` is the caller's stable identity
- * for the Integration: the same key updates the same installation across
- * document revisions. Server URLs must be absolute (or `baseUrl` given), and
- * every call still goes through the deployment network policy, so a product
- * on a private or loopback address stays unreachable unless the operator
- * enables private targets; a local product still needs a public tunnel.
- */
-export const InlineOpenApiDocumentSource = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      kind: z.literal("openapi_document"),
-      sourceKey: z
-        .string()
-        .min(1)
-        .max(128)
-        .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
-      document: primitives.nonEmptyString.refine(
-        (value) => new TextEncoder().encode(value).byteLength <= INLINE_OPENAPI_DOCUMENT_MAX_BYTES,
-        `OpenAPI document must be at most ${INLINE_OPENAPI_DOCUMENT_MAX_BYTES} bytes`,
-      ),
-      baseUrl: z.string().url().max(2048).optional(),
-    })
-    .strict(),
-);
-export type InlineOpenApiDocumentSource = z.infer<typeof InlineOpenApiDocumentSource>;
-
-/** Preview/install input: every stored source kind plus an inline document. */
-export const IntegrationSourceInput = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("kind", [...IntegrationSource.options, InlineOpenApiDocumentSource]),
-);
-export type IntegrationSourceInput = z.infer<typeof IntegrationSourceInput>;
-
 /** Responses echo an inline document only by its digest, never its text. */
 export const InlineOpenApiDocumentSourceEcho = /* @__PURE__ */ defineSchema(() =>
   z
@@ -15133,35 +17086,6 @@ export type ApiIntegrationOAuthConnectionMetadata = z.infer<
   typeof ApiIntegrationOAuthConnectionMetadata
 >;
 
-export const ApiIntegrationAuthPreview = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("none") }).strict(),
-    z
-      .object({
-        kind: z.literal("oauth2"),
-        providerDomain: z.string().min(1).max(253),
-        scopes: z.array(z.string().min(1).max(1024)).max(256),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("api_key"),
-        providerDomain: z.string().min(1).max(253),
-        carrier: z.enum(["header", "query", "cookie"]),
-        name: z.string().min(1).max(256),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("http"),
-        providerDomain: z.string().min(1).max(253),
-        scheme: z.string().min(1).max(64),
-      })
-      .strict(),
-  ]),
-);
-export type ApiIntegrationAuthPreview = z.infer<typeof ApiIntegrationAuthPreview>;
-
 export const ApiIntegrationToolPreview = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -15219,11 +17143,12 @@ export const InstallApiIntegrationRequest = /* @__PURE__ */ defineSchema(() =>
       allowedTools: z.array(z.string().min(1).max(200)).max(2000).optional(),
       // Selected write/destructive tools (preview approvalMode "ask") that run
       // without per-call human approval, for unattended/scheduled work. Custom and
-      // curated Integrations alike; requires capabilities:manage and re-passes
-      // organization acquisition policy. A curated definition may forbid it per
-      // operation (IntegrationDefinition.autoApproval). Declarative: omission restores
-      // approval for every "ask" tool. Session approval policy, connector Block,
-      // and action policies still apply.
+      // curated Integrations alike; requires capabilities:manage (members install
+      // without it) and re-passes organization acquisition policy. A curated
+      // definition may forbid it per operation (IntegrationDefinition.autoApproval).
+      // Omission keeps an earlier choice only for the same account and unchanged
+      // operations; otherwise every "ask" tool needs approval. Session approval
+      // policy, connector Block, and action policies still apply.
       autoApprovedTools: z.array(z.string().min(1).max(200)).max(2000).optional(),
     })
     .strict(),
@@ -15296,6 +17221,27 @@ export const ApiIntegrationInstallationSummary = /* @__PURE__ */ defineSchema(()
         })
         .strict()
         .optional(),
+      /**
+       * Set when the organization serves it here (an organization connector of
+       * kind "api"): managed in the organization's settings, not here. A
+       * workspace manager can turn it off here and back on; `enabledHere` is
+       * false while it is off here.
+       */
+      organizationConnector: z
+        .object({
+          connectorId: primitives.uuid,
+          login: z.enum(["each_person", "organization_key", "none"]),
+          /** How the API authenticates: what a person adds when each person signs in. */
+          auth: ApiIntegrationAuthPreview,
+          enabledHere: primitives.boolean,
+        })
+        .strict()
+        .optional(),
+      /**
+       * Whether the viewer may remove this account: integration admins remove
+       * anything, a member only what they added. Older servers omit it.
+       */
+      canRemove: primitives.boolean.optional(),
     })
     .strict(),
 );
@@ -15543,6 +17489,11 @@ export const PluginInstallationSummary = /* @__PURE__ */ defineSchema(() =>
       status: z.enum(["active", "needs_attention"]),
       installedAt: primitives.string.datetime({ offset: true }),
       updatedAt: primitives.string.datetime({ offset: true }),
+      /**
+       * Whether the viewer may remove it: integration admins remove anything,
+       * a member only what they added. Older servers omit it.
+       */
+      canRemove: primitives.boolean.optional(),
     })
     .strict(),
 );
@@ -15767,13 +17718,66 @@ export const CommandReadResult = /* @__PURE__ */ (() =>
         completeness: z.literal("unknown"),
         gaps: z.array(primitives.string),
       }),
+      // Output larger than the budget: `chunks` is its start, `tail` its end,
+      // and `omitted` the middle between them. `nextCursor` then points at the
+      // omitted middle, so paging from it still returns every byte.
+      omitted: z
+        .object({ bytes: primitives.nonnegativeInteger, cursor: primitives.string })
+        .strict()
+        .optional(),
+      tail: z
+        .object({
+          chunks: z
+            .array(
+              z.object({
+                sequence: primitives.nonnegativeInteger,
+                stream: z.enum(["stdout", "stderr"]),
+                streamFidelity: z.enum(["separate", "merged", "unknown"]),
+                chunk: primitives.string,
+              }),
+            )
+            .max(64),
+          cursor: primitives.string,
+        })
+        .strict()
+        .optional(),
+      /** Cursor after the newest retained output: read from it for new output only. */
+      endCursor: primitives.string.optional(),
+      notice: primitives.string.optional(),
       waitedMs: z.number().nonnegative(),
       timedOut: primitives.boolean,
       aborted: primitives.boolean,
       liveFanout: primitives.boolean,
+      /** The wait ended early so the caller's turn can take a pending Steer. */
+      yielded: z.literal(true).optional(),
     })
     .strict())();
 export type CommandReadResult = z.infer<typeof CommandReadResult>;
+
+/** command_wait over several commands (`commandIds`). */
+export const CommandWaitManyResult = /* @__PURE__ */ (() =>
+  z
+    .object({
+      commands: z
+        .array(
+          CommandReadResult.omit({
+            waitedMs: true,
+            timedOut: true,
+            aborted: true,
+            liveFanout: true,
+            yielded: true,
+          }),
+        )
+        .max(8),
+      waitFor: z.enum(["all", "any"]),
+      waitedMs: z.number().nonnegative(),
+      timedOut: primitives.boolean,
+      aborted: primitives.boolean,
+      liveFanout: primitives.boolean,
+      yielded: z.literal(true).optional(),
+    })
+    .strict())();
+export type CommandWaitManyResult = z.infer<typeof CommandWaitManyResult>;
 
 export const SessionBackgroundCommandListResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ commands: z.array(SessionBackgroundCommand).max(1000) }).strict(),
@@ -15864,6 +17868,16 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
     description: primitives.nullableString.default(null),
     /** Avatar shown with the title; display metadata, never sent to the model. */
     avatar: SessionAvatar.nullable().default(null),
+    /**
+     * The agent this chat was started with (see `./agents`); null for an
+     * ordinary chat. Fixed at create. Omitted by older servers.
+     */
+    agentId: primitives.uuid.nullable().optional(),
+    /**
+     * The organization (Console) agent version this chat runs and what the
+     * chat changed from it; null or omitted for every other chat.
+     */
+    orgAgent: SessionOrgAgent.nullable().optional(),
     // Per-session agent persona/system instructions supplied at create. Org-visible
     // metadata (exposed like title/goal), never a secret and never a timeline event.
     // null when the session carried none.
@@ -15879,6 +17893,12 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
     /** Typed Memory selector frozen at create; see {@link SessionMemoryScope}. */
     memoryScope: SessionMemoryScope.default("workspace"),
     resources: z.array(ResourceRef),
+    /**
+     * Repositories removed from the session and not attached again by a
+     * person since; see {@link SessionRemovedRepository}. Omitted by legacy
+     * readers.
+     */
+    removedRepositories: z.array(SessionRemovedRepository).optional(),
     skills: SessionSkills.default([]),
     tools: z.array(ToolRef),
     // Origin and optimistic-concurrency fence for the durable session policy.
@@ -15985,6 +18005,9 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
       })
       .nullable()
       .optional(),
+    /** Who the chat waits on: the agent said so, or an open question or
+     * approval. Omitted by older servers. See ./session-links.ts. */
+    waitingOn: SessionWaitingOn.nullable().optional(),
     lastSequence: primitives.nonnegativeInteger,
     // Multi-account Codex (P1). codexPinnedCredentialId: the account this session is
     // manually PINNED to (null ⇒ follow the workspace active pointer).
@@ -16019,6 +18042,18 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
     pinVersion: primitives.nonnegativeInteger.default(0),
     /** Personal explicit acknowledgment state; opening the session never clears it. */
     unread: primitives.boolean.default(false),
+    /**
+     * True when this failed session's failure was consumed by its parent agent,
+     * which owns the follow-up, so the rail does not ask a person to review it.
+     * Absent when false and on older servers; treat absence as unhandled.
+     */
+    failureHandled: primitives.optionalBoolean,
+    /**
+     * True when this `requires_action` session waits only on questions it put
+     * to the agent that started it, which still has them, so it does not wait
+     * on a person. Absent when false and on older servers.
+     */
+    questionWithAgent: primitives.optionalBoolean,
     /** Personal power-user label for work the member intends to continue. */
     activelyWorking: primitives.boolean.default(false),
     /** Optimistic revision for unread/actively-working state. */
@@ -16034,6 +18069,12 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
      * older servers; treat absence as a live session without an exemption.
      */
     retention: z.lazy(() => SessionRetention).optional(),
+    /**
+     * Whether the session's next turns run unattended: no person will see or
+     * answer a question until the task ends. Absent on older servers; treat
+     * absence as attended. See `SessionUnattendedSetting` for where it comes from.
+     */
+    unattended: primitives.optionalBoolean,
     /** Optimistic archive-state revision; zero represents an absent personal relation. */
     archiveVersion: primitives.nonnegativeInteger.default(0),
     /**
@@ -16048,12 +18089,22 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
         runningDescendants: primitives.nonnegativeInteger,
         queuedDescendants: primitives.nonnegativeInteger,
         waitingDescendants: z.number().int().nonnegative().optional(),
+        /** Descendants waiting on a person (not those whose questions are with their agent). */
         attentionDescendants: primitives.nonnegativeInteger,
         pausedDescendants: primitives.nonnegativeInteger,
+        /**
+         * Paused descendants whose work is parked for Resume: a turn still
+         * open, queued or running. Absent from older servers.
+         */
+        pausedWorkDescendants: z.number().int().nonnegative().optional(),
         /** Historical failed lifecycle states, including already-reviewed failures. */
         failedDescendants: primitives.nonnegativeInteger,
         unreadDescendants: z.number().int().nonnegative().optional(),
-        /** Failed descendants whose latest durable event this viewer has not acknowledged. */
+        /**
+         * Failed descendants that still need a person: this viewer has not
+         * acknowledged the latest durable event and no parent agent consumed the
+         * failure (see `failureHandled`).
+         */
         unreadFailedDescendants: z.number().int().nonnegative().optional(),
         activelyWorkingDescendants: z.number().int().nonnegative().optional(),
         /**
@@ -16072,6 +18123,13 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
      * null otherwise and omitted by older servers or detail reads.
      */
     requiresActionSince: z.string().nullable().optional(),
+    /**
+     * When the agent started waiting on a connection card (connect, reconnect
+     * or more access) in this chat that is still open; null when none is.
+     * While the session is idle it needs the person, as an approval does.
+     * Omitted by older servers.
+     */
+    awaitingConnectionSince: z.string().nullable().optional(),
     createdAt: primitives.string,
     updatedAt: primitives.string,
   }),
@@ -16226,17 +18284,21 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     titleSource: true,
     description: true,
     avatar: true,
+    agentId: true,
     createdBy: true,
     channelId: true,
     parentSessionId: true,
     rootSessionId: true,
     effectiveControl: true,
     inputWait: true,
+    waitingOn: true,
     lastSequence: true,
     pinned: true,
     pinnedAt: true,
     pinVersion: true,
     unread: true,
+    failureHandled: true,
+    questionWithAgent: true,
     activelyWorking: true,
     attentionVersion: true,
     archived: true,
@@ -16246,6 +18308,7 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     archiveVersion: true,
     treeStats: true,
     requiresActionSince: true,
+    awaitingConnectionSince: true,
     admissionBlock: true,
     createdAt: true,
     updatedAt: true,
@@ -16372,6 +18435,9 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     // and its withdrawal. They drive that person's inbox and phone notifications.
     "session.notification.posted",
     "session.notification.withdrawn",
+    // An agent ringing the person's phones (call_user), and how the ring ended.
+    "session.agentCall.ringing",
+    "session.agentCall.settled",
     "session.context.compaction.requested",
     "session.context.compaction.started",
     "session.context.compacted",
@@ -16407,6 +18473,11 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "agent.model.request",
     "agent.model.usage",
     "tool.auth_needed",
+    // Tool discovery (tool_search, tool_list) showed no new Connect card for
+    // an integration a request may name: skipped (and why), already in the
+    // chat, not shown by the card tool, or a failed card call. Payload:
+    // source, outcome, reason, the bounded query, and capability ids and names.
+    "tool.discovery_card",
     "credential.auth_needed",
     "agent.updated",
     "rig.setup.started",
@@ -16486,6 +18557,10 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "session.title_set",
     // A chat's description or avatar changed (display metadata only).
     "session.profile_set",
+    // Who the chat waits on, or that it no longer waits (./session-links.ts).
+    "session.waiting_on.changed",
+    // The chat's Linked items changed; the payload carries the whole list.
+    "session.links.changed",
     "session.model_settings.updated",
     // An authorized person or host changed the task root's usage limit.
     "session.usage_limit.updated",
@@ -16494,6 +18569,15 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "session.agent.updated",
     // The Skills a session carries itself were replaced (names only).
     "session.skills.updated",
+    // A person removed repositories from the chat; access ends on the next
+    // Git or GitHub call and the next turn removes their sandbox folders.
+    "session.resources.removed",
+    // A repository was attached to the chat after it started, such as one the
+    // agent asked for and a person approved. The next turn clones it.
+    "session.resources.added",
+    // An organization agent's tool server is attached without a usable login
+    // for this turn (`reason`: missing_credentials or credentials_expired).
+    "session.tool_server.unavailable",
     // Multi-account Codex (P1): the account a session's turn runs on changed
     // (manual switch in P1; failover/rotation in P3 reuse the same event). Drives
     // the in-session "Running on:" indicator's live flip.
@@ -16752,6 +18836,8 @@ export const SESSION_EVENT_SEMANTIC_CLASS_TYPES = {
     "session.tool_policy.updated",
     "session.agent.updated",
     "session.skills.updated",
+    "session.resources.removed",
+    "session.resources.added",
     "session.model_settings.updated",
     "session.usage_limit.updated",
   ],
@@ -16778,6 +18864,7 @@ export const SESSION_EVENT_SEMANTIC_CLASS_TYPES = {
     "turn.failed",
     "tool.auth_needed",
     "credential.auth_needed",
+    "session.tool_server.unavailable",
     "rig.setup.failed",
     "sandbox.operation.failed",
     "recording.failed",
@@ -16980,6 +19067,124 @@ export type SessionNotificationWithdrawnPayload = z.infer<
   typeof SessionNotificationWithdrawnPayload
 >;
 
+/** Bound on why an agent calls, shown on the ring screen and in the chat. */
+export const AGENT_CALL_REASON_MAX_CHARS = 120;
+
+/** Where an agent's call to a person stands. */
+export const AgentCallState = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    /** The person's phones are ringing. */
+    "ringing",
+    /** They picked up: the chat's voice call opens with the reason. */
+    "answered",
+    /** They declined it. */
+    "declined",
+    /** Nobody answered before it stopped ringing. */
+    "missed",
+    /** The agent's turn ended while it rang. */
+    "cancelled",
+  ]),
+);
+export type AgentCallState = z.infer<typeof AgentCallState>;
+
+/**
+ * An agent ringing a person's phones (docs/design/agent-calls.md). Only the
+ * person called can read, answer or decline it.
+ */
+export const AgentCall = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: primitives.uuid,
+      workspaceId: primitives.uuid,
+      sessionId: primitives.uuid,
+      /** Who the ring screen shows as calling (the chat, or the member it works for). */
+      callerLabel: z.string().max(200).nullable(),
+      reason: z.string().min(1).max(200),
+      state: AgentCallState,
+      ringUntil: primitives.dateTime,
+      createdAt: primitives.dateTime,
+      endedAt: z.string().datetime().nullable(),
+      /** Whether this phone (app session) took the call; null when unknown. */
+      answeredHere: z.boolean().nullable(),
+    })
+    .strict(),
+);
+export type AgentCall = z.infer<typeof AgentCall>;
+
+/** Answering or declining from a phone; `device` tells the other phones it was taken elsewhere. */
+export const AgentCallActionRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ device: z.string().trim().min(1).max(300).optional() }).strict(),
+);
+export type AgentCallActionRequest = z.infer<typeof AgentCallActionRequest>;
+
+/**
+ * Phones a product embedding Opengeni rings for agent calls itself, from the
+ * `session.agentCall.ringing` webhook with its own push credentials. The
+ * person states them through the product (its backend acting as them), and
+ * agents count them alongside the person's Opengeni app phones.
+ */
+export const AgentCallHostPhones = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** How many of the person's phones the product rings for agents. */
+      phones: z.number().int().min(1).max(20),
+      /** Whether agents working for other members of a shared workspace may ring them too. */
+      teammates: z.boolean(),
+      updatedAt: primitives.dateTime,
+    })
+    .strict(),
+);
+export type AgentCallHostPhones = z.infer<typeof AgentCallHostPhones>;
+
+/** State the phones the product rings for agent calls; `phones: 0` removes them. */
+export const SetAgentCallHostPhonesRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      phones: z.number().int().min(0).max(20),
+      teammates: z.boolean().optional(),
+    })
+    .strict(),
+);
+export type SetAgentCallHostPhonesRequest = z.infer<typeof SetAgentCallHostPhonesRequest>;
+
+/** The phones the product rings for this person; null when none. */
+export const AgentCallHostPhonesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ hostPhones: AgentCallHostPhones.nullable() }).strict(),
+);
+export type AgentCallHostPhonesResponse = z.infer<typeof AgentCallHostPhonesResponse>;
+
+/**
+ * `session.agentCall.ringing`: the agent is ringing a person. Products that
+ * deliver their own pushes ring their app from this event.
+ */
+export const SessionAgentCallRingingPayload = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      callId: primitives.uuid,
+      calleeSubjectId: z.string().min(1).max(300),
+      callerLabel: z.string().max(200).nullable(),
+      reason: z.string().min(1).max(200),
+      ringUntil: primitives.dateTime,
+      /** How many of the person's phones Opengeni rang itself. */
+      devices: z.number().int().min(0),
+    })
+    .strict(),
+);
+export type SessionAgentCallRingingPayload = z.infer<typeof SessionAgentCallRingingPayload>;
+
+/** `session.agentCall.settled`: how the call ended its ring. */
+export const SessionAgentCallSettledPayload = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      callId: primitives.uuid,
+      calleeSubjectId: z.string().min(1).max(300),
+      reason: z.string().min(1).max(200),
+      outcome: AgentCallState.exclude(["ringing"]),
+    })
+    .strict(),
+);
+export type SessionAgentCallSettledPayload = z.infer<typeof SessionAgentCallSettledPayload>;
+
 /** Why an item waits on the person. */
 export const InboxItemKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -17076,9 +19281,32 @@ export const InboxItem = /* @__PURE__ */ defineSchema(() =>
 );
 export type InboxItem = z.infer<typeof InboxItem>;
 
+/**
+ * A notice about something other than a chat, such as a subscription account
+ * that needs signing in again: shaped like a notification item, with no
+ * session and always a link (an address in the web app). It is marked seen or
+ * dismissed like an item.
+ */
+export const InboxNotice = /* @__PURE__ */ defineSchema(() =>
+  InboxItem.extend({
+    sessionId: z.null(),
+    kind: z.literal("notification"),
+    link: z.object({ url: primitives.string, label: primitives.string }),
+    sessionAvailable: z.literal(false).default(false),
+  }),
+);
+export type InboxNotice = z.infer<typeof InboxNotice>;
+
 export const ListInboxResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     items: z.array(InboxItem),
+    /**
+     * Open notices about something other than a chat, newest first. Not
+     * counted in `needsYouCount` or `unreadCount`.
+     */
+    notices: z.array(InboxNotice).optional(),
+    /** Organization billing notices are not chat items or workspace events. */
+    billingNotifications: z.array(BillingCreditNotification).optional(),
     /** Open items that need the person (questions, approvals, paused goals). */
     needsYouCount: primitives.nonnegativeInteger,
     /** Open, unread, unsnoozed items of any kind. */
@@ -17243,6 +19471,12 @@ export const ToolAuthNeededPayload = /* @__PURE__ */ defineSchema(() =>
       reason: ToolAuthNeededReason,
       /** Exact host recovery reason consumed by host-aware clients. */
       hostReason: ToolAuthNeededReason.optional(),
+      /**
+       * Exact account reason for clients that know it, beside the legacy-safe
+       * `unsupported_auth`: the connected account cannot get the access this
+       * tool needs (`scopes`), so no step-up is offered.
+       */
+      accountReason: z.literal("account_scope_fixed").optional(),
       scopes: z.array(primitives.nonEmptyString).optional(),
       resource: z.string().min(1).optional(),
       selectedResources: McpConnectionResourceScopes.optional(),
@@ -17261,6 +19495,24 @@ export const ToolAuthNeededPayload = /* @__PURE__ */ defineSchema(() =>
           action: z.enum(["connect", "add_credentials", "enable"]),
           rationale: z.string().min(1).max(2000),
           requiredVariables: z.array(EnvironmentVariableName).max(64).default([]),
+          /**
+           * Values the person enters on the card before connecting (see
+           * `@opengeni/contracts/capability-connect-inputs`). `value` is what
+           * the agent filled in; the person can change it.
+           */
+          inputs: z
+            .array(
+              z
+                .object({
+                  id: z.string().min(1).max(64),
+                  label: z.string().min(1).max(128),
+                  placeholder: z.string().min(1).max(256).optional(),
+                  value: z.string().max(2048).optional(),
+                })
+                .strict(),
+            )
+            .max(8)
+            .optional(),
         })
         .optional(),
       /** An agent suggestion, not a catalog entry or authority to contact this URL. */
@@ -17307,6 +19559,13 @@ export const ToolAuthNeededPayload = /* @__PURE__ */ defineSchema(() =>
           code: "custom",
           message: "hostReason is reserved for host-owned auth-needed events",
           path: ["hostReason"],
+        });
+      }
+      if (payload.accountReason && payload.reason !== "unsupported_auth") {
+        context.addIssue({
+          code: "custom",
+          message: "accountReason requires the legacy-safe unsupported_auth reason",
+          path: ["reason"],
         });
       }
     }),
@@ -17819,6 +20078,11 @@ export const GitDiffRequest = /* @__PURE__ */ defineSchema(() =>
     includeUntracked: primitives.boolean.default(false),
     fromRef: z.string().optional(),
     toRef: z.string().optional(),
+    // With fromRef: compare against the merge base of fromRef and toRef (HEAD
+    // when toRef is omitted, then including the working tree), i.e. only the
+    // changes made on this branch, like a pull request. Without it a branch that
+    // is behind fromRef also shows every later change on fromRef, reversed.
+    mergeBase: primitives.boolean.default(false),
     pathspec: z.array(primitives.string).default([]),
     contextLines: z.number().int().min(0).max(10).default(3),
     maxBytesPerFile: primitives.positiveInteger.max(2 * 1024 * 1024).default(512 * 1024),
@@ -17953,6 +20217,11 @@ export type WorkspaceCaptureStats = z.infer<typeof WorkspaceCaptureStats>;
 // The single manifest blob (one per revision). Holds everything the workbench
 // needs for a cold paint: the tree index, per-repo status+diff, and the file
 // index (after-image refs). The M2 API serves this inline when small (≤2MB).
+// A capture never publishes a manifest larger than
+// WORKSPACE_CAPTURE_MANIFEST_MAX_BYTES: diff hunks are shed (the entry is kept
+// with `truncated: true`) until it fits, so every reader can afford to parse
+// one. The API never parses a larger (legacy) manifest.
+export const WORKSPACE_CAPTURE_MANIFEST_MAX_BYTES = 8 * 1024 * 1024;
 export const WorkspaceCaptureManifest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     version: z.literal(1),
@@ -19331,6 +21600,124 @@ export type SessionControlResponse = z.infer<typeof SessionControlResponse>;
 
 export const SESSION_INSTRUCTIONS_MAX_CHARACTERS = 65_536;
 
+/**
+ * Reserved session-metadata key recording that the session is unattended: no
+ * person will see or answer a question until its task ends. Session metadata
+ * is immutable after creation, so this is frozen with the create. Create
+ * admission sets it only from `CreateSessionRequest.unattended` and drops any
+ * caller-supplied value.
+ */
+export const SESSION_UNATTENDED_METADATA_KEY = "_opengeniUnattended";
+
+/** True only when session metadata records an unattended create. */
+export function sessionMetadataUnattended(metadata: unknown): boolean {
+  return (
+    typeof metadata === "object" &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>)[SESSION_UNATTENDED_METADATA_KEY] === true
+  );
+}
+
+/** `metadata` with the reserved unattended key set from `unattended` alone. */
+export function withSessionUnattendedMetadata(
+  metadata: Record<string, unknown>,
+  unattended: boolean,
+): Record<string, unknown> {
+  const { [SESSION_UNATTENDED_METADATA_KEY]: _ignored, ...rest } = metadata;
+  return unattended ? { ...rest, [SESSION_UNATTENDED_METADATA_KEY]: true } : rest;
+}
+
+/**
+ * A chat's changeable unattended setting, stored apart from its frozen
+ * metadata:
+ * - `unattended` / `attended`: an explicit choice (the chat's "Work without
+ *   me" switch, `PUT …/sessions/:id/unattended`, or a scheduled task that says
+ *   `unattended`). A person's message never changes it.
+ * - `unattended_by_default`: an automation (scheduled task or event trigger)
+ *   started the chat and nobody chose. It becomes `attended` when a person
+ *   writes in the chat.
+ * With no setting, the create option (`CreateSessionRequest.unattended`) decides.
+ */
+export const SessionUnattendedSetting = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["unattended", "attended", "unattended_by_default"]),
+);
+export type SessionUnattendedSetting = z.infer<typeof SessionUnattendedSetting>;
+
+/**
+ * Whether a session's turns run unattended. A fork is made by a person to
+ * continue the work: it keeps an explicit choice (copied with the row) but not
+ * the create option or an automation default.
+ */
+export function resolveSessionUnattended(input: {
+  setting: SessionUnattendedSetting | null;
+  createdUnattended: boolean;
+  forked: boolean;
+}): boolean {
+  if (input.setting === "unattended") return true;
+  if (input.setting === "attended") return false;
+  if (input.forked) return false;
+  return input.setting === "unattended_by_default" || input.createdUnattended;
+}
+
+/** Turn this chat's unattended mode on or off from its next turn. */
+export const UpdateSessionUnattendedRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      unattended: primitives.boolean,
+    })
+    .strict(),
+);
+export type UpdateSessionUnattendedRequest = z.infer<typeof UpdateSessionUnattendedRequest>;
+
+/**
+ * Model-facing result of a call refused in an unattended session because it
+ * needs a person's approval. Nothing ran and nothing was approved.
+ */
+export const UNATTENDED_APPROVAL_REFUSAL_TEXT =
+  "Not run: this call needs a person's approval, and this chat is set to work without a person, so no one can give it. Nothing was changed. Continue without it, and list it among the steps left for a person.";
+
+/**
+ * Model-facing result of a question or hand-off to a person refused because
+ * the chat was switched to work without a person after it started (its tools
+ * stay as they were, so the call is refused rather than withheld).
+ */
+export const UNATTENDED_PERSON_REFUSAL_TEXT =
+  "Not sent: this chat is now set to work without a person, so no one will answer until the task ends. Settle open choices with the most conventional option and continue. Do not take anything destructive, outside the workspace or needing authority you were not given; list it, with any step only a person can take, among the steps left for a person.";
+
+/** Surfaces through which a person, not a program, sends a message. */
+export const PERSON_MESSAGE_SURFACES: readonly SessionTurnSurface[] = ["web", "slack", "voice"];
+
+/**
+ * Whether a person (not an API key, service or agent) sent an accepted
+ * message, through the web app, Slack or a voice call. Such a message ends an
+ * automation's unattended default (`unattended_by_default`).
+ */
+export function messageSentByPerson(input: {
+  source: "user" | "api";
+  surface: SessionTurnSurface | null;
+}): boolean {
+  return (
+    input.source === "user" &&
+    input.surface !== null &&
+    PERSON_MESSAGE_SURFACES.includes(input.surface)
+  );
+}
+
+/**
+ * The unattended setting of a chat a scheduled task or event trigger starts:
+ * the task's explicit `unattended` choice, else unattended by default unless
+ * the task sets `approvalTimeoutSeconds` (its owner chose to answer its
+ * approvals).
+ */
+export function scheduledTaskRunUnattendedSetting(config: {
+  unattended?: boolean | undefined;
+  approvalTimeoutSeconds?: number | undefined;
+}): SessionUnattendedSetting | null {
+  if (config.unattended !== undefined) return config.unattended ? "unattended" : "attended";
+  return config.approvalTimeoutSeconds === undefined ? "unattended_by_default" : null;
+}
+
 export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(() =>
   rejectingRemovedFields(
     ["turnInstructions", "selectedHostMcpDelegations"],
@@ -19376,6 +21763,21 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
         initialMessage: z.string().min(1).optional(),
         /** Exempt the new session from the idle-session archive (for persistent agents). */
         keepLive: primitives.optionalBoolean,
+        /**
+         * No person will see or answer questions until this session's task ends
+         * (an API automation or other headless run). The agent is told so, and
+         * resolves open choices itself instead of asking; tools that wait for a
+         * person are not offered. Frozen at create for every later turn;
+         * omitted or false keeps the ordinary interactive behavior. Not
+         * inherited by child sessions; a fork reads as attended.
+         */
+        unattended: primitives.optionalBoolean,
+        /**
+         * Start the chat with an agent the caller can use: it follows the
+         * agent's current Instructions (and later edits). The agent's First
+         * message is not sent; the app puts it in the composer instead.
+         */
+        agentId: primitives.optionalUuid,
         /** The new chat's name, description and avatar, as if a person set them
          * (a bot started from a template, for example). Display metadata only;
          * never sent to the model. */
@@ -19482,7 +21884,11 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
         // in its Site's project. An id that does not name a channel in the
         // workspace is a 422.
         channelId: z.string().uuid().nullable().optional(),
-        goal: GoalSpec.optional(),
+        // The session goal. Omitted on a top-level `unattended: true` create
+        // with an initial message, Opengeni sets one that stands for that
+        // message, so the run keeps going until the agent completes or pauses
+        // it; null creates the session without a goal.
+        goal: GoalSpec.nullable().optional(),
         clientEventId: SessionOperationKey.optional(),
         // Workspace-scoped CREATE idempotency key: collapses concurrent/retried
         // create calls carrying the same key to a single session (partial unique
@@ -19491,11 +21897,13 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
         // creation of a brand-new session. Absent means no create-dedup (each call
         // is an independent create).
         idempotencyKey: z.string().min(1).max(200).optional(),
-        // The exact actor-private pre-session draft revision represented by this
-        // create. An ordinary create consumes only this revision. A realtime create
-        // preserves the editable draft and atomically updates only successful-create
-        // selection history. A newer sibling draft survives, while every failed
-        // pre-initialization create leaves the submitted draft intact.
+        // The caller's new-chat draft revision this create was composed from. The
+        // create carries its own content and is never refused over the draft.
+        // Once an ordinary create is accepted, the draft is cleared only while it
+        // is still at this revision or holds exactly what was sent; a newer draft
+        // saved on another device stays. A realtime create keeps the editable
+        // draft and updates only successful-create selection history. A failed
+        // create leaves the draft intact.
         expectedNewSessionDraftRevision: z.number().int().nonnegative().optional(),
         agentLearning: AgentLearningOverrides.optional(),
         // A child may lower its inherited limit freely; an increase requires
@@ -19588,14 +21996,10 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
               "modelContext requires an initialMessage; attach it to a realtime entry instead",
           });
         }
-        if (value.startMode === "realtime" && value.connectionAccounts.length > 0) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["connectionAccounts"],
-            message:
-              "connectionAccounts require an accepted initial turn and are not supported by realtime session staging",
-          });
-        }
+        // A realtime create keeps its connectionAccounts: the server checks
+        // them exactly as for a typed create, and the creator's first voice
+        // call carries them. A personal-resource attachment still needs a
+        // typed first turn, which accepts it with the person's fresh consent.
         if (value.startMode === "realtime" && value.personalResourceAttachment !== undefined) {
           context.addIssue({
             code: z.ZodIssueCode.custom,
@@ -19721,116 +22125,160 @@ export const HumanInputOption = /* @__PURE__ */ defineSchema(() =>
 );
 export type HumanInputOption = z.infer<typeof HumanInputOption>;
 
+/**
+ * Optional parts of a human-input question. The full contract (every feature)
+ * is `HumanInputQuestion`; a host that cannot honor a feature may offer the
+ * model a schema without it (see `requestHumanInputToolParameters`).
+ */
+export type HumanInputQuestionFeatures = {
+  /** The `secret` kind and its secret spec (the secrets capability). */
+  secrets: boolean;
+  /** The `skillReview` reference (Skill management reviews). */
+  skillReview: boolean;
+};
+
+const HumanInputQuestionKindWithoutSecret = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["text", "single_select", "multi_select"]),
+);
+
+function refineHumanInputQuestion(
+  question: {
+    kind: string;
+    options: Array<{ id: string }>;
+    secret?: unknown;
+    confirm?: boolean | null | undefined;
+    allowOther: boolean;
+    validation?:
+      | { minSelections?: number | null | undefined; maxSelections?: number | null | undefined }
+      | null
+      | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const optionIds = new Set(question.options.map((option) => option.id));
+  if (optionIds.size !== question.options.length) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["options"],
+      message: "option ids must be unique",
+    });
+  }
+  if (question.kind === "secret") {
+    if (question.secret == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["secret"],
+        message: "secret questions require a secret spec",
+      });
+    }
+    // Options and Other mean nothing for a secret. Strict tool schemas make
+    // models send them anyway, so they are tolerated here and dropped when
+    // the request is persisted (`normalizeSecretQuestion`), never failing
+    // the turn.
+  } else if (question.secret != null) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["secret"],
+      message: "only secret questions take a secret spec",
+    });
+  }
+  if (question.kind === "secret") {
+    // Validated above.
+  } else if (question.kind === "text") {
+    if (question.options.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["options"],
+        message: "text questions cannot have options",
+      });
+    }
+    if (question.allowOther) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowOther"],
+        message: "text questions do not use Other",
+      });
+    }
+  } else if (question.options.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["options"],
+      message: "select questions require options",
+    });
+  }
+  if (
+    question.confirm === true &&
+    (question.kind !== "single_select" || question.options.length !== 2)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["confirm"],
+      message: "confirm questions are single_select with exactly two options",
+    });
+  }
+  const validation = question.validation;
+  if (
+    validation?.minSelections != null &&
+    validation?.maxSelections != null &&
+    validation.minSelections > validation.maxSelections
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["validation"],
+      message: "minSelections exceeds maxSelections",
+    });
+  }
+}
+
+function humanInputQuestionShape() {
+  return {
+    id: z.string().min(1).max(64),
+    kind: HumanInputQuestionKind,
+    prompt: z.string().min(1).max(4096),
+    label: z.string().min(1).max(128).nullable().optional(),
+    helpText: z.string().max(2048).nullable().optional(),
+    // Strict model tool schemas encode an absent optional object as null.
+    // A real review reference still requires every authority-bearing field.
+    skillReview: SkillReviewReference.nullable().optional(),
+    options: z.array(HumanInputOption).max(20).default([]),
+    /** Required exactly when `kind` is "secret"; null otherwise (strict tool schemas). */
+    secret: HumanInputSecretSpec.nullable().optional(),
+    required: primitives.boolean.default(true),
+    /**
+     * A yes/no decision: a single_select with exactly two options, the
+     * action first and the way out second, answered with two buttons in the
+     * agent's own words. Hosts that predate it show the two options.
+     */
+    confirm: primitives.boolean.nullable().optional(),
+    // Retained on the wire for older hosts. Opengeni's stock runtime and
+    // surfaces always expose Other for choice questions, including requests
+    // that were persisted before that became the default behavior.
+    allowOther: primitives.boolean.default(false),
+    // Selection bounds only — agents invent useless text char mins/maxes.
+    // Answer strings stay platform-capped on HumanInputAnswer (~8192).
+    validation: z
+      .object({
+        minSelections: z.number().int().nonnegative().max(20).nullable().optional(),
+        maxSelections: z.number().int().positive().max(20).nullable().optional(),
+      })
+      .nullable()
+      .optional(),
+  };
+}
+
+/** The question schema with only the enabled features, in the full schema's key order. */
+export function humanInputQuestionSchema(features: HumanInputQuestionFeatures) {
+  const shape: Record<string, z.ZodType> = {};
+  for (const [key, value] of Object.entries(humanInputQuestionShape())) {
+    if (key === "skillReview" && !features.skillReview) continue;
+    if (key === "secret" && !features.secrets) continue;
+    shape[key] = key === "kind" && !features.secrets ? HumanInputQuestionKindWithoutSecret : value;
+  }
+  return z.object(shape).superRefine(refineHumanInputQuestion as never);
+}
+
 export const HumanInputQuestion = /* @__PURE__ */ defineSkillContractSchema(() =>
-  z
-    .object({
-      id: z.string().min(1).max(64),
-      kind: HumanInputQuestionKind,
-      prompt: z.string().min(1).max(4096),
-      label: z.string().min(1).max(128).nullable().optional(),
-      helpText: z.string().max(2048).nullable().optional(),
-      // Strict model tool schemas encode an absent optional object as null.
-      // A real review reference still requires every authority-bearing field.
-      skillReview: SkillReviewReference.nullable().optional(),
-      options: z.array(HumanInputOption).max(20).default([]),
-      /** Required exactly when `kind` is "secret"; null otherwise (strict tool schemas). */
-      secret: HumanInputSecretSpec.nullable().optional(),
-      required: primitives.boolean.default(true),
-      /**
-       * A yes/no decision: a single_select with exactly two options, the
-       * action first and the way out second, answered with two buttons in the
-       * agent's own words. Hosts that predate it show the two options.
-       */
-      confirm: primitives.boolean.nullable().optional(),
-      // Retained on the wire for older hosts. Opengeni's stock runtime and
-      // surfaces always expose Other for choice questions, including requests
-      // that were persisted before that became the default behavior.
-      allowOther: primitives.boolean.default(false),
-      // Selection bounds only — agents invent useless text char mins/maxes.
-      // Answer strings stay platform-capped on HumanInputAnswer (~8192).
-      validation: z
-        .object({
-          minSelections: z.number().int().nonnegative().max(20).nullable().optional(),
-          maxSelections: z.number().int().positive().max(20).nullable().optional(),
-        })
-        .nullable()
-        .optional(),
-    })
-    .superRefine((question, ctx) => {
-      const optionIds = new Set(question.options.map((option) => option.id));
-      if (optionIds.size !== question.options.length) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["options"],
-          message: "option ids must be unique",
-        });
-      }
-      if (question.kind === "secret") {
-        if (question.secret == null) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["secret"],
-            message: "secret questions require a secret spec",
-          });
-        }
-        // Options and Other mean nothing for a secret. Strict tool schemas make
-        // models send them anyway, so they are tolerated here and dropped when
-        // the request is persisted (`normalizeSecretQuestion`), never failing
-        // the turn.
-      } else if (question.secret != null) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["secret"],
-          message: "only secret questions take a secret spec",
-        });
-      }
-      if (question.kind === "secret") {
-        // Validated above.
-      } else if (question.kind === "text") {
-        if (question.options.length > 0) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["options"],
-            message: "text questions cannot have options",
-          });
-        }
-        if (question.allowOther) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["allowOther"],
-            message: "text questions do not use Other",
-          });
-        }
-      } else if (question.options.length === 0) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["options"],
-          message: "select questions require options",
-        });
-      }
-      if (
-        question.confirm === true &&
-        (question.kind !== "single_select" || question.options.length !== 2)
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["confirm"],
-          message: "confirm questions are single_select with exactly two options",
-        });
-      }
-      const validation = question.validation;
-      if (
-        validation?.minSelections != null &&
-        validation?.maxSelections != null &&
-        validation.minSelections > validation.maxSelections
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["validation"],
-          message: "minSelections exceeds maxSelections",
-        });
-      }
-    }),
+  z.object(humanInputQuestionShape()).superRefine(refineHumanInputQuestion),
 );
 export type HumanInputQuestion = z.infer<typeof HumanInputQuestion>;
 
@@ -19847,9 +22295,11 @@ export function canonicalSkillReviewQuestion(
   )
     return null;
   const canonical = skillReviewHumanInput(question.skillReview!).questions[0]!;
-  const { confirm: _confirm, ...withoutConfirm } = question;
+  // Strict tool schemas send an absent `confirm` as false and `secret` as null.
+  const { confirm: _confirm, secret: _secret, ...withoutConfirm } = question;
   const normalized = {
-    ...(question.confirm ? question : withoutConfirm),
+    ...(question.confirm ? { ...withoutConfirm, confirm: question.confirm } : withoutConfirm),
+    ...(question.secret != null ? { secret: question.secret } : {}),
     allowOther: false,
     options: question.options.map((option) => {
       // Strict tool schemas send absent optional fields as null (or false).
@@ -19891,6 +22341,25 @@ export const RequestHumanInputToolInput = /* @__PURE__ */ defineSkillContractSch
   }),
 );
 export type RequestHumanInputToolInput = z.infer<typeof RequestHumanInputToolInput>;
+
+/**
+ * The `request_human_input` parameters for the enabled features. With every
+ * feature it is exactly `RequestHumanInputToolInput`; without one, that field
+ * (and for secrets the `secret` kind) is left out. Calls are still validated
+ * against the full contract. The wire schema the model sees is derived from
+ * these parameters and also always leaves out `allowOther` and `$schema`.
+ */
+export function requestHumanInputToolParameters(features: HumanInputQuestionFeatures) {
+  if (features.secrets && features.skillReview) return RequestHumanInputToolInput;
+  return z.object({
+    questions: z.array(humanInputQuestionSchema(features)).min(1).max(20),
+    allowSkip: primitives.boolean.default(false),
+    expiresInSeconds: primitives.positiveInteger
+      .max(30 * 24 * 60 * 60)
+      .nullable()
+      .optional(),
+  });
+}
 
 /** Secret questions never carry options or Other; drop what a model sent. */
 export function normalizeSecretQuestion<
@@ -19967,6 +22436,8 @@ export const SessionHumanInputRequest = /* @__PURE__ */ defineSkillContractSchem
      */
     origin: z.enum(["tool_call", "secret_use_approval"]).optional(),
     questions: z.array(HumanInputQuestion).min(1).max(20),
+    /** Allowed destinations for a pending secret answer under this reader's authority. */
+    secretSaveTargets: z.array(SECRET_SAVE_TO).optional(),
     allowSkip: primitives.boolean,
     response: HumanInputResponse.nullable(),
     respondedBy: z.string().max(1024).nullable(),
@@ -20145,6 +22616,12 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       connectionAuthorities: z.never().optional(),
       connectionAccounts: McpConnectionAccountSelections.default([]),
       personalResourceAttachment: PersonalResourceAttachmentIntent.optional(),
+      /**
+       * `steer` (absent) always steers. `steer_or_send` steers only while a
+       * turn runs or is about to start, and otherwise sends; see
+       * `SessionPromptDelivery`.
+       */
+      delivery: z.enum(["steer", "steer_or_send"]).optional(),
     })
     .strict()
     .superRefine(requireMessageTextOrAnnotations)
@@ -20248,6 +22725,23 @@ export const GitHubInstallationLifecycle = /* @__PURE__ */ defineSchema(() =>
 );
 export type GitHubInstallationLifecycle = z.infer<typeof GitHubInstallationLifecycle>;
 
+/**
+ * Why an installation is not active, in terms of the fix: removed or
+ * suspended on GitHub, no repositories shared, no owner proof for the link,
+ * GitHub could not be checked, or the installation's account changed.
+ */
+export const GitHubInstallationIssue = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    "uninstalled",
+    "suspended",
+    "no_repositories",
+    "owner_unconfirmed",
+    "github_unreachable",
+    "account_changed",
+  ]),
+);
+export type GitHubInstallationIssue = z.infer<typeof GitHubInstallationIssue>;
+
 export const GitHubInstallationBinding = /* @__PURE__ */ defineSchema(() =>
   z.object({
     installationId: primitives.positiveInteger,
@@ -20255,6 +22749,8 @@ export const GitHubInstallationBinding = /* @__PURE__ */ defineSchema(() =>
     accountLogin: primitives.nullableString,
     accountType: primitives.nullableString,
     lifecycle: GitHubInstallationLifecycle,
+    /** Null while active. Older servers omit it. */
+    issue: GitHubInstallationIssue.nullable().optional(),
     repositoryScope: GitHubRepositoryScope,
     repositoryCount: primitives.nonnegativeInteger,
     configureUrl: z.string().url().nullable(),
@@ -20304,6 +22800,18 @@ export const GitHubActionPolicyGroup = /* @__PURE__ */ defineSchema(() =>
 );
 export type GitHubActionPolicyGroup = z.infer<typeof GitHubActionPolicyGroup>;
 
+/**
+ * The groups of a personal actor. `sensitive` (Settings and deletions) covers
+ * what Your GitHub does through `gh` and Git that is hard to undo: repository
+ * settings, secrets, variables and environments, deletions, tag and
+ * default-branch rewrites, and requests the gateway does not recognise. It
+ * defaults to Ask.
+ */
+export const PersonalGitHubActionPolicyGroup = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["routine", "review", "merge", "sensitive"]),
+);
+export type PersonalGitHubActionPolicyGroup = z.infer<typeof PersonalGitHubActionPolicyGroup>;
+
 export const GitHubActionPolicyActor = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -20326,6 +22834,12 @@ const GitHubActionPolicyGroups = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 
+const PersonalGitHubActionPolicyGroups = /* @__PURE__ */ defineSchema(() =>
+  GitHubActionPolicyGroups.extend({
+    sensitive: GitHubActionPolicyEffectiveDecision,
+  }),
+);
+
 export const GitHubActionPolicyActorState = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -20338,7 +22852,7 @@ export const GitHubActionPolicyActorState = /* @__PURE__ */ defineSchema(() =>
       kind: z.literal("personal"),
       connectionId: primitives.string.trim().min(1).max(512),
       label: z.string().min(1).max(256),
-      groups: GitHubActionPolicyGroups,
+      groups: PersonalGitHubActionPolicyGroups,
     }),
   ]),
 );
@@ -20355,7 +22869,8 @@ export type GitHubActionPoliciesResponse = z.infer<typeof GitHubActionPoliciesRe
 export const UpdateGitHubActionPolicyRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     actor: GitHubActionPolicyActor,
-    group: GitHubActionPolicyGroup,
+    /** `sensitive` applies only to personal actors. */
+    group: PersonalGitHubActionPolicyGroup,
     decision: GitHubActionPolicyDecision,
   }),
 );
@@ -20399,13 +22914,20 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       session: z.literal("cookie"),
       emailVerificationRequired: primitives.boolean.default(true),
       socialProviders: z
-        .array(z.enum(["google", "github"]))
-        .max(2)
+        .array(z.enum(["google", "github", "apple", "microsoft"]))
+        .max(4)
         .default([]),
       // False while the deployment has paused new account creation (launch-load
       // safety switch). Sign-in for existing accounts stays available.
       newSignupsEnabled: primitives.boolean.default(true),
       signupChallengeSiteKey: z.string().optional(),
+      /** Email sign-in also needs the challenge (same site key); omitted means no. */
+      signInChallengeRequired: primitives.boolean.optional(),
+      /** Heedeo signup scoring's browser script; present only while scoring is on. */
+      heedeo: z
+        .object({ publishableKey: z.string(), scriptUrl: z.string() })
+        .optional()
+        .catch(undefined),
       // Sign in with a passkey, and add passkeys to an account in Security.
       passkeySignIn: primitives.boolean.default(false),
       // Create an account with only a passkey: no email address or password.
@@ -20429,6 +22951,15 @@ export const MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE = "NEW_SIGNUPS_PAUSED" as cons
  * OAuth sign-up refusals redirect with `error=signup_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
+ * restricts accounts to listed email addresses (`allowedUserEmails`) refuses to
+ * sign in an address that isn't on the list. Email sign-in decides it before
+ * the password is checked, so the refusal says nothing about the password.
+ * OAuth sign-in refusals redirect with `error=sign_in_email_not_allowed` instead.
+ */
+export const MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE = "SIGN_IN_EMAIL_NOT_ALLOWED" as const;
 
 // The negotiated capability handshake document (sandbox contract C.3). ONE shape;
 // collapses the parallel per-module definitions. A capability cell is always
@@ -20562,6 +23093,11 @@ export const AttachViewerRequest = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
     desktop: primitives.optionalBoolean,
     terminal: primitives.optionalBoolean,
     files: primitives.optionalBoolean,
+    // How long ago the person last interacted with the page, as on the viewer
+    // heartbeat. A box the server stopped because its page went unused is only
+    // warmed again by an attach that reports interaction since then (or after
+    // the session is used). Optional; older clients omit it.
+    lastInteractionAgeMs: z.number().finite().nonnegative().optional(),
   }),
 );
 export type AttachViewerRequest = z.infer<typeof AttachViewerRequest>;
@@ -20580,6 +23116,11 @@ export const ViewerHolder = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
     // The desktop pixel tunnel URL the viewer connects to directly; null until
     // a viewer grant is minted (gated until then).
     dataPlaneUrl: primitives.nullableString,
+    // How long a viewer may go without reporting interaction on its heartbeat
+    // (`lastInteractionAgeMs`) before the server may release it and drain a box
+    // held only by viewers. Null when the deployment disables the idle drain.
+    // Absent from older servers.
+    viewerIdleDrainMs: z.number().int().nonnegative().nullable().optional(),
   }),
 );
 export type ViewerHolder = z.infer<typeof ViewerHolder>;
@@ -20633,9 +23174,14 @@ export type AcknowledgeStreamResponse = z.infer<typeof AcknowledgeStreamResponse
 
 // POST .../viewers/:viewerId/heartbeat — refresh the holder TTL. Epoch-fenced:
 // a stale-epoch beat (a box re-established under a newer epoch) is rejected.
+// `lastInteractionAgeMs` (optional) is how long ago the person last interacted
+// with the page (pointer, keyboard, touch, focus). A box held only by viewers
+// that reported no interaction for the server's idle window is drained; older
+// clients that omit it fall back to the attach time and session activity.
 export const ViewerHeartbeatRequest = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.object({
     leaseEpoch: primitives.nonnegativeInteger,
+    lastInteractionAgeMs: z.number().finite().nonnegative().optional(),
   }),
 );
 export type ViewerHeartbeatRequest = z.infer<typeof ViewerHeartbeatRequest>;
@@ -20739,6 +23285,27 @@ export type RenewEnrollmentRequest = z.infer<typeof RenewEnrollmentRequest>;
 export function enrollmentRenewalProof(bearer: string, signedAt: number): string {
   return `opengeni:enrollment-renew:v1\n${signedAt}\n${bearer}`;
 }
+
+/** POST /v1/enrollments/remove: the same signed install-key proof as renewal,
+ * with its own domain so a renewal signature can never remove a machine. */
+export const RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+export type RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+
+export function enrollmentRemovalProof(bearer: string, signedAt: number): string {
+  return `opengeni:enrollment-remove:v1\n${signedAt}\n${bearer}`;
+}
+
+/** What an uninstalling machine learns about its own removal: no session
+ * details, only the outcome and what the person should do. */
+export const RemoveOwnEnrollmentResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    outcome: z.enum(["removed", "already_removed", "blocked"]),
+    code: primitives.nullableString,
+    message: primitives.string,
+    action: primitives.string,
+  }),
+);
+export type RemoveOwnEnrollmentResponse = z.infer<typeof RemoveOwnEnrollmentResponse>;
 
 export const DeviceEnrollmentApproveResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -20947,7 +23514,8 @@ export type DeviceEnrollmentDenyResponse = z.infer<typeof DeviceEnrollmentDenyRe
 // person: someone signed in, or a credential acting as them (a personal API
 // key, or an organization key or organization MCP client acting as that
 // person). A key, service or agent acting as itself gets 422. Omitted keeps the
-// original workspace-shared token for existing integrations.
+// original workspace-shared token for existing integrations, except that a
+// signed-in teammate without enrollments:manage gets their own (`user`) token.
 export const MintEnrollTokenRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     allowScreenControl: primitives.boolean.default(false),
@@ -21232,9 +23800,10 @@ export type ChangeMachineAudienceRequest = z.infer<typeof ChangeMachineAudienceR
 /**
  * What the change does to one thing on the machine. `move_off`: the chat
  * leaves the machine (its history and files stay). `keep`: the owner's chat
- * stays and keeps its audience. `make_only_me` / `pause`: a schedule that runs
- * on the machine. `remove_first`: the same computer is connected a second
- * time; remove that copy before switching.
+ * stays and keeps its audience. `pause`: another person's schedule that runs
+ * on the machine; the new owner's own schedules keep running with no change
+ * and are not listed. `make_only_me` is no longer produced. `remove_first`: the
+ * same computer is connected a second time; remove that copy before switching.
  */
 export const MachineAudienceAction = /* @__PURE__ */ defineSchema(() =>
   z.enum(["move_off", "keep", "make_only_me", "pause", "remove_first"]),
@@ -21276,6 +23845,7 @@ export const MachineAudienceSummary = /* @__PURE__ */ defineSchema(() =>
     /** The owner's shared chats that stay on the machine and stay shared. */
     keptSharedChats: primitives.nonnegativeInteger,
     movedOffChats: primitives.nonnegativeInteger,
+    /** No longer produced: always 0. A schedule runs as its owner, so the new owner's schedules keep running unchanged. */
     schedulesMadeOnlyMe: primitives.nonnegativeInteger,
     schedulesPaused: primitives.nonnegativeInteger,
     stoppedTurns: primitives.nonnegativeInteger,
@@ -21436,6 +24006,8 @@ export const MachineView = /* @__PURE__ */ defineSchema(() =>
     // Per-enrollment desired policy. Null for managed/session sandboxes.
     operationPolicy: MachineOperationPolicy.nullable().default(null),
     metrics: MetricSample.nullable(),
+    /** Where an organization machine works; null for every other machine. */
+    reach: OrganizationComputeReach.nullable().default(null),
   }),
 );
 export type MachineView = z.infer<typeof MachineView>;
@@ -21515,6 +24087,13 @@ export const MachinesResponse = /* @__PURE__ */ defineSchema(() =>
     activeEpoch: z.number().int(),
     machines: z.array(MachineView),
     sessionMachineAccess: SessionMachineAccess.nullable().optional(),
+    /**
+     * False when the organization lets only its owners and admins connect
+     * new machines of their own: an Only me machine, or any machine in a
+     * Personal workspace. Omitted for an agent listing its own chat, and by
+     * older servers.
+     */
+    canConnectOwnMachine: z.boolean().optional(),
   }),
 );
 export type MachinesResponse = z.infer<typeof MachinesResponse>;
@@ -21560,6 +24139,7 @@ export const SwapActiveSandboxResponse = /* @__PURE__ */ defineSchema(() =>
         "concurrent_swap",
         "personal_machine_permission_required",
         "personal_machine_not_permitted",
+        "machine_access_required",
         "recovery_in_progress",
         "recovery_degraded",
         "recovery_unrecoverable",
@@ -21645,7 +24225,7 @@ export const ModelCredentialSourceV1 =
       z
         .object({
           kind: z.literal("deployment"),
-          mechanism: z.enum(["api_key", "azure_ad_bearer"]),
+          mechanism: z.enum(["api_key", "azure_ad_bearer", "aws_iam"]),
         })
         .strict(),
       z
@@ -22098,14 +24678,44 @@ export const ModelAvailabilityV1 = /* @__PURE__ */ defineModelContractSchema(() 
 );
 export type ModelAvailabilityV1 = z.infer<typeof ModelAvailabilityV1>;
 
+/**
+ * The plan an organization needs before its own subscriptions (Codex, Claude,
+ * SuperGrok) run, read from the plan catalog: its key, name and monthly price
+ * in USD micros (null when custom-priced).
+ */
+export const OwnSubscriptionPlanV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.object({
+    key: primitives.nonEmptyString,
+    label: primitives.nonEmptyString,
+    monthlyPriceMicros: z.number().int().nonnegative().nullable(),
+  }),
+);
+export type OwnSubscriptionPlanV1 = z.infer<typeof OwnSubscriptionPlanV1>;
+
 export const WorkspaceModelCatalogModel =
   /* @__PURE__ */ defineModelContractSchema(() =>
     ClientModel.extend({
       credentialReadiness: ModelCredentialReadinessV1,
       /** Current funding status, without exposing the organization's balance. */
       creditFunding: z.enum(["promotional", "general", "unavailable"]).optional(),
-      /** Exact workspace-policy verdict without exposing provider identity. */
+      /**
+       * Set on the person's own subscription models while the organization's
+       * plan doesn't include them: the plan they need. Sends with the model
+       * are refused until then; omitted when it can run.
+       */
+      requiredPlan: OwnSubscriptionPlanV1.optional(),
+      /**
+       * Exact verdict of the policy the workspace runs with (its own lists
+       * within its organization's, and its credit switch), without exposing
+       * provider identity.
+       */
       policyAllowed: primitives.optionalBoolean,
+      /**
+       * False when the organization's allowlist, the ceiling a workspace's own
+       * list can't widen, excludes the model. Omitted when the organization
+       * allows every model. Ignores the workspace's credit switch.
+       */
+      organizationAllowed: primitives.optionalBoolean,
       /** Workspace preference, separate from immutable model execution limits. */
       compactionPolicy: ModelCompactionPolicy.optional(),
       availability: ModelAvailabilityV1,
@@ -22146,6 +24756,12 @@ export const WorkspaceModelCatalogResponse =
        * credits.
        */
       creditsSelection: DefaultModelSelection.nullable().optional(),
+      /**
+       * Present while the organization's plan doesn't include its own
+       * subscriptions: the plan that does. Connecting one still works; using
+       * it waits for that plan. Omitted when they can run or no plan is sold.
+       */
+      ownSubscriptionPlan: OwnSubscriptionPlanV1.optional(),
     }),
   );
 export type WorkspaceModelCatalogResponse = z.infer<typeof WorkspaceModelCatalogResponse>;
@@ -22182,6 +24798,9 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // same major are supported; evolution is additive within a major.
     serverVersion: z.string().optional(),
     claudeSubscriptionEnabled: primitives.optionalBoolean,
+    // Whether Connect provider offers "Claude Code (API key)". Absent on older
+    // servers and when not offered.
+    claudeCodeApiKeyEnabled: primitives.optionalBoolean,
     // Whether organization admins may connect Azure OpenAI as this
     // deployment's own Microsoft Entra identity (the operator offers it).
     // Absent on older servers and when not offered.
@@ -22189,6 +24808,13 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // Whether people can connect their own computers to this deployment. Absent
     // on older servers: clients then treat it as unknown.
     connectedMachines: primitives.optionalBoolean,
+    // Console agents (organization agents) are on for the caller's organization.
+    // Absent on older servers and when off.
+    orgAgents: primitives.optionalBoolean,
+    // Whether this deployment can export an editable artifact as an Office
+    // file (it runs the artifact materializer). Absent on older servers:
+    // clients then treat it as unknown.
+    artifactExport: primitives.optionalBoolean,
     // The Chrome extension people add to connect their own Chrome, and its
     // Chrome Web Store page. Absent on older servers: Opengeni Browser.
     browserExtension: z
@@ -22446,15 +25072,39 @@ export function evaluateWorkspaceModelPolicy(
   if (policy.allowCreditModels === false && candidate.chargesCredits) {
     return { allowed: false, reason: "credits" };
   }
-  if (policy.allowedProviders !== null && !policy.allowedProviders.includes(candidate.providerId)) {
+  if (
+    policy.allowedProviders !== null &&
+    !policyAllowsProvider(policy.allowedProviders, candidate)
+  ) {
     return { allowed: false, reason: "provider" };
   }
-  if (policy.allowedModels !== null && !policy.allowedModels.includes(candidate.modelId)) {
+  if (
+    policy.allowedModels !== null &&
+    !modelIdListIncludes(policy.allowedModels, candidate.modelId)
+  ) {
     return { allowed: false, reason: "model" };
   }
   return { allowed: true };
 }
 
+/**
+ * One provider rule for Claude subscription models, whichever id form the
+ * model or the stored policy uses: the canonical provider, or the
+ * organization provider every older form already required, admits them all.
+ */
+function policyAllowsProvider(
+  allowedProviders: readonly string[],
+  candidate: { providerId: string },
+): boolean {
+  if (!isClaudeSubscriptionProviderId(candidate.providerId))
+    return allowedProviders.includes(candidate.providerId);
+  return (
+    allowedProviders.includes(CLAUDE_SUBSCRIPTION_PROVIDER_ID) ||
+    allowedProviders.includes(LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID)
+  );
+}
+
+export * from "./claude-subscription-model-ids";
 export * from "./codex-fleet-policy";
 export * from "./xai-provider-account-authority";
 export * from "./claude-provider-account-authority";
@@ -22485,16 +25135,22 @@ export * from "./remember";
 export * from "./agent-authored-durable-text";
 
 export * from "./feedback";
+export * from "./console";
 
 export type { PluginDiscoveryItem, PluginDiscoveryPage } from "./plugin-discovery";
 export { mcpEndpointIdentity } from "./mcp-endpoint";
-export { pluginMcpUnavailableReason } from "./mcp-endpoint";
+export { mcpHostsDeploymentCannotConnect, pluginMcpUnavailableReason } from "./mcp-endpoint";
 export * from "./connector-tool-permissions";
 export * from "./session-mcp-tool-permissions";
 export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./workspace-governance-context";
+export * from "./personal-instructions";
+export * from "./personal-instructions-context";
+export * from "./workspace-filesystem-context";
+export * from "./agent-instructions-context";
+export * from "./repository-skills-context";
 export * from "./prompt-cache-diagnostics";
 export * from "./sandbox-recovery";
 export * from "./modal-native-proof-v2";

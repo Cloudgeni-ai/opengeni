@@ -1,12 +1,13 @@
 // Per-task usage limits in the console: whether the server offers them, the
 // dollar input, save-error wording, and one shared read of a task's limit so
-// the composer notice and the Agent tab never disagree.
+// the composer notice and the Settings tab never disagree.
 //
 // Amounts are API-equivalent model usage in USD micros (a list-price
 // estimate), not the bill. The server enforces the limit before each model
 // request; nothing here is needed for enforcement, it only keeps the view
 // fresh.
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import {
   formatSessionUsageMicros,
   SESSION_USAGE_LIMIT_GOAL_PAUSED_REASON,
@@ -172,7 +173,7 @@ export function classifySessionUsageLimitSaveError(error: unknown): SessionUsage
 
 /* ----------------------------------------------------------------------------
    Opening the editor. The header's overflow menu and the composer notice ask
-   for it without owning the Agent tab: the session route listens and opens
+   for it without owning the Settings tab: the session route listens and opens
    the tab at Usage limit.
    -------------------------------------------------------------------------- */
 
@@ -240,7 +241,7 @@ export function usageLimitRefusalFromState(input: {
   };
 }
 
-type UsageLimitClient = Pick<OpenGeniBrowserClient, "getSessionUsageLimit">;
+type UsageLimitClient = Pick<ChatClient<OpenGeniBrowserClient>, "getSessionUsageLimit">;
 
 export type SessionUsageLimitSnapshot = {
   usage: SessionUsageLimit | null;
@@ -513,17 +514,22 @@ export function useSessionUsageLimit(options: UseSessionUsageLimitOptions): Sess
     };
   }, [driving, refresh]);
 
-  // Reconnected after a drop: read once.
+  // Reconnected after a drop: read once. The stream's first connect for this
+  // task is not a reconnect; the first read on mount already covers it.
   const connectionState = live?.connectionState;
   const previousConnection = useRef(connectionState);
+  const liveFor = useRef<string | null>(connectionState === "live" ? key : null);
   useEffect(() => {
     const previous = previousConnection.current;
     previousConnection.current = connectionState;
-    if (!driving || connectionState !== "live" || previous === undefined || previous === "live") {
+    if (connectionState !== "live") return;
+    const reconnected = liveFor.current === key && previous !== undefined && previous !== "live";
+    liveFor.current = key;
+    if (!driving || !reconnected) {
       return;
     }
     void refresh();
-  }, [connectionState, driving, refresh]);
+  }, [connectionState, driving, key, refresh]);
 
   return { ...snapshot, refresh, apply };
 }

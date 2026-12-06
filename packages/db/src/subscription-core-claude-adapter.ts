@@ -27,16 +27,27 @@
  * every shared runtime refuses it, and the worker never reaches it without
  * the `claude` cutover receipt.
  */
-import { ClaudeSubscriptionCredential, type ClaudeUsageObservation } from "@opengeni/config";
+import {
+  ClaudeSubscriptionCredential,
+  claudeServiceStateInGrace,
+  type ClaudeUsageObservation,
+} from "@opengeni/config";
+import {
+  CLAUDE_SUBSCRIPTION_PROVIDER_IDS,
+  claudeSubscriptionModelIdForms,
+  isClaudeSubscriptionModelId,
+} from "@opengeni/contracts/claude-subscription-model-ids";
 import type { z } from "zod";
 import type {
   QuotaBlockClaim,
+  QuotaProviderDetail,
   SubscriptionCoreAdapter,
   SubscriptionQuota,
 } from "@opengeni/subscriptions";
 import {
   claudeRefreshedCredential,
   ClaudeSubscriptionReconnectRequired,
+  requestClaudeProfilePlan,
   requestClaudeTokenRefresh,
 } from "./subscription-core-claude-oauth";
 import { subscriptionCoreDefaultErrors } from "./subscription-core/errors";
@@ -58,11 +69,6 @@ export const SUBSCRIPTION_CORE_CLAUDE_SETUP_TOKEN_FORMAT = "claude_setup_token_v
 export const SUBSCRIPTION_CORE_CLAUDE_REFRESH_WINDOW_MS = 60 * 1000;
 /** An OAuth credential always records its expiry; this bounds one that somehow does not. */
 export const SUBSCRIPTION_CORE_CLAUDE_REFRESH_FALLBACK_MS = 60 * 60 * 1000;
-/**
- * Claude's 403 is not an account refusal (decision 7: it never rotates
- * accounts), so this only bounds a forbidden outcome another path reports.
- */
-export const SUBSCRIPTION_CORE_CLAUDE_FORBIDDEN_QUARANTINE_MS = 60 * 60 * 1000;
 /** Claude has no plan entitlements; kept equal to the other providers. */
 export const SUBSCRIPTION_CORE_CLAUDE_ENTITLEMENT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /** A 429 without a retry time rests as long as the legacy backpressure delay. */
@@ -76,7 +82,12 @@ export const SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS = 60 * 1000;
  * content is used (https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
  */
 export const SUBSCRIPTION_CORE_CLAUDE_CACHE_TTL_MS = 5 * 60 * 1000;
-/** The product model id prefixes of Claude subscription models (`claudeProviderId`). */
+/**
+ * The legacy product model id prefixes of Claude subscription models
+ * (`claudeProviderId`), which the catalog still emits. Every Claude
+ * subscription model is also named `claude/<upstream>`; all forms are one
+ * model (`claudeSubscriptionModelIdForms`).
+ */
 export const SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES = [
   "organization-claude-subscription",
   "workspace-claude-subscription",
@@ -127,7 +138,9 @@ export function subscriptionCoreClaudeAdapter(
   const now = deps.now ?? Date.now;
   const capabilities = {
     autoRenews: true,
-    resetCredits: false,
+    // Limit reset grants the provider offers some plans, claimed on request
+    // (`subscription-core-claude-limit-resets.ts`).
+    resetCredits: true,
     // Claude's paid overage is the provider's own setting, read from its
     // usage reports (`decodeSubscriptionCoreClaudeQuota`), not a consent
     // Opengeni stores per connection.
@@ -150,14 +163,18 @@ export function subscriptionCoreClaudeAdapter(
       format === SUBSCRIPTION_CORE_CLAUDE_OAUTH_FORMAT ? capabilities : setupTokenCapabilities,
     credentialKind: "oauth",
     quotaKind: "usage_windows",
-    // Workspace model policy names Claude models by their scope-specific
-    // provider id; on the core a workspace-scoped model runs on organization
-    // connections, so it must be allowed under both identities.
+    // Workspace model policy treats every Claude subscription provider id as
+    // one provider (`evaluateWorkspaceModelPolicy`), whichever form a model
+    // or a stored policy uses.
     modelPolicyProviderId: SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES[0],
     modelPolicyProviderIdsFor: subscriptionCoreClaudeModelPolicyProviderIds,
+    modelIdFormsFor: (modelId) =>
+      isClaudeSubscriptionModelId(modelId) ? claudeSubscriptionModelIdForms(modelId) : null,
     cacheFacts: { kind: "exact_ttl", ttlMs: SUBSCRIPTION_CORE_CLAUDE_CACHE_TTL_MS },
     health: {
-      forbiddenQuarantineMs: SUBSCRIPTION_CORE_CLAUDE_FORBIDDEN_QUARANTINE_MS,
+      // Refresh proves token renewal, not permission to make model requests.
+      // Do not return a refused account to rotation until it is reconnected.
+      forbiddenQuarantineMs: null,
       entitlementCooldownMs: SUBSCRIPTION_CORE_CLAUDE_ENTITLEMENT_COOLDOWN_MS,
       rateLimitFallbackMs: SUBSCRIPTION_CORE_CLAUDE_RATE_LIMIT_FALLBACK_MS,
       exhaustedFallbackMs: SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS,
@@ -178,12 +195,21 @@ export function subscriptionCoreClaudeAdapter(
         // A setup token has no refresh token: never called for its format,
         // and refused as a relogin if it were.
         if (!credential.oauth) throw new ClaudeSubscriptionReconnectRequired();
+        // Claude's refresh reports no plan: read it from the profile with the
+        // current token, before the refresh. Once Anthropic rotates the
+        // refresh token nothing fallible may run before it is persisted.
+        // Unknown (no scope, an expired token, any failure): the recorded
+        // plan stays.
+        const planType = await requestClaudeProfilePlan(
+          credential.token,
+          credential.oauth.scopes,
+          deps.fetch ?? globalThis.fetch,
+        );
         // The OAuth call has its own deadline and classifies a revoked grant
         // as ClaudeSubscriptionReconnectRequired, anything else as retryable.
         const tokens = await requestClaudeTokenRefresh(credential, deps.fetch ?? globalThis.fetch);
         const rotated = claudeRefreshedCredential(credential, tokens, now());
-        // Claude's refresh reports no plan; the recorded plan stays.
-        return { ...rotated, planType: null };
+        return { ...rotated, planType };
       },
       reloginMessage(error) {
         return error instanceof ClaudeSubscriptionReconnectRequired ? error.message : null;
@@ -197,8 +223,9 @@ export function subscriptionCoreClaudeAdapter(
     usageReadingsComplete: false,
     // The usage endpoint is authoritative for the plan limits it reports:
     // Anthropic can reset a limit before the reset a refused request
-    // reported. A reading that reports both account windows below the limit
-    // ends, before that stale reset, each stored block whose claimed limits
+    // reported. A reading that reports each account window below the limit,
+    // or explicitly without one (a verified Ultra plan has no five-hour
+    // window), ends, before that stale reset, each stored block whose claimed limits
     // (`QuotaBlockClaim`) it reports below the limit; an unclaimed block
     // runs to its own end.
     usageReadEndsQuotaExhaustion: true,
@@ -208,30 +235,45 @@ export function subscriptionCoreClaudeAdapter(
   };
 }
 
-/** The product model ids a Claude upstream model id is served as. */
+/**
+ * The product model ids a Claude upstream model id is served as: the
+ * canonical `claude/` id and both legacy forms, so a cooldown or allowlist
+ * written under them holds for whichever form a reader names.
+ */
 export function subscriptionCoreClaudeProductModelIds(upstreamModelId: string): string[] {
-  return SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES.map((prefix) => `${prefix}/${upstreamModelId}`);
+  return claudeSubscriptionModelIdForms(`claude/${upstreamModelId}`);
 }
 
 /**
- * The workspace-policy provider ids a Claude product model must all be
- * allowed under: its own prefix plus the organization id its connections
- * carry (`workspace-claude-subscription` models need both), the
- * organization id alone otherwise.
+ * The workspace-policy provider ids of a Claude product model: every Claude
+ * subscription provider id, which workspace model policy evaluates as one
+ * provider, so the answer is the same for every id form and any form of
+ * accepted policy matches. Other ids get the organization id alone.
  */
 export function subscriptionCoreClaudeModelPolicyProviderIds(modelId: string): readonly string[] {
-  const prefix = modelId.slice(0, Math.max(0, modelId.indexOf("/")));
-  const organization = SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES[0];
-  return prefix !== organization &&
-    (SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES as readonly string[]).includes(prefix)
-    ? [prefix, organization]
-    : [organization];
+  return isClaudeSubscriptionModelId(modelId)
+    ? CLAUDE_SUBSCRIPTION_PROVIDER_IDS
+    : [SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES[0]];
 }
 
 const ACCOUNT_WINDOWS = new Set(["five_hour", "seven_day"]);
+/**
+ * The weekly limit of the models Claude includes beyond the plan's weekly
+ * limit (`seven_day_overage_included`, header prefix `7d_oi`) is the Fable
+ * limit: its percentage equals the Fable entry of the usage endpoint's
+ * scoped limits (`seven_day_fable`), and Fable reset grants clear it.
+ */
 const FAMILY_WINDOWS: Record<string, RegExp> = {
   seven_day_opus: /^claude-opus-/,
   seven_day_sonnet: /^claude-sonnet-/,
+  seven_day_fable: /^claude-fable-/,
+  seven_day_overage_included: /^claude-fable-/,
+};
+
+/** Window ids that name the same limit (see `FAMILY_WINDOWS`). */
+export const SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES: Readonly<Record<string, string>> = {
+  seven_day_overage_included: "seven_day_fable",
+  seven_day_fable: "seven_day_overage_included",
 };
 const allowed = (status: string | null | undefined) =>
   status === "allowed" || status === "allowed_warning";
@@ -274,7 +316,7 @@ function addClaim(current: Set<string> | null | undefined, claim: string | null)
  * - The account windows (five hours, seven days) decide the connection's
  *   capacity: `rejected`, or full without a status, is `exhausted` until its
  *   reset (a minute when the reset is unknown).
- * - A model-family window (Opus, Sonnet) limits only that family: when full
+ * - A model-family window (Opus, Sonnet, Fable) limits only that family: when full
  *   or rejected it becomes a cooldown of each listed model of the family, and
  *   the window itself is reported with `unknown` status so it never decides
  *   the account's capacity. The paid overage windows never block.
@@ -294,6 +336,17 @@ function addClaim(current: Set<string> | null | undefined, claim: string | null)
  *   the full window itself, or the representative claim a refusal named.
  *   A block any part of which names no claim, or a limit this build does
  *   not recognize, carries none and never ends before its own reset.
+ * - Reduced service past a limit is neither exhaustion nor plain capacity:
+ *   a response served in the grace zone (grace utilization above zero, not
+ *   rejected) or in the slow tier (`slow-status: active`) blocks nothing,
+ *   reports its full windows as `warning`, and marks the connection
+ *   constrained (`constrainedUntil`) until the latest full window resets.
+ *   A refusal because the slow tier's slots are busy (`slot_busy`) rests
+ *   the connection as a rate limit for the slow tier's retry-after (else
+ *   the rate-limit fallback) and is constrained until the plan reset.
+ * - Everything else the observation reported (reset grants, the limit
+ *   list, extra usage, service state) is kept as provider details, each
+ *   part stamped with the observation time.
  *
  * `upstreamModelIds` must list every Claude model the connection can serve
  * (the organization's catalog when decoded), so a family limit reaches each
@@ -310,8 +363,16 @@ export function decodeSubscriptionCoreClaudeQuota(input: {
   const rejected = request?.status === "rejected";
   const own = request?.upstreamModelId ?? null;
   const overageReset = request?.overageResetsAt ? Date.parse(request.overageResetsAt) : null;
-  const overageCovers =
+  const paidOverage =
     rejected && allowed(request.overageStatus) && (overageReset ?? Infinity) > observedAt;
+  // Reduced service: served past the limit (grace zone, slow tier), or
+  // refused only because the slow tier's slots are busy for now.
+  const service = observation.details?.serviceState ?? null;
+  const slowStatus = service?.slow?.status ?? null;
+  const reduced =
+    !paidOverage && ((claudeServiceStateInGrace(service) && !rejected) || slowStatus === "active");
+  const slotBusy = !paidOverage && rejected && slowStatus === "slot_busy";
+  const overageCovers = paidOverage || reduced || slotBusy;
   const base = (reset: string | null, at: string) =>
     reset === null ? Date.parse(at) + SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS : Date.parse(reset);
   // Only while the request's own plan limit still runs, and only when the
@@ -420,7 +481,7 @@ export function decodeSubscriptionCoreClaudeQuota(input: {
     // Restrictions carry no overage of their own: the response's allowed
     // overage covers those it postdates, and a later allowance of the same
     // model lifts its restriction.
-    if (overageCovers && item.observedAt <= request.observedAt) continue;
+    if (overageCovers && request && item.observedAt <= request.observedAt) continue;
     const lifted = restrictions.some(
       (other) =>
         item.upstreamModelId !== null &&
@@ -439,16 +500,38 @@ export function decodeSubscriptionCoreClaudeQuota(input: {
     if (claim) modelCooldownClaims[modelId] = claim;
   }
   const exhaustedClaim = exhaustedUntil === null ? null : claimOf(exhaustedClaims, exhaustedUntil);
+  // Reduced service lasts until the latest limit it went past resets.
+  let constrainedUntil: number | null = null;
+  if (reduced || slotBusy) {
+    const passed = observation.windows
+      .filter((window) => window.status === "rejected" || (window.usedPercent ?? 0) >= 100)
+      .map((window) => base(window.resetsAt, window.observedAt));
+    if (request && (rejected || passed.length === 0))
+      passed.push(base(request.resetsAt, request.observedAt));
+    constrainedUntil = Math.max(observedAt + SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS, ...passed);
+  }
+  if (slotBusy) {
+    const retryAfter = service?.slow?.retryAfterSeconds ?? null;
+    const until =
+      observedAt +
+      (retryAfter === null ? SUBSCRIPTION_CORE_CLAUDE_RATE_LIMIT_FALLBACK_MS : retryAfter * 1000);
+    exhaustedUntil = Math.max(exhaustedUntil ?? until, until);
+  }
+  const providerDetails: Record<string, QuotaProviderDetail> = {};
+  for (const [key, value] of Object.entries(observation.details ?? {}))
+    if (value !== undefined) providerDetails[key] = { observedAt, value };
   return {
     windows,
     modelCooldowns,
     ...(Object.keys(modelCooldownClaims).length > 0 ? { modelCooldownClaims } : {}),
     exhaustedUntil,
-    exhaustedKind: exhaustedUntil === null ? null : "quota",
-    ...(exhaustedClaim ? { exhaustedClaim } : {}),
+    exhaustedKind: exhaustedUntil === null ? null : slotBusy ? "rate_limit" : "quota",
+    ...(exhaustedClaim && !slotBusy ? { exhaustedClaim } : {}),
     observedAt,
     observedRefreshGeneration: input.refreshGeneration,
     source: observation.source === "provider" ? "usage_endpoint" : "response_headers",
+    ...(constrainedUntil !== null ? { constrainedUntil } : {}),
+    ...(Object.keys(providerDetails).length > 0 ? { providerDetails } : {}),
   };
 }
 

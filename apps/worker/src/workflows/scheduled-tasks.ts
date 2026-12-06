@@ -1,19 +1,18 @@
 import {
-  getExternalWorkflowHandle,
+  ActivityFailure,
   deprecatePatch,
-  ParentClosePolicy,
-  startChild,
+  patched,
+  sleep,
   workflowInfo,
-  WorkflowIdReusePolicy,
 } from "@temporalio/workflow";
 import type { TurnInitiator } from "@opengeni/contracts";
+import { SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
 import type { DispatchScheduledTaskRunInput } from "../activities/types";
-import { scheduledTaskActivity } from "./activities";
 import {
-  knowledgeSourceSyncWake,
-  knowledgeSourceSyncWorkflow,
-  knowledgeSourceSyncWorkflowId,
-} from "./knowledge-source-sync";
+  scheduledTaskActivity,
+  scheduledTaskFailureActivity,
+  scheduledTaskPacingActivity,
+} from "./activities";
 
 type ScheduledTaskFireWorkflowBase = {
   accountId: string;
@@ -77,31 +76,36 @@ export async function scheduledTaskFireWorkflow(
   // manual histories is retired. Remove this call once no open run carries
   // the non-deprecated marker.
   deprecatePatch("scheduled-task-manual-initiator-v1");
-  const result = await scheduledTaskActivity.dispatchScheduledTaskRun(
-    scheduledTaskDispatchInput(input, workflowInfo().workflowId),
-  );
-  if (result.action !== "knowledge_source_sync") return;
-
-  const workflowId = knowledgeSourceSyncWorkflowId(result.sourceId);
+  const dispatch = scheduledTaskDispatchInput(input, workflowInfo().workflowId);
+  // Clock schedules due at the same instant start a couple of seconds apart
+  // per organization, never more than a minute late (docs/scheduled-task-
+  // access.md, "Start pacing"). Event and manual starts are not paced.
+  // Rolling back to a release without this patch is not replay-safe for a
+  // fire still waiting here (at most the configured cap, 60 s by default).
+  if (input.triggerType === "scheduled" && patched("scheduled-task-start-pacing-v1")) {
+    let delayMs = 0;
+    try {
+      ({ delayMs } = await scheduledTaskPacingActivity.reserveScheduledTaskStartSlot({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        taskId: input.taskId,
+      }));
+    } catch (error) {
+      if (!(error instanceof ActivityFailure)) throw error;
+    }
+    if (delayMs > 0) await sleep(Math.min(delayMs, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS));
+  }
   try {
-    await startChild(knowledgeSourceSyncWorkflow, {
-      workflowId,
-      workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-      parentClosePolicy: ParentClosePolicy.ABANDON,
-      args: [result],
-    });
+    await scheduledTaskActivity.dispatchScheduledTaskRun(dispatch);
   } catch (error) {
-    if (!alreadyRunningWorkflow(error)) throw error;
-    await getExternalWorkflowHandle(workflowId).signal(knowledgeSourceSyncWake, result);
+    if (
+      (dispatch.triggerType === "scheduled" || dispatch.triggerType === "event") &&
+      error instanceof ActivityFailure &&
+      error.retryState === "MAXIMUM_ATTEMPTS_REACHED" &&
+      patched("scheduled-task-dispatch-exhaustion-receipt-v1")
+    ) {
+      await scheduledTaskFailureActivity.recordScheduledTaskDispatchFailure(dispatch);
+    }
+    throw error;
   }
-}
-
-function alreadyRunningWorkflow(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
-    const record = current as { name?: unknown; cause?: unknown };
-    if (record.name === "WorkflowExecutionAlreadyStartedError") return true;
-    current = record.cause;
-  }
-  return false;
 }

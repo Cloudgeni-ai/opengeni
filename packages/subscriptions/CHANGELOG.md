@@ -1,5 +1,174 @@
 # @opengeni/subscriptions
 
+## 6.45.1
+
+## 6.45.0
+
+## 6.44.0
+
+## 6.43.0
+
+## 6.42.1
+
+## 6.42.0
+
+## 6.41.0
+
+## 6.40.0
+
+## 6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- bfe5398: A chat pinned to one subscription account now says so when it waits for that account. The chat keeps honouring the pin: its turn still waits for the chosen account and never moves to another one by itself. But the wait no longer tells people to switch the chat to another model, which did not help, because the pin holds whatever the model.
+
+  - The composer shows "This chat is pinned to the Claude account “Team”, which is out of capacity. Resets Sat 18:00." with one button, **Use automatic account choice**. It switches the chat back to automatic account choice through the existing session account choice (`connectionId: null`), which applies to the waiting turn, so it continues at once on another account. People who can't manage the chat are told who can. A turned-off or no-longer-eligible pinned account gets the same notice and button.
+  - The timeline keeps the wait's own explanation instead of the generic "switch to another model" line.
+  - The person's inbox notification is titled "Chat waiting for its pinned Claude account", names the account and when it has room again, and offers automatic account choice instead of a model switch. It is still sent once per waiting turn and updated in place when what it said changes.
+  - A worker's parent agent is told the same, with the `setSessionModelAccount` action (`connectionId: null`) as the way to let the worker continue, instead of `session_set_model`.
+
+  The account is named by its label only when the label is not an email address. The internal wait field that named an account needing a new sign-in is now `waitAccount` (type `SubscriptionWaitAccount`; `SubscriptionReconnectAccount` remains as a deprecated alias) and also names a pinned account.
+
+## 6.37.3
+
+## 6.37.2
+
+## 6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- 36f5f96: Explain whether a Codex account needs a new sign-in, the available plans cannot serve the model, or an account is rate-limited, including the known reset time.
+
+## 6.36.0
+
+### Patch Changes
+
+- 9cfc4b7: Keep Claude subscriptions out of automatic rotation after a model request is denied with HTTP 403. The account shows why it was skipped and returns to service after reconnecting. Model suspensions and stream errors do not quarantine the account.
+
+## 6.35.0
+
+## 6.34.0
+
+## 6.33.0
+
+## 6.32.0
+
+## 6.31.1
+
+## 6.31.0
+
+## 6.30.1
+
+## 6.30.0
+
+## 6.29.2
+
+## 6.29.1
+
+## 6.29.0
+
+## 6.28.0
+
+## 6.27.1
+
+## 6.27.0
+
+## 6.26.0
+
+## 6.25.0
+
+## 6.24.1
+
+## 6.24.0
+
+## 6.23.0
+
+## 6.22.0
+
+## 6.21.0
+
+## 6.20.1
+
+## 6.20.0
+
+## 6.19.0
+
+## 6.18.0
+
+## 6.17.0
+
+### Patch Changes
+
+- 4d7c96e: The subscription usage pool no longer reports a five-hour "Observed pool exhaustion" for accounts that have no five-hour limit. Codex plans with only a weekly limit report no five-hour window, and an account at its weekly limit used to be counted in the five-hour total as nothing usable. When it was the only account in that total, the whole pool read 0 % and "runs out now", even while other accounts served normally. A complete usage reading that omits a window now marks the account as not having it. The account is listed as unknown in that window and kept out of its total and forecast. A window that no account has reports "No account has this limit.", and a usage-limit deadline that matches no reset is placed in a window the account has. A refusal of a window still counts, and refusals, response headers and incomplete providers never mark a window absent.
+
+## 6.16.0
+
+## 6.15.0
+
+### Minor Changes
+
+- 60d067d: Claude subscription usage now matches what Claude reports today. The usage refresh reads the account's limit reset grants (presenting Claude Code's CLI surface, which Claude requires for them) and, while at a limit, the at-limit reset program. `ClaudeSubscriptionUsage` gains optional `limitResets`, `wallReset`, `limits`, `extraUsage`, `surfaceWindows` and `serviceState`, and the SDK exports their types. The account page lists each grant with what it clears, resets left, expiry and whether it can be used now. `@opengeni/db` adds the adapter-level claim and claim-then-refresh helpers (idempotent request ids); Opengeni never claims a grant on its own.
+
+  The weekly limit model responses call `seven_day_overage_included` is treated as the weekly Fable limit: it limits Fable models only and shows as "Fable week". Responses served in the slow tier or grace zone mark a connection constrained (`SubscriptionQuota.constrainedUntil`): it still serves, but placement prefers accounts with plain capacity, and busy slow-tier slots are a short rate limit rather than the weekly limit.
+
+## 6.14.0
+
+## 6.13.0
+
+## 6.12.0
+
+### Patch Changes
+
+- 831f2ef: A subscription capacity wait now reports the reset that actually blocks, and its notification no longer promises a time that has passed. A provider quota refusal that came without a reset time got a five-hour fallback deadline even while the account's weekly allowance was spent, so the wait named that fallback, an account with extra credits was retried when it ended and refused again, and the chat stayed stuck past the time it promised. A running quota exhaustion now lasts until every usage window still spent beside it resets (`quotaExhaustionHeldByWindows`), so the wait names the earliest real reset across the eligible accounts and resumes then; a usage reading that shows the limit lifted still ends it early. The person's inbox notification for a long wait is updated in place (same key, no new alert) whenever a later check finds the wait ends later than it said, after its time passed without capacity, or that no reset time is known.
+
+## 6.11.0
+
+## 6.10.0
+
+## 6.9.0
+
+## 6.8.0
+
+## 6.7.0
+
+### Patch Changes
+
+- b0736b7: Opening a chat no longer waits for a slow subscription provider's model list. When a shared ChatGPT subscription's list is more than a minute old, the client config and model picker waited for a live refresh (token renewal plus the provider's model list, up to its 5 second timeout). They now wait at most 300 ms, then use the last list observed under the same credentials (or treat the account as unknown, never unavailable) while the refresh finishes in the background and records its result. The step now has its own trace span with its outcome.
+
+## 6.6.0
+
+## 6.5.1
+
+### Minor Changes
+
+- 0f7f559: A turn uses its person's own Codex, Claude or SuperGrok subscription first, where they turned it on. In their Personal workspace it is always on; in any other workspace each person turns their own account on for the messages they send there, in shared and Only me chats alike, and it then pays before the organization's accounts. Other people's turns never use it, and turns without a signed-in person (scheduled and service turns) don't either. An account added from a shared workspace starts turned on there, and each account's page has a "Use for my messages in …" switch per workspace.
+
+  Being turned on is a standing personal-resource grant: user-resource kind `subscription_connection` with action `subscription_connection.use`, issued with mode `always` and context `workspace_shared` in that workspace and revoked like any other grant. Acceptance freezes the account into the turn as consent restricted to that session and connection, and in shared chats the database refuses an automatic binding to a personal account without it. `issueUserResourceGrant` moves to the base and browser clients, beside `listUserResourceAuthorities` and `revokeUserResourceGrant`.
+
+  The per-person personal-fallback opt-in and the organization's "personal fallback allowed" setting are retired: both are still stored and returned, but no longer change which account pays, and the settings page no longer shows them. Existing opt-ins are not converted, because that would widen where an account is used.
+
+## 6.4.0
+
+## 6.3.1
+
+### Minor Changes
+
+- 40b79c9: Claude subscription models no longer disappear from a workspace when the Claude accounts serving it are not managed by that workspace. The catalog, model admission and cross-provider failover now count every Claude account that serves the workspace, the same accounts placement already used, for both the `workspace-claude-subscription/` and `organization-claude-subscription/` model ids. Readers also accept the upcoming canonical `claude/<model>` ids (provider `claude-subscription`), which a later release starts writing; the two legacy ids stay accepted as aliases.
+
+## 6.2.1
+
+## 6.1.1
+
+## 6.0.2
+
+### Patch Changes
+
+- 202e3fd: The subscription usage pools read no longer fails for heavily used organizations. It returned every usage reading and call of the last 14 days as one value, which passes Postgres's 256 MB limit at around a million of them. It now returns each window's changes, its first reading in every five-minute slot, and call totals between readings, so its size follows how often usage changes rather than how many calls ran. The forecast samples usage on five-minute slot boundaries, so it is the same from this read as from every row, apart from how a total's calls are capped when damping call-size outliers.
+
 ## 5.5.1
 
 ## 5.4.2

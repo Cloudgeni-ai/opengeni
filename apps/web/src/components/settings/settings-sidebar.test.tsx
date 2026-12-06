@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 mock.module("@tanstack/react-router", () => ({
+  useNavigate: () => () => Promise.resolve(),
   Link: ({
     children,
     to,
@@ -26,6 +27,7 @@ GlobalRegistrator.register();
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { Link } = await import("@tanstack/react-router");
 const { SettingsShell, settingsHomeLink } = await import("./settings-sidebar");
+const { foldAdvancedSettings } = await import("./settings-advanced");
 const { CpuIcon, SlidersHorizontalIcon, SparklesIcon } = await import("lucide-react");
 const originalMatchMedia = window.matchMedia;
 let narrow = true;
@@ -228,6 +230,77 @@ test("a sub-page brings its own header", async () => {
   }
 });
 
+/** Classes that would paint an opaque panel over the rail surface. */
+const OPAQUE_FILL = /^(?:bg-(?:bg|canvas|surface(?:-\d)?)|og-rail-glow)$/;
+
+test("the docked settings rail is the main rail's sidebar: same column, clear surface, brand row", async () => {
+  narrow = false;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(shell()));
+    const nav = container.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
+    // The docked column the macOS app turns into window glass, with the shared
+    // rail surface (the rail glow) as the only background.
+    const column = nav.closest<HTMLElement>("[data-shell-rail]");
+    expect(column).not.toBeNull();
+    expect(column!.classList.contains("border-r")).toBe(true);
+    const surface = nav.closest<HTMLElement>("[data-rail-surface]");
+    expect(surface).not.toBeNull();
+    expect(column!.contains(surface)).toBe(true);
+    expect(surface!.classList.contains("og-rail-glow")).toBe(true);
+    // Nothing inside the surface paints over it: an opaque fill there is the
+    // flat panel, and its edge under the clear window bar the line under the bar.
+    const filled = [nav, ...nav.querySelectorAll<HTMLElement>("*")]
+      .filter((element) => !element.closest("[data-settings-search], [aria-haspopup]"))
+      .flatMap((element) => [...element.classList].filter((name) => OPAQUE_FILL.test(name)));
+    expect(filled).toEqual([]);
+    // The brand row is the main rail's: its empty space moves the desktop window.
+    const brand = nav.querySelector<HTMLElement>("[data-rail-brand]");
+    expect(brand?.hasAttribute("data-window-drag")).toBe(true);
+    expect(brand?.querySelector('a[aria-label="Opengeni home"]')).not.toBeNull();
+    // As wide as the main rail (its default here, without the app's rail state).
+    const frame = container.querySelector<HTMLElement>("[data-window-frame]")!;
+    const { RAIL_DEFAULT_WIDTH } = await import("@opengeni/react/app/components/rail/rail-context");
+    expect(frame.style.getPropertyValue("--og-settings-rail-width")).toBe(
+      `${RAIL_DEFAULT_WIDTH}px`,
+    );
+    expect(frame.className).toContain(
+      "lg:grid-cols-[var(--og-settings-rail-width,15rem)_minmax(0,1fr)]",
+    );
+    expect(frame.className).toContain(
+      "desktop-wide:grid-cols-[var(--og-settings-rail-width,18rem)_minmax(0,1fr)]",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test("the settings drawer shows the rail on the same surface", async () => {
+  narrow = true;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(shell()));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Open settings menu"]')!
+        .click();
+    });
+    const nav = document.querySelector<HTMLElement>('[role="dialog"] nav[aria-label="Settings"]')!;
+    expect(nav.closest("[data-rail-surface]")?.classList.contains("og-rail-glow")).toBe(true);
+    expect([...nav.classList].filter((name) => OPAQUE_FILL.test(name))).toEqual([]);
+    // Not a docked column: the drawer keeps its own glow on macOS too.
+    expect(nav.closest("[data-shell-rail]")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test("search finds settings by name and keeps the keyboard in the rail", async () => {
   narrow = false;
   const container = document.createElement("div");
@@ -303,6 +376,8 @@ test("search finds settings by name and keeps the keyboard in the rail", async (
     await type("voice");
     expect(results().map((result) => result.textContent)).toEqual([
       "Voice inputWorkspace · General",
+      "Default voice modelOrganization · Models",
+      "ElevenLabsOrganization · Models",
     ]);
     expect(results()[0]?.getAttribute("aria-current")).toBeNull();
     // The page you're on is marked as current.
@@ -312,7 +387,7 @@ test("search finds settings by name and keeps the keyboard in the rail", async (
 
     // Down moves into the results, up returns to the field, Escape clears.
     await type("models");
-    expect(results()).toHaveLength(2);
+    expect(results()).toHaveLength(4);
     await key(field(), "ArrowDown");
     expect(document.activeElement).toBe(results()[0]!);
     await key(results()[0]!, "ArrowDown");
@@ -350,5 +425,76 @@ test("search finds settings by name and keeps the keyboard in the rail", async (
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+test("Advanced stays folded until opened, and is open while it holds the current page", async () => {
+  narrow = false;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const sections = foldAdvancedSettings([
+    {
+      id: "workspace",
+      label: "Workspace",
+      groups: [
+        {
+          items: [
+            {
+              id: "workspace:general",
+              label: "General",
+              icon: SlidersHorizontalIcon,
+              link: <a href="#general" />,
+            },
+            {
+              id: "workspace:developer",
+              label: "Developer",
+              icon: SlidersHorizontalIcon,
+              link: <a href="#developer" />,
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  const render = async (activeId: string) =>
+    await act(async () =>
+      root.render(
+        <main>
+          <SettingsShell
+            label="Settings"
+            back={{ label: "Back to sessions", link: <a href="#back" /> }}
+            home={settingsHomeLink("workspace")}
+            sections={sections}
+            activeId={activeId}
+            currentPage="General"
+            currentScope="Workspace"
+            page={{ title: "General" }}
+          >
+            <p>Page body</p>
+          </SettingsShell>
+        </main>,
+      ),
+    );
+  const developer = () => container.querySelector('a[href="#developer"]');
+  const header = () =>
+    container.querySelector<HTMLButtonElement>('[data-settings-section="advanced"] button')!;
+  try {
+    await render("workspace:general");
+    expect(header().textContent).toBe("Advanced");
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(developer()).toBeNull();
+    // No per-row buttons to move pages around.
+    expect(container.textContent).not.toContain("Move to More");
+    await act(async () => header().click());
+    expect(developer()).not.toBeNull();
+    await act(async () => header().click());
+    expect(developer()).toBeNull();
+
+    // A deep link to an Advanced page shows it open.
+    await render("workspace:developer");
+    expect(header().getAttribute("aria-expanded")).toBe("true");
+    expect(developer()).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

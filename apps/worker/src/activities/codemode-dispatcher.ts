@@ -22,10 +22,10 @@ import {
   CODEMODE_MAX_CONCURRENT_CALLS_PER_ATTEMPT,
   CodemodeOperation,
   isSecretReferenceError,
-  revealSecretGetResult,
   type SessionEvent,
   type ToolDisplayMetadata,
   type ToolFamily,
+  UNATTENDED_APPROVAL_REFUSAL_TEXT,
 } from "@opengeni/contracts";
 import {
   cancelQueuedCodemodeOperationsForAttempt,
@@ -41,16 +41,14 @@ import {
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
   settleCodemodeOperationWithOutput,
-  captureToolOutputSecretShapes,
-  maskToolOutputForStorage,
   type Database,
 } from "@opengeni/db";
-import { currentAttemptSecretValues } from "./agent-turn/secret-values";
 import {
   appendAndPublishTurnEventsFenced,
   publishDurableSessionEvents,
   type EventBus,
 } from "@opengeni/events";
+import { isMcpAccountParameterChoiceError } from "@opengeni/runtime";
 import { OpenGeniApiError } from "@opengeni/sdk";
 
 export type CodemodeDispatcherScope = {
@@ -99,6 +97,12 @@ export class CodemodeAttemptDispatcher {
     /** Content-free analytics family for a catalog entry; event enrichment only. */
     private readonly toolFamily?: (entry: AttemptToolCatalogEntry) => ToolFamily | null,
     private readonly approvalWait?: { beginWait(): (accepted: boolean) => void },
+    /**
+     * No person answers during this session: a call that needs approval is
+     * refused at once (prepared like a non-waiting client, so no approval
+     * request is opened) instead of durably waiting for a decision.
+     */
+    private readonly unattended = false,
   ) {
     if (
       environment.catalog.accountId !== scope.accountId ||
@@ -422,7 +426,7 @@ export class CodemodeAttemptDispatcher {
     let preparedCall: Awaited<ReturnType<AttemptToolEnvironment["prepareCall"]>>;
     let releaseWait: ((accepted: boolean) => void) | undefined;
     try {
-      if (operation.durableApproval) {
+      if (operation.durableApproval && !this.unattended) {
         if (!this.approvalWait) throw new Error("Durable approval yield is unavailable");
         // The wait gate is sealed while a model request is in flight or the
         // stream is settling. A call arriving then cannot durably wait, but it
@@ -484,7 +488,10 @@ export class CodemodeAttemptDispatcher {
       await this.settleWithOutput(operation, claimId, {
         state: "failed",
         errorCode: errorCode(error, signal, false),
-        errorMessage: safeErrorMessage(error),
+        errorMessage:
+          this.unattended && error instanceof AttemptToolApprovalRequiredError
+            ? UNATTENDED_APPROVAL_REFUSAL_TEXT
+            : safeErrorMessage(error),
       });
       return;
     }
@@ -521,7 +528,9 @@ export class CodemodeAttemptDispatcher {
         errorCode: errorCode(error, signal, true),
         errorMessage: !knownPreExecution
           ? outcomeUnknownMessage(error, signal)
-          : safeErrorMessage(error),
+          : this.unattended && error instanceof AttemptToolApprovalRequiredError
+            ? UNATTENDED_APPROVAL_REFUSAL_TEXT
+            : safeErrorMessage(error),
       });
     }
   }
@@ -634,26 +643,12 @@ export class CodemodeAttemptDispatcher {
     claimId: string,
     settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
-    // `secret_get` is the explicit, audited plaintext read: a script that
-    // calls it gets the value, not its reference (docs/secrets.md, Masking).
-    // Only Opengeni's own `secret_get`, not a connector tool of that name.
-    if (settlement.state === "completed" && operation.identity.serverId === "opengeni") {
-      revealSecretGetResult(
-        currentAttemptSecretValues(),
-        operation.identity.toolName,
-        settlement.result,
-      );
-    }
-    // The journal row and its timeline event store known secret values and
-    // secret-shaped parts (captured into the task vault) as references; a
-    // script can pass a reference on to its next call.
-    await captureToolOutputSecretShapes(settlement, "codemode_journal");
     const result = await settleCodemodeOperationWithOutput(this.db, {
       ...this.scope,
       operationId: operation.operationId,
       claimId,
       producerId: operation.caller.subjectId,
-      settlement: maskToolOutputForStorage(settlement, "codemode_journal"),
+      settlement,
     });
     if (!result.committed || result.events.length === 0) return;
     recordToolApproval(settlement.state === "outcome_unknown" ? "unknown" : settlement.state);
@@ -785,6 +780,10 @@ function boundedUtf16(value: string, max: number): string {
 }
 
 function safeErrorMessage(error: unknown): string {
+  if (isMcpAccountParameterChoiceError(error)) {
+    // Nothing was sent; the message names the account's values to choose from.
+    return boundedUtf16(error.message, CODEMODE_ERROR_MESSAGE_MAX);
+  }
   if (isSecretReferenceError(error)) {
     // References and the ready ask card only; never values.
     const output = error.toModelOutput();

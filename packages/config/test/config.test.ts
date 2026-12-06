@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
@@ -7,12 +8,24 @@ import {
 } from "@opengeni/contracts";
 import {
   DEFAULT_MODAL_IMAGE_REF,
+  personalGitHubOAuthScopes,
+  personalGitHubOffersWorkflowScope,
+  DEFAULT_SANDBOX_PLAN_LIMITS,
+  modalSandboxResourceBounds,
+  paidSandboxPlanLimit,
+  parseSandboxPlanLimitsJson,
+  sandboxResourceClassForPlanTier,
+  sandboxPlanLimits,
+  sandboxPlanTierUnpaid,
+  settingsForSandboxPlanTier,
+  FIRST_PARTY_MCP_CALL_TIMEOUT_MS,
   FIRST_PARTY_MCP_SETUP_TIMEOUT_MS,
   DEFAULT_GOAL_IDLE_BACKOFF_MAX_MS,
   DEFAULT_GOAL_IDLE_BACKOFF_MS,
   collectGitIdentityEnvironment,
   configuredEntitlements,
   collectSandboxEnvironment,
+  effectiveSandboxDrainProviderSnapshotTimeoutMs,
   effectiveSandboxLifecycle,
   effectiveModalIdleTimeoutSeconds,
   configuredStaticUsageLimits,
@@ -20,6 +33,8 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  retiredDeploymentSwitchNames,
+  interactionViewerOriginEntries,
   calculateVoiceInputCost,
   defaultVoiceInputPricing,
   parseStaticEntitlementsJson,
@@ -67,6 +82,36 @@ describe(".env.example", () => {
     }
 
     expect(() => withEnv(sourcedEnv, () => getSettings())).not.toThrow();
+  });
+});
+
+test("interaction viewer origins use a separate exact-origin deployment setting", () => {
+  expect(interactionViewerOriginEntries(undefined)).toEqual([]);
+  const raw = "https://app.example.test, http://127.0.0.1:5173";
+  const settings = withEnv({ OPENGENI_INTERACTION_VIEWER_ORIGINS: raw }, () => getSettings());
+  expect(interactionViewerOriginEntries(settings.interactionViewerOrigins)).toEqual([
+    "https://app.example.test",
+    "http://127.0.0.1:5173",
+  ]);
+  expect(new RegExp(settings.corsAllowOriginRegex).test("https://app.example.test")).toBe(false);
+  for (const invalid of ["null", "*", "https://*.example.test", "https://app.example.test/path"]) {
+    expect(() => interactionViewerOriginEntries(invalid)).toThrow(
+      "OPENGENI_INTERACTION_VIEWER_ORIGINS",
+    );
+  }
+});
+
+describe("API use of connected subscriptions", () => {
+  test("is off unless the operator sets OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED", () => {
+    expect(withEnv({}, () => getSettings()).apiConnectedSubscriptionsEnabled).toBe(false);
+    expect(
+      withEnv({ OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED: "true" }, () => getSettings())
+        .apiConnectedSubscriptionsEnabled,
+    ).toBe(true);
+    expect(
+      withEnv({ OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED: "false" }, () => getSettings())
+        .apiConnectedSubscriptionsEnabled,
+    ).toBe(false);
   });
 });
 
@@ -224,11 +269,13 @@ describe("deployment credit margin override", () => {
 });
 
 describe("usage allowance rolling activation", () => {
-  test("defaults producers off in every environment", () => {
+  test("defaults producers on in every environment", () => {
+    // Every database this release runs on is past the 0977 baseline, which
+    // includes the allowance migrations, so no older consumer can be running.
     for (const environment of ["local", "test", "production"]) {
       expect(
         withEnv({ OPENGENI_ENVIRONMENT: environment }, () => getSettings()).usageAllowancesEnabled,
-      ).toBe(false);
+      ).toBe(true);
     }
   });
   test("parses explicit activation and opt-out without boolean coercion", () => {
@@ -420,8 +467,8 @@ describe("browser analytics configuration", () => {
     expect(settings.analyticsReoClientId).toBeUndefined();
   });
 
-  test("child lifecycle notices default off and parse the rollout flag", () => {
-    expect(withEnv({}, () => getSettings()).childLifecycleNoticesEnabled).toBe(false);
+  test("child lifecycle notices default on and parse the rollout flag", () => {
+    expect(withEnv({}, () => getSettings()).childLifecycleNoticesEnabled).toBe(true);
     expect(
       withEnv({ OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED: "true" }, () => getSettings())
         .childLifecycleNoticesEnabled,
@@ -475,28 +522,6 @@ describe("browser analytics configuration", () => {
       withEnv({ OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED: "true" }, () => getSettings())
         .slackWorkspaceRoutingEnabled,
     ).toBe(true);
-  });
-
-  test("work discovery rollout stages have safe independent defaults", () => {
-    const defaults = withEnv({}, () => getSettings());
-    expect(defaults.workDiscoveryEnabled).toBe(true);
-    expect(defaults.workClaimMutationsEnabled).toBe(true);
-    expect(defaults.workDiscoveryHumanAdvisoriesEnabled).toBe(true);
-    expect(defaults.workDiscoveryAutomaticNudgesEnabled).toBe(false);
-
-    const disabled = withEnv(
-      {
-        OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-        OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
-      },
-      () => getSettings(),
-    );
-    expect(disabled.workDiscoveryEnabled).toBe(false);
-    expect(disabled.workClaimMutationsEnabled).toBe(false);
-    expect(disabled.workDiscoveryHumanAdvisoriesEnabled).toBe(false);
-    expect(disabled.workDiscoveryAutomaticNudgesEnabled).toBe(true);
   });
 
   test("parses public provider identifiers without treating them as credentials", () => {
@@ -582,6 +607,24 @@ describe("legal document links", () => {
     }
   });
 
+  test("parse the optional data hosting and subprocessor declarations", () => {
+    const unset = withEnv({}, () => getSettings());
+    expect(unset.dataHostingLocation).toBeUndefined();
+    expect(unset.legalSubprocessorsUrl).toBeUndefined();
+    const settings = withEnv(
+      {
+        OPENGENI_DATA_HOSTING_LOCATION: " Microsoft Azure, North Europe (Ireland) ",
+        OPENGENI_LEGAL_SUBPROCESSORS_URL: "https://opengeni.ai/privacy#sharing",
+      },
+      () => getSettings(),
+    );
+    expect(settings.dataHostingLocation).toBe("Microsoft Azure, North Europe (Ireland)");
+    expect(settings.legalSubprocessorsUrl).toBe("https://opengeni.ai/privacy#sharing");
+    expect(() =>
+      withEnv({ OPENGENI_LEGAL_SUBPROCESSORS_URL: "javascript:alert(1)" }, () => getSettings()),
+    ).toThrow();
+  });
+
   test("parse configured http(s) links and reject anything a browser should not follow", () => {
     const settings = withEnv(
       {
@@ -660,21 +703,24 @@ describe("provider-neutral progressive tool disclosure", () => {
 });
 
 describe("Google Drive integration settings", () => {
-  test("provides bounded sync and provider retry defaults", () => {
-    const settings = withEnv({}, () => getSettings());
-    expect(settings).toMatchObject({
-      googleDriveSyncMaxItems: 500,
-      googleDriveSyncMaxBytes: 500_000_000,
-      googleDriveSyncMaxFileBytes: 100_000_000,
-      googleDriveSyncMaxProviderRequests: 1_000,
-      googleDriveSyncMaxElapsedSeconds: 300,
-      googleDriveSyncMaxFailureDetails: 25,
-      googleDriveProviderRequestTimeoutMs: 30_000,
-      googleDriveProviderRetryAttempts: 3,
-      googleDriveProviderRetryInitialDelayMs: 250,
-      googleDriveProviderRetryMaxDelayMs: 5_000,
-      googleDriveProviderRetryBudgetMs: 15_000,
-    });
+  test("ignores the removed native Drive and Atlassian source settings", () => {
+    const settings = withEnv(
+      {
+        OPENGENI_GOOGLE_DRIVE_CLIENT_ID: "client.apps.googleusercontent.com",
+        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_BYTES: "1000",
+        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_FILE_BYTES: "1001",
+        OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_INITIAL_DELAY_MS: "5001",
+        OPENGENI_ATLASSIAN_CLIENT_ID: "fixture-client",
+      },
+      () => getSettings(),
+    );
+    for (const key of [
+      "googleDriveClientId",
+      "googleDriveSyncMaxBytes",
+      "googleDriveProviderRetryInitialDelayMs",
+      "atlassianClientId",
+    ])
+      expect(Object.hasOwn(settings, key)).toBe(false);
   });
 
   test("keeps Workspace Events wake hints default-off", () => {
@@ -697,15 +743,11 @@ describe("Google Drive integration settings", () => {
         OPENGENI_PUBLIC_BASE_URL: "http://127.0.0.1:8000",
         OPENGENI_WEB_BASE_URL: "http://127.0.0.1:3000",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "state-secret",
-        OPENGENI_GOOGLE_DRIVE_CLIENT_ID: "client.apps.googleusercontent.com",
-        OPENGENI_GOOGLE_DRIVE_CLIENT_SECRET: "client-secret",
       },
       () => getSettings(),
     );
     expect(settings.publicBaseUrl).toBe("http://127.0.0.1:8000");
     expect(settings.webBaseUrl).toBe("http://127.0.0.1:3000");
-    expect(settings.googleDriveClientId).toBe("client.apps.googleusercontent.com");
-    expect(settings.googleDriveClientSecret).toBe("client-secret");
   });
 
   test("loads a webhook address separate from the public address", () => {
@@ -722,140 +764,6 @@ describe("Google Drive integration settings", () => {
       getSettings(),
     );
     expect(same.webhookBaseUrl).toBeUndefined();
-  });
-
-  test("requires the Google OAuth client id and secret together", () => {
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_GOOGLE_DRIVE_CLIENT_ID: "client.apps.googleusercontent.com",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(
-      "OPENGENI_GOOGLE_DRIVE_CLIENT_ID and OPENGENI_GOOGLE_DRIVE_CLIENT_SECRET must be configured together",
-    );
-  });
-
-  test("requires integrations to be enabled for a configured Google OAuth client", () => {
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_ENVIRONMENT: "local",
-          OPENGENI_PUBLIC_BASE_URL: "http://127.0.0.1:8000",
-          OPENGENI_INTEGRATIONS_STATE_SECRET: "state-secret",
-          OPENGENI_GOOGLE_DRIVE_CLIENT_ID: "client.apps.googleusercontent.com",
-          OPENGENI_GOOGLE_DRIVE_CLIENT_SECRET: "client-secret",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(/OPENGENI_INTEGRATIONS_ENABLED=true/);
-  });
-
-  test("rejects a non-origin public URL for a configured Google OAuth client", () => {
-    for (const publicBaseUrl of [
-      "https://user:password@opengeni.example.com",
-      "https://opengeni.example.com/path",
-      "https://opengeni.example.com?token=secret",
-      "https://opengeni.example.com#secret",
-    ]) {
-      expect(() =>
-        withEnv(
-          {
-            OPENGENI_ENVIRONMENT: "production",
-            OPENGENI_INTEGRATIONS_ENABLED: "true",
-            OPENGENI_PUBLIC_BASE_URL: publicBaseUrl,
-            OPENGENI_INTEGRATIONS_STATE_SECRET: "state-secret",
-            OPENGENI_GOOGLE_DRIVE_CLIENT_ID: "client.apps.googleusercontent.com",
-            OPENGENI_GOOGLE_DRIVE_CLIENT_SECRET: "client-secret",
-          },
-          () => getSettings(),
-        ),
-      ).toThrow(/must be a credential-free origin/);
-    }
-  });
-
-  test("loads custom sync and provider retry budgets", () => {
-    const settings = withEnv(
-      {
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_ITEMS: "321",
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_BYTES: "654000000",
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_FILE_BYTES: "54000000",
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_PROVIDER_REQUESTS: "876",
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_ELAPSED_SECONDS: "240",
-        OPENGENI_GOOGLE_DRIVE_SYNC_MAX_FAILURE_DETAILS: "17",
-        OPENGENI_GOOGLE_DRIVE_PROVIDER_REQUEST_TIMEOUT_MS: "12000",
-        OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_ATTEMPTS: "4",
-        OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_INITIAL_DELAY_MS: "400",
-        OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_MAX_DELAY_MS: "4000",
-        OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_BUDGET_MS: "9000",
-      },
-      () => getSettings(),
-    );
-    expect(settings).toMatchObject({
-      googleDriveSyncMaxItems: 321,
-      googleDriveSyncMaxBytes: 654_000_000,
-      googleDriveSyncMaxFileBytes: 54_000_000,
-      googleDriveSyncMaxProviderRequests: 876,
-      googleDriveSyncMaxElapsedSeconds: 240,
-      googleDriveSyncMaxFailureDetails: 17,
-      googleDriveProviderRequestTimeoutMs: 12_000,
-      googleDriveProviderRetryAttempts: 4,
-      googleDriveProviderRetryInitialDelayMs: 400,
-      googleDriveProviderRetryMaxDelayMs: 4_000,
-      googleDriveProviderRetryBudgetMs: 9_000,
-    });
-  });
-
-  test("rejects contradictory Drive sync and retry budgets", () => {
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_GOOGLE_DRIVE_SYNC_MAX_BYTES: "1000",
-          OPENGENI_GOOGLE_DRIVE_SYNC_MAX_FILE_BYTES: "1001",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(/SYNC_MAX_FILE_BYTES must not exceed/);
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_INITIAL_DELAY_MS: "5001",
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_MAX_DELAY_MS: "5000",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(/RETRY_INITIAL_DELAY_MS must not exceed.*RETRY_MAX_DELAY_MS/);
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_INITIAL_DELAY_MS: "1000",
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_BUDGET_MS: "999",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(/RETRY_INITIAL_DELAY_MS must not exceed.*RETRY_BUDGET_MS/);
-  });
-
-  test("keeps accepted provider waits at or below the heartbeat-safe maxima", () => {
-    expect(
-      withEnv(
-        {
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_REQUEST_TIMEOUT_MS: "60000",
-          OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_MAX_DELAY_MS: "60000",
-        },
-        () => getSettings(),
-      ),
-    ).toMatchObject({
-      googleDriveProviderRequestTimeoutMs: 60_000,
-      googleDriveProviderRetryMaxDelayMs: 60_000,
-    });
-    expect(() =>
-      withEnv({ OPENGENI_GOOGLE_DRIVE_PROVIDER_REQUEST_TIMEOUT_MS: "60001" }, () => getSettings()),
-    ).toThrow();
-    expect(() =>
-      withEnv({ OPENGENI_GOOGLE_DRIVE_PROVIDER_RETRY_MAX_DELAY_MS: "60001" }, () => getSettings()),
-    ).toThrow();
   });
 });
 
@@ -938,6 +846,74 @@ describe("organization setup email token transport rollout", () => {
 });
 
 describe("managed auth social providers", () => {
+  test("Apple requires the complete key configuration and managed mode", () => {
+    const apple = {
+      OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID: "apple-services-id",
+      OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID: "team-id",
+      OPENGENI_MANAGED_AUTH_APPLE_KEY_ID: "key-id",
+      OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY: "fixture-private-key",
+      OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER: "ai.example.app",
+    };
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    expect(withEnv({ ...managed, ...apple }, () => getSettings())).toMatchObject({
+      managedAuthAppleClientId: "apple-services-id",
+      managedAuthAppleTeamId: "team-id",
+      managedAuthAppleKeyId: "key-id",
+      managedAuthApplePrivateKey: "fixture-private-key",
+      managedAuthAppleAppBundleIdentifier: "ai.example.app",
+    });
+    expect(() =>
+      withEnv({ ...managed, ...apple, OPENGENI_MANAGED_AUTH_APPLE_KEY_ID: undefined }, () =>
+        getSettings(),
+      ),
+    ).toThrow(/MANAGED_AUTH_APPLE_.*must be configured together/);
+    expect(() => withEnv(apple, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
+  });
+  test("Microsoft takes a certificate or a client secret, in managed mode", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    const certificate = {
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY: "fixture-private-key",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
+    };
+    expect(withEnv({ ...managed, ...certificate }, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftClientId: "microsoft-client",
+      managedAuthMicrosoftPrivateKey: "fixture-private-key",
+      managedAuthMicrosoftCertificateThumbprint: "ab".repeat(32),
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({ managedAuthMicrosoftClientSecret: "microsoft-secret" });
+    for (const broken of [
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: undefined },
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "both" },
+      { OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client" },
+    ]) {
+      expect(() => withEnv({ ...managed, ...broken }, () => getSettings())).toThrow(
+        /MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either/,
+      );
+    }
+    expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(
@@ -1031,6 +1007,12 @@ describe("personal GitHub OAuth settings", () => {
   test("is disabled by default and loads a separate managed client when enabled", () => {
     expect(withEnv({}, () => getSettings()).githubRestMcpEnabled).toBe(false);
     expect(withEnv({}, () => getSettings()).githubPersonalOauthEnabled).toBe(false);
+    expect(withEnv({}, () => getSettings()).githubPersonalAllRepositoriesEnabled).toBe(false);
+    expect(
+      withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED: "true" }, () =>
+        getSettings(),
+      ).githubPersonalAllRepositoriesEnabled,
+    ).toBe(true);
     expect(withEnv(enabled, () => getSettings())).toMatchObject({
       githubRestMcpEnabled: true,
       githubPersonalOauthEnabled: true,
@@ -1043,6 +1025,33 @@ describe("personal GitHub OAuth settings", () => {
     expect(() =>
       withEnv({ OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID: "personal-client" }, () => getSettings()),
     ).toThrow(/must be configured together/);
+  });
+
+  test("asks Your GitHub for repo and workflow by default, and allows only those", () => {
+    const defaults = withEnv(enabled, () => getSettings());
+    expect(defaults.githubPersonalOauthScopes).toBe("repo workflow");
+    expect(personalGitHubOAuthScopes(defaults)).toEqual(["repo", "workflow"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "repo" }, () => getSettings()),
+      ),
+    ).toEqual(["repo"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo" }, () =>
+          getSettings(),
+        ),
+      ),
+    ).toEqual(["repo", "workflow"]);
+    expect(personalGitHubOffersWorkflowScope(defaults)).toBe(true);
+    // An invalid value doesn't stop the deployment; it asks for repo alone.
+    for (const scopes of ["workflow", "repo admin:org", "public_repo"]) {
+      const settings = withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () =>
+        getSettings(),
+      );
+      expect(personalGitHubOAuthScopes(settings)).toBeNull();
+      expect(personalGitHubOffersWorkflowScope(settings)).toBe(false);
+    }
   });
 
   test("supports local mode and requires integrations, signing, encryption, and a distinct client", () => {
@@ -1128,6 +1137,20 @@ describe("Opengeni Slack interaction settings", () => {
     ).toThrow();
     expect(() => withEnv({ OPENGENI_SLACK_COMMAND: "/Opengeni" }, () => getSettings())).toThrow();
   });
+
+  test("defaults the Teams app name and keeps it within Teams' short-name limit", () => {
+    expect(withEnv({}, () => getSettings()).teamsAppName).toBe("Opengeni");
+    expect(withEnv({ OPENGENI_TEAMS_APP_NAME: "" }, () => getSettings()).teamsAppName).toBe(
+      "Opengeni",
+    );
+    expect(
+      withEnv({ OPENGENI_TEAMS_APP_NAME: " Opengeni Assistant " }, () => getSettings())
+        .teamsAppName,
+    ).toBe("Opengeni Assistant");
+    expect(() =>
+      withEnv({ OPENGENI_TEAMS_APP_NAME: "x".repeat(31) }, () => getSettings()),
+    ).toThrow();
+  });
 });
 
 describe("Docker workspace materialization", () => {
@@ -1183,6 +1206,20 @@ describe("retired deployment switches", () => {
       "organizationTenancyCanonicalActivationEnabled",
     ],
     ["OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED", "integrationsOauthShortStateEnabled"],
+    ["OPENGENI_AGENT_OP_STREAM_ENABLED", "agentOpStreamEnabled"],
+    ["OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED", "voiceInputResumableEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_ENABLED", "workDiscoveryEnabled"],
+    ["OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED", "workClaimMutationsEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED", "workDiscoveryHumanAdvisoriesEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED", "workDiscoveryAutomaticNudgesEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED", "subscriptionCoreShadowEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS", "subscriptionCoreShadowTimeoutMs"],
+    ["OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED", "codexFleetPolicyShadowEnabled"],
+    ["OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL", "voiceInputCodexExperimentalEnabled"],
+    ["OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT", "experimentSystemPromptCacheSplit"],
+    ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
+    ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
+    ["OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE", "experimentKnowledgeRetrievalGuidance"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1192,6 +1229,60 @@ describe("retired deployment switches", () => {
       }
     },
   );
+
+  test("each retired name warns exactly once across repeated getSettings calls", () => {
+    // A fresh process: the one-time warning state is per module instance.
+    const names = retiredDeploymentSwitchNames();
+    const script = [
+      `const { getSettings } = await import(${JSON.stringify(fileURLToPath(new URL("../src/index.ts", import.meta.url)))});`,
+      "const warnings = [];",
+      "console.warn = (...args) => warnings.push(args.join(' '));",
+      "getSettings();",
+      "getSettings();",
+      "process.stdout.write(JSON.stringify(warnings));",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["-e", script], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...Object.fromEntries(names.map((name) => [name, "true"])),
+      },
+    });
+    expect(result.status).toBe(0);
+    const warnings = (JSON.parse(result.stdout) as string[]).filter((line) =>
+      line.includes("is retired and ignored"),
+    );
+    for (const name of names) {
+      expect(warnings.filter((line) => line.includes(`${name} is retired`))).toHaveLength(1);
+    }
+    expect(warnings).toHaveLength(names.length);
+  });
+
+  test("no retired name is still used in app, package or script source", () => {
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
+    const names = retiredDeploymentSwitchNames();
+    expect(new Set(names).size).toBe(names.length);
+    const patterns = names.map((name) => ({ name, pattern: new RegExp(`\\b${name}\\b`) }));
+    const found: string[] = [];
+    const sourceDirectories = ["apps", "packages"].flatMap((group) =>
+      readdirSync(`${root}${group}`).map((project) => `${group}/${project}/src/`),
+    );
+    for (const directory of [...sourceDirectories, "scripts/"]) {
+      const sourceDirectory = `${root}${directory}`;
+      if (!existsSync(sourceDirectory)) continue;
+      for (const file of readdirSync(sourceDirectory, { recursive: true })) {
+        const path = String(file);
+        if (!/\.(?:[cm]?[jt]sx?)$/.test(path) || path.includes("node_modules")) continue;
+        let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
+        const start = text.indexOf(listStart);
+        if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
+        for (const { name, pattern } of patterns)
+          if (pattern.test(text)) found.push(`${directory}${path}: ${name}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
 });
 
 describe("Temporal connection security", () => {
@@ -1481,6 +1572,26 @@ describe("sandbox preparation profiles", () => {
     ).toBe(2_000);
   });
 
+  test("the Sandbox Environment image snapshot has its own longer timeout", () => {
+    const defaults = withEnv({}, () => getSettings());
+    expect(defaults.rigProviderImageSnapshotTimeoutMs).toBe(300_000);
+    expect(defaults.sandboxSnapshotTimeoutMs).toBe(60_000);
+    const configured = withEnv(
+      {
+        OPENGENI_RIG_PROVIDER_IMAGE_SNAPSHOT_TIMEOUT_MS: "540000",
+        OPENGENI_SANDBOX_SNAPSHOT_TIMEOUT_MS: "45000",
+      },
+      () => getSettings(),
+    );
+    expect(configured.rigProviderImageSnapshotTimeoutMs).toBe(540_000);
+    expect(configured.sandboxSnapshotTimeoutMs).toBe(45_000);
+    // It must leave room for setup and the cold boot check in the
+    // 15-minute verification activity.
+    expect(() =>
+      withEnv({ OPENGENI_RIG_PROVIDER_IMAGE_SNAPSHOT_TIMEOUT_MS: "900000" }, () => getSettings()),
+    ).toThrow();
+  });
+
   test("selfhosted exec defaults to unbounded while control stays at 30s", () => {
     const defaults = withEnv({}, () => getSettings());
     expect(defaults.sandboxSelfhostedExecTimeoutMs).toBe(0);
@@ -1646,14 +1757,6 @@ describe("sandbox preparation profiles", () => {
       withEnv({ OPENGENI_STREAM_CONTROL_ENABLED: "true" }, () => getSettings())
         .streamControlEnabled,
     ).toBe(true);
-  });
-
-  test("agent op-stream transport defaults on and can be explicitly disabled", () => {
-    expect(withEnv({}, () => getSettings()).agentOpStreamEnabled).toBe(true);
-    expect(
-      withEnv({ OPENGENI_AGENT_OP_STREAM_ENABLED: "false" }, () => getSettings())
-        .agentOpStreamEnabled,
-    ).toBe(false);
   });
 
   test("embedded app-action changes stay off unless a deployment turns them on", () => {
@@ -1849,6 +1952,12 @@ describe("sandbox preparation profiles", () => {
       });
     }
     expect(FIRST_PARTY_MCP_SETUP_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
+    // Opengeni's own tools may run for minutes (a large file publish); the
+    // client must not give up on a call the API goes on to finish.
+    expect(settings.mcpServers.find((server) => server.id === "opengeni")).toMatchObject({
+      timeoutMs: FIRST_PARTY_MCP_CALL_TIMEOUT_MS,
+    });
+    expect(FIRST_PARTY_MCP_CALL_TIMEOUT_MS).toBeGreaterThan(60_000);
   });
 
   test("derives built-in document MCP URL from OPENGENI_MCP_URL", () => {
@@ -1993,6 +2102,34 @@ describe("sandbox preparation profiles", () => {
     expect(resolveFirstPartyDelegationSecret(explicit)).toBe("operator-secret");
   });
 
+  test("never uses the built-in local delegation secret behind the shared-key perimeter", async () => {
+    const { resolveFirstPartyDelegationSecret } = await import("../src/index");
+    const builtIn = resolveFirstPartyDelegationSecret(withEnv({}, () => getSettings()));
+    for (const environment of ["local", "test"]) {
+      const perimeter = withEnv(
+        {
+          OPENGENI_ENVIRONMENT: environment,
+          OPENGENI_AUTH_REQUIRED: "true",
+          OPENGENI_ACCESS_KEY: "local-shared-key",
+        },
+        () => getSettings(),
+      );
+      expect(perimeter.productAccessMode).toBe("local");
+      expect(resolveFirstPartyDelegationSecret(perimeter)).toBe("local-shared-key");
+      expect(resolveFirstPartyDelegationSecret(perimeter)).not.toBe(builtIn);
+      const explicit = withEnv(
+        {
+          OPENGENI_ENVIRONMENT: environment,
+          OPENGENI_AUTH_REQUIRED: "true",
+          OPENGENI_ACCESS_KEY: "local-shared-key",
+          OPENGENI_DELEGATION_SECRET: "operator-secret",
+        },
+        () => getSettings(),
+      );
+      expect(resolveFirstPartyDelegationSecret(explicit)).toBe("operator-secret");
+    }
+  });
+
   test("parses deployment first-party tool defaults and allowed ceiling", async () => {
     const { resolveFirstPartyMcpToolPolicy } = await import("../src/index");
     const settings = withEnv(
@@ -2006,6 +2143,14 @@ describe("sandbox preparation profiles", () => {
       default: ["session_get", "goal_update"],
       allowed: ["session_get", "goal_update", "goal_pause"],
     });
+  });
+
+  test("reports the PDF conversion step only when the deployment says it runs", () => {
+    expect(withEnv({}, () => getSettings()).artifactPdfConversionDeployed).toBe(false);
+    expect(
+      withEnv({ OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: "true" }, () => getSettings())
+        .artifactPdfConversionDeployed,
+    ).toBe(true);
   });
 
   test("offers editable-artifact export only when the materializer is deployed", async () => {
@@ -2049,6 +2194,22 @@ describe("sandbox preparation profiles", () => {
         () => getSettings(),
       ),
     ).toThrow("must be a subset");
+  });
+
+  test("a former first-party tool name counts as its current name in the ceiling", () => {
+    for (const [defaults, allowed] of [
+      ["session_get,app_data_query", "session_get,site_data_query"],
+      ["session_get,site_data_query", "session_get,app_data_query"],
+    ])
+      expect(() =>
+        withEnv(
+          {
+            OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS: defaults,
+            OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS: allowed,
+          },
+          () => getSettings(),
+        ),
+      ).not.toThrow();
   });
 
   test("does not duplicate a custom files MCP profile", () => {
@@ -2807,6 +2968,13 @@ describe("backend-gated sandbox required-credential validation", () => {
     expect(computeGatewayConfigured(settings)).toBe(true);
     expect(settings.computeVcpus).toBe(2);
     expect(settings.computeMemoryMib).toBe(4096);
+    expect(settings.computeDiskMib).toBeUndefined();
+    expect(
+      withEnv({ ...ready, OPENGENI_COMPUTE_DISK_MIB: "32768" }, () => getSettings()).computeDiskMib,
+    ).toBe(32_768);
+    expect(() =>
+      withEnv({ ...ready, OPENGENI_COMPUTE_DISK_MIB: "0" }, () => getSettings()),
+    ).toThrow();
     expect(() =>
       withEnv({ ...ready, OPENGENI_COMPUTE_LINK_URL: undefined }, () => getSettings()),
     ).toThrow("OPENGENI_COMPUTE_LINK_URL is required");
@@ -2888,6 +3056,28 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     );
     expect(settings.sandboxSnapshotTimeoutMs).toBe(60_000);
     expect(settings.sandboxDrainSnapshotTimeoutMs).toBe(30 * 60_000);
+  });
+
+  test("a drain's provider snapshot timeout is separate from, and never below, its wait", () => {
+    const defaults = getSettings();
+    expect(defaults.sandboxDrainProviderSnapshotTimeoutMs).toBe(600_000);
+    expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(defaults, 60_000)).toBe(600_000);
+    // Staging's 10-minute wait still leaves the provider room to finish late.
+    expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(defaults, 600_000)).toBe(1_200_000);
+    expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(defaults, 20 * 60_000)).toBe(40 * 60_000);
+    expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(defaults, 30 * 60_000)).toBe(
+      60 * 60_000 - 10_000,
+    );
+    const configured = withEnv(
+      { OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(20 * 60_000) },
+      () => getSettings(),
+    );
+    expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(configured, 60_000)).toBe(20 * 60_000);
+    expect(() =>
+      withEnv({ OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(60 * 60_000) }, () =>
+        getSettings(),
+      ),
+    ).toThrow();
   });
 
   test("an explicit drain budget must fit dispatch, capture, and handoff inside the wait ceiling", () => {
@@ -2977,6 +3167,223 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       () => getSettings(),
     );
     expect(settings.sandboxRotationLeadMs).toBe(290_001);
+  });
+
+  test("viewer-only idle drain defaults to 30 minutes and 0 disables it", () => {
+    const defaults = withEnv({}, () => getSettings());
+    expect(defaults.sandboxViewerIdleDrainMs).toBe(1_800_000);
+    const tuned = withEnv({ OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS: "600000" }, () => getSettings());
+    expect(tuned.sandboxViewerIdleDrainMs).toBe(600_000);
+    const off = withEnv({ OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS: "0" }, () => getSettings());
+    expect(off.sandboxViewerIdleDrainMs).toBe(0);
+  });
+
+  test("host-provisioned organizations have an unbounded embedded plan tier", () => {
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.embedded).toEqual({});
+    expect(
+      parseSandboxPlanLimitsJson('{"embedded":{"viewerOnlyBoxesPerOrganization":40}}').embedded,
+    ).toEqual({ viewerOnlyBoxesPerOrganization: 40 });
+  });
+
+  test("young Free self-serve organizations have a new plan tier with one viewer-only box", () => {
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.new).toEqual({
+      organizationsYoungerThanMs: 259_200_000,
+      viewerOnlyBoxesPerOrganization: 1,
+      viewerOnlyBoxesPerMember: 1,
+      ...unpaidBounds,
+    });
+    expect(
+      parseSandboxPlanLimitsJson('{"new":{"organizationsYoungerThanMs":3600000}}').new,
+    ).toEqual({ organizationsYoungerThanMs: 3_600_000 });
+  });
+
+  const unpaidBounds = {
+    runningBoxesPerOrganization: 2,
+    runningBoxesPerPerson: 2,
+    boxSecondsPerOrganizationPerDay: 43_200,
+    boxSecondsPerPersonPerDay: 43_200,
+    idleDrainAllHolders: true,
+    cardTrialBoxSeconds: 600,
+  };
+
+  test("unpaid tiers get 10 box-minutes for agent turns before the card gate asks for a card", () => {
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.free?.cardTrialBoxSeconds).toBe(600);
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.restricted?.cardTrialBoxSeconds).toBeUndefined();
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.pro?.cardTrialBoxSeconds).toBeUndefined();
+    expect(parseSandboxPlanLimitsJson('{"free":{"cardTrialBoxSeconds":0}}').free).toEqual({
+      cardTrialBoxSeconds: 0,
+    });
+    expect(() => parseSandboxPlanLimitsJson('{"free":{"cardTrialBoxSeconds":-1}}')).toThrow(
+      "non-negative integer",
+    );
+    // A paying customer has no card trial to spend.
+    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!).cardTrialBoxSeconds).toBe(
+      undefined,
+    );
+  });
+
+  test("unpaid tiers share two running boxes, two per person and 12 box-hours a day", () => {
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.free).toEqual({
+      viewerOnlyBoxesPerOrganization: 2,
+      viewerOnlyBoxesPerMember: 1,
+      ...unpaidBounds,
+    });
+    // An organization with no plan row yet (a new signup before enrollment)
+    // is bounded like Free, never unbounded and never closed.
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.none).toEqual({
+      viewerOnlyBoxesPerOrganization: 1,
+      viewerOnlyBoxesPerMember: 1,
+      ...unpaidBounds,
+    });
+  });
+
+  test("a plan-less organization is unpaid and bounded like Free only with subscription plans on", () => {
+    const plansOn = withEnv({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true" }, () => getSettings());
+    const plansOff = withEnv({}, () => getSettings());
+    expect(plansOff.subscriptionPlansEnabled).toBe(false);
+    // With plans on, a plan-less organization is waiting for Free enrollment.
+    expect(sandboxPlanLimits(plansOn).none).toEqual(DEFAULT_SANDBOX_PLAN_LIMITS.none);
+    expect(sandboxPlanTierUnpaid("none", { subscriptionPlansEnabled: true })).toBe(true);
+    expect(sandboxPlanTierUnpaid("none")).toBe(true);
+    expect(sandboxResourceClassForPlanTier("none", { subscriptionPlansEnabled: true })).toBe(
+      "unpaid",
+    );
+    expect(settingsForSandboxPlanTier(plansOn, "none").sandboxResourceClass).toBe("unpaid");
+    // Without plans no organization ever gets a plan row: `none` is every
+    // organization's ordinary tier, unbounded and on the standard ceilings.
+    const withoutPlans = sandboxPlanLimits(plansOff);
+    expect(Object.hasOwn(withoutPlans, "none")).toBe(false);
+    expect(withoutPlans).toEqual(
+      Object.fromEntries(
+        Object.entries(DEFAULT_SANDBOX_PLAN_LIMITS).filter(([tier]) => tier !== "none"),
+      ),
+    );
+    expect(sandboxPlanTierUnpaid("none", { subscriptionPlansEnabled: false })).toBe(false);
+    expect(sandboxResourceClassForPlanTier("none", { subscriptionPlansEnabled: false })).toBe(
+      "standard",
+    );
+    expect(settingsForSandboxPlanTier(plansOff, "none")).toBe(plansOff);
+    // Every other tier keeps its meaning either way, and an operator's own
+    // table still applies.
+    for (const subscriptionPlansEnabled of [true, false]) {
+      for (const tier of ["free", "new", "restricted"]) {
+        expect(sandboxPlanTierUnpaid(tier, { subscriptionPlansEnabled })).toBe(true);
+      }
+      for (const tier of ["pro", "max", "enterprise", "embedded", null]) {
+        expect(sandboxPlanTierUnpaid(tier, { subscriptionPlansEnabled })).toBe(false);
+      }
+    }
+    expect(
+      sandboxPlanLimits({
+        ...plansOff,
+        sandboxPlanLimitsJson: '{"none":{"runningBoxesPerOrganization":4}}',
+      }).none,
+    ).toEqual({ runningBoxesPerOrganization: 4 });
+  });
+
+  test("a held or denied organization that has not paid gets no sandbox at all", () => {
+    expect(DEFAULT_SANDBOX_PLAN_LIMITS.restricted).toMatchObject({
+      viewerOnlyBoxesPerOrganization: 0,
+      viewerOnlyBoxesPerMember: 0,
+      runningBoxesPerOrganization: 0,
+      runningBoxesPerPerson: 0,
+      boxSecondsPerOrganizationPerDay: 0,
+      boxSecondsPerPersonPerDay: 0,
+      idleDrainAllHolders: true,
+    });
+  });
+
+  test("paid and host-provisioned tiers get none of the unpaid bounds", () => {
+    for (const tier of ["pro", "max", "enterprise", "embedded"]) {
+      const limit = DEFAULT_SANDBOX_PLAN_LIMITS[tier] ?? {};
+      expect(limit.runningBoxesPerPerson).toBeUndefined();
+      expect(limit.boxSecondsPerOrganizationPerDay).toBeUndefined();
+      expect(limit.boxSecondsPerPersonPerDay).toBeUndefined();
+      expect(limit.idleDrainAllHolders).toBeUndefined();
+    }
+  });
+
+  test("plan limits JSON parses the new counts and the idle-drain flag", () => {
+    expect(
+      parseSandboxPlanLimitsJson(
+        '{"free":{"runningBoxesPerPerson":3,"boxSecondsPerOrganizationPerDay":3600,"boxSecondsPerPersonPerDay":7200,"idleDrainAllHolders":false}}',
+      ).free,
+    ).toEqual({
+      runningBoxesPerPerson: 3,
+      boxSecondsPerOrganizationPerDay: 3600,
+      boxSecondsPerPersonPerDay: 7200,
+      idleDrainAllHolders: false,
+    });
+    expect(() => parseSandboxPlanLimitsJson('{"free":{"idleDrainAllHolders":"yes"}}')).toThrow(
+      "must be a boolean",
+    );
+    expect(() => parseSandboxPlanLimitsJson('{"free":{"runningBoxesPerPerson":-1}}')).toThrow();
+  });
+
+  test("every Modal box gets CPU and memory ceilings by its organization's resource class", () => {
+    const settings = withEnv({}, () => getSettings());
+    expect(settings.sandboxResourceClass).toBe("standard");
+    expect(modalSandboxResourceBounds(settings)).toEqual({
+      cpu: 0.125,
+      cpuLimit: 16,
+      memoryMiB: 128,
+      memoryLimitMiB: 32_768,
+    });
+    for (const tier of ["free", "new", "none", "restricted"]) {
+      expect(sandboxResourceClassForPlanTier(tier)).toBe("unpaid");
+    }
+    for (const tier of ["pro", "max", "enterprise", "embedded", null, undefined]) {
+      expect(sandboxResourceClassForPlanTier(tier)).toBe("standard");
+    }
+    const unpaid = settingsForSandboxPlanTier(settings, "free");
+    expect(modalSandboxResourceBounds(unpaid)).toEqual({
+      cpu: 0.125,
+      cpuLimit: 2,
+      memoryMiB: 128,
+      memoryLimitMiB: 4096,
+    });
+    expect(settingsForSandboxPlanTier(settings, "pro")).toBe(settings);
+    // An unpaid-tier organization that bought credit keeps the paid ceilings
+    // and loses only the unpaid-only bounds, not its running-box limits.
+    expect(sandboxResourceClassForPlanTier("free", { paidHistory: true })).toBe("standard");
+    expect(settingsForSandboxPlanTier(settings, "free", { paidHistory: true })).toBe(settings);
+    const paidFree = paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!);
+    expect(paidFree).toEqual({
+      viewerOnlyBoxesPerOrganization: 2,
+      viewerOnlyBoxesPerMember: 1,
+      runningBoxesPerOrganization: 2,
+    });
+    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.pro!)).toBe(
+      DEFAULT_SANDBOX_PLAN_LIMITS.pro!,
+    );
+    // A reservation never exceeds its ceiling.
+    expect(
+      modalSandboxResourceBounds({ ...unpaid, modalSandboxCpu: 4, modalSandboxMemoryMiB: 8192 }),
+    ).toMatchObject({ cpu: 2, memoryMiB: 4096 });
+    expect(() => modalSandboxResourceBounds({ ...settings, modalSandboxCpuLimit: 0 })).toThrow(
+      "ceilings must be set",
+    );
+    expect(() =>
+      modalSandboxResourceBounds({ ...unpaid, modalUnpaidSandboxMemoryLimitMiB: 0 }),
+    ).toThrow("ceilings must be set");
+  });
+
+  test("unpaid outbound allowlists apply only to unpaid boxes and are off by default", () => {
+    const settings = withEnv(
+      {
+        OPENGENI_MODAL_UNPAID_OUTBOUND_CIDR_ALLOWLIST: "10.0.0.0/8, 192.168.0.0/16",
+        OPENGENI_MODAL_UNPAID_OUTBOUND_DOMAIN_ALLOWLIST: "github.com,registry.npmjs.org",
+      },
+      () => getSettings(),
+    );
+    expect(modalSandboxResourceBounds(settings).outboundCidrAllowlist).toBeUndefined();
+    expect(modalSandboxResourceBounds(settingsForSandboxPlanTier(settings, "free"))).toMatchObject({
+      outboundCidrAllowlist: ["10.0.0.0/8", "192.168.0.0/16"],
+      outboundDomainAllowlist: ["github.com", "registry.npmjs.org"],
+    });
+    expect(() =>
+      withEnv({ OPENGENI_MODAL_UNPAID_SANDBOX_CPU_LIMIT: "0" }, () => getSettings()),
+    ).toThrow();
   });
 
   test("idle command containment defaults to 30 minutes between idle grace and rotation lead", () => {

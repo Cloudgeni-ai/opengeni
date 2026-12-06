@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
 import { mountWithRealScheduling, registerDom } from "./render-hook";
 
 registerDom();
@@ -52,7 +53,7 @@ afterEach(() => {
 });
 
 /** A Connect backend whose attempt waits for sign-in until `finish()`. */
-function backend() {
+function backend(signInUrl = "https://login.example.com/authorize") {
   const definitionId = "microsoft-outlook-mail";
   let revision = 0;
   let current: Record<string, unknown> | null = null;
@@ -88,8 +89,7 @@ function backend() {
     ],
     accounts: async () => [],
     pending: async () => [],
-    begin: async () =>
-      attempt({ nextAction: { type: "authorize", url: "https://login.example.com/authorize" } }),
+    begin: async () => attempt({ nextAction: { type: "authorize", url: signInUrl } }),
     recover: async () => structuredClone(current),
     get: async () => structuredClone(current),
     advance: async () => structuredClone(current),
@@ -219,5 +219,134 @@ test("keyboard focus stays on the card once the account is connected", async () 
     );
   } finally {
     await view.unmount();
+  }
+});
+
+test("a setup left without its tools finishes when the card shows, and joins this chat", async () => {
+  const fake = backend();
+  const finishCalls: string[] = [];
+  const continued: unknown[] = [];
+  const updates: unknown[] = [];
+  const transport = fake.client.connectTransport() as Record<string, unknown>;
+  // The person signed in earlier and closed the app on "Finishing setup…";
+  // opening the chat finishes it on the server.
+  transport.finishUnfinished = async (workspaceId: string) => {
+    finishCalls.push(workspaceId);
+    fake.finish();
+    return [await (transport.get as () => Promise<unknown>)()];
+  };
+  const client = {
+    ...fake.client,
+    connectTransport: () => transport,
+    getSession: async () => ({
+      id: "session-1",
+      tools: [],
+      toolPolicy: { mode: "explicit" },
+      toolPolicyVersion: 1,
+      firstPartyMcpTools: [],
+    }),
+    updateSessionToolPolicy: async (...args: unknown[]) => {
+      updates.push(args);
+      return {};
+    },
+    continueAfterCapabilitySetup: async (...args: unknown[]) => {
+      continued.push(args);
+      return { outcome: "queued", updateId: "update-1" };
+    },
+  };
+  const view = mountWithRealScheduling(card(client));
+  try {
+    await waitFor(
+      () => text().includes("Your account is connected"),
+      "The card did not show the finished setup as connected",
+    );
+    expect(finishCalls).toEqual(["ws-1"]);
+    await waitFor(() => continued.length === 1, "The agent was not told to continue");
+    expect(updates).toHaveLength(1);
+    expect(button("Connect Outlook Mail")).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the card never waits for leftovers to finish", async () => {
+  const fake = backend();
+  const transport = fake.client.connectTransport() as Record<string, unknown>;
+  // The server is slow to finish someone's earlier setup (or never can).
+  transport.finishUnfinished = () => new Promise(() => {});
+  const view = mountWithRealScheduling(card({ ...fake.client, connectTransport: () => transport }));
+  try {
+    await waitFor(() => {
+      const connect = button("Connect Outlook Mail");
+      return connect !== undefined && !connect.disabled;
+    }, "The card waited for the server to finish an earlier setup");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a SharePoint setup card shows the SharePoint mark and name, not a letter", () => {
+  // Server markup: the test DOM cannot load the bundled file, which would show the fallback.
+  const html = renderToStaticMarkup(
+    <SessionIntegrationCapabilityCard
+      client={backend().client as never}
+      workspaceId="ws-1"
+      sessionId="session-1"
+      capabilityId="api:integration:microsoft-sharepoint"
+      name="SharePoint"
+      returnUrl="https://app.example.com/chat"
+    />,
+  );
+  expect(html).toMatch(
+    /class="og-session-capability-logo"[^>]*><img [^>]*src="[^"]*sharepoint[^"]*"/,
+  );
+  expect(html).toContain("Connect SharePoint");
+});
+
+test("a work sign-in the person gave up on offers IT approval help, here and in the next chat", async () => {
+  localStorage.clear();
+  const microsoft =
+    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=app-1" +
+    "&redirect_uri=https%3A%2F%2Fapi.example.com%2Fcallback&scope=offline_access%20Mail.ReadWrite";
+  const fake = backend(microsoft);
+  const first = mountWithRealScheduling(card(fake.client));
+  try {
+    await startSignIn();
+    // Microsoft's "Need admin approval" page: the person stops waiting.
+    button("Cancel")!.click();
+    await waitFor(
+      () => text().includes("Didn't get to finish signing in?"),
+      "Stopping on the provider's page offered no approval help",
+    );
+    expect(button("Copy message for IT")).toBeDefined();
+  } finally {
+    await first.unmount();
+  }
+  // Another chat later: the card checks the earlier attempt and explains
+  // before the person tries again.
+  const next = mountWithRealScheduling(card(fake.client));
+  try {
+    await waitFor(
+      () => text().includes("Didn't get to finish signing in?"),
+      "The next visit did not offer the approval help",
+    );
+    expect(button("Copy message for IT")).toBeDefined();
+    expect(button("Try signing in again")).toBeDefined();
+  } finally {
+    await next.unmount();
+  }
+  // Approved and connected from somewhere else: nothing left to explain.
+  fake.finish();
+  const after = mountWithRealScheduling(card(fake.client));
+  try {
+    await waitFor(
+      () => text().includes("Your account is connected"),
+      "The card did not show the connected account",
+    );
+    expect(text()).not.toContain("Didn't get to finish signing in?");
+    expect(localStorage.length).toBe(0);
+  } finally {
+    await after.unmount();
+    localStorage.clear();
   }
 });

@@ -9,13 +9,27 @@ import type { MeetingPrompt, MeetingPromptOutcome, MeetingPromptView, ShownPromp
 import { promptText } from "./index";
 import { MEETING_CARD_HTML, MEETING_CARD_MARGIN } from "./card-page";
 import { ENGLISH_MEETING_WORDS, type MeetingWords } from "./words";
+import {
+  FLOATING_PAGE_ANSWER_MS,
+  pageAnswer,
+  showOrRebuild,
+  warnFloatingWindow,
+  watchFloatingPage,
+  type FloatingWindowLog,
+} from "../floating-window";
 
 /** The window's width, with room for the card's shadow. */
 const WIDTH = 360 + MEETING_CARD_MARGIN * 2;
 const MIN_HEIGHT = 96;
 const MAX_HEIGHT = 320;
-/** How long a question to record stays up; hovering holds it. A question to stop stays. */
+/**
+ * How long a question to record, or the note that a call is being recorded,
+ * stays up; hovering holds it. A question to stop stays until it is
+ * answered, or the recording stops.
+ */
 export const MEETING_CARD_TIMEOUT_MS = 45_000;
+/** How often the card looks whether the pointer is on it, which holds it. */
+const POINTER_MS = 200;
 
 const ACTIONS = { act: "chosen", dismiss: "dismissed", expire: "expired" } as const;
 
@@ -51,20 +65,34 @@ export interface MeetingPromptCardOptions {
   icon?: () => string | null;
   /** How long a question to record stays up. */
   timeoutMs?: number;
+  /** Where the card's failures go. The console by default. */
+  log?: FloatingWindowLog;
+  /** How long the card's page has to load or answer before its window is built again. */
+  answerMs?: number;
+  /** How often the card looks whether the pointer is on it. */
+  pointerMs?: number;
 }
 
 export class MeetingPromptCard implements MeetingPromptView {
   private window: BrowserWindow | null = null;
   private loaded: Promise<void> | null = null;
-  private current: { token: number; done: (outcome: MeetingPromptOutcome) => void } | null = null;
+  private current: {
+    token: number;
+    prompt: MeetingPrompt;
+    done: (outcome: MeetingPromptOutcome) => void;
+  } | null = null;
+  /** Whether the window is on screen. */
+  private showing = false;
+  /** Looks, while a card shows, whether the pointer is on it. */
+  private pointer: ReturnType<typeof setInterval> | null = null;
   private tokens = 0;
 
   constructor(private readonly options: MeetingPromptCardOptions = {}) {}
 
   show(prompt: MeetingPrompt, done: (outcome: MeetingPromptOutcome) => void): ShownPrompt {
     const token = ++this.tokens;
-    this.current = { token, done };
-    void this.render(prompt, token).catch(() => undefined);
+    this.current = { token, prompt, done };
+    void this.render(prompt, token);
     return {
       close: () => {
         if (this.current?.token !== token) return;
@@ -76,6 +104,8 @@ export class MeetingPromptCard implements MeetingPromptView {
 
   destroy(): void {
     this.current = null;
+    this.showing = false;
+    this.stopPointer();
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
     this.window = null;
     this.loaded = null;
@@ -90,7 +120,34 @@ export class MeetingPromptCard implements MeetingPromptView {
   }
 
   private hide(): void {
+    this.showing = false;
+    this.stopPointer();
     if (this.window && !this.window.isDestroyed()) this.window.hide();
+  }
+
+  private log(message: string, error?: unknown): void {
+    (this.options.log ?? warnFloatingWindow)(message, error);
+  }
+
+  /** Throw the window away, so the next card shows in a fresh one. */
+  private discard(window: BrowserWindow): void {
+    if (this.window === window) {
+      this.window = null;
+      this.loaded = null;
+      this.showing = false;
+      this.stopPointer();
+    }
+    if (!window.isDestroyed()) window.destroy();
+  }
+
+  /** The page died or hung: build the card again, showing the question it showed. */
+  private lost(window: BrowserWindow, why: string): void {
+    if (this.window !== window) return;
+    const showing = this.showing;
+    this.discard(window);
+    this.log(`The meeting card's window was thrown away: ${why}`);
+    const current = this.current;
+    if (showing && current) void this.render(current.prompt, current.token);
   }
 
   private ensure(): BrowserWindow {
@@ -132,15 +189,23 @@ export class MeetingPromptCard implements MeetingPromptView {
     });
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
+    watchFloatingPage(window, (why) => this.lost(window, why));
     window.on("closed", () => {
       if (this.window !== window) return;
+      const showing = this.showing;
       this.window = null;
       this.loaded = null;
+      this.showing = false;
+      // Closed from outside while asking: the person closed the question.
+      const current = this.current;
+      if (showing && current) this.finish(current.token, "dismissed");
     });
     this.window = window;
     this.loaded = window.loadURL(
       `data:text/html;charset=utf-8,${encodeURIComponent(MEETING_CARD_HTML)}`,
     );
+    // A failed load is seen, and logged, by the render that waits for it.
+    this.loaded.catch(() => undefined);
     return window;
   }
 
@@ -149,22 +214,61 @@ export class MeetingPromptCard implements MeetingPromptView {
   }
 
   private async render(prompt: MeetingPrompt, token: number): Promise<void> {
-    const window = this.ensure();
-    await this.loaded;
-    if (this.current?.token !== token || window.isDestroyed()) return;
+    const shown: { window?: BrowserWindow } = {};
+    await showOrRebuild({
+      what: "The meeting card",
+      ensure: () => this.ensure(),
+      paint: async (window) => {
+        if (await this.paint(window, prompt, token)) shown.window = window;
+      },
+      discard: (window) => this.discard(window),
+      wanted: () => this.current?.token === token,
+      log: (message, error) => this.log(message, error),
+    });
+    if (!shown.window) return;
+    // Settles when a button is pressed or the time runs out, or with null when
+    // a newer question replaces this one. A page that dies meanwhile shows the
+    // question again in a fresh window, which answers instead.
+    const answer = cardAnswer(
+      await shown.window.webContents.executeJavaScript("answer()").catch(() => null),
+    );
+    if (answer) this.finish(answer.token, answer.outcome);
+  }
+
+  /** Put the question on the card and show it; false when it is no longer asked. */
+  private async paint(
+    window: BrowserWindow,
+    prompt: MeetingPrompt,
+    token: number,
+  ): Promise<boolean> {
+    const answerMs = this.options.answerMs ?? FLOATING_PAGE_ANSWER_MS;
+    await pageAnswer(this.loaded ?? Promise.resolve(), answerMs);
+    if (this.current?.token !== token) return false;
+    if (window.isDestroyed()) throw new Error("The window was destroyed while its page loaded");
     const words = this.words();
     const text = promptText(prompt, words);
     const state = {
       token,
-      title: words.title,
+      title:
+        prompt.kind === "join"
+          ? (words.reminderTitle ?? ENGLISH_MEETING_WORDS.reminderTitle)
+          : words.title,
       ...text,
       icon: this.options.icon?.() ?? null,
-      timeoutMs: prompt.kind === "record" ? (this.options.timeoutMs ?? MEETING_CARD_TIMEOUT_MS) : 0,
+      timeoutMs:
+        prompt.kind === "stop"
+          ? 0
+          : // A reminder stays until a few minutes after its meeting started.
+            prompt.kind === "join"
+            ? prompt.reminder.timeoutMs
+            : (this.options.timeoutMs ?? MEETING_CARD_TIMEOUT_MS),
     };
-    const measured = (await window.webContents.executeJavaScript(
-      `render(${JSON.stringify(state)})`,
+    const measured = (await pageAnswer(
+      window.webContents.executeJavaScript(`render(${JSON.stringify(state)})`),
+      answerMs,
     )) as unknown;
-    if (this.current?.token !== token || window.isDestroyed()) return;
+    if (this.current?.token !== token) return false;
+    if (window.isDestroyed()) throw new Error("The window was destroyed while its page rendered");
     const height = Math.min(
       MAX_HEIGHT,
       Math.max(MIN_HEIGHT, typeof measured === "number" ? measured : MIN_HEIGHT),
@@ -172,9 +276,48 @@ export class MeetingPromptCard implements MeetingPromptView {
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     window.setBounds(cardBounds(display.workArea, height));
     window.showInactive();
-    // Settles when a button is pressed or the time runs out, or with null when
-    // a newer question replaces this one.
-    const answer = cardAnswer(await window.webContents.executeJavaScript("answer()"));
-    if (answer) this.finish(answer.token, answer.outcome);
+    this.showing = true;
+    this.watchPointer(window, token);
+    return true;
+  }
+
+  /**
+   * Tell the page whether the pointer is on the card. The page's own mouse
+   * events can't say: a window shown again gets the pointer replayed where it
+   * last was, on the Not now pressed before. Where the system's cursor is
+   * only known from the app's own windows (Linux), it is stale the same way,
+   * so the card is held only while the pointer moves on it; the page lets go
+   * itself when the pointer leaves it (a replay only ever fakes arriving).
+   */
+  private watchPointer(window: BrowserWindow, token: number): void {
+    this.stopPointer();
+    let inside = false;
+    let last = screen.getCursorScreenPoint();
+    const look = () => {
+      if (this.current?.token !== token || this.window !== window || window.isDestroyed()) {
+        this.stopPointer();
+        return;
+      }
+      const point = screen.getCursorScreenPoint();
+      const moved = point.x !== last.x || point.y !== last.y;
+      last = point;
+      const bounds = window.getBounds();
+      const on =
+        point.x >= bounds.x &&
+        point.x < bounds.x + bounds.width &&
+        point.y >= bounds.y &&
+        point.y < bounds.y + bounds.height;
+      // Moving on the card holds it (again, if the page let go); leaving lets go.
+      if (on ? !moved : !inside) return;
+      inside = on;
+      window.webContents.executeJavaScript(`hold(${on})`).catch(() => undefined);
+    };
+    this.pointer = setInterval(look, this.options.pointerMs ?? POINTER_MS);
+    this.pointer.unref?.();
+  }
+
+  private stopPointer(): void {
+    if (this.pointer) clearInterval(this.pointer);
+    this.pointer = null;
   }
 }

@@ -1,6 +1,22 @@
 import { assertGoogleConnectorSetupEnabled } from "./google-connector-availability";
 import { sql } from "drizzle-orm";
 import { safeReturnPath } from "./oauth-return-path";
+import { buildConnectionTokenResolver, transitionConnectionState } from "@opengeni/db";
+import { reverifyLoginsBlockingNewAccount } from "./oauth-account-reverify";
+import {
+  builtInIntegrationDuplicatedByEndpoint,
+  builtInIntegrationTurnedOffMessage,
+  carryConnectorToolChoices,
+} from "@opengeni/core";
+import { OrganizationIntegrationDeniedError, oauthSignInToFinishPath } from "@opengeni/contracts";
+import {
+  OAUTH_BROWSER_MISMATCH_MESSAGE,
+  oauthCallbackBrowserAccepted,
+  oauthCallbackNeedsSignIn,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
 import { assertOrganizationIntegrationAllowed, stableJson } from "@opengeni/contracts";
 import {
   withOrganizationIntegrationAcquisition,
@@ -22,6 +38,7 @@ import {
   legacyMcpClientError,
   listOwnConnectionMetadata,
   requireEnvironmentEncryption,
+  turnOnOwnLoginHere,
   withMcpStreamableHttpClient,
   type McpStreamableHttpClient,
 } from "@opengeni/core";
@@ -37,6 +54,7 @@ import {
   encryptEnvironmentValue,
   getConnectionMetadata,
   getGlobalCatalogOAuthProfile,
+  isConnectionAccountIdentityConflict,
   listConnectionsMetadata,
   loadIntegrationOAuthClient,
   loadIntegrationOAuthPendingState,
@@ -49,6 +67,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { createSignedState, inspectSignedState, readSignedState } from "@opengeni/github";
+import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import {
   DestinationPolicyError,
   McpOAuthDiscoveryError,
@@ -58,6 +77,7 @@ import {
   parseMcpOAuthChallenge,
   pinnedFetch,
   readResponseJsonBounded,
+  readResponseTextBounded,
   resolveMcpOAuthDiscovery,
   validateHttpUrl,
   type McpAuthorizationServerMetadata,
@@ -88,6 +108,12 @@ import {
   builtInOAuthProfileByKey,
   accountIdentityKeysFor,
   accountIdentityVerifierFor,
+  accountMcpUrlGroup,
+  GOOGLE_JWKS_URL,
+  GOOGLE_ID_TOKEN_ISSUERS,
+  GOOGLE_TOKENINFO_URL,
+  googleSubjectFromClaims,
+  stableAccountSubjectKeyFor,
   assertAuthorizationServerNotReserved,
   assertAuthorizationServerPins,
   builtInOAuthProfileFor,
@@ -95,12 +121,30 @@ import {
   defaultOwnershipFor,
   deploymentManagedClientFor,
   oauthProfileFromCatalog,
+  type AccountIdentityContext,
   type AccountIdentityVerifier,
   type OAuthProviderProfile,
   type PinnableAuthorizationServer,
 } from "./oauth-profiles";
 import { canonicalProviderDomain } from "./provider-domain";
-import { decideOAuthAccountConnection, oauthAccountFailureMessage } from "./oauth-account-identity";
+import { nangoIntegrationForConnectTarget, startNangoConnect } from "./nango-connect";
+import { finishCapabilityAfterConnect } from "./connect-capability-finish";
+import { microsoftAuthorizationNotGranted } from "./microsoft-admin-consent";
+import {
+  KNOWN_OAUTH_PROVIDER_ERRORS,
+  microsoftAdminConsentUrl,
+  oauthProviderError,
+  oauthProviderRefusal,
+  type OAuthProviderError,
+  type OAuthProviderRefusal,
+} from "@opengeni/contracts/connect";
+import {
+  ACCOUNT_FAILURES,
+  decideOAuthAccountConnection,
+  oauthAccountIdentityKey,
+  oauthAccountFailureMessage,
+  type AccountFailure,
+} from "./oauth-account-identity";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
 export const oauthStateTtlMs = 10 * 60 * 1000;
@@ -139,12 +183,18 @@ export function workspaceIntegrationsPathForUntrusted(candidate: unknown): strin
  * tampered, or signed with another secret returns to
  * {@link INTEGRATIONS_FALLBACK_PATH}. Display routing only: nothing here
  * authorizes, resumes, or replays the callback.
+ *
+ * A provider that refuses authorization may redirect with only `error` and
+ * no `state` (Fiken does when the user is not approved for the app). That
+ * callback failed at the provider, not because the link was stale, so the
+ * provider's refusal is reported instead of a state reason.
  */
 export function oauthStateFailureReturn(
   settings: Settings,
   rawState: string | undefined,
-  nowMs = Date.now(),
-): { returnPath: string; reason: "state_expired" | "state_invalid" } {
+  options: { providerError?: string | undefined; nowMs?: number } = {},
+): { returnPath: string; reason: OAuthStateFailureReason } {
+  const nowMs = options.nowMs ?? Date.now();
   let payload: ReturnType<typeof inspectSignedState> = null;
   try {
     payload = rawState
@@ -153,15 +203,25 @@ export function oauthStateFailureReturn(
   } catch {
     payload = null;
   }
+  const providerError = options.providerError?.trim();
   return {
     returnPath:
       workspaceIntegrationsPathForUntrusted(payload?.workspaceId) ?? INTEGRATIONS_FALLBACK_PATH,
-    reason:
-      payload !== null && nowMs - payload.iat * 1000 > oauthStateTtlMs
+    reason: providerError
+      ? providerError === "access_denied"
+        ? "provider_denied"
+        : "provider_error"
+      : payload !== null && nowMs - payload.iat * 1000 > oauthStateTtlMs
         ? "state_expired"
         : "state_invalid",
   };
 }
+
+export type OAuthStateFailureReason =
+  | "state_expired"
+  | "state_invalid"
+  | "provider_denied"
+  | "provider_error";
 export {
   OFFICIAL_GMAIL_MCP_SCOPES,
   OFFICIAL_GMAIL_MCP_URL,
@@ -175,6 +235,8 @@ type OAuthClientDeps = {
   observability?: Observability | undefined;
   oauthStartDeadlineMs?: number | undefined;
   oauthCallbackDeadlineMs?: number | undefined;
+  /** Stores a custom server's logo when the callback turns it on. */
+  mcpServerLogoStorage?: Parameters<typeof finishCapabilityAfterConnect>[0]["mcpServerLogoStorage"];
 };
 
 export type OAuthStartContext = {
@@ -191,6 +253,8 @@ export type OAuthStartContext = {
    * the live authenticated principal, never inferred here.
    */
   personalOwnershipAllowed: boolean;
+  /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+  browserBinding: OAuthStateBrowserBinding;
   requestUrl: string;
   payload: OAuthStartRequest;
 };
@@ -217,6 +281,8 @@ type OAuthClientRegistration = {
 type OAuthStatePayload = {
   integrationKey?: "gmail" | "google-drive" | "google-calendar" | "slack-personal";
   connectAttemptId?: string;
+  /** The catalog capability the callback turns on (connect-capability-finish.ts). */
+  capabilityId?: string;
   externalContinuation?: ExternalActorContinuation;
   returnUrl?: string;
   accountId: string;
@@ -225,11 +291,19 @@ type OAuthStatePayload = {
   ownership: ConnectionOwnership;
   /** Signed proof that a live managed human authorized personal ownership. */
   personalOwnerVerified: boolean;
+  /** Absent only on states minted before browser binding. */
+  browserProof?: OAuthStateBrowserBinding["browserProof"];
+  browserBinding?: string;
   providerDomain: string;
   mcpUrl: string;
   resource: string;
   requestedScopes: string[];
   authorizeScopes: string[];
+  /**
+   * Added access this sign-in asked for that the account didn't hold yet (a
+   * step-up). Only these must be granted; a plain reconnect may narrow.
+   */
+  stepUpScopes?: string[];
   encryptedPkceVerifier: string;
   clientId: string;
   tokenEndpoint: string;
@@ -239,6 +313,12 @@ type OAuthStatePayload = {
   discoveryMetadataSha256?: string;
   protectedResourceMetadataUrl?: string;
   authorizationServerMetadataUrl?: string;
+  /** OpenID Connect endpoints the authorization server advertised, for the
+   * generic account identity. Absent on older states and non-OIDC servers. */
+  oidcUserinfoEndpoint?: string;
+  oidcJwksUri?: string;
+  /** Sent with an OpenID Connect request; a returned id_token must carry it. */
+  oidcNonce?: string;
   clientRegistrationMethod: OAuthClientRegistration["method"];
   tokenEndpointAuthMethod: OAuthClientRegistration["tokenEndpointAuthMethod"];
   resourceParameterSupported: boolean;
@@ -264,6 +344,7 @@ type OAuthCallbackStage =
   | "client_lookup"
   | "token_exchange"
   | "tools_list"
+  | "reverify"
   | "persist";
 
 export const OAUTH_START_DEADLINE_MS = 15_000;
@@ -293,6 +374,25 @@ class OAuthMetadataUpstreamError extends Error {
   constructor(readonly upstreamStatus: number) {
     super(`OAuth metadata endpoint returned HTTP ${upstreamStatus}`);
     this.name = "OAuthMetadataUpstreamError";
+  }
+}
+
+/**
+ * The provider refused a setup request with an OAuth error. Carries the
+ * provider's bounded `error` and `error_description` and their plain meaning,
+ * so the connect dialog can say why instead of a generic failure.
+ */
+export class OAuthProviderRefusalError extends HTTPException {
+  constructor(
+    message: string,
+    readonly providerError: OAuthProviderError | null,
+    readonly refusal: OAuthProviderRefusal | null,
+    // 422 for a refusal; 502 or 429 when the provider failed or is busy, so
+    // the error says a retry may help.
+    status: 422 | 429 | 502 = 422,
+  ) {
+    super(status, { message });
+    this.name = "OAuthProviderRefusalError";
   }
 }
 
@@ -422,41 +522,6 @@ export async function claimOAuthAcquisition(
   );
 }
 
-type IntegrationSourceSelection = Record<string, unknown> & {
-  id: string;
-  syncEnabled: boolean;
-  readPolicy: "allow" | "ask" | "block";
-};
-
-/** Compare server-bound selections, not provider classification. Removing a
- * source, disabling sync, or narrowing its read permission acquires no authority.
- * Generation/timestamp bookkeeping does not turn an unchanged save into setup. */
-export function integrationSourceSelectionRequiresAcquisition(
-  previous: readonly IntegrationSourceSelection[],
-  requested: readonly IntegrationSourceSelection[],
-): boolean {
-  const rank = { block: 0, ask: 1, allow: 2 };
-  const config = (source: IntegrationSourceSelection) => {
-    const {
-      selectedAt: _selectedAt,
-      configGeneration: _generation,
-      syncEnabled: _enabled,
-      readPolicy: _readPolicy,
-      ...binding
-    } = source;
-    return stableJson(binding);
-  };
-  return requested.some((source) => {
-    const existing = previous.find((candidate) => candidate.id === source.id);
-    return (
-      !existing ||
-      (!existing.syncEnabled && source.syncEnabled) ||
-      rank[source.readPolicy] > rank[existing.readPolicy] ||
-      config(existing) !== config(source)
-    );
-  });
-}
-
 export async function finishOAuthAcquisition(
   db: Database,
   scope: Parameters<typeof finishConnectOperation>[1],
@@ -474,11 +539,38 @@ export async function finishOAuthAcquisition(
   );
 }
 
+/**
+ * Refuses a custom sign-in to a built-in integration's own endpoint (Gmail's,
+ * for example) while the organization turned that built-in off, with the same
+ * message the capability catalog gives. Every other endpoint is unaffected.
+ * Exported for tests.
+ */
+export async function assertDuplicatedBuiltInIntegrationAllowed(
+  db: Database,
+  scope: Parameters<typeof withOrganizationIntegrationAcquisition>[1],
+  mcpUrl: string | null | undefined,
+  integrationKey: string | null | undefined,
+  acquire: typeof withOrganizationIntegrationAcquisition = withOrganizationIntegrationAcquisition,
+): Promise<void> {
+  const duplicated = builtInIntegrationDuplicatedByEndpoint(mcpUrl, integrationKey);
+  if (!duplicated) return;
+  try {
+    await acquire(db, scope, [duplicated.key], async () => {});
+  } catch (error) {
+    if (!(error instanceof OrganizationIntegrationDeniedError)) throw error;
+    throw new HTTPException(403, { message: builtInIntegrationTurnedOffMessage(duplicated.label) });
+  }
+}
+
 export async function startMcpOAuth(
   deps: OAuthClientDeps,
   context: OAuthStartContext,
 ): Promise<OAuthStartResponse> {
   const startTarget = canonicalMcpResource(context.payload.mcpUrl ?? context.payload.resource);
+  // The integration backend switch: a Nango-backed integration signs in
+  // through Nango Connect on the same card (docs/nango.md).
+  const nangoIntegration = await nangoIntegrationForConnectTarget(deps, startTarget);
+  if (nangoIntegration) return await startNangoConnect(deps, context, nangoIntegration);
   if (
     context.integrationKey === "google-drive" &&
     (startTarget !== OFFICIAL_DRIVE_MCP_URL || context.payload.ownership !== "personal")
@@ -490,6 +582,12 @@ export async function startMcpOAuth(
   assertGoogleMcpSetupEnabled(
     deps.settings,
     builtInOAuthProfileFor({ mcpUrl: startTarget }) ?? DEFAULT_OAUTH_PROFILE,
+  );
+  await assertDuplicatedBuiltInIntegrationAllowed(
+    deps.db,
+    context,
+    startTarget,
+    context.integrationKey,
   );
   await withOrganizationIntegrationAcquisition(
     deps.db,
@@ -548,9 +646,36 @@ async function startMcpOAuthWithinDeadline(
     throw new HTTPException(403, { message: "external OAuth actor mismatch" });
   const mcpUrl = canonicalMcpResource(context.payload.mcpUrl ?? context.payload.resource);
   const urlProfile = builtInOAuthProfileFor({ mcpUrl });
+  // Reconnect names its exact account. Read it first: its own provider domain,
+  // not the caller's hint, decides which account is signed in to again.
+  const reconnecting = Boolean(context.payload.connectionId) && context.payload.newAccount !== true;
+  const reconnectRow = reconnecting
+    ? await deadline.run("connection_lookup", async () =>
+        getConnectionMetadata(
+          db,
+          context.workspaceId,
+          context.payload.connectionId!,
+          context.subjectId,
+        ),
+      )
+    : null;
+  const existing = mcpOAuthReconnectConnection(reconnectRow, {
+    mcpUrl,
+    subjectId: context.subjectId,
+    requestedOwnership: context.payload.ownership,
+    profileProviderDomain: urlProfile?.canonicalProviderDomain,
+  });
+  if (context.payload.connectionId && !existing) {
+    throw new HTTPException(404, { message: "connection not found" });
+  }
+  // A per-customer endpoint profile names each environment by its own host.
   const providerDomain =
     urlProfile?.canonicalProviderDomain ??
-    canonicalProviderDomain(context.payload.providerDomain ?? new URL(mcpUrl).hostname);
+    existing?.providerDomain ??
+    canonicalProviderDomain(
+      (urlProfile?.match.mcpUrl ? undefined : context.payload.providerDomain) ??
+        new URL(mcpUrl).hostname,
+    );
   const builtInProfile = urlProfile ?? builtInOAuthProfileFor({ mcpUrl, providerDomain });
   const profile =
     builtInProfile ??
@@ -574,20 +699,6 @@ async function startMcpOAuthWithinDeadline(
   const baseUrl = integrationBaseUrl(settings.publicBaseUrl, context.requestUrl);
   const redirectUri = `${baseUrl}/v1/integrations/oauth/callback`;
   const metadataUrl = `${baseUrl}/v1/integrations/oauth/client-metadata.json`;
-  const existing = await deadline.run("connection_lookup", async () =>
-    existingOAuthConnectionForStart(db, {
-      workspaceId: context.workspaceId,
-      subjectId: context.subjectId,
-      providerDomain,
-      mcpUrl,
-      connectionId: context.payload.connectionId,
-      newAccount: context.payload.newAccount === true,
-      requestedOwnership: context.payload.ownership,
-    }),
-  );
-  if (context.payload.connectionId && !existing) {
-    throw new HTTPException(404, { message: "connection not found" });
-  }
   const ownership = existing
     ? ownershipForConnection(existing.subjectId, context.subjectId)
     : requestedOwnership;
@@ -601,20 +712,41 @@ async function startMcpOAuthWithinDeadline(
 
   const discovery = profile.providerOAuthDiscovery
     ? await discoverProviderOAuth(mcpUrl, settings, deadline, profile)
-    : await discoverMcpOAuth(mcpUrl, settings, deadline);
+    : profile.fixedAuthorizationServer
+      ? await discoverFixedAuthorizationServerOAuth(mcpUrl, settings, deadline, profile)
+      : await discoverMcpOAuth(mcpUrl, settings, deadline);
   assertDiscoveredAuthorizationServer(settings, discovery.as, profile, providerDomain);
   const resourceParameterSupported =
     discovery.mode === "rfc9728_protected_resource" && profile.sendResourceParameter;
   const resource = discovery.resource;
   const verifier = randomPkceVerifier();
+  // Generic OpenID Connect identity: only where nothing else identifies the
+  // account and the authorization server itself advertises OpenID Connect.
+  const oidc =
+    profile.requestedScopes || profileIdentifiesAccounts(profile, mcpUrl)
+      ? null
+      : await advertisedOidc(discovery.as, settings, deadline.signal);
   // A profile's exact scope override wins outright: the reviewed connector
-  // never lets a caller widen the capability contract.
-  const authorizeScopes = chooseProfileAuthorizeScopes(profile, {
+  // never lets a caller widen the capability contract. An incremental profile
+  // adds access only when reconnecting an existing account.
+  const baseScopes = chooseProfileAuthorizeScopes(profile, {
     requested: context.payload.requestedScopes,
     challenged: discovery.challenge.scope,
     supported: discovery.prm.scopesSupported,
     authorizationServerScopesSupported: stringArray(discovery.as.raw.scopes_supported),
+    ...(existing ? { reconnectGrantedScopes: existing.grantedScopes } : {}),
   });
+  // Asking for "openid" (and "email") lets the server name the account. An empty
+  // scope request is left alone: on some servers it means every default scope.
+  // A service with a stable account ID asks for "openid" so its token reports
+  // that ID (see stableAccountSubjectKeyFor).
+  const authorizeScopes =
+    oidc && baseScopes.length
+      ? uniqueStrings([...baseScopes, ...oidc.scopes])
+      : stableAccountSubjectKeyFor(mcpUrl) && baseScopes.length
+        ? uniqueStrings([...baseScopes, "openid"])
+        : baseScopes;
+  const oidcNonce = authorizeScopes.includes("openid") && oidc ? randomPkceVerifier() : undefined;
   const client = await deadline.run("client_registration", (signal) =>
     registerOAuthClient(
       db,
@@ -651,6 +783,7 @@ async function startMcpOAuthWithinDeadline(
     // principal of its own and enforces exactly this decision.
     ...connectOwnerStateFields(context, context.personalOwnershipAllowed),
     ownership,
+    ...context.browserBinding,
     ...(externalContinuation
       ? {
           encryptedExternalContinuation: encryptEnvironmentValue(
@@ -667,6 +800,7 @@ async function startMcpOAuthWithinDeadline(
       ? [...profile.requestedScopes]
       : uniqueStrings(context.payload.requestedScopes ?? []),
     authorizeScopes,
+    ...stepUpScopesFor(context.payload.requestedScopes, existing?.grantedScopes, authorizeScopes),
     encryptedPkceVerifier: encryptEnvironmentValue(key, verifier),
     clientId: client.clientId,
     tokenEndpoint: discovery.as.tokenEndpoint,
@@ -680,6 +814,17 @@ async function startMcpOAuthWithinDeadline(
         }
       : {}),
     authorizationServerMetadataUrl: discovery.provenance.authorizationServerMetadataUrl,
+    // A fixed authorization server's access token is for the resource, not
+    // the identity provider's userinfo endpoint: identity comes from the
+    // signed id_token alone.
+    ...(oidc?.endpoints
+      ? profile.fixedAuthorizationServer
+        ? oidc.endpoints.oidcJwksUri
+          ? { oidcJwksUri: oidc.endpoints.oidcJwksUri }
+          : {}
+        : oidc.endpoints
+      : {}),
+    ...(oidcNonce ? { oidcNonce } : {}),
     clientRegistrationMethod: client.method,
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
     resourceParameterSupported,
@@ -689,6 +834,15 @@ async function startMcpOAuthWithinDeadline(
         }
       : {}),
     returnPath,
+    // Only a person's own sign-in (a browser-proven start) names a capability
+    // for the callback to turn on: the callback acts with that person's grant,
+    // which a narrower token or API key that started it never held.
+    ...(context.payload.capabilityId &&
+    context.browserBinding.browserProof !== "none" &&
+    !externalContinuation &&
+    !context.connectAttemptId
+      ? { capabilityId: context.payload.capabilityId }
+      : {}),
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
   });
   const expiresAt = new Date(Date.now() + oauthStateTtlMs);
@@ -713,6 +867,7 @@ async function startMcpOAuthWithinDeadline(
       expiresAt,
     }),
   );
+  const extraAuthorizeParams = authorizeParamsFor(profile, existing?.metadata);
   const authorizationUrl = buildAuthorizationUrl({
     endpoint: discovery.as.authorizationEndpoint,
     settings,
@@ -723,13 +878,42 @@ async function startMcpOAuthWithinDeadline(
     verifier,
     scopes: authorizeScopes,
     resourceParameterSupported,
-    ...(profile.extraAuthorizeParams ? { extraParams: profile.extraAuthorizeParams } : {}),
+    ...(extraAuthorizeParams || oidcNonce
+      ? {
+          extraParams: {
+            ...extraAuthorizeParams,
+            ...(oidcNonce ? { nonce: oidcNonce } : {}),
+          },
+        }
+      : {}),
   });
   return OAuthStartResponse.parse({
     state,
     authorizationUrl,
     expiresAt: expiresAt.toISOString(),
   });
+}
+
+/**
+ * The profile's authorize parameters. Reconnecting an account whose verified
+ * email the profile names signs in exactly that account: `login_hint` with
+ * the profile's reconnect prompt, so the provider does not pick another
+ * account the browser is signed in to. Exported for tests.
+ */
+export function authorizeParamsFor(
+  profile: Pick<OAuthProviderProfile, "extraAuthorizeParams" | "reconnectLoginHint">,
+  reconnecting: Readonly<Record<string, unknown>> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const hint = profile.reconnectLoginHint;
+  const email = hint && reconnecting ? reconnecting[hint.metadataKey] : undefined;
+  const accountId =
+    hint?.accountIdKey && reconnecting ? reconnecting[hint.accountIdKey] : undefined;
+  if (hint && typeof accountId === "string" && /^[\w.-]{1,255}$/u.test(accountId))
+    return { ...profile.extraAuthorizeParams, prompt: hint.prompt, login_hint: accountId };
+  if (!hint || typeof email !== "string" || !/^[^\s@]+@[^\s@]+$/u.test(email)) {
+    return profile.extraAuthorizeParams;
+  }
+  return { ...profile.extraAuthorizeParams, prompt: hint.prompt, login_hint: email };
 }
 
 function assertGoogleMcpSetupEnabled(settings: Settings, profile: OAuthProviderProfile): void {
@@ -820,6 +1004,10 @@ export async function completeMcpOAuthCallback(
     state?: string | undefined;
     /** The provider's `error` parameter, for example `access_denied` on Cancel. */
     error?: string | undefined;
+    /** Read only for recognized provider error codes; never echoed. */
+    errorDescription?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
 ): Promise<OAuthCallbackResult> {
@@ -839,6 +1027,8 @@ async function completeMcpOAuthCallbackWithinDeadline(
     code?: string | undefined;
     state?: string | undefined;
     error?: string | undefined;
+    errorDescription?: string | undefined;
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
   deadline: OAuthCallbackDeadline,
@@ -863,13 +1053,27 @@ async function completeMcpOAuthCallbackWithinDeadline(
     return {
       redirectTo: callbackReturnPath(INTEGRATIONS_FALLBACK_PATH, "error", {
         stage: error.stage,
-        reason: error.reason,
+        // A provider refusal can arrive without state; report the refusal.
+        reason: oauthStateFailureReturn(settings, undefined, { providerError: input.error }).reason,
       }),
     };
   }
   try {
     state = await resolveMcpOAuthState(db, settings, input.state, deadline);
     integrationKey = state.integrationKey ?? "custom:mcp";
+    // Before any attempt is claimed: a consent finished in someone else's
+    // browser leaves the starter's attempt untouched (CASA 3.2.2).
+    if (!oauthCallbackBrowserAccepted(state, input.browser)) {
+      // Started in the app and returned to a browser signed in to no one: the
+      // browser signs in and this callback runs again, as that person.
+      if (input.code && !input.error && oauthCallbackNeedsSignIn(state, input.browser))
+        return { redirectTo: oauthSignInToFinishPath(input.requestUrl) };
+      throw new OAuthCallbackStageError(
+        "state_verify",
+        "browser_mismatch",
+        new HTTPException(403, { message: OAUTH_BROWSER_MISMATCH_MESSAGE }),
+      );
+    }
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(db, state, state.connectAttemptId);
       // Dedicated Google setup shares this callback. Bind each trusted provider
@@ -940,6 +1144,20 @@ async function completeMcpOAuthCallbackWithinDeadline(
       // clicks Cancel) instead of a code. Report that as a refusal, not as an
       // expired attempt, and never echo the provider's own text.
       const cancelled = input.error === "access_denied";
+      // A refusal the connect dialog can explain keeps the provider's code;
+      // anything else stays the generic `provider_denied`.
+      const providerRefused = input.error ? oauthProviderError({ error: input.error }) : null;
+      const explainedCode =
+        providerRefused && !cancelled && KNOWN_OAUTH_PROVIDER_ERRORS.has(providerRefused.error)
+          ? providerRefused.error
+          : null;
+      const microsoft = input.error
+        ? microsoftAuthorizationFailure(settings, state, {
+            error: input.error,
+            description: input.errorDescription,
+            requestUrl: input.requestUrl,
+          })
+        : null;
       if (connectOperation) {
         await finishConnectOperation(db, state, {
           ...connectOperation,
@@ -948,11 +1166,13 @@ async function completeMcpOAuthCallbackWithinDeadline(
           commit: async (_tx, current) => ({
             ...current,
             revision: current.revision + 1,
-            state: cancelled ? "cancelled" : "failed",
+            state: microsoft?.state ?? (cancelled ? "cancelled" : "failed"),
             nextAction: { type: "none" },
-            error: {
-              code: input.error ? "provider_denied" : "missing_code",
-              message: "Authorization was not completed. Start a new connection attempt.",
+            error: microsoft?.error ?? {
+              code: explainedCode ?? (input.error ? "provider_denied" : "missing_code"),
+              message: explainedCode
+                ? `The provider refused the sign-in (${explainedCode}). Start a new connection attempt.`
+                : "Authorization was not completed. Start a new connection attempt.",
               retryable: false,
             },
           }),
@@ -962,10 +1182,19 @@ async function completeMcpOAuthCallbackWithinDeadline(
         state,
         "error",
         input.error
-          ? { stage: "authorize", reason: cancelled ? "access_denied" : "provider_error" }
+          ? {
+              stage: "authorize",
+              reason:
+                microsoft?.error.code === "admin_consent_required"
+                  ? "admin_consent_required"
+                  : cancelled
+                    ? "access_denied"
+                    : "provider_error",
+            }
           : { stage: "state_verify", reason: "missing_code" },
       );
     }
+    await assertDuplicatedBuiltInIntegrationAllowed(db, state, state.mcpUrl, integrationKey);
     await withOrganizationIntegrationAcquisition(db, state, [integrationKey], async () => {});
     const consumed = await runCallbackDatabaseStage(
       deadline,
@@ -997,7 +1226,9 @@ async function completeMcpOAuthCallbackWithinDeadline(
     if (!state) {
       // The state itself could not be resolved, so it carries no return path.
       // An authentic but aged state still names its workspace and "expired".
-      const failure = oauthStateFailureReturn(settings, input.state);
+      const failure = oauthStateFailureReturn(settings, input.state, {
+        providerError: input.error,
+      });
       return {
         redirectTo: callbackReturnPath(failure.returnPath, "error", {
           stage: staged.stage,
@@ -1069,11 +1300,13 @@ async function completeMcpOAuthCallbackWithinDeadline(
         new Error("Google did not grant offline access. Start a new connector connection attempt."),
       );
     }
-    const scopes = grantedScopes(token.scopeText, state.authorizeScopes, profile);
-    if (
-      profile?.fullRequestedScopesRequired &&
-      profile.requestedScopes?.some((scope) => !scopes.includes(scope))
-    ) {
+    // "openid" is asked for only so Google names the account (see
+    // stableAccountSubjectKeyFor); it is not access, so it never counts as a
+    // grant: logins saved before it was asked for still cover a new sign-in.
+    const scopes = grantedScopes(token.scopeText, state.authorizeScopes, profile).filter(
+      (scope) => !(scope === "openid" && stableAccountSubjectKeyFor(state.mcpUrl)),
+    );
+    if (profile && missingRequiredScopes(profile, state.stepUpScopes ?? [], scopes).length > 0) {
       throw new OAuthCallbackStageError(
         "token_exchange",
         "insufficient_scope",
@@ -1086,7 +1319,18 @@ async function completeMcpOAuthCallbackWithinDeadline(
       state,
       token,
       deadline,
+      scopes,
     );
+    const stableAccount: Record<string, string> = verification.providerIdentity
+      ? await stableAccountIdentity(
+          observability,
+          settings,
+          state,
+          token,
+          client.clientId,
+          deadline,
+        )
+      : {};
     const credential = credentialBundle(token, state, client);
     const metadata = {
       resource: state.resource,
@@ -1109,24 +1353,87 @@ async function completeMcpOAuthCallbackWithinDeadline(
           : {}),
       },
       mcpToolsVerification: verification.metadata,
+      ...(verification.identityMethod
+        ? { accountIdentityMethod: verification.identityMethod }
+        : {}),
       ...(verification.providerIdentity ?? {}),
+      ...stableAccount,
       ...(verification.tools ? { mcpTools: verification.tools } : {}),
     };
     const credentialEncrypted = encryptEnvironmentValue(key, JSON.stringify(credential));
+    // A new account is refused while an earlier login of this service was
+    // never confirmed; check those logins again first, so persisting decides
+    // from what they actually are.
+    if (!state.connectionId && verification.providerIdentity)
+      await reverifyLoginsBeforeDecision(observability, db, settings, state, deadline, {
+        ownerSubjectId,
+        requesterSubjectId: state.subjectId,
+        providerDomain: state.providerDomain,
+        mcpUrl: state.mcpUrl,
+        metadata,
+        grantedScopes: scopes,
+        identityKeys: accountIdentityKeysFor(
+          profile,
+          state.mcpUrl,
+          verification.identityMethod === "oidc",
+        ),
+        subjectKey: stableAccountSubjectKeyFor(state.mcpUrl),
+      });
+    // The personal login this callback saved, to turn on where it was connected.
+    let persisted: ConnectionMetadata | null = null;
     const persist = async (scopedDb: Database) => {
+      persisted = null;
+      const connection = await persistConnection(scopedDb);
+      persisted = connection ?? null;
+      return connection;
+    };
+    // Connecting your own login again, or reconnecting it, from a shared
+    // workspace turns it on there (D-54). A new login is already on where it
+    // was added. Best effort: the login is saved either way, and its row in
+    // this workspace can turn it on.
+    const turnOnPersistedLoginHere = async () => {
+      const connection = persisted as ConnectionMetadata | null;
+      if (!ownerSubjectId || !connection?.authorityId) return;
+      try {
+        await turnOnOwnLoginHere(db, {
+          accountId: state!.accountId,
+          workspaceId: state!.workspaceId,
+          subjectId: ownerSubjectId,
+          authorityId: connection.authorityId,
+        });
+      } catch (error) {
+        console.warn("[api] could not turn on an own login where it was connected", {
+          workspaceId: state!.workspaceId,
+          connectionId: connection.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      // The same account connected under the other integration backend
+      // keeps its tool choices. Best effort: opening its approvals carries
+      // them too.
+      await carryConnectorToolChoices(db, connection).catch((error: unknown) =>
+        console.warn("[api] could not carry tool choices to a login", {
+          connectionId: connection.id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    };
+    const persistConnection = async (scopedDb: Database) => {
       await requireOAuthCallbackGrant(scopedDb, state!, ownerPermission);
       // Serialize the entire owner/resource bucket, including providers with no
       // identity proof. Locking only a known identity lets unknown callbacks race it.
       // A personal account follows its owner across workspaces, so its bucket does too.
-      const bucket = JSON.stringify([
-        state.accountId,
-        ownerSubjectId ? null : state.workspaceId,
-        ownerSubjectId,
-        state.mcpUrl,
-      ]);
-      await scopedDb.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`oauth-account:${bucket}`}, 0))`,
-      );
+      // The one-account rule also compares the workspace's shared bucket with the
+      // requester's personal one, so both are locked, always shared first.
+      const resource = accountMcpUrlGroup(state.mcpUrl);
+      for (const bucket of [
+        [state.accountId, state.workspaceId, null, resource],
+        ...(state.subjectId ? [[state.accountId, null, state.subjectId, resource]] : []),
+      ]) {
+        await scopedDb.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`oauth-account:${JSON.stringify(bucket)}`}, 0))`,
+        );
+      }
       const accounts = new Map<string, ConnectionMetadata>(
         (await listConnectionsMetadata(scopedDb, state.workspaceId, state.subjectId)).map(
           (connection) => [connection.id, connection] as const,
@@ -1134,23 +1441,31 @@ async function completeMcpOAuthCallbackWithinDeadline(
       );
       // Connecting a personal account again from another of the owner's
       // workspaces reuses it instead of adding a duplicate without its settings.
-      if (ownerSubjectId) {
-        for (const connection of await listOwnConnectionMetadata(scopedDb, {
-          accountId: state.accountId,
-          workspaceId: state.workspaceId,
-          subjectId: ownerSubjectId,
-          includeInactive: true,
-        }))
-          accounts.set(connection.id, connection);
-      }
+      // A shared connection also sees the requester's own personal accounts.
+      for (const connection of await listOwnConnectionMetadata(scopedDb, {
+        accountId: state.accountId,
+        workspaceId: state.workspaceId,
+        subjectId: state.subjectId,
+        reach: "anywhere",
+        includeInactive: true,
+      }))
+        accounts.set(connection.id, connection);
+      const identityKeys = accountIdentityKeysFor(
+        profile,
+        state.mcpUrl,
+        verification.identityMethod === "oidc",
+      );
+      const subjectKey = stableAccountSubjectKeyFor(state.mcpUrl);
       const decision = decideOAuthAccountConnection({
         accounts: [...accounts.values()],
         ownerSubjectId,
+        requesterSubjectId: state.subjectId,
         providerDomain: state.providerDomain,
         mcpUrl: state.mcpUrl,
         metadata,
         grantedScopes: scopes,
-        identityKeys: accountIdentityKeysFor(profile, state.mcpUrl),
+        identityKeys,
+        subjectKey,
         requestedConnectionId: state.connectionId,
       });
       if (decision.kind === "reject") {
@@ -1163,8 +1478,29 @@ async function completeMcpOAuthCallbackWithinDeadline(
       // A repeated Add is a successful no-op. Do not rotate credentials, reset
       // approvals or invalidate accepted work just because OAuth ran again.
       if (decision.kind === "reuse") return decision.connection;
-      return state!.connectionId
-        ? await updateConnection(scopedDb, {
+      // The database holds one live row per owner and verified account, so a
+      // concurrent or legacy duplicate is refused here too.
+      const accountIdentityKey = oauthAccountIdentityKey({
+        providerDomain: state.providerDomain,
+        mcpUrl: state.mcpUrl,
+        metadata,
+        identityKeys,
+        subjectKey,
+      });
+      // The key of the reconnected row's own verified account, for a row
+      // saved before keys existed (same account: accepted work keeps it).
+      const reconnected = state.connectionId ? accounts.get(state.connectionId) : undefined;
+      const previousAccountIdentityKey = reconnected
+        ? oauthAccountIdentityKey({
+            providerDomain: reconnected.providerDomain,
+            mcpUrl: state.mcpUrl,
+            metadata: reconnected.metadata,
+            identityKeys,
+            subjectKey,
+          })
+        : null;
+      const write = state!.connectionId
+        ? updateConnection(scopedDb, {
             workspaceId: state.workspaceId,
             connectionId: state.connectionId,
             visibleToSubjectId: state.subjectId,
@@ -1177,9 +1513,11 @@ async function completeMcpOAuthCallbackWithinDeadline(
             grantedScopes: scopes,
             expiresAt: token.expiresAt,
             metadata,
+            accountIdentityKey,
+            previousAccountIdentityKey,
             updatedBySubjectId: state.subjectId,
           })
-        : await createConnection(scopedDb, {
+        : createConnection(scopedDb, {
             accountId: state.accountId,
             workspaceId: state.workspaceId,
             subjectId: ownerSubjectId,
@@ -1190,8 +1528,17 @@ async function completeMcpOAuthCallbackWithinDeadline(
             grantedScopes: scopes,
             expiresAt: token.expiresAt,
             metadata,
+            accountIdentityKey,
             createdBySubjectId: state.subjectId,
           });
+      return await write.catch((error: unknown) => {
+        if (!isConnectionAccountIdentityConflict(error)) throw error;
+        throw new OAuthCallbackStageError(
+          "persist",
+          "account_already_connected",
+          new Error(oauthAccountFailureMessage("account_already_connected")),
+        );
+      });
     };
     if (connectOperation) {
       await runCallbackDatabaseStage(deadline, "persist", db, (scopedDb) =>
@@ -1229,16 +1576,40 @@ async function completeMcpOAuthCallbackWithinDeadline(
           integrationKey,
         ),
       );
+      await turnOnPersistedLoginHere();
       return { redirectTo: state.returnUrl!, exactReturn: true };
     }
+    // A custom sign-in to a built-in's endpoint follows that built-in's policy
+    // too, which may have changed while the person signed in.
+    const duplicated = builtInIntegrationDuplicatedByEndpoint(state.mcpUrl, integrationKey);
     const connection = await runCallbackDatabaseStage(deadline, "persist", db, (scopedDb) =>
-      withOrganizationIntegrationAcquisition(scopedDb, state!, [integrationKey], persist),
+      withOrganizationIntegrationAcquisition(
+        scopedDb,
+        state!,
+        [integrationKey, ...(duplicated ? [duplicated.key] : [])],
+        persist,
+      ),
     );
     if (!connection) {
       throw new HTTPException(409, {
         message: "connection changed during OAuth reconnect; start again",
       });
     }
+    await turnOnPersistedLoginHere();
+    // Turn on the capability this sign-in was for, so setup is done even if
+    // no page loads after this redirect (connect-capability-finish.ts).
+    const capability =
+      state.capabilityId &&
+      state.browserProof &&
+      state.browserProof !== "none" &&
+      !state.externalContinuation
+        ? await finishCapabilityAfterConnect(deps, {
+            owner: state,
+            capabilityId: state.capabilityId,
+            ownership: state.ownership,
+            connection,
+          })
+        : null;
     // Carry the canonical providerDomain (not just the id) so the SPA can build
     // the enable connectionRef straight from the redirect, without a listConnections
     // round-trip that could fail (transient, or a grant lacking connections:read)
@@ -1247,6 +1618,7 @@ async function completeMcpOAuthCallbackWithinDeadline(
       connectionId: connection.id,
       providerDomain: connection.providerDomain,
       ownership: state.ownership,
+      ...(capability ? { capability } : {}),
       ...(verification.metadata.status === "failed" ? { verification: "failed" } : {}),
     });
   } catch (error) {
@@ -1264,20 +1636,22 @@ async function completeMcpOAuthCallbackWithinDeadline(
         message:
           staged.reason === "setup_unavailable"
             ? "Google connector setup is currently unavailable. Your previous connection is unchanged. Try a new connection attempt after setup is enabled."
-            : staged.reason === "account_mismatch"
-              ? oauthAccountFailureMessage("account_mismatch")
-              : staged.reason === "account_already_connected"
-                ? oauthAccountFailureMessage("account_already_connected")
-                : staged.reason === "account_identity_unavailable"
-                  ? oauthAccountFailureMessage("account_identity_unavailable")
-                  : staged.reason === "offline_access_unavailable"
-                    ? "Google did not grant offline access. Your previous connection is unchanged. Start a new Google connection attempt."
-                    : staged.reason === "insufficient_scope"
-                      ? "Google did not grant all required Google connector permissions. Your previous connection is unchanged. Start a new connection attempt and approve the requested permissions."
-                      : "Authorization could not be verified. Your previous connection is unchanged. Start a new connection attempt.",
+            : ACCOUNT_FAILURES.includes(staged.reason as AccountFailure)
+              ? oauthAccountFailureMessage(staged.reason as AccountFailure)
+              : staged.reason === "offline_access_unavailable"
+                ? "Google did not grant offline access. Your previous connection is unchanged. Start a new Google connection attempt."
+                : staged.reason === "insufficient_scope"
+                  ? "Google did not grant all required Google connector permissions. Your previous connection is unchanged. Start a new connection attempt and approve the requested permissions."
+                  : "Authorization could not be verified. Your previous connection is unchanged. Start a new connection attempt.",
       });
     }
-    return callbackStateResult(state, "error", {
+    // A browser that did not start this flow never follows the starter's
+    // external return URL; it lands on Opengeni's own integrations page.
+    const errorState =
+      state && staged.reason === "browser_mismatch"
+        ? (({ returnUrl: _returnUrl, ...rest }) => rest)(state)
+        : state;
+    return callbackStateResult(errorState, "error", {
       stage: staged.stage,
       reason: staged.reason,
     });
@@ -1368,6 +1742,36 @@ function callbackStateResult(
       details,
     ),
   };
+}
+
+/**
+ * A Microsoft Entra ID sign-in that came back without a code. Microsoft sends
+ * a Cancel and its "Need admin approval" dead end the same way, so the person
+ * gets the organization-wide approval link for exactly the scopes asked for.
+ * Only recognized AADSTS codes are read from Microsoft's description.
+ */
+function microsoftAuthorizationFailure(
+  settings: Settings,
+  state: OAuthStatePayload,
+  input: { error: string; description: string | undefined; requestUrl: string },
+): ReturnType<typeof microsoftAuthorizationNotGranted> | null {
+  let origin: string;
+  try {
+    origin = new URL(state.tokenEndpoint).origin;
+  } catch {
+    return null;
+  }
+  if (origin !== "https://login.microsoftonline.com") return null;
+  const redirectUri = `${integrationBaseUrl(settings.publicBaseUrl, input.requestUrl)}/v1/integrations/oauth/callback`;
+  return microsoftAuthorizationNotGranted({
+    error: input.error,
+    description: input.description,
+    adminConsentUrl: microsoftAdminConsentUrl({
+      clientId: state.clientId,
+      redirectUri,
+      scopes: state.authorizeScopes,
+    }),
+  });
 }
 
 export function integrationBaseUrl(publicBaseUrl: string | undefined, requestUrl: string): string {
@@ -1668,6 +2072,85 @@ async function discoverProviderOAuth(
   };
 }
 
+/**
+ * Discovery for a profile with one fixed authorization server serving many
+ * per-customer resources (Microsoft Entra ID for Microsoft Dynamics). The
+ * authorization server and the delegated scopes come only from the profile:
+ * one grant serves the provider's REST API as well as its MCP server, so the
+ * scopes a resource advertises for MCP alone are not used.
+ */
+async function discoverFixedAuthorizationServerOAuth(
+  resource: string,
+  settings: Settings,
+  deadline: OAuthStartDeadline,
+  profile: OAuthProviderProfile,
+) {
+  const fixed = profile.fixedAuthorizationServer;
+  if (!fixed || !profile.match.mcpUrl?.(resource))
+    throw new HTTPException(422, { message: "invalid provider OAuth resource" });
+  const scopes = uniqueStrings([...fixed.defaultScopes(resource)]);
+  const fetched = await deadline.run("authorization_server_metadata", (signal) =>
+    fetchOAuthMetadata(fixed.metadataUrl, settings, signal),
+  );
+  if (fetched.status !== "present")
+    throw new HTTPException(422, { message: "provider OAuth metadata is unavailable" });
+  const raw = fetched.document;
+  if (raw.issuer !== fixed.issuer)
+    throw new HTTPException(422, { message: "provider OAuth issuer did not match its profile" });
+  const as: AuthorizationServerMetadata = {
+    issuer: fixed.issuer,
+    authorizationServer: fixed.issuer,
+    authorizationEndpoint: oauthEndpointUrl(
+      requiredString(raw.authorization_endpoint, "OAuth authorization endpoint"),
+      settings,
+      "OAuth authorization endpoint",
+    ),
+    tokenEndpoint: oauthEndpointUrl(
+      requiredString(raw.token_endpoint, "OAuth token endpoint"),
+      settings,
+      "OAuth token endpoint",
+    ),
+    clientIdMetadataDocumentSupported: false,
+    tokenEndpointAuthMethodsSupported: stringArray(raw.token_endpoint_auth_methods_supported),
+    codeChallengeMethodsSupported: uniqueStrings([
+      ...stringArray(raw.code_challenge_methods_supported),
+      "S256",
+    ]),
+    raw,
+    metadataUrl: fetched.url,
+  };
+  return {
+    challenge: { scheme: null, scope: [] } as WwwAuthenticateChallenge,
+    prm: {
+      resource,
+      authorizationServers: [fixed.issuer],
+      scopesSupported: scopes,
+      raw: {},
+      metadataUrl: "",
+    } as ProtectedResourceMetadata,
+    as,
+    mode: "provider_oauth_metadata" as const,
+    resource,
+    // The profile's scopes are bound through the metadata digest; this mode
+    // records only the profile's own authorization-server metadata URL.
+    provenance: {
+      protectedResourceMetadataUrl: null,
+      authorizationServerMetadataUrl: fetched.url,
+      metadataSha256: createHash("sha256")
+        .update(
+          stableJson({
+            profile: profile.key,
+            resource,
+            scopes,
+            metadataUrl: fetched.url,
+            raw,
+          }),
+        )
+        .digest("hex"),
+    },
+  };
+}
+
 async function probeMcpChallenge(
   resource: string,
   settings: Settings,
@@ -1733,6 +2216,18 @@ async function registerOAuthClient(
   signal: AbortSignal,
   acquisition: Pick<OAuthStartContext, "accountId" | "workspaceId" | "integrationKey">,
 ): Promise<OAuthClientRegistration> {
+  // A profile that names its deployment client uses exactly that client.
+  const deploymentClient = profile.requireDeploymentClient
+    ? deploymentManagedClientFor(settings, profile.requireDeploymentClient.key)
+    : null;
+  if (deploymentClient) {
+    return {
+      method: "operator",
+      issuer: as.issuer,
+      authorizationServer: as.authorizationServer,
+      ...deploymentClient,
+    };
+  }
   const operator = operatorClientForAs(settings, as);
   if (operator) {
     return operator;
@@ -1810,7 +2305,20 @@ async function getOrCreateDynamicClientRegistration(
   acquisition: Pick<OAuthStartContext, "accountId" | "workspaceId" | "integrationKey">,
 ): Promise<OAuthClientRegistration> {
   const storedClient = await loadIntegrationOAuthClient(db, settings, as.issuer);
-  if (storedClient && storedDcrClientSatisfiesPolicy(storedClient, as, redirectUri, scopes)) {
+  if (
+    storedClient &&
+    storedDcrClientSatisfiesPolicy(storedClient, as, redirectUri, scopes) &&
+    // A provider can delete a client it registered (Supabase does), and then
+    // every new Connect would end on its "unknown client" page. Register again
+    // instead, replacing exactly this stored client below.
+    !(await authorizationServerForgotClient(settings, {
+      authorizationEndpoint: as.authorizationEndpoint,
+      clientId: storedClient.clientId,
+      redirectUri,
+      scopes,
+      signal,
+    }))
+  ) {
     return {
       method: "dcr",
       issuer: storedClient.issuer,
@@ -1966,7 +2474,7 @@ function operatorClientForAs(
   settings: Settings,
   as: AuthorizationServerMetadata,
 ): OAuthClientRegistration | null {
-  const entry = operatorClientEntryFor(settings, [as.issuer, as.authorizationServer]);
+  const entry = operatorClientEntryFor(settings, as);
   if (!entry) {
     return null;
   }
@@ -1983,11 +2491,20 @@ function operatorClientForAs(
   };
 }
 
+/**
+ * The client pre-registered for an authorization server. Deployment-managed
+ * clients match by origin; their providers' profiles pin the issuer and OAuth
+ * endpoint origins and every other flow refuses those identities. Operator
+ * clients have no such pins, so they match only the authorization server whose
+ * metadata was actually fetched, and the issuer only when it names that same
+ * server: a metadata `issuer` is otherwise just a claim made by the server that
+ * also chooses the token endpoint the client secret is sent to.
+ */
 function operatorClientEntryFor(
   settings: Settings,
-  candidates: string[],
+  as: { issuer: string; authorizationServer: string },
 ): ReturnType<typeof parseIntegrationsOauthClientsJson>[string] | null {
-  const candidateOrigins = candidates.flatMap((candidate) => {
+  const candidateOrigins = [as.issuer, as.authorizationServer].flatMap((candidate) => {
     try {
       return [new URL(candidate).origin];
     } catch {
@@ -2005,14 +2522,19 @@ function operatorClientEntryFor(
   }
   return findIntegrationsOauthClient(
     parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson),
-    candidates,
+    normalizedIssuerKey(as.issuer) === normalizedIssuerKey(as.authorizationServer)
+      ? [as.issuer, as.authorizationServer]
+      : [as.authorizationServer],
   );
 }
 
 /** Secret-free readiness for the exact registered client used by Gmail setup. */
 export function gmailOAuthClientConfigured(settings: Settings): boolean {
   if (!settings.googleConnectorSetupEnabled) return false;
-  const entry = operatorClientEntryFor(settings, ["https://accounts.google.com"]);
+  const entry = operatorClientEntryFor(settings, {
+    issuer: "https://accounts.google.com",
+    authorizationServer: "https://accounts.google.com",
+  });
   return Boolean(
     entry &&
     isConfidentialOAuthClient({
@@ -2051,6 +2573,98 @@ function normalizedIssuerKey(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
+/** Text a provider uses to say it does not know a client_id. */
+const UNKNOWN_CLIENT_TEXT =
+  /\b(?:invalid_client|unknown_client(?:_id)?|unrecognized_client(?:_id)?)\b|\b(?:unknown|unrecognized|unrecognised|unregistered|invalid)\s+client(?:[\s_]?id)?\b|\bclient(?:[\s_]?id)?\s+(?:is\s+)?(?:unknown|unrecognized|unrecognised|not\s+found|not\s+registered|does\s+not\s+exist)\b|\bno\s+such\s+client\b/iu;
+const AUTHORIZE_PROBE_TIMEOUT_MS = 3_000;
+const AUTHORIZE_PROBE_MAX_BYTES = 16 * 1024;
+
+/**
+ * Whether the authorization server says it no longer knows a client it
+ * registered for this deployment. Asks its authorize endpoint the way a
+ * browser would, without following redirects or sending any credential. Only
+ * an explicit "unknown client" answer counts: a 4xx whose body says so, or a
+ * redirect to an error page whose URL says so. A sign-in page, a redirect to
+ * the provider's consent screen, a network failure or any other answer keeps
+ * the stored client, so a provider that cannot be probed is never
+ * re-registered on every Connect. Exported for tests.
+ */
+export async function authorizationServerForgotClient(
+  settings: Settings,
+  input: {
+    authorizationEndpoint: string;
+    clientId: string;
+    redirectUri: string;
+    scopes: string[];
+    signal: AbortSignal;
+  },
+): Promise<boolean> {
+  // The probe gets its own short budget so a slow authorize endpoint keeps the
+  // stored client instead of using up the whole Connect deadline.
+  const outer = input.signal;
+  const signal = AbortSignal.any([outer, AbortSignal.timeout(AUTHORIZE_PROBE_TIMEOUT_MS)]);
+  let response: Response;
+  try {
+    const url = new URL(
+      oauthEndpointUrl(input.authorizationEndpoint, settings, "OAuth authorization endpoint"),
+    );
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("client_id", input.clientId);
+    url.searchParams.set("redirect_uri", input.redirectUri);
+    url.searchParams.set("state", randomUUID());
+    url.searchParams.set("code_challenge_method", "S256");
+    url.searchParams.set("code_challenge", pkceChallenge(randomPkceVerifier()));
+    if (input.scopes.length > 0) url.searchParams.set("scope", input.scopes.join(" "));
+    response = await pinnedFetch(
+      url.toString(),
+      { method: "GET", headers: { accept: "application/json, text/html" }, signal },
+      settings,
+      { label: "OAuth client check", requireHttpsOutsideLocalTest: true },
+    );
+  } catch (error) {
+    if (outer.aborted) throw error;
+    return false;
+  }
+  if (response.status >= 300 && response.status < 400) {
+    await cancelResponseBody(response);
+    const location = response.headers.get("location") ?? "";
+    let target: URL;
+    try {
+      target = new URL(location, input.authorizationEndpoint);
+    } catch {
+      return false;
+    }
+    // An error sent back to our own callback is about this request, and only
+    // invalid_client there means the client itself is gone.
+    if (target.origin + target.pathname === input.redirectUri) {
+      return target.searchParams.get("error") === "invalid_client";
+    }
+    return UNKNOWN_CLIENT_TEXT.test(safeDecodeUriComponent(target.search));
+  }
+  if (response.status < 400 || response.status >= 500 || response.status === 429) {
+    await cancelResponseBody(response);
+    return false;
+  }
+  const body = await readResponseTextBounded(
+    response,
+    AUTHORIZE_PROBE_MAX_BYTES,
+    "OAuth client check response",
+    { signal },
+  ).catch((error: unknown) => {
+    if (outer.aborted) throw error;
+    return "";
+  });
+  return UNKNOWN_CLIENT_TEXT.test(body);
+}
+
+function safeDecodeUriComponent(value: string): string {
+  try {
+    return decodeURIComponent(value.replaceAll("+", " "));
+  } catch {
+    return value;
+  }
+}
+
 async function dynamicClientRegistration(
   settings: Settings,
   as: AuthorizationServerMetadata,
@@ -2077,10 +2691,41 @@ async function dynamicClientRegistration(
     signal,
   });
   if (!response.ok) {
-    await cancelResponseBody(response);
-    throw new HTTPException(422, {
-      message: `dynamic client registration failed with HTTP ${response.status}`,
-    });
+    const providerError = await readOAuthProviderError(
+      response,
+      "OAuth dynamic registration error response",
+      signal,
+    );
+    const host = new URL(as.issuer).host;
+    const said = providerError
+      ? ` ${host} said: ${providerError.error}${providerError.description ? ` (${providerError.description.replace(/[.!?]$/u, "")})` : ""}.`
+      : "";
+    const known = oauthProviderRefusal(providerError?.error);
+    if (response.status === 429 || response.status >= 500 || known === "provider_unavailable") {
+      throw new OAuthProviderRefusalError(
+        `${host} could not register this app (HTTP ${response.status}). Try again later.${said}`,
+        providerError,
+        "provider_unavailable",
+        response.status === 429 ? 429 : 502,
+      );
+    }
+    // 401/403: the provider admits only clients it has approved (Dropbox, for
+    // one), unless its code says something more specific.
+    const refusal =
+      known ??
+      (response.status === 401 || response.status === 403 ? "app_registration_required" : null);
+    throw new OAuthProviderRefusalError(
+      refusal === "app_not_allowed"
+        ? // An allow-list of redirect URIs (SuperOffice, for one): only the
+          // provider can add this deployment's callback.
+          `${host} only accepts sign-ins from apps it has approved. Ask ${host} to allow this app's sign-in address.${said}`
+        : refusal === "app_registration_required"
+          ? // Retrying cannot help; the deployment needs a client registered with it.
+            `${host} doesn't let apps register themselves for sign-in. This deployment needs an OAuth client registered with ${host} before you can connect.${said}`
+          : `dynamic client registration failed with HTTP ${response.status}.${said}`,
+      providerError,
+      refusal,
+    );
   }
   const payload = await readResponseJsonBounded<Record<string, unknown>>(
     response,
@@ -2108,47 +2753,43 @@ async function dynamicClientRegistration(
   };
 }
 
-async function existingOAuthConnectionForStart(
-  db: Database,
+/**
+ * The connection an explicit OAuth Reconnect signs in to again, or null when
+ * the named row cannot be reconnected here. Only explicit Reconnect may
+ * replace a credential; plain Connect and Add resolve the returned identity
+ * through the atomic persistence policy instead.
+ *
+ * The exact row is the authority: an OAuth row for this same MCP endpoint is
+ * reconnected under the provider domain it was saved with. A caller's domain
+ * hint does not decide it, because the same server is named two ways (a
+ * catalog entry names its vendor, sentry.io or stripe.com, while Connect
+ * saves the server's host, mcp.sentry.dev or mcp.stripe.com), and either can
+ * be saved on the row. Only a built-in profile that fixes the domain still
+ * requires it.
+ */
+export function mcpOAuthReconnectConnection<
+  Connection extends Pick<ConnectionMetadata, "kind" | "subjectId" | "providerDomain" | "metadata">,
+>(
+  connection: Connection | null,
   input: {
-    workspaceId: string;
-    subjectId: string;
-    providerDomain: string;
     mcpUrl: string;
-    connectionId?: string | undefined;
-    newAccount?: boolean;
+    subjectId: string;
     requestedOwnership?: ConnectionOwnership | undefined;
+    /** The domain a built-in profile fixes for this endpoint, if any. */
+    profileProviderDomain?: string | undefined;
   },
-) {
-  if (input.newAccount) {
-    // Resolve account identity after authorization; never choose credentials
-    // based only on the provider before we know who signed in.
+): Connection | null {
+  if (!connection || connection.kind !== "oauth2") return null;
+  const ownership = ownershipForConnection(connection.subjectId, input.subjectId);
+  if (input.requestedOwnership && input.requestedOwnership !== ownership) {
+    throw new HTTPException(409, {
+      message: "connection ownership cannot be changed during OAuth reconnect",
+    });
+  }
+  if (connection.metadata.mcpUrl !== input.mcpUrl) return null;
+  if (input.profileProviderDomain && connection.providerDomain !== input.profileProviderDomain)
     return null;
-  }
-  if (input.connectionId) {
-    const connection = await getConnectionMetadata(
-      db,
-      input.workspaceId,
-      input.connectionId,
-      input.subjectId,
-    );
-    if (!connection || connection.kind !== "oauth2") {
-      return null;
-    }
-    const ownership = ownershipForConnection(connection.subjectId, input.subjectId);
-    if (input.requestedOwnership && input.requestedOwnership !== ownership) {
-      throw new HTTPException(409, {
-        message: "connection ownership cannot be changed during OAuth reconnect",
-      });
-    }
-    return connection.providerDomain === input.providerDomain &&
-      connection.metadata.mcpUrl === input.mcpUrl
-      ? connection
-      : null;
-  }
-  // Only explicit Reconnect may replace a credential. Plain Connect and Add
-  // resolve the returned identity through the same atomic persistence policy.
-  return null;
+  return connection;
 }
 
 function ownershipForConnection(
@@ -2271,6 +2912,9 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
   }
   const protectedResourceMetadataUrl = stringValue(payload.protectedResourceMetadataUrl);
   const authorizationServerMetadataUrl = stringValue(payload.authorizationServerMetadataUrl);
+  const oidcUserinfoEndpoint = stringValue(payload.oidcUserinfoEndpoint);
+  const oidcJwksUri = stringValue(payload.oidcJwksUri);
+  const oidcNonce = stringValue(payload.oidcNonce);
   if (
     encodedDiscoveryMode &&
     (!authorizationServerMetadataUrl ||
@@ -2311,9 +2955,13 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
     ...(stringValue(payload.connectAttemptId)
       ? { connectAttemptId: requiredString(payload.connectAttemptId, "state.connectAttemptId") }
       : {}),
+    ...(stringValue(payload.capabilityId)
+      ? { capabilityId: stringValue(payload.capabilityId)! }
+      : {}),
     ownership,
     // Absent on a legacy state, which therefore cannot land a personal owner.
     personalOwnerVerified: personalOwnerVerifiedInState(payload),
+    ...oauthStateBrowserBinding(payload),
     ...(payload.integrationKey
       ? {
           integrationKey: payload.integrationKey as
@@ -2328,6 +2976,9 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
     resource,
     requestedScopes: stringArray(payload.requestedScopes),
     authorizeScopes: stringArray(payload.authorizeScopes),
+    ...(Array.isArray(payload.stepUpScopes)
+      ? { stepUpScopes: stringArray(payload.stepUpScopes) }
+      : {}),
     encryptedPkceVerifier: requiredString(
       payload.encryptedPkceVerifier,
       "state.encryptedPkceVerifier",
@@ -2368,6 +3019,19 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
           ),
         }
       : {}),
+    ...(oidcUserinfoEndpoint
+      ? {
+          oidcUserinfoEndpoint: oauthEndpointUrl(
+            oidcUserinfoEndpoint,
+            settings,
+            "OpenID Connect userinfo endpoint",
+          ),
+        }
+      : {}),
+    ...(oidcJwksUri
+      ? { oidcJwksUri: oauthEndpointUrl(oidcJwksUri, settings, "OpenID Connect JWKS") }
+      : {}),
+    ...(oidcNonce ? { oidcNonce } : {}),
     clientRegistrationMethod: registrationMethod(payload.clientRegistrationMethod),
     tokenEndpointAuthMethod: tokenAuthMethod(stringValue(payload.tokenEndpointAuthMethod), false),
     // States minted before provider-specific compatibility was introduced used
@@ -2415,7 +3079,27 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
   ) {
     throw new HTTPException(400, { message: "invalid OAuth discovery binding state" });
   }
-  if (parsed.discoveryMode === "provider_oauth_metadata") {
+  const fixedProfile = builtInOAuthProfileFor(parsed);
+  const fixed = fixedProfile?.fixedAuthorizationServer;
+  if (parsed.discoveryMode === "provider_oauth_metadata" && fixed) {
+    if (
+      !fixedProfile.match.mcpUrl?.(parsed.mcpUrl) ||
+      parsed.resource !== parsed.mcpUrl ||
+      parsed.providerDomain !== new URL(parsed.mcpUrl).hostname ||
+      tenantIssuerTemplate(parsed.issuer) !== fixed.issuer ||
+      tenantIssuerTemplate(parsed.authorizationServer) !== fixed.issuer ||
+      parsed.authorizationServerMetadataUrl !== fixed.metadataUrl ||
+      parsed.resourceParameterSupported
+    ) {
+      throw new HTTPException(400, { message: "invalid provider OAuth discovery binding state" });
+    }
+    assertDiscoveredAuthorizationServer(
+      settings,
+      { ...parsed, authorizationEndpoint: parsed.tokenEndpoint },
+      fixedProfile,
+      parsed.providerDomain,
+    );
+  } else if (parsed.discoveryMode === "provider_oauth_metadata") {
     const profile = builtInOAuthProfileFor(parsed);
     const discovery = profile?.providerOAuthDiscovery;
     if (
@@ -2439,7 +3123,7 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
   }
   return {
     ...parsed,
-    ...(parsed.discoveryMode === "provider_oauth_metadata"
+    ...(parsed.discoveryMode === "provider_oauth_metadata" && !fixed
       ? { issuer: normalizedIssuerKey(parsed.issuer) }
       : {}),
     ...(connectionId ? { connectionId } : {}),
@@ -2527,7 +3211,12 @@ async function clientForState(
       ),
     };
   }
-  const entry = operatorClientEntryFor(settings, [state.issuer, state.authorizationServer]);
+  // A profile that names its deployment client finishes with that same client.
+  const deploymentKey = builtInOAuthProfileFor(state)?.requireDeploymentClient?.key;
+  const entry = deploymentKey
+    ? (deploymentManagedClientFor(settings, deploymentKey) ??
+      operatorClientEntryFor(settings, state))
+    : operatorClientEntryFor(settings, state);
   if (!entry || entry.clientId !== state.clientId) {
     throw new HTTPException(400, {
       message: "operator OAuth client credentials are no longer available",
@@ -2620,7 +3309,7 @@ async function exchangeAuthorizationCode(
 
 async function runCallbackDatabaseStage<T>(
   deadline: OAuthCallbackDeadline,
-  stage: "state_verify" | "client_lookup" | "persist",
+  stage: "state_verify" | "client_lookup" | "reverify" | "persist",
   db: Database,
   fn: (db: Database) => Promise<T>,
 ): Promise<T> {
@@ -2684,6 +3373,8 @@ function oauthCallbackFailureReason(stage: OAuthCallbackStage, error: unknown): 
       return "token_exchange_failed";
     case "tools_list":
       return "tools_list_failed";
+    case "reverify":
+      return "reverify_failed";
     case "persist":
       return "persist_failed";
   }
@@ -2712,6 +3403,7 @@ function isDatabaseStatementTimeout(error: unknown): boolean {
 function oauthStartApiError(error: OAuthStartStageError): ApiHttpError {
   const timeout = error.reason === "timeout";
   const metadataUpstream = error.cause instanceof OAuthMetadataUpstreamError ? error.cause : null;
+  const providerRefusal = error.cause instanceof OAuthProviderRefusalError ? error.cause : null;
   const status = timeout
     ? 408
     : metadataUpstream
@@ -2720,7 +3412,7 @@ function oauthStartApiError(error: OAuthStartStageError): ApiHttpError {
         ? error.cause.status
         : 422;
   return new ApiHttpError(status, {
-    code: timeout || status >= 500 ? "upstream_unavailable" : "validation_failed",
+    code: timeout || status >= 500 || status === 429 ? "upstream_unavailable" : "validation_failed",
     retryable:
       timeout ||
       status === 429 ||
@@ -2737,6 +3429,16 @@ function oauthStartApiError(error: OAuthStartStageError): ApiHttpError {
     details: {
       oauthStage: error.stage,
       oauthReason: error.reason,
+      // The provider's own reason, so the connect dialog can say why.
+      ...(providerRefusal?.refusal ? { providerRefusal: providerRefusal.refusal } : {}),
+      ...(providerRefusal?.providerError
+        ? {
+            providerError: providerRefusal.providerError.error,
+            ...(providerRefusal.providerError.description
+              ? { providerErrorDescription: providerRefusal.providerError.description }
+              : {}),
+          }
+        : {}),
     },
   });
 }
@@ -2808,25 +3510,37 @@ async function oauthErrorFromResponse(
   response: Response,
   signal?: AbortSignal,
 ): Promise<string | null> {
+  return (
+    (await readOAuthProviderError(response, "OAuth token error response", signal))?.error ?? null
+  );
+}
+
+/**
+ * The provider's OAuth error (`error`, `error_description`) from a failed
+ * response, read within the OAuth response bound, or null when the body is not
+ * an OAuth error JSON object. Always consumes or cancels the body.
+ */
+async function readOAuthProviderError(
+  response: Response,
+  label: string,
+  signal?: AbortSignal,
+): Promise<OAuthProviderError | null> {
   const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.toLowerCase().includes("application/json")) {
+  // application/json and +json types such as application/problem+json.
+  if (!/^application\/(?:[\w.-]+\+)?json\b/iu.test(contentType.trim())) {
     await cancelResponseBody(response);
     return null;
   }
   // Consume the original response, not a clone. The pinned transport owns a
   // per-response dispatcher, so leaving the original body unread would retain
-  // its socket pool after a token endpoint error.
+  // its socket pool after an error response.
   const payload = await readResponseJsonBounded<Record<string, unknown>>(
     response,
     OAUTH_MAX_RESPONSE_BYTES,
-    "OAuth token error response",
+    label,
     { ...(signal ? { signal } : {}) },
   ).catch(() => null);
-  const error = stringValue(payload?.error);
-  if (!error || !/^[a-zA-Z0-9_.-]{1,80}$/.test(error)) {
-    return null;
-  }
-  return error;
+  return oauthProviderError(payload);
 }
 
 async function verifyMcpToolsList(
@@ -2877,11 +3591,17 @@ async function verifyMcpToolsList(
       // Identity only labels and de-duplicates accounts: a failure leaves it unknown.
       const toolIdentity =
         identity?.kind === "mcp_tool"
-          ? await mcpToolAccountIdentity(
-              client,
-              identity,
-              toolsResult.tools.map((tool) => tool.name),
-              identityBudgetMs(),
+          ? await accountIdentityWithRetry(
+              (budgetMs) =>
+                mcpToolAccountIdentity(
+                  client,
+                  identity,
+                  toolsResult.tools.map((tool) => tool.name),
+                  budgetMs,
+                  signal,
+                  { tokenResponse: token.raw },
+                ),
+              identityBudgetMs,
               signal,
             )
           : undefined;
@@ -2906,6 +3626,38 @@ type AccountIdentityCheck =
 const IDENTITY_MAX_MS = 5_000;
 const IDENTITY_RESERVE_MS = 5_000;
 
+/** Identity failures that a second read can fix: a slow or briefly failing service. */
+function transientIdentityFailure(failure: string): boolean {
+  return (
+    failure === "timeout" ||
+    failure === "request_failed" ||
+    failure === "tool_error" ||
+    failure === "http_429" ||
+    /^http_5\d\d$/u.test(failure)
+  );
+}
+
+/**
+ * Reads an account's identity, and once more when the first read failed in a
+ * way a second can fix. An account saved without its identity can't be told
+ * apart from the next one connected, so one slow answer shouldn't decide that.
+ * Each read gets what `budgetMs` allows when it starts, which keeps the
+ * callback's reserve; nothing is retried after the request was aborted.
+ * Exported for tests.
+ */
+export async function accountIdentityWithRetry(
+  read: (budgetMs: number) => Promise<AccountIdentityCheck>,
+  budgetMs: () => number,
+  signal: AbortSignal,
+): Promise<AccountIdentityCheck> {
+  const first = await read(budgetMs());
+  if (!first.failure || !transientIdentityFailure(first.failure) || signal.aborted) return first;
+  const remaining = budgetMs();
+  if (remaining <= 0) return first;
+  const second = await read(remaining);
+  return second.failure ? first : second;
+}
+
 /** Exported for tests. */
 export async function mcpToolAccountIdentity(
   client: McpStreamableHttpClient,
@@ -2913,22 +3665,48 @@ export async function mcpToolAccountIdentity(
   listedTools: readonly string[],
   budgetMs: number,
   signal: AbortSignal,
+  context: AccountIdentityContext = { tokenResponse: {} },
 ): Promise<AccountIdentityCheck> {
-  if (!listedTools.includes(identity.toolName)) return { failure: "tool_missing" };
+  if (identity.calls.some((call) => !call.optional && !listedTools.includes(call.toolName)))
+    return { failure: "tool_missing" };
   if (budgetMs <= 0) return { failure: "budget_exhausted" };
+  // One budget covers every call; an optional call that cannot run adds nothing.
+  const deadline = Date.now() + budgetMs;
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]);
+  const payloads: Record<string, unknown>[] = [];
+  // Why an optional call added nothing, reported if identity then stays unknown.
+  let optionalFailure: string | undefined;
+  for (const call of identity.calls) {
+    const remainingMs = deadline - Date.now();
+    if (!listedTools.includes(call.toolName) || remainingMs <= 0) {
+      if (!call.optional) return { failure: "budget_exhausted" };
+      optionalFailure ??= remainingMs <= 0 ? "budget_exhausted" : "tool_missing";
+      payloads.push({});
+      continue;
+    }
+    try {
+      const result = await client.callTool(
+        { name: call.toolName, arguments: call.arguments },
+        { timeout: remainingMs, maxTotalTimeout: remainingMs, signal: budget },
+      );
+      if (result.isError && !call.optional) return { failure: "tool_error" };
+      if (result.isError) optionalFailure ??= "tool_error";
+      payloads.push(result.isError ? {} : mcpToolResultObject(result));
+    } catch (error) {
+      if (!call.optional) return { failure: identityFailureReason(error) };
+      optionalFailure ??= identityFailureReason(error);
+      payloads.push({});
+    }
+  }
   try {
-    const result = await client.callTool(
-      { name: identity.toolName, arguments: identity.arguments },
-      {
-        timeout: budgetMs,
-        maxTotalTimeout: budgetMs,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]),
-      },
-    );
-    if (result.isError) return { failure: "tool_error" };
-    return { identity: identity.validateIdentity(mcpToolResultObject(result)) };
+    return { identity: identity.validateIdentity(payloads, context) };
   } catch (error) {
-    return { failure: identityFailureReason(error) };
+    // A required call answered, so its payload is what failed; only when every call is
+    // optional (Notion) does the optional failure explain the missing identity.
+    const allOptional = identity.calls.every((call) => call.optional);
+    return {
+      failure: (allOptional ? optionalFailure : undefined) ?? identityFailureReason(error),
+    };
   }
 }
 
@@ -2937,6 +3715,9 @@ function identityFailureReason(error: unknown): string {
     return "timeout";
   if (error instanceof Error && /verification failed/u.test(error.message))
     return "invalid_identity";
+  // jose reports a rejected signature, issuer, audience or expiry with ERR_J* codes.
+  const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+  if (typeof code === "string" && code.startsWith("ERR_J")) return "invalid_identity";
   return "request_failed";
 }
 
@@ -2959,11 +3740,92 @@ function mcpToolResultObject(result: {
   return {};
 }
 
+/**
+ * The stable account ID of a sign-in whose account was just verified, for the
+ * services that have one (see stableAccountSubjectKeyFor): from the ID token
+ * Google returns for "openid", verified with Google's published keys, else
+ * from Google's token info for the new access token. Either is accepted only
+ * for our own client. Bounded; any failure leaves it unknown, and the verified
+ * email still identifies the account as it did before. Exported for tests.
+ */
+export async function stableAccountIdentity(
+  observability: Observability | undefined,
+  settings: Settings,
+  state: Pick<OAuthStatePayload, "mcpUrl">,
+  token: Pick<TokenResponse, "accessToken" | "raw">,
+  clientId: string,
+  deadline: Pick<OAuthCallbackDeadline, "signal" | "remainingMs">,
+): Promise<Record<string, string>> {
+  const subjectKey = stableAccountSubjectKeyFor(state.mcpUrl);
+  const budgetMs = Math.min(IDENTITY_MAX_MS, deadline.remainingMs() - IDENTITY_RESERVE_MS);
+  if (!subjectKey || budgetMs <= 0) return {};
+  const signal = AbortSignal.any([deadline.signal, AbortSignal.timeout(budgetMs)]);
+  const readJson = async (url: string, init: RequestInit, label: string) => {
+    const response = await fetchOAuth(url, settings, { ...init, signal });
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      throw new Error(`${label} returned HTTP ${response.status}`);
+    }
+    const payload = await readResponseJsonBounded<Record<string, unknown>>(
+      response,
+      OAUTH_MAX_RESPONSE_BYTES,
+      label,
+      { signal },
+    );
+    return isRecord(payload) ? payload : {};
+  };
+  const idToken = token.raw.id_token;
+  try {
+    if (typeof idToken === "string" && idToken) {
+      try {
+        const jwks = await readJson(
+          GOOGLE_JWKS_URL,
+          { method: "GET", headers: { accept: "application/json" } },
+          "Google signing keys",
+        );
+        const keys = jwks as unknown as JSONWebKeySet;
+        const { payload } = await jwtVerify(idToken, createLocalJWKSet(keys), {
+          issuer: GOOGLE_ID_TOKEN_ISSUERS,
+          audience: clientId,
+          algorithms: ID_TOKEN_ALGORITHMS,
+        });
+        return { [subjectKey]: googleSubjectFromClaims(payload, clientId) };
+      } catch (error) {
+        // An ID token that can't be checked proves nothing; Google's token
+        // info for the access token from the same exchange still can.
+        observability?.warn("MCP OAuth ID token unverified; reading Google token info", {
+          reason: identityFailureReason(error),
+        });
+      }
+    }
+    // POSTed so the token never appears in a URL.
+    const info = await readJson(
+      GOOGLE_TOKENINFO_URL,
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ access_token: token.accessToken }).toString(),
+      },
+      "Google token info",
+    );
+    return { [subjectKey]: googleSubjectFromClaims(info, clientId) };
+  } catch (error) {
+    observability?.warn("MCP OAuth stable account identity stayed unknown", {
+      reason: identityFailureReason(error),
+    });
+    return {};
+  }
+}
+
 /** Reviewed authenticated REST identity read; any failure leaves identity unknown. */
 async function verifyHttpAccountIdentity(
   settings: Settings,
   identity: Extract<AccountIdentityVerifier, { kind: "http" }>,
-  token: TokenResponse,
+  authorization: string,
+  context: AccountIdentityContext,
   budgetMs: number,
   outer: AbortSignal,
 ): Promise<AccountIdentityCheck> {
@@ -2973,9 +3835,7 @@ async function verifyHttpAccountIdentity(
     const response = await fetchOAuth(identity.url, settings, {
       method: "GET",
       signal,
-      headers: {
-        authorization: `${normalizeBearerScheme(token.tokenType)} ${token.accessToken}`,
-      },
+      headers: { authorization },
     });
     if (!response.ok) {
       await cancelResponseBody(response);
@@ -2987,9 +3847,424 @@ async function verifyHttpAccountIdentity(
       "Connector account verification",
       { signal },
     );
-    return { identity: identity.validateIdentity(payload) };
+    return { identity: identity.validateIdentity([payload], context) };
   } catch (error) {
     return { failure: identityFailureReason(error) };
+  }
+}
+
+/**
+ * The account a stored login belongs to, read with its own stored credentials
+ * through the service's reviewed identity verifier, as a new sign-in's account
+ * is read. Undefined when the service has no verifier, the credentials can't
+ * be used, or the read fails; never throws for an unusable login.
+ */
+async function storedLoginAccountIdentity(
+  db: Database,
+  settings: Settings,
+  login: ConnectionMetadata,
+  budgetMs: () => number,
+  outer: AbortSignal,
+): Promise<{ identity: Record<string, string> | undefined; version: number } | undefined> {
+  const mcpUrl = login.metadata.mcpUrl;
+  if (typeof mcpUrl !== "string" || !mcpUrl) return undefined;
+  const identity = accountIdentityVerifierFor(mcpUrl);
+  if (!identity) return undefined;
+  const startBudget = budgetMs();
+  if (startBudget <= 0) return undefined;
+  const signal = AbortSignal.any([outer, AbortSignal.timeout(startBudget)]);
+  const abandoned = new Promise<never>((_resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  abandoned.catch(() => {});
+  const resolved = await Promise.race([
+    buildConnectionTokenResolver(
+      db,
+      settings,
+    )({
+      workspaceId: login.workspaceId,
+      ...(login.subjectId ? { subjectId: login.subjectId } : {}),
+      serverId: `account-identity:${login.id}`,
+      toolName: "tools/list",
+      connectionRef: {
+        providerDomain: login.providerDomain,
+        kind: "oauth2",
+        connectionId: login.id,
+        subjectScope: login.subjectId ? "subject" : "workspace",
+      },
+      destinationUrl: mcpUrl,
+    }),
+    abandoned,
+  ]);
+  if (resolved.status !== "ok") return undefined;
+  const authorization = Object.entries(resolved.headers).find(
+    ([name]) => name.toLowerCase() === "authorization",
+  )?.[1];
+  if (!authorization) return undefined;
+  // The row as it stands with the credentials just resolved (after any token
+  // refresh): the account is recorded only while the row is still this one.
+  const checked = await getConnectionMetadata(db, login.workspaceId, login.id, login.subjectId);
+  if (!checked || checked.status !== "active") return undefined;
+  const context: AccountIdentityContext = { tokenResponse: {} };
+  const check =
+    identity.kind === "http"
+      ? await accountIdentityWithRetry(
+          (ms) => verifyHttpAccountIdentity(settings, identity, authorization, context, ms, signal),
+          budgetMs,
+          signal,
+        )
+      : await withMcpStreamableHttpClient(
+          {
+            url: mcpUrl,
+            clientName: "opengeni-integration-verify",
+            clientVersion: "0.1.0",
+            timeoutMs: startBudget,
+            requestInit: { headers: { authorization } },
+            fetch: (url, init) =>
+              fetchOAuth(url.toString(), settings, {
+                ...init,
+                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+              }),
+          },
+          async (client) => {
+            const listed = await client.listTools(undefined, {
+              timeout: startBudget,
+              maxTotalTimeout: startBudget,
+              signal,
+            });
+            return await accountIdentityWithRetry(
+              (ms) =>
+                mcpToolAccountIdentity(
+                  client,
+                  identity,
+                  listed.tools.map((tool) => tool.name),
+                  ms,
+                  signal,
+                  context,
+                ),
+              budgetMs,
+              signal,
+            );
+          },
+        );
+  return { identity: check.identity, version: checked.version };
+}
+
+/**
+ * Before a new, verified account is decided, check again the person's earlier
+ * logins of this service that were never confirmed, which would otherwise make
+ * it read as account_reconnect_required (see oauth-account-reverify.ts). Best
+ * effort: any failure leaves the stored logins, and so today's decision, as
+ * they were.
+ */
+async function reverifyLoginsBeforeDecision(
+  observability: Observability | undefined,
+  db: Database,
+  settings: Settings,
+  state: OAuthStatePayload,
+  deadline: OAuthCallbackDeadline,
+  decision: Omit<Parameters<typeof decideOAuthAccountConnection>[0], "accounts">,
+): Promise<void> {
+  try {
+    const accounts = await runCallbackDatabaseStage(deadline, "reverify", db, async (scopedDb) => {
+      const byId = new Map<string, ConnectionMetadata>(
+        (await listConnectionsMetadata(scopedDb, state.workspaceId, state.subjectId)).map(
+          (connection) => [connection.id, connection] as const,
+        ),
+      );
+      for (const connection of await listOwnConnectionMetadata(scopedDb, {
+        accountId: state.accountId,
+        workspaceId: state.workspaceId,
+        subjectId: state.subjectId,
+        reach: "anywhere",
+        includeInactive: true,
+      }))
+        byId.set(connection.id, connection);
+      return [...byId.values()];
+    });
+    const identityBudgetMs = () =>
+      Math.min(IDENTITY_MAX_MS, deadline.remainingMs() - IDENTITY_RESERVE_MS);
+    const checkedVersions = new Map<string, number>();
+    const confirmed = await reverifyLoginsBlockingNewAccount({
+      decision: { ...decision, accounts },
+      verify: async (login) => {
+        const checked = await storedLoginAccountIdentity(
+          db,
+          settings,
+          login,
+          identityBudgetMs,
+          deadline.signal,
+        );
+        if (checked) checkedVersions.set(login.id, checked.version);
+        return checked?.identity;
+      },
+      save: async (login, identity) => {
+        // Record the account only on the row version whose credentials were
+        // checked, so a reconnect to another account meanwhile is never
+        // labelled with the earlier account.
+        const current = await getConnectionMetadata(
+          db,
+          login.workspaceId,
+          login.id,
+          login.subjectId,
+        );
+        if (!current || current.status !== "active") return false;
+        if (current.version !== checkedVersions.get(login.id)) return false;
+        return !!(await transitionConnectionState(db, {
+          workspaceId: current.workspaceId,
+          connectionId: current.id,
+          visibleToSubjectId: current.subjectId,
+          expectedVersion: current.version,
+          metadata: { ...current.metadata, ...identity },
+        }));
+      },
+      onFailure: (_login, error) =>
+        observability?.warn("MCP OAuth earlier login stayed unconfirmed", {
+          reason: identityFailureReason(error),
+        }),
+    });
+    if (confirmed)
+      observability?.info("MCP OAuth confirmed earlier logins before adding an account", {
+        confirmed,
+      });
+  } catch (error) {
+    observability?.warn("MCP OAuth earlier logins were not checked again", {
+      reason: identityFailureReason(error),
+    });
+  }
+}
+
+/** OpenID Connect endpoints from authorization server metadata, when they pass
+ * the same endpoint checks as every other OAuth URL. */
+function advertisedOidcEndpoints(
+  metadata: Record<string, unknown>,
+  settings: Settings,
+): { oidcUserinfoEndpoint?: string; oidcJwksUri?: string } {
+  const endpoint = (value: unknown, label: string) => {
+    if (typeof value !== "string" || !value) return undefined;
+    try {
+      return oauthEndpointUrl(value, settings, label);
+    } catch {
+      return undefined;
+    }
+  };
+  const userinfo = endpoint(metadata.userinfo_endpoint, "OpenID Connect userinfo endpoint");
+  const jwks = endpoint(metadata.jwks_uri, "OpenID Connect JWKS");
+  return {
+    ...(userinfo ? { oidcUserinfoEndpoint: userinfo } : {}),
+    ...(jwks ? { oidcJwksUri: jwks } : {}),
+  };
+}
+
+/** A profile or reviewed verifier already identifies this connection's account. */
+function profileIdentifiesAccounts(
+  profile: OAuthProviderProfile | null | undefined,
+  mcpUrl: string,
+): boolean {
+  return Boolean(
+    profile?.accountIdentityMetadataKeys ||
+    profile?.localToolVerification ||
+    accountIdentityVerifierFor(mcpUrl),
+  );
+}
+
+const OIDC_DISCOVERY_MAX_MS = 3_000;
+
+/**
+ * The OpenID Connect scopes and endpoints an authorization server advertises:
+ * "openid" (plus "email" when listed) and its userinfo endpoint or signing keys.
+ * Some servers publish the keys only in their OpenID configuration, which is
+ * read once, bounded, and only when it names the same issuer. Never fatal.
+ * Exported for tests.
+ */
+export async function advertisedOidc(
+  as: AuthorizationServerMetadata,
+  settings: Settings,
+  outer: AbortSignal,
+): Promise<{
+  scopes: string[];
+  endpoints: { oidcUserinfoEndpoint?: string; oidcJwksUri?: string };
+} | null> {
+  const supported = stringArray(as.raw.scopes_supported);
+  if (!supported.includes("openid")) return null;
+  let endpoints = advertisedOidcEndpoints(as.raw, settings);
+  if (!endpoints.oidcUserinfoEndpoint && !endpoints.oidcJwksUri) {
+    const signal = AbortSignal.any([outer, AbortSignal.timeout(OIDC_DISCOVERY_MAX_MS)]);
+    const issuer = new URL(as.issuer);
+    const path = issuer.pathname.replace(/\/+$/u, "");
+    for (const url of uniqueStrings([
+      `${as.issuer.replace(/\/+$/u, "")}/.well-known/openid-configuration`,
+      `${issuer.origin}/.well-known/openid-configuration${path}`,
+    ])) {
+      try {
+        const fetched = await fetchOAuthMetadata(url, settings, signal);
+        if (fetched.status !== "present" || fetched.document.issuer !== as.issuer) continue;
+        endpoints = advertisedOidcEndpoints(fetched.document, settings);
+        break;
+      } catch {
+        if (signal.aborted) break;
+      }
+    }
+  }
+  if (!endpoints.oidcUserinfoEndpoint && !endpoints.oidcJwksUri) return null;
+  return {
+    scopes: ["openid", ...(supported.includes("email") ? ["email"] : [])],
+    endpoints,
+  };
+}
+
+/**
+ * Whether this sign-in can identify its account through OpenID Connect: no
+ * profile or reviewed verifier identifies it, the server advertised userinfo or
+ * signing keys, and "openid" was requested or granted (a server may leave it
+ * out of the scopes it reports). Exported for tests.
+ */
+export function oidcIdentityEligible(
+  state: Pick<
+    OAuthStatePayload,
+    "mcpUrl" | "oidcUserinfoEndpoint" | "oidcJwksUri" | "authorizeScopes"
+  >,
+  profile: OAuthProviderProfile | null | undefined,
+  scopes: readonly string[],
+): boolean {
+  if (profileIdentifiesAccounts(profile, state.mcpUrl)) return false;
+  return (
+    (scopes.includes("openid") || state.authorizeScopes.includes("openid")) &&
+    Boolean(state.oidcUserinfoEndpoint || state.oidcJwksUri)
+  );
+}
+
+const TENANT_ISSUER_PLACEHOLDER = "{tenantid}";
+
+/** An issuer with its `{tenantid}` template restored after URL normalization encoded it. */
+function tenantIssuerTemplate(issuer: string): string {
+  return issuer.replace(/%7Btenantid%7D/giu, TENANT_ISSUER_PLACEHOLDER);
+}
+
+const ID_TOKEN_ALGORITHMS = [
+  "RS256",
+  "RS384",
+  "RS512",
+  "PS256",
+  "PS384",
+  "PS512",
+  "ES256",
+  "ES384",
+  "ES512",
+  "EdDSA",
+  "Ed25519",
+];
+
+/** The stable subject plus display claims; never anything else from the token. */
+function oidcClaimsIdentity(claims: Record<string, unknown>): Record<string, string> {
+  const sub = claims.sub;
+  if (typeof sub !== "string" || !sub.trim() || sub.length > 255)
+    throw new Error("OpenID Connect account verification failed");
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const email = text(claims.email);
+  const name = text(claims.name) ?? text(claims.preferred_username);
+  return {
+    oidcSubject: sub,
+    ...(email ? { oidcEmail: email } : {}),
+    ...(name ? { oidcName: name } : {}),
+  };
+}
+
+/** An id_token signed by the issuer's advertised keys, for this client, unexpired. */
+async function verifiedIdTokenIdentity(
+  settings: Settings,
+  state: Pick<OAuthStatePayload, "issuer" | "clientId" | "oidcJwksUri" | "oidcNonce">,
+  idToken: string,
+  signal: AbortSignal,
+): Promise<Record<string, string>> {
+  const response = await fetchOAuth(state.oidcJwksUri!, settings, {
+    method: "GET",
+    signal,
+    headers: { accept: "application/json" },
+  });
+  if (!response.ok) {
+    await cancelResponseBody(response);
+    throw new Error(`OpenID Connect keys returned HTTP ${response.status}`);
+  }
+  const jwks = await readResponseJsonBounded<JSONWebKeySet>(
+    response,
+    OAUTH_MAX_RESPONSE_BYTES,
+    "OpenID Connect keys",
+    { signal },
+  );
+  const issuer = tenantIssuerTemplate(state.issuer).replace(/\/+$/u, "");
+  // A multi-tenant issuer (Microsoft Entra ID's `{tenantid}` template) is
+  // checked after the signature, against the token's own tenant.
+  const tenantTemplate = issuer.includes(TENANT_ISSUER_PLACEHOLDER);
+  const { payload } = await jwtVerify(idToken, createLocalJWKSet(jwks), {
+    ...(tenantTemplate ? {} : { issuer: [issuer, `${issuer}/`] }),
+    audience: state.clientId,
+    algorithms: ID_TOKEN_ALGORITHMS,
+  });
+  if (tenantTemplate) {
+    const tenant = typeof payload.tid === "string" ? payload.tid : "";
+    const expected = issuer.replace(TENANT_ISSUER_PLACEHOLDER, tenant);
+    if (!/^[0-9a-f-]{36}$/iu.test(tenant) || payload.iss?.replace(/\/+$/u, "") !== expected)
+      throw new Error("OpenID Connect account verification failed");
+  }
+  // A nonce we sent must come back, so an id_token from another sign-in can't be replayed.
+  if (state.oidcNonce && payload.nonce !== state.oidcNonce)
+    throw new Error("OpenID Connect account verification failed");
+  return oidcClaimsIdentity(payload as Record<string, unknown>);
+}
+
+/**
+ * Generic OpenID Connect account identity: a verified id_token from the token
+ * response, else the advertised userinfo endpoint read with the new access
+ * token. Bounded like every identity read; any failure leaves it unknown.
+ * Exported for tests.
+ */
+export async function oidcAccountIdentity(
+  settings: Settings,
+  state: Pick<
+    OAuthStatePayload,
+    "issuer" | "clientId" | "oidcUserinfoEndpoint" | "oidcJwksUri" | "oidcNonce"
+  >,
+  token: Pick<TokenResponse, "accessToken" | "tokenType" | "raw">,
+  budgetMs: number,
+  outer: AbortSignal,
+): Promise<AccountIdentityCheck> {
+  if (budgetMs <= 0) return { failure: "budget_exhausted" };
+  const signal = AbortSignal.any([outer, AbortSignal.timeout(budgetMs)]);
+  let failure = "oidc_unavailable";
+  const idToken = token.raw.id_token;
+  if (typeof idToken === "string" && idToken && state.oidcJwksUri) {
+    try {
+      return { identity: await verifiedIdTokenIdentity(settings, state, idToken, signal) };
+    } catch (error) {
+      failure = `id_token_${identityFailureReason(error)}`;
+    }
+  }
+  if (!state.oidcUserinfoEndpoint) return { failure };
+  try {
+    const response = await fetchOAuth(state.oidcUserinfoEndpoint, settings, {
+      method: "GET",
+      signal,
+      headers: {
+        accept: "application/json",
+        authorization: `${normalizeBearerScheme(token.tokenType)} ${token.accessToken}`,
+      },
+    });
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      return { failure: `userinfo_http_${response.status}` };
+    }
+    const claims = await readResponseJsonBounded<Record<string, unknown>>(
+      response,
+      OAUTH_MAX_RESPONSE_BYTES,
+      "OpenID Connect userinfo",
+      { signal },
+    );
+    return { identity: oidcClaimsIdentity(isRecord(claims) ? claims : {}) };
+  } catch (error) {
+    return { failure: `userinfo_${identityFailureReason(error)}` };
   }
 }
 
@@ -2999,15 +4274,19 @@ async function verifyMcpToolsListNonFatal(
   state: OAuthStatePayload,
   token: TokenResponse,
   deadline: OAuthCallbackDeadline,
+  scopes: readonly string[],
 ): Promise<{
   metadata:
     | { status: "ok"; checkedAt: string; toolCount: number }
     | { status: "failed"; checkedAt: string; reason: string };
   tools?: Array<{ name: string; description?: string }>;
   providerIdentity?: Record<string, string>;
+  /** Set when this sign-in used generic OpenID Connect identity, even if it failed. */
+  identityMethod?: "oidc";
   connectionStatus?: "needs_reauth";
 }> {
   let grantRejected = false;
+  const oidc = oidcIdentityEligible(state, builtInOAuthProfileFor(state), scopes);
   try {
     const profile = builtInOAuthProfileFor(state);
     const local = profile?.localToolVerification;
@@ -3028,8 +4307,22 @@ async function verifyMcpToolsListNonFatal(
         );
         const identityCheck =
           identity?.kind === "http"
-            ? await verifyHttpAccountIdentity(settings, identity, token, identityBudgetMs(), signal)
-            : verified.identityCheck;
+            ? await accountIdentityWithRetry(
+                (budgetMs) =>
+                  verifyHttpAccountIdentity(
+                    settings,
+                    identity,
+                    `${normalizeBearerScheme(token.tokenType)} ${token.accessToken}`,
+                    { tokenResponse: token.raw },
+                    budgetMs,
+                    signal,
+                  ),
+                identityBudgetMs,
+                signal,
+              )
+            : oidc
+              ? await oidcAccountIdentity(settings, state, token, identityBudgetMs(), signal)
+              : verified.identityCheck;
         providerIdentity = identityCheck?.identity;
         if (identityCheck?.failure)
           observability?.warn("MCP OAuth account identity stayed unknown", {
@@ -3072,6 +4365,7 @@ async function verifyMcpToolsListNonFatal(
       },
       tools,
       ...(providerIdentity ? { providerIdentity } : {}),
+      ...(oidc ? { identityMethod: "oidc" as const } : {}),
     };
   } catch (error) {
     const staged =
@@ -3084,12 +4378,31 @@ async function verifyMcpToolsListNonFatal(
     const profile = builtInOAuthProfileFor(state);
     if (profile?.localToolVerification?.required || profile?.remoteToolVerification) throw staged;
     logOAuthVerificationWarning(observability, staged, state);
+    // OpenID Connect identity comes from the token response or the authorization
+    // server, so a failed tools check doesn't stop it from naming the account.
+    let providerIdentity: Record<string, string> | undefined;
+    if (oidc && !deadline.signal.aborted) {
+      const identityCheck = await oidcAccountIdentity(
+        settings,
+        state,
+        token,
+        Math.min(IDENTITY_MAX_MS, deadline.remainingMs() - IDENTITY_RESERVE_MS),
+        deadline.signal,
+      );
+      providerIdentity = identityCheck.identity;
+      if (identityCheck.failure)
+        observability?.warn("MCP OAuth account identity stayed unknown", {
+          reason: identityCheck.failure,
+        });
+    }
     return {
       metadata: {
         status: "failed",
         checkedAt: new Date().toISOString(),
         reason: staged.reason,
       },
+      ...(providerIdentity ? { providerIdentity } : {}),
+      ...(oidc ? { identityMethod: "oidc" as const } : {}),
       ...(grantRejected ? { connectionStatus: "needs_reauth" as const } : {}),
     };
   }
@@ -3114,6 +4427,9 @@ function credentialBundle(
         ? { scope: state.authorizeScopes.join(" ") }
         : {}),
     token_endpoint: state.tokenEndpoint,
+    ...(builtInOAuthProfileFor(state)?.sendScopeOnRefresh && state.authorizeScopes.length
+      ? { refresh_scope: state.authorizeScopes.join(" ") }
+      : {}),
     client_id: client.clientId,
     ...(client.clientSecret
       ? {
@@ -3124,7 +4440,7 @@ function credentialBundle(
   };
 }
 
-function callbackReturnPath(
+export function callbackReturnPath(
   returnPath: string,
   status: "success" | "error",
   params: Record<string, string>,
@@ -3285,6 +4601,7 @@ export function chooseMcpAuthorizeScopes(input: {
   challenged: string[] | undefined;
   supported: string[];
   authorizationServerScopesSupported?: string[];
+  reconnectGrantedScopes?: readonly string[];
 }): string[] {
   const profile = builtInOAuthProfileFor({ mcpUrl: input.mcpUrl }) ?? DEFAULT_OAUTH_PROFILE;
   return chooseProfileAuthorizeScopes(profile, input);
@@ -3297,16 +4614,86 @@ function chooseProfileAuthorizeScopes(
     challenged: string[] | undefined;
     supported: string[];
     authorizationServerScopesSupported?: string[];
+    /** The existing account's grants; present only when reconnecting it. */
+    reconnectGrantedScopes?: readonly string[];
   },
 ): string[] {
   // Reviewed profiles keep their exact scope contract. A generic long-running
   // connector also needs the AS-advertised refresh grant: the MCP resource's
   // challenge often advertises only its resource permission (e.g. mcp:use).
-  if (profile.requestedScopes) return [...profile.requestedScopes];
-  const scopes = chooseAuthorizeScopes(input.requested, input.challenged, input.supported);
+  if (profile.requestedScopes) {
+    const incremental = profile.incrementalScopes;
+    if (!incremental || !input.reconnectGrantedScopes) return [...profile.requestedScopes];
+    // Keep what the account already holds and add what the reconnect asked
+    // for, both bounded by the reviewed list; a first connection never widens.
+    const wanted = new Set([...input.reconnectGrantedScopes, ...(input.requested ?? [])]);
+    return uniqueStrings([
+      ...profile.requestedScopes,
+      ...incremental.filter((scope) => wanted.has(scope)),
+    ]);
+  }
+  // A fixed authorization server serves many resources with one client: the
+  // grant is always exactly the profile's scopes for this resource, so a
+  // caller can never point the client at another resource or API.
+  if (profile.fixedAuthorizationServer) {
+    return input.authorizationServerScopesSupported?.includes("offline_access")
+      ? uniqueStrings([...input.supported, "offline_access"])
+      : uniqueStrings(input.supported);
+  }
+  // Reconnecting with more access (step-up) keeps what the account already
+  // holds: asking for only the new scope would narrow the account's grant.
+  const stepUp = input.reconnectGrantedScopes && input.requested?.length;
+  const scopes = stepUp
+    ? uniqueStrings([
+        ...(input.reconnectGrantedScopes?.length
+          ? input.reconnectGrantedScopes
+          : chooseAuthorizeScopes(undefined, input.challenged, input.supported)),
+        ...(input.requested ?? []),
+      ])
+    : chooseAuthorizeScopes(input.requested, input.challenged, input.supported);
   return input.authorizationServerScopesSupported?.includes("offline_access")
     ? uniqueStrings([...scopes, "offline_access"])
     : scopes;
+}
+
+/**
+ * Added access a reconnect asks for that the account doesn't hold yet, when
+ * it is actually requested from the provider. Empty for a plain reconnect.
+ */
+export function stepUpScopesFor(
+  requested: readonly string[] | undefined,
+  held: readonly string[] | undefined,
+  authorizeScopes: readonly string[],
+): { stepUpScopes?: string[] } {
+  if (!held || !requested?.length) return {};
+  const added = uniqueStrings(
+    requested.filter((scope) => !held.includes(scope) && authorizeScopes.includes(scope)),
+  );
+  return added.length ? { stepUpScopes: added } : {};
+}
+
+/**
+ * Scopes a full-grant profile asked for that the provider left out: its fixed
+ * list, plus the added access this sign-in asked for (a step-up). A person
+ * who unticks the added access on the consent page gets a failed attempt
+ * with the account unchanged, not an "allowed" that still can't act. A plain
+ * reconnect asks for no added access, so a narrower grant is accepted.
+ */
+export function missingRequiredScopes(
+  profile: Pick<
+    OAuthProviderProfile,
+    "fullRequestedScopesRequired" | "requestedScopes" | "incrementalScopes"
+  >,
+  asked: readonly string[],
+  granted: readonly string[],
+): string[] {
+  if (!profile.fullRequestedScopesRequired) return [];
+  const incremental = new Set(profile.incrementalScopes ?? []);
+  const required = uniqueStrings([
+    ...(profile.requestedScopes ?? []),
+    ...asked.filter((scope) => incremental.has(scope)),
+  ]);
+  return required.filter((scope) => !granted.includes(scope));
 }
 
 function grantedScopes(

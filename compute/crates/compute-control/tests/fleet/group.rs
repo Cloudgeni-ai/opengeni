@@ -22,7 +22,11 @@ use compute_fleet::{HostId, ScalePolicy};
 use compute_protocol::fleet::{Boot, Capacity, HostInfo, Register, Registered};
 use serde_json::{Value, json};
 
-use super::support::{FakeHost, Fleet, OPERATOR_KEY, roomy, until};
+use compute_control::shrink::Shrinking;
+
+use super::support::{
+    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until, value,
+};
 
 const GROUP: &str = "projects/p/zones/z/instanceGroupManagers/hosts";
 /// How long a member without a host counts as booting.
@@ -117,6 +121,31 @@ async fn group_action(
     }
 }
 
+/// Deletes the named instances from the group, as the API does: the group
+/// is one smaller for each, and lists each as being deleted.
+async fn delete_instances(
+    State(compute): State<Arc<Compute>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    for instance in body["instances"].as_array().unwrap() {
+        let name = instance
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        compute.target_size.fetch_sub(1, Ordering::SeqCst);
+        compute
+            .actions
+            .lock()
+            .unwrap()
+            .insert(name.clone(), "DELETING".into());
+        compute.note(format!("remove {name}"));
+    }
+    Json(operation("delete-instances", true))
+}
+
 async fn instance(State(compute): State<Arc<Compute>>, Path(name): Path<String>) -> Response {
     let status = compute.instances.lock().unwrap().get(&name).cloned();
     let slow = compute.slow_reads.lock().unwrap().remove(&name);
@@ -198,6 +227,10 @@ async fn serve(compute: Arc<Compute>) -> String {
         )
         .route(&format!("/compute/v1/{GROUP}"), get(describe))
         .route(
+            &format!("/compute/v1/{GROUP}/deleteInstances"),
+            post(delete_instances),
+        )
+        .route(
             &format!("/compute/v1/{GROUP}/{{action}}"),
             post(group_action),
         )
@@ -234,7 +267,7 @@ async fn fleet_with(
     instances: &[(&str, &str)],
     setup: impl FnOnce(&Compute),
 ) -> (Fleet, Arc<Compute>) {
-    fleet_full(instances, setup, Duration::ZERO).await
+    fleet_full(instances, setup, Duration::ZERO, None).await
 }
 
 /// [`fleet`], whose leader waits up to `give_up_after` for a silent host
@@ -243,13 +276,22 @@ async fn fleet_giving_up_after(
     instances: &[(&str, &str)],
     give_up_after: Duration,
 ) -> (Fleet, Arc<Compute>) {
-    fleet_full(instances, |_| {}, give_up_after).await
+    fleet_full(instances, |_| {}, give_up_after, None).await
+}
+
+/// [`fleet`], whose leader shrinks the group by itself as `shrinking` says.
+async fn fleet_shrinking(
+    instances: &[(&str, &str)],
+    shrinking: Shrinking,
+) -> (Fleet, Arc<Compute>) {
+    fleet_full(instances, |_| {}, Duration::ZERO, Some(shrinking)).await
 }
 
 async fn fleet_full(
     instances: &[(&str, &str)],
     setup: impl FnOnce(&Compute),
     give_up_after: Duration,
+    shrinking: Option<Shrinking>,
 ) -> (Fleet, Arc<Compute>) {
     let compute = Arc::new(Compute::default());
     compute
@@ -274,6 +316,7 @@ async fn fleet_full(
         },
         every: Duration::from_millis(200),
         boot_within: BOOT_WITHIN,
+        shrinking,
     };
     let fleet = Fleet::start_with(Some(scaling), |settings| {
         settings.give_up_after = give_up_after;
@@ -920,6 +963,7 @@ fn registration(name: &str, attempt: u64, boot: Boot) -> Register {
             disk_mib: 4096,
             offers: Vec::new(),
             boot: Some(boot),
+            keeps_memory: true,
         },
         capacity: roomy(),
         held: Vec::new(),
@@ -1271,4 +1315,317 @@ fn other_credential_files_are_refused() {
     file["private_key"] = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".into();
     assert!(ServiceAccountKey::from_json(&serde_json::to_vec(&file).unwrap()).is_err());
     assert!(ServiceAccountKey::from_json(b"{}").is_err());
+}
+
+/// Shrinking quickly enough for a test.
+const SHRINKING: Shrinking = Shrinking {
+    after: Duration::from_secs(1),
+    drain_every: Duration::from_millis(300),
+    drain_within: Duration::from_secs(60),
+    adopt_after: None,
+    quiet: Duration::from_secs(1),
+};
+
+/// A group with more spare than it needs, for long enough, loses its
+/// roomiest host: the leader drains it, putting its idle sandbox to sleep
+/// with its programs before handing it off (an idle hand-off alone would
+/// keep only its files), and removes its instance from the group once it
+/// owns nothing. Before, the leader only logged that a host could go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_with_plenty_drains_and_removes_a_host_keeping_programs() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        SHRINKING,
+    )
+    .await;
+    let outgoing = fleet.host("hosts-a1b2").await;
+    let sandbox = fleet.create(json!({})).await;
+    let id = super::support::id(&sandbox);
+    let epoch = outgoing.holds(id).expect("created on the only host");
+    // Idle in its host's memory, until it is put to sleep with it.
+    let slept = Arc::new(AtomicBool::new(false));
+    let saw = Arc::clone(&slept);
+    let kept = Arc::new(AtomicBool::new(false));
+    let asked_to_keep = Arc::clone(&kept);
+    outgoing.behave(move |envelope| match &envelope.request {
+        compute_protocol::host::Request::Sleep { id: asked, .. } if *asked == id => {
+            saw.store(true, Ordering::SeqCst);
+            Act::Ordinary
+        }
+        compute_protocol::host::Request::HandOff {
+            id: asked,
+            keep_memory,
+            ..
+        } if *asked == id => {
+            asked_to_keep.store(*keep_memory, Ordering::SeqCst);
+            Act::Ordinary
+        }
+        compute_protocol::host::Request::Status => {
+            let (level, durability, memory_saved) = if saw.load(Ordering::SeqCst) {
+                ("archived", "remote", true)
+            } else {
+                ("paused", "volatile", false)
+            };
+            let mut status = sandbox_status(id, epoch, level, durability, 0);
+            status["memory_saved"] = memory_saved.into();
+            Act::Reply(host_status(&[status]))
+        }
+        _ => Act::Ordinary,
+    });
+    // The others have a little less spare than it.
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let others = [
+        FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await,
+        FakeHost::start(&fleet, "hosts-e5f6", fuller).await,
+    ];
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    assert!(slept.load(Ordering::SeqCst));
+    assert!(
+        kept.load(Ordering::SeqCst),
+        "handed off asked to keep its memory, so a wake since the status read loses nothing"
+    );
+    let ops = outgoing.ops();
+    let slept_at = ops.iter().position(|op| *op == "sleep").expect("slept");
+    let handed_at = ops
+        .iter()
+        .position(|op| *op == "hand_off")
+        .expect("handed off");
+    assert!(slept_at < handed_at, "{ops:?}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert!(row["host"].is_null(), "{row}");
+    let asked = compute.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("remove"))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|asked| asked.starts_with("resize")),
+        "{asked:?}"
+    );
+    for other in &others {
+        assert!(
+            !other.ops().contains(&"hand_off"),
+            "only the roomiest host goes"
+        );
+    }
+}
+
+/// A sandbox in use keeps its host: it is never forced off, and the host
+/// is never removed while it owns one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_whose_sandbox_stays_in_use_is_not_removed() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        SHRINKING,
+    )
+    .await;
+    let outgoing = fleet.host("hosts-a1b2").await;
+    let sandbox = fleet.create(json!({})).await;
+    assert!(outgoing.holds(super::support::id(&sandbox)).is_some());
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let _others = [
+        FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await,
+        FakeHost::start(&fleet, "hosts-e5f6", fuller).await,
+    ];
+    // An ordinary host reports its sandbox running.
+    until(Duration::from_secs(10), "the host drains", async || {
+        let (_, hosts) = fleet
+            .call(reqwest::Method::GET, "/v1/hosts", Some(OPERATOR_KEY), None)
+            .await;
+        hosts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|host| host["name"] == "hosts-a1b2" && host["state"] == "draining")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let ops = outgoing.ops();
+    assert!(
+        !ops.contains(&"hand_off") && !ops.contains(&"sleep"),
+        "{ops:?}"
+    );
+    let asked = compute.asked();
+    assert!(
+        !asked.iter().any(|asked| asked.starts_with("remove")),
+        "{asked:?}"
+    );
+}
+
+/// A sandbox given to a host by an adopt that never landed (the host
+/// failed it, or an older controller left it owned after a refusal) does
+/// not hold up that host's drain: the host holds nothing of it, so the
+/// drain clears its owner and the host is removed. Before, the drain
+/// counted it as left for as long as it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        // Long enough before a drain for the move below to go first.
+        Shrinking {
+            after: Duration::from_secs(3),
+            ..SHRINKING
+        },
+    )
+    .await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let first = FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await;
+    fleet.sees(&first).await;
+    let sandbox = fleet.create(json!({})).await;
+    let id = super::support::id(&sandbox);
+    assert!(first.holds(id).is_some());
+    let outgoing = fleet.host("hosts-a1b2").await;
+    // It fails the adopt, and the move's hand-off to undo it too, as an
+    // older controller's move left such a row.
+    outgoing.behave(|envelope| match envelope.request {
+        compute_protocol::host::Request::Adopt { .. }
+        | compute_protocol::host::Request::HandOff { .. } => {
+            Act::Reply(compute_protocol::host::Reply::Error {
+                code: compute_protocol::host::ErrorCode::Broken,
+                message: "failed".into(),
+            })
+        }
+        _ => Act::Ordinary,
+    });
+    let (status, failed) = fleet
+        .post(
+            &format!("/v1/sandboxes/{sandbox}/move"),
+            json!({ "to": "hosts-a1b2" }),
+        )
+        .await;
+    assert_ne!(status, 200, "{failed}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert_eq!(row["host"], "hosts-a1b2", "owned, never landed: {row}");
+    assert_eq!(outgoing.holds(id), None);
+    outgoing.behave(|_| Act::Ordinary);
+    let _other = FakeHost::start(&fleet, "hosts-e5f6", fuller).await;
+
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert!(row["host"].is_null(), "{row}");
+    let (status, woken) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{woken}");
+    assert_ne!(woken["host"], "hosts-a1b2", "{woken}");
+}
+
+/// A host the leader removes stops renewing as its machine shuts down on
+/// its way to being deleted. That is planned, so while the leader fences
+/// it (the fence waits for the instance to stop or go) its renewal age is
+/// not reported, and an alert on that age does not page for a removal.
+/// Before, the drained, empty host read as unreachable for as long as
+/// its fence waited (staging, 5 Dec 2026). A host the group keeps is
+/// reported as before, and the removed one is given up as removed once
+/// its instance is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_the_leader_removed_does_not_read_as_unreachable_while_it_goes() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        SHRINKING,
+    )
+    .await;
+    let outgoing = fleet.host("hosts-a1b2").await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let others = [
+        FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await,
+        FakeHost::start(&fleet, "hosts-e5f6", fuller).await,
+    ];
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    // Its machine shuts down: its agent stops renewing, and its instance
+    // stops on its way to being deleted, which the fence waits out.
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), "STOPPING".to_owned());
+    outgoing.renewing(false);
+    // One of the group it keeps falls silent too, and is reported.
+    others[0].renewing(false);
+    let age = |text: &str, name: &str| {
+        value(
+            text,
+            &format!("compute_fleet_host_renewal_age_seconds{{host_name=\"{name}\"}}"),
+        )
+    };
+    tokio::time::sleep(fleet.terms.term / 2).await;
+    let text = fleet.scrape().await;
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+    assert!(
+        age(&text, "hosts-c3d4").is_some_and(|age| age > 0.5),
+        "{text}"
+    );
+    assert!(age(&text, "hosts-e5f6").is_some(), "{text}");
+
+    // Past its lapse it is still not given up on, as its fence waits for
+    // the instance, and still not reported.
+    tokio::time::sleep(past_lapse(&fleet)).await;
+    let text = fleet.scrape().await;
+    assert!(counted(&fleet, &outgoing).await, "its fence waits");
+    assert!(
+        text.contains("compute_fleet_host_info{host_name=\"hosts-a1b2\",state=\"draining\""),
+        "{text}"
+    );
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+
+    // Once its instance is gone, the leader gives it up as removed.
+    compute.instances.lock().unwrap().remove("hosts-a1b2");
+    until(
+        Duration::from_secs(10),
+        "the host is given up",
+        async || !counted(&fleet, &outgoing).await,
+    )
+    .await;
+    until(
+        Duration::from_secs(10),
+        "the host counts as removed",
+        async || {
+            value(
+                &fleet.scrape().await,
+                "compute_control_hosts_given_up_total{cause=\"removed\"}",
+            ) == Some(1.0)
+        },
+    )
+    .await;
 }

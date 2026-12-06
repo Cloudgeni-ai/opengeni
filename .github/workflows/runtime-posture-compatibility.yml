@@ -31,11 +31,11 @@ concurrency:
 jobs:
   compatibility:
     name: Previous-binary database readiness
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:0.8.6-pg17@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
         env:
           POSTGRES_PASSWORD: x
         ports:
@@ -47,13 +47,13 @@ jobs:
           --health-retries 12
     steps:
       - name: Check out exact candidate and pinned baseline history
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
       - name: Install dependencies
@@ -62,7 +62,10 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bun scripts/runtime-posture-baseline.ts "$BASE_SHA"
+          # Into production (a promotion of main), each pin advance is checked
+          # as the commit it landed on main as, not mixed into the whole diff.
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: bun scripts/runtime-posture-baseline.ts "$BASE_SHA" "$BASE_REF"
       - name: Fetch the exact pinned source (including the bootstrap PR commit)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,6 +77,40 @@ jobs:
           git -c credential.helper='!gh auth git-credential' fetch --no-tags origin "$pin"
           old="$(bun -e 'import {PRE_COMPATIBILITY_PRODUCTION_SOURCE} from "./scripts/runtime-posture-baseline"; console.log(PRE_COMPATIBILITY_PRODUCTION_SOURCE)')"
           git -c credential.helper='!gh auth git-credential' fetch --no-tags origin "$old"
+      - name: Also check the revision production actually runs
+        # The pin can lag production (it once pointed at a commit production
+        # never ran). Production reports its revision publicly; when it can be
+        # read and differs from the pin, the readiness test checks it too.
+        # An unreadable revision only warns: the pinned check still runs. On
+        # pushes (main, batches) a live failure only warns, because production
+        # can change without any commit; pull requests and the release gate in
+        # opengeni-ops enforce it.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE_HEALTHZ_URL: https://app.opengeni.ai/healthz
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "OPENGENI_RUNTIME_POSTURE_LIVE_ADVISORY=1" >> "$GITHUB_ENV"
+          fi
+          pin="$(bun -e 'import {readRuntimePostureBaseline} from "./scripts/runtime-posture-baseline"; console.log((await readRuntimePostureBaseline(process.cwd())).sourceCommit)')"
+          healthz="$(curl --fail --silent --show-error --max-time 10 --retry 3 --retry-all-errors "$LIVE_HEALTHZ_URL" || true)"
+          live="$(printf '%s' "$healthz" | bun -e 'import {parseLiveProductionRevision} from "./scripts/runtime-posture-baseline"; let raw = await Bun.stdin.text(); let value = null; try { value = JSON.parse(raw); } catch {} console.log(parseLiveProductionRevision(value) ?? "")')"
+          if [ -z "$live" ]; then
+            echo "::warning title=Live production revision unavailable::Checked the pinned baseline $pin only."
+            exit 0
+          fi
+          if [ "$live" = "$pin" ]; then
+            echo "Production runs the pinned baseline $pin."
+            exit 0
+          fi
+          echo "::warning title=Runtime posture baseline pin is stale::Production runs $live but scripts/runtime-posture-baseline.json pins $pin. Both are checked; advance the pin in a pin-only PR."
+          if git -c credential.helper='!gh auth git-credential' fetch --no-tags origin "$live"; then
+            echo "OPENGENI_RUNTIME_POSTURE_LIVE_SOURCE=$live" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=Live production revision not fetched::Checked the pinned baseline $pin only."
+          fi
       - name: Unit regressions and baseline validation
         run: bun test --max-concurrency=2 packages/db/test/runtime-posture.test.ts scripts/runtime-posture-baseline.test.ts
       - name: Database package typecheck

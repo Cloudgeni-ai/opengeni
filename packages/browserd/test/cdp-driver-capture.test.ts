@@ -10,6 +10,7 @@ import {
   CdpProtocolError,
   type BrowserCommandRunner,
 } from "../src";
+import { protectedFieldsProbeAnswer } from "./fixtures/protected-fields-probe";
 
 const jpeg = Buffer.from([
   0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xff, 0xd9,
@@ -23,6 +24,21 @@ const validViewport = {
   deviceScaleFactor: 2,
   maxTouchPoints: 0,
 };
+
+test("a screenshot is never withheld for page protection, even when its snapshot fails", async () => {
+  const fixture = await captureFixture();
+  try {
+    await fixture.driver.start();
+    fixture.calls.length = 0;
+    fixture.setProtectionSnapshot({});
+    expect(
+      (await fixture.driver.captureScreenshot("target-1", { format: "jpeg" })).data.byteLength,
+    ).toBeGreaterThan(0);
+    expect(fixture.calls.some((call) => call.method === "DOMSnapshot.captureSnapshot")).toBe(false);
+  } finally {
+    await fixture.driver.close();
+  }
+});
 
 test.each([
   { width: 0, height: 0, visualWidth: 0, visualHeight: 0 },
@@ -211,6 +227,42 @@ const emulatedMetrics = {
   screenWidth: 390,
   screenHeight: 844,
 };
+
+// The live view samples a tab about ten times a second. A capture of a real
+// page takes most of that period, so the wait between captures must count
+// from when the last one started, not from when it finished.
+test("the frame stream starts a capture about every 100 ms even when each capture is slow", async () => {
+  const fixture = await captureFixture();
+  let frames: Awaited<ReturnType<typeof fixture.driver.subscribeFrames>> | undefined;
+  try {
+    await fixture.driver.start();
+    fixture.delayEvery("Page.captureScreenshot", 80);
+    frames = await fixture.driver.subscribeFrames("target-1", { format: "jpeg" });
+    const iterator = frames[Symbol.asyncIterator]();
+    const drain = (async () => {
+      for (;;) if ((await iterator.next()).done) return;
+    })();
+    const streamCaptures = () =>
+      fixture.calls.filter(
+        (call) =>
+          call.method === "Page.captureScreenshot" &&
+          !(call.params?.clip?.width === 1 && call.params?.clip?.height === 1),
+      ).length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = streamCaptures();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const started = streamCaptures() - before;
+    // About 15 at ten a second; waiting 100 ms after each 80 ms capture gives about 8.
+    expect(started).toBeGreaterThanOrEqual(12);
+    expect(started).toBeLessThanOrEqual(17);
+    await frames.close();
+    frames = undefined;
+    await drain;
+  } finally {
+    await frames?.close();
+    await fixture.driver.close();
+  }
+}, 10_000);
 
 test("a viewport change waits for a frame capture already running and starts none while it applies", async () => {
   const fixture = await captureFixture();
@@ -549,6 +601,51 @@ test("a lost connection fails the live view instead of leaving a frozen subscrip
   }
 });
 
+test("a live view opened while its page is busy shows the page once it answers", async () => {
+  // Its first frame used to count timeouts toward the three-failure limit,
+  // so opening the view during a busy period failed it after about 6 s.
+  const fixture = await captureFixture();
+  let frames: Awaited<ReturnType<typeof fixture.driver.subscribeFrames>> | undefined;
+  try {
+    await fixture.driver.start();
+    fixture.setPageBusy(true);
+    frames = await fixture.driver.subscribeFrames("target-1", { format: "jpeg" });
+    const next = frames[Symbol.asyncIterator]().next();
+    expect(await nextFrameWithin(next, 6_000)).toBe("pending");
+    fixture.setPageBusy(false);
+    expect(await nextFrameWithin(next, 3_000)).toBe("frame");
+  } finally {
+    fixture.setPageBusy(false);
+    await frames?.close();
+    await fixture.driver.close();
+  }
+}, 20_000);
+
+test("a live view of a busy page keeps at most one layout read waiting on it", async () => {
+  // Each frame deadline (about 2 s) used to send one more read into a
+  // renderer that answers none of them.
+  const fixture = await captureFixture();
+  let frames: Awaited<ReturnType<typeof fixture.driver.subscribeFrames>> | undefined;
+  try {
+    await fixture.driver.start();
+    fixture.setPageBusy(true);
+    const before = fixture.calls.length;
+    frames = await fixture.driver.subscribeFrames("target-1", { format: "jpeg" });
+    const next = frames[Symbol.asyncIterator]().next();
+    expect(await nextFrameWithin(next, 7_000)).toBe("pending");
+    const layoutReads = fixture.calls
+      .slice(before)
+      .filter((call) => call.method === "Page.getLayoutMetrics" && call.sessionId);
+    expect(layoutReads).toHaveLength(1);
+    fixture.setPageBusy(false);
+    expect(await nextFrameWithin(next, 3_000)).toBe("frame");
+  } finally {
+    fixture.setPageBusy(false);
+    await frames?.close();
+    await fixture.driver.close();
+  }
+}, 20_000);
+
 test("frames that keep failing for another reason still end the live view", async () => {
   const fixture = await captureFixture();
   let frames: Awaited<ReturnType<typeof fixture.driver.subscribeFrames>> | undefined;
@@ -567,8 +664,23 @@ test("frames that keep failing for another reason still end the live view", asyn
   }
 }, 20_000);
 
-test("a screenshot of attached Chrome queued behind a frame still gives up at the stall bound", async () => {
-  // The wait for the frame comes out of the screenshot's own 3 s, not on top.
+test("a live view whose first frame keeps failing for another reason is refused", async () => {
+  const fixture = await captureFixture();
+  try {
+    await fixture.driver.start();
+    fixture.failMethod("Page.captureScreenshot", "synthetic capture failure");
+    await expect(fixture.driver.subscribeFrames("target-1", { format: "jpeg" })).rejects.toThrow(
+      "synthetic capture failure",
+    );
+  } finally {
+    await fixture.driver.close();
+  }
+});
+
+test("a screenshot of attached Chrome queued behind a frame still gives up at its deadline", async () => {
+  // The wait for the frame comes out of the screenshot's own deadline, not on
+  // top. The tab is not reported as behind another one, so that is the whole
+  // capture deadline.
   const fixture = await captureFixture(undefined, "chrome");
   let frames: Awaited<ReturnType<typeof fixture.driver.subscribeFrames>> | undefined;
   try {
@@ -587,15 +699,17 @@ test("a screenshot of attached Chrome queued behind a frame still gives up at th
     fixture.replyToStalled();
     const error = await shot;
     const elapsed = Date.now() - started;
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("browser screenshot stalled");
-    expect(elapsed).toBeGreaterThanOrEqual(2_900);
-    expect(elapsed).toBeLessThan(4_200);
+    expect(error).toMatchObject({
+      code: "timeout",
+      message: "browser screenshot timed out during Page.captureScreenshot",
+    });
+    expect(elapsed).toBeGreaterThanOrEqual(9_900);
+    expect(elapsed).toBeLessThan(11_000);
   } finally {
     await frames?.close();
     await fixture.driver.close();
   }
-}, 15_000);
+}, 20_000);
 
 test("a viewport change or reset the page did not take is an unknown outcome, never a success", async () => {
   const fixture = await captureFixture();
@@ -875,6 +989,19 @@ test("the connection state tells an answering browser from a silent or lost one"
   }
 });
 
+test("closing a hung browser stops it without waiting for its answers", async () => {
+  const fixture = await captureFixture();
+  await fixture.driver.start();
+  fixture.calls.length = 0;
+  // A hung browser would leave a shutdown request unanswered.
+  fixture.stallNext("Browser.close");
+  const started = Date.now();
+  await fixture.driver.close({ hung: true });
+  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(fixture.calls.map((call) => call.method)).not.toContain("Browser.close");
+  expect(await fixture.driver.connectionState()).toBe("lost");
+});
+
 test("the supervisor preserves target authority when a failed capture has a slow liveness probe", async () => {
   const reference = { browserSessionId: randomUUID(), controllerGeneration: randomUUID() };
   const fixture = await captureFixture(reference);
@@ -882,6 +1009,8 @@ test("the supervisor preserves target authority when a failed capture has a slow
   let driverLifecycles = 0;
   const supervisor = await BrowserSupervisor.open({
     rootDirectory: join(directory, "state"),
+    // The next probe follows at once and finds the browser answering again.
+    hungBrowserProbeIntervalMs: 0,
     createDriver: async () => {
       driverLifecycles += 1;
       return fixture.driver;
@@ -996,11 +1125,62 @@ test("a tab that never draws fails as a plain timeout and leaves the queue usabl
       code: "timeout",
       retryable: true,
       message:
-        "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe",
+        "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe.",
     });
     expect((error as Error).cause).toBeInstanceOf(CdpProtocolError);
     jest.useRealTimers();
     fixture.refuseCaptures(0);
+    expect(await fixture.driver.captureScreenshot("target-1", { format: "jpeg" })).toMatchObject({
+      targetId: "target-1",
+    });
+  } finally {
+    jest.useRealTimers();
+    await fixture.driver.close();
+  }
+});
+
+// A tab a relaunched browser has just restored can report no page size for a
+// moment after it is listed; the capture waits for it to lay out.
+test("a tab that has not laid out yet is captured once it does", async () => {
+  const fixture = await captureFixture();
+  try {
+    await fixture.driver.start();
+    fixture.calls.length = 0;
+    fixture.reportUnlaidLayouts(3);
+    expect(await fixture.driver.captureScreenshot("target-1", { format: "jpeg" })).toMatchObject({
+      targetId: "target-1",
+      width: 3,
+      height: 2,
+    });
+    expect(
+      fixture.calls.filter((call) => call.method === "Page.getLayoutMetrics").length,
+    ).toBeGreaterThanOrEqual(4);
+  } finally {
+    await fixture.driver.close();
+  }
+});
+
+test("a tab that never lays out fails as a plain timeout and leaves the queue usable", async () => {
+  const fixture = await captureFixture();
+  try {
+    await fixture.driver.start();
+    fixture.reportUnlaidLayouts(Number.POSITIVE_INFINITY);
+    jest.useFakeTimers();
+    const failed = fixture.driver.captureScreenshot("target-1").catch((error: unknown) => error);
+    for (let elapsed = 0; elapsed <= 10_200; elapsed += 100) {
+      await settle();
+      jest.advanceTimersByTime(100);
+    }
+    const error = await failed;
+    expect(error).toBeInstanceOf(InteractionControllerError);
+    expect(error).toMatchObject({
+      code: "timeout",
+      retryable: true,
+      message:
+        "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe.",
+    });
+    jest.useRealTimers();
+    fixture.reportUnlaidLayouts(0);
     expect(await fixture.driver.captureScreenshot("target-1", { format: "jpeg" })).toMatchObject({
       targetId: "target-1",
     });
@@ -1152,6 +1332,7 @@ async function captureFixture(
   let raster: { width: number; height: number; density: number } | null = null;
   // Real encoded pixels an unclipped capture returns instead of a sized header.
   let captureData: string | null = null;
+  let protectionSnapshot: unknown = { strings: [], documents: [] };
   // Surfaces Chromium still presents from before a viewport change.
   const staleRasters: Array<{ width: number; height: number; density: number }> = [];
   let viewport: unknown = "complete";
@@ -1164,12 +1345,16 @@ async function captureFixture(
   // Captures Chromium refuses, as it does while a tab has no drawn surface.
   let captureRefusals = 0;
   let captureRefusal = "Unable to capture screenshot";
+  // Layout reads that report no page size, as a just-restored tab does.
+  let unlaidLayouts = 0;
   let stalledMethod: string | null = null;
   let stalledWhen: ((params: Record<string, any> | undefined) => boolean) | null = null;
   let stalled: { id: number; method: string; sessionId?: string } | null = null;
   let reachedStall = () => {};
   let waitingForStall = Promise.resolve();
   const delays = new Map<string, number>();
+  // Methods that take this long every time, like a capture of a real page.
+  const lastingDelays = new Map<string, number>();
   // A page whose main thread is busy: commands to the tab wait until it is not.
   let pageBusy = false;
   const heldByBusyPage: Array<(typeof calls)[number]> = [];
@@ -1249,15 +1434,18 @@ async function captureFixture(
       } else result = { result: { value: "complete" } };
     }
     if (command.method === "Accessibility.getFullAXTree") result = { nodes: [] };
+    if (command.method === "DOMSnapshot.captureSnapshot") result = protectionSnapshot;
     if (command.method === "Page.getLayoutMetrics") {
+      const unlaid = unlaidLayouts > 0;
+      if (unlaid) unlaidLayouts -= 1;
       result = {
         cssVisualViewport: {
           pageX: 0,
           pageY: 0,
-          clientWidth: raster?.width ?? 3,
-          clientHeight: raster?.height ?? 2,
+          clientWidth: unlaid ? 0 : (raster?.width ?? 3),
+          clientHeight: unlaid ? 0 : (raster?.height ?? 2),
         },
-        cssContentSize: { x: 0, y: 0, width: 3, height: 2 },
+        cssContentSize: { x: 0, y: 0, width: unlaid ? 0 : 3, height: unlaid ? 0 : 2 },
       };
     }
     if (command.method === "Page.captureScreenshot") {
@@ -1286,6 +1474,7 @@ async function captureFixture(
         result = { data: data.toString("base64") };
       } else result = { data: data.toString("base64") };
     }
+    result = protectedFieldsProbeAnswer(command.method, command.params) ?? result;
     queueMicrotask(() =>
       socket.dispatchEvent(
         new MessageEvent("message", {
@@ -1316,7 +1505,7 @@ async function captureFixture(
       stalled = command;
       reachedStall();
     } else {
-      const delay = delays.get(command.method);
+      const delay = delays.get(command.method) ?? lastingDelays.get(command.method);
       delays.delete(command.method);
       if (delay) setTimeout(() => reply(command), delay);
       else reply(command);
@@ -1351,6 +1540,9 @@ async function captureFixture(
   });
   return {
     driver,
+    setProtectionSnapshot: (value: unknown) => {
+      protectionSnapshot = value;
+    },
     calls,
     setRaster(value: NonNullable<typeof raster>) {
       raster = value;
@@ -1374,9 +1566,15 @@ async function captureFixture(
       captureRefusals = count;
       captureRefusal = message;
     },
+    reportUnlaidLayouts(count: number) {
+      unlaidLayouts = count;
+    },
     disconnect: () => socket.close(),
     delayNext(method: string, delayMs: number) {
       delays.set(method, delayMs);
+    },
+    delayEvery(method: string, delayMs: number) {
+      lastingDelays.set(method, delayMs);
     },
     setPageBusy(busy: boolean) {
       pageBusy = busy;

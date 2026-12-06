@@ -1,6 +1,5 @@
-import { isRetiredNativeGoogleDriveTask } from "@opengeni/contracts/google-drive-native-retirement";
-import { isRetiredNativeAtlassianTask } from "@opengeni/contracts/atlassian-native-retirement";
 import type { OpenGeniClient } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import { localDateTimeValue, formatTimestamp } from "@opengeni/react/app/lib/format";
 import type {
   ReasoningEffort,
@@ -32,16 +31,6 @@ export const CALENDAR_DAY_ORDER = [
   "SATURDAY",
 ] as const satisfies readonly ScheduledTaskCalendarDay[];
 
-export const CALENDAR_DAY_LABEL: Record<ScheduledTaskCalendarDay, string> = {
-  SUNDAY: "Sun",
-  MONDAY: "Mon",
-  TUESDAY: "Tue",
-  WEDNESDAY: "Wed",
-  THURSDAY: "Thu",
-  FRIDAY: "Fri",
-  SATURDAY: "Sat",
-};
-
 const SCHEDULE_DESCRIPTION_METADATA_KEY = "scheduleDescription";
 
 export type ScheduledTaskCadence = "once" | "hourly" | "daily" | "weekly" | "interval";
@@ -61,12 +50,13 @@ export function normalizeCalendarDays(
 }
 
 export type ScheduledTaskFormState = {
+  /** Each run is a chat with this agent (an agent's "Starts when"). */
+  agentId?: string;
   agentLearning?: import("@opengeni/sdk").AgentLearningOverrides;
   agentLearningVersion?: number;
   agentLearningBaselineScope?: "workspace" | "personal";
   agentLearningDestinationKey?: string;
   agentLearningDirty?: boolean;
-  knowledgeSource?: ScheduledTaskAgentConfig["knowledgeSource"];
   name: string;
   description: string;
   prompt: string;
@@ -123,40 +113,14 @@ export type ScheduledTaskFormState = {
   agentCapabilities?: import("@opengeni/contracts").AgentCapabilities;
 };
 
-/**
- * Runs for every row before the list is even grouped, so it reads `action` and
- * `metadata` defensively: this is a list read, and one malformed row must not
- * take the page down on the way to being rendered as one degraded card.
- */
+/** The state chip a schedule shows in lists and on its page. */
 export function scheduledTaskStateLabel(task: ScheduledTask): {
   label: string;
   active: boolean;
-  reason: "active" | "user_paused" | "connection_paused" | "source_disabled" | "provider_retired";
+  reason: "active" | "user_paused";
 } {
-  if (isRetiredNativeAtlassianTask(task) || isRetiredNativeGoogleDriveTask(task))
-    return { label: "Sync retired", active: false, reason: "provider_retired" };
   if (task.status === "paused") {
     return { label: "Paused", active: false, reason: "user_paused" };
-  }
-  if (task.agentConfig?.knowledgeSource || task.action?.kind === "knowledge_source_sync") {
-    const value = task.metadata?.knowledgeSourceSync;
-    if (value && typeof value === "object") {
-      const control = value as Record<string, unknown>;
-      if (control.sourceEnabled === false) {
-        return {
-          label: "Sync disabled",
-          active: false,
-          reason: "source_disabled",
-        };
-      }
-      if (control.connectionPaused === true) {
-        return {
-          label: "Connection paused",
-          active: false,
-          reason: "connection_paused",
-        };
-      }
-    }
   }
   return { label: "Active", active: true, reason: "active" };
 }
@@ -335,7 +299,6 @@ export function formStateFromScheduledTask(
     pinnedAccounts:
       task.runMode === "existing_session" ? [] : (task.agentConfig.pinnedAccounts ?? []),
     name: task.name,
-    knowledgeSource: task.agentConfig.knowledgeSource,
     description: scheduledTaskDescription(task),
     prompt: task.agentConfig.prompt,
     model: task.agentConfig.model ?? defaults.model ?? "",
@@ -366,6 +329,8 @@ export function formStateFromScheduledTask(
     ...(task.agentConfig.agent?.capabilities !== undefined
       ? { agentCapabilities: task.agentConfig.agent.capabilities }
       : {}),
+    // The agent each run starts a chat with; continuing a chat drops it.
+    ...(task.agentConfig.agentId ? { agentId: task.agentConfig.agentId } : {}),
   };
 }
 
@@ -509,6 +474,7 @@ export function agentConfigFromFormState(
     slackBotConnectionId: _bot,
     slackBotChannelId: _channel,
     agent: _agent,
+    agentId: _agentId,
     // Pins travel as their own request field, never inside the config.
     pinnedAccounts: _pins,
     pinnedAccountsRequired: _pinsRequired,
@@ -518,6 +484,7 @@ export function agentConfigFromFormState(
     pinnedAccounts: undefined,
     pinnedAccountsRequired: undefined,
     toolPolicy: undefined,
+    agentId: undefined,
     ...existingTask?.agentConfig,
   };
   const agent =
@@ -529,11 +496,9 @@ export function agentConfigFromFormState(
         };
   return {
     ...retainedConfig,
+    ...(form.agentId ? { agentId: form.agentId } : {}),
     prompt: existingTask ? form.prompt : form.prompt.trim(),
     ...(agent && Object.keys(agent).length > 0 ? { agent } : {}),
-    ...(existingTask?.agentConfig.knowledgeSource
-      ? { knowledgeSource: existingTask.agentConfig.knowledgeSource }
-      : {}),
     resources: form.resources,
     tools,
     ...(connectorPolicy ? { toolPolicy: connectorPolicy.toolPolicy } : {}),
@@ -577,268 +542,6 @@ export function agentConfigFromFormState(
   };
 }
 
-// Compared against the deduplicated selection rendered in CALENDAR_DAY_ORDER,
-// so both keys are written in that same Sunday-first order.
-const WEEKDAY_SELECTION = "MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY";
-const WEEKEND_SELECTION = "SUNDAY,SATURDAY";
-
-/**
- * Cadence half of a calendar label. A calendar schedule with `daysOfWeek` is a
- * weekly schedule, not a daily one - claiming "Daily" for a Monday-only rule
- * was the label lying about when the task fires.
- *
- * Unknown or duplicated entries are dropped rather than rendered: this list is
- * displayed straight from a list read, and an empty selection means the
- * schedule fires every day, which is exactly what Temporal does with no
- * `dayOfWeek` filter.
- */
-function calendarDaysLabel(days: readonly ScheduledTaskCalendarDay[] | undefined): string {
-  const selected = normalizeCalendarDays(days);
-  if (selected.length === 0 || selected.length === CALENDAR_DAY_ORDER.length) {
-    return "Daily";
-  }
-  const key = selected.join(",");
-  if (key === WEEKDAY_SELECTION) return "Weekdays";
-  if (key === WEEKEND_SELECTION) return "Weekends";
-  return selected.map((day) => CALENDAR_DAY_LABEL[day]).join(", ");
-}
-
-export function scheduleLabel(schedule: ScheduledTaskScheduleSpec): string {
-  if (schedule.type === "manual") return "On demand";
-  if (schedule.type === "interval") {
-    const minutes = Math.round(schedule.everySeconds / 60);
-    if (minutes % (24 * 60) === 0) {
-      const days = minutes / (24 * 60);
-      return `Every ${days} ${days === 1 ? "day" : "days"}`;
-    }
-    if (minutes % 60 === 0) {
-      const hours = minutes / 60;
-      return `Every ${hours} ${hours === 1 ? "hour" : "hours"}`;
-    }
-    return `Every ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
-  }
-  if (schedule.type === "calendar") {
-    const time = `${String(schedule.hour).padStart(2, "0")}:${String(schedule.minute).padStart(2, "0")}`;
-    return `${calendarDaysLabel(schedule.daysOfWeek)} ${time} ${schedule.timeZone}`;
-  }
-  // A `once` label deliberately omits `schedule.timeZone`. The API materializes
-  // this variant by reading UTC calendar fields off the absolute instant and
-  // pinning the Temporal spec to UTC (`temporalScheduleSpec`), so the spec's own
-  // timeZone is never honored. Naming it here would promise a wall clock the
-  // schedule does not keep; the absolute instant rendered in the viewer's local
-  // zone is true regardless of which zone was stored.
-  return `Once ${formatTimestamp(schedule.runAt)}`;
-}
-
-const CALENDAR_SCAN_MINUTES = 8 * 24 * 60;
-const CALENDAR_WEEKDAY: Record<string, ScheduledTaskCalendarDay> = {
-  Sun: "SUNDAY",
-  Mon: "MONDAY",
-  Tue: "TUESDAY",
-  Wed: "WEDNESDAY",
-  Thu: "THURSDAY",
-  Fri: "FRIDAY",
-  Sat: "SATURDAY",
-};
-
-/** Exact next boundary for the interval and calendar semantics sent to Temporal. */
-export function nextScheduledRunAt(
-  schedule: ScheduledTaskScheduleSpec,
-  now: Date = new Date(),
-): Date | null {
-  const nowMs = now.getTime();
-  if (!Number.isFinite(nowMs) || schedule.type === "manual") return null;
-  if (schedule.type === "once") {
-    const runAt = new Date(schedule.runAt);
-    return Number.isFinite(runAt.getTime()) && runAt.getTime() > nowMs ? runAt : null;
-  }
-  if (schedule.type === "interval") {
-    const everyMs = schedule.everySeconds * 1_000;
-    if (!Number.isSafeInteger(everyMs) || everyMs <= 0) return null;
-    const startMs = schedule.startAt
-      ? new Date(schedule.startAt).getTime()
-      : Number.NEGATIVE_INFINITY;
-    if (Number.isNaN(startMs)) return null;
-    const phase = Number.isFinite(startMs) ? ((startMs % everyMs) + everyMs) % everyMs : 0;
-    const lowerBound = Math.max(nowMs + 1, startMs);
-    const candidateMs = phase + Math.ceil((lowerBound - phase) / everyMs) * everyMs;
-    const endMs = schedule.endAt ? new Date(schedule.endAt).getTime() : Number.POSITIVE_INFINITY;
-    if (!Number.isFinite(candidateMs) || Number.isNaN(endMs) || candidateMs > endMs) {
-      return null;
-    }
-    return new Date(candidateMs);
-  }
-
-  let formatter: Intl.DateTimeFormat;
-  try {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: schedule.timeZone,
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    });
-  } catch {
-    return null;
-  }
-  const selectedDays = normalizeCalendarDays(schedule.daysOfWeek);
-  const firstMinute = Math.floor(nowMs / 60_000) * 60_000 + 60_000;
-  for (let offset = 0; offset < CALENDAR_SCAN_MINUTES; offset += 1) {
-    const candidate = new Date(firstMinute + offset * 60_000);
-    const parts = Object.fromEntries(
-      formatter.formatToParts(candidate).map((part) => [part.type, part.value]),
-    );
-    const weekday = CALENDAR_WEEKDAY[parts.weekday ?? ""];
-    if (
-      Number(parts.hour) === schedule.hour &&
-      Number(parts.minute) === schedule.minute &&
-      weekday &&
-      (selectedDays.length === 0 || selectedDays.includes(weekday))
-    ) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-export function nextScheduledRunLabel(
-  schedule: ScheduledTaskScheduleSpec,
-  now: Date = new Date(),
-): string | null {
-  const next = nextScheduledRunAt(schedule, now);
-  if (!next) return null;
-  const minutes = Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 60_000));
-  if (minutes < 60) return `Next in ${minutes}m`;
-  if (minutes < 24 * 60) return `Next in ${Math.round(minutes / 60)}h`;
-  return `Next in ${Math.round(minutes / (24 * 60))}d`;
-}
-
-export type LastRunSummary = {
-  run: ScheduledTaskRun;
-  /** Honest one-line status for the task list row. */
-  label: string;
-  tone: "ok" | "failed" | "pending";
-};
-
-/** Most recent run (by firedAt) summarized for the task list. */
-export function summarizeLastRun(runs: ScheduledTaskRun[]): LastRunSummary | null {
-  const last = [...runs].sort((a, b) => b.firedAt.localeCompare(a.firedAt))[0];
-  if (!last) {
-    return null;
-  }
-  if (last.status === "failed") {
-    return {
-      run: last,
-      label: `last run failed${last.error ? `: ${last.error}` : ""}`,
-      tone: "failed",
-    };
-  }
-  if (last.status === "succeeded") {
-    const summary = last.knowledgeSummary;
-    return {
-      run: last,
-      label: summary
-        ? `last sync imported ${summary.imported}, unchanged ${summary.unchanged}, failed ${summary.failed}`
-        : `last run succeeded ${formatTimestamp(last.completedAt ?? last.firedAt)}`,
-      tone: "ok",
-    };
-  }
-  if (last.status === "skipped") {
-    return {
-      run: last,
-      label: "last run skipped due to overlap",
-      tone: "pending",
-    };
-  }
-  if (last.status === "dispatched") {
-    return {
-      run: last,
-      label: `last run ${formatTimestamp(last.firedAt)}`,
-      tone: "ok",
-    };
-  }
-  return {
-    run: last,
-    label: `run queued ${formatTimestamp(last.firedAt)}`,
-    tone: "pending",
-  };
-}
-
-/** Collapsed cards stay quiet after success; only actionable/in-flight outcomes surface. */
-export function notableLastRunSummary(runs: ScheduledTaskRun[]): LastRunSummary | null {
-  const summary = summarizeLastRun(runs);
-  return summary?.run.status === "succeeded" ? null : summary;
-}
-
-export type ScheduledTaskGroups = {
-  /** Schedules that will actually fire, most recently run first. */
-  active: ScheduledTask[];
-  /** User-paused, connection-paused, and source-disabled schedules. */
-  paused: ScheduledTask[];
-};
-
-/**
- * Millisecond value for an ordering key. A missing, unknown, or unparseable
- * timestamp sorts last rather than throwing off the comparator, which keeps one
- * malformed row from reshuffling the whole list.
- */
-function orderingInstant(value: string | null | undefined): number {
-  if (!value) return Number.NEGATIVE_INFINITY;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-}
-
-// Descending, and written as explicit comparisons rather than a subtraction
-// because two "never ran" tasks would subtract -Infinity from -Infinity and
-// hand the sort a NaN.
-function descending(a: number, b: number): number {
-  if (a === b) return 0;
-  return b > a ? 1 : -1;
-}
-
-/**
- * Split the list into the two sections the page renders, each ordered by most
- * recent run and then by creation, both descending. A task nobody has run yet
- * sorts after every task that has run.
- *
- * The membership test is `scheduledTaskStateLabel().active`, not
- * `status === "paused"`: a connector schedule whose source was disabled or whose
- * connection is paused will not fire either, so promoting it into the live list
- * would claim activity that is not happening. Each card still renders its own
- * exact reason chip.
- *
- * Ordering keys are supplied by the caller because the wire `ScheduledTask`
- * carries no last-run fact. Ties preserve server order: `Array#sort` is stable.
- */
-export function groupScheduledTasksForList(
-  tasks: readonly ScheduledTask[],
-  lastRunAtByTaskId: Readonly<Record<string, string | null | undefined>>,
-): ScheduledTaskGroups {
-  const compare = (a: ScheduledTask, b: ScheduledTask): number => {
-    const byRun = descending(
-      orderingInstant(lastRunAtByTaskId[a.id]),
-      orderingInstant(lastRunAtByTaskId[b.id]),
-    );
-    return byRun !== 0
-      ? byRun
-      : descending(orderingInstant(a.createdAt), orderingInstant(b.createdAt));
-  };
-  const active: ScheduledTask[] = [];
-  const paused: ScheduledTask[] = [];
-  for (const task of tasks) {
-    (scheduledTaskStateLabel(task).active ? active : paused).push(task);
-  }
-  return { active: active.sort(compare), paused: paused.sort(compare) };
-}
-
-const RUN_STATUS_LABEL: Record<ScheduledTaskRun["status"], string> = {
-  queued: "Queued",
-  dispatched: "Started",
-  succeeded: "Succeeded",
-  skipped: "Skipped",
-  failed: "Failed",
-};
-
 const RUN_TRIGGER_LABEL: Record<ScheduledTaskRun["triggerType"], string> = {
   scheduled: "Scheduled",
   manual: "Run now",
@@ -849,11 +552,6 @@ const RUN_TRIGGER_LABEL: Record<ScheduledTaskRun["triggerType"], string> = {
   repair: "Repair",
 };
 
-/** Sentence-case outcome for a run row; falls back to the raw wire value. */
-function scheduledTaskRunStatusLabel(status: ScheduledTaskRun["status"]): string {
-  return RUN_STATUS_LABEL[status] ?? status;
-}
-
 /** Sentence-case cause for a run row; falls back to the raw wire value. */
 export function scheduledTaskRunTriggerLabel(triggerType: ScheduledTaskRun["triggerType"]): string {
   return RUN_TRIGGER_LABEL[triggerType] ?? triggerType;
@@ -862,15 +560,6 @@ export function scheduledTaskRunTriggerLabel(triggerType: ScheduledTaskRun["trig
 /** Current and legacy persisted values that add no information on this page. */
 export function scheduledTaskRunTriggerIsRedundant(triggerType: unknown): boolean {
   return triggerType === "scheduled" || triggerType === "schedule";
-}
-
-/**
- * Human identity for one run. A run id names nothing a person can act on, and
- * two runs of the same task are told apart by when they fired and how they
- * ended - so that pair, not the uuid, is the row's label.
- */
-export function scheduledTaskRunLabel(run: ScheduledTaskRun): string {
-  return `${scheduledTaskRunStatusLabel(run.status)} · ${formatTimestamp(run.firedAt)}`;
 }
 
 export type ScheduledTaskRunSessionAccess =
@@ -900,43 +589,15 @@ export function scheduledTaskRunSessionAccess(
 ): ScheduledTaskRunSessionAccess {
   if (run.sessionId) return "open";
   // With the id readable, a null genuinely means no session was created (a
-  // connector sync, or a run that never reached dispatch).
+  // run that never reached dispatch).
   if (options.canReadSessionIds) return "none";
   if (run.actionKind !== "agent_turn") return "none";
   return run.status === "dispatched" || run.status === "succeeded" ? "restricted" : "none";
 }
 
-type KnowledgeSyncAction = Extract<ScheduledTask["action"], { kind: "knowledge_source_sync" }>;
-
-const KNOWLEDGE_SCOPE_LABEL: Record<string, string> = {
-  organization: "Organization scope",
-  workspace: "Workspace scope",
-  personal: "Personal scope",
-};
-
-/**
- * Human descriptor for a connector-sync card, replacing the truncated source
- * uuid this line used to print. Eight hex characters named nothing a person
- * could look up; the destination scope and provider domain are what actually
- * distinguish two syncs.
- *
- * Both reads are defensive. The wire type promises `destination` and
- * `connection`, but this renders straight from a list read, and one legacy or
- * partially written action must degrade to a single vague card rather than
- * throwing the whole page into the error boundary.
- */
-export function knowledgeSyncSourceLabel(action: KnowledgeSyncAction): string {
-  const destinationKind = (action.destination as { kind?: string } | undefined)?.kind;
-  const scope =
-    (destinationKind ? KNOWLEDGE_SCOPE_LABEL[destinationKind] : undefined) ?? "Unknown scope";
-  const provider = (action.connection as { providerDomain?: string } | undefined)?.providerDomain;
-  const reach = action.allDescendants ? "with descendants" : "selected only";
-  return [scope, provider, reach].filter((part) => Boolean(part)).join(" · ");
-}
-
 /** Fetch every matching schedule without truncating the session navigation at one page. */
 export async function loadSessionSchedules(
-  client: Pick<OpenGeniClient, "listScheduledTasks">,
+  client: Pick<ChatClient<OpenGeniClient>, "listScheduledTasks">,
   workspaceId: string,
   sessionId: string,
 ): Promise<ScheduledTask[]> {
@@ -957,11 +618,7 @@ export async function loadSessionSchedules(
 
 /** Identity of the execution destination being edited, excluding unrelated form fields. */
 export function scheduledLearningDestinationKey(form: ScheduledTaskFormState): string {
-  return JSON.stringify([
-    form.runMode,
-    form.targetSessionId,
-    form.knowledgeSource?.destination ?? null,
-  ]);
+  return JSON.stringify([form.runMode, form.targetSessionId]);
 }
 
 const ACCESS_FAILURE_REASON: Record<ScheduledTaskRunAccessFailure["reason"], string> = {
@@ -973,6 +630,7 @@ const ACCESS_FAILURE_REASON: Record<ScheduledTaskRunAccessFailure["reason"], str
   unsupported_auth: "its sign-in is not supported for automation runs",
   resource_scope_unavailable: "the resources it was allowed to use are no longer available",
   designated_credential_unavailable: "the account chosen for it is no longer available",
+  account_scope_fixed: "the connected account doesn't include the access it needs",
 };
 
 /** "Couldn't use Slack: your personal account is not available to this schedule." */

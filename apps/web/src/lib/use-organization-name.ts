@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { useAppContext } from "@opengeni/react/app/app-context";
+import { useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { orgName } from "@opengeni/react/app/lib/org";
 
 /**
@@ -10,7 +10,15 @@ import { orgName } from "@opengeni/react/app/lib/org";
  * organization"), never with an id.
  */
 export function useOrganizationName(accountId: string, canReadOverview: boolean): string | null {
-  const context = useAppContext();
+  return useOrganizationNameFrom(useAppContext(), accountId, canReadOverview);
+}
+
+/** The same name, for a component handed its app context as a prop. */
+export function useOrganizationNameFrom(
+  context: Pick<AppContextValue, "client" | "accessContext">,
+  accountId: string,
+  canReadOverview: boolean,
+): string | null {
   const fromGrant = accountId ? orgName(accountId, context.accessContext.accountGrants) : null;
   const [fetched, setFetched] = useState<{ accountId: string; name: string } | null>(null);
   const client = context.client;
@@ -19,7 +27,8 @@ export function useOrganizationName(accountId: string, canReadOverview: boolean)
     if (!wanted) return;
     let live = true;
     client
-      .getOrganizationAdministrationOverview(accountId)
+      // The organization summary only: no workspace page.
+      .getOrganizationAdministrationOverview(accountId, { limit: 0, memberLimit: 0 })
       .then((overview) => {
         const name = overview?.organization?.name?.trim();
         if (live && name) setFetched({ accountId, name });

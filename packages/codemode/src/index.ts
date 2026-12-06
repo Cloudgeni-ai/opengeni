@@ -1,3 +1,4 @@
+import { resolveCatalogTool } from "./tool-reference";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
@@ -36,11 +37,18 @@ import {
   type PreparedToolGatewayCall,
   type ToolGatewayArgumentResolver,
   type ToolGatewayCallLifecycle,
+  type ToolGatewayCatalogWarning,
   type ToolGatewayDefinition,
 } from "@opengeni/tool-gateway";
+import { CodemodeConnectionError, describeCodemodeConnectionFailure } from "./connection-failure";
 
 import { siteHostWorkspacePath } from "@opengeni/contracts/site-session-http";
 import { materializeCodemodeImages } from "./images";
+import {
+  codemodeRefusedBearerKey,
+  isTerminalCodemodeBearerRefusal,
+  type CodemodeRefusedBearerStore,
+} from "./refused-bearers";
 
 export type { AttemptToolCatalog, AttemptToolCatalogEntry } from "@opengeni/contracts";
 
@@ -64,6 +72,12 @@ export type AttemptToolDefinition = Omit<AttemptToolCatalogEntryValue, "codemode
   codemodePath?: readonly string[];
   /** In-process execution lifecycle shared by model MCP and Codemode. */
   lifecycle?: ToolGatewayCallLifecycle;
+  /**
+   * Reference names of tools a model call with these arguments makes
+   * available, such as the tools a Skill declares. The runtime loads them
+   * after the call's result, like a tool_search load. In-process only.
+   */
+  discloses?: (args: Record<string, unknown>) => Promise<readonly string[]>;
   execute: (
     args: Record<string, unknown>,
     context: AttemptToolExecutionContext,
@@ -87,6 +101,8 @@ export type CreateAttemptToolEnvironmentInput = {
   confirmModelApproval?: (input: { modelName: string; subjectId: string }) => boolean;
   /** Trusted secret-reference resolution; runs after approval, before execution. */
   resolveArguments?: ToolGatewayArgumentResolver;
+  /** Also receives the builder's warnings after they are logged, e.g. to tell the model. */
+  onWarnings?: (warnings: readonly ToolGatewayCatalogWarning[]) => void;
 };
 
 export type ModelAttemptToolCall = {
@@ -98,6 +114,8 @@ export type ModelAttemptToolCall = {
   subjectId: string;
   transportMeta?: Record<string, unknown> | null;
   signal?: AbortSignal;
+  /** The identity advertised under `modelName`; a call bound to another tool is not found. */
+  expectedIdentity?: AttemptToolIdentity;
 };
 
 export {
@@ -173,6 +191,9 @@ export type CodemodeClientOptions = {
   fetch?: typeof globalThis.fetch;
   pollIntervalMs?: number;
   timeoutMs?: number;
+  /** Remembers permanently refused bearers across processes (command-line
+   * clients start one process per call). In-process memory always applies. */
+  refusedBearers?: CodemodeRefusedBearerStore;
 };
 
 export type CodemodeCallOptions = {
@@ -217,6 +238,22 @@ export interface CodemodeTools {
   [key: string]: CodemodeTools | CodemodeToolFunction;
 }
 
+/** The API's refusal for a bearer whose agent attempt has ended. It never
+ * becomes valid again; only a different (renewed) bearer can succeed. */
+export const CODEMODE_CALLER_STALE_CODE = "agent_attempt_caller_stale";
+
+/** True when the attempt bearer used for this request was refused permanently. */
+export function isCodemodeCallerStaleError(error: unknown): error is CodemodeTransportError {
+  return error instanceof CodemodeTransportError && error.remoteCode === CODEMODE_CALLER_STALE_CODE;
+}
+
+/** Bearers the API refused permanently (401, or a stale caller), per API base,
+ * shared by every client in this process: a program that builds a fresh client
+ * per retry must not reach the API with a dead bearer either. Only digests are
+ * kept, never bearer bytes. */
+const staleCallerRefusals = new Map<string, CodemodeTransportError>();
+const STALE_CALLER_REFUSALS_RETAINED = 64;
+
 /** Persistent, idempotent client for one exact sandbox attempt bearer. */
 export class CodemodeClient {
   private readonly baseUrl: string;
@@ -243,7 +280,9 @@ export class CodemodeClient {
       method: "GET",
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    const catalog = parseVerifiedAttemptToolCatalog(await response.json());
+    const catalog = parseVerifiedAttemptToolCatalog(
+      await responseJson(response, this.baseUrl, options.signal),
+    );
     this.catalogSnapshot = catalog;
     return catalog;
   }
@@ -354,7 +393,11 @@ export class CodemodeClient {
           } catch (recoveryError) {
             if (options.signal?.aborted) throw recoveryError;
             throw new CodemodeTransportError(
-              `Codemode operation ${operationId} could not be reconciled after its submission response failed`,
+              `Codemode operation ${operationId} could not be reconciled after its submission response failed${
+                recoveryError instanceof CodemodeConnectionError
+                  ? `. ${recoveryError.message} ${submittedCallHint(operationId)}`
+                  : ""
+              }`,
               null,
               {
                 code: "codemode_operation_recovery_unavailable",
@@ -373,7 +416,18 @@ export class CodemodeClient {
           operation = recovered;
         }
       } else {
-        operation = await this.read(operationId, options.signal);
+        try {
+          operation = await this.read(operationId, options.signal);
+        } catch (error) {
+          // The call is already submitted: say so, with its handle, so the
+          // reader checks it instead of calling again with a new operation.
+          if (!(error instanceof CodemodeConnectionError)) throw error;
+          throw new CodemodeConnectionError(
+            `${error.message} ${submittedCallHint(operationId)}`,
+            error.networkCode,
+            { cause: error.cause },
+          );
+        }
       }
       if (operation.state === "waiting_for_approval") {
         throw new CodemodeApprovalPendingError(operation.operationId, operation.approvalRequestId);
@@ -464,7 +518,8 @@ export class CodemodeClient {
           durableApproval: true,
         }),
       });
-      return CodemodeCallSubmission.parse(await response.json()).operation;
+      return CodemodeCallSubmission.parse(await responseJson(response, this.baseUrl, signal))
+        .operation;
     });
   }
 
@@ -513,7 +568,7 @@ export class CodemodeClient {
         method: "GET",
         ...(signal ? { signal } : {}),
       });
-      return CodemodeOperation.parse(await response.json());
+      return CodemodeOperation.parse(await responseJson(response, this.baseUrl, signal));
     });
   }
 
@@ -531,14 +586,51 @@ export class CodemodeClient {
   private async request(path: string, init: RequestInit, throwOnError = true): Promise<Response> {
     const token =
       typeof this.options.token === "function" ? await this.options.token() : this.options.token;
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      ...init,
-      headers: {
-        ...Object.fromEntries(new Headers(init.headers).entries()),
-        authorization: `Bearer ${token}`,
-        "x-opengeni-codemode-capabilities": "durable-approval-v1",
-      },
-    });
+    // A bearer refused for good never becomes valid again: fail locally with
+    // the same refusal. A renewed bearer (token file rewritten for a new
+    // attempt) has another digest and is sent normally.
+    const refusalKey = codemodeRefusedBearerKey(this.baseUrl, token);
+    let refused = staleCallerRefusals.get(refusalKey);
+    if (!refused && this.options.refusedBearers) {
+      const remembered = await this.options.refusedBearers.read(refusalKey);
+      if (remembered) {
+        refused = new CodemodeTransportError(remembered.message, remembered.status, {
+          ...(remembered.code ? { code: remembered.code } : {}),
+          retryable: false,
+          outcomeUnknown: false,
+        });
+        rememberRefusedBearer(refusalKey, refused);
+      }
+    }
+    if (refused) {
+      throw new CodemodeTransportError(refused.message, refused.status, {
+        ...(refused.remoteCode ? { code: refused.remoteCode } : {}),
+        retryable: false,
+        outcomeUnknown: false,
+        ...(refused.details ? { details: refused.details } : {}),
+      });
+    }
+    const url = `${this.baseUrl}${path}`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        ...init,
+        headers: {
+          ...Object.fromEntries(new Headers(init.headers).entries()),
+          authorization: `Bearer ${token}`,
+          "x-opengeni-codemode-capabilities": "durable-approval-v1",
+        },
+      });
+    } catch (error) {
+      // A caller's abort keeps its own reason, whatever code it carries.
+      if (init.signal?.aborted) throw error;
+      // "fetch failed" hides why the box cannot reach Opengeni; name the
+      // reason (DNS, clock, refused connection) and keep the original as
+      // the cause. Unknown reasons keep the transport's own error.
+      const failure = describeCodemodeConnectionFailure(error, url);
+      if (!failure) throw error;
+      throw new CodemodeConnectionError(failure.message, failure.networkCode, { cause: error });
+    }
     if (!response.ok && throwOnError) {
       let message = `Codemode request failed with HTTP ${response.status}`;
       let errorOptions: {
@@ -561,9 +653,27 @@ export class CodemodeClient {
       } catch {
         // The status is sufficient; never echo an unbounded provider body.
       }
-      throw new CodemodeTransportError(message, response.status, errorOptions);
+      const error = new CodemodeTransportError(message, response.status, errorOptions);
+      if (isTerminalCodemodeBearerRefusal(response.status, error.remoteCode)) {
+        rememberRefusedBearer(refusalKey, error);
+        await this.options.refusedBearers?.record(refusalKey, {
+          status: response.status,
+          ...(error.remoteCode ? { code: error.remoteCode } : {}),
+          message: error.message,
+        });
+        // The bearer's attempt ended: nothing it could ask for is current.
+        this.catalogSnapshot = null;
+      }
+      throw error;
     }
     return response;
+  }
+}
+
+function rememberRefusedBearer(key: string, error: CodemodeTransportError): void {
+  staleCallerRefusals.set(key, error);
+  if (staleCallerRefusals.size > STALE_CALLER_REFUSALS_RETAINED) {
+    staleCallerRefusals.delete(staleCallerRefusals.keys().next().value!);
   }
 }
 
@@ -610,11 +720,20 @@ export function compileCodemodeTools(
 ): CodemodeTools {
   const verified = parseVerifiedAttemptToolCatalog(catalog);
   const root: CodemodeTools = Object.create(null) as CodemodeTools;
-  for (const entry of verified.entries) {
+  entries: for (const entry of verified.entries) {
+    // Catalogs built by the gateway never overlap. Should one still do, keep
+    // the first tool at a path: never replace it or the namespace beneath it
+    // with another tool, and never fail every other tool over one.
+    let probe: CodemodeTools | CodemodeToolFunction | undefined = root;
+    for (const segment of entry.codemodePath) {
+      if (typeof probe === "function") continue entries;
+      probe = probe[segment];
+      if (probe === undefined) break;
+    }
+    if (probe !== undefined) continue;
     let cursor = root;
     for (const segment of entry.codemodePath.slice(0, -1)) {
-      let existing = cursor[segment];
-      if (typeof existing === "function") throw new Error("Codemode path collides with a tool");
+      let existing = cursor[segment] as CodemodeTools | undefined;
       if (!existing) {
         existing = Object.create(null) as CodemodeTools;
         cursor[segment] = existing;
@@ -664,6 +783,13 @@ export class AttemptToolEnvironment {
   async callModel(input: ModelAttemptToolCall): Promise<AttemptToolResultValue> {
     return await this.gateway.callModel(input);
   }
+
+  /** The checked, possibly repaired arguments `callModel` would run with; throws its rejection. */
+  admitModelArguments(
+    input: Pick<ModelAttemptToolCall, "modelName" | "arguments" | "expectedIdentity">,
+  ): Record<string, unknown> {
+    return this.gateway.admitModelArguments(input);
+  }
 }
 
 export function createAttemptToolEnvironment(
@@ -681,6 +807,24 @@ export function createAttemptToolEnvironment(
           }),
       }),
     ),
+    {
+      onWarnings: (warnings) => {
+        console.warn("[codemode] attempt tool catalog built without some tools as listed", {
+          event: "tool_catalog_degraded",
+          workspaceId: input.scope.workspaceId,
+          sessionId: input.scope.sessionId,
+          turnId: input.scope.turnId,
+          attemptId: input.scope.attemptId,
+          count: warnings.length,
+          warnings: warnings.slice(0, 32),
+        });
+        try {
+          input.onWarnings?.(warnings);
+        } catch {
+          // Reporting must never fail the catalog build.
+        }
+      },
+    },
   );
   const unsigned = {
     version: ATTEMPT_TOOL_CATALOG_VERSION,
@@ -868,12 +1012,10 @@ function catalogEntryForPath(
   catalog: AttemptToolCatalogValue,
   path: readonly string[],
 ): AttemptToolCatalogEntryValue | null {
-  const matches = catalog.entries.filter(
-    (entry) =>
-      entry.codemodePath.length === path.length &&
-      entry.codemodePath.every((segment, index) => segment === path[index]),
-  );
-  return matches.length === 1 ? matches[0]! : null;
+  // A two-part path may name the tool by its own published name
+  // (`tools.mail["send-message"]`); a plain name is never a path.
+  const resolved = resolveCatalogTool(catalog, path.join("."), { allowPlainName: false });
+  return "entry" in resolved ? resolved.entry : null;
 }
 
 function parseCodemodeApiError(input: unknown): {
@@ -911,6 +1053,28 @@ function parseCodemodeApiError(input: unknown): {
         ...(details ? { details } : {}),
       }
     : null;
+}
+
+/** Where to look before calling again once a call may already have run. */
+function submittedCallHint(operationId: string): string {
+  return `The call may have run; check it with \`ogtool read ${operationId}\` before calling again.`;
+}
+
+/** Read a JSON body; a connection lost mid-body names its cause like a failed request. */
+async function responseJson(
+  response: Response,
+  baseUrl: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    // A caller's abort keeps its own reason, whatever code it carries.
+    if (signal?.aborted) throw error;
+    const failure = describeCodemodeConnectionFailure(error, response.url || baseUrl);
+    if (!failure) throw error;
+    throw new CodemodeConnectionError(failure.message, failure.networkCode, { cause: error });
+  }
 }
 
 const CODEMODE_TRANSIENT_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
@@ -964,11 +1128,14 @@ async function abortableDelay(delayMs: number, signal?: AbortSignal): Promise<vo
 }
 
 export * from "./environment";
+export * from "./connection-failure";
 export * from "./interaction";
 export * from "./images";
+export * from "./refused-bearers";
 export * from "./artifacts";
 export * from "./structured";
 export * from "./declarations";
 export * from "./site";
+export * from "./tool-reference";
 
 export * from "./pagination";

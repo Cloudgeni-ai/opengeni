@@ -32,6 +32,26 @@ updates coalesced into that turn are attached as ordinary message context. It ne
 agent-instruction prefix or exists only in activity memory, so later requests
 extend the same prompt-cache prefix and recovery replays identical authority.
 
+## Unattended single requests
+
+A top-level API create with `unattended: true` and an `initialMessage` that
+names no `goal` gets one from the create itself: "Complete the request in this
+session's first message.", with success criteria that everything that message
+asks for is done and checked where practical, leaving only steps that need a
+person, and that the goal already stands for the whole request, so it needs no
+`goal_update` to restate it. The goal names the request instead of copying it, because the goal
+snapshot travels with the first message and every continuation. It is an
+ordinary `api`-created goal: a `goal.set` event, the first turn's
+`goal_snapshot`, continuation when the agent stops without completing or
+pausing (within the deployment's continuation and budget limits), and
+`goal_update` for refinement. Compaction keeps that first message: goal
+continuations never crowd it out of the retained messages. Because the text is fixed, a keyed
+create retry resolves the same goal. Interactive sessions, child sessions,
+Slack chats, scheduled and event-started runs, sessions without the `goals`
+capability and creates passing `goal: null` get none. When the resulting
+first-party grant cannot carry a goal (no `goals:manage` or no goal tools), the
+session is created without it instead of failing.
+
 ## Report delivery
 
 Agents answer in chat by default, including summaries, reports, briefs, letters
@@ -150,6 +170,10 @@ A goal is `active`, `paused`, or `completed`.
   redirects apply directly. An applied semantic change advances both objective
   and lifecycle revisions but is not execution progress. Proposed content is
   not composed into model instructions until a user applies it.
+- A `goal_update` whose text, success criteria and policy equal the current
+  goal is not a rewrite: it writes nothing (no revision, proposal or event),
+  keeps its idempotency receipt, and returns `outcome: "unchanged"` with a
+  plain message. The expected objective revision is still checked first.
 - Goal edits do not grant permissions, change root constraints, or authorize
   work beyond the human's actual request. Preserve the intended outcome rather
   than shrinking it to fit completed work. Internal revision numbers remain
@@ -174,24 +198,43 @@ A goal is `active`, `paused`, or `completed`.
   and mutation commit atomically. A recovered attempt can therefore reconcile
   a lost response without applying the update twice; replaying an older key
   returns its stored result and never overwrites a newer goal revision.
-- `goal_complete { evidence }` is terminal for the goal, not the current turn.
-  Only a new `goal_set` can replace a completed goal. Its agent-facing evidence
-  has an explicit 8192-character limit and is a short ledger proof, not the
-  deliverable. The agent must still send the requested final answer (or summary
-  and retained artifact link) in the same turn. The tool receipt reminds it to
-  do so. Late child results remain context to integrate and deliver, not a
-  command to stay silent or restart completed work.
+- `goal_complete { evidence, reply? }` is terminal for the goal. Only a new
+  `goal_set` can replace a completed goal. Its agent-facing evidence has an
+  explicit 8192-character limit and is a short ledger proof, not the
+  deliverable. The optional `reply` is the requested final answer (or summary
+  and retained artifact link). Once the completion succeeds, the runtime ends
+  the turn at that tool batch with the reply as the turn's final output, the
+  same tool-boundary mechanic `wait_for_input` uses: one `agent.message.completed`
+  (`final_answer` phase, message id `goal_complete:reply:<attemptId>`) and
+  `turn.completed.output` equal to the reply, which is also what a parent
+  receives as the child's `payload.finalAnswer`. The ledger never stores the
+  reply. A failed completion (for example a missing report delivery) never ends
+  the turn. A `reply` passed in the same model response as other client tool
+  calls is refused before anything is completed, at most twice per attempt, so
+  the model sees those results first. Without `reply`, the turn continues and
+  the agent must still send the final answer in the same turn; the tool receipt
+  reminds it to. Completion is never inferred from final text. Late child
+  results remain context to integrate and deliver, not a command to stay silent
+  or restart completed work.
   If one same-turn reply reminder still produces an empty final, the turn
   completes with a typed `emptyFinalReply: true` notice, not `turn.failed`.
   The goal is untouched: active goals can continue, and later child results
   remain deliverable. The marker records missing answer delivery, not success
   of the requested output.
 - `goal_pause { rationale }` stops the loop until the goal is resumed or
-  replaced.
+  replaced. A missing permission or required human decision justifies an
+  immediate pause. A task that seems infeasible, missing data or a result the
+  agent cannot verify is not by itself a reason to pause: the agent tries the
+  plausible in-scope alternatives and, if it still pauses, names the ones it
+  tried in the rationale.
 - `goal_resume {}` reactivates any paused goal regardless of pause actor or
   reason, preserves its objective, resets continuation counters, and arms its
   durable wake. Already-active calls succeed unchanged. Existing sessions with
   `goal_pause` also receive `goal_resume` within the deployment tool ceiling.
+  A session with an agent configuration receives it once it has a goal, in
+  any state, as frozen with the turn: before that the tool could only fail, so
+  neither it nor its prompt sentence is sent. Pausing or resuming a goal never
+  changes the tool list, so the cached prompt stays the same across both.
   The agent is told to resume only when the user asks it to continue or the
   blocker it paused for has cleared. A user's question alone is not a reason:
   the agent answers it and leaves the goal paused. An active goal still
@@ -328,6 +371,10 @@ The locked decision applies these rules:
    Send/Steer. Each emits `goal.resumed` (`actor: "system"`,
    `reason: "external_input"`, and the causing update or turn) at its next
    session sequence, starts a fresh continuation epoch, and arms the wake. A
+   pause for a failed continuation (`continuation_failed`,
+   `continuation_failure_limit`, legacy `model_plan`; see "Failed automatic
+   continuations") resumes the same way, but only on directed input: human/API
+   Send/Steer, Agent messages and Agent Steer. A
    `user_pause`, `api`, `agent`, or `limits` pause is never auto-resumed.
 7. Otherwise one deterministic goal-continuation internal update is recorded.
    At claim, its exact prompt becomes one canonical user-role model-memory item
@@ -423,11 +470,19 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   inventing a prompt or silently changing goal status. Resume advances a
   revision and commits a repairable workflow wake, so it also works after the
   previous workflow run closed.
-- If a turn fails and the session is marked `failed`, the goal row is left
-  as-is. A new human prompt can revive the session; it does not silently resume
-  a goal that the user paused. Only a goal paused by the continuation ceiling
-  (`max_auto_continuations`) is resumed by new input, because that pause is
-  pacing rather than intent.
+- If a person's turn fails and the session is marked `failed`, the goal row
+  is left as-is. A new human prompt can revive the session; it does not
+  silently resume a goal that the user paused. Reads (`GET .../goal`, session
+  discovery, the session monitoring summary) show an active goal in a failed
+  session as paused with `continuation_failed` and the rationale "The chat
+  stopped after a failed turn. Send a message to continue."
+  (`projectGoalStoppedBySessionFailure`), because it cannot continue until a
+  message revives the chat; the stored row is unchanged and continues after
+  that message. Resume (`PATCH .../goal` with `status: "active"`, or the
+  agent's `goal_resume`) answers 409 with that rationale for such a goal and
+  for a `continuation_failed` pause in a failed chat
+  (`goalStoppedWithFailedChat`). This read projection also covers goals that stopped before
+  failure pauses existed, so no data migration is needed.
 - Terminal sessions skip catalog/model validation entirely. An eligible goal
   whose inherited model is missing, retired, disallowed, or no longer supports
   the selected latency mode pauses visibly with
@@ -442,6 +497,61 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
 - Provider backpressure persists a capacity waiter. It blocks goal
   materialization until authoritative allocator re-evaluation records recovery;
   no model polling or synthetic human message is used.
+- Failed automatic continuations. Every `turn.failed` a turn settlement writes records
+  `recoveryHint` (`turnFailureRecoveryHint` in `@opengeni/contracts`), stamped
+  by the turn settlement: `user` when the failure stopped the session, when
+  its producer said so, or when it carries the long-standing
+  `recovery: "user_message"` marker without a hint; `reset` when it carries a
+  `resetsAt`; `automatic` otherwise. Failures the next placement can recover
+  by itself carry an explicit `recoveryHint: "automatic"` from their builders:
+  the failover bound, a leased account's refusal (recorded against that
+  account), a capacity wait that could not be armed, and a usage limit
+  without a known reset. Turns that only waited and gave up carry
+  `recoveryHint: "wait"`: capacity failures whose wait reason needs no action
+  and an exhausted lease-busy chain. A capacity failure whose wait reason
+  needs action (a disabled or ineligible pinned account, a model not allowed)
+  carries `recoveryHint: "user"`, even with a reset time. The worker also
+  stamps `failureOrigin`. Failures the database writes without a settlement
+  (a pre-claim or retired turn, exhausted worker re-dispatch) carry neither;
+  they fail the chat, so its goal reads as paused through the projection.
+  - When an automatic continuation (a goal-owned turn) fails with `user`, its
+    settlement pauses the goal in the same commit (`goal.paused`,
+    `actor: "system"`, reason `continuation_failed`) instead of arming another
+    wake: one notice, not one failed turn per continuation. The rationale is
+    the failure's own copy (without a trailing `({...})` diagnostic envelope) followed by "The goal is paused until you send a
+    message or resume it.", or "The goal's last automatic turn failed and
+    stopped the chat. Send a message to continue." when it stopped the chat
+    (the session header then shows the chat's failure state, whose Retry
+    or a message continues the goal, rather than goal Resume).
+    This generalizes #8488's plan-block pause (`model_plan`, kept for
+    existing rows).
+  - A failure with a `resetsAt` (a usage limit, a capacity reset) keeps the
+    goal active; the materializer's next wake waits until that time (bounded
+    to 8 days) instead of the idle backoff's 5-minute polling.
+  - Backstop: when an automatic continuation fails and it and the 4 turns
+    finished before it are all failed goal-owned turns, and the goal's
+    continuation epoch has at least 5 continuations, the goal pauses with
+    `continuation_failure_limit` ("The goal's last 5 automatic turns failed.
+    Send a message or resume the goal to continue."), whatever the codes. Any
+    other finished turn (a success, a person's turn) restarts the count, and
+    so does Resume. Failed turns hinted `wait` are skipped: they neither count
+    nor restart it (the backstop reads back up to 20 finished turns). Capacity
+    waits, transient retries (`turn.recovery.requested`), agent waits and
+    lease-busy retries keep the same turn and are not failures.
+  - Both pauses apply only while the goal's `lastContinuationTurnId` is that
+    turn and every turn of the counted run belongs to the current continuation
+    epoch, so a goal the person resumed, re-stated, replaced or cleared mid-turn
+    stays as they left it. A person's own turn never pauses the goal, and
+    neither does a failure settling while a person's prompt, an Agent message
+    or Steer is already waiting: that input continues the goal. The
+    person's next message (or an Agent message or Steer) resumes the goal in
+    the same commit (`goal.resumed`, `reason: "external_input"`), runs, and
+    the goal continues after it; Resume works too. Automated input such as a
+    child result does not resume it.
+  - Analytics: consumers that never read payloads get the failure `code`,
+    `failureOrigin` and `recoveryHint` through
+    `opengeni_host_export.host_export_claim_failure_sidecars` (migration
+    1748), validated to fixed formats.
 - If the `maybeContinueGoal` activity exhausts its short Temporal retry window,
   the workflow records a delayed durable retry wake and closes rather than
   failing the session or spinning. The outbox restarts the workflow with
@@ -491,8 +601,9 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   works even on a fully idle session because `signalWithStart` restarts a
   completed workflow. Invalid transitions (e.g. resuming a completed goal)
   return 409. A `max_auto_continuations` pause additionally resumes itself on
-  new external input (`goal.resumed`, `actor: "system"`,
-  `reason: "external_input"`); no other pause reason does.
+  new external input, and a failed-continuation pause on directed input
+  (`goal.resumed`, `actor: "system"`, `reason: "external_input"`); no other
+  pause reason does.
 - The same `PATCH` accepts a direct semantic redirect with `{ text,
   successCriteria?, rootConstraints?, mutationPolicy?, rationale,
   expectedObjectiveRevision }`.
@@ -554,7 +665,7 @@ arguments is rejected as `IDEMPOTENCY_KEY_REUSED`.
 | `OPENGENI_GOAL_MAX_AUTO_CONTINUATIONS` | _(unset - no cap)_ | Optional hard ceiling on consecutive no-input continuation turns per goal arming. Unset by default, so a run can legitimately span days. When set, it is a ceiling that a per-goal `maxAutoContinuations` can only lower; reaching it pauses the goal until new external input resumes it. |
 | `OPENGENI_GOAL_IDLE_BACKOFF_MS` | `3000,30000,120000,300000` | Comma-separated pacing delays (ms) before the n-th consecutive no-input continuation, measured from when the previous continuation turn finished; the last entry repeats. Not a cap: any new input wakes the session immediately. |
 | `OPENGENI_GOAL_IDLE_BACKOFF_MAX_MS` | `600000` | Upper bound on every idle-backoff delay; schedule entries above it are rejected at boot. |
-| `OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED` | `false` | Produce the child lifecycle notices (`child_requires_action`, its resolution, `child_paused`, `child_waiting_capacity`, `child_progress`) for parent sessions. Enable only after the whole fleet runs an image that understands the new kinds. The goal-continuation prompt teaches the orchestrator what each notice means and, when `session_human_input_respond` is in its effective first-party selection, that it may answer a worker's blocking question itself. |
+| `OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED` | `true` | Produce the child lifecycle notices (`child_requires_action`, its resolution, `child_paused`, `child_waiting_capacity` for a long capacity wait, `child_progress`) for parent sessions. Set it to false only while a fleet still runs an image from before August 2026, which does not understand the kinds. The goal-continuation prompt teaches the orchestrator what each notice means and, when `session_human_input_respond` is in its effective first-party selection, that it may answer a worker's blocking question itself. |
 
 
 ### Interpreting wake delivery

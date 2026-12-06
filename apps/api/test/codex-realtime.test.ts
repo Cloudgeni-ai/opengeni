@@ -8,10 +8,13 @@ import {
 import {
   CodexRealtimeBrokerError,
   OPENGENI_REALTIME_BASE_INSTRUCTIONS,
+  REALTIME_AGENT_DEFINITION_MAX_BYTES,
   brokerSessionCodexRealtime,
+  codexRealtimeFailureLogAttributes,
   openGeniRealtimeInstructions,
   type CodexRealtimeBrokerDependencies,
 } from "../src/codex-realtime";
+import { createObservability } from "@opengeni/observability";
 
 const request = {
   sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
@@ -50,7 +53,7 @@ function dependencies(
       activeCredentialId: "credential-active",
       connectedCredentialIds: new Set(["credential-pin", "credential-active"]),
     }),
-    loadInitialItems: async () => [],
+    loadSessionContext: async () => ({ initialItems: [], agent: {} }),
     tokenResolver: () => ({
       getToken: async () => tokenSnapshot(),
       refresh: async () => tokenSnapshot(),
@@ -61,6 +64,131 @@ function dependencies(
 }
 
 describe("session Codex realtime broker", () => {
+  test("a failed history read waits for outstanding configuration before releasing its caller", async () => {
+    let finishConfig!: () => void;
+    let complete = false;
+    const pending = brokerSessionCodexRealtime(
+      dependencies({
+        loadSessionContext: async () => {
+          throw Error("history failed");
+        },
+        loadProviderConfig: async () => {
+          await new Promise<void>((resolve) => {
+            finishConfig = resolve;
+          });
+          return { model: "live", architecture: "voice", version: "v3" };
+        },
+        createCall: async () => {
+          throw Error("must not create a call");
+        },
+      }),
+      { sessionId: "session-one", request },
+    ).catch((error) => {
+      complete = true;
+      return error;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(complete).toBe(false);
+    finishConfig();
+    expect((await pending).message).toBe("history failed");
+  });
+
+  test("setup timing logs retain only known phase names and finite durations", () => {
+    const logs: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => {
+      logs.push(line);
+    };
+    try {
+      const observer = createObservability(
+        {
+          observabilityStructuredLogs: true,
+          serviceName: "opengeni",
+          environment: "test",
+        } as never,
+        { component: "api" },
+      );
+      observer.info("Realtime setup phase completed", {
+        realtimeSetupPhase: "config",
+        durationMs: 123,
+      });
+      observer.info("Realtime setup phase completed", {
+        realtimeSetupPhase: "untrusted-value",
+        durationMs: 1,
+      });
+    } finally {
+      console.log = original;
+    }
+    expect(JSON.parse(logs[0]!).realtimeSetupPhase).toBe("config");
+    expect(JSON.parse(logs[0]!).durationMs).toBe(123);
+    expect(JSON.parse(logs[1]!)).not.toHaveProperty("realtimeSetupPhase");
+  });
+
+  test("resolves token and configuration while history is loading, then sends unchanged history", async () => {
+    let finishHistory!: (items: []) => void;
+    const order: string[] = [];
+    const history = new Promise<[]>((resolve) => {
+      finishHistory = resolve;
+    });
+    const providerConfig = { model: "live", architecture: "voice", version: "v3" } as const;
+    const call = brokerSessionCodexRealtime(
+      dependencies({
+        loadSessionContext: async () => {
+          order.push("history");
+          return { initialItems: await history, agent: {} };
+        },
+        tokenResolver: () => ({
+          getToken: async () => {
+            order.push("token");
+            return tokenSnapshot();
+          },
+          refresh: async () => tokenSnapshot(),
+        }),
+        loadProviderConfig: async () => {
+          order.push("config");
+          finishHistory([]);
+          return providerConfig;
+        },
+        createCall: async (_auth, input, options) => {
+          order.push("call");
+          expect(input.initialItems).toEqual([]);
+          expect(options.providerConfig).toEqual(providerConfig);
+          return response;
+        },
+      }),
+      { sessionId: "session-one", request },
+    );
+    await call;
+    expect(order).toEqual(["history", "token", "config", "call"]);
+  });
+
+  test("a config 401 refreshes exactly once before creating any call", async () => {
+    let configs = 0;
+    let refreshes = 0;
+    let calls = 0;
+    await brokerSessionCodexRealtime(
+      dependencies({
+        tokenResolver: () => ({
+          getToken: async () => tokenSnapshot(),
+          refresh: async () => {
+            refreshes++;
+            return tokenSnapshot();
+          },
+        }),
+        loadProviderConfig: async () => {
+          if (++configs === 1) throw new CodexRealtimeError("authentication", "rejected", 401);
+          return { model: "live", architecture: "voice", version: "v3" };
+        },
+        createCall: async () => {
+          calls++;
+          return response;
+        },
+      }),
+      { sessionId: "session-one", request },
+    );
+    expect({ configs, refreshes, calls }).toEqual({ configs: 2, refreshes: 1, calls: 1 });
+  });
+
   test("binds the session pin and account to a V3 call without returning either identity", async () => {
     let selected: string | null = null;
     let capturedAuth: CodexAuthHeaders | null = null;
@@ -89,12 +217,12 @@ describe("session Codex realtime broker", () => {
     expect(capturedAuth?.accessToken).toBe(BEARER_DEFAULT);
     expect(capturedAuth?.chatgptAccountId).toBe("account-bound");
     expect(capturedAuth?.isFedramp).toBe(true);
-    expect(capturedAuth?.clientVersion).toBe("0.159.2");
+    expect(capturedAuth?.clientVersion).toBe("0.167.1");
     expect(capturedInput).toEqual({
       ...request,
       sessionId: "session-one",
       initialItems: [],
-      instructions: openGeniRealtimeInstructions("Current session context"),
+      instructions: openGeniRealtimeInstructions(),
     });
     expect(result).toEqual(response);
     expect(JSON.stringify(result)).not.toContain("credential-pin");
@@ -159,9 +287,9 @@ describe("session Codex realtime broker", () => {
     const calls: CodexRealtimeCallInput[] = [];
     await brokerSessionCodexRealtime(
       dependencies({
-        loadInitialItems: async () => {
+        loadSessionContext: async () => {
           historyReads += 1;
-          return history;
+          return { initialItems: history, agent: {} };
         },
         tokenResolver: () => ({
           getToken: async () => tokenSnapshot(BEARER_STALE),
@@ -183,13 +311,13 @@ describe("session Codex realtime broker", () => {
         ...request,
         sessionId: "session-one",
         initialItems: history,
-        instructions: openGeniRealtimeInstructions("Current session context"),
+        instructions: openGeniRealtimeInstructions(),
       },
       {
         ...request,
         sessionId: "session-one",
         initialItems: history,
-        instructions: openGeniRealtimeInstructions("Current session context"),
+        instructions: openGeniRealtimeInstructions(),
       },
     ]);
   });
@@ -251,6 +379,14 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Never state a result, status, change, name, number, time, or identifier the backend has not reported.",
     );
+    // While a delegation runs the voice model has no answer: it must not fill
+    // the wait with facts of its own or treat working notes as findings.
+    expect(captured?.instructions).toContain(
+      "is the backend's working notes while it runs: plans, guesses, and partial observations, not conclusions.",
+    );
+    expect(captured?.instructions).toContain(
+      "While a delegation is running you do not know its answer, even if you think you can guess it. Never answer a delegated question yourself from general knowledge, the session history, or progress notes",
+    );
     expect(captured?.instructions).not.toContain("complete standalone task");
     expect(captured?.instructions).not.toContain("make a reasonable assumption");
     expect(captured?.instructions).not.toContain("Opengeni");
@@ -258,12 +394,95 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).not.toContain("Steer with");
   });
 
-  test("bounds additional realtime guidance and keeps server rules authoritative", () => {
-    const instructions = openGeniRealtimeInstructions("🙂".repeat(20_000));
+  test("never takes instructions from the client", async () => {
+    let captured: CodexRealtimeCallInput | null = null;
+    await brokerSessionCodexRealtime(
+      dependencies({
+        createCall: async (_auth, input) => {
+          captured = input;
+          return response;
+        },
+      }),
+      // A client from an earlier release still sends its own instructions.
+      { sessionId: "session-one", request },
+    );
+    expect(captured!.instructions).toBe(OPENGENI_REALTIME_BASE_INSTRUCTIONS);
+    expect(captured!.instructions).not.toContain("Current session context");
+  });
+
+  test("speaks for the session's own agent, after the shared rules", async () => {
+    let captured: CodexRealtimeCallInput | null = null;
+    await brokerSessionCodexRealtime(
+      dependencies({
+        loadSessionContext: async () => ({
+          initialItems: [],
+          agent: {
+            identity: "You are Ada, the support agent for Example Tours.",
+            agentInstructions: "Help travellers with their bookings.",
+            sessionInstructions: "Answer in French.",
+          },
+        }),
+        createCall: async (_auth, input) => {
+          captured = input;
+          return response;
+        },
+      }),
+      { sessionId: "session-one", request },
+    );
+    const instructions = captured!.instructions!;
+    // The shared rules stay an identical prefix for every session.
+    expect(instructions).toStartWith(
+      `${OPENGENI_REALTIME_BASE_INSTRUCTIONS}\n\n## The agent you speak for\n\n`,
+    );
+    expect(instructions).toContain(
+      "<agent_definition>\nYou are Ada, the support agent for Example Tours.\n\nHelp travellers with their bookings.\n\nAnswer in French.\n</agent_definition>",
+    );
+    expect(instructions).toEndWith("\n</agent_definition>");
+    expect(instructions).not.toContain("Current session context");
+  });
+
+  test("without an agent definition the voice gets the shared rules alone", () => {
+    expect(openGeniRealtimeInstructions({ agent: { sessionInstructions: "  " } })).toBe(
+      OPENGENI_REALTIME_BASE_INSTRUCTIONS,
+    );
+  });
+
+  test("keeps the head of a long agent definition", () => {
+    const instructions = openGeniRealtimeInstructions({
+      agent: { identity: "You are Ada.", sessionInstructions: "ø".repeat(30_000) },
+    });
+    const definition = instructions.slice(
+      instructions.indexOf("<agent_definition>\n") + "<agent_definition>\n".length,
+      instructions.indexOf("\n</agent_definition>"),
+    );
+    expect(definition).toStartWith("You are Ada.\n\nøø");
+    expect(definition).toEndWith("\n…[rest omitted]");
+    expect(Buffer.byteLength(definition, "utf8")).toBeLessThanOrEqual(
+      REALTIME_AGENT_DEFINITION_MAX_BYTES,
+    );
+    expect(definition).not.toContain("�");
     expect(Buffer.byteLength(instructions, "utf8")).toBeLessThanOrEqual(32_768);
-    expect(instructions).toStartWith(OPENGENI_REALTIME_BASE_INSTRUCTIONS);
-    expect(instructions).toContain("unless it conflicts with the operating, delegation, safety");
-    expect(instructions).not.toContain("�");
+  });
+
+  test("never presents as the provider's product and delegates clearly heard requests", () => {
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      "Never introduce yourself as the underlying model or its provider's product, such as ChatGPT.",
+    );
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      'A request about the user\'s own work, records, files, accounts, or data always goes to the backend, even when it is short or leaves details open, such as "find my open tasks".',
+    );
+    // Asking again is for audio it did not catch, not for meaning.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain("This is about hearing, not meaning");
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("ambiguous");
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("cannot reasonably be inferred");
+  });
+
+  test("acknowledges neutrally and never states its own reading of a request before the backend answers", () => {
+    // A one-word request was answered aloud with "I'll pull in everything"
+    // while the backend asked a clarifying question and did nothing.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      'Use at most one short spoken acknowledgement before work that may take noticeable time. Keep it neutral, such as "One moment" or "Checking". Until the backend reports back, you do not know how it will read the request or what it will do: it may do something else or ask the user a question instead. So the acknowledgement never says what you understood, what the work will cover, or what will happen, such as "I\'ll pull in everything". Describe what is being done only as the backend reports it.',
+    );
   });
 
   test("forces one refresh after a provider 401, then retries exactly once", async () => {
@@ -391,5 +610,89 @@ describe("session Codex realtime broker", () => {
       { sessionId: "session-one", request, signal: abort.signal },
     );
     expect(signal).toBe(abort.signal);
+  });
+});
+
+describe("refused realtime negotiation log line", () => {
+  test("carries the provider reason under reviewed fields and keeps the client message safe", async () => {
+    const pending = brokerSessionCodexRealtime(
+      dependencies({
+        createCall: async () => {
+          throw new CodexRealtimeError(
+            "incompatible",
+            "Codex subscription realtime is unavailable",
+            404,
+            {
+              stage: "call",
+              providerErrorCode: "Not Found",
+              configSource: "fallback",
+              advertisedVersion: "v4",
+              providerModel: "gpt-live-1-codex",
+              providerArchitecture: "avas",
+            },
+          );
+        },
+      }),
+      { sessionId: "session-one", request },
+    );
+    const error = await pending.catch((caught: unknown) => caught as CodexRealtimeBrokerError);
+    expect(error).toBeInstanceOf(CodexRealtimeBrokerError);
+    expect(error.message).toBe("Connected Codex subscription is not compatible with realtime V3");
+
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (line: string) => lines.push(line);
+    try {
+      createObservability(
+        {
+          observabilityStructuredLogs: true,
+          serviceName: "opengeni",
+          environment: "test",
+        } as never,
+        { component: "api" },
+      ).warn("Realtime WebRTC negotiation rejected", codexRealtimeFailureLogAttributes(error));
+    } finally {
+      console.warn = original;
+    }
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      message: "Realtime WebRTC negotiation rejected",
+      reason: "incompatible",
+      providerStatus: 404,
+      realtimeFailureMessage: "Codex subscription realtime is unavailable",
+      realtimeStage: "call",
+      providerErrorCode: "Not Found",
+      realtimeConfigSource: "fallback",
+      realtimeAdvertisedVersion: "v4",
+      realtimeProviderModel: "gpt-live-1-codex",
+      realtimeProviderArchitecture: "avas",
+    });
+  });
+
+  test("drops values outside the reviewed grammars", () => {
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (line: string) => lines.push(line);
+    try {
+      createObservability(
+        {
+          observabilityStructuredLogs: true,
+          serviceName: "opengeni",
+          environment: "test",
+        } as never,
+        { component: "api" },
+      ).warn("Realtime WebRTC negotiation rejected", {
+        realtimeStage: "elsewhere",
+        realtimeFailureMessage: 'Bearer "secret" for person@example.com',
+        providerErrorCode: "person@example.com",
+        realtimeProviderModel: "model with spaces",
+      });
+    } finally {
+      console.warn = original;
+    }
+    const line = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(line).not.toHaveProperty("realtimeStage");
+    expect(line).not.toHaveProperty("realtimeFailureMessage");
+    expect(line).not.toHaveProperty("providerErrorCode");
+    expect(line).not.toHaveProperty("realtimeProviderModel");
   });
 });

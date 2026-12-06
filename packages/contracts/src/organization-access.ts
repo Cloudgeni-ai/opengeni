@@ -1,7 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { Permission } from "./permissions";
+import { Permission, normalizePermission } from "./permissions";
 
 export const OrganizationAccessPreset = /* @__PURE__ */ defineSchema(() =>
   z.enum(["read_only", "full", "custom"]),
@@ -29,10 +29,13 @@ export const OrganizationActor = /* @__PURE__ */ defineSchema(() =>
 );
 export type OrganizationActor = z.infer<typeof OrganizationActor>;
 
-const aliases: Partial<Record<Permission, Permission>> = {
-  "environments:manage": "variable-sets:manage",
-  "environments:use": "variable-sets:use",
-};
+/**
+ * Every legacy name (`variable-sets:*`, `environments:*`) is an alias of its
+ * canonical `secrets:*` permission. Presets list canonical names only, so a
+ * key holding exactly the canonical set is a full key.
+ */
+const canonicalName = (permission: Permission): Permission =>
+  normalizePermission(permission) as Permission;
 // Computed on first use, never at module load: the web build can place
 // `Permission` in a chunk that finishes initializing after this one, and a
 // top-level read of `Permission.options` then crashes the whole app.
@@ -41,13 +44,15 @@ let permissionSets:
   | undefined;
 function sets() {
   if (permissionSets) return permissionSets;
-  const canonical = Permission.options.filter((permission) => !aliases[permission]);
+  const canonical = Permission.options.filter(
+    (permission) => canonicalName(permission) === permission,
+  );
   /** Everything that only observes. Reading secret values observes too. */
   const observational = canonical.filter((permission) =>
     /:(read|list|view|search)$/.test(permission),
   );
   /** Secret values are opt-in: Read only leaves them out, Custom can add them. */
-  const secretValue = new Set<Permission>(["secrets:read", "variable-sets:read"]);
+  const secretValue = new Set<Permission>(["secrets:read"]);
   const readOnly = observational.filter((permission) => !secretValue.has(permission));
   permissionSets = { canonical, observational, readOnly };
   return permissionSets;
@@ -67,7 +72,7 @@ export function organizationAccessPresetPermissions(
 /** True when nothing can be changed, including an empty set and secret-value reads. */
 export function isReadOnlyPermissionSet(permissions: readonly Permission[]): boolean {
   return permissions.every((permission) =>
-    sets().observational.includes(aliases[permission] ?? permission),
+    sets().observational.includes(canonicalName(permission)),
   );
 }
 
@@ -89,9 +94,7 @@ export function normalizeOrganizationAccessPolicy(
   policy: OrganizationAccessPolicy,
 ): OrganizationAccessPolicy {
   const parsed = OrganizationAccessPolicyInput.parse(policy);
-  const requested = new Set(
-    parsed.permissions.map((permission) => aliases[permission] ?? permission),
-  );
+  const requested = new Set(parsed.permissions.map(canonicalName));
   // `connections:write` includes connecting one's own accounts, so a policy
   // saved before the narrow permission existed keeps its exact meaning.
   if (requested.has("connections:write")) requested.add("connections:personal");
@@ -114,9 +117,27 @@ export const OrganizationAccessPolicy = /* @__PURE__ */ defineSchema(() =>
   OrganizationAccessPolicyInput.transform(normalizeOrganizationAccessPolicy),
 );
 
-/** Change what a connected agent can do. Only the person who connected it can. */
+/**
+ * Change what a connected agent can do. Only the person who connected it can.
+ * `appDataAccess`: read and write app data as a viewer (the default) or
+ * manage it. `defaultWorkspaceId`: the workspace its tools use when a call
+ * names none (null clears it).
+ */
 export const UpdateOrganizationMcpConnectionRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({ access: OrganizationAccessPolicy }).strict(),
+  z
+    .object({
+      access: OrganizationAccessPolicy.optional(),
+      appDataAccess: z.enum(["viewer", "manager"]).optional(),
+      defaultWorkspaceId: primitives.uuid.nullable().optional(),
+    })
+    .strict()
+    .refine(
+      (value) =>
+        value.access !== undefined ||
+        value.appDataAccess !== undefined ||
+        value.defaultWorkspaceId !== undefined,
+      { message: "Pass access, appDataAccess or defaultWorkspaceId." },
+    ),
 );
 
 /**
@@ -141,6 +162,30 @@ export const McpConnectionDecision = /* @__PURE__ */ defineSchema(() =>
    holds organization API keys; its role caps what those keys can be given.
    Up to admin, never owner.
    -------------------------------------------------------------------------- */
+
+/**
+ * Everyday work a coding agent connecting as a person starts with, on top of
+ * Read only: chats, files, knowledge, apps and their data, automations, and
+ * using (never reading or changing) secrets, GitHub and sandbox environments.
+ * Never managing people, keys, billing, connections, capabilities, machines or
+ * terminals, controlling live screens, or reading secret values.
+ */
+export const CONNECTED_AGENT_EVERYDAY_PERMISSIONS: readonly Permission[] = [
+  "sessions:create",
+  "sessions:control",
+  "stream:acknowledge",
+  "goals:manage",
+  "files:upload",
+  "files:write",
+  "documents:manage",
+  "artifacts:read",
+  "artifacts:publish",
+  "scheduled_tasks:run",
+  "scheduled_tasks:manage",
+  "secrets:use",
+  "github:use",
+  "rigs:use",
+];
 
 export const OrganizationServiceAccountRole = /* @__PURE__ */ defineSchema(() =>
   z.enum(["admin", "member"]),

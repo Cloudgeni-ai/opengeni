@@ -7,6 +7,8 @@ import {
   withOrganizationOpenRouterCatalogProvider,
   withOrganizationOpperCatalogProvider,
   withOrganizationDirectCatalogProvider,
+  withOrganizationCompatibleProviders,
+  organizationCompatibleProviderId,
   organizationDirectModelIdPrefix,
 } from "@opengeni/config";
 import { ModelConnectionAccessPolicy, ModelConnectionAccessResponse } from "@opengeni/contracts";
@@ -18,22 +20,27 @@ import {
 import {
   deliverSubscriptionCoreWake,
   getModelConnectionAccess,
+  listModelConnectionAdministeredWorkspaceIds,
   listOrganizationAdministrationMembers,
   nestedPostgresSqlState,
   readSubscriptionCoreProviderModelConnectionAccess,
+  removeSubscriptionCoreProviderModelConnectionFromWorkspace,
   subscriptionCoreAccessChangeWake,
   ModelConnectionAccessForbiddenError,
   SubscriptionCoreAccessInvalidError,
+  SubscriptionCoreAccessMoveRequiredError,
   SubscriptionCoreAccessPeopleUnlistableError,
   SubscriptionCoreAccessPersonNotInOrganizationError,
+  SubscriptionCoreAccessWorkspaceNotAdministeredError,
   ModelConnectionWorkspaceNotInOrganizationError,
   updateModelConnectionAccess,
   updateSubscriptionCoreProviderModelConnectionAccess,
-  getOrganizationAdministrationOverview,
+  listAllOrganizationAdministrationWorkspaces,
   listSharedWorkspacesForAccount,
   listOrganizationModelProviderCustomModels,
   getOrganizationModelProviderConnection,
   getWorkspaceProviderApiKeyConnectionMetadata,
+  listOrganizationCompatibleEndpoints,
   type ModelConnectionTarget,
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
@@ -58,8 +65,11 @@ const Kind = z.enum([
   "opper",
   "openai",
   "azure_openai",
+  "openai_compatible",
 ]);
 function modelPrefix(target: ModelConnectionTarget) {
+  if (target.kind === "openai_compatible")
+    return `${organizationCompatibleProviderId(target.connectionId)}/`;
   if (target.kind === "openai" || target.kind === "azure_openai")
     return organizationDirectModelIdPrefix(target.kind);
   if (target.kind === "anthropic" || target.kind === "claude_subscription")
@@ -93,7 +103,10 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       let connectionId = parsePathParam(
         c,
         "connectionId",
-        kind === "codex" || kind === "supergrok" || kind === "claude_subscription"
+        kind === "codex" ||
+          kind === "supergrok" ||
+          kind === "claude_subscription" ||
+          kind === "openai_compatible"
           ? z.string().uuid()
           : z.union([z.literal("current"), z.string().uuid()]),
       );
@@ -124,7 +137,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       }
       // Workspace OpenAI and Azure OpenAI connections are exact direct
       // connections with no shared access policy; only the organization's has one.
-      if (kind === "openai" || kind === "azure_openai")
+      if (kind === "openai" || kind === "azure_openai" || kind === "openai_compatible")
         throw new HTTPException(404, { message: "Connection not found" });
       const grant = await requireAccessGrant(c, deps, scopeId, "workspace:read");
       // On the core a SuperGrok or Claude access policy is a shared connection's, which
@@ -178,6 +191,10 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       // Shared core connections at organization scope can be limited to people
       // and report the workspaces that use them as their own (design 5.4).
       const organizationCore = coreAccess !== null && connection.workspaceId === null;
+      // A workspace's own subscription account can also serve other shared
+      // workspaces (D-52): its route offers the ones the person administers,
+      // plus the ones it already serves.
+      const workspaceCore = coreAccess !== null && connection.workspaceId !== null;
       let settings =
         connection.workspaceId === null
           ? (await deps.resolveCatalogSettings()).settings
@@ -189,6 +206,20 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
             ).settings;
       settings = withCodexCatalogProvider(withXaiSubscriptionCatalogProvider(settings));
       let workspaces: Array<{ id: string; name: string }> = [];
+      if (workspaceCore && connection.workspaceId !== null) {
+        const [administered, shared] = await Promise.all([
+          listModelConnectionAdministeredWorkspaceIds(deps.db, {
+            accountId: connection.accountId,
+            workspaceId: connection.workspaceId,
+            subjectId: connection.subjectId,
+          }),
+          listSharedWorkspacesForAccount(deps.db, connection.accountId),
+        ]);
+        const offered = new Set([...administered, ...(coreAccess.policy.allowedWorkspaces ?? [])]);
+        workspaces = shared
+          .filter((workspace) => offered.has(workspace.id))
+          .map(({ id, name }) => ({ id, name }));
+      }
       if (connection.workspaceId === null) {
         const actor = {
           organizationId: connection.accountId,
@@ -199,7 +230,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         // example the deployment's access key) gets the organization's shared
         // workspaces and the provider's default catalog.
         workspaces = person
-          ? (await getOrganizationAdministrationOverview(deps.db, actor)).workspaces.map(
+          ? (await listAllOrganizationAdministrationWorkspaces(deps.db, actor)).map(
               ({ id, name }) => ({ id, name }),
             )
           : (await listSharedWorkspacesForAccount(deps.db, connection.accountId)).map(
@@ -250,6 +281,15 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
             models,
           });
         }
+        if (connection.kind === "openai_compatible") {
+          const endpoint = (await listOrganizationCompatibleEndpoints(deps.db, actor)).find(
+            (candidate) => candidate.endpoint.id === connection.connectionId,
+          );
+          if (endpoint)
+            settings = withOrganizationCompatibleProviders(settings, [
+              { ...endpoint.endpoint, models: endpoint.models },
+            ]);
+        }
       }
       // The people an administrator can choose, or null when the account
       // can't be limited to people or the organization has more members than
@@ -294,7 +334,13 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
                 managedByWorkspaceId: coreAccess.managedByWorkspaceId,
                 ...(coreAccess.personalSharingSupported ? { personalSharingSupported: true } : {}),
               }
-            : {}),
+            : workspaceCore
+              ? {
+                  peopleSupported: false,
+                  localWorkspaceIds: coreAccess.localWorkspaceIds,
+                  managedByWorkspaceId: coreAccess.managedByWorkspaceId,
+                }
+              : {}),
         }),
       );
     });
@@ -311,13 +357,21 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         throw new HTTPException(422, {
           message: "Personal sharing requires the organization subscription route",
         });
+      if (policy.moveToOrganization && (!core || connection.workspaceId !== null))
+        throw new HTTPException(422, {
+          message: "Only the organization can take over a workspace's account",
+        });
       if (policy.allowedModels?.some((id) => !id.startsWith(modelPrefix(connection))))
         throw new HTTPException(422, {
           message: "Model belongs to a different connection provider",
         });
+      // A workspace's own subscription account can serve chosen shared
+      // workspaces (D-52); other workspace connections serve only their own.
       if (
         connection.workspaceId !== null &&
-        (policy.allowedWorkspaces !== null || policy.allowedPeople != null)
+        (policy.allowedPeople != null ||
+          policy.allowPersonalWorkspaces ||
+          (!core && policy.allowedWorkspaces !== null))
       )
         throw new HTTPException(422, {
           message: "Workspace connections cannot be assigned to other workspaces",
@@ -335,11 +389,15 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         if (
           error instanceof SubscriptionCoreAccessPersonNotInOrganizationError ||
           error instanceof SubscriptionCoreAccessPeopleUnlistableError ||
-          error instanceof SubscriptionCoreAccessInvalidError
+          error instanceof SubscriptionCoreAccessInvalidError ||
+          error instanceof SubscriptionCoreAccessMoveRequiredError
         )
           throw new HTTPException(422, { message: error.message });
-        if (error instanceof ModelConnectionAccessForbiddenError)
-          throw new HTTPException(403, { message: error.message });
+        if (
+          error instanceof ModelConnectionAccessForbiddenError ||
+          error instanceof SubscriptionCoreAccessWorkspaceNotAdministeredError
+        )
+          throw new HTTPException(403, { message: error.message, cause: error });
         throw error;
       }
       if (!updated)
@@ -363,5 +421,29 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
       }
       return c.json(updated);
     });
+    if (scope === "workspaces")
+      // A workspace another workspace's own subscription account serves can
+      // stop using it here; only its owner changes it otherwise (D-52).
+      app.delete(path, async (c) => {
+        const { connection, core } = await target(c, true);
+        if (!core || connection.workspaceId === null)
+          throw new HTTPException(404, { message: "Connection not found" });
+        let removed;
+        try {
+          removed = await removeSubscriptionCoreProviderModelConnectionFromWorkspace(deps.db, {
+            ...connection,
+            workspaceId: connection.workspaceId,
+          });
+        } catch (error) {
+          if (error instanceof ModelConnectionAccessForbiddenError)
+            throw new HTTPException(403, { message: error.message, cause: error });
+          throw error;
+        }
+        if (!removed)
+          throw new HTTPException(404, {
+            message: "No other workspace's account is shared with this workspace under that id",
+          });
+        return c.body(null, 204);
+      });
   }
 }

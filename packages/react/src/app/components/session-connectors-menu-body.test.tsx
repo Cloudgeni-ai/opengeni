@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import type { ChatClient } from "@opengeni/sdk";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -39,7 +40,7 @@ for (const status of ["connect", "reconnect", "unavailable"] as const) {
     const recover = mock();
     const client = {
       listOwnConnectionAccounts: async () => [],
-    } as unknown as OpenGeniBrowserClient;
+    } as unknown as ChatClient<OpenGeniBrowserClient>;
     const catalog = [
       {
         enabled: true,
@@ -168,7 +169,7 @@ const accounts = [
 ] as unknown as ConnectionMetadata[];
 
 // Identity and ownership identify an account; formatter punctuation and fallback prefixes do not.
-function accountSwitch(identity: string, ownership: "Only me" | "This workspace") {
+function accountSwitch(identity: string, ownership: "Yours" | "Shared") {
   const matches = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].filter(
     (button) => {
       const label = button.getAttribute("aria-label") ?? "";
@@ -217,8 +218,8 @@ test("connector settings attach multiple readable personal/workspace accounts wi
   await act(async () =>
     container.querySelector<HTMLButtonElement>('[aria-label="Mail account settings"]')!.click(),
   );
-  const personal = accountSwitch("alex@example.com", "Only me");
-  const workspace = accountSwitch("Support team", "This workspace");
+  const personal = accountSwitch("alex@example.com", "Yours");
+  const workspace = accountSwitch("Support team", "Shared");
   expect(personal.getAttribute("aria-checked")).toBe("true");
   expect(workspace.getAttribute("aria-checked")).toBe("true");
   await act(async () => personal.click());
@@ -240,10 +241,8 @@ test("connector settings attach multiple readable personal/workspace accounts wi
     container.querySelector<HTMLButtonElement>('[aria-label="Mail account settings"]')!.click(),
   );
   expect(container.textContent).toContain("Connected accounts");
-  expect(accountSwitch("alex@example.com", "Only me").getAttribute("aria-checked")).toBe("true");
-  expect(accountSwitch("Support team", "This workspace").getAttribute("aria-checked")).toBe(
-    "false",
-  );
+  expect(accountSwitch("alex@example.com", "Yours").getAttribute("aria-checked")).toBe("true");
+  expect(accountSwitch("Support team", "Shared").getAttribute("aria-checked")).toBe("false");
   expect(container.textContent).not.toContain("Connect another account");
   // Healthy chat settings contain only navigation and account attachment controls.
   expect(container.querySelectorAll("button")).toHaveLength(3);
@@ -267,7 +266,7 @@ test("revoked account access shows ask-admin guidance without Retry in both comp
         },
       ] as unknown as ConnectionMetadata[];
     },
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   const catalog = [
     {
       enabled: true,
@@ -337,7 +336,7 @@ test("live grant removal hides open account labels and choices; Send remains ava
         metadata: { email: "alex@example.com" },
       },
     ],
-  } as unknown as OpenGeniBrowserClient;
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
   const catalog = [
     {
       enabled: true,
@@ -484,9 +483,9 @@ test("your own accounts without an identity read apart: where each was added, th
   );
   expect(labels).toHaveLength(3);
   expect(new Set(labels).size).toBe(3);
-  expect(labels[0]).toMatch(/^Team tools account · Connected .+, Only me$/);
-  expect(labels[1]).toMatch(/^Team tools account · Connected .+, Only me$/);
-  expect(labels[2]).toBe("Team tools account, Only me · From Personal workspace");
+  expect(labels[0]).toMatch(/^Team tools account · Connected .+, Yours$/);
+  expect(labels[1]).toMatch(/^Team tools account · Connected .+, Yours$/);
+  expect(labels[2]).toBe("Team tools account, Yours · From Personal workspace");
 });
 
 test("account labels use readable metadata and never fall back to a raw connection ID", () => {
@@ -554,8 +553,8 @@ test("last account off disables only its connector; reenable restores accounts a
     act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
   await act(async () => root.render(<Preview />));
   await click("Mail account settings");
-  await act(async () => accountSwitch("alex@example.com", "Only me").click());
-  await act(async () => accountSwitch("Support team", "This workspace").click());
+  await act(async () => accountSwitch("alex@example.com", "Yours").click());
+  await act(async () => accountSwitch("Support team", "Shared").click());
   expect(current.mcpServerIds).toEqual(new Set(["files", "hidden"]));
   expect(current.firstPartyToolIds).toEqual(new Set(["session_get"]));
   expect(chosen.mail).toEqual([]);
@@ -567,9 +566,9 @@ test("last account off disables only its connector; reenable restores accounts a
   expect(current.mcpServerIds.has("mail")).toBe(true);
   expect(chosen.mail).toEqual(accounts.map((account) => account.id));
   await click("Mail account settings");
-  expect(accountSwitch("alex@example.com", "Only me").getAttribute("aria-checked")).toBe("true");
-  expect(accountSwitch("Support team", "This workspace").getAttribute("aria-checked")).toBe("true");
-  await act(async () => accountSwitch("alex@example.com", "Only me").click());
+  expect(accountSwitch("alex@example.com", "Yours").getAttribute("aria-checked")).toBe("true");
+  expect(accountSwitch("Support team", "Shared").getAttribute("aria-checked")).toBe("true");
+  await act(async () => accountSwitch("alex@example.com", "Yours").click());
   await click("Back to connectors");
   await click("Mail");
   expect(container.querySelector('[aria-label="Mail account settings"]')).not.toBeNull();
@@ -608,4 +607,63 @@ test("settings remains reachable to remove the last disconnected account", async
   );
   expect(choose).toHaveBeenCalledWith("mail", []);
   expect(change.mock.calls[0]![0].mcpServerIds.size).toBe(0);
+});
+
+test("a picked account that stopped working shows Reconnect required on the connector and the account, and reconnects that account", async () => {
+  const reconnect = mock();
+  const lapsed = {
+    id: "lapsed-id",
+    subjectId: "me",
+    authorityId: "authority",
+    status: "needs_reauth",
+    providerDomain: "mcp.atlassian.com",
+    metadata: { email: "alex@example.com" },
+  } as unknown as ConnectionMetadata;
+  const working = {
+    ...lapsed,
+    id: "working-id",
+    status: "active",
+    metadata: { email: "sam@example.com" },
+  } as unknown as ConnectionMetadata;
+  await act(async () =>
+    root.render(
+      <SessionConnectorsMenuBody
+        presentation="dialog"
+        // The connector's own status is fine; only the chat's pick lapsed.
+        servers={[{ id: "atlassian", name: "Atlassian" }]}
+        firstPartyTools={[]}
+        selection={{ mcpServerIds: new Set(["atlassian"]), firstPartyToolIds: new Set() }}
+        onChange={() => {}}
+        onReconnect={reconnect}
+        accountControls={{
+          groups: [{ serverId: "atlassian", name: "Atlassian", accounts: [lapsed, working] }],
+          choices: { atlassian: ["lapsed-id"] },
+          onChoose: () => {},
+        }}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Reconnect required");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Reconnect Atlassian"]')!.click(),
+  );
+  expect(reconnect).toHaveBeenLastCalledWith("atlassian", lapsed);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Atlassian account settings"]')!
+      .click(),
+  );
+  const lapsedSwitch = [...container.querySelectorAll('[role="switch"]')].find((node) =>
+    node.getAttribute("aria-label")?.includes("alex@example.com"),
+  )!;
+  // Still picked, and says it needs reconnecting.
+  expect(lapsedSwitch.getAttribute("aria-checked")).toBe("true");
+  expect(lapsedSwitch.getAttribute("aria-label")).toEndWith(", reconnect required");
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Reconnect alex@example.com"]')!
+      .click(),
+  );
+  expect(reconnect).toHaveBeenCalledTimes(2);
+  expect(reconnect).toHaveBeenLastCalledWith("atlassian", lapsed);
 });

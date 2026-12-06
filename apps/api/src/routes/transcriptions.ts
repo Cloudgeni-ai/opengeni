@@ -14,12 +14,15 @@ import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { Hono } from "hono";
 import { creditDebitAttributionForGrant } from "../access-grant-rls";
 import { transcriptionBillingRefusal } from "../transcription/billing-refusal";
+import { isNativeIosRequest } from "../http/native-purchase-presentation";
 import { voiceInputRegionRestricted } from "../transcription/region";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
 
 export function registerTranscriptionRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/transcriptions", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:create");
+    await requireAiProcessingConsent(c, deps);
     const workspace = await getWorkspace(deps.db, workspaceId);
     if (!workspace) return c.json({ code: "not_found" }, 404);
     if (resolveWorkspaceVoiceInputEnabled(workspace.settings) === false) {
@@ -30,18 +33,22 @@ export function registerTranscriptionRoutes(app: Hono, deps: ApiRouteDeps): void
       return c.json({ code: "region_restricted" }, 422);
     }
     const service = deps.transcription;
-    if (
-      !service ||
-      !(await service.available({
+    if (!service) return c.json({ code: "unavailable" }, 503);
+    try {
+      const context = {
         workspaceId,
+        accountId: grant.accountId,
         subjectId: grant.subjectId,
         preferredProvider: preferences?.preferredProvider,
         fallbackEnabled: preferences?.fallbackEnabled,
-      }))
-    ) {
-      return c.json({ code: "unavailable" }, 503);
-    }
-    try {
+      };
+      if (
+        !(service.selectProvider
+          ? await service.selectProvider(context)
+          : await service.available(context))
+      ) {
+        return c.json({ code: "unavailable" }, 503);
+      }
       const body = await audioRequest(c.req.raw, service.limits().maxSizeBytes);
       // Server-generated: the correlation id is client-chosen and a reused
       // settlement key would make every later call with it free.
@@ -69,10 +76,16 @@ export function registerTranscriptionRoutes(app: Hono, deps: ApiRouteDeps): void
       return c.json(response);
     } catch (error) {
       if (error instanceof TranscriptionServiceError) {
+        if (error.subscriptionCode) throw error;
         return c.json({ code: error.code }, error.status as never);
       }
       if (error instanceof TranscriptionBillingRefusedError) {
-        return transcriptionBillingRefusal(c, error);
+        return transcriptionBillingRefusal(
+          c,
+          error,
+          "voice input",
+          await isNativeIosRequest(c, deps),
+        );
       }
       if (error instanceof InferenceRegionRestrictedError) {
         return c.json({ code: "region_restricted" }, 422);

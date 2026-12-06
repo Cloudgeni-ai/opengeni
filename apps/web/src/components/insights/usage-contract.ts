@@ -8,8 +8,23 @@
  */
 import type { InsightsUsageResponse } from "@opengeni/contracts/insights-usage";
 
-/** "custom" pairs with `from`/`to` (UTC days, `to` inclusive). */
-export type UsageRange = "today" | "week" | "month" | "30d" | "90d" | "ytd" | "custom";
+/**
+ * "1h", "3h" and "24h" are rolling. "custom" pairs with `from`/`to`: UTC
+ * instants (`to` exclusive) or, in older links, UTC days (`to` inclusive).
+ */
+export type UsageRange =
+  | "1h"
+  | "3h"
+  | "24h"
+  | "today"
+  | "week"
+  | "month"
+  | "30d"
+  | "90d"
+  | "ytd"
+  | "custom";
+
+export type UsageBucket = "five_minutes" | "hour" | "day";
 
 export type UsageGroupBy =
   | "model"
@@ -20,6 +35,8 @@ export type UsageGroupBy =
   | "rootSession"
   | "person"
   | "schedule"
+  /** The agent each chat was started for. */
+  | "agent"
   /** Where the work came from: web app, API/SDK/embed, Slack, schedule, agent. */
   | "source";
 
@@ -113,6 +130,8 @@ export type UsageFacets = {
   projects: Array<{ id: string; name: string }>;
   people: Array<{ key: string; name: string | null; you: boolean }>;
   schedules: Array<{ id: string; name: string }>;
+  /** Present when the server answers the agent dimension. */
+  agents?: Array<{ id: string; name: string }>;
   /** Present when the server answers the source dimension and custom ranges. */
   sources?: string[];
 };
@@ -127,6 +146,7 @@ export type UsageFilters = {
   person?: string[];
   rootSessionId?: string[];
   scheduleId?: string[];
+  agentId?: string[];
   source?: string[];
 };
 
@@ -138,7 +158,7 @@ export type UsageScope =
 
 export type UsageQuery = {
   range: UsageRange;
-  /** Custom range only: UTC days, `to` inclusive. */
+  /** Custom range only: UTC instants, or UTC days with `to` inclusive. */
   from?: string;
   to?: string;
   groupBy: UsageGroupBy;
@@ -152,7 +172,7 @@ export type UsageResponse = {
   windowEnd: string;
   priorWindowStart: string | null;
   priorWindowEnd: string | null;
-  bucket: "hour" | "day";
+  bucket: UsageBucket;
   generatedAt: string;
   dataThrough: string | null;
   totals: UsageMeasures;
@@ -164,6 +184,8 @@ export type UsageResponse = {
   groupsTruncated: boolean;
   series: UsageSeriesPoint[];
   facets: UsageFacets;
+  automations?: InsightsUsageResponse["automations"];
+  automationNextCursor?: InsightsUsageResponse["automationNextCursor"];
   /** What this source can answer; the adapter is narrower than the real endpoint. */
   capabilities: {
     groupBy: UsageGroupBy[];

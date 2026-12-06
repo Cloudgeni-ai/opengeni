@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/react",
-  "version": "5.5.1",
+  "version": "6.45.1",
   "description": "React hooks and styled components for Opengeni: live session streaming, chat composer, message timeline, session status, and fleet views — token-themed (CSS variables), dark-first, built on Tailwind v4 + Radix + Motion.",
   "license": "Apache-2.0",
   "repository": {
@@ -135,6 +135,10 @@
       "types": "./src/model-picker-model.ts",
       "default": "./src/model-picker-model.ts"
     },
+    "./model-levels": {
+      "types": "./src/model-levels.ts",
+      "default": "./src/model-levels.ts"
+    },
     "./model-policy": {
       "types": "./src/model-policy.ts",
       "import": "./src/model-policy.ts",
@@ -167,6 +171,10 @@
     "./automations": {
       "types": "./src/automations.ts",
       "default": "./src/automations.ts"
+    },
+    "./skills": {
+      "types": "./src/skills.ts",
+      "default": "./src/skills.ts"
     },
     "./artifacts/document": {
       "types": "./src/artifacts-document.ts",
@@ -221,6 +229,10 @@
       "types": "./src/timeline-model.ts",
       "default": "./src/timeline-model.ts"
     },
+    "./time-format": {
+      "types": "./src/time-format.ts",
+      "default": "./src/time-format.ts"
+    },
     "./organization-model": {
       "types": "./src/organization-model.ts",
       "default": "./src/organization-model.ts"
@@ -245,6 +257,10 @@
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"
     },
+    "./automation-model": {
+      "types": "./src/automation-model.ts",
+      "default": "./src/automation-model.ts"
+    },
     "./session-admin-access-model": {
       "types": "./src/session-admin-access-model.ts",
       "default": "./src/session-admin-access-model.ts"
@@ -261,9 +277,21 @@
       "types": "./src/session-attention-model.ts",
       "default": "./src/session-attention-model.ts"
     },
+    "./session-avatar-model": {
+      "types": "./src/session-avatar-model.ts",
+      "default": "./src/session-avatar-model.ts"
+    },
+    "./machine-request-model": {
+      "types": "./src/machine-request-model.ts",
+      "default": "./src/machine-request-model.ts"
+    },
     "./in-chat-connect-model": {
       "types": "./src/in-chat-connect-model.ts",
       "default": "./src/in-chat-connect-model.ts"
+    },
+    "./appearance-theme": {
+      "types": "./src/appearance-theme.ts",
+      "default": "./src/appearance-theme.ts"
     },
     "./approval-review-model": {
       "types": "./src/approval-review-model.ts",
@@ -285,7 +313,6 @@
     "check:css": "bun scripts/build-compiled-css.ts --check",
     "demo": "vite dev demo --port 3100",
     "demo:build": "vite build demo",
-    "demo:build:deployed": "OPENGENI_REACT_DEMO_BASE=/react-demo/ OPENGENI_REACT_DEMO_OUT_DIR=../../../apps/web/dist/react-demo vite build demo",
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
@@ -302,8 +329,10 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dequal": "2.0.3",
-    "katex": "^0.16.47",
+    "katex": "^0.18.11",
     "lucide-react": "^1.8.0",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-to-string": "4.0.0",
     "motion": "^12.0.0",
     "radix-ui": "^1.4.3",
     "react-markdown": "^10.1.0",
@@ -314,7 +343,8 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "thinking-orbs": "^0.3.1",
-    "virtua": "^0.49.2"
+    "virtua": "^0.49.2",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@codemirror/lang-css": "^6.3.1",
@@ -325,7 +355,7 @@
     "@codemirror/lang-python": "^6.2.1",
     "@fontsource-variable/inter": "^5.2.8",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
-    "@happy-dom/global-registrator": "^20.10.2",
+    "@happy-dom/global-registrator": "^21.0.4",
     "@novnc/novnc": "^1.7.0",
     "@opengeni/agent-proto": "workspace:*",
     "@opengeni/artifact-kernel-wasm-document": "workspace:*",
@@ -343,7 +373,7 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "postcss": "8.5.26",
-    "postcss-selector-parser": "7.1.0",
+    "postcss-selector-parser": "7.2.0",
     "react": "^19.2.5",
     "react-18": "npm:react@18.3.1",
     "react-dom": "^19.2.5",
@@ -361,8 +391,8 @@
     "@codemirror/lang-markdown": "^6.0.0",
     "@codemirror/lang-python": "^6.0.0",
     "@novnc/novnc": "^1.7.0",
-    "@opengeni/artifact-tool": "^5.0.0",
-    "@pierre/diffs": "^1.2.11",
+    "@opengeni/artifact-tool": "^6.0.0",
+    "@pierre/diffs": ">=1.2.11 <1.6.3 || >1.6.3 <2.0.0",
     "@uiw/react-codemirror": "^4.23.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",

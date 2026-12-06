@@ -7,6 +7,7 @@ import {
   ComputerNativeReceipt,
   type UserSetupBlocker,
   userSetupBlocker,
+  type SetupCardReader,
   userSetupCardShownMessage,
   userSetupCardUnpostedMessage,
   userSetupUnavailableMessage,
@@ -123,6 +124,7 @@ import {
 } from "./computer-current-window";
 import {
   describeInvalidToolArguments,
+  cachedJsonSchemaConversion,
   interactionToolInputJsonSchema,
   browserActModelInputSchema,
   computerActModelInputSchema,
@@ -159,6 +161,16 @@ class InteractionExecutionResult<T> {
 }
 
 const BROWSER_AGENT_MAX_NODES = 60;
+/**
+ * How to work with an open BrowserSession. It follows the first browser_open
+ * result the model reads in an attempt, so it arrives when a browser is in use
+ * instead of riding in the entry tool's description on every request of every
+ * session. What the model must know before opening (placement, headed or
+ * headless, storage, Code Mode for bulk work, CAPTCHAs) stays in the
+ * description.
+ */
+export const BROWSER_OPEN_RESULT_GUIDANCE =
+  "Act on the outline's elements directly instead of observing again; browser_observe, browser_act, browser_screenshot and browser_tabs work on this session. A new attached session opens a dedicated tab.";
 const BROWSER_AGENT_MAX_NODE_BYTES = 12_000;
 const BROWSER_AGENT_MAX_FIELD_LENGTH = 180;
 const BROWSER_AGENT_MAX_OMITTED_REGIONS = 4;
@@ -273,6 +285,9 @@ const CompactBrowserActionReceipt = z
   })
   .strict();
 const BrowserAgentActionReceipt = z.union([BrowserActionReceipt, CompactBrowserActionReceipt]);
+// Module constants so their JSON Schema conversion is cached per process.
+const BrowserDownloadsOutput = z.union([BrowserDownloadListResponse, BrowserDownload]);
+const BrowserRecordingOutput = z.union([BrowserRecordingSummary, BrowserRecordingSaveResponse]);
 /** Browser tools default to the browser and tab the agent used last. */
 const CurrentBrowserSessionId = z
   .string()
@@ -297,6 +312,21 @@ const BrowserScreenshotInput = z
 // space; static, so it never changes text already sent.
 const INEXACT_SCROLLBARS_NOTE =
   "Some scrollbars could not be kept for this full-page capture, so content beside them may be offset by up to a scrollbar's width.";
+// Shown only on a full-page capture of a page that scrolls content inside its
+// own areas (an app's main pane, a table), which the document's size and so
+// the image leave out.
+function hiddenScrolledContentNote(hidden: number): string {
+  return `This image leaves out content that scrolls inside the page's own areas: one holds ${hidden} CSS px below what it shows. To capture it, scroll within that area and take more screenshots, or, if the area grows with the window, set the viewport ${hidden} px taller and capture again.`;
+}
+function screenshotNote(frame: { inexactScrollbars?: true; hiddenScrolledHeight?: number }): {
+  note?: string;
+} {
+  const notes = [
+    ...(frame.hiddenScrolledHeight ? [hiddenScrolledContentNote(frame.hiddenScrolledHeight)] : []),
+    ...(frame.inexactScrollbars ? [INEXACT_SCROLLBARS_NOTE] : []),
+  ];
+  return notes.length > 0 ? { note: notes.join(" ") } : {};
+}
 const BrowserScreenshotOutput = z
   .object({
     kind: z.literal("browser_screenshot"),
@@ -534,6 +564,14 @@ const DiscoveryOutput = z
   })
   .strict();
 
+/** browser_open's model view where only private profiles exist. */
+function withoutStorageMode(schema: AttemptToolJsonSchema): AttemptToolJsonSchema {
+  const properties = schema.properties as Record<string, unknown> | undefined;
+  if (!properties || !("storageMode" in properties)) return schema;
+  const { storageMode: _storageMode, ...rest } = properties;
+  return { ...schema, properties: rest } as AttemptToolJsonSchema;
+}
+
 /** browser_open may name the person's connected Chrome without a profile id;
  * the tool then resolves it (see chooseAttachedProfile). */
 const BrowserOpenPlacement = z.union([
@@ -566,6 +604,12 @@ const BrowserOpenInput = z
     networkRouteId: z.string().uuid().optional(),
     linkedComputerSessionId: z.string().uuid().optional(),
     includeScreenshot: z.boolean().optional(),
+    // Named by the refusal of a browser whose working copy needs adopting
+    // (see workingCopyRecoveryError), never needed otherwise.
+    adoptWorkingCopy: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -591,6 +635,13 @@ const BrowserOpenInput = z
         code: "custom",
         path: ["mode"],
         message: "mode=new cannot target an existing BrowserSession",
+      });
+    }
+    if (value.adoptWorkingCopy && !value.browserSessionId) {
+      context.addIssue({
+        code: "custom",
+        path: ["adoptWorkingCopy"],
+        message: "adoptWorkingCopy needs the browserSessionId whose working copy it adopts",
       });
     }
     if (
@@ -1170,6 +1221,12 @@ export type CreateInteractionAttemptToolsInput = {
    * name and link it. Default: Opengeni Browser.
    */
   browserExtension?: { name: string; installUrl: string };
+  /**
+   * Whether the server accepts `storageMode: "ephemeral_context"` (the API's
+   * OPENGENI_EXPERIMENTAL_BROWSER_CONTEXT_POOL_ENABLED). When false, browser_open
+   * does not offer that mode to the model. Default: false, like the server.
+   */
+  ephemeralBrowserContexts?: boolean;
 };
 
 export function createInteractionAttemptToolDefinitions(
@@ -1181,6 +1238,10 @@ export function createInteractionAttemptToolDefinitions(
     name: "Opengeni Browser",
     installUrl: OPENGENI_BROWSER_EXTENSION_URL,
   };
+  const ephemeralContexts = input.ephemeralBrowserContexts ?? false;
+  const ephemeralGuidance = ephemeralContexts
+    ? " Operator-enabled disposable sandbox verification may explicitly request storageMode=ephemeral_context with headless=true: no saved identity, route, Computer, checkpoint or resume; process loss ends the session."
+    : "";
   const definitions: AttemptToolDefinition[] = [];
   // A retried browser_act (same operation) must dispatch the same File IDs, so
   // each operation publishes a given path at most once.
@@ -1218,6 +1279,7 @@ export function createInteractionAttemptToolDefinitions(
     while (fullFrameSizes.size > 32) fullFrameSizes.delete(fullFrameSizes.keys().next().value!);
   };
   const browserSeen = new Map<string, BrowserTextObservation>();
+  let browserOpenGuidanceShown = false;
   const rememberBrowserReading = (
     context: AttemptToolExecutionContext,
     observation: BrowserTextObservation | undefined,
@@ -1554,11 +1616,17 @@ export function createInteractionAttemptToolDefinitions(
     if (isReconnectedAttachedBrowser(before))
       throw reconnectedAttachedBrowserError(browserSessionId);
     if (!isResumablePausedBrowser(before)) return null;
-    const response = await input.transport.resumeBrowserSession(
-      input.workspaceId,
-      browserSessionId,
-      { operationId: derivedOperationId("browser-tool-resume", operationId, browserSessionId) },
-    );
+    let response: Awaited<ReturnType<InteractionTransport["resumeBrowserSession"]>>;
+    try {
+      response = await input.transport.resumeBrowserSession(input.workspaceId, browserSessionId, {
+        operationId: derivedOperationId("browser-tool-resume", operationId, browserSessionId),
+      });
+    } catch (error) {
+      throw (
+        (await workingCopyRecoveryError(input.transport, input.workspaceId, browserSessionId)) ??
+        error
+      );
+    }
     const resumed = { count, tabs: null as ResumedTabs | null, shownAt: null as number | null };
     if (response.operation.state !== "failed") {
       // From here the browser may have reloaded its tabs, even if what
@@ -1575,6 +1643,12 @@ export function createInteractionAttemptToolDefinitions(
       );
     }
     if (response.operation.state === "failed") {
+      const recovery = await workingCopyRecoveryError(
+        input.transport,
+        input.workspaceId,
+        browserSessionId,
+      );
+      if (recovery) throw recovery;
       throw new OpenGeniApiError(
         409,
         `BrowserSession ${browserSessionId} had stopped and could not be resumed: ${failure?.message ?? response.operation.state}`,
@@ -1784,9 +1858,9 @@ export function createInteractionAttemptToolDefinitions(
       title: options.title,
       description: options.description,
       inputSchema: (options.modelInputSchema ?? ((schema) => schema))(
-        interactionToolInputJsonSchema(options.input),
+        modelInputJsonSchema(options.input),
       ),
-      outputSchema: jsonSchema(options.output),
+      outputSchema: outputJsonSchema(options.output),
       annotations: {
         title: options.title,
         readOnlyHint: options.readOnly,
@@ -1806,7 +1880,13 @@ export function createInteractionAttemptToolDefinitions(
             try {
               return await options.execute(value, executionContext);
             } catch (error) {
-              throw await withUserSetupCard(error, options.name, input.postSetupCard);
+              throw await withUserSetupCard(
+                error,
+                options.name,
+                input.postSetupCard,
+                selected.has("capability_authorization_request"),
+                extension.installUrl,
+              );
             }
           },
           options.readOnly,
@@ -1905,18 +1985,28 @@ export function createInteractionAttemptToolDefinitions(
     name: "browser_open",
     codemodePath: ["interaction", "browser", "open"],
     title: "Open or reuse browser",
-    description: `Open a managed BrowserSession on the current agent placement, reuse a relevant compatible live session by default, attach to an explicit workspace BrowserSession, or open the user's own Chrome with placement={kind:'attached_device'}. Use that directly for requests about 'my browser', 'my tabs', or current Chrome: it opens the only Chrome profile connected through the ${extension.name} extension, or else the most recently active one (reported as attachedProfile, the rest as otherAttachedProfiles). Add deviceId (from interaction_discover scope=attached_browsers or otherAttachedProfiles) only when the user wants a different profile. Omitting placement never uses the user's Chrome. If no profile is connected, do not fall back to a blank managed browser. BrowserSessions persist across tool calls; shell-launched browser daemons do not survive remote-command cleanup. Never switch to the user's attached Chrome as a fallback for a failed managed browser unless the user requested that profile. A new attached session opens a dedicated tab. Managed Chromium defaults to headed so OAuth and later human interaction use a supported browser; request headless=true only for agent-only work that will not require sign-in or human control. Operator-enabled disposable sandbox verification may explicitly request storageMode=ephemeral_context with headless=true: no saved identity, route, Computer, checkpoint or resume; process loss ends the session. Default private_profile storage is unchanged. Returns the session, its tabs and an outline of the opened (or selected) tab when one is available, in the browser_observe format. With initialUrl, only the opened tab is listed and the others are counted (browser_tabs list shows them). Act on the outline's elements directly instead of observing again. Set includeScreenshot=true to also get a still image of the opened tab in the same call when its visual state matters. Call it first for any browser task; browser_observe, browser_act, browser_screenshot and browser_tabs then work on the session it returns. For repetitive or bulk work, such as screenshots of many pages or widths, script these same browsers with Code Mode instead of installing another browser automation library: openGeni.browsers.open({initialUrl}), tab.navigate(url, {waitUntil:'network_idle'}), tab.act({type:'viewport',width,height}) and tab.screenshot({saveTo}), or from the shell client, call interaction.browser.screenshot with --save-image <path>. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.`,
+    description: `Open a managed BrowserSession on the current agent placement, reuse a relevant compatible live session by default, attach to an explicit workspace BrowserSession, or open the user's own Chrome with placement={kind:'attached_device'}. Use that directly for requests about 'my browser', 'my tabs', or current Chrome: it opens the only Chrome profile connected through the ${extension.name} extension, or else the most recently active one (reported as attachedProfile, the rest as otherAttachedProfiles). Add deviceId (from interaction_discover scope=attached_browsers or otherAttachedProfiles) only when the user wants a different profile. Omitting placement never uses the user's Chrome. If no profile is connected, do not fall back to a blank managed browser. Never switch to the user's attached Chrome as a fallback for a failed managed browser unless the user requested that profile. Managed Chromium defaults to headed so OAuth and later human interaction use a supported browser; request headless=true only for agent-only work that will not require sign-in or human control.${ephemeralGuidance} Set includeScreenshot=true to also get a still image of the opened tab in the same call when its visual state matters. Call it first for any browser task: BrowserSessions persist across tool calls, while shell-launched browser daemons do not survive remote-command cleanup. For repetitive or bulk work, such as screenshots of many pages or widths, script these same browsers with Code Mode instead of installing another browser automation library: openGeni.browsers.open({initialUrl}), tab.navigate(url, {waitUntil:'network_idle'}), tab.act({type:'viewport',width,height}) and tab.screenshot({saveTo}), or from the shell client, interaction.browser.screenshot with --save-image <path>. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.`,
     input: BrowserOpenInput,
+    // A deployment without ephemeral contexts only has private profiles, so
+    // the model is not offered a mode the server refuses.
+    ...(ephemeralContexts ? {} : { modelInputSchema: withoutStorageMode }),
     output: BrowserOpenOutput,
     readOnly: false,
     idempotent: true,
     modelText: (output, context) => {
       rememberBrowserReading(context, output.observation);
-      return browserOpenText(output);
+      const text = browserOpenText(output);
+      // How to work with the session, shown on the first model-read result of
+      // this attempt instead of in the description sent with every request
+      // (see BROWSER_OPEN_RESULT_GUIDANCE). Later opens add nothing to history.
+      if (context.caller.kind !== "model" || browserOpenGuidanceShown) return text;
+      browserOpenGuidanceShown = true;
+      return `${text}\n${BROWSER_OPEN_RESULT_GUIDANCE}`;
     },
     execute: async (value, context) => {
       const chatMove: ChatMoveRecord = { moved: false };
       const reattached: ReattachedBrowserRecord = { from: null };
+      const replaced: ReplacedBrowserRecord = { from: null, reason: null };
       const opened = await reportingChatMove(
         chatMove,
         async () =>
@@ -1939,6 +2029,7 @@ export function createInteractionAttemptToolDefinitions(
                     extension.installUrl,
                     chatMove,
                     reattached,
+                    replaced,
                   ),
               ),
           ),
@@ -1956,6 +2047,13 @@ export function createInteractionAttemptToolDefinitions(
         notes.push({
           type: "text",
           text: reattachedBrowserNote(reattached.from, opened.session.id),
+        });
+      }
+      if (replaced.from !== null && replaced.reason !== null) {
+        currentTab.forgetSession(replaced.from);
+        notes.push({
+          type: "text",
+          text: replacedBrowserNote(replaced.from, replaced.reason, opened.session.id),
         });
       }
       if (!value.includeScreenshot)
@@ -2242,7 +2340,7 @@ export function createInteractionAttemptToolDefinitions(
             scrollY: frame.scrollY,
             capturedAt: frame.capturedAt,
             fullPage: value.fullPage ?? false,
-            ...(frame.inexactScrollbars ? { note: INEXACT_SCROLLBARS_NOTE } : {}),
+            ...screenshotNote(frame),
           },
           [browserToolImageContent(frame.data, frame.mediaType)],
         );
@@ -2411,7 +2509,7 @@ export function createInteractionAttemptToolDefinitions(
     description:
       "List browser-produced files or get one exact download by id. Metadata identifies completed bytes and their SHA-256; diagnostics alone do not expose a download id or file bytes. Use browser_download_save to materialize a completed download in its source session's workspace. In attached Chrome the person's own file also stays in their downloads folder. Lightpanda has no downloads.",
     input: BrowserDownloadsInput,
-    output: z.union([BrowserDownloadListResponse, BrowserDownload]),
+    output: BrowserDownloadsOutput,
     readOnly: true,
     idempotent: true,
     execute: async (value) =>
@@ -2489,7 +2587,7 @@ export function createInteractionAttemptToolDefinitions(
     description:
       "Record a browser flow as a video, for proof of work or a demo. operation=start records the tab and follows the tabs you act on, open or select; frames are captured only when the page changes, so waiting costs nothing. Work normally, then operation=stop with the returned recordingId. Stop saves an MP4 in the workspace (default recordings/browser-<time>.mp4) with a .actions.json log beside it giving the time of each action, and returns the video's artifactId: show it with ![what it shows](artifact:<artifactId>). For edits such as cutting idle parts, speeding up, captions or narration, use ffmpeg (or install another tool), take timings from the action log, then publish the result with sandbox_file_publish. One recording per browser at a time, up to 30 minutes. Requires sessions:control and files:upload.",
     input: BrowserRecordInput,
-    output: z.union([BrowserRecordingSummary, BrowserRecordingSaveResponse]),
+    output: BrowserRecordingOutput,
     readOnly: false,
     idempotent: false,
     execute: async (value, context) => {
@@ -2909,14 +3007,19 @@ export function createInteractionAttemptToolDefinitions(
       }
       if (!includeScreenshot)
         return notes.length ? new InteractionExecutionResult(result, notes) : result;
-      // With a launched app, its window; otherwise the screen.
-      const target = appWindow ?? openedScreenshotTarget(opened.targets);
+      // With a launched app, its window; otherwise the screen. A named app
+      // with no observed window gets the screen only: another app's window
+      // would pass for the app's.
+      const target =
+        appWindow ?? openedScreenshotTarget(opened.targets, { screenOnly: Boolean(applicationId) });
       if (!target)
         return new InteractionExecutionResult(result, [
           ...notes,
           {
             type: "text" as const,
-            text: "The computer opened, but it has no screen or window to capture a screenshot of.",
+            text: applicationId
+              ? `No screenshot: no window of ${applicationId} was observed. Check computer_targets for its window.`
+              : "The computer opened, but it has no screen or window to capture a screenshot of.",
           },
         ]);
       try {
@@ -2985,7 +3088,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "observe"],
     title: "Observe app or window",
     description:
-      "Read one ComputerSession app/window/screen target, causal generation, semantic accessibility tree, focus, frame identity, and a bounded current screenshot without taking control. capturedFrame gives the screenshot's exact pixel dimensions; use those pixels for pointer coordinates, not the target's native bounds or an image-preview size. An app target may return only its accessibility tree; observe one of its windows or the screen for pixels.",
+      "Read one ComputerSession app/window/screen target, causal generation, semantic accessibility tree, focus, frame identity, and a bounded current screenshot without taking control. capturedFrame gives the screenshot's exact pixel dimensions; use those pixels for pointer coordinates, not the target's native bounds or an image-preview size. An app target may return only its accessibility tree; observe one of its windows or the screen for pixels. In Code Mode, computer.targets.use(targetId).screenshot({saveTo}) or the shell client's --save-image <path> writes the screenshot to a file.",
     input: ComputerObserveInput,
     output: ComputerObserveOutput,
     readOnly: true,
@@ -2999,7 +3102,8 @@ export function createInteractionAttemptToolDefinitions(
           : undefined;
       if (context.caller.kind === "model") rememberComputerReading(output);
       const shown = (base && computerObservationDiff(base, output)) || output;
-      return output.capturedFrame
+      // A window without a frame carries why beside this text.
+      return output.capturedFrame || output.target.kind !== "app"
         ? computerObservationText(shown)
         : `${computerObservationText(shown)}\nNo screenshot of an app target; observe one of its windows or the screen for pixels.`;
     },
@@ -3036,6 +3140,14 @@ export function createInteractionAttemptToolDefinitions(
           const { frame, error } = await capture;
           if (frame === null) {
             if (observation.target.kind === "app") return observation;
+            // The elements were read and only the picture was refused, for a
+            // reason the API states (a sheet sticking out past its window,
+            // say): the elements are still worth returning, with why there is
+            // no screenshot. An outage or an unknown outcome still fails.
+            if (error instanceof OpenGeniApiError && !error.outcomeUnknown && error.status < 500)
+              return new InteractionExecutionResult(observation, [
+                { type: "text", text: `No screenshot: ${apiErrorReason(error)}` },
+              ]);
             throw error;
           }
           if (observation.target.targetGeneration !== frame.targetGeneration) {
@@ -3069,7 +3181,7 @@ export function createInteractionAttemptToolDefinitions(
                 ? [
                     {
                       type: "text" as const,
-                      text: "Not zoomed: this Opengeni server does not support region, so this is the full screenshot of the target.",
+                      text: "Not zoomed: this server does not support region, so this is the full screenshot of the target.",
                     },
                   ]
                 : []),
@@ -3109,7 +3221,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "act"],
     title: "Act in app or window",
     description:
-      "Perform one action in an exact ComputerSession target. Prefer semantic actions from computer_observe: on macOS they can invoke controls and set values without foregrounding the app. Pointer, keyboard, target focus, screen actions, and clipboard paste use the physical graphical seat and may change the user's foreground app; use them only when foreground control is explicitly intended. For pointer actions, set action.frameId from the observed frame and use coordinates in the returned screenshot's pixels; do not scale them to target.bounds. A pixel frame fence applies only to pointer actions; semantic actions use the observation fence even if a frame ID is supplied. Supplying the target generation and relevant action fence preserves the exact observation without refreshing it. Omit fences to use a fresh observation automatically. Keyboard type, set_value and clipboard write text may contain {{secret:…}} references, typed at dispatch and never shown to you. When you already know several steps in the same target, such as pressing a run of buttons or filling known fields, send them in one call with action={type:'batch',actions:[...]} (semantic and keyboard actions): they run in order, stop at the first failure, and return the target's state after the last one. A later action may name, by role and name instead of ref (\"button:Save\"), an element that an earlier one brings up, such as the next page or a form that is still loading; on macOS and in Linux sandboxes it waits up to 10 seconds for it to appear and enable. set_value true or false on a checkbox or switch leaves it in that state and presses it only when needed, so a batch can set one without reading it first. So when you repeat a procedure for many records, do each record in one batch; once one record has worked, you can instead loop over the rest in one Code Mode program that sends the same batches with interaction.computer.act and stops at the first one that does not complete. Pause for new state only when the next step depends on what you will see. Returns the durable causal receipt.",
+      "Perform one action in an exact ComputerSession target. Prefer semantic actions from computer_observe: on macOS they can invoke controls and set values without foregrounding the app. Pointer, keyboard, target focus, screen actions, and clipboard paste use the physical graphical seat and may change the user's foreground app; use them only when foreground control is explicitly intended. For pointer actions, set action.frameId from the observed frame and use coordinates in the returned screenshot's pixels; do not scale them to target.bounds. A pixel frame fence applies only to pointer actions; semantic actions use the observation fence even if a frame ID is supplied. Supplying the target generation and relevant action fence preserves the exact observation without refreshing it. Omit fences to use a fresh observation automatically. Keyboard type, set_value and clipboard write text may contain {{secret:…}} references, typed at dispatch and never shown to you. When you already know several steps in the same target, such as pressing a run of buttons or filling known fields, send them in one call with action={type:'batch',actions:[...]} (semantic and keyboard actions): they run in order, stop at the first failure, and return the target's state after the last one. A later action may name, by role and name instead of ref (\"button:Save\"), an element that an earlier one brings up, such as the next page or a form that is still loading; on macOS and in Linux sandboxes it waits up to 10 seconds for it to appear and enable. set_value true or false on a checkbox or switch leaves it in that state and presses it only when needed, so a batch can set one without reading it first. So when you repeat a procedure for many records, do each record in one batch; once one record has worked, you can instead loop over the rest in one Code Mode program that sends the same batches with interaction.computer.act and stops at the first one that does not complete. Pause for new state only when the next step depends on what you will see. A device simulator or emulator window (an iOS Simulator device, an Android emulator) takes pointer, scroll and keyboard input unreliably, even when the action completes; drive such a device with its own tools (simctl or idb, adb) when they are available, and use computer_observe on its window to see it. Returns the durable causal receipt.",
     input: ComputerActInput,
     output: ComputerActOutput,
     readOnly: false,
@@ -3629,7 +3741,8 @@ function personalComputersNote(computers: readonly PersonalComputer[]): string {
 
 /** The most bytes a model caller's discovery result serializes to: its
  * structured records, its compact text (as escaped JSON) and the note, well
- * below the 1 MiB model-visible limit, so it is never spilled to a file. */
+ * below the 1 MiB transport bound on one result; text past the model's inline
+ * size is stored whole and read by offset (model-tool-result-store.ts). */
 const DISCOVERY_MODEL_RESULT_BUDGET_BYTES = 768 * 1024;
 /** Room kept for the content envelope and the note naming what was left out. */
 const DISCOVERY_MODEL_ENVELOPE_BYTES = 1024;
@@ -3908,6 +4021,7 @@ export function createFirstPartyInteractionAttemptToolDefinitions(
       name: input.settings.browserExtensionName,
       installUrl: input.settings.browserExtensionInstallUrl ?? OPENGENI_BROWSER_EXTENSION_URL,
     },
+    ephemeralBrowserContexts: input.settings.experimentalBrowserContextPoolEnabled,
     selectedTools: input.selectedTools ?? DEFAULT_FIRST_PARTY_MCP_TOOLS,
     permissions: input.permissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
     ...(input.interventionResume ? { interventionResume: input.interventionResume } : {}),
@@ -4071,6 +4185,126 @@ function isResumablePausedBrowser(session: z.infer<typeof BrowserSession>): bool
       (session.lifecycle === "lost" &&
         RESUMABLE_LOST_BROWSER_FAILURES.has(session.failureCode ?? ""))) &&
     session.placement.kind !== "attached_device"
+  );
+}
+
+type WorkingCopyTransport = Partial<
+  Pick<OpenGeniClient, "inspectBrowserSessionWorkingCopy" | "adoptBrowserSessionWorkingCopy">
+>;
+
+/** Why a browser's working copy can never be continued, as a person reads it,
+ * by the controller's refusal. Other refusals (a copy that can be adopted, an
+ * adoption still settling, a process that may still use the copy) are not
+ * final, so an open does not replace the browser over them. */
+const UNCONTINUABLE_WORKING_COPY: Readonly<Record<string, string>> = {
+  receipt_not_adoptable: "its last launch left no record of a running browser",
+  authority_changed: "it was launched under another controller",
+  working_copy_invalid: "its working directory is missing or incomplete",
+};
+
+/** Why a browser that an open failed to continue can never be continued, or
+ * null when it might be (or the failure is about something else). Only a
+ * definite conflict is inspected, and inspecting changes nothing. */
+async function uncontinuableBrowserReason(
+  transport: WorkingCopyTransport,
+  workspaceId: string,
+  browserSessionId: string,
+  error: unknown,
+): Promise<string | null> {
+  if (
+    !(error instanceof OpenGeniApiError) ||
+    error.status !== 409 ||
+    error.retryable ||
+    !transport.inspectBrowserSessionWorkingCopy
+  )
+    return null;
+  const inspection = await transport
+    .inspectBrowserSessionWorkingCopy(workspaceId, browserSessionId)
+    .catch(() => null);
+  if (!inspection || inspection.activeAdoption || !inspection.refusal) return null;
+  return UNCONTINUABLE_WORKING_COPY[inspection.refusal] ?? null;
+}
+
+/**
+ * A stopped browser whose working directory was moved, copied or restored
+ * (for example when its machine's disk was restored) does not continue from
+ * it by itself, because how recent that copy is cannot be proven. Its
+ * refusal then says what the agent can do with the tools it has: adopt
+ * exactly that copy through browser_open, or open a new browser. Read after
+ * a resume failed; null when the working copy is not why (or cannot be read),
+ * so the original refusal stands. Inspection changes nothing.
+ */
+async function workingCopyRecoveryError(
+  transport: WorkingCopyTransport,
+  workspaceId: string,
+  browserSessionId: string,
+): Promise<OpenGeniApiError | null> {
+  if (!transport.inspectBrowserSessionWorkingCopy || !transport.adoptBrowserSessionWorkingCopy)
+    return null;
+  const inspection = await transport
+    .inspectBrowserSessionWorkingCopy(workspaceId, browserSessionId)
+    .catch(() => null);
+  if (!inspection) return null;
+  const unfinished = inspection.activeAdoption;
+  if (
+    unfinished &&
+    unfinished.operationId ===
+      workingCopyAdoptionOperationId(browserSessionId, unfinished.manifestDigest)
+  )
+    return new OpenGeniApiError(
+      409,
+      `BrowserSession ${browserSessionId} cannot continue yet: adopting its working copy did not finish. Call browser_open with browserSessionId "${browserSessionId}" and adoptWorkingCopy "${unfinished.manifestDigest}" again to finish it.`,
+      { code: "conflict", retryable: false },
+    );
+  if (!inspection.adoptable || !inspection.manifest) return null;
+  const checkpoint = inspection.freshness.latestCheckpointAt;
+  return new OpenGeniApiError(
+    409,
+    `BrowserSession ${browserSessionId} cannot continue by itself: its working directory was moved, copied or restored since it last ran, and how recent that copy is cannot be proven${
+      checkpoint ? ` (its latest saved checkpoint is from ${checkpoint})` : ""
+    }. To continue from exactly this copy (${inspection.manifest.entries} files, ${inspection.manifest.bytes} bytes), call browser_open with browserSessionId "${browserSessionId}" and adoptWorkingCopy "${inspection.manifest.digest}"; the directory it replaces is kept. To start over without it, call browser_open with mode "new".`,
+    { code: "conflict", retryable: false },
+  );
+}
+
+/** One adoption per browser and copy, so a retry of the same adoption (after
+ * a lost reply or one that stopped part way) settles it instead of starting
+ * another. */
+function workingCopyAdoptionOperationId(browserSessionId: string, manifestDigest: string): string {
+  return derivedOperationId("browser-working-copy-adoption", manifestDigest, browserSessionId);
+}
+
+/** Adopt exactly the inspected bytes of a stopped browser's working copy, as
+ * the refusal from workingCopyRecoveryError offered. The controller refuses
+ * when the bytes changed since, and keeps the directory it replaces. */
+async function adoptBrowserWorkingCopy(
+  transport: WorkingCopyTransport,
+  workspaceId: string,
+  browserSessionId: string,
+  manifestDigest: string,
+): Promise<void> {
+  if (!transport.adoptBrowserSessionWorkingCopy)
+    throw new Error("this browser transport cannot adopt a working copy");
+  const adopted = await transport.adoptBrowserSessionWorkingCopy(workspaceId, browserSessionId, {
+    operationId: workingCopyAdoptionOperationId(browserSessionId, manifestDigest),
+    manifestDigest,
+  });
+  const phase = adopted.adoption?.phase ?? null;
+  if (phase === "adopted") return;
+  const again = `call browser_open with browserSessionId "${browserSessionId}" and adoptWorkingCopy "${manifestDigest}" again`;
+  const reason = adopted.inFlight
+    ? `the adoption is still running; ${again} in a moment`
+    : phase === "interrupted" || phase === "failed" || phase === "reverted" || phase === null
+      ? `the adoption stopped before the copy took the browser's place${
+          adopted.adoption?.failureCode ? ` (${adopted.adoption.failureCode})` : ""
+        }, and the browser's own directory is unchanged. Call browser_open with browserSessionId "${browserSessionId}" alone to see whether its copy can still be adopted, or with mode "new" to start over`
+      : phase === "collision" || phase === "reverting"
+        ? `the adoption found the browser's directories in an unexpected state and stopped without removing anything, so this browser stays unavailable until a person reverts the adoption. Call browser_open with mode "new" to continue in a new browser`
+        : `the adoption stopped part way; ${again} to finish it`;
+  throw new OpenGeniApiError(
+    409,
+    `BrowserSession ${browserSessionId}'s working copy was not adopted: ${reason}.`,
+    { code: "conflict", retryable: adopted.inFlight },
   );
 }
 
@@ -4417,30 +4651,41 @@ async function openBrowser(
   extensionUrl: string,
   chatMove: ChatMoveRecord = { moved: false },
   reattached: ReattachedBrowserRecord = { from: null },
+  replaced: ReplacedBrowserRecord = { from: null, reason: null },
 ): Promise<z.input<typeof BrowserOpenOutput>> {
   let session: z.infer<typeof BrowserSession>;
   let created = false;
+  // Whether the open picked this browser itself (the default reuse) rather
+  // than being given it: only such a browser is replaced when it turns out it
+  // can never be continued.
+  let reusedByDefault = false;
   // A create that launched the browser in this call returns its tabs and the
   // opened tab's observation, which replaces the two reads below.
   let initialView: Awaited<ReturnType<InteractionTransport["createBrowserSession"]>>["initialView"];
   let profileChoice: AttachedProfileChoice | undefined;
+  // Continue in the same Chrome profile as a session there that ended when
+  // that Chrome reconnected: reuse this chat's live session there, or open
+  // one, exactly as an open of that profile would.
+  const continueReconnected = async (
+    ended: z.infer<typeof BrowserSession> & {
+      placement: { kind: "attached_device"; deviceId: string };
+    },
+  ) => {
+    reattached.from = ended.id;
+    const { browserSessionId: _ended, ...rest } = value;
+    return await openBrowser(
+      transport,
+      workspaceId,
+      sourceSessionId,
+      { ...rest, placement: { kind: "attached_device", deviceId: ended.placement.deviceId } },
+      context,
+      extensionUrl,
+      chatMove,
+    );
+  };
   if (value.browserSessionId) {
     session = await transport.getBrowserSession(workspaceId, value.browserSessionId);
-    if (isReconnectedAttachedBrowser(session)) {
-      // Continue in the same Chrome profile: reuse this chat's live session
-      // there, or open one, exactly as an open of that profile would.
-      reattached.from = session.id;
-      const { browserSessionId: _ended, ...rest } = value;
-      return await openBrowser(
-        transport,
-        workspaceId,
-        sourceSessionId,
-        { ...rest, placement: { kind: "attached_device", deviceId: session.placement.deviceId } },
-        context,
-        extensionUrl,
-        chatMove,
-      );
-    }
+    if (isReconnectedAttachedBrowser(session)) return await continueReconnected(session);
     if (value.storageMode && browserSessionStorageMode(session) !== value.storageMode)
       throw new Error("existing BrowserSession storage mode does not match request");
   } else {
@@ -4526,6 +4771,7 @@ async function openBrowser(
           );
     if (reusable) {
       session = reusable;
+      reusedByDefault = true;
     } else {
       created = true;
       if (attachedInventory) {
@@ -4568,12 +4814,58 @@ async function openBrowser(
       }
     }
   }
+  if (value.adoptWorkingCopy) {
+    if (!isResumablePausedBrowser(session))
+      throw new OpenGeniApiError(
+        409,
+        `BrowserSession ${session.id} is ${session.lifecycle}, so it has no stopped working copy to adopt; call browser_open without adoptWorkingCopy.`,
+        { code: "conflict", retryable: false },
+      );
+    await adoptBrowserWorkingCopy(transport, workspaceId, session.id, value.adoptWorkingCopy);
+  }
+  // The browser this open chose for itself cannot be continued, ever: open a
+  // new one instead of failing every default open on it. It is kept, and an
+  // open that names it still says why it cannot continue.
+  const replaceUncontinuable = async (error: unknown) => {
+    const reason = reusedByDefault
+      ? await uncontinuableBrowserReason(transport, workspaceId, session.id, error)
+      : null;
+    if (reason === null) return null;
+    replaced.from = session.id;
+    replaced.reason = reason;
+    // Its own operation: this call's ID may already name the failed resume,
+    // and a retry of this call opens the same replacement.
+    return await openBrowser(
+      transport,
+      workspaceId,
+      sourceSessionId,
+      { ...value, mode: "new" },
+      {
+        ...context,
+        operationId: derivedOperationId("browser-replacement", context.operationId, session.id),
+      },
+      extensionUrl,
+      chatMove,
+      reattached,
+    );
+  };
   if (isResumablePausedBrowser(session)) {
-    session = (
-      await transport.resumeBrowserSession(workspaceId, session.id, {
+    const stoppedId = session.id;
+    let resumed: Awaited<ReturnType<InteractionTransport["resumeBrowserSession"]>>;
+    try {
+      resumed = await transport.resumeBrowserSession(workspaceId, stoppedId, {
         operationId: context.operationId,
-      })
-    ).session;
+      });
+    } catch (error) {
+      const replacement = await replaceUncontinuable(error);
+      if (replacement) return replacement;
+      throw (await workingCopyRecoveryError(transport, workspaceId, stoppedId)) ?? error;
+    }
+    if (resumed.operation?.state === "failed") {
+      const recovery = await workingCopyRecoveryError(transport, workspaceId, stoppedId);
+      if (recovery) throw recovery;
+    }
+    session = resumed.session;
   }
   const chosenProfile = profileChoice
     ? {
@@ -4588,8 +4880,27 @@ async function openBrowser(
       }
     : {};
   if (session.lifecycle !== "active") return { session, targets: [], ...chosenProfile };
-  let targets =
-    initialView?.targets ?? (await transport.listBrowserTargets(workspaceId, session.id)).targets;
+  let targets: z.infer<typeof BrowserTargetListResponse>["targets"];
+  try {
+    targets =
+      initialView?.targets ?? (await transport.listBrowserTargets(workspaceId, session.id)).targets;
+  } catch (error) {
+    // A session in the person's Chrome can still read as active after that
+    // Chrome reconnected: the server ends it only when it is next used, and
+    // this read is that use. Read it again, and continue in the same profile
+    // as for a session that had already ended.
+    if (
+      session.placement.kind === "attached_device" &&
+      error instanceof OpenGeniApiError &&
+      error.status === 409
+    ) {
+      const now = await transport.getBrowserSession(workspaceId, session.id).catch(() => null);
+      if (now && isReconnectedAttachedBrowser(now)) return await continueReconnected(now);
+    }
+    const replacement = await replaceUncontinuable(error);
+    if (replacement) return replacement;
+    throw error;
+  }
   if (
     value.initialUrl &&
     !created &&
@@ -4710,7 +5021,7 @@ function chooseAttachedProfile(
   if (!chosen) {
     throw new OpenGeniApiError(
       409,
-      `No Chrome profile is connected through the browser extension. The person needs a Connected Machine, then the extension: ${extensionUrl}`,
+      `Their own Chrome isn't connected yet, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
       { code: "attached_browser_unavailable", retryable: false },
     );
   }
@@ -4718,7 +5029,8 @@ function chooseAttachedProfile(
 }
 
 /**
- * Posts a blocker's setup card. Resolves the chat link once it is posted,
+ * Posts a blocker's setup card. Once it is posted, resolves where the person
+ * reads this chat and, when they may read it elsewhere, the chat link;
  * "unavailable" when the card's capability is off on this deployment, or null
  * when it could not be posted.
  */
@@ -4727,7 +5039,7 @@ export type UserSetupCardPoster = (
   toolName: string,
   /** The machine the refused call asked for, so its card can lead with it. */
   options?: { requestedSandboxId?: string },
-) => Promise<{ chatUrl: string | null } | "unavailable" | null>;
+) => Promise<{ reader: SetupCardReader; chatUrl: string | null } | "unavailable" | null>;
 
 /**
  * A tool was refused for something the person can fix themselves (a missing
@@ -4743,6 +5055,10 @@ async function withUserSetupCard(
   error: unknown,
   toolName: string,
   post: UserSetupCardPoster | undefined,
+  /** Whether this agent has capability_authorization_request to post it itself. */
+  cardTool: boolean,
+  /** Where this deployment's browser extension installs from. */
+  installUrl: string,
 ): Promise<unknown> {
   if (!(error instanceof OpenGeniApiError)) return error;
   const blocker = userSetupBlocker(error.code);
@@ -4766,8 +5082,8 @@ async function withUserSetupCard(
     posted === "unavailable"
       ? userSetupUnavailableMessage(blocker)
       : posted
-        ? userSetupCardShownMessage(blocker, posted.chatUrl)
-        : userSetupCardUnpostedMessage(blocker),
+        ? userSetupCardShownMessage(blocker, posted)
+        : userSetupCardUnpostedMessage(blocker, cardTool, installUrl),
     // Not retryable: finishing the card continues the chat, so a retry only
     // repeats the refusal. The reference ID stays for support.
     { code: blocker.code, retryable: false, correlationId: error.correlationId },
@@ -4889,16 +5205,27 @@ async function openComputer(
       ),
       sourceSessionId,
     );
-    session = reusable
-      ? reusable
-      : (
-          await transport.createComputerSession(workspaceId, {
-            operationId: context.operationId,
-            sessionId: sourceSessionId,
-            ...(value.name ? { name: value.name } : {}),
-            ...(value.placement ? { placement: value.placement } : {}),
-          })
-        ).session;
+    if (reusable) session = reusable;
+    else {
+      const created = await transport.createComputerSession(workspaceId, {
+        operationId: context.operationId,
+        sessionId: sourceSessionId,
+        ...(value.name ? { name: value.name } : {}),
+        ...(value.placement ? { placement: value.placement } : {}),
+      });
+      session = created.session;
+      // A computer that failed to start is not a result to act on: report
+      // why, as browser_open does, instead of an opened computer without
+      // screens.
+      const startError = created.operation?.error;
+      if (startError && session.lifecycle === "failed") {
+        throw new OpenGeniApiError(
+          startError.code === "unsupported" ? 422 : 502,
+          `ComputerSession ${session.id} did not start: ${startError.message}`,
+          { code: startError.code, retryable: startError.retryable },
+        );
+      }
+    }
   }
   if (session.lifecycle !== "active") return { session, targets: [] };
   try {
@@ -4927,10 +5254,14 @@ function lockedScreenText(message: string): string {
 /**
  * Find `applicationId` already open in a computer `computer_open` just opened,
  * or launch it. A macOS launch finds a running app exactly, so there it is
- * always launched. Windows and Linux start another copy, so a listed window of
- * the app is observed instead. A launch acts on no window's contents, so any listed
- * target carries it: the screen when there is one. Its receipt observes the
- * app's window. A launch that cannot run is a note on the opened result, never
+ * launched first; only when macOS refuses it, as for an app run from a folder
+ * it does not know (a downloaded app opened in place), is a listed window of
+ * the running app observed. Windows and Linux start another copy, so a listed
+ * window of the app is observed first. A launch acts on no window's contents, so any listed
+ * target carries it (see launchCarrier). Its receipt observes the app's window,
+ * and names that window as its target: the carrier is an implementation detail,
+ * and naming another app's window would read as having acted on it. A launch
+ * that cannot run is a note on the opened result, never
  * an error that would hide the open computer. A retried call sends the same
  * operation ID; when the computer refuses it because the launch already ran
  * (with another fence) or the reply was lost, the recorded receipt answers.
@@ -4949,18 +5280,20 @@ async function launchOpenedComputerApp(
   | { existing: z.input<typeof ComputerObservation> }
   | { note: string }
 > {
-  const open =
-    opened.session.platform === "macos"
-      ? null
-      : openComputerAppWindow(opened.targets, applicationId);
-  if (open) {
-    const existing = await Promise.resolve()
+  const openWindow = async (): Promise<z.input<typeof ComputerObservation> | null> => {
+    const open = openComputerAppWindow(opened.targets, applicationId);
+    if (!open) return null;
+    return await Promise.resolve()
       .then(() => transport.observeComputerTarget(workspaceId, opened.session.id, open.id))
       .catch(() => null);
+  };
+  const macos = opened.session.platform === "macos";
+  if (!macos) {
     // A window that cannot be read (closed meanwhile) is launched as usual.
+    const existing = await openWindow();
     if (existing) return { existing };
   }
-  const carrier = opened.targets.find((target) => target.kind === "screen") ?? opened.targets[0];
+  const carrier = launchCarrier(opened.targets);
   if (!carrier)
     return {
       note: `The computer opened, but it has no screen or window to launch ${applicationId} from.`,
@@ -4970,9 +5303,17 @@ async function launchOpenedComputerApp(
     context.operationId,
     opened.session.id,
   );
+  // macOS refused the launch and ran nothing: the app may still be running.
+  const refusedOnMac = async <T>(
+    fallback: T,
+  ): Promise<T | { existing: z.input<typeof ComputerObservation> }> => {
+    if (!macos) return fallback;
+    const existing = await openWindow();
+    return existing ? { existing } : fallback;
+  };
   try {
-    return {
-      launch: await transport.actInComputer(workspaceId, opened.session.id, {
+    const launch = launchReceiptOnAppWindow(
+      await transport.actInComputer(workspaceId, opened.session.id, {
         operationId,
         targetId: carrier.id,
         expectedTargetGeneration: carrier.targetGeneration,
@@ -4980,24 +5321,60 @@ async function launchOpenedComputerApp(
         expectedFrameId: null,
         action: { type: "launch", applicationId },
       }),
-    };
+    );
+    return launch.state === "failed" ? await refusedOnMac({ launch }) : { launch };
   } catch (error) {
     const recorded = await Promise.resolve()
       .then(() => transport.getComputerActionReceipt(workspaceId, opened.session.id, operationId))
       .catch(() => null);
-    if (recorded) return { launch: recorded };
+    if (recorded) {
+      const launch = launchReceiptOnAppWindow(recorded);
+      return launch.state === "failed" ? await refusedOnMac({ launch }) : { launch };
+    }
     if (error instanceof OpenGeniApiError && error.outcomeUnknown)
       return {
         note: `${launchMayHaveRunNote(applicationId)} (${screenshotFailureReason(error)})`,
       };
-    return {
+    return await refusedOnMac({
       note: `The computer opened, but ${applicationId} could not be launched: ${screenshotFailureReason(error)}`,
-    };
+    });
   }
 }
 
 function launchMayHaveRunNote(applicationId: string): string {
   return `The computer opened, but the launch of ${applicationId} has no known outcome: it may have started. Check computer_targets for its window before launching it again.`;
+}
+
+/**
+ * The listed target a launch is sent through. A launch acts on no target's
+ * contents, but the computer starts it from a target and, when that target is
+ * one of the launched app's windows, observes that window rather than another
+ * of the app's (an app may already show windows other agents work in). So:
+ * the screen when there is one, else the target this computer was last
+ * observed or acted on in, else the focused window, else any readable one.
+ */
+export function launchCarrier(targets: readonly ComputerTarget[]): ComputerTarget | null {
+  const readable = targets.filter((target) => !target.offScreen);
+  return (
+    targets.find((target) => target.kind === "screen") ??
+    readable.find((target) => target.current) ??
+    readable.find((target) => target.kind === "window" && target.focused) ??
+    readable.find((target) => target.kind === "window") ??
+    readable[0] ??
+    targets[0] ??
+    null
+  );
+}
+
+/** A launch receipt naming the app window it observed as its target, rather
+ * than the target it was sent through. */
+export function launchReceiptOnAppWindow<T extends z.input<typeof ComputerActionReceipt>>(
+  receipt: T,
+): T {
+  const observed = receipt.observation?.target;
+  return observed && observed.kind === "window" && observed.id !== receipt.targetId
+    ? { ...receipt, targetId: observed.id }
+    : receipt;
 }
 
 /** A mutation whose request was sent but whose answer never arrived (the
@@ -5135,7 +5512,8 @@ export function openComputerAppWindow(
 }
 
 type InteractionPlacementTransport = InteractionTransport &
-  Partial<Pick<OpenGeniClient, "getSession" | "listMachines" | "swapActiveSandbox">>;
+  Partial<Pick<OpenGeniClient, "getSession" | "listMachines" | "swapActiveSandbox">> &
+  WorkingCopyTransport;
 
 /** Where a placement-less open creates its session: the machine the chat is
  * routed to now. No active sandbox means the session's own group sandbox; a
@@ -5178,6 +5556,21 @@ type ChatMoveRecord = { moved: boolean };
 /** The session in the person's Chrome an open replaced, when the one it named
  * had ended because that Chrome reconnected. */
 type ReattachedBrowserRecord = { from: string | null };
+
+/** The browser an open chose for itself but replaced with a new one, because
+ * it can never be continued, and why. */
+type ReplacedBrowserRecord = { from: string | null; reason: string | null };
+
+/** The line an open's result adds when it opened a new browser in place of
+ * the one it would have continued: the new one starts without the old one's
+ * sign-ins and tabs. */
+function replacedBrowserNote(
+  replacedBrowserSessionId: string,
+  reason: string,
+  browserSessionId: string,
+): string {
+  return `BrowserSession ${replacedBrowserSessionId} cannot be continued (${reason}), so this opened a new browser, BrowserSession ${browserSessionId}, without its sign-ins and tabs. The old one is kept; use the new ID from now on.`;
+}
 
 /** The line an open's result adds when it continued in a new session because
  * the one it named had ended: later calls must use the new ID. */
@@ -5282,9 +5675,9 @@ function compatibleInteractionPlacement(
     return current === null || placementFieldsMatch(candidate, current);
   }
   // A session on a Connected Machine the chat is not routed to cannot be used
-  // from here: the server retires it on contact. Opening a new one instead
-  // returns the error that says how to move the chat to that machine. The
-  // chat's own sandbox group stays usable from any route.
+  // from here: it keeps running there until the chat moves back. Opening a new
+  // one instead returns the error that says how to move the chat to that
+  // machine. The chat's own sandbox group stays usable from any route.
   if (
     requested.kind === "connected_machine" &&
     current !== null &&
@@ -6136,9 +6529,11 @@ export function interactionToolErrorOutput(error: unknown): InteractionToolError
       ...(details ? { details } : {}),
       guidance: error.outcomeUnknown
         ? "The request may have completed. Do not repeat actions automatically; inspect the existing session before continuing."
-        : error.retryable
-          ? "Check the existing session before retrying. Keep its identity and do not recreate it to bypass the failure."
-          : "Resolve the reported issue before calling again; this failure is not marked retryable.",
+        : failure?.code === "agent_offline"
+          ? `The machine this ${failure.surface} runs on is offline. Wait for it to reconnect, or, if the work does not need this machine, open a new ${failure.surface} on another online machine from sandboxes_list.`
+          : error.retryable
+            ? "Check the existing session before retrying. Keep its identity and do not recreate it to bypass the failure."
+            : "Resolve the reported issue before calling again; this failure is not marked retryable.",
     };
     return {
       isError: true,
@@ -6153,7 +6548,10 @@ export function interactionToolErrorOutput(error: unknown): InteractionToolError
 /** The screen computer_open includes a screenshot of: the one this computer
  * works in, else the focused one, else the one showing the focused window;
  * with no screen, the window it works in, else the focused one. */
-function openedScreenshotTarget(targets: readonly ComputerTarget[]): ComputerTarget | undefined {
+function openedScreenshotTarget(
+  targets: readonly ComputerTarget[],
+  { screenOnly = false }: { screenOnly?: boolean } = {},
+): ComputerTarget | undefined {
   const screens = targets.filter((target) => target.kind === "screen");
   const windows = targets.filter((target) => target.kind === "window");
   const focusedWindow = windows.find((target) => target.focused)?.bounds;
@@ -6161,7 +6559,7 @@ function openedScreenshotTarget(targets: readonly ComputerTarget[]): ComputerTar
     x: focusedWindow.x + focusedWindow.width / 2,
     y: focusedWindow.y + focusedWindow.height / 2,
   };
-  return (
+  const shownScreen =
     screens.find((screen) => screen.current) ??
     screens.find((screen) => screen.focused) ??
     (centre &&
@@ -6173,7 +6571,9 @@ function openedScreenshotTarget(targets: readonly ComputerTarget[]): ComputerTar
           centre.y >= bounds.y &&
           centre.y < bounds.y + bounds.height,
       )) ??
-    screens[0] ??
+    screens[0];
+  if (shownScreen || screenOnly) return shownScreen;
+  return (
     windows.find((window) => window.current) ??
     windows.find((window) => window.focused) ??
     windows[0]
@@ -6506,6 +6906,10 @@ function jsonSchema(schema: z.ZodType): AttemptToolJsonSchema {
   return z.toJSONSchema(schema, { target: "draft-2020-12" }) as AttemptToolJsonSchema;
 }
 
+// Tool schemas are module constants, so each is converted once per process.
+const modelInputJsonSchema = cachedJsonSchemaConversion(interactionToolInputJsonSchema);
+const outputJsonSchema = cachedJsonSchemaConversion(jsonSchema);
+
 function hasToolPermission(
   permissions: readonly Permission[],
   required: Permission | readonly Permission[],
@@ -6528,6 +6932,19 @@ function firstPartyApiBaseUrl(settings: Settings, workspaceId: string): string {
   url.search = "";
   url.hash = "";
   return url.toString();
+}
+
+/** The API's own explanation of a failed request, without the status and
+ * reference the SDK adds around it. */
+function apiErrorReason(error: OpenGeniApiError): string {
+  try {
+    const message: unknown = (JSON.parse(error.body) as { error?: { message?: unknown } }).error
+      ?.message;
+    if (typeof message === "string" && message.trim()) return boundedErrorMessage(message.trim());
+  } catch {
+    // Not the API's JSON error body.
+  }
+  return boundedErrorMessage(error.message);
 }
 
 function boundedErrorMessage(message: string): string {

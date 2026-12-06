@@ -130,6 +130,10 @@ describe("decideScheduledTaskBlocker", () => {
       if (decision.kind !== "block") throw new Error("expected a block");
       expect(decision.message).toContain("The access it was saved with has changed");
       expect(decision.message).toContain("open it and save it");
+      // An owner who left can never save it again; the others are told what is left.
+      expect(decision.message).toContain(
+        "If its owner has left, it can't run as them again: someone else can set it up as theirs, or delete it.",
+      );
     }
     const refusal = run("failed", {
       error: "scheduled_authority_unavailable",
@@ -138,6 +142,18 @@ describe("decideScheduledTaskBlocker", () => {
     const decision = decideScheduledTaskBlocker(facts([refusal]));
     if (decision.kind !== "block") throw new Error("expected a block");
     expect(decision.message).toContain("open it and save it");
+  });
+
+  test("a deleted or no longer shared agent pauses at once and says to choose another", () => {
+    const refused = run("failed", { error: "scheduled_agent_unavailable" });
+    const decision = decideScheduledTaskBlocker(facts([run("succeeded"), refused]));
+    expect(decision).toMatchObject({
+      kind: "block",
+      state: "paused",
+      reason: "scheduled_agent_unavailable",
+      message:
+        "Its agent was deleted or is no longer shared. Choose another agent, then resume the schedule.",
+    });
   });
 
   test("one ended chat does not block a schedule that starts a new chat each run", () => {
@@ -280,18 +296,28 @@ describe("decideScheduledTaskBlocker", () => {
       return decision.message;
     };
     expect(message(manual, { once: true, completed: true })).toBe(
-      "The last scheduled run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
+      "The last run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
     );
     expect(message(daily, { once: true, completed: true })).toContain(
       "It has no more runs scheduled.",
     );
     expect(message(manual, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
+    );
+    expect(message(manual, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again when the next event arrives.",
     );
     expect(message(spent, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
     );
     expect(message(spent, null)).toContain("It has no more runs scheduled.");
+    // A schedule that runs again alongside repeating events keeps both, and its schedule.
+    expect(message(daily, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again at its next scheduled time or event.",
+    );
+    expect(message(daily, null)).toBe(
+      "The last scheduled run failed or was skipped. Open the latest run to see why. The schedule keeps trying.",
+    );
     // Repeating triggers keep a frequent schedule's tolerance for a short streak.
     expect(scheduledTaskBlockerCadence(hourly, failed, { once: false, completed: false })).toEqual({
       streak: SCHEDULED_TASK_BLOCKER_STREAK,

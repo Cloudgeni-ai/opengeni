@@ -8,7 +8,7 @@ import {
   endsText,
   type AdminAccessDuration,
 } from "@opengeni/react/session-admin-access-model";
-import { useOpenGeniNativeSession } from "@opengeni/react-native";
+import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
   Icon,
@@ -17,12 +17,17 @@ import {
   NativeSessionScreen,
   SessionActionsButton,
   SessionHeaderTitle,
+  useNativeSessionIdentity,
   useNativeTimelineTheme,
   type NativeInChatConnectOptions,
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import { createNativePreviewRenderers } from "@opengeni/react-native/timeline/previews";
-import type { OpenGeniLinkTarget } from "@opengeni/sdk";
+import {
+  openGeniConsolePath,
+  resolveOpenGeniLinkTarget,
+  type OpenGeniLinkTarget,
+} from "@opengeni/sdk";
 import { desktopAppReturnUrl } from "@opengeni/contracts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
@@ -34,6 +39,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
+import { useAiConsentGatedSession } from "@/ai-consent";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
 import {
@@ -50,13 +56,20 @@ import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
 import { useSessionFullAccess, type SessionFullAccess } from "@/session-full-access";
 import { AppThemeProvider } from "@/theme";
+import { rememberSessionRow } from "@/session-list-cache";
 import { useComposerVoice } from "@/voice";
 import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { openOnWeb, webPaths, webUrl } from "@/web-links";
+import { ArtifactLinkCard } from "@/artifact-link-card";
+import { viewerParamsForLink, viewerPath } from "@/artifacts";
+import { voiceCommandForSession } from "@/voice-command-model";
+import { useVoiceCommands } from "@/voice-commands";
 
 /** The session menu item that sends outside calls (Siri, Phone, Shortcuts) to this session. */
 const CALL_PIN_ACTION = "opengeni.take-calls-here";
+/** The session menu item that makes (or edits) this chat's voice command. */
+const VOICE_COMMAND_ACTION = "opengeni.voice-command";
 /** The session menu item that opens this conversation in the web app. */
 const OPEN_ON_WEB_ACTION = "opengeni.open-on-web";
 /** The session menu item that copies this conversation's web link. */
@@ -244,21 +257,28 @@ function LiveSession(props: {
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
-  const controller = useOpenGeniNativeSession({
+  const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
     workspaceId: props.workspaceId,
   });
+  // Send, Steer and answers to the agent wait for the person's AI provider permission.
+  const controller = useAiConsentGatedSession(native);
   const session = controller.session.session;
+  // The lists underneath follow this chat's row while it is open, so going back
+  // shows them already in order rather than reordering under the next tap.
+  useEffect(() => {
+    if (session && session.workspaceId === props.workspaceId) rememberSessionRow(session);
+  }, [session, props.workspaceId]);
   const feedback = useMemo(
     () => ({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId }),
     [props.client, props.workspaceId, props.sessionId],
   );
-  const { account } = useAccount();
+  const { account, workspaceId: appWorkspaceId } = useAccount();
   const webBaseUrl = account?.baseUrl ?? null;
-  // Agent images and previews resolve through this workspace; artifacts and Sites open on web.
+  // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openLink = (target: OpenGeniLinkTarget) => {
+    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
       // Another chat opens here in the app, in the workspace the link names (or this one).
       if (target.kind === "session") {
         router.push(
@@ -266,22 +286,30 @@ function LiveSession(props: {
         );
         return;
       }
-      if (!webBaseUrl) return;
-      const workspace = encodeURIComponent(props.workspaceId);
-      if (target.kind === "site")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/${encodeURIComponent(target.artifactId)}`,
-        );
-      else if (target.kind === "file")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/files/${encodeURIComponent(target.fileId)}`,
-        );
-      else if (target.kind === "editable-artifact")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/editable/${encodeURIComponent(target.artifactId)}`,
+      // A meeting opens on the meeting screen, which shows the app's workspace;
+      // a chat from another workspace opens it on the web, in that workspace.
+      if (target.kind === "meeting") {
+        const workspace = target.workspaceId ?? props.workspaceId;
+        const path = openGeniConsolePath(target, workspace);
+        if (workspace === appWorkspaceId) router.push(`/meeting/${target.recordingId}`);
+        else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
+        return;
+      }
+      // Artifacts, Sites and files open in the app's viewer, titled by the
+      // card's name (a retained file's record has none).
+      const viewer = viewerParamsForLink(target, props.workspaceId);
+      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
+    };
+    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
+      void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
+        sessionId: props.sessionId,
+      })
+        .then((resolved) => openResolvedLink(resolved, title))
+        .catch((error: unknown) =>
+          Alert.alert(
+            t("markdown.openArtifact"),
+            error instanceof Error ? error.message : String(error),
+          ),
         );
     };
     return createWebMarkdownRenderer({
@@ -291,14 +319,26 @@ function LiveSession(props: {
         return false;
       },
       onCopy: (text) => void copyText(text),
-      onOpenGeniLink: openLink,
+      onOpenGeniLink: (target) => openLink(target),
+      // An artifact linked on its own line is a card that opens it.
+      renderOpenGeniLink: ({ target, children }) =>
+        viewerParamsForLink(target, props.workspaceId) ? (
+          <ArtifactLinkCard
+            client={props.client}
+            workspaceId={props.workspaceId}
+            target={target}
+            onOpen={(title) => openLink(target, title)}
+          >
+            {children}
+          </ArtifactLinkCard>
+        ) : undefined,
       ...createNativePreviewRenderers(t, {
         client: props.client,
         workspaceId: props.workspaceId,
-        onOpenLink: openLink,
+        onOpenLink: (target) => openLink(target),
       }),
     });
-  }, [props.client, props.workspaceId, webBaseUrl, t]);
+  }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -309,6 +349,17 @@ function LiveSession(props: {
     value: composer.value,
     setValue: composer.setValue,
     scope: props.sessionId,
+  });
+  // A chat on a model this workspace no longer offers moves its next message
+  // to the model a new turn would run on, as on web. A failed chat keeps its
+  // model until the person chooses: Retry re-runs it with the composer's.
+  useUnavailableModelReplacement({
+    composer,
+    models: catalog.models,
+    rows: catalog.rows,
+    defaultSelection: catalog.defaultSelection,
+    error: catalog.error,
+    enabled: controller.sessionStatus !== "failed",
   });
   const policy = composer.policy ?? null;
   const model = policy?.model ?? session?.model ?? null;
@@ -324,10 +375,13 @@ function LiveSession(props: {
   }, [controller.initialHistoryReady, props.client, props.workspaceId, props.sessionId]);
   // A session the runtime could not start reads as stuck, never "Waiting on you".
   const status = controller.displayStatus;
-  const paused = controller.queue.effectiveControl?.state === "paused";
+  // Archiving stops (and so pauses) a chat's work: it reads as archived, not paused.
+  const paused = !controller.archived && controller.queue.effectiveControl?.state === "paused";
   // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
+  // The agent's (or the chat's own) avatar beside the title, as on the web header.
+  const identity = useNativeSessionIdentity(session, props.client);
   const agentCall = useAgentCall();
   const onCall = agentCall.sessionId === props.sessionId;
   // In the call's own conversation the green phone button returns to the call,
@@ -343,6 +397,9 @@ function LiveSession(props: {
   const takesCalls =
     callPreferences.target === "pinned" && callPreferences.pinned?.sessionId === props.sessionId;
   const workspaceId = props.workspaceId;
+  const voiceCommand = voiceCommandForSession(useVoiceCommands(), workspaceId, props.sessionId);
+  // Sub-agent sessions are not conversations to call by name.
+  const offersVoiceCommand = session ? session.parentSessionId === null : false;
   const repliesMute = useSessionRepliesMute(
     props.client,
     props.workspaceId,
@@ -398,10 +455,12 @@ function LiveSession(props: {
           status={paused ? "queued" : status}
           statusLabel={paused ? "Paused" : undefined}
           fullAccess={fullAccessOn}
+          avatar={identity.avatar}
+          agentName={identity.agentName}
         />
       </AppThemeProvider>
     ),
-    [fullAccessOn, paused, status, title],
+    [fullAccessOn, identity, paused, status, title],
   );
   const headerRight = useCallback(
     () =>
@@ -457,6 +516,17 @@ function LiveSession(props: {
                         ? "phone.down"
                         : "phone.arrow.down.left") as MenuAction["image"],
                     },
+                    ...(offersVoiceCommand
+                      ? [
+                          {
+                            id: VOICE_COMMAND_ACTION,
+                            title: voiceCommand
+                              ? `Voice command “${voiceCommand.name}”`
+                              : "Add voice command",
+                            image: "waveform" as MenuAction["image"],
+                          },
+                        ]
+                      : []),
                     ...(repliesMute
                       ? [
                           {
@@ -500,6 +570,25 @@ function LiveSession(props: {
                         pinCallSession({ workspaceId, sessionId: props.sessionId, title });
                       return;
                     }
+                    if (nativeEvent.event === VOICE_COMMAND_ACTION) {
+                      router.push(
+                        voiceCommand
+                          ? {
+                              pathname: "/voice-command",
+                              params: { command: voiceCommand.id },
+                            }
+                          : {
+                              pathname: "/voice-command",
+                              params: {
+                                workspace: workspaceId,
+                                session: props.sessionId,
+                                title,
+                                ...(identity.agentName ? { agent: identity.agentName } : {}),
+                              },
+                            },
+                      );
+                      return;
+                    }
                     if (nativeEvent.event === MUTE_REPLIES_ACTION) {
                       void Haptics.selectionAsync();
                       void repliesMute?.toggle().then((muted) => {
@@ -530,8 +619,10 @@ function LiveSession(props: {
     [
       agentCall,
       fullAccess,
+      identity.agentName,
       onCall,
       onFullAccessAction,
+      offersVoiceCommand,
       props.client,
       props.sessionId,
       refreshSession,
@@ -540,6 +631,7 @@ function LiveSession(props: {
       takesCalls,
       theme.colors.fg,
       title,
+      voiceCommand,
       webBaseUrl,
       workspaceId,
     ],

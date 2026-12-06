@@ -43,8 +43,16 @@ export const eventSources = pgTable(
     statusReasonCode: text("status_reason_code"),
     statusReasonDetail: text("status_reason_detail"),
     secretEncrypted: text("secret_encrypted"),
+    // Migration 1128: 'api' once an API caller set or received the signing
+    // secret, or named a workspace MCP source's URL (`BillingOrigin`); its
+    // deliveries are then API use. Never turned back; null means only the
+    // app has held it.
+    secretBillingOrigin: text("secret_billing_origin"),
     externalKey: text("external_key"),
     mcpServerId: text("mcp_server_id"),
+    // Migration 1103: a workspace MCP source listens to this URL, signed in
+    // by the workspace credential provider; null for a connector source.
+    mcpServerUrl: text("mcp_server_url"),
     connectionId: uuid("connection_id"),
     lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
     createdBySubjectId: text("created_by_subject_id").notNull(),
@@ -290,6 +298,9 @@ export const mcpEventSubscriptions = pgTable(
     eventName: text("event_name").notNull(),
     arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull().default({}),
     mode: text("mode"),
+    // Migration 1296: why the subscription polls, and since when.
+    pollReason: text("poll_reason"),
+    pollReasonAt: timestamp("poll_reason_at", { withTimezone: true }),
     cursor: text("cursor"),
     gapPending: boolean("gap_pending").notNull().default(false),
     routeId: uuid("route_id"),

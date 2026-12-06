@@ -1,6 +1,7 @@
 // @opengeni/react/timeline-model: the pure presentation model behind the web timeline,
 // shared with non-DOM renderers (React Native). No DOM, no CSS, no styled components:
 // renderers that consume it make the same decisions the web MessageTimeline makes.
+export { displayedUserMessageText, isFileOnlyPlaceholderText } from "./timeline/file-only-message";
 export {
   BUILT_IN_TURN_SUMMARY_FACET_IDS,
   BUILT_IN_TURN_SUMMARY_FACETS,
@@ -8,6 +9,7 @@ export {
   formatDurationFacet,
   formatElapsed,
   resolveTurnSummaryFacets,
+  turnSummaryLiveMarkState,
 } from "./timeline/turn-summary-model";
 export type {
   BuiltInTurnSummaryFacetId,
@@ -15,6 +17,7 @@ export type {
   TurnSummaryFacet,
   TurnSummaryFacetConfiguration,
   TurnSummaryFacetResult,
+  TurnSummaryLiveMarkState,
   TurnSummaryOptions,
   TurnSummaryStatus,
 } from "./timeline/turn-summary-model";
@@ -25,7 +28,11 @@ export {
   flattenActivityItems,
   isPreparingWork,
   timelineTurnsWithOutput,
+  timelineTurnsWithUnloadedSteps,
+  activityHasUnloadedSteps,
+  turnGroupHasUnloadedSteps,
   readableWorkDefaultOpen,
+  readableWorkIsEmpty,
   readableWorkShowsPreview,
   readableWorkStatus,
   rollingActivityItem,
@@ -33,6 +40,9 @@ export {
 export type { ActivityGroup, ReadableWorkOptions, TurnGroup } from "./timeline/work-presentation";
 export { timelineGroupContainsPresentedImage } from "./timeline/presented-image";
 export { mcpToolLeaf, toolDisplayName } from "./timeline/tool-display-name";
+export { commandStepTitle } from "./timeline/command-step";
+export { redactPayload, redactSignedUrls } from "./timeline/credential-redaction";
+export type { CredentialContext } from "./timeline/credential-redaction";
 export {
   connectorLogo,
   connectorLogoIndex,
@@ -91,6 +101,9 @@ export type {
   ToolRowPresentation,
   WebSearchResult,
 } from "./timeline/tool-presentation";
+export { isStaticToolRow } from "./timeline/tool-rows";
+export type { ToolRows } from "./timeline/tool-rows";
+export { knownSkillTitles } from "./timeline/tool-presentation";
 
 export {
   namedAgentTitle,
@@ -115,6 +128,7 @@ export {
   humanInputHeading,
   initialDrafts,
   resolveSecretSaveTo,
+  SECRET_AUTOFILL_OPT_OUT,
   SECRET_SAVE_TO_ORDER,
   secretAnswerFromReading,
   secretAnswerLabel,
@@ -124,13 +138,17 @@ export {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
+  secretSaveToChangeText,
   secretVaultForTarget,
+  secretWebsiteHost,
 } from "./human-input-model";
 export type {
   HumanInputAnswerDraft,
   HumanInputFormMessages,
   SecretAutocomplete,
   SecretFieldReading,
+  SecretSaveToChange,
   SecretSaveToChoice,
 } from "./human-input-model";
 export { secretReferenceLabel, secretReferenceLabelText } from "./secret-reference-label";
@@ -141,11 +159,14 @@ export {
   SESSION_STATUS_PRESENTATION,
   promptSendDestination,
   sessionAdmissionBlocked,
+  sessionArchived,
   sessionDisplayStatus,
+  sessionStatusItemDisplayStatus,
 } from "./session-status-model";
 export type { SessionDisplayStatus, SessionStatusTone } from "./session-status-model";
 export { formatRelativeTime } from "./lib/format";
 export {
+  noticeApprovalAnswered,
   noticeDisplayText,
   noticeIsResolvedApproval,
   noticeTone,
@@ -183,3 +204,43 @@ export {
   agentWorkHumanInputSummary,
   isAgentWorkHumanInput,
 } from "./timeline/agent-work-human-input";
+export {
+  agentMemberSessionId,
+  agentMemberText,
+  agentMemberTitle,
+  automationRunLine,
+  cleanMachineInputSummary,
+  isAgentMember,
+  isAutomationRunBatch,
+  MACHINE_INPUT_META,
+  machineInputBatchLabel,
+  machineInputSummaryIsUseful,
+  readableMachineInputSource,
+} from "./components/machine-input-display";
+export {
+  goalLandmarkLabel,
+  goalLandmarkText,
+  goalLandmarkTone,
+  groupMachineInputMembers,
+  workerCompletionPresentation,
+  workerCompletionSections,
+  type GoalLandmarkTone,
+  type MachineInputMemberGroup,
+  type WorkerCompletionOutcome,
+} from "./timeline/landmark-model";
+export {
+  COMPACTION_TRIMMED_SUBTITLE,
+  COMPACTION_TRIMMED_TITLE,
+  compactionFailureDetails,
+  compactionPresentation,
+  compactionSkipSubtitle,
+  compactionSkipTitle,
+  isTrimmedCompaction,
+} from "./timeline/compaction-copy";
+export {
+  allowanceLabels,
+  allowanceResetSentence,
+  type AllowanceLabels,
+} from "./usage/allowance-copy";
+export { DEFAULT_SESSION_USAGE_LIMIT_LABELS } from "./usage/session-usage-limit";
+export { learningRefusalBody, learningRefusalTitle } from "./timeline/learning-refusal-copy";

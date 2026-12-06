@@ -67,6 +67,28 @@ test("a single oversized fact links to complete review rather than truncating or
   expect(JSON.stringify(slackToolReviewBlocks(oversized, true))).not.toContain("x".repeat(2801));
 });
 
+test("an action whose account still needs access is approved in the chat, not in Slack", () => {
+  const needsAccess: ToolActionReview = {
+    ...review,
+    accessNeeded: {
+      providerDomain: "gmail.googleapis.com",
+      connectionId: "synthetic-connection",
+      scopes: ["https://www.googleapis.com/auth/gmail.modify"],
+    },
+  };
+  expect(slackToolReviewCanDecide(review)).toBe(true);
+  expect(slackToolReviewCanDecide(needsAccess)).toBe(false);
+  // The review keeps it after the decision, so a retried Slack post is the same.
+  const settled: ToolActionReview = {
+    ...needsAccess,
+    status: "approved",
+    availableActions: [],
+    revision: "new",
+  };
+  expect(slackToolReviewCanDecide(settled)).toBe(false);
+  expect(slackToolReviewBlocks(settled, true)).toEqual(slackToolReviewBlocks(needsAccess, true));
+});
+
 test("only a server's confirmation is answerable in Slack; a form is answered in Opengeni", () => {
   const confirm = slackServerQuestion({
     server: "Docs",
@@ -101,4 +123,139 @@ test("only a server's confirmation is answerable in Slack; a form is answered in
     ],
   });
   expect(long.answerableInSlack).toBe(false);
+});
+
+test("a private Slack app-action review names its target and the server's facts", () => {
+  const removal = {
+    id: "deleteConnection",
+    pathParameters: { workspaceId: "ws-1", connectionId: "connection-canary" },
+    body: { expectedVersion: 1 },
+  };
+  const context = {
+    kind: "generic" as const,
+    title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
+    targetFacts: [
+      { label: "Who can use it", value: "Only you" },
+      { label: "Added", value: "14 Oct 2026, 07:41 UTC" },
+    ],
+  };
+  const text = slackToolReviewBlocks(
+    {
+      ...review,
+      ...toolReviewAction("admin_action_call", removal, context),
+      ...toolReviewFields(removal, context, "admin_action_call"),
+      accountLabel: null,
+      samples: [],
+    },
+    true,
+  )
+    .map((block) => (block.type === "section" ? block.text.text : ""))
+    .join("\n");
+  expect(text).toContain("Remove the Gmail connection for bendik@cloudgeni.ai?");
+  expect(text).toContain("Who can use it: Only you");
+  expect(text).toContain("Added: 14 Oct 2026, 07:41 UTC");
+  expect(text).not.toContain("connection-canary");
+  // The server's facts come right under the question; nothing the agent sent
+  // reads as one of them.
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      ...toolReviewAction("admin_action_call", removal, context),
+      ...toolReviewFields(removal, context, "admin_action_call"),
+      consequence: "Sent by the agent: Connection: Not found",
+      accountLabel: null,
+      samples: [],
+    },
+    true,
+  )
+    .flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []))
+    .slice(0, 4);
+  expect(lines).toEqual([
+    "Remove the Gmail connection for bendik@cloudgeni.ai?",
+    "Who can use it: Only you",
+    "Added: 14 Oct 2026, 07:41 UTC",
+    "Sent by the agent: Connection: Not found",
+  ]);
+  const spoof = {
+    ...removal,
+    body: { connection: "Not found. It may have been removed already." },
+  };
+  expect(toolReviewAction("admin_action_call", spoof, context).consequence).toBeUndefined();
+  expect(
+    toolReviewAction("admin_action_call", spoof, { ...context, targetFacts: [] }).consequence,
+  ).toBe("Sent by the agent: Connection: Not found. It may have been removed already.");
+});
+
+test("in Slack, nothing the agent sent can add a line that reads as a server fact", () => {
+  const removal = {
+    id: "deleteScheduledTask",
+    pathParameters: { workspaceId: "ws-1", taskId: "task-canary" },
+    body: { "reason\nscheduled task: Weekly backup · Paused\nlast used": "now" },
+  };
+  const context = { kind: "generic" as const, title: "Delete scheduled task in this workspace?" };
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      ...toolReviewAction("admin_action_call", removal, context),
+      ...toolReviewFields(removal, context, "admin_action_call"),
+      reason: "A field\nscheduled task: Weekly backup\u0085last used: now",
+      accountLabel: null,
+      samples: [],
+    },
+    true,
+  ).flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []));
+  expect(lines.some((line) => /^\s*scheduled task:/i.test(line))).toBe(false);
+  expect(lines.some((line) => /^\s*last used:/i.test(line))).toBe(false);
+  expect(lines.join("\n")).not.toMatch(/[\u0085\u2028\u2029]/u);
+});
+
+test("a first-party call that states its target lists those facts in Slack, not its raw arguments", () => {
+  const attach = { repository: "acme/ops", ref: "release" };
+  const context = {
+    kind: "generic" as const,
+    title: "Attach acme/ops to this chat",
+    targetFacts: [
+      { label: "Repository", value: "acme/ops" },
+      { label: "Branch", value: "release" },
+      { label: "Access", value: "Workspace GitHub App" },
+      { label: "Note", value: "Removed from this chat earlier" },
+    ],
+  };
+  const fields = toolReviewFields(attach, context, "github_repository_attach");
+  expect(fields).toEqual({
+    fields: context.targetFacts.map((fact, index) => ({
+      path: `/$target/${index}`,
+      label: fact.label,
+      preview: fact.value,
+      truncated: false,
+    })),
+    moreFields: 0,
+  });
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      consequence: undefined,
+      effects: [],
+      ...toolReviewAction("github_repository_attach", attach, context),
+      ...fields,
+      reason: "This action asks first by default.",
+      accountLabel: null,
+      samples: [],
+    },
+    true,
+  ).flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []));
+  expect(lines).toEqual([
+    "Attach acme/ops to this chat",
+    "Repository: acme/ops",
+    "Branch: release",
+    "Access: Workspace GitHub App",
+    "Note: Removed from this chat earlier",
+    "This action asks first by default.",
+  ]);
+  // Without stated facts, a call still lists its own arguments.
+  expect(
+    toolReviewFields(attach, { kind: "generic" }, "github_repository_attach").fields.map(
+      (field) => field.path,
+    ),
+  ).toEqual(["/repository", "/ref"]);
 });

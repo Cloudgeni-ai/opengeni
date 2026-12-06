@@ -19,7 +19,8 @@ export function configuredBundledSkillNames(context: BundledSkillConfiguration):
     { name: "visualize", include: () => true },
     { name: "document-parsing", include: () => true },
     { name: "skill-management", include: () => true },
-    { name: "projects", include: () => true },
+    // The Skill only explains the project tools; without them it is noise.
+    { name: "projects", include: () => tools.has("project_list") },
     { name: "schedules", include: () => tools.has("scheduled_tasks_create") },
     {
       name: "event-triggers",
@@ -33,6 +34,7 @@ export function configuredBundledSkillNames(context: BundledSkillConfiguration):
       include: () => tools.has("artifacts_create") && tools.has("artifacts_publish"),
     },
     { name: "secrets", include: () => tools.has("secret_search") },
+    { name: "agents", include: () => tools.has("bot_template_save") },
     { name: "video-generation", include: () => context.videoGenerationEnabled },
   ];
   return definitions
@@ -56,6 +58,7 @@ export function loadConfiguredBundledSkills(context: BundledSkillConfiguration) 
     ),
     sites: names.has("sites"),
     secrets: names.has("secrets"),
+    agents: names.has("agents"),
     videoGeneration: names.has("video-generation"),
   });
   return [...artifacts, ...(names.has("skill-management") ? [loadSkillManagementSkill()] : [])]

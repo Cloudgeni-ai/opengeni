@@ -1,0 +1,13 @@
+diff --git a/.env.example b/.env.example
+index 23715ffab6..286a0ac58f 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1304,0 +1305 @@ OPENGENI_HEEDEO_SECRET_KEY=
++# OPENGENI_EXAMPLE_REPLAY_FLAG=false
+diff --git a/packages/runtime/src/agent-instructions/modules/goals.ts b/packages/runtime/src/agent-instructions/modules/goals.ts
+index d27047c3a6..e7d9321f8e 100644
+--- a/packages/runtime/src/agent-instructions/modules/goals.ts
++++ b/packages/runtime/src/agent-instructions/modules/goals.ts
+@@ -17 +17 @@ const GOAL_COMPLETION_CALL =
+-  "Saying or verifying that the work is done does not complete the goal: call opengeni__goal_complete by its exact name, and search for a goal tool only when its input schema is not in context.";
++  "Saying or verifying that the work is done does not complete the goal: call opengeni__goal_complete by its exact name; and search for a goal tool only when its input schema is not in context.";

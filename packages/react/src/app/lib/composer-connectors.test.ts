@@ -1,12 +1,16 @@
 import { newSessionDraftToolPolicy } from "./session-tools";
 import { sessionPolicyPickerIds } from "./session-tools";
 import { describe, expect, test } from "bun:test";
+import { configureContentHosting } from "../../lib/content-hosting";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
+import type { McpServerOption } from "./session-tools";
 import {
   addsConnectorOutsideDefaults,
   connectorSelectionUpdate,
   changedConnectorExclusions,
   composerConnectorOptions,
+  connectionLogoResolver,
+  connectorLogoSources,
   followWorkspaceConnectorPolicy,
   newSessionConnectorCustomizeState,
 } from "./composer-connectors";
@@ -93,10 +97,24 @@ describe("composer connector inventory", () => {
     expect(composerConnectorOptions([], [entry], [personal], asset)[0]?.connectionStatus).toBe(
       "reconnect",
     );
+    // A removed (revoked) login is no account at all, so the person connects
+    // one, the same as having none.
     expect(
       composerConnectorOptions([], [entry], [{ ...personal, status: "revoked" }], asset)[0]
         ?.connectionStatus,
-    ).toBe("unavailable");
+    ).toBe("connect");
+    // A removed duplicate next to a working login leaves the connector ready.
+    expect(
+      composerConnectorOptions(
+        [],
+        [entry],
+        [
+          { ...personal, id: "removed-duplicate", status: "revoked" },
+          { ...personal, status: "active" },
+        ],
+        asset,
+      )[0]?.connectionStatus,
+    ).toBe("ready");
     expect(
       composerConnectorOptions([], [entry], [{ ...personal, status: "active" }], asset)[0]
         ?.connectionStatus,
@@ -284,5 +302,49 @@ describe("connector selection policy", () => {
       mode: "workspace_default",
       expectedVersion: 4,
     });
+  });
+});
+
+describe("connection logos", () => {
+  test("the picker and the agent page resolve a logo the same way: own, then by domain", () => {
+    const items = [
+      item("mail", { logoAssetPath: "mail.svg", providerDomain: "mail.example" }),
+      item("bare", { logoAssetPath: null, providerDomain: "mail.example" }),
+      item("none", { logoAssetPath: null }),
+    ];
+    const resolve = connectionLogoResolver(items, asset);
+    expect(resolve(items[0], "mail.example")).toBe("/v1/catalog-assets/mail.svg");
+    expect(resolve(items[1], "mail.example")).toBe("/v1/catalog-assets/mail.svg");
+    expect(resolve(undefined, "www.mail.example")).toBe("/v1/catalog-assets/mail.svg");
+    expect(resolve(items[2], null)).toBeNull();
+    const logos = connectorLogoSources(
+      [
+        { id: "bare", name: "Bare", providerDomain: "mail.example" },
+        { id: "none", name: "None" },
+      ] as McpServerOption[],
+      items,
+      asset,
+    );
+    expect([...logos]).toEqual([["bare", "/v1/catalog-assets/mail.svg"]]);
+  });
+
+  test("a service's site icon comes only after a logo filed under its domain", () => {
+    configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
+    try {
+      const items = [
+        item("mail", { logoAssetPath: "mail.svg", providerDomain: "mail.example" }),
+        item("bare", {
+          logoAssetPath: null,
+          providerDomain: "mail.example",
+          mcpUrl: "https://mcp.mail.example/mcp",
+        }),
+        item("vendor", { logoAssetPath: null, mcpUrl: "https://mcp.vendor.io/mcp" }),
+      ];
+      const resolve = connectionLogoResolver(items, asset);
+      expect(resolve(items[1], "mail.example")).toBe("/v1/catalog-assets/mail.svg");
+      expect(resolve(items[2], null)).toBe("https://vendor.io/favicon.ico");
+    } finally {
+      configureContentHosting({});
+    }
   });
 });

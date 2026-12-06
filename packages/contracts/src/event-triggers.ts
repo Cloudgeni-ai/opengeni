@@ -17,6 +17,9 @@ import { defineSchema } from "./define-schema";
 /**
  * `workspace` is "This workspace": things that happen in Opengeni itself, such
  * as a meeting's transcript becoming ready, as one person may see them.
+ * `github_personal` is "GitHub (your connection)": merges and releases of the
+ * pull requests and repositories its automations name, read with one person's
+ * own GitHub connection where the workspace has no GitHub app.
  */
 export const EVENT_SOURCE_KINDS = [
   "webhook",
@@ -25,6 +28,7 @@ export const EVENT_SOURCE_KINDS = [
   "gmail",
   "mcp",
   "workspace",
+  "github_personal",
 ] as const;
 export const EventSourceKind = /* @__PURE__ */ defineSchema(() => z.enum(EVENT_SOURCE_KINDS));
 export type EventSourceKind = z.infer<typeof EventSourceKind>;
@@ -406,6 +410,73 @@ export type WebhookFormat = z.infer<typeof WebhookFormat>;
 export type WebhookFormatInput = z.input<typeof WebhookFormat>;
 
 /**
+ * The header a signature is read from, lower-cased: for `token`, the secret
+ * itself. Null for `url_token`, whose secret is in the address's query, which
+ * a format never reads.
+ */
+export function webhookSignatureHeader(signature: WebhookSignatureFormat): string | null {
+  switch (signature.scheme) {
+    case "standard_webhooks":
+      return "webhook-signature";
+    case "url_token":
+      return null;
+    default:
+      return signature.header.toLowerCase();
+  }
+}
+
+/**
+ * Where a format reads its event type, delivery id or an event id part from
+ * the header its signature is in, as paths into the format. Such a format
+ * would store the signature, or a `token` scheme's secret itself, in events
+ * and the delivery log, so it is refused, and intake reads that header as
+ * absent.
+ */
+export function webhookFormatSignatureHeaderReads(
+  format: Pick<WebhookFormat, "signature" | "type" | "deliveryId" | "eventId">,
+): Array<Array<string | number>> {
+  const signed = webhookSignatureHeader(format.signature);
+  if (signed === null) return [];
+  const reads = (source: object | undefined) =>
+    source !== undefined && "header" in source && typeof source.header === "string"
+      ? source.header.toLowerCase() === signed
+      : false;
+  const found: Array<Array<string | number>> = [];
+  if ("parts" in format.type) {
+    format.type.parts.forEach((part, index) => {
+      if (reads(part)) found.push(["type", "parts", index, "header"]);
+    });
+  } else if (reads(format.type)) {
+    found.push(["type", "header"]);
+  }
+  if (reads(format.deliveryId)) found.push(["deliveryId", "header"]);
+  if (
+    format.eventId !== undefined &&
+    typeof format.eventId === "object" &&
+    "parts" in format.eventId
+  ) {
+    format.eventId.parts.forEach((part, index) => {
+      if (reads(part)) found.push(["eventId", "parts", index, "header"]);
+    });
+  }
+  return found;
+}
+
+function refuseSignatureHeaderReads(
+  format: WebhookFormat | undefined,
+  context: z.RefinementCtx,
+): void {
+  if (format === undefined) return;
+  for (const path of webhookFormatSignatureHeaderReads(format)) {
+    context.addIssue({
+      code: "custom",
+      path: ["format", ...path],
+      message: "This header carries the signature, so the event type and ids can't be read from it",
+    });
+  }
+}
+
+/**
  * Formats for apps whose webhooks are well known, keyed by their `preset`.
  * A custom source made with one is the same as one that spells it out.
  */
@@ -506,24 +577,6 @@ export function currentWebhookAdapter(source: {
   return { adapter: source.adapter, format: source.format };
 }
 
-/**
- * Which webhook something names, for telling whether a source is the one a
- * template wants: `standard`, or `custom` with its preset (null for a format
- * written out by hand). The older `linear` and `sentry` are custom with that
- * preset.
- */
-export function webhookPresetOf(input: {
-  adapter?: WebhookEventAdapter | null | undefined;
-  preset?: string | null | undefined;
-}): { adapter: "standard" | "custom"; preset: string | null } {
-  if (input.adapter === "linear" || input.adapter === "sentry") {
-    return { adapter: "custom", preset: input.adapter };
-  }
-  return input.adapter === "custom"
-    ? { adapter: "custom", preset: input.preset ?? null }
-    : { adapter: "standard", preset: null };
-}
-
 export const EventSourceMcpBinding = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -531,6 +584,11 @@ export const EventSourceMcpBinding = /* @__PURE__ */ defineSchema(() =>
       serverId: z.string().min(1).max(256),
       /** The owner's connection used for every events/* request. */
       connectionId: Uuid.nullable(),
+      /**
+       * Present on a workspace source that listens to a server by URL: its
+       * requests are signed in by the workspace credential provider.
+       */
+      url: z.string().optional(),
     })
     .strict(),
 );
@@ -559,6 +617,13 @@ export const EventSource = /* @__PURE__ */ defineSchema(() =>
     statusReasonCode: z.string().nullable().default(null),
     /** What the app or server said about it, verbatim, when it said something. */
     statusReasonDetail: z.string().nullable().default(null),
+    /**
+     * The source itself is active, but every automation on it is blocked for
+     * a reason about the source (it needs reconnecting, it isn't answering):
+     * `status` then reads `blocked` with that reason. Such a source can still
+     * be picked; fixing it brings its automations back. Absent otherwise.
+     */
+    triggersBlocked: z.literal(true).optional(),
     /** The URL to paste into the sending app. Webhook sources only. */
     webhookUrl: z.string().nullable(),
     /**
@@ -613,6 +678,13 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
         .strict(),
       z
         .object({
+          /** The caller's own "GitHub (your connection)" source; one per person. */
+          kind: z.literal("github_personal"),
+          name: EventSourceName.optional(),
+        })
+        .strict(),
+      z
+        .object({
           kind: z.literal("gmail"),
           /** The mailbox connection; defaults to the caller's only Gmail connection. */
           connectionId: Uuid.optional(),
@@ -624,6 +696,19 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
           kind: z.literal("mcp"),
           serverId: z.string().min(1).max(256),
           connectionId: Uuid.optional(),
+          /**
+           * Listen to a server by its HTTPS URL instead of a workspace
+           * connector, as a workspace source: the workspace credential
+           * provider signs its requests in (`purpose: "event_subscription"`).
+           * `serverId` then only names it. A workspace-level caller or a
+           * workspace admin creates it.
+           */
+          url: z
+            .string()
+            .max(2048)
+            .url()
+            .refine((value) => value.startsWith("https://"), "Use an https:// URL")
+            .optional(),
           name: EventSourceName.optional(),
         })
         .strict(),
@@ -639,6 +724,13 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
         .strict(),
     ])
     .superRefine((value, context) => {
+      if (value.kind === "mcp" && value.url !== undefined && value.connectionId !== undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["connectionId"],
+          message: "A source listening by URL signs in through the credential provider",
+        });
+      }
       if (
         value.kind === "webhook" &&
         value.adapter === "standard" &&
@@ -663,6 +755,7 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
               : "Only a custom webhook takes a format",
         });
       }
+      if (value.kind === "webhook") refuseSignatureHeaderReads(value.format, context);
     }),
 );
 /** What a caller sends; a webhook source's `visibility` defaults to `private`. */
@@ -692,7 +785,8 @@ export const UpdateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
       format: WebhookFormat.optional(),
     })
     .strict()
-    .refine((value) => Object.keys(value).length > 0, "Supply at least one field"),
+    .refine((value) => Object.keys(value).length > 0, "Supply at least one field")
+    .superRefine((value, context) => refuseSignatureHeaderReads(value.format, context)),
 );
 export type UpdateEventSourceRequest = z.infer<typeof UpdateEventSourceRequest>;
 
@@ -839,6 +933,16 @@ export const InboundEventSummary = /* @__PURE__ */ defineSchema(() =>
     summary: true,
     url: true,
     actor: true,
+  }).extend({
+    /**
+     * Only the automation's owner may see what this event is about (a
+     * "This workspace" event about their private meeting or chat): its run
+     * is an Only me chat, and anyone else reading the run history gets the
+     * event without its subject, summary, link or actor. Stated for every
+     * This workspace event; one stored before it was stated is treated as
+     * owner-only in run history.
+     */
+    ownerOnly: z.boolean().optional(),
   }),
 );
 export type InboundEventSummary = z.infer<typeof InboundEventSummary>;
@@ -1142,3 +1246,5 @@ export const ListEventTypesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ sourceId: Uuid, eventTypes: z.array(EventTypeDescriptor) }).strict(),
 );
 export type ListEventTypesResponse = z.infer<typeof ListEventTypesResponse>;
+
+export * from "./event-type-names";

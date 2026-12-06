@@ -8,10 +8,34 @@ import {
   type SubscriptionCoreProvider,
 } from "@opengeni/db";
 import { fetchError, responseError } from "./openai";
+import { checkOwnSubscriptionPlan } from "../../billing/limits";
+
+/** Voice/recording operations obey the same app-only, paid-plan rule as chat. */
+export async function assertSubscriptionTranscriptionAllowed(input: {
+  db: Database;
+  settings: Settings;
+  accountId: string;
+}): Promise<void> {
+  const decision = await checkOwnSubscriptionPlan(input, input.accountId);
+  if (!decision.allowed) {
+    throw new TranscriptionServiceError({
+      subscriptionCode:
+        decision.code === "subscription_api_unavailable"
+          ? "subscription_api_unavailable"
+          : "subscription_plan_required",
+      code: decision.code === "subscription_api_unavailable" ? "permission_denied" : "unavailable",
+      message: decision.message,
+      status: decision.code === "subscription_api_unavailable" ? 403 : 402,
+      fallbackSafe: false,
+    });
+  }
+}
 
 /**
  * Once a shared-core provider is selected, its failures are final for that
- * audio: provider ordering chose the initial provider only (design 6.5).
+ * audio: provider ordering chose the initial provider only (design 6.5). The
+ * one exception is a subscription out of credit, which heard nothing and
+ * charged nothing (see `coreTranscriptionResult`).
  */
 export function coreTranscriptionUnavailable(): TranscriptionServiceError {
   return new TranscriptionServiceError({
@@ -28,6 +52,8 @@ export function withoutFallback(error: TranscriptionServiceError): Transcription
     status: error.status,
     retryable: error.retryable,
     fallbackSafe: false,
+    providerCode: error.providerCode,
+    subscriptionCode: error.subscriptionCode,
   });
 }
 
@@ -36,8 +62,12 @@ export async function coreTranscriptionResult(
   response: Response,
 ): Promise<{ text: string; languages: string[] }> {
   if (!response.ok) {
-    await response.arrayBuffer().catch(() => undefined);
-    throw withoutFallback(responseError(response.status));
+    // The body says why: a subscription out of credit is not a broken service.
+    const error = responseError(response.status, await response.json().catch(() => null));
+    // Out of credit, the provider refused before hearing anything, so the
+    // workspace's "try another provider" setting may send the audio on.
+    // Any other refusal stays final for this audio.
+    throw error.providerCode === "quota_exceeded" ? error : withoutFallback(error);
   }
   const body = await response.json().catch(() => null);
   if (!body || typeof body.text !== "string") throw withoutFallback(responseError(502));
@@ -54,7 +84,8 @@ export async function coreTranscriptionResult(
  * organization- or workspace-scoped connection only, under its own operation
  * lease and the per-connection refresh lock. One forced refresh and one
  * retry when the provider refuses the bearer; nothing is retried through
- * another provider once a connection was selected.
+ * another provider once a connection was selected, unless the subscription
+ * is out of credit.
  */
 export async function transcribeOnSubscriptionCore(input: {
   db: Database;
@@ -72,6 +103,7 @@ export async function transcribeOnSubscriptionCore(input: {
   /** The provider refused the bearer (refresh once and retry). */
   unauthorized: (response: Response) => Promise<boolean>;
 }): Promise<{ text: string; languages: string[] }> {
+  await assertSubscriptionTranscriptionAllowed(input);
   const scope = {
     kind: "workspace" as const,
     accountId: input.accountId,

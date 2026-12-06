@@ -50,6 +50,26 @@ describe("session list sorting and archive query", () => {
     expect(() => sessionListQuery({ siteConversations: "include" }, false)).toThrow();
   });
 
+  test("filters by a creator's subject id with or without its frozen kind", () => {
+    const subjectId = "api_key:7dbccefa-3591-437a-81d2-6319352f124d";
+    expect(sessionListQuery({ createdBySubjectId: subjectId })).toMatchObject({
+      createdBy: { subjectId },
+      hasPageFilters: true,
+    });
+    expect(sessionListQuery({ createdBySubjectId: subjectId }).createdBy).not.toHaveProperty(
+      "kind",
+    );
+    expect(
+      sessionListQuery({ createdByKind: "service", createdBySubjectId: subjectId }).createdBy,
+    ).toEqual({ kind: "service", subjectId });
+    for (const query of [
+      { createdByKind: "service" },
+      { createdByKind: "robot", createdBySubjectId: subjectId },
+      { createdBySubjectId: " " },
+    ])
+      expect(() => sessionListQuery(query)).toThrow();
+  });
+
   test("accepts Only mine as a page filter", () => {
     expect(sessionListQuery({ parentSessionId: "null", mineOnly: "true" })).toMatchObject({
       mineOnly: true,
@@ -94,6 +114,14 @@ describe("session list sorting and archive query", () => {
         });
       }
     }
+    // The Archived view sorts by archive date by default.
+    expect(sessionListQuery({ sortBy: "archivedAt", archiveStatus: "archived" })).toMatchObject({
+      sortBy: "archivedAt",
+      archiveStatus: "archived",
+    });
+    expect(sessionListQuery({ sortBy: "archivedAt", archivedOnly: "true" }).sortBy).toBe(
+      "archivedAt",
+    );
     expect(sessionListQuery({ archivedOnly: "true" })).toMatchObject({
       archivedOnly: true,
       sortBy: undefined,
@@ -106,6 +134,8 @@ describe("session list sorting and archive query", () => {
   test("rejects invalid modes, contradictory aliases and archived pins", () => {
     for (const query of [
       { sortBy: "archivedAt" },
+      { sortBy: "archivedAt", archiveStatus: "active" },
+      { sortBy: "archivedAt", archiveStatus: "all" },
       { sortBy: "" },
       { archiveStatus: "idle" },
       { archiveStatus: "all", archivedOnly: "true" },

@@ -4,8 +4,16 @@
 import { describe, expect, test } from "bun:test";
 import { HTTPException } from "hono/http-exception";
 import { createObservability } from "@opengeni/observability";
-import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
-import { observeChannelAOperationFailure, type ChannelAServices } from "../src/sandbox/channel-a";
+import { SandboxOrganizationBoxLimitError, SandboxPaidComputeAdmissionError } from "@opengeni/db";
+import {
+  BrowserControlRequestError,
+  SynchronousCommandOutcomeUnknownError,
+} from "@opengeni/runtime/sandbox";
+import {
+  mapChannelAError,
+  observeChannelAOperationFailure,
+  type ChannelAServices,
+} from "../src/sandbox/channel-a";
 
 function observedLines(
   error: unknown,
@@ -49,7 +57,33 @@ function observedWarnings(error: unknown, operation = "browser.resume"): Record<
   return observedLines(error, operation).warnings;
 }
 
+async function failureSeries(error: unknown, operation: string): Promise<string[]> {
+  const { warnings, metrics } = observedLines(error, operation);
+  expect(warnings).toEqual([]);
+  return (await metrics())
+    .split("\n")
+    .filter((line) => line.startsWith("opengeni_channel_a_operation_failures_total{"));
+}
+
 describe("Channel-A failure cause telemetry", () => {
+  test("a compute admission refusal is counted as rejected with the status the route returns", async () => {
+    const refusals: [unknown, number][] = [
+      [new SandboxOrganizationBoxLimitError("workspace", "group", 3, "running"), 429],
+      [new SandboxOrganizationBoxLimitError("workspace", "group", 0, "closed"), 403],
+      [new SandboxPaidComputeAdmissionError("workspace", "group"), 402],
+    ];
+    for (const [refusal, status] of refusals) {
+      const mapped = mapChannelAError(refusal);
+      expect(mapped).toBeInstanceOf(HTTPException);
+      expect((mapped as HTTPException).status).toBe(status);
+      const failures = await failureSeries(refusal, "terminal.exec");
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain(
+        `backend="selfhosted",op="terminal.exec",reason="request_rejected",status="${status}"`,
+      );
+    }
+  });
+
   test("a controller's own 4xx refusal is counted as rejected, not as an unexpected 500", async () => {
     const stale = new BrowserControlRequestError(409, {
       code: "target_stale",
@@ -90,6 +124,22 @@ describe("Channel-A failure cause telemetry", () => {
     const [line] = observedWarnings(new TypeError("cannot read secret of undefined"));
     expect(line).toMatchObject({ reason: "unexpected", causeName: "TypeError" });
     expect(JSON.stringify(line)).not.toContain("secret");
+  });
+
+  test("a sandbox file publish whose internal command outcome is unknown names that cause", () => {
+    const unknown = new SynchronousCommandOutcomeUnknownError(
+      null,
+      { stdout: "/workspace/private/output", stderr: "" },
+      new Error("Command adapter cannot prove lossless separate output collection"),
+    );
+    const [line] = observedWarnings(unknown, "artifact.publish");
+    expect(line).toMatchObject({
+      message: "Channel-A operation failed",
+      op: "artifact.publish",
+      reason: "unexpected",
+      causeName: "SynchronousCommandOutcomeUnknownError",
+    });
+    expect(JSON.stringify(line)).not.toContain("/workspace/private");
   });
 
   test("a wrapping 500 is looked through to its cause", () => {

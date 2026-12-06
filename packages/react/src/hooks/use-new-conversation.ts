@@ -5,10 +5,12 @@ import {
   type OpenGeniClient,
   type ReasoningEffort,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { SessionRealtimeModel } from "@opengeni/sdk/realtime";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useOpenGeni, type ClientOverride } from "../session-context";
 import { notifyObserver } from "../lib/notify-observer";
+import { modelLevelChoice, modelLevelsView, type ModelLevel } from "../model-levels";
 import {
   coerceReasoningEffortForModel,
   defaultEffortForModel,
@@ -23,6 +25,7 @@ import {
 } from "./use-composer";
 import { useFileAttachments } from "./use-file-attachments";
 import { useOpenGeniText } from "../messages/runtime";
+import type { PendingPrompt } from "../lib/session-startup-timeline";
 
 /** Browser choices, not server-owned agent configuration or authority. */
 export type NewConversationCreateOptions = {
@@ -38,14 +41,20 @@ export type CreatedConversation = {
   sessionId: string;
   /** The accepted first message; empty for voice-first creation. */
   initialMessage: string;
-  /** When the person sent it (ISO 8601); pass both as the conversation's `pendingPrompt`. */
+  /**
+   * When the person sent it (ISO 8601). With `initialMessage` and `resources`
+   * it is the controller's `pendingPrompt`, for a conversation that mounts
+   * only now.
+   */
   sentAt: string;
+  /** The files sent with the first message. */
+  resources: FileResourceRef[];
   /** Newer unsent content, or the whole untouched draft for voice-first creation. */
   draft: InitialComposerDraft;
   realtimeModel?: SessionRealtimeModel | undefined;
 };
 
-export type UseNewConversationOptions = ClientOverride & {
+export type UseNewConversationOptions = ClientOverride<ChatClient> & {
   createSession?:
     | ((
         initialMessage: string,
@@ -61,6 +70,11 @@ export type UseNewConversationOptions = ClientOverride & {
   realtimeVoice?: boolean | undefined;
   /** Changes reset this new-chat draft; use for host record/project scope. */
   scopeKey?: string | undefined;
+  /**
+   * The model to preselect instead of the workspace default, such as an app's
+   * configured model. Used only while the catalog offers it as selectable.
+   */
+  defaultModel?: string | null | undefined;
 };
 
 type Choice = Pick<NewConversationCreateOptions, "model" | "reasoningEffort" | "latencyMode">;
@@ -69,6 +83,8 @@ type Attempt = {
   initialMessage: string;
   sentAt: string;
   options: NewConversationCreateOptions;
+  /** The person's choice when they sent; an unchanged choice is the created session's own. */
+  choice: Choice;
   textRevision: number;
   clearDraft: boolean;
   realtimeModel?: SessionRealtimeModel | undefined;
@@ -77,6 +93,8 @@ type Attempt = {
 };
 type Completion = { sessionId: string; attempt: Attempt; generation: number };
 const NOOP_ASYNC = async () => {};
+const EMPTY_CHOICE: Choice = {};
+const NO_LEVELS: readonly ModelLevel[] = [];
 
 export type NewConversationController = ReturnType<typeof useNewConversation>;
 
@@ -88,19 +106,45 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
   const config = useClientConfigFlags(context.client);
   const showModelPicker = options.modelPicker ?? config.modelSelection;
   const catalog = useWorkspaceModelCatalog({ ...scope, enabled: showModelPicker });
+  // A host's preferred model wins over the workspace default while the
+  // workspace can run it; otherwise the server-owned default stands.
+  const preferredModel =
+    options.defaultModel &&
+    catalog.models.some(
+      (row) => row.id === options.defaultModel && row.availability?.selectable !== false,
+    )
+      ? options.defaultModel
+      : undefined;
+  const defaultModel = preferredModel ?? catalog.defaultModel;
   const files = useFileAttachments(scope);
   const uploadsEnabled = (options.attachments ?? true) && config.uploads;
   const available =
     options.enabled !== false && (options.createSession !== undefined || config.sessionCreation);
   const [text, setText] = useState("");
-  const [choice, setChoice] = useState<Choice>({});
-  const [sending, setSending] = useState(false);
+  const [choice, setChoice] = useState(EMPTY_CHOICE);
+  const [, setLevels] = useState(NO_LEVELS);
+  const [delivering, setDelivering] = useState<Attempt | null>(null);
+  const sending = delivering !== null;
   const [error, setError] = useState<{ cause: unknown } | null>(null);
   const [pending, setPending] = useState<Attempt | null>(null);
   const [completion, setCompletion] = useState<Completion | null>(null);
   const textRef = useRef(text);
   const textRevision = useRef(0);
   const choiceRef = useRef(choice);
+  const levelsRef = useRef(NO_LEVELS);
+  const setModelLevels = useCallback((levels = NO_LEVELS) => {
+    const previous = levelsRef.current;
+    if (
+      previous.length === levels.length &&
+      previous.every((level, index) => {
+        const next = levels[index];
+        return next?.model === level.model && next.effort === level.effort;
+      })
+    )
+      return;
+    levelsRef.current = levels;
+    setLevels(levels);
+  }, []);
   const filesRef = useRef(files);
   filesRef.current = files;
   const pendingRef = useRef<Attempt | null>(null);
@@ -134,10 +178,10 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     completionRef.current = null;
     textRef.current = "";
     textRevision.current = 0;
-    choiceRef.current = {};
+    choiceRef.current = EMPTY_CHOICE;
     setText("");
-    setChoice({});
-    setSending(false);
+    setChoice(EMPTY_CHOICE);
+    setDelivering(null);
     setError(null);
     setPending(null);
     setCompletion(null);
@@ -153,8 +197,11 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
   };
   const updateChoice = (patch: Choice) => {
     if (!ownsScope()) return;
-    const next = { ...choiceRef.current, ...patch };
-    const model = catalog.models.find((row) => row.id === (next.model ?? catalog.defaultModel));
+    // An effort-only or speed-only edit builds on the displayed model. An
+    // explicit model does not inherit the effort of an implicit level fallback.
+    const base = patch.model === undefined ? creationChoice() : choiceRef.current;
+    const next = { ...base, ...patch };
+    const model = catalog.models.find((row) => row.id === (next.model ?? defaultModel));
     if (model) {
       if (next.reasoningEffort)
         next.reasoningEffort = coerceReasoningEffortForModel(model, next.reasoningEffort);
@@ -163,12 +210,15 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     }
     choiceRef.current = next;
     setChoice(choiceRef.current);
+    // A refusal names what to change; once the person changes it, the stale
+    // reason goes. An unconfirmed create keeps its status until it settles.
+    if (!pendingRef.current) setError(null);
   };
-  const effectivePolicy = () => {
-    const model = choiceRef.current.model ?? catalog.defaultModel;
+  const displayPolicy = (selected: Choice) => {
+    const model = selected.model ?? defaultModel;
     const definition = catalog.models.find((row) => row.id === model);
     const effort =
-      choiceRef.current.reasoningEffort ??
+      selected.reasoningEffort ??
       (definition
         ? defaultEffortForModel(definition)
         : (config.defaultReasoningEffort ?? "medium"));
@@ -176,22 +226,56 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       ? {
           model,
           reasoningEffort: definition ? coerceReasoningEffortForModel(definition, effort) : effort,
-          latencyMode: choiceRef.current.latencyMode ?? ("standard" as const),
+          latencyMode: selected.latencyMode ?? ("standard" as const),
         }
       : undefined;
+  };
+  const creationChoice = (): Choice => {
+    const selected = choiceRef.current;
+    // Explicit host defaults and draft edits win. A level fallback is a default,
+    // not an edit that can overwrite either of them when a view mounts.
+    if (preferredModel) return { model: preferredModel, ...selected };
+    if (
+      selected !== EMPTY_CHOICE ||
+      !showModelPicker ||
+      catalog.loading ||
+      !levelsRef.current.length
+    )
+      return selected;
+    const workspace = displayPolicy(EMPTY_CHOICE);
+    const view = modelLevelsView(t, {
+      levels: levelsRef.current,
+      rows: catalog.rows,
+      model: workspace?.model ?? "",
+      effort: workspace?.reasoningEffort ?? "medium",
+      latencyMode: "standard",
+    });
+    const first = view && view.index < 0 ? modelLevelChoice(view, 0, false) : null;
+    if (first)
+      return {
+        model: first.model,
+        reasoningEffort: first.effort,
+        ...(first.latencyMode === "ultrafast" ? { latencyMode: first.latencyMode } : {}),
+      };
+    // On a level already, a level that always runs Ultrafast still sets it.
+    const onLevel = view && view.index >= 0 ? view.levels[view.index]! : null;
+    if (onLevel?.latencyMode === "ultrafast") return { ...selected, latencyMode: "ultrafast" };
+    // Otherwise omit the model from the request and let the server default it.
+    return selected;
   };
   const create: Attempt["create"] =
     options.createSession ??
     (async (initialMessage, idempotencyKey, input) => {
-      const creator = (context.client as unknown as Partial<Pick<OpenGeniClient, "createSession">>)
-        .createSession;
+      const creator = (
+        context.client as unknown as Partial<Pick<ChatClient<OpenGeniClient>, "createSession">>
+      ).createSession;
       if (typeof creator !== "function")
         throw new Error(t("hooks.useNewConversation.newChatsAreNotEnabled"));
       const created = await creator.call(context.client, context.workspaceId, {
         ...(input.startMode === "realtime" ? {} : { initialMessage }),
         idempotencyKey,
         ...input,
-      } as Parameters<OpenGeniClient["createSession"]>[1]);
+      } as Parameters<ChatClient<OpenGeniClient>["createSession"]>[1]);
       return created.id;
     });
 
@@ -199,9 +283,15 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     if (!lifetime.mounted || lifetime.generation !== accepted.generation) return;
     const { attempt, sessionId } = accepted;
     const sentFiles = new Set(attempt.options.resources?.map((resource) => resource.fileId) ?? []);
-    const policyChanged = (["model", "reasoningEffort", "latencyMode"] as const).some(
-      (field) => choiceRef.current[field] !== attempt.options[field],
-    );
+    const selected = showModelPicker ? creationChoice() : EMPTY_CHOICE;
+    // Only an edit made after Send can differ from the created session. The
+    // view may be unmounted meanwhile (OpenGeniChat shows the conversation),
+    // so its level configuration is not there to re-derive the sent choice.
+    const policyChanged =
+      choiceRef.current !== attempt.choice &&
+      (["model", "reasoningEffort", "latencyMode"] as const).some(
+        (field) => selected[field] !== attempt.options[field],
+      );
     const draft: InitialComposerDraft = {
       text:
         attempt.clearDraft && textRevision.current === attempt.textRevision ? "" : textRef.current,
@@ -210,7 +300,7 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       ),
       // Unchanged choices are already part of the created session. Do not
       // replace server-owned defaults with a browser's catalog estimate.
-      ...(policyChanged ? { policy: effectivePolicy() } : {}),
+      ...(policyChanged ? { policy: displayPolicy(selected) } : {}),
     };
     pendingRef.current = null;
     completionRef.current = null;
@@ -222,6 +312,7 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       sessionId,
       initialMessage: attempt.initialMessage,
       sentAt: attempt.sentAt,
+      resources: attempt.options.resources ?? [],
       draft,
       ...(attempt.realtimeModel ? { realtimeModel: attempt.realtimeModel } : {}),
     });
@@ -237,7 +328,7 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     const ownedGeneration = lifetime.generation;
     inFlight.current = true;
     pendingRef.current = attempt;
-    setSending(true);
+    setDelivering(attempt);
     setError(null);
     setPending(null);
     try {
@@ -271,7 +362,7 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     } finally {
       if (lifetime.mounted && lifetime.generation === ownedGeneration) {
         inFlight.current = false;
-        setSending(false);
+        setDelivering(null);
       }
     }
   };
@@ -293,12 +384,13 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       key: crypto.randomUUID(),
       initialMessage,
       sentAt: new Date().toISOString(),
+      choice: choiceRef.current,
       textRevision: textRevision.current,
       clearDraft: explicit === undefined,
       create,
       options: {
         ...(resources.length ? { resources: structuredClone(resources) } : {}),
-        ...(showModelPicker ? { ...choiceRef.current } : {}),
+        ...(showModelPicker ? creationChoice() : {}),
       },
     });
   };
@@ -317,13 +409,33 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       key: crypto.randomUUID(),
       initialMessage: "",
       sentAt: new Date().toISOString(),
+      choice: choiceRef.current,
       textRevision: textRevision.current,
       clearDraft: false,
       create,
-      options: { ...(showModelPicker ? { ...choiceRef.current } : {}), startMode: "realtime" },
+      options: {
+        ...(showModelPicker ? creationChoice() : {}),
+        startMode: "realtime",
+      },
       realtimeModel: model,
     });
   };
+  // The first message from Send until `onCreated` or failure, including while
+  // the person's newer uploads finish. Voice-first creation has none.
+  const promptAttempt = delivering ?? completion?.attempt ?? null;
+  const pendingPrompt = useMemo(
+    (): PendingPrompt | null =>
+      promptAttempt && promptAttempt.options.startMode !== "realtime"
+        ? {
+            text: promptAttempt.initialMessage,
+            sentAt: promptAttempt.sentAt,
+            ...(promptAttempt.options.resources?.length
+              ? { resources: promptAttempt.options.resources }
+              : {}),
+          }
+        : null,
+    [promptAttempt],
+  );
   const composer: ComposerState = {
     value: text,
     setValue: updateText,
@@ -350,7 +462,7 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     draftLoading: false,
     draftSaving: false,
     draftConflict: null,
-    policy: effectivePolicy() ?? null,
+    policy: displayPolicy(creationChoice()) ?? null,
     setModel: (model) => updateChoice({ model }),
     setReasoningEffort: (reasoningEffort) => updateChoice({ reasoningEffort }),
     setLatencyMode: (latencyMode) => updateChoice({ latencyMode }),
@@ -372,12 +484,22 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
     uploadsEnabled,
     available,
     showModelPicker,
+    setModelLevels,
+    setModelPolicy: updateChoice,
     catalog,
     composer,
     realtimeVoiceEnabled:
       config.realtimeVoice && (options.realtimeVoice ?? config.realtimeVoiceOffered),
     error,
     finishingUploads: completion !== null,
+    /**
+     * The first message while its chat is being created: from the frame Send
+     * starts until `onCreated` or a failure. Render the conversation with
+     * `sessionId={null}` and this `pendingPrompt`, then pass the id from
+     * `onCreated`; on failure show this new-chat view again, with its draft,
+     * error and Retry.
+     */
+    pendingPrompt,
     pending: pending ? { idempotencyKey: pending.key, realtimeModel: pending.realtimeModel } : null,
     retry: () => (pendingRef.current ? deliver(pendingRef.current) : Promise.resolve(false)),
     startRealtime,

@@ -311,7 +311,7 @@ async function completeConnectAttempt(
   callbackPath: string,
 ): Promise<Record<string, unknown>> {
   const base = `/v1/workspaces/${human.personalWorkspaceId}/connect/attempts`;
-  const returnUrl = `https://HOST.example:443/settings?x=%2f#${providerId}`;
+  const returnUrl = `https://APP.example.test:443/settings?x=%2f#${providerId}`;
   const begin = await app.request(base, {
     method: "POST",
     headers: jsonHeaders(human),
@@ -351,12 +351,13 @@ afterAll(async () => {
 });
 
 describe("OAuth connectors in the owner's Personal workspace", () => {
-  test("the premise: the Personal workspace has no workspace_memberships row", async () => {
+  test("the premise: the Personal workspace's only workspace_memberships row is its owner's", async () => {
     if (!shared) return;
     const human = await provisionManagedHuman();
-    const rows = await shared.admin`
-      select 1 from workspace_memberships where workspace_id = ${human.personalWorkspaceId}`;
-    expect(rows.length).toBe(0);
+    const rows = await shared.admin<Array<{ subjectId: string }>>`
+      select subject_id as "subjectId" from workspace_memberships
+      where workspace_id = ${human.personalWorkspaceId}`;
+    expect([...rows]).toEqual([{ subjectId: human.subjectId }]);
   });
 
   test("Fiken connects through the OAuth start route and callback", async () => {
@@ -505,7 +506,7 @@ describe("OAuth connectors in the owner's Personal workspace", () => {
       body: JSON.stringify({
         providerId: "x",
         ownership: "workspace",
-        returnUrl: `https://HOST.example:443/settings#x`,
+        returnUrl: `https://APP.example.test:443/settings#x`,
         idempotencyKey: crypto.randomUUID(),
       }),
     });

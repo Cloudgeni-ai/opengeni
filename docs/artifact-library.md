@@ -91,12 +91,31 @@ caller's own, and are reversible: archive keeps the source and full version
 history, restore republishes an archived Site, and rollback restores an earlier
 version without discarding the current one.
 
+Documents, spreadsheets and presentations are deleted from their Artifacts
+menu (**Delete…**, after a confirmation), which archives them with
+`POST /v1/workspaces/:workspaceId/editable-artifacts/:artifactId/archive`
+(`client.archiveEditableArtifact`). It needs `artifacts:publish` and the
+artifact's `manage` permission; someone else's Only me artifact reads as
+missing. An archived artifact is removed: it leaves the Artifacts list and the
+chat's artifact panel, a live ticket for it is refused as not found, and it
+takes no more edits. Its rows stay in the database, but nothing restores it
+(the `editable_artifacts` update guard refuses reactivation). An editor
+already open on it keeps its view, and its next change is refused. A goal
+report document that is archived can no longer be delivered.
+As with a Site, anyone who can manage a shared artifact can delete it, not
+only its owner. Agents get the same answer: `editable_artifact_get`, inspect
+and export treat a deleted artifact as missing, and so do the item, `versions`,
+`materializations` and `visibility` routes.
+
 Sites are shared work too. Since migration 0865 anyone with `artifacts:publish`
 who can see a Site manages it like its owner: Site Data and Site SQL,
 publication settings, abuse reports, and taking it down or restoring it. Only an
 administrator lifts an administrator's takedown, raises resource limits, or
 grants a Site assistant extra workspace tools, and only the owner changes who
-can see an "Only me" Site.
+can see a Site (the whole workspace or "Only me"): from the Site page, with
+`PUT /v1/workspaces/:workspaceId/published-artifacts/:artifactId/visibility`,
+or through an agent turn acting for them with `sandbox_file_publish` and the
+Site's `artifactId`, as for a file. The Site keeps its link.
 
 ## Who can open a file
 
@@ -120,6 +139,27 @@ enforces exactly these two transitions. Each change records a
 `file.visibility.changed` audit event. Session screenshots and saved tool
 output keep their chat's audience. Existing private files stay private.
 
+### Where an Only me file works
+
+An Only me file works in the workspace that stores it and in its owner's
+Personal workspace, plus the other workspaces of the organization its owner
+turns it on in. It stays Only me in each: only its owner, and agent turns they
+start, can list, open or attach it there. `FileAsset.reachWorkspaceIds` lists
+those other workspaces (`null` for all of them); it is returned only for Only me
+files. New Only me files start with none; files from before migration
+`1186_only_me_reach.sql` keep `null`, so they still work everywhere they did.
+
+The owner changes it from the workspace that stores the file, with
+`PUT /v1/workspaces/:workspaceId/files/:fileId/reach` and
+`{ reachWorkspaceIds }` (`client.updateFileReach`), or from **Available in…**
+in the file page's audience menu while the file is Only me. Every id must be
+one of the owner's workspaces in the organization (`400` otherwise); the
+Personal workspace is always included and is dropped from the list. Anyone else
+gets `404`, as for a file that does not exist, and so does a request from a
+workspace that doesn't store the file; a Workspace file gets `409`. Each change
+records a `file.reach.changed` audit event. The same rule applies to Only me
+meetings ([recordings.md](recordings.md)).
+
 Publish and upload results include `access: { visibility, whoCanOpen }`, one
 plain sentence telling the agent who can open the file before it shares a
 link. `ArtifactCatalogItem.visibility` and `ownedByViewer` drive the Only me
@@ -130,14 +170,93 @@ A person who opens someone else's Only me file gets `403` with
 it; nothing about the file's name or owner is returned. A file that does not
 exist is still `404`. Migration `0854_file_visibility.sql` is rolling.
 
+## Who can open a document, spreadsheet or presentation
+
+Documents, spreadsheets and presentations have the same two audiences:
+**Only me** (`visibility: "private"`) or **Workspace** (`"workspace"`). A new
+one follows where it is made: Only me when an agent makes it in an Only me
+chat, or imports it from an Only me file; otherwise the workspace. A person
+creating one from the app gets the workspace unless they ask for Only me with
+`visibility` on `POST /editable-artifacts` or `POST /editable-artifacts/imports`.
+Its owner is the person it was made for: the signed-in person, the person whose
+turn made it, or, for a run without a person in an Only me chat (such as a
+meeting summary), the chat's owner. Sites made in an Only me chat follow the
+same rule. Every document that existed before audiences stays shared with the
+workspace and has no owner, so nobody can limit it.
+
+An Only me one opens only for its owner: the owner themselves, or an agent
+turn acting for them or running in their own Only me chat. Colleagues,
+workspace administrators, keys and services cannot read, edit, export or open
+a live session on it, and the artifact library does not list it for them.
+This is decided once, in `opengeni_private.authorize_editable_artifact_actor`,
+which every read, edit, export, live session and catalog projection already
+uses. Opening someone else's Only me document answers like a document that
+does not exist.
+
+A file an agent exports from an Only me document is an Only me file for the
+document's owner, even when the export runs in a chat shared with the
+workspace. Exports of a shared document follow their chat, like every file an
+agent makes.
+
+Only the owner changes the audience, from the app:
+`PUT /v1/workspaces/:workspaceId/editable-artifacts/:artifactId/visibility`
+with `{ visibility }` (`client.updateEditableArtifactVisibility`), or the
+document's Artifacts menu. Agents cannot change it. Limiting to Only me needs
+Only me to be allowed for the owner, as for chats and Sites. A change advances
+the artifact's authorization revision, so open live sessions are decided again
+and anyone who lost access is closed out. Responses and catalog items carry
+`visibility` and `ownedByViewer`. Migration `1160_editable_artifact_audience.sql`
+is rolling.
+
 ## Presentation and version semantics
 
 The workspace library opens as a preview gallery: cards with a thumbnail, the
 title and one meta line ("Site · updated 3 days ago"), the ⋯ menu on hover or
-focus. Images show their own pixels; a Site shows a still of its published
-HTML (`getWorkspaceArtifactHtml`) in a `srcdoc` frame with an empty `sandbox`
-and a `default-src 'none'` policy, so a card never runs Site code or makes a
-network request. Other types show their type glyph (and a file's extension).
+focus. Images show their own pixels. A Site's card renders its published HTML
+(`getWorkspaceArtifactHtml`) as it looks when opened: laid out 1024 px wide and
+scaled into the card, from the preview document of `@opengeni/sdk/site-preview`.
+The page's own scripts run, so apps drawn by script and styled from a CDN show
+up, but only in the HTML frame host's opaque-origin frame with
+`sandbox="allow-scripts"` (no same-origin, forms, popups or navigation of the
+console), and the document's first element is `HTML_FRAME_PREVIEW_POLICY`:
+`connect-src 'none'` (no fetch, XHR, WebSocket or beacon), `frame-src 'none'`,
+`form-action 'none'`. Outbound requests are reduced, not prevented: public
+scripts, styles, fonts and images load as when the Site is opened, so viewing
+the library can reach the hosts a Site uses (never with workspace credentials).
+A `<meta>` refresh is removed, and a page that navigates itself away reports
+leaving (`pagehide`) and is dropped for the glyph. There is no Site bridge: the Site client
+script tag is removed (whatever its attributes; a client loaded any other way
+fails harmlessly) and
+`createOpenGeniSiteClient` is a stand-in whose calls never settle, so a card
+reaches no workspace data, tools, AI or credentials and an app shows its loading
+state. The Opengeni look (`/__opengeni/ui.css`) and charts are inlined. Once
+loaded and settled the page reports whether it painted anything
+(`opengeni.site-preview.painted`); until then, and for a page that stays blank
+or never reports (10 s from when the frame mounts), the card keeps its type
+glyph. At most three previews load at a time, and a frame is unmounted when its
+card leaves the viewport (a version found blank isn't run again). A running
+preview is marked in the tab's session storage, so a version that hung the tab
+keeps its glyph after a reload instead of hanging the library again. Without a frame
+host the same preview document runs in a `srcdoc` frame with the same
+`sandbox="allow-scripts"`, as a Site's own viewer does.
+
+Documents, spreadsheets and presentations show a picture of their first page,
+sheet or slide: `GET /v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview`
+(`artifacts:read`, authorized like opening it) returns an SVG the API draws from
+bounded kernel queries of the current head (`preview-picture.ts` in core). It
+holds only shapes and escaped text, is shown as an `<img>`, and is served with
+`Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`,
+`private, no-cache` (kept, but revalidated on every use, so an edit shows at
+once) and `Vary: Authorization, Cookie`. Its `ETag` is the head's state
+hash and the drawing's version; a matching `If-None-Match` (weak or in a list)
+is answered 304 from the artifact's metadata, before anything is reconstructed.
+The URL is stable, so browsers revalidate it, and the web and mobile libraries
+request at most four pictures at a time. A card that cannot get one, or gets one that
+doesn't draw, keeps its glyph. Other types show their type glyph (and a file's extension).
+The mobile app draws Site previews the same way in an isolated web view (incognito on iOS, third-party cookies off on Android), captures
+each once per version and theme, and caches the image on the device, replacing
+the Site's earlier versions (a page that never reports is tried again later). Sign-out deletes the images, empties the in-memory
+page and picture caches, and discards captures still in flight.
 Previews load only near the viewport. A Gallery | List toggle in the toolbar
 switches to flat rows and is remembered in the browser
 (`opengeni:artifact-library:view:v1`). Both views keep the type tabs, title
@@ -198,12 +317,18 @@ same sandbox path/content publication reuses its identity; changed bytes produce
 a distinct immutable output.
 
 `sandbox_file_publish` reads from the active session filesystem, not a fixed
-managed-sandbox alias. Pass a workspace-relative file path or an absolute path
-inside the resolved root: `/workspace` on managed sandboxes, or the actual
-host-native root on a Connected Machine (including Windows drive/UNC roots).
-The receipt preserves that canonical source path. Publication does not expand
-filesystem authority; traversal and paths outside the active root are rejected.
-Existing managed-sandbox publication identities remain unchanged. Older clients
+managed-sandbox alias. The session's own agent, and any caller allowed the
+session's terminal (`terminal:attach`), publishes any file that session's shell
+can read: an absolute path as given (for example scratch output in `/tmp`), or a
+relative path from the resolved root (`/workspace` on managed sandboxes, or the
+actual host-native root on a Connected Machine, including Windows drive/UNC
+roots). The file is read through the box's own shell on a managed sandbox and
+at its host path on a Connected Machine, so publication never reaches more than
+that shell already can. Other callers, who cannot run the shell, keep the
+workspace scope of their file reads: traversal and paths outside the active
+root are rejected. The receipt preserves the canonical source path. A file
+inside the root keeps its root-relative identity whichever way it is named, so
+existing publication identities remain unchanged. Older clients
 whose receipt validator assumes `/workspace` need the matching contract update
 to recognize native-path receipts.
 
@@ -236,10 +361,10 @@ supported image content type, but binary-typed sandbox publications remain files
 The catalog does not infer a different media type from a filename or rewrite an
 immutable publication's metadata.
 
-Library browsing must not execute Site JavaScript, invoke workspace tools, or wake
-compute. Images have real image previews. Types without an available static
-preview use a clearly identified type/title fallback; those tiles are not
-screenshots of the artifact. Existing editable viewers open the current head;
+Library browsing never invokes workspace tools, reaches the Site bridge or wakes
+compute; a Site's own JavaScript runs only in the isolated preview described
+above. Images have real image previews. Types without a preview, and previews
+that fail or stay blank, use a clearly identified type glyph fallback. Existing editable viewers open the current head;
 saved Site chat embeds can select an exact version.
 
 Ordinary HTML files remain downloadable files, not executable Site previews.

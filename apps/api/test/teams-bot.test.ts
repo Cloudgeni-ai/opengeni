@@ -12,6 +12,7 @@ import {
 import {
   registerTeamsBotRoutes,
   drainTeamsBotOnce,
+  teamsReplyParts,
   teamsTextParts,
 } from "../src/integrations/teams-bot";
 const tenant = "10000000-0000-4000-8000-000000000001";
@@ -52,6 +53,14 @@ describe("Teams actor and transport boundary", () => {
     ]);
     expect(JSON.stringify(diagnostics)).not.toContain("private-");
     expect(JSON.stringify(diagnostics)).not.toContain(tenant);
+  });
+  test("keeps the sender's display name only for display and never drops a message over it", () => {
+    const named = (name: unknown) =>
+      normalizeTeamsMessage({ ...activity(), from: { ...activity().from, name } });
+    expect(named("  Ada   Lovelace ")?.actorName).toBe("Ada Lovelace");
+    expect(named("x".repeat(600))?.actorName).toBe("x".repeat(256));
+    expect(named(42)).not.toBeNull();
+    expect(named(42)?.actorName ?? null).toBeNull();
   });
   test("accepts documented inline HTML representations using canonical text only", () => {
     for (const contentUrl of [undefined, null]) {
@@ -189,7 +198,7 @@ describe("Teams actor and transport boundary", () => {
     const token = mintTeamsProof("secret", input, now);
     expect(verifyTeamsProof("secret", token, now).actorId).toBe(actor);
     expect(() => verifyTeamsProof("wrong", token, now)).toThrow();
-    expect(() => verifyTeamsProof("secret", token, now + 600001)).toThrow();
+    expect(() => verifyTeamsProof("secret", token, now + 3_600_001)).toThrow();
     expect(() => verifyTeamsProof("secret", `${token}x`, now)).toThrow();
   });
   test("no session/provider/database access occurs with rollout disabled", async () => {
@@ -245,6 +254,28 @@ describe("Teams actor and transport boundary", () => {
     const parts = teamsTextParts(text);
     expect(parts.join("")).toBe(text);
     expect(parts.every((p) => Buffer.byteLength(p) <= 20000)).toBe(true);
+  });
+  test("a reply shows Claude citation tags as their quoted text", () => {
+    // Built from escapes so no tool that acts on citation tags rewrites this file.
+    const tag = '\u003ccite index="1-2">"FrontierCode v1.1 replaces DeepSWE v1.1"\u003c/cite>';
+    expect(teamsReplyParts(`The news: ${tag}.`)).toEqual([
+      'The news: "FrontierCode v1.1 replaces DeepSWE v1.1".',
+    ]);
+  });
+  test("a reply shows source links without hosted-search tracking", () => {
+    const parts = teamsReplyParts(
+      "Rule 4-1 applies ([example.com](https://example.com/rules/4-1?_t_q=which+rule&utm_source=openai)) and [the video](https://example.com/watch?v=abc&utm_source=openai).",
+    );
+    expect(parts.join("")).toContain("(https://example.com/rules/4-1)");
+    expect(parts.join("")).toContain("(https://example.com/watch?v=abc)");
+    expect(parts.join("")).not.toContain("utm_source");
+  });
+  test("a reply has no web-search citation handles", () => {
+    expect(
+      teamsReplyParts(
+        "It ends in March. \uE200cite\uE202turn648869view0\uE202turn382080view0\uE201 Use v3.",
+      ),
+    ).toEqual(["It ends in March. Use v3."]);
   });
 });
 

@@ -21,7 +21,12 @@ import {
   prescanTurnAnchors,
 } from "@opengeni/sdk/timeline-order";
 import fleetDecisionItem from "./fleet-decision-projection";
+import { withoutProviderTrackingInText } from "@opengeni/contracts/citation-urls";
+import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-citation-handles";
+import { rewriteClaudeCiteTags } from "@opengeni/contracts/claude-cite-tags";
+import { isNoReplyText, mayBecomeNoReplyText } from "@opengeni/contracts/no-reply";
 import { isAgentWorkHumanInput } from "./agent-work-human-input";
+import { sessionStatusChangeIsArchive } from "../session-status-model";
 import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
 import { learningRefusalText } from "./learning-refusal-copy";
 import {
@@ -34,11 +39,15 @@ import {
   sessionUsageLimitReachedMessage,
 } from "@opengeni/sdk/session-usage-limits";
 import {
-  CREDIT_EXHAUSTION_MESSAGE,
+  creditExhaustionText,
+  creditRefusalKindFromText,
+  creditRefusalStatus,
   presentFailure,
   isCreditExhaustion,
   tryParseJson,
+  type CreditRefusalKind,
 } from "../lib/format";
+import { subscriptionCapacityWaitText } from "../lib/subscription-failure-text";
 import { mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 import { invokedTool } from "./invoked-tool";
 import { presentTurnFailureText } from "./compaction-copy";
@@ -53,6 +62,7 @@ import type {
   GoalItem,
   HumanInputAnswerSummary,
   HumanInputItem,
+  AutomationRunPresentation,
   MachineInputBatchItem,
   MachineInputMember,
   MemoryItem,
@@ -73,6 +83,8 @@ import type {
 } from "./types";
 import { type OpenGeniText } from "../messages/runtime";
 
+/** Folders a reduced-save notice lists by path; a longer list names kinds. */
+const SAVED_WITHOUT_FOLDERS_SHOWN = 20;
 export { toolDisplayName, mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 
 /** Message identity only: queue placement needs the surrounding turn history. */
@@ -90,7 +102,7 @@ export function isTimelineUserQuestion(event: SessionEvent): boolean {
    sequence) into renderable items: chat messages with accumulated streaming
    deltas, reasoning summaries, tool calls matched to their outputs, sandbox
    operations with command output, spawned-worker status (the manager's
-   `session_create` / `session_send_message` orchestration calls), goal
+   `session_create` / `session_queue_message` orchestration calls), goal
    markers, status changes, and turn failures.
 
    It is a pure function — same events in, same items out — so it can be
@@ -99,7 +111,9 @@ export function isTimelineUserQuestion(event: SessionEvent): boolean {
 
 /** Tool leaves on the first-party Opengeni MCP server that operate on sessions. */
 const WORKER_SPAWN_TOOL = "session_create";
-const WORKER_MESSAGE_TOOL = "session_send_message";
+const WORKER_MESSAGE_TOOL = "session_queue_message";
+/** The same tool's earlier name, still in older sessions' history. */
+const RETIRED_WORKER_MESSAGE_TOOL = "session_send_message";
 const WORKER_FAILURE_CODE_MAX_LENGTH = 128;
 const WORKER_FAILURE_MESSAGE_MAX_UTF8_BYTES = 1_024;
 type PendingWaitOutcome = { id: string; reason: string; occurredAt: string };
@@ -175,6 +189,7 @@ function timelineAnnotationToolOutputText(output: unknown): string | null {
 
 export type BuildTimelineOptions = {
   partialStart?: boolean;
+  showPurchasePrompts?: boolean;
   /**
    * Turns whose steps are not all loaded, keyed by turn id. Each becomes a
    * `turn-steps` item placed at the turn's start (its `turn.started`, or its
@@ -247,9 +262,16 @@ export function buildTimeline(
   // Messages drawn from streamed text that no completion has settled yet. A
   // Steer that cuts the answer short leaves its unfinished text here.
   const unsettledStreamedMessages = new Set<AgentMessageItem>();
-  // Steer bubbles drawn while the current turn still ran. The turn's answer
-  // was written before them, so a handover keeps that answer above them.
-  let steerBubblesAwaitingHandover: UserMessageItem[] = [];
+  // Steer bubbles drawn while a turn still ran, with that turn. The turn's
+  // answer was written before them, so its handover keeps that answer above
+  // them. A Steer accepted while no turn ran starts its own turn: everything
+  // after it was written after it, so it waits for no handover.
+  let steerBubblesAwaitingHandover: Array<{ bubble: UserMessageItem; turnId: string }> = [];
+  // The turn running at this point of the history. A bounded replay can begin
+  // inside a turn, so that turn's own activity also counts as running, unless
+  // its end is already in view (late receipts follow some ends).
+  let runningTurnId: string | null = null;
+  const endedTurnIds = new Set<string>();
   const humanInputRequests = humanInputRequestsById(events);
   const humanInputToolCallIds = new Set(
     [...humanInputRequests.values()]
@@ -271,6 +293,9 @@ export function buildTimeline(
   // (a recheck, a new message, a pause) ends them.
   let openAdmissionBlocks: SessionStatusItem[] = [];
   const presentationFailures = new Map<string | null, SessionStatusItem[]>();
+  // Failure notices of turns that failed before any work, by turn. A Retry
+  // turns them into quiet "retried" steps, like a failed attempt with work.
+  const noWorkFailureNotices = new Map<string, NoticeItem[]>();
   let presentationTurnId: string | null = null;
   const rememberPresentationWait = (
     item: NoticeItem | SessionStatusItem,
@@ -289,9 +314,77 @@ export function buildTimeline(
     for (const item of presentationWaits.get(key) ?? []) item.resolvedAt = event.occurredAt;
     presentationWaits.delete(key);
   };
-  // Open approval waits by the approval ids they ask about, so the person's
-  // answer is on the wait the moment it is recorded, before work resumes.
-  const approvalWaitsById = new Map<string, { notice: NoticeItem; turnId: string | null }>();
+  // An approval wait whose every action has an answer is over. The rest of
+  // the turn's waits end with it only once none of them still asks about an
+  // action without an answer: a newer wait can ask more than this one did.
+  const resolveAnsweredApprovalWait = (
+    event: SessionEvent,
+    notice: NoticeItem,
+    turnId: string | null,
+  ) => {
+    if (event.duplicateOfEventId || (event.turnAssociation && event.turnAssociation !== "current"))
+      return;
+    notice.resolvedAt = event.occurredAt;
+    const key = turnId ?? presentationTurnId;
+    const rest = (presentationWaits.get(key) ?? []).filter((wait) => wait !== notice);
+    const stillAsking = rest.some(
+      (wait) =>
+        wait.kind === "notice" &&
+        !wait.resolvedAt &&
+        wait.approvalActions?.some((action) => action.decision === undefined),
+    );
+    if (stillAsking) presentationWaits.set(key, rest);
+    else resolvePresentationWait(event, key);
+  };
+  // A turn that ends while it waits for approval ends that wait unanswered.
+  const endApprovalWaits = (event: SessionEvent, turnId: string | null) => {
+    if (event.duplicateOfEventId || (event.turnAssociation && event.turnAssociation !== "current"))
+      return;
+    const key = turnId ?? presentationTurnId;
+    const waits = presentationWaits.get(key);
+    if (!waits) return;
+    const rest = waits.filter((wait) => {
+      if (wait.kind !== "notice" || !wait.approval) return true;
+      wait.resolvedAt ??= event.occurredAt;
+      return false;
+    });
+    if (rest.length > 0) presentationWaits.set(key, rest);
+    else presentationWaits.delete(key);
+  };
+  // An approval is one question: its id, asked in one turn (call ids repeat
+  // across turns), in one MCP question round (a server can ask again about
+  // the same call). The server keys its answers the same way.
+  const approvalKey = (turnId: string | null, id: string, round: number | undefined) =>
+    `${turnId ?? ""}\u0000${id}\u0000${round ?? ""}`;
+  // Open approval waits by the question they ask, so the person's answer is
+  // on the wait the moment it is recorded, before work resumes. A restarted
+  // worker can ask the same question again before it is answered: a question
+  // names every wait still open when it was asked again, oldest first, and an
+  // answer is on all of them.
+  const approvalWaitsByKey = new Map<
+    string,
+    Array<{ notice: NoticeItem; turnId: string | null }>
+  >();
+  // Every recorded answer by question. A worker can ask a question again after
+  // it was answered but before the answer was applied; the answer is known
+  // then, and no new decision will be recorded.
+  const approvalDecisions = new Map<
+    string,
+    NonNullable<NonNullable<NoticeItem["approvalActions"]>[number]["decision"]>
+  >();
+  // Each turn's latest approval wait, for a decision that names none of its
+  // actions, with the one approval id an older request may carry instead.
+  const latestApprovalWaitByTurn = new Map<
+    string | null,
+    { notice: NoticeItem; approvalId: string }
+  >();
+  // How each approval was first worded: a later wait that asks again about
+  // the ones still open may carry no display of its own, or other words, and
+  // history keeps the question the person first saw.
+  const approvalWordingById = new Map<
+    string,
+    Pick<NonNullable<NoticeItem["approvalActions"]>[number], "title" | "facts">
+  >();
   // Live model-capacity waits. Later lifecycle evidence that the turn is no
   // longer blocked (resume, a non-waiting status, its settlement) resolves
   // them, so a recovered wait never lingers as a warning.
@@ -380,6 +473,7 @@ export function buildTimeline(
         outcome,
         blockedReason,
         detail: undefined,
+        subject: undefined,
         occurredAt: startedAt,
       } satisfies Partial<StartupPhaseItem>);
       startupPhases.set(key, [prior, startupAttemptId, startupRecoveryRevision]);
@@ -409,7 +503,7 @@ export function buildTimeline(
   ): void => {
     const item = startupPhases.get(`${startupTurnId}:${phase}`)?.[0];
     if (item?.status !== "failed") return;
-    const detail = failureMessage(t, payload)?.trim();
+    const detail = presentFailure(t, payload, options.showPurchasePrompts).reason?.trim();
     if (detail) item.detail = detail;
   };
 
@@ -523,6 +617,35 @@ export function buildTimeline(
       presentationTurnId = turnId;
     }
     if (
+      turnId &&
+      !event.duplicateOfEventId &&
+      (!event.turnAssociation || event.turnAssociation === "current")
+    ) {
+      if (event.type === "turn.started") {
+        runningTurnId = turnId;
+        endedTurnIds.delete(turnId);
+        // Only one turn runs at a time: a Steer drawn during another turn
+        // can no longer be handed over by it.
+        steerBubblesAwaitingHandover = steerBubblesAwaitingHandover.filter(
+          (awaiting) => awaiting.turnId === turnId,
+        );
+      } else if (
+        event.type === "turn.completed" ||
+        event.type === "turn.failed" ||
+        event.type === "turn.cancelled" ||
+        event.type === "turn.superseded"
+      ) {
+        endedTurnIds.add(turnId);
+        if (runningTurnId === turnId) runningTurnId = null;
+      } else if (
+        runningTurnId === null &&
+        isAgentActivityEvent(event.type) &&
+        !endedTurnIds.has(turnId)
+      ) {
+        runningTurnId = turnId;
+      }
+    }
+    if (
       openWaitNotice &&
       (event.type === "user.message" ||
         event.type === "system.update.delivered" ||
@@ -603,6 +726,11 @@ export function buildTimeline(
         blockedReason,
       );
       recordStartupFailureDetail(setupPhase, payload);
+      const rigName = setupPhase === "rig" ? stringValue(payload.rigName)?.trim() : undefined;
+      if (rigName) {
+        const rigItem = startupPhases.get(`${startupTurnId}:rig`)?.[0];
+        if (rigItem) rigItem.subject = rigName;
+      }
       continue;
     }
 
@@ -668,8 +796,11 @@ export function buildTimeline(
           occurredAt: event.occurredAt,
         };
         items.push(userMessage);
-        if (payload.delivery === "steer" || payload.routing === "accepted_for_steering") {
-          steerBubblesAwaitingHandover.push(userMessage);
+        if (
+          runningTurnId !== null &&
+          (payload.delivery === "steer" || payload.routing === "accepted_for_steering")
+        ) {
+          steerBubblesAwaitingHandover.push({ bubble: userMessage, turnId: runningTurnId });
         }
         break;
       }
@@ -950,7 +1081,8 @@ export function buildTimeline(
         const workerArgs = invoked ? invoked.arguments : args;
         if (
           toolMatchesLeaf(workerName, WORKER_SPAWN_TOOL) ||
-          toolMatchesLeaf(workerName, WORKER_MESSAGE_TOOL)
+          toolMatchesLeaf(workerName, WORKER_MESSAGE_TOOL) ||
+          toolMatchesLeaf(workerName, RETIRED_WORKER_MESSAGE_TOOL)
         ) {
           const spawn = toolMatchesLeaf(workerName, WORKER_SPAWN_TOOL);
           const title = spawn ? workerTitle(workerArgs) : null;
@@ -1208,7 +1340,7 @@ export function buildTimeline(
         if (existing && status !== "running") {
           existing.status = status;
           if (origin) existing.origin = origin;
-          const message = failureMessage(t, payload);
+          const message = presentFailure(t, payload, options.showPurchasePrompts).reason;
           if (message) {
             existing.output = existing.output ? `${existing.output}\n${message}` : message;
           }
@@ -1222,7 +1354,7 @@ export function buildTimeline(
             turnId,
             name,
             command: typeof payload.command === "string" ? payload.command : null,
-            output: failureMessage(t, payload) ?? "",
+            output: presentFailure(t, payload, options.showPurchasePrompts).reason ?? "",
             origin,
             status,
             occurredAt: event.occurredAt,
@@ -1289,6 +1421,7 @@ export function buildTimeline(
           break;
         }
         const blocked = status === "requires_action" && payload.code === "admission_blocked";
+        const archived = sessionStatusChangeIsArchive(payload);
         if (!blocked && openAdmissionBlocks.length > 0) {
           for (const open of openAdmissionBlocks) open.resolvedAt = event.occurredAt;
           openAdmissionBlocks = [];
@@ -1308,7 +1441,8 @@ export function buildTimeline(
         if (
           previous?.status === status &&
           !previous.resolvedAt &&
-          Boolean(previous.blocked) === blocked
+          Boolean(previous.blocked) === blocked &&
+          Boolean(previous.archived) === archived
         ) {
           break;
         }
@@ -1318,12 +1452,27 @@ export function buildTimeline(
           status,
           occurredAt: event.occurredAt,
           ...(blocked ? { blocked: true as const } : {}),
+          ...(archived ? { archived: true as const } : {}),
         };
         if (blocked) {
           openAdmissionBlocks.push(item);
           items.push(item);
         } else if (status === "requires_action") rememberPresentationWait(item, turnId);
         else {
+          // A turn's own failure already settles its work row as failed, and
+          // the reason is shown in one place (see `presentedFailureEventIds`).
+          // The status change that follows it is the same fact again, and a
+          // Retry that reopens the turn continues that same work row, so it
+          // gets neither a "failed" divider nor a "work resumed" one.
+          if (
+            status === "failed" &&
+            // A pre-claim status without a turn has no other row to stand on.
+            turnFailedInTimeline(
+              items,
+              payload.code === "pre_claim_failure" ? turnId : (turnId ?? presentationTurnId),
+            )
+          )
+            break;
           items.push(item);
           if (status === "failed") {
             const key = turnId ?? presentationTurnId;
@@ -1344,6 +1493,83 @@ export function buildTimeline(
             text: payload.text,
             occurredAt: event.occurredAt,
           });
+        else if (payload.mode === "checkpoint" && typeof payload.capturedAt === "string") {
+          const capturedAt = new Date(payload.capturedAt);
+          if (!Number.isNaN(capturedAt.getTime()))
+            items.push({
+              kind: "notice",
+              id: event.id,
+              tone: "input",
+              text: t("timeline.projection.restoredFromOlderSave", {
+                time: capturedAt.toLocaleString(t.locale, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                }),
+              }),
+              occurredAt: event.occurredAt,
+            });
+        }
+        break;
+      }
+
+      case "sandbox.box.terminated": {
+        // Most shutdowns save the workspace and say nothing. Only a shutdown
+        // that could not save it, or saved it without rebuildable folders,
+        // is worth telling the person.
+        if (payload.drainReason === "group_end") {
+          // Deleted with nothing saved, because every chat of it was archived.
+          items.push({
+            kind: "notice",
+            id: event.id,
+            tone: "input",
+            text: t("timeline.projection.sandboxDeletedWhileArchived"),
+            occurredAt: event.occurredAt,
+          });
+        } else if (payload.captureAbandoned === true) {
+          const unsavedSince =
+            typeof payload.unsavedSince === "string" ? new Date(payload.unsavedSince) : null;
+          items.push({
+            kind: "notice",
+            id: event.id,
+            tone: "input",
+            text:
+              unsavedSince && !Number.isNaN(unsavedSince.getTime())
+                ? t("timeline.projection.filesChangedAfterCouldNotBeSaved", {
+                    time: unsavedSince.toLocaleString(t.locale, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }),
+                  })
+                : t("timeline.projection.filesCouldNotBeSaved"),
+            occurredAt: event.occurredAt,
+          });
+        } else if (
+          payload.persisted === true &&
+          Array.isArray(payload.omittedPaths) &&
+          payload.omittedPaths.length > 0
+        ) {
+          const paths = payload.omittedPaths.filter(
+            (path): path is string => typeof path === "string" && path.length > 0,
+          );
+          if (paths.length > 0)
+            items.push({
+              kind: "notice",
+              id: event.id,
+              tone: "input",
+              // A long list would bury the notice: past a few folders, name
+              // each kind once (node_modules, .venv, ...), a short list by
+              // construction.
+              text: t("timeline.projection.savedWithoutRebuildableFolders", {
+                folders:
+                  paths.length > SAVED_WITHOUT_FOLDERS_SHOWN
+                    ? [...new Set(paths.map((path) => path.slice(path.lastIndexOf("/") + 1)))]
+                        .slice(0, SAVED_WITHOUT_FOLDERS_SHOWN)
+                        .join(", ")
+                    : paths.join(", "),
+              }),
+              occurredAt: event.occurredAt,
+            });
+        }
         break;
       }
 
@@ -1394,25 +1620,74 @@ export function buildTimeline(
 
       case "session.requiresAction": {
         finalizeOpen(turnId, "complete", event.occurredAt);
+        const askedIn = turnId ?? presentationTurnId;
+        const rounds = approvalRoundsOf(payload);
+        const decidedAlready = (id: string) =>
+          approvalDecisions.get(approvalKey(askedIn, id, rounds.get(id)));
         // The calls named here have not run: they wait for the person.
         for (const callId of approvalCallIds(payload)) {
           const call = callsById.get(callId);
-          if (call?.kind === "tool-call" && call.status === "complete" && call.output == null) {
+          if (
+            call?.kind === "tool-call" &&
+            call.status === "complete" &&
+            call.output == null &&
+            !decidedAlready(callId)
+          ) {
             call.awaitingApproval = true;
           }
         }
-        const approvalActions = approvalActionsOf(payload);
+        const approvalActions = approvalActionsOf(payload).map((action) => {
+          const earlier = approvalWordingById.get(action.id);
+          if (earlier) {
+            const { facts: _later, ...rest } = action;
+            return { ...rest, ...earlier };
+          }
+          const worded = { ...action, title: action.title ?? null };
+          if (worded.title)
+            approvalWordingById.set(action.id, {
+              title: worded.title,
+              ...(action.facts ? { facts: action.facts } : {}),
+            });
+          return worded;
+        });
         const notice: NoticeItem = {
           kind: "notice",
           id: event.id,
           tone: "waiting",
           text: t("timeline.projection.approvalNeededTheTurnIs"),
           approval: true,
+          ...(askedIn ? { approvalTurnId: askedIn } : {}),
           ...(approvalActions.length > 0 ? { approvalActions } : {}),
           occurredAt: event.occurredAt,
         };
-        for (const action of approvalActions) approvalWaitsById.set(action.id, { notice, turnId });
-        rememberPresentationWait(notice, turnId);
+        for (const action of approvalActions) {
+          const known = decidedAlready(action.id);
+          if (known) {
+            action.decision = known;
+            continue;
+          }
+          // A wait that had already ended is a separate ask, not this one again.
+          const key = approvalKey(askedIn, action.id, rounds.get(action.id));
+          const waits = (approvalWaitsByKey.get(key) ?? []).filter(
+            (wait) => !wait.notice.resolvedAt,
+          );
+          waits.push({ notice, turnId });
+          approvalWaitsByKey.set(key, waits);
+        }
+        latestApprovalWaitByTurn.set(askedIn, {
+          notice,
+          approvalId: stringValue(payload.approvalId),
+        });
+        if (
+          approvalActions.length > 0 &&
+          approvalActions.every((action) => action.decision !== undefined)
+        ) {
+          // Everything it asks was already answered: it is history at once.
+          notice.resolvedAt = event.occurredAt;
+          items.push(notice);
+        } else {
+          rememberPresentationWait(notice, turnId);
+        }
         break;
       }
 
@@ -1428,6 +1703,22 @@ export function buildTimeline(
           payload.decision === "reject" &&
           (payload.refusal !== undefined || event.clientEventId?.startsWith("system:") === true);
         const decision = automatic ? "automatic_reject" : payload.decision;
+        const round =
+          typeof payload.elicitationRound === "number" ? payload.elicitationRound : undefined;
+        let key = approvalKey(turnId ?? presentationTurnId, approvalId, round);
+        if (!approvalWaitsByKey.has(key) && (turnId === null || round === undefined)) {
+          // An older decision can lack its turn or its MCP question round: it
+          // answers the latest open question with its id that matches what it
+          // does carry.
+          for (const asked of approvalWaitsByKey.keys()) {
+            const [askedTurn, askedId, askedRound] = asked.split("\u0000");
+            if (askedId !== approvalId) continue;
+            if (turnId !== null && askedTurn !== turnId) continue;
+            if (round !== undefined && askedRound !== String(round)) continue;
+            key = asked;
+          }
+        }
+        approvalDecisions.set(key, decision);
         // The call it names stops waiting too: an approved call runs now, a
         // rejected one never will.
         const call = callsById.get(approvalId);
@@ -1436,13 +1727,28 @@ export function buildTimeline(
           if (decision === "approve") call.status = "running";
           else call.approvalRejected = automatic ? "automatic" : "person";
         }
-        const open = approvalWaitsById.get(approvalId);
-        if (!open) break;
-        approvalWaitsById.delete(approvalId);
-        const action = open.notice.approvalActions?.find((each) => each.id === approvalId);
-        if (action) action.decision = decision;
-        if (open.notice.approvalActions?.every((each) => each.decision !== undefined)) {
-          resolvePresentationWait(event, turnId ?? open.turnId);
+        const waits = approvalWaitsByKey.get(key);
+        if (!waits) {
+          // An older request lists no actions: a decision for its turn answers
+          // it, unless the request named another approval. Another turn's
+          // decision never does.
+          const latest = latestApprovalWaitByTurn.get(turnId ?? presentationTurnId);
+          if (
+            latest &&
+            !latest.notice.approvalActions?.length &&
+            (!latest.approvalId || latest.approvalId === approvalId)
+          ) {
+            latest.notice.unmatchedDecision = automatic ? "automatic" : "person";
+          }
+          break;
+        }
+        approvalWaitsByKey.delete(key);
+        for (const open of waits) {
+          const action = open.notice.approvalActions?.find((each) => each.id === approvalId);
+          if (action) action.decision = decision;
+          if (open.notice.approvalActions?.every((each) => each.decision !== undefined)) {
+            resolveAnsweredApprovalWait(event, open.notice, turnId ?? open.turnId);
+          }
         }
         break;
       }
@@ -1468,6 +1774,9 @@ export function buildTimeline(
 
       case "session.context.compacted": {
         closeStreamingTail();
+        // A checkpoint that trimmed history keeps why its summary failed.
+        const fallback = asRecord(payload.fallback);
+        const providerMessage = compactionProviderMessage(fallback);
         settleOrPushContextCompaction(items, {
           id: event.id,
           turnId,
@@ -1476,7 +1785,8 @@ export function buildTimeline(
           estimatedTokensBefore: numberOrNull(payload.estimatedTokensBefore),
           estimatedTokensAfter: numberOrNull(payload.estimatedTokensAfter),
           skipReason: null,
-          providerRejection: null,
+          providerRejection: compactionProviderRejection(fallback),
+          ...(providerMessage ? { providerMessage } : {}),
           implementation:
             typeof payload.implementation === "string" ? payload.implementation : null,
           occurredAt: event.occurredAt,
@@ -1486,6 +1796,7 @@ export function buildTimeline(
 
       case "session.context.compaction.skipped": {
         closeStreamingTail();
+        const providerMessage = compactionProviderMessage(payload);
         settleOrPushContextCompaction(items, {
           id: event.id,
           turnId,
@@ -1495,6 +1806,7 @@ export function buildTimeline(
           estimatedTokensAfter: null,
           skipReason: typeof payload.reason === "string" ? payload.reason : null,
           providerRejection: compactionProviderRejection(payload),
+          ...(providerMessage ? { providerMessage } : {}),
           implementation:
             typeof payload.implementation === "string" ? payload.implementation : null,
           occurredAt: event.occurredAt,
@@ -1527,6 +1839,10 @@ export function buildTimeline(
               item.resolvedAt = event.occurredAt;
             }
             presentationFailures.delete(turnId);
+            for (const notice of noWorkFailureNotices.get(turnId) ?? []) {
+              notice.retriedAttempt = true;
+            }
+            noWorkFailureNotices.delete(turnId);
           }
         }
         break;
@@ -1581,11 +1897,15 @@ export function buildTimeline(
           providerDomain: stringValue(payload.providerDomain),
           connectionId: typeof payload.connectionId === "string" ? payload.connectionId : null,
           authoritySource: payload.authoritySource === "host" ? "host" : null,
-          reason: authNeededReason(
-            payload.authoritySource === "host" && typeof payload.authorizationUrl === "string"
-              ? (payload.hostReason ?? payload.reason)
-              : payload.reason,
-          ),
+          // The exact account reason beside a legacy-safe reason, when known.
+          reason:
+            payload.accountReason === "account_scope_fixed"
+              ? "account_scope_fixed"
+              : authNeededReason(
+                  payload.authoritySource === "host" && typeof payload.authorizationUrl === "string"
+                    ? (payload.hostReason ?? payload.reason)
+                    : payload.reason,
+                ),
           scopes: stringList(payload.scopes),
           resource: typeof payload.resource === "string" ? payload.resource : null,
           toolName: typeof payload.toolName === "string" ? payload.toolName : null,
@@ -1616,6 +1936,15 @@ export function buildTimeline(
           finalizeOpen(turnId, "complete", event.occurredAt);
           takeAgentResponse(turnId);
           takePendingWaitOutcome(turnId);
+          // Its startup rows (including the expected "compact first" model
+          // preparation stop) are part of that same maintenance. Left behind,
+          // they would form a work row no turn-end ever settles.
+          if (turnId) {
+            for (let index = items.length - 1; index >= 0; index -= 1) {
+              const item = items[index]!;
+              if (item.kind === "startup-phase" && item.turnId === turnId) items.splice(index, 1);
+            }
+          }
           break;
         }
         // Credit exhaustion arrives as a NOMINALLY completed turn (`detail:
@@ -1648,12 +1977,13 @@ export function buildTimeline(
           finalizeOpen(turnId, "complete", event.occurredAt);
           takeAgentResponse(turnId);
           takePendingWaitOutcome(turnId);
-          items.push(turnEndItem(event, "failed", CREDIT_EXHAUSTION_MESSAGE(t)));
+          const creditText = creditExhaustionPayloadText(t, payload, options.showPurchasePrompts);
+          items.push(turnEndItem(event, "failed", creditText));
           items.push({
             kind: "notice",
             id: event.id,
             tone: "failed",
-            text: CREDIT_EXHAUSTION_MESSAGE(t),
+            text: creditText,
             occurredAt: event.occurredAt,
           });
           break;
@@ -1748,19 +2078,23 @@ export function buildTimeline(
 
       case "turn.failed": {
         steerBubblesAwaitingHandover = [];
+        endApprovalWaits(event, turnId);
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
-        // Credit death can hide behind fields `failureMessage` doesn't read
+        // Credit death can hide behind fields `presentFailure` doesn't read
         // (detail/segmentLimit), so classify the whole payload before falling
         // back to the generic error/message extraction.
         const allowance = parseAllowanceExhaustedRefusal(payload);
         const creditExhausted = !allowance && isCreditExhaustionPayload(payload);
-        const presented = allowance || creditExhausted ? null : presentFailure(t, payload);
+        const presented =
+          allowance || creditExhausted
+            ? null
+            : presentFailure(t, payload, options.showPurchasePrompts);
         const failureText = allowance
           ? ALLOWANCE_TURN_END_TEXT(t)
           : creditExhausted
-            ? CREDIT_EXHAUSTION_MESSAGE(t)
+            ? creditExhaustionPayloadText(t, payload, options.showPurchasePrompts)
             : (presented?.reason ?? null);
         // The TURN failed — the in-flight items did not. Chip doctrine: red is
         // spent once, on the turn-level outcome. Items caught mid-flight read
@@ -1784,7 +2118,17 @@ export function buildTimeline(
                   : t("timeline.projection.theTurnStoppedUnexpectedly")
                 : null,
             );
-        items.push(turnEndItem(event, "failed", failure?.summary ?? failureText, failure?.detail));
+        const end = turnEndItem(event, "failed", failure?.summary ?? failureText, failure?.detail);
+        items.push(end);
+        // A "failed" status recorded just before this event repeats it.
+        {
+          const key = turnId ?? presentationTurnId;
+          for (const status of presentationFailures.get(key) ?? []) {
+            const index = items.indexOf(status);
+            if (index >= 0 && !status.resolvedAt) items.splice(index, 1);
+          }
+          presentationFailures.delete(key);
+        }
         // The turn's own failed compaction landmark is the one place that
         // shows a compaction failure's recorded text: it receives it, and no
         // separate notice repeats it.
@@ -1813,8 +2157,9 @@ export function buildTimeline(
         }
         if (allowance) {
           allowanceNotice(event, turnId);
+          end.ownRow = "usage-limit";
         } else if (!hadActivity && !landmark) {
-          items.push({
+          const notice: NoticeItem = {
             kind: "notice",
             id: event.id,
             tone: "failed",
@@ -1823,8 +2168,12 @@ export function buildTimeline(
               ? { details: { label: t("timeline.projection.details"), value: failure.detail } }
               : {}),
             occurredAt: event.occurredAt,
-          });
-        }
+          };
+          items.push(notice);
+          end.ownRow = "notice";
+          if (turnId !== null)
+            noWorkFailureNotices.set(turnId, [...(noWorkFailureNotices.get(turnId) ?? []), notice]);
+        } else if (landmark) end.ownRow = "landmark";
         break;
       }
 
@@ -1839,6 +2188,9 @@ export function buildTimeline(
         if (event.type === "turn.cancelled" && turnId && !prescan.startedTurnIds.has(turnId)) {
           break;
         }
+        // Cancelled or replaced (a Steer while it waited): its approvals were
+        // never answered for it.
+        endApprovalWaits(event, turnId);
         // The turn handed over to a Steer at a safe boundary: its next model
         // step, right after a context compaction, or while it only waited (an
         // approval, a question or capacity; those supersessions name their
@@ -1865,10 +2217,13 @@ export function buildTimeline(
           // while this request still streamed: a late completion must not
           // carry finished text below it either.
           const cutOffText = stringValue(payload.cutOffText);
+          // Only the Steers drawn while this turn ran; a history without a
+          // turn id cannot tell, so it keeps every waiting Steer.
+          const handoverBubbles = steerBubblesAwaitingHandover
+            .filter((awaiting) => turnId === null || awaiting.turnId === turnId)
+            .map((awaiting) => awaiting.bubble);
           const steerBoundary = Math.min(
-            ...steerBubblesAwaitingHandover
-              .map((bubble) => items.indexOf(bubble))
-              .filter((index) => index >= 0),
+            ...handoverBubbles.map((bubble) => items.indexOf(bubble)).filter((index) => index >= 0),
             items.length,
           );
           const isTurnMessage = (item: TimelineItem): item is AgentMessageItem =>
@@ -1908,8 +2263,8 @@ export function buildTimeline(
               items.splice(index, 1);
               unsettledStreamedMessages.delete(item);
             }
-            if (steerBubblesAwaitingHandover.length > 0) {
-              const bubbleIndexes = steerBubblesAwaitingHandover
+            if (handoverBubbles.length > 0) {
+              const bubbleIndexes = handoverBubbles
                 .map((bubble) => items.indexOf(bubble))
                 .filter((index) => index >= 0);
               if (bubbleIndexes.length > 0) insertAt = Math.min(...bubbleIndexes);
@@ -2052,7 +2407,10 @@ export function buildTimeline(
     }
   }
   if (pendingTurnSteps) items.push(pendingTurnSteps);
-  markRepeatedMachineRequests(items);
+  markRepeatedCapabilityRequests(items);
+  markRepeatedAccessRequests(items);
+  markFinishedAuthCards(items);
+  dropRepeatedAccessRequests(items);
 
   const sourceEventsById = new Map(events.map((event) => [event.id, event]));
   for (const item of items) {
@@ -2066,9 +2424,132 @@ export function buildTimeline(
     ];
     if (item.kind === "agent-message") {
       item.text = stripOpaqueCitationTokens(item.text);
+    } else if (item.kind === "worker-completion") {
+      // A worker's final answer, shown in the manager's chat.
+      item.text = stripOpaqueCitationTokens(item.text);
+      if (item.evidence) item.evidence = stripOpaqueCitationTokens(item.evidence);
     }
   }
-  return items;
+  return withoutQuietReplies(items);
+}
+
+/** What a quiet automation run may hold and still leave the chat. */
+const QUIET_RUN_ITEM_KINDS: ReadonlySet<TimelineItem["kind"]> = new Set([
+  "agent-message",
+  "reasoning",
+  "tool-call",
+  "worker",
+  "sandbox",
+  "startup-phase",
+  "machine-input-batch",
+  "context-compaction",
+  "memory",
+  "knowledge",
+  "turn-end",
+  "turn-steps",
+]);
+
+/**
+ * A final answer of exactly `NO_REPLY` means "nothing for the person here",
+ * so the token itself is never drawn (nor its first letters while it
+ * streams). An automation run that settles with it leaves the chat
+ * entirely: its line saying what happened, its work and its answer. A run
+ * that holds anything for the reader (a question, a connect card, a failure)
+ * stays, without the token.
+ */
+function withoutQuietReplies(items: TimelineItem[]): TimelineItem[] {
+  const answers = new Map<string, AgentMessageItem>();
+  const automationTurns = new Set<string>();
+  const loudTurns = new Set<string>();
+  for (const item of items) {
+    const turnId = "turnId" in item ? item.turnId : null;
+    if (!turnId) continue;
+    if (item.kind === "agent-message" && item.phase !== "commentary") answers.set(turnId, item);
+    if (
+      item.kind === "machine-input-batch" &&
+      item.members.length > 0 &&
+      item.members.every((member) => member.kind === "scheduled_occurrence")
+    ) {
+      automationTurns.add(turnId);
+    }
+    if (
+      !QUIET_RUN_ITEM_KINDS.has(item.kind) ||
+      (item.kind === "turn-end" && item.outcome !== "complete")
+    ) {
+      loudTurns.add(turnId);
+    }
+  }
+  const hiddenAnswers = new Set<AgentMessageItem>();
+  const quietTurns = new Set<string>();
+  for (const [turnId, answer] of answers) {
+    if (answer.streaming ? mayBecomeNoReplyText(answer.text) : isNoReplyText(answer.text)) {
+      hiddenAnswers.add(answer);
+      if (!answer.streaming && automationTurns.has(turnId) && !loudTurns.has(turnId)) {
+        quietTurns.add(turnId);
+      }
+    }
+  }
+  if (hiddenAnswers.size === 0) return items;
+  return items.filter((item) => {
+    if (item.kind === "agent-message" && hiddenAnswers.has(item)) return false;
+    const turnId = "turnId" in item ? item.turnId : null;
+    return !(turnId && quietTurns.has(turnId));
+  });
+}
+
+function automationRunTurnIds(items: readonly TimelineItem[]): Set<string> {
+  const turns = new Set<string>();
+  for (const item of items) {
+    if (
+      item.kind === "machine-input-batch" &&
+      item.turnId &&
+      item.members.length > 0 &&
+      item.members.every((member) => member.kind === "scheduled_occurrence")
+    ) {
+      turns.add(item.turnId);
+    }
+  }
+  return turns;
+}
+
+/**
+ * Automation runs as a person who never sees the agent's work reads them
+ * (`agentSignals: false`): the line saying what happened and the answer,
+ * plus anything that waits on them (a question, an approval, a connect
+ * card). Steps, narration, working rows and plain failures stay out; the
+ * line appears only once there is something under it, so a run that is
+ * still working or ends with nothing for the person never shows.
+ */
+export function automationRunOutcomesOnly(items: TimelineItem[]): TimelineItem[] {
+  const runs = automationRunTurnIds(items);
+  if (runs.size === 0) return items;
+  const runOf = (item: TimelineItem): string | null => {
+    const turnId = "turnId" in item ? item.turnId : null;
+    return turnId && runs.has(turnId) ? turnId : null;
+  };
+  const shown = (item: TimelineItem): boolean => {
+    if (item.kind === "machine-input-batch" || item.kind === "turn-end") return false;
+    if (item.kind === "agent-message") return item.phase !== "commentary";
+    return !QUIET_RUN_ITEM_KINDS.has(item.kind);
+  };
+  const runsWithOutcome = new Set<string>();
+  for (const item of items) {
+    const run = runOf(item);
+    if (run && shown(item)) runsWithOutcome.add(run);
+  }
+  return items.flatMap((item): TimelineItem[] => {
+    const run = runOf(item);
+    if (!run || shown(item)) return [item];
+    if (item.kind === "machine-input-batch") return runsWithOutcome.has(run) ? [item] : [];
+    // The run's end stays so the chat knows it finished, as a plain
+    // completion: a failure only an operator can act on draws nothing.
+    if (item.kind === "turn-end") {
+      if (item.outcome !== "failed") return [item];
+      const { failureDetail: _detail, ...end } = item;
+      return [{ ...end, outcome: "complete", failureText: null }];
+    }
+    return [];
+  });
 }
 
 /**
@@ -2321,52 +2802,143 @@ function mergeToolCallRaw(existingValue: unknown, nextValue: unknown): unknown {
   };
 }
 
-const CONNECTED_MACHINE_CARD_ID = "api:connected-machine";
+/**
+ * An agent that is still waiting for a connection often asks for it again, in
+ * the same turn or a later one. Only the newest card for the same request
+ * stays a full card; earlier ones become a short note, so a chat never piles
+ * up copies of the same card. Cards for different connections, Connected
+ * Machine cards that name different machines, and Chrome rather than a machine
+ * are separate requests. A proposed custom setup is never folded. Within one
+ * turn a request shows once: earlier copies there are left out altogether.
+ */
+function markRepeatedCapabilityRequests(items: TimelineItem[]): void {
+  // The turn of each request's latest card or note kept so far.
+  const kept = new Map<string, string | null>();
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    // Cards with inputs stay: two of them can ask for different sites or
+    // instances, and one being filled in must not fold away.
+    if (
+      item.kind !== "auth-needed" ||
+      !item.capability ||
+      item.setupRequest ||
+      item.capability.inputs?.length
+    )
+      continue;
+    const key = `${item.capability.id}:${item.purpose ?? ""}:${item.requestedSandboxId ?? ""}`;
+    if (!kept.has(key)) {
+      kept.set(key, item.turnId);
+    } else if (item.turnId !== null && kept.get(key) === item.turnId) {
+      items.splice(index, 1);
+    } else {
+      item.askedAgainLater = true;
+      kept.set(key, item.turnId);
+    }
+  }
+}
 
 /**
- * An agent that is refused a machine often asks again in later turns. Only the
- * newest Connected Machine card for the same request stays a full card; earlier
- * ones become a short note, so a chat never piles up copies of the same card.
- * Cards that name different machines, or ask for Chrome rather than a machine,
- * are separate requests.
+ * The same connected account asked again for the same additional access
+ * (an OAuth step-up), or null for any other card.
  */
-function markRepeatedMachineRequests(items: TimelineItem[]): void {
+function accessRequestKey(item: TimelineItem): string | null {
+  if (
+    item.kind !== "auth-needed" ||
+    item.reason !== "insufficient_scope" ||
+    !item.connectionId ||
+    item.capability ||
+    item.setupRequest
+  )
+    return null;
+  return `${item.connectionId}\u0000${[...new Set(item.scopes)].sort().join(" ")}`;
+}
+
+/**
+ * An agent that hits the same missing access again (it retried, or a later
+ * message asked for the same action) shows one card: the latest, where the
+ * person is reading and which the finished setup continues from. Earlier
+ * copies of the same ask are hidden.
+ */
+function markRepeatedAccessRequests(items: TimelineItem[]): void {
   const seen = new Set<string>();
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    if (item.kind !== "auth-needed" || item.capability?.id !== CONNECTED_MACHINE_CARD_ID) continue;
-    const key = `${item.purpose ?? ""}:${item.requestedSandboxId ?? ""}`;
+    const key = accessRequestKey(item);
+    if (key === null || item.kind !== "auth-needed") continue;
     if (seen.has(key)) item.askedAgainLater = true;
     else seen.add(key);
   }
 }
 
 /**
- * Codex subscription web search can return private citation handles without
- * the URL annotation table that would make them resolvable. Keep the canonical
- * model-history item untouched, but never expose those unusable handles in the
- * human timeline. Ordinary markdown links and structured URL citations remain.
- *
- * A handle is U+E200, `cite` or `filecite`, U+E202-separated references such
- * as `turn0search3`, then U+E201. It also reaches the timeline without its
- * delimiters (`citeturn0search3turn1view0`, when a model writes it as plain
- * text), cut short, or still streaming at the end of the text.
+ * A card the person finished from: the chat recorded that setup from it
+ * finished (the "capability_setup_completed" input names the card), so the
+ * card says it is done instead of offering its action again after a reload.
+ * A repeated access request finished from any copy is finished.
  */
-export function stripOpaqueCitationTokens(text: string): string {
-  return text
-    .replace(PROVIDER_CITATION_HANDLE, "")
-    .replace(UNFINISHED_PROVIDER_CITATION_HANDLE, "")
-    .replace(PROVIDER_CITATION_DELIMITER, "")
-    .replace(BARE_PROVIDER_CITATION_HANDLE, "");
+function markFinishedAuthCards(items: TimelineItem[]): void {
+  const finishedCards = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "machine-input-batch") continue;
+    for (const member of item.members) {
+      if (member.kind === "capability_setup_completed") finishedCards.add(member.sourceId);
+    }
+  }
+  if (finishedCards.size === 0) return;
+  // Per access request, the position of the last card finished from.
+  const finishedThrough = new Map<string, number>();
+  items.forEach((item, index) => {
+    if (item.kind !== "auth-needed" || !finishedCards.has(item.id)) return;
+    item.setupFinished = true;
+    const key = accessRequestKey(item);
+    if (key !== null) finishedThrough.set(key, index);
+  });
+  // Only copies asked up to the finished one: a later ask means the account
+  // still lacked the access, and that card stays actionable.
+  items.forEach((item, index) => {
+    if (item.kind !== "auth-needed") return;
+    const key = accessRequestKey(item);
+    const through = key === null ? undefined : finishedThrough.get(key);
+    if (through !== undefined && index <= through) item.setupFinished = true;
+  });
 }
 
-const PROVIDER_CITATION_HANDLE =
-  /\s*\u{E200}(?:file)?cite(?:\u{E202}[^\u{E200}-\u{E202}]*)*\u{E201}/gu;
-/** A handle whose end has not streamed in yet, or never will. */
-const UNFINISHED_PROVIDER_CITATION_HANDLE = /\s*\u{E200}[^\u{E201}\s]*$/u;
-const PROVIDER_CITATION_DELIMITER = /[\u{E200}-\u{E202}]/gu;
-/** `cite` or `filecite` glued to one or more references, which no prose writes. */
-const BARE_PROVIDER_CITATION_HANDLE = /[ \t]*(?:file)?cite(?:turn\d+[a-z_]+\d+)+/gu;
+/**
+ * Earlier copies of a repeated access request leave the timeline, so no
+ * renderer (the stock row or a host's) shows them and they don't hold an
+ * older turn open.
+ */
+function dropRepeatedAccessRequests(items: TimelineItem[]): void {
+  let kept = 0;
+  for (const item of items) {
+    if (item.kind === "auth-needed" && item.askedAgainLater && accessRequestKey(item) !== null)
+      continue;
+    items[kept++] = item;
+  }
+  items.length = kept;
+}
+
+/**
+ * Model-authored text as a person reads it in the timeline. Web-search
+ * citation handles that name no openable page are removed
+ * (`withoutProviderCitationHandles`); ordinary markdown links and structured
+ * URL citations remain. The canonical model-history item stays untouched.
+ *
+ * Claude's web-search citation tags (a `cite` tag with an `index="N-M"`
+ * attribute) become their quoted text. The Claude transport already links them to their
+ * search results where it can; any tag left over, for example in an answer
+ * stored before that, would otherwise show as raw markup. Code keeps them.
+ *
+ * Displayed links omit UTM tracking as well as the hosted-search query on
+ * recognized provider links. This is shared by web/native rendering and copy;
+ * stored history keeps the links as the model wrote them.
+ */
+export function stripOpaqueCitationTokens(text: string): string {
+  return withoutProviderTrackingInText(
+    rewriteClaudeCiteTags(withoutProviderCitationHandles(text)),
+    "all-utm",
+  );
+}
 
 /**
  * The turn summary's short outcome for a usage ceiling. The adjacent notice row
@@ -2374,6 +2946,19 @@ const BARE_PROVIDER_CITATION_HANDLE = /[ \t]*(?:file)?cite(?:turn\d+[a-z_]+\d+)+
  * the summary line stays a neutral fact instead of repeating remedy prose.
  */
 const ALLOWANCE_TURN_END_TEXT = (t: OpenGeniText) => t("timeline.projection.usageLimitReached");
+
+/** The credit-stop sentence for a turn-end payload (own key, API use, or none). */
+function creditExhaustionPayloadText(
+  t: OpenGeniText,
+  payload: Record<string, unknown>,
+  showPurchasePrompts = true,
+): string {
+  const error = typeof payload.error === "string" ? payload.error : null;
+  const detail = typeof payload.detail === "string" ? payload.detail : null;
+  return showPurchasePrompts
+    ? creditExhaustionText(t, error, detail)
+    : creditRefusalStatus(t, creditRefusalKindFromText(error, detail));
+}
 
 /** The turn-end payload shape, as `isCreditExhaustion` wants it. */
 function isCreditExhaustionPayload(payload: Record<string, unknown>): boolean {
@@ -2392,6 +2977,26 @@ function isCreditExhaustionPayload(payload: Record<string, unknown>): boolean {
  * settles any other way (someone topped up and kept working) clears it.
  */
 export function creditExhaustedFromEvents(events: SessionEvent[]): boolean {
+  const payload = lastTurnEndPayload(events);
+  return payload ? isCreditExhaustionPayload(payload) : false;
+}
+
+/**
+ * The one-fix refusal (own-key fee or API use) the session's most recent turn
+ * ended on, or null. Read from the same LAST turn-end as
+ * `creditExhaustedFromEvents`, so a stop between model calls (a completed,
+ * budget-exhausted turn) names its fix too, and an older failure never does.
+ */
+export function creditRefusalFromEvents(events: SessionEvent[]): CreditRefusalKind | null {
+  const payload = lastTurnEndPayload(events);
+  if (!payload || !isCreditExhaustionPayload(payload)) return null;
+  return creditRefusalKindFromText(
+    typeof payload.error === "string" ? payload.error : null,
+    typeof payload.detail === "string" ? payload.detail : null,
+  );
+}
+
+function lastTurnEndPayload(events: SessionEvent[]): Record<string, unknown> | null {
   const ordered = [...events].sort((a, b) => a.sequence - b.sequence);
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
     const event = ordered[index];
@@ -2402,9 +3007,9 @@ export function creditExhaustedFromEvents(events: SessionEvent[]): boolean {
     ) {
       continue;
     }
-    return isCreditExhaustionPayload(asRecord(event.payload));
+    return asRecord(event.payload);
   }
-  return false;
+  return null;
 }
 
 /** The latest session status carried in the event log, if any. */
@@ -2420,6 +3025,184 @@ export function sessionStatusFromEvents(events: SessionEvent[]): SessionStatus |
     }
   }
   return null;
+}
+
+/**
+ * A span in which the session's work was paused: by Pause of the chat, of
+ * an ancestor, or of the workspace. An open span (no `endedAt`) is a pause
+ * still in force.
+ */
+export type TimelinePauseSpan = { startedAt: string; endedAt?: string };
+
+/**
+ * The host's live view of the session's Pause, from its effective control.
+ * `since` is when the pause in force began, when known. `resumedAt` is when
+ * the host saw the pause end, for a resume whose events have not arrived.
+ */
+export type TimelineLivePause = {
+  paused: boolean;
+  since?: string | null | undefined;
+  resumedAt?: string | null | undefined;
+};
+
+/** Interruption reasons that park a turn for Resume rather than end it. */
+const PAUSE_INTERRUPTION_REASONS: ReadonlySet<unknown> = new Set([
+  "session_pause",
+  "workspace_pause",
+]);
+
+type LivePauseBlocker = { changedAt?: string | null | undefined };
+
+/**
+ * The live pause from an effective session control; undefined when it is
+ * unknown. A pause in force since several blockers took hold began with the
+ * earliest of them.
+ */
+export function timelineLivePause(
+  control:
+    | {
+        state: string;
+        primaryBlocker?: LivePauseBlocker | null | undefined;
+        blockers?: readonly LivePauseBlocker[] | null | undefined;
+      }
+    | null
+    | undefined,
+): TimelineLivePause | undefined {
+  if (!control) return undefined;
+  if (control.state !== "paused") return { paused: false };
+  let since: string | null = null;
+  for (const blocker of [control.primaryBlocker, ...(control.blockers ?? [])]) {
+    const changedAt = blocker?.changedAt;
+    if (changedAt && (since === null || Date.parse(changedAt) < Date.parse(since)))
+      since = changedAt;
+  }
+  return { paused: true, since };
+}
+
+/** Events that start or end a pause span. */
+const PAUSE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "session.control.paused",
+  "session.control.resumed",
+  "turn.recovery.requested",
+  "session.status.changed",
+  "turn.started",
+]);
+
+/**
+ * When the session's work was paused, from its events and (when the host
+ * knows it) its live control.
+ *
+ * Pause parks the running turn for Resume instead of ending it, so the turn
+ * stays open. A direct Pause records `session.control.paused`; a Pause of an
+ * ancestor or of the workspace reaches the chat only as the interruption
+ * (`turn.recovery.requested` with a pause reason) and the parked idle status.
+ * Work resumes with `session.control.resumed`, or when the turn runs again.
+ * A wait that a pause held without interrupting anything has no events at
+ * all, so the live control decides whether a pause is in force now, and
+ * `observed` carries pauses the host saw begin and end only through it.
+ */
+export function timelinePauseSpans(
+  events: readonly SessionEvent[],
+  live?: TimelineLivePause | null,
+  observed: readonly TimelinePauseSpan[] = [],
+): TimelinePauseSpan[] {
+  let latest: SessionEvent | undefined;
+  const relevant: SessionEvent[] = [];
+  for (const event of events) {
+    if (!latest || event.sequence > latest.sequence) latest = event;
+    if (PAUSE_EVENT_TYPES.has(event.type)) relevant.push(event);
+  }
+  relevant.sort((left, right) => left.sequence - right.sequence);
+  const spans: TimelinePauseSpan[] = [];
+  let open: TimelinePauseSpan | null = null;
+  // Cancel also leaves the control paused while the turn winds down; that is
+  // not a pause of the work, which is ending.
+  let cancelling = false;
+  for (const event of relevant) {
+    const payload = asRecord(event.payload);
+    if (
+      (event.type === "session.control.paused" && payload.terminal === true) ||
+      // A parent's Cancel reaches its sub-chats as their status alone.
+      (event.type === "session.status.changed" && payload.status === "cancelled")
+    ) {
+      cancelling = true;
+      continue;
+    }
+    const starts =
+      event.type === "session.control.paused" ||
+      (event.type === "turn.recovery.requested" &&
+        PAUSE_INTERRUPTION_REASONS.has(payload.reason)) ||
+      (event.type === "session.status.changed" &&
+        payload.status === "idle" &&
+        payload.reason === "paused_recovery_settled");
+    if (starts) {
+      open ??= { startedAt: event.occurredAt };
+      continue;
+    }
+    if (
+      event.type === "session.control.resumed" ||
+      event.type === "turn.started" ||
+      (event.type === "session.status.changed" && payload.status === "running")
+    ) {
+      cancelling = false;
+      if (open) {
+        spans.push({ startedAt: open.startedAt, endedAt: event.occurredAt });
+        open = null;
+      }
+    }
+  }
+  const latestAt = latest?.occurredAt;
+  if (live?.paused && !cancelling) {
+    const startedAt = open?.startedAt ?? live.since ?? latestAt;
+    if (startedAt) spans.push({ startedAt });
+  } else if (open) {
+    if (live) {
+      // The host already sees the session running again; its resume events
+      // are still on their way. End the pause when the host saw it end.
+      const endedAt = live.resumedAt ?? latestAt ?? open.startedAt;
+      spans.push({
+        startedAt: open.startedAt,
+        endedAt: Date.parse(endedAt) > Date.parse(open.startedAt) ? endedAt : open.startedAt,
+      });
+    } else {
+      spans.push(open);
+    }
+  }
+  // A pause seen only through the live control, by the host's clock; skip it
+  // where the events record the same pause.
+  const recorded = [...spans];
+  for (const span of observed) {
+    if (!span.endedAt) continue;
+    const start = Date.parse(span.startedAt);
+    const end = Date.parse(span.endedAt);
+    const overlaps = recorded.some(
+      (other) =>
+        Date.parse(other.startedAt) < end &&
+        (other.endedAt === undefined || Date.parse(other.endedAt) > start),
+    );
+    if (!overlaps) spans.push(span);
+  }
+  return spans;
+}
+
+/** Total length of the union of intervals, each clipped to `[from, to)`. */
+function unionLength(
+  intervals: ReadonlyArray<readonly [number, number]>,
+  from: number,
+  to: number,
+): number {
+  const clipped = intervals
+    .map(([start, end]) => [Math.max(start, from), Math.min(end, to)] as const)
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
+    .sort((left, right) => left[0] - right[0]);
+  let total = 0;
+  let cursor = Number.NEGATIVE_INFINITY;
+  for (const [start, end] of clipped) {
+    const begin = Math.max(start, cursor);
+    if (end > begin) total += end - begin;
+    cursor = Math.max(cursor, end);
+  }
+  return total;
 }
 
 /* ----------------------------------------------------------------------------
@@ -2484,11 +3267,36 @@ function isActivityItem(item: TimelineItem): item is WorkActivityItem {
   }
 }
 
+/**
+ * Some models emit a whitespace-only assistant message (often just "\n\n")
+ * around every tool call. It has nothing to read, so it never becomes a
+ * timeline row: an empty row still takes the list's row gap, and dozens of
+ * them open a blank band in a long turn. It shows up once it has text.
+ */
+function isBlankAgentMessage(item: TimelineItem): boolean {
+  return item.kind === "agent-message" && !item.text.trim();
+}
+
 export type GroupTimelineOptions = {
   /** Readable assistant prose with an independent work summary for each turn. */
   readableTurns?: boolean;
   /** @deprecated Use readableTurns. Cross-turn exchange folding has been removed. */
   foldExchanges?: boolean;
+  /**
+   * When the session was paused ({@link timelinePauseSpans}). A readable
+   * turn still open under a pause in force reads as paused, and paused time
+   * is not counted as work.
+   */
+  pauses?: readonly TimelinePauseSpan[];
+  /**
+   * Session-failure event ids the host already presents itself, together
+   * with what can be done about them (for example a failed-session banner
+   * with Retry). A failure is shown once: for these the timeline keeps only a
+   * quiet "Failed" on the turn's work row and never repeats their text. The
+   * failure's own notice is left out, and its turn end keeps the outcome
+   * without the text. Other failures keep their text in the timeline.
+   */
+  presentedFailureEventIds?: readonly string[] | undefined;
 };
 
 export function groupTimeline(
@@ -2496,8 +3304,26 @@ export function groupTimeline(
   items: TimelineItem[],
   options: GroupTimelineOptions = {},
 ): TimelineGroup[] {
-  if (options.readableTurns || options.foldExchanges) return groupReadableTurns(t, items);
+  if (options.presentedFailureEventIds?.length)
+    items = withoutPresentedFailureText(items, options.presentedFailureEventIds);
+  if (options.readableTurns || options.foldExchanges)
+    return groupReadableTurns(t, items, options.pauses ?? []);
   const groups: TimelineGroup[] = [];
+  // A failure's own notice (a turn that failed before any work, keyed by the
+  // failure event like its turn end) carries its text; the turn header then
+  // keeps only the outcome.
+  const failureNoticeIds = new Set(
+    items.flatMap((item) =>
+      item.kind === "notice" &&
+      item.tone === "failed" &&
+      !item.allowance &&
+      !item.sessionUsageLimit &&
+      !item.learningRefusal
+        ? [item.id]
+        : [],
+    ),
+  );
+  const replaced = replacedAttemptEnds(items);
   for (const item of items) {
     // A recovered capacity wait is over; it leaves no warning behind.
     if (item.kind === "notice" && item.capacityWait && item.resolvedAt) continue;
@@ -2515,20 +3341,101 @@ export function groupTimeline(
       continue;
     }
     if (item.kind === "turn-end") {
-      stampTurnOutcome(groups, item);
-      foldSettledTurn(groups, item);
+      const ownNotice =
+        item.outcome === "failed" && failureNoticeIds.has(item.id.replace(/-turn-end$/, ""));
+      // An attempt a Retry replaced is one quiet step; the turn's final
+      // settlement folds both attempts together. Its own steps keep its own
+      // outcome, and a failure with its own row needs no second step.
+      if (replaced.has(item.id)) {
+        // Its quiet step (or its own row) carries the text.
+        stampTurnOutcome(groups, withoutFailureText(item));
+        if (!item.ownRow) groups.push({ kind: "item", item: retriedAttemptNotice(t, item) });
+        continue;
+      }
+      const settled = ownNotice ? withoutFailureText(item) : item;
+      stampTurnOutcome(groups, settled);
+      foldSettledTurn(groups, settled);
       continue;
     }
+    if (isBlankAgentMessage(item)) continue;
     groups.push({ kind: "item", item });
   }
   return groups;
 }
 
+/** See `GroupTimelineOptions.presentedFailureEventIds`. Matches by item identity, never wording. */
+function withoutPresentedFailureText(
+  items: TimelineItem[],
+  eventIds: readonly string[],
+): TimelineItem[] {
+  const ids = new Set(eventIds);
+  const turnEnds = new Set(eventIds.map((id) => `${id}-turn-end`));
+  // An attempt a Retry really replaced keeps its own text on its quiet step.
+  const replaced = replacedAttemptEnds(items);
+  return items.flatMap((item): TimelineItem[] => {
+    if (
+      item.kind === "notice" &&
+      item.tone === "failed" &&
+      ids.has(item.id) &&
+      !(item.retriedAttempt && replaced.has(`${item.id}-turn-end`)) &&
+      !item.allowance &&
+      !item.sessionUsageLimit &&
+      !item.learningRefusal
+    )
+      return [];
+    if (item.kind === "turn-end" && item.outcome === "failed" && turnEnds.has(item.id)) {
+      if (replaced.has(item.id)) return [item];
+      return [withoutFailureText(item)];
+    }
+    return [item];
+  });
+}
+
+/**
+ * Failed settlements of attempts a Retry replaced (`resumedAt`). A Retry
+ * refused before it started records its own failure, so it reads as one more
+ * failed attempt.
+ */
+function replacedAttemptEnds(items: readonly TimelineItem[]): Set<string> {
+  const replaced = new Set<string>();
+  for (const item of items)
+    if (item.kind === "turn-end" && item.outcome === "failed" && item.resumedAt)
+      replaced.add(item.id);
+  return replaced;
+}
+
+/** A failed settlement that keeps its outcome but leaves its text to another row. */
+function withoutFailureText(item: TurnEndItem): TurnEndItem {
+  const { failureDetail: _detail, ...rest } = item;
+  return { ...rest, failureText: null };
+}
+
+/** The quiet "Attempt failed · retried" step for an attempt a Retry replaced. */
+function retriedAttemptNotice(t: OpenGeniText, item: TurnEndItem): NoticeItem {
+  return {
+    kind: "notice",
+    id: item.id,
+    tone: "failed",
+    text: item.failureText ?? t("timeline.projection.theTurnFailedBeforeRetrying"),
+    retriedAttempt: true,
+    ...(item.failureDetail
+      ? { details: { label: t("timeline.projection.details"), value: item.failureDetail } }
+      : {}),
+    occurredAt: item.occurredAt,
+  };
+}
+
 /** Live prose stays primary; settled progress joins its own turn's work history. */
-function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGroup[] {
+function groupReadableTurns(
+  t: OpenGeniText,
+  items: TimelineItem[],
+  pauses: readonly TimelinePauseSpan[],
+): TimelineGroup[] {
   type Work = Extract<TimelineGroup, { kind: "activity" }>;
   let groups: TimelineGroup[] = [];
   const turns = new Map<string, Work>();
+  // Attempts a Retry replaced; a Retry that never ran leaves the turn's outcome.
+  const replaced = replacedAttemptEnds(items);
   // Turn identity and settlement exist even when a final-only turn has no
   // disclosure. A late receipt must not become a new turn or revive its clock.
   const seenTurns = new Set<string>();
@@ -2567,14 +3474,16 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
         steeredTurn = currentTurn;
       }
     }
-    // A capacity wait belongs to the turn it blocks, even before that turn's
-    // first step.
+    // A capacity or approval wait belongs to the turn it blocks, even before
+    // that turn's first step.
     const itemTurnId =
       item.kind === "notice" && item.capacityWait
         ? item.capacityWait.turnId
-        : "turnId" in item
-          ? item.turnId
-          : null;
+        : item.kind === "notice" && item.approvalTurnId
+          ? item.approvalTurnId
+          : "turnId" in item
+            ? item.turnId
+            : null;
     const key = itemTurnId || legacyTurn;
     if (
       steeredTurn !== undefined &&
@@ -2661,12 +3570,12 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
         group.work!.details.push({ kind: "activity", id: `work-item-${item.id}`, items: [item] });
       delete group.work!.waiting;
     } else if (item.kind === "notice" && item.capacityWait) {
-      const pauses = idleSpans.get(key) ?? [];
-      pauses.push({
+      const idle = idleSpans.get(key) ?? [];
+      idle.push({
         startedAt: item.occurredAt,
         ...(item.resolvedAt ? { endedAt: item.resolvedAt } : {}),
       });
-      idleSpans.set(key, pauses);
+      idleSpans.set(key, idle);
       if (!item.resolvedAt) {
         if (settlements.has(key)) groups.push({ kind: "item", item });
         else {
@@ -2676,10 +3585,11 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
       }
     } else if (item.kind === "turn-end") {
       if (item.handedOver) handedOverTurns.add(key);
-      if (item.resumedAt) {
+      const retried = Boolean(item.resumedAt) && replaced.has(item.id);
+      if (retried) {
         idleSpans.set(key, [
           ...(idleSpans.get(key) ?? []),
-          { startedAt: item.occurredAt, endedAt: item.resumedAt },
+          { startedAt: item.occurredAt, endedAt: item.resumedAt! },
         ]);
       } else {
         settlements.set(key, {
@@ -2691,22 +3601,11 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
       }
       const group = turns.get(key);
       if (group?.work) {
-        if (item.resumedAt) {
-          group.work.details.push({
-            kind: "item",
-            item: {
-              kind: "notice",
-              id: item.id,
-              tone: "failed",
-              text: item.failureText ?? t("timeline.projection.theTurnFailedBeforeRetrying"),
-              ...(item.failureDetail
-                ? {
-                    details: { label: t("timeline.projection.details"), value: item.failureDetail },
-                  }
-                : {}),
-              occurredAt: item.occurredAt,
-            },
-          });
+        if (retried) {
+          // A failure with its own row (a compaction landmark or usage-limit
+          // row) already stands for the attempt.
+          if (!item.ownRow)
+            group.work.details.push({ kind: "item", item: retriedAttemptNotice(t, item) });
           continue;
         }
         group.outcome = item.outcome;
@@ -2746,18 +3645,21 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
       // call: it folds into its turn's work details, never the person's side.
       workForTurn().work!.details.push({ kind: "item", item });
     } else {
-      const current = turns.get(currentTurn)?.work;
       // A live approval wait is carried by the turn header ("Waiting for you")
       // and decided in the host's approval surface; a second in-timeline banner
       // only repeats it. Once resolved it returns as the quiet recorded marker.
-      const liveApprovalWait =
+      const openApproval =
         item.kind === "notice" &&
         item.tone === "waiting" &&
         !item.recordedOutcome &&
         !item.resolvedAt &&
-        item.approval === true &&
-        current !== undefined &&
-        !current.endedAt;
+        item.approval === true;
+      // A turn can pause for approval before its first step (no tool call or
+      // text yet). It still gets its work row, so the wait is carried in the
+      // same place as any other turn's instead of falling back to the banner.
+      if (openApproval && key === currentTurn && !settlements.has(key)) workForTurn();
+      const current = turns.get(currentTurn)?.work;
+      const liveApprovalWait = openApproval && current !== undefined && !current.endedAt;
       // Likewise the live "waiting on you" divider: the open turn's header
       // already reads "Waiting for you · <elapsed>". It returns, resolved, as
       // the "work resumed" divider once the session runs again.
@@ -2768,7 +3670,8 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
         !item.resolvedAt &&
         current !== undefined &&
         !current.endedAt;
-      if (!liveApprovalWait && !liveStatusWait) groups.push({ kind: "item", item });
+      if (!liveApprovalWait && !liveStatusWait && !isBlankAgentMessage(item))
+        groups.push({ kind: "item", item });
       if (current && !current.endedAt) {
         if (
           item.kind === "notice" &&
@@ -2782,6 +3685,7 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
                 ? t("timeline.projection.waitingForYou")
                 : t("timeline.projection.waiting"),
             since: item.occurredAt,
+            ...(item.approval === true ? { waitingOn: "you" as const } : {}),
           };
         } else if (
           item.kind === "session-status" &&
@@ -2792,6 +3696,7 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
           current.waiting = {
             label: t("timeline.projection.waitingForYou"),
             since: item.occurredAt,
+            waitingOn: "you",
           };
         } else if (
           item.kind === "session-status" &&
@@ -2830,17 +3735,38 @@ function groupReadableTurns(t: OpenGeniText, items: TimelineItem[]): TimelineGro
         untimed: true,
       };
     }
-    const pausedMs = (idleSpans.get(key) ?? []).reduce((total, pause) => {
-      if (!pause.endedAt) return total;
-      const start = Math.max(Date.parse(work.startedAt), Date.parse(pause.startedAt));
-      const end = Math.min(
-        work.endedAt ? Date.parse(work.endedAt) : Number.POSITIVE_INFINITY,
-        Date.parse(pause.endedAt),
-      );
-      return Number.isFinite(start) && Number.isFinite(end) && end > start
-        ? total + end - start
-        : total;
-    }, 0);
+    const workStart = Date.parse(work.startedAt);
+    const workEnd = work.endedAt ? Date.parse(work.endedAt) : Number.POSITIVE_INFINITY;
+    // A pause still in force over this open turn: the turn is parked for
+    // Resume, so it reads as paused and its clock stops when the pause began.
+    // A wait on the person (an approval, a question) keeps saying so.
+    const openPause =
+      work.endedAt || work.waiting?.waitingOn === "you"
+        ? undefined
+        : pauses.find((pause) => !pause.endedAt && Date.parse(pause.startedAt) < workEnd);
+    const pausedAt = openPause
+      ? Math.max(workStart, Date.parse(openPause.startedAt))
+      : Number.POSITIVE_INFINITY;
+    if (openPause && Number.isFinite(pausedAt)) {
+      work.pausedAt = new Date(pausedAt).toISOString();
+      delete work.waiting;
+    }
+    // Capacity waits, failed-attempt gaps and pauses can overlap; their union
+    // is time the agent was not working. A span still open runs to the end of
+    // the work (a turn cancelled while paused) or to the pause that stopped
+    // its clock; on a turn still running it has no end yet and counts later.
+    const until = Math.min(workEnd, pausedAt);
+    const pausedMs = unionLength(
+      [...(idleSpans.get(key) ?? []), ...pauses].flatMap((span) =>
+        span.endedAt
+          ? [[Date.parse(span.startedAt), Date.parse(span.endedAt)] as const]
+          : Number.isFinite(until)
+            ? [[Date.parse(span.startedAt), until] as const]
+            : [],
+      ),
+      workStart,
+      until,
+    );
     if (pausedMs > 0) work.pausedMs = pausedMs;
   }
   groups = groups.filter((entry) => {
@@ -3281,6 +4207,17 @@ function sessionUsageLimitNotice(
   };
 }
 
+/** Whether this turn's latest settlement in the timeline is its own failure. */
+function turnFailedInTimeline(items: TimelineItem[], turnId: string | null): boolean {
+  if (turnId === null) return false;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind === "turn-end" && item.turnId === turnId)
+      return item.outcome === "failed" && !item.resumedAt;
+  }
+  return false;
+}
+
 function hasTurnActivity(items: TimelineItem[], turnId: string | null): boolean {
   if (turnId) {
     return items.some((item) => isActivityItem(item) && item.turnId === turnId);
@@ -3604,14 +4541,44 @@ function approvalActionsOf(
       (value): value is string => typeof value === "string" && value.length > 0,
     );
     if (!id) continue;
-    const title = stringValue(asRecord(record.display).title).trim();
-    actions.push({ id, title: title || null });
+    const display = asRecord(record.display);
+    const title = stringValue(display.title).trim();
+    const toolName = stringValue(display.toolName).trim();
+    // Beside the display, which stays the strict shape every client parses.
+    const facts = (Array.isArray(record.targetFacts) ? record.targetFacts : [])
+      .slice(0, 12)
+      .map((fact) => ({
+        label: stringValue(asRecord(fact).label).trim(),
+        value: stringValue(asRecord(fact).value).trim(),
+      }))
+      .filter((fact) => fact.label && fact.value);
+    actions.push({
+      id,
+      title: title || null,
+      ...(toolName ? { toolName } : {}),
+      ...(facts.length > 0 ? { facts } : {}),
+    });
   }
   return actions;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+/** The MCP question round each approval asks about, by the id it is answered by. */
+function approvalRoundsOf(payload: Record<string, unknown>): Map<string, number> {
+  const rounds = new Map<string, number>();
+  for (const approval of Array.isArray(payload.approvals) ? payload.approvals : []) {
+    const record = asRecord(approval);
+    const raw = asRecord(record.rawItem);
+    const id = [raw.callId, raw.id, record.id, record.callId].find(
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+    const round = asRecord(record.elicitation).round;
+    if (id && typeof round === "number") rounds.set(id, round);
+  }
+  return rounds;
 }
 
 function stringValue(value: unknown): string {
@@ -3627,9 +4594,9 @@ function numberOrNull(value: unknown): number | null {
 }
 
 /**
- * Read the closed provider-rejection record a `summarization_failed` skip
- * carries. Only bounded identifiers are accepted; a provider message is never
- * part of the payload and would be ignored here anyway.
+ * Read the closed provider-rejection record a `summarization_failed` skip (or
+ * a trimmed checkpoint's `fallback`) carries. Only bounded identifiers are
+ * accepted; the provider's message is read separately.
  */
 function compactionProviderRejection(
   payload: Record<string, unknown>,
@@ -3647,6 +4614,12 @@ function compactionProviderRejection(
     param: text(record.param),
     requestId: text(record.requestId),
   };
+}
+
+/** The provider's bounded error message on a compaction record, when present. */
+function compactionProviderMessage(record: Record<string, unknown>): string | null {
+  const message = record.providerMessage;
+  return typeof message === "string" && message.trim() ? message.trim().slice(0, 1_000) : null;
 }
 
 function compactionTrigger(payload: Record<string, unknown>): ContextCompactionItem["trigger"] {
@@ -3741,6 +4714,10 @@ function machineInputMembers(value: unknown): MachineInputBatchItem["members"] {
                 kind === "media_generation_result"
                   ? parseMediaGenerationResult(member.result)
                   : null;
+              const automation =
+                kind === "scheduled_occurrence"
+                  ? automationRunPresentation(member.automation)
+                  : null;
               return [
                 {
                   id: member.id,
@@ -3750,12 +4727,29 @@ function machineInputMembers(value: unknown): MachineInputBatchItem["members"] {
                   sourceId: member.sourceId,
                   summary: stringValue(member.summary),
                   ...(result ? { result } : {}),
+                  ...(automation ? { automation } : {}),
                 },
               ];
             })()
           : [];
       })
     : [];
+}
+
+function automationRunPresentation(value: unknown): AutomationRunPresentation | null {
+  const record = asRecord(value);
+  const name = stringValue(record.name).trim();
+  if (!name) return null;
+  const eventSummaries = Array.isArray(record.eventSummaries)
+    ? record.eventSummaries.filter(
+        (summary): summary is string => typeof summary === "string" && summary.trim().length > 0,
+      )
+    : [];
+  const eventCount =
+    typeof record.eventCount === "number" && Number.isFinite(record.eventCount)
+      ? Math.max(eventSummaries.length, Math.floor(record.eventCount))
+      : eventSummaries.length;
+  return { name, eventSummaries, eventCount };
 }
 
 const SESSION_STATUSES: readonly SessionStatus[] = [
@@ -4011,10 +5005,6 @@ function failedAt(item: StartupPhaseItem): number {
   return Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
 }
 
-function failureMessage(t: OpenGeniText, payload: Record<string, unknown>): string | null {
-  return presentFailure(t, payload).reason;
-}
-
 function goalText(payload: Record<string, unknown>): string | null {
   if (typeof payload.text === "string" && payload.text) {
     return payload.text;
@@ -4047,6 +5037,8 @@ const ACTION_CAPACITY_WAIT_REASONS: ReadonlySet<string> = new Set([
   "pinned_account_disabled",
   "pinned_account_ineligible",
   "model_not_allowed",
+  "codex_relogin_required",
+  "codex_plan_no_capacity",
   // Only sending the work again ends it (design 5.3 decision 4).
   "accepted_authority_unavailable",
 ]);
@@ -4059,11 +5051,15 @@ const ACTION_CAPACITY_WAIT_REASONS: ReadonlySet<string> = new Set([
 const ACTION_CAPACITY_WAIT_CODE = /_(?:allocator_disabled|relogin_required|account_forbidden)$/;
 
 /**
- * A quota or capacity wait reads as "Usage limit reached" with one plain line
- * of guidance. It never promises that the work continues by itself: the
- * reader decides whether to wait for the quota to reset or to switch. Only a
- * wait that a person must resolve (reconnect, re-enable, choose another
- * account) keeps its recorded, actionable reason and is not labelled a limit.
+ * A quota or capacity wait reads as "Waiting for capacity" with one plain
+ * line: the message is answered as soon as there is room (the waiting turn
+ * stays queued and resumes by itself when an account can serve it), or
+ * sooner on another model. It names no time: the timeline cannot keep a
+ * time current. Named rate limits and waits that a person must resolve
+ * keep their explanation, and so does a wait on the account the chat is
+ * pinned to: another model would not help it, automatic account choice does.
+ * A known `waitReason` is worded in the host's language; any other keeps the
+ * recorded text.
  */
 function capacityWaitPresentation(
   t: OpenGeniText,
@@ -4073,6 +5069,9 @@ function capacityWaitPresentation(
 ): { turnId: string | null; label: string; detail: string; text: string } {
   if (
     ACTION_CAPACITY_WAIT_REASONS.has(stringValue(payload.waitReason)) ||
+    payload.waitReason === "pinned_account_unavailable" ||
+    payload.waitReason === "codex_rate_limited" ||
+    payload.waitReason === "api_key_credits_exhausted" ||
     ACTION_CAPACITY_WAIT_CODE.test(stringValue(payload.code))
   ) {
     // Claude/SuperGrok waits record the readable sentence as `error` and an
@@ -4082,7 +5081,10 @@ function capacityWaitPresentation(
         ? [payload.error, payload.detail]
         : [payload.detail, payload.error];
     const detail =
-      stringValue(first) || stringValue(second) || t("timeline.projection.waitingForAnAccount");
+      subscriptionCapacityWaitText(t, payload) ||
+      stringValue(first) ||
+      stringValue(second) ||
+      t("timeline.projection.waitingForAnAccount");
     return {
       turnId,
       label:
@@ -4101,8 +5103,9 @@ function capacityWaitPresentation(
   };
 }
 
-const CAPACITY_LIMIT_LABEL = (t: OpenGeniText) => t("timeline.projection.usageLimitReached");
-const CAPACITY_LIMIT_DETAIL = (t: OpenGeniText) => t("timeline.projection.tryAgainAfterYourQuota");
+const CAPACITY_LIMIT_LABEL = (t: OpenGeniText) => t("timeline.projection.waitingForCapacity");
+const CAPACITY_LIMIT_DETAIL = (t: OpenGeniText) =>
+  t("timeline.projection.messageAnsweredWhenThereIsRoom");
 
 /** Lifecycle evidence that a capacity wait is over. */
 function endsCapacityWait(event: SessionEvent, payload: Record<string, unknown>): boolean {
@@ -4197,6 +5200,7 @@ const AUTH_NEEDED_REASONS: ReadonlySet<string> = new Set([
   "unsupported_auth",
   "resource_scope_unavailable",
   "designated_credential_unavailable",
+  "account_scope_fixed",
 ]);
 
 function authNeededReason(value: unknown): AuthNeededItem["reason"] {
@@ -4233,7 +5237,27 @@ function capabilityAuthorizationRequest(
     action: action as NonNullable<AuthNeededItem["capability"]>["action"],
     rationale: record.rationale,
     requiredVariables: stringList(record.requiredVariables),
+    ...connectInputs(record.inputs),
   };
+}
+
+/** The values a capability card asks the person for before connecting. */
+function connectInputs(value: unknown): Pick<NonNullable<AuthNeededItem["capability"]>, "inputs"> {
+  if (!Array.isArray(value)) return {};
+  const inputs = value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const input = entry as Record<string, unknown>;
+    if (typeof input.id !== "string" || !input.id || typeof input.label !== "string") return [];
+    return [
+      {
+        id: input.id,
+        label: input.label,
+        ...(typeof input.placeholder === "string" ? { placeholder: input.placeholder } : {}),
+        ...(typeof input.value === "string" ? { value: input.value } : {}),
+      },
+    ];
+  });
+  return inputs.length > 0 ? { inputs } : {};
 }
 
 function customMcpSetupRequest(value: unknown): NonNullable<AuthNeededItem["setupRequest"]> | null {
@@ -4277,7 +5301,7 @@ function reasoningText(payload: unknown): string {
     .join("");
 }
 
-/** The worker's initial/sent message from `session_create`/`session_send_message` args. */
+/** The worker's initial/sent message from `session_create`/`session_queue_message` args. */
 function workerPrompt(args: unknown): string | null {
   const record = asRecord(typeof args === "string" ? tryParseJson(args) : args);
   for (const key of ["initialMessage", "message", "text", "prompt"] as const) {

@@ -398,7 +398,7 @@ describe("organization bot posting from ordinary chats", () => {
         channelId: CHANNEL,
         text: "Scheduled summary",
       });
-      await sendSlackBotPost({
+      const sent = await sendSlackBotPost({
         db: client.db,
         settings,
         grant,
@@ -407,6 +407,12 @@ describe("organization bot posting from ordinary chats", () => {
         slackFetch: slack.fetch,
       });
       expect(slack.committedPosts).toHaveLength(1);
+      // The result says it was the app's bot, never a person's account.
+      expect(sent.postedAs).toEqual({
+        identity: "opengeni_slack_bot",
+        summary:
+          "Posted by the Opengeni Slack app's bot, not by any person's Slack account. Slack shows the app, or the agent name it posted under, as the sender.",
+      });
       await expect(
         prepareSlackBotPost({
           db: client.db,
@@ -605,6 +611,10 @@ function fakeSlack(
     postReadPageSize?: number;
     postVisibilityDelayReads?: number;
     rejectFirstPostCode?: string;
+    /** Refuse every post with this Slack error code. */
+    rejectAllPostsCode?: string;
+    /** Refuse posts that carry a custom name or picture, as Slack does with a bad one. */
+    rejectIdentityPosts?: boolean;
     loseFirstDeleteResponse?: boolean;
     loseFirstDeleteBeforeCommit?: boolean;
     deleteErrorCode?: string;
@@ -1055,6 +1065,17 @@ function fakeSlack(
       if (options.rejectFirstPostCode && postAttempts === 1) {
         return Response.json({ ok: false, error: options.rejectFirstPostCode });
       }
+      if (options.rejectAllPostsCode) {
+        return Response.json({ ok: false, error: options.rejectAllPostsCode });
+      }
+      // Slack refuses an icon_url of 256 characters or more.
+      const iconUrl = params.get("icon_url");
+      if (
+        (iconUrl !== null && iconUrl.length >= 256) ||
+        (options.rejectIdentityPosts && (iconUrl !== null || params.get("username") !== null))
+      ) {
+        return Response.json({ ok: false, error: "invalid_arguments" });
+      }
       if (pausedPost) {
         const gate = pausedPost;
         gate.signalEntered();
@@ -1153,7 +1174,7 @@ function fakeSlack(
 
 function fixturePng(): Uint8Array {
   return Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X9p8AAAAASUVORK5CYII=",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
     "base64",
   );
 }
@@ -3832,6 +3853,100 @@ describe("Opengeni Slack bot connection", () => {
     expect(withoutGrant.identity).toBeUndefined();
     expect(withoutGrant.call).toMatchObject({ username: null, iconUrl: null });
     expect(withoutGrant.forced).toMatchObject({ username: null, iconUrl: null });
+  });
+
+  test("a post Slack refuses for its name or picture is delivered as the app, once", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const slack = fakeSlack({
+      scopes: [...OPENGENI_SLACK_BOT_REQUIRED_SCOPES, OPENGENI_SLACK_BOT_IDENTITY_SCOPE],
+      teamId: `T_REFUSED_${crypto.randomUUID().slice(0, 8)}`,
+      rejectIdentityPosts: true,
+    });
+    const { bot } = await connectedTestBot(workspace, slack.fetch);
+    const posts = () => slack.calls.filter((call) => call.method === "chat.postMessage");
+    // A picture link Slack would refuse is never sent; the name still is.
+    const tooLong = `https://app.example.test/${"x".repeat(240)}.png`;
+    const operationId = crypto.randomUUID();
+    const first = await bot.postMessage({
+      operationId,
+      channelId: "C_MEMBER",
+      text: "on it",
+      identity: { username: "Release owner", iconUrl: tooLong },
+    });
+    expect(posts()[0]).toMatchObject({ username: "Release owner", iconUrl: null });
+    // Refused with the name, it is posted again without it, under the same operation.
+    expect(posts()).toHaveLength(2);
+    expect(posts()[1]).toMatchObject({
+      clientMessageId: operationId,
+      username: null,
+      iconUrl: null,
+    });
+    expect(first.timestamp).toBeString();
+    // The ledger completed: a retry of the operation posts nothing more.
+    const again = await bot.postMessage({
+      operationId,
+      channelId: "C_MEMBER",
+      text: "on it",
+      identity: { username: "Release owner", iconUrl: tooLong },
+    });
+    expect(again.timestamp).toBe(first.timestamp);
+    expect(posts()).toHaveLength(2);
+    // Other refusals are not retried.
+    const other = fakeSlack({
+      scopes: [...OPENGENI_SLACK_BOT_REQUIRED_SCOPES, OPENGENI_SLACK_BOT_IDENTITY_SCOPE],
+      teamId: `T_OTHER_${crypto.randomUUID().slice(0, 8)}`,
+      rejectFirstPostCode: "msg_too_long",
+    });
+    const { bot: otherBot } = await connectedTestBot(await freshWorkspace(), other.fetch);
+    await expect(
+      otherBot.postMessage({
+        operationId: crypto.randomUUID(),
+        channelId: "C_MEMBER",
+        text: "on it",
+        identity: { username: "Release owner" },
+      }),
+    ).rejects.toThrow(/msg_too_long/);
+    expect(other.calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
+  });
+
+  test("a post Slack refuses with and without its name fails after one retry", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const slack = fakeSlack({
+      scopes: [...OPENGENI_SLACK_BOT_REQUIRED_SCOPES, OPENGENI_SLACK_BOT_IDENTITY_SCOPE],
+      teamId: `T_REFUSED_ALL_${crypto.randomUUID().slice(0, 8)}`,
+      rejectAllPostsCode: "invalid_arguments",
+    });
+    const { bot, connection } = await connectedTestBot(workspace, slack.fetch);
+    const posts = () => slack.calls.filter((call) => call.method === "chat.postMessage");
+    const operationId = crypto.randomUUID();
+    await expect(
+      bot.postMessage({
+        operationId,
+        channelId: "C_MEMBER",
+        text: "on it",
+        identity: { username: "Release owner" },
+      }),
+    ).rejects.toThrow(/invalid_arguments/);
+    // One try with the name, one retry as the app, and nothing posted.
+    expect(posts()).toHaveLength(2);
+    expect(posts()[0]).toMatchObject({ username: "Release owner", iconUrl: null });
+    expect(posts()[1]).toMatchObject({
+      clientMessageId: operationId,
+      username: null,
+      iconUrl: null,
+    });
+    expect(slack.committedPosts).toHaveLength(0);
+    // Slack refused it outright, so the operation is released (not left
+    // ambiguous) with the refusal recorded, and may be tried again.
+    expect(
+      await getSlackBotPostOperation(client.db, workspace.workspaceId, connection.id, operationId),
+    ).toMatchObject({
+      status: "pending",
+      claimHolderId: null,
+      lastFailureCode: "invalid_arguments",
+    });
   });
 
   test("reconciles an accepted post after response loss without a second mutation", async () => {

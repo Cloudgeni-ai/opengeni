@@ -1,23 +1,32 @@
 import { OpenGeniApiError } from "@opengeni/sdk";
-import { lazy, useRef, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import {
+  lazy,
+  useLayoutEffect,
+  useRef,
+  type ComponentProps,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   useNewConversation,
   type NewConversationController,
   type UseNewConversationOptions,
 } from "../hooks/use-new-conversation";
 import { useRealtimeVoiceModels } from "../hooks/use-realtime-voice-models";
-import { useErrorMessage } from "../lib/error-message";
+import { normalizeError, useErrorMessage } from "../lib/error-message";
+import { newConversationErrorMessage } from "../lib/format";
 import { useHostTheme } from "../lib/host-theme";
 import { cn } from "../lib/cn";
 import type { NewSessionRealtimeControl } from "../realtime/realtime-control";
 import { ChatComposer } from "./chat-composer";
 import type { ComposerVoiceInputOptions } from "./composer-transcription-control";
-import { ModelPolicyPicker } from "./model-policy-picker";
+import { ComposerModelPicker } from "./model-level-picker";
 import { useComposerTranscription, type SessionConversationProps } from "./session-conversation";
 import { SessionProxyScope, type SessionProxyBaseUrl } from "./session-proxy-scope";
 import { ConversationRenderBoundary } from "./conversation-render-boundary";
 import { LazyPart } from "./lazy-part";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 
 const LazyNewVoice = lazy(() => import("../realtime/embedded-new-voice"));
 
@@ -99,7 +108,12 @@ export function NewConversationView({
 }: NewConversationViewProps) {
   const t = useOpenGeniText();
   const labels = { ...DEFAULT_LABELS(t), ...overrides };
-  const { composer, config, catalog, files, uploadsEnabled, available } = creation;
+  const { composer, config, catalog, files, uploadsEnabled, available, setModelLevels } = creation;
+  const levels = composerProps?.controlsStart == null ? modelPickerProps?.levels : undefined;
+  // Register the control's configuration, not a model selection. The draft
+  // resolves its initial policy independently of the order of layout effects.
+  useLayoutEffect(() => setModelLevels(levels), [levels, setModelLevels]);
+  useLayoutEffect(() => () => setModelLevels(), [setModelLevels]);
   const root = useRef<HTMLFormElement>(null);
   const hostTheme = useHostTheme(root, { theme, surface });
   const transcription = useComposerTranscription(
@@ -153,7 +167,8 @@ export function NewConversationView({
         controlsStart={
           composerProps?.controlsStart ??
           (composer.policy ? (
-            <ModelPolicyPicker
+            <ComposerModelPicker
+              levels={levels}
               groupPresentation={modelPickerProps?.groupPresentation}
               messages={modelPickerProps?.messages}
               rows={catalog.rows}
@@ -170,6 +185,9 @@ export function NewConversationView({
               onModelChange={composer.setModel!}
               onEffortChange={composer.setReasoningEffort!}
               onLatencyModeChange={composer.setLatencyMode!}
+              onLevelChoice={({ model, effort, latencyMode }) => {
+                creation.setModelPolicy({ model, reasoningEffort: effort, latencyMode });
+              }}
             />
           ) : undefined)
         }
@@ -218,7 +236,9 @@ export function useNewConversationVoice(
 
 /**
  * What stands between a new chat and its creation: unavailable, a failed or
- * unconfirmed create (with Retry), or uploads still finishing.
+ * unconfirmed create (with Retry), or uploads still finishing. A refused
+ * create says the refusal's own reason; the host's `formatError` receives it
+ * as the default copy.
  */
 export function NewConversationStatus({
   creation,
@@ -228,6 +248,7 @@ export function NewConversationStatus({
   labels?: Partial<NewConversationLabels> | undefined;
 }) {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const labels = { ...DEFAULT_LABELS(t), ...overrides };
   const formatError = useErrorMessage();
   const { available, error, pending, composer } = creation;
@@ -243,7 +264,7 @@ export function NewConversationStatus({
             error.cause,
             error.cause instanceof OpenGeniApiError && error.cause.code === "route_not_allowed"
               ? labels.unavailable
-              : undefined,
+              : newConversationErrorMessage(t, normalizeError(error.cause), showPurchasePrompts),
           )}
         </p>
       ) : null}

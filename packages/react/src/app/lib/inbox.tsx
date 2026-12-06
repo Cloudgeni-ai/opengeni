@@ -2,20 +2,49 @@
 // (30 s, faster while the page is open, and on focus) keeps both in step;
 // any action refreshes immediately.
 import { accessContextHasInbox } from "@opengeni/contracts";
-import type { InboxItem, ListInboxResponse, OpenGeniClient } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
+import type {
+  BillingCreditNotification,
+  InboxEntry,
+  InboxItem,
+  ListInboxResponse,
+  OpenGeniClient,
+} from "@opengeni/sdk";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "./toast";
 
-import { useAppContext } from "../app-context";
-import { errorMessage } from "@opengeni/contracts/values";
+import { useAppContext, type AppContextValue } from "../app-context";
+import { userErrorText } from "../../ui/api-error";
+import { inboxBillingAccountIds } from "./inbox-billing";
+import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
+import { appViewerKey } from "./viewer-key";
+
+/**
+ * The inbox as the app shows it: items from chats and notices about something
+ * else (such as a subscription account that needs signing in again) in one
+ * list, newest first. The counts stay the API's counts of chat items.
+ */
+export type InboxView = Omit<ListInboxResponse, "items" | "notices"> & { items: InboxEntry[] };
+
+export function inboxView(data: ListInboxResponse): InboxView {
+  // An older server sends no notices: keep its reading as it is.
+  if (data.notices === undefined) return data;
+  const { notices, ...rest } = data;
+  if (notices.length === 0) return rest;
+  return {
+    ...rest,
+    items: [...data.items, ...notices].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+  };
+}
 
 type InboxState = {
-  data: ListInboxResponse | null;
+  data: InboxView | null;
   error: unknown;
   loading: boolean;
 };
 
-type InboxClient = Pick<OpenGeniClient, "listInbox">;
+type InboxClient = Pick<ChatClient<OpenGeniClient>, "listInbox"> &
+  Partial<Pick<ChatClient<OpenGeniClient>, "markBillingCreditNotificationRead">>;
 
 const EMPTY: InboxState = { data: null, error: null, loading: true };
 const NO_INBOX: InboxState = { data: null, error: null, loading: false };
@@ -29,11 +58,35 @@ export function hasInbox(context: Parameters<typeof accessContextHasInbox>[0]): 
   return accessContextHasInbox(context);
 }
 
+function currentPath(): string {
+  return typeof window === "undefined" ? "" : window.location.pathname;
+}
+
+/** True when `path` is the address of this chat (`…/sessions/<id>`, or a view inside it). */
+function isChatPath(path: string, sessionId: string): boolean {
+  const segments = path.split("/");
+  const at = segments.lastIndexOf(sessionId);
+  return at > 0 && segments[at - 1] === "sessions";
+}
+
 export class InboxStore {
   private state: InboxState = EMPTY;
   private listeners = new Set<() => void>();
-  private inFlight: Promise<void> | null = null;
+  /** The read in flight; it resolves to its items as the API listed them, or null when it failed. */
+  private inFlight: Promise<readonly InboxEntry[] | null> | null = null;
   private generation = 0;
+  private active = true;
+  /** When the shown list was read (epoch ms), or null before the first good read. */
+  private loadedAt: number | null = null;
+  /**
+   * The page load's first read, as the API listed it, and the address the
+   * page was at when it started. Only the chat that address opens may take it,
+   * once, moments after it, and only while no later read has started.
+   */
+  private loadRead: { path: string; items: readonly InboxEntry[]; at: number } | null = null;
+  private readsStarted = 0;
+  private billingReads = new Map<string, Promise<void>>();
+  private readBillingIds = new Set<string>();
 
   constructor(private readonly client: InboxClient) {}
 
@@ -52,41 +105,144 @@ export class InboxStore {
   }
 
   refresh = async (): Promise<void> => {
-    if (this.inFlight) return await this.inFlight;
+    await this.read();
+  };
+
+  private read(): Promise<readonly InboxEntry[] | null> {
+    if (!this.active) return Promise.resolve(null);
+    if (this.inFlight) return this.inFlight;
     const request = ++this.generation;
-    this.inFlight = this.client
+    this.readsStarted += 1;
+    // A later read replaces what the page load listed.
+    this.loadRead = null;
+    const path = currentPath();
+    const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
-      .then((data) => {
-        if (request !== this.generation) return;
+      .then((data): readonly InboxEntry[] | null => {
+        if (request !== this.generation) return null;
         // A body without an item list is not an inbox (a proxy or stub answered);
         // treat it like a failed load rather than let the rail badge crash the app.
         if (!Array.isArray(data?.items)) {
           this.set({ error: new Error("The inbox response had no items."), loading: false });
-          return;
+          return null;
         }
-        this.set({ data, error: null, loading: false });
+        this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
+        this.loadedAt = Date.now();
+        // Only the page load's first read, while no later read has started.
+        if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
+        return data.items;
       })
       .catch((error: unknown) => {
         // Keep the last good list on a transient failure; the page says so.
         if (request === this.generation) this.set({ error, loading: false });
+        return null;
       })
       .finally(() => {
-        this.inFlight = null;
+        if (this.inFlight === read) this.inFlight = null;
       });
-    return await this.inFlight;
+    this.inFlight = read;
+    return read;
+  }
+
+  /**
+   * A reader's first read on mount: the rail entry and the Inbox page mount
+   * moments apart, so a list read under `maxAgeMs` ago (or in flight) serves
+   * both. Polls, focus and actions still read anew through `refresh`.
+   */
+  refreshUnlessRecent = async (maxAgeMs: number): Promise<void> => {
+    if (this.loadedAt !== null && this.state.data && Date.now() - this.loadedAt < maxAgeMs) return;
+    return await this.refresh();
+  };
+
+  /**
+   * The items of the read in flight now, or else of a read started now (which
+   * the rail then shows), as the API listed them; `failed` when that read
+   * failed, null when the viewer retired (read without the store). Never a
+   * list read earlier, so a reply that arrived since then is in it.
+   */
+  currentItems = async (): Promise<readonly InboxEntry[] | "failed" | null> => {
+    if (!this.active) return null;
+    const items = await this.read();
+    if (!this.active) return null;
+    return items ?? "failed";
+  };
+
+  /**
+   * The items a chat being opened reads. A deep link loads the page at the
+   * chat: the rail's first read of that load is the chat's opening read too,
+   * though the chat's code arrives after it settled. Any other opening (a
+   * later click, a reopen, a read since) takes {@link currentItems}. Any
+   * opening spends the page load's read, so a reopen always reads anew.
+   */
+  openingItems = async (sessionId: string): Promise<readonly InboxEntry[] | "failed" | null> => {
+    const load = this.loadRead;
+    this.loadRead = null;
+    if (
+      this.active &&
+      load &&
+      isChatPath(load.path, sessionId) &&
+      Date.now() - load.at < MOUNT_READ_REUSE_MS
+    ) {
+      return load.items;
+    }
+    const items = await this.currentItems();
+    // The read this opening joined or started may be the page load's first.
+    this.loadRead = null;
+    return items;
+  };
+
+  /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
+  retire() {
+    this.active = false;
+    this.generation++;
+    this.state = EMPTY;
+  }
+
+  private withBillingReads(data: InboxView): InboxView {
+    if (!data.billingNotifications) return data;
+    return {
+      ...data,
+      billingNotifications: data.billingNotifications.map((notice) =>
+        this.readBillingIds.has(notice.id) ? { ...notice, read: true } : notice,
+      ),
+    };
+  }
+
+  /** A billing read is recipient/account scoped, never an inbox-item update. */
+  markBillingRead = async (notice: BillingCreditNotification): Promise<void> => {
+    if (!this.active || notice.read) return;
+    const pending = this.billingReads.get(notice.id);
+    if (pending) return pending;
+    const client = this.client;
+    if (!client.markBillingCreditNotificationRead)
+      throw new Error("Billing notifications are unavailable.");
+    const request = client
+      .markBillingCreditNotificationRead(notice.id, { accountId: notice.accountId })
+      .then((result) => {
+        if (!result.ok) throw new Error("The notification could not be marked read.");
+        if (!this.active) return;
+        this.readBillingIds.add(notice.id);
+        if (this.state.data) this.set({ data: this.withBillingReads(this.state.data) });
+      })
+      .finally(() => this.billingReads.delete(notice.id));
+    this.billingReads.set(notice.id, request);
+    return request;
   };
 
   /** Apply a local change at once (an answered item leaves) before the server confirms. */
-  patchItems(update: (items: InboxItem[]) => InboxItem[]) {
+  patchItems(update: (items: InboxEntry[]) => InboxEntry[]) {
     const data = this.state.data;
-    if (!data) return;
+    if (!this.active || !data) return;
     const items = update(data.items);
     const now = Date.now();
     const awake = items.filter(
-      (item) => item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now,
+      (item) =>
+        item.sessionId !== null &&
+        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now),
     );
     this.set({
       data: {
+        ...data,
         items,
         needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
         unreadCount: awake.filter((item) => item.unread).length,
@@ -95,23 +251,36 @@ export class InboxStore {
   }
 }
 
-const stores = new WeakMap<InboxClient, InboxStore>();
+const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
 
-function storeFor(client: InboxClient): InboxStore {
-  let store = stores.get(client);
-  if (!store) {
-    store = new InboxStore(client);
-    stores.set(client, store);
+export function inboxStoreFor(
+  context: Pick<AppContextValue, "client" | "accessContext" | "accessKeyVersion" | "authSession">,
+): InboxStore {
+  const { client } = context;
+  // The SDK client can outlive a cookie/key change; the viewer key includes
+  // live grants so a demotion cannot keep showing the previous owner's billing
+  // information.
+  const identity = appViewerKey(context);
+  let current = stores.get(client);
+  if (!current || current.identity !== identity) {
+    current?.store.retire();
+    current = { identity, store: new InboxStore(client) };
+    stores.set(client, current);
   }
-  return store;
+  return current.store;
 }
 
 /** The inbox, polled while mounted. `pollMs` is shortened while the Inbox page is open. */
 export function useInbox(
-  options: { pollMs?: number | undefined; enabled?: boolean | undefined } = {},
+  options: {
+    pollMs?: number | undefined;
+    enabled?: boolean | undefined;
+    workspaceId?: string | undefined;
+  } = {},
 ) {
-  const { client, accessContext } = useAppContext();
-  const store = storeFor(client);
+  const context = useAppContext();
+  const { accessContext, workspaces } = context;
+  const store = inboxStoreFor(context);
   const person = hasInbox(accessContext);
   const enabled = (options.enabled ?? true) && person;
   const pollMs = options.pollMs ?? 30_000;
@@ -126,7 +295,7 @@ export function useInbox(
       if (document.visibilityState === "hidden") return;
       void store.refresh();
     };
-    refresh();
+    if (document.visibilityState !== "hidden") void store.refreshUnlessRecent(MOUNT_READ_REUSE_MS);
     const timer = window.setInterval(refresh, pollMs);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -139,10 +308,28 @@ export function useInbox(
 
   const refresh = useCallback(() => store.refresh(), [store]);
   const patchItems = useCallback(
-    (update: (items: InboxItem[]) => InboxItem[]) => store.patchItems(update),
+    (update: (items: InboxEntry[]) => InboxEntry[]) => store.patchItems(update),
     [store],
   );
-  return { ...(person ? state : NO_INBOX), refresh, patchItems };
+  const accountId = workspaces.find((workspace) => workspace.id === options.workspaceId)?.accountId;
+  const billingAllowed = accountId && inboxBillingAccountIds(accessContext).includes(accountId);
+  // The personal inbox remains cross-workspace. Billing is shown only for the
+  // active organization, never inferred from a workspace viewer's grants.
+  const data = state.data
+    ? {
+        ...state.data,
+        billingNotifications: billingAllowed
+          ? (state.data.billingNotifications?.filter((notice) => notice.accountId === accountId) ??
+            [])
+          : [],
+      }
+    : null;
+  return {
+    ...(person ? { ...state, data } : NO_INBOX),
+    refresh,
+    patchItems,
+    markBillingRead: store.markBillingRead,
+  };
 }
 
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */
@@ -150,15 +337,42 @@ export function isNeedsYouKind(kind: InboxItem["kind"]): boolean {
   return kind === "question" || kind === "approval" || kind === "goal_paused";
 }
 
-/** What waits on the person: needs-you items plus unread notes and replies, unsnoozed. */
-export function inboxAttentionCount(data: ListInboxResponse | null): number {
+/**
+ * The chat an item came from. Questions, approvals, paused goals and replies
+ * always have one; only a notice about something other than a chat (such as a
+ * subscription account that needs signing in again) has none.
+ */
+export function inboxItemSessionId(item: Pick<InboxEntry, "sessionId" | "kind">): string {
+  if (item.sessionId === null) throw new Error(`This ${item.kind} isn't about a chat`);
+  return item.sessionId;
+}
+
+/**
+ * A notice's link as a path in this app when it points here (a path, or an
+ * address on this origin), so opening it stays in the app; null for a link
+ * elsewhere, which opens in a new tab.
+ */
+export function inboxLinkAppPath(url: string, origin: string): string | null {
+  if (/^\/(?![/\\])/u.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === origin ? `${parsed.pathname}${parsed.search}${parsed.hash}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Rail attention only; API chat counts keep their historical meaning. */
+export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
   if (!data) return 0;
   const now = Date.now();
-  return data.items.filter(
-    (item) =>
-      (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now) &&
-      (isNeedsYouKind(item.kind) || item.unread),
-  ).length;
+  return (
+    data.items.filter(
+      (item) =>
+        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now) &&
+        (isNeedsYouKind(item.kind) || item.unread),
+    ).length + (data.billingNotifications?.filter((notice) => !notice.read).length ?? 0)
+  );
 }
 
 /**
@@ -170,12 +384,18 @@ export function useReadSessionInbox(sessionId: string) {
   const context = useAppContext();
   const personal = hasInbox(context.accessContext);
   const client = context.client;
+  const store = inboxStoreFor(context);
   useEffect(() => {
     if (!personal) return;
-    const store = storeFor(client);
-    const read = async () => {
-      const data = await client.listInbox().catch(() => null);
-      const unread = (data?.items ?? []).filter(
+    // Opening the chat reads through the rail's store (joining its read in
+    // flight, or taking the read of a page loaded at this chat), so a deep
+    // link's rail read and this one are one request; leaving always reads anew.
+    const read = async (opening: boolean) => {
+      const current = opening ? await store.openingItems(sessionId) : null;
+      if (current === "failed") return;
+      const listed: readonly InboxEntry[] | undefined =
+        current ?? (await client.listInbox().catch(() => null))?.items;
+      const unread = (listed ?? []).filter(
         (item) =>
           item.sessionId === sessionId &&
           item.unread &&
@@ -193,9 +413,9 @@ export function useReadSessionInbox(sessionId: string) {
         ),
       );
     };
-    void read();
-    return () => void read();
-  }, [client, personal, sessionId]);
+    void read(true);
+    return () => void read(false);
+  }, [client, personal, sessionId, store]);
 }
 
 /**
@@ -231,6 +451,7 @@ export function useSessionRepliesMute(session: {
 }): SessionRepliesMute | null {
   const context = useAppContext();
   const client = context.client;
+  const store = inboxStoreFor(context);
   const applies = hasInbox(context.accessContext) && session.parentSessionId === null;
   const [muted, setMuted] = useState<boolean | null>(null);
   const [scope, setScope] = useState<SessionRepliesMuteScope>("session");
@@ -262,7 +483,7 @@ export function useSessionRepliesMute(session: {
         setMuted(value.repliesMuted);
         const nextScope = value.scope ?? "session";
         setScope(nextScope);
-        void storeFor(client).refresh();
+        void store.refresh();
         const subject = nextScope === "schedule" ? "Replies from this automation" : "Replies";
         toast.success(
           value.repliesMuted
@@ -273,10 +494,10 @@ export function useSessionRepliesMute(session: {
       .catch((error: unknown) => {
         const what = scope === "schedule" ? "this automation's replies" : "replies";
         toast.error(next ? `Couldn't mute ${what}.` : `Couldn't unmute ${what}.`, {
-          description: errorMessage(error),
+          description: userErrorText(error),
         });
       })
       .finally(() => setBusy(false));
-  }, [busy, client, muted, scope, session.id, session.workspaceId]);
+  }, [busy, client, muted, scope, session.id, session.workspaceId, store]);
   return applies && muted !== null ? { muted, busy, toggle, scope } : null;
 }

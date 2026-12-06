@@ -1,41 +1,35 @@
-import {
-  GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE,
-  isRetiredNativeGoogleDriveSource,
-  isRetiredNativeGoogleDriveTask,
-} from "@opengeni/contracts/google-drive-native-retirement";
+import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
 import {
   getSessionTurnClaudeProviderAccountAuthoritySnapshot,
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
 } from "@opengeni/db";
 import {
   SCHEDULED_SLACK_BOT_POSTING_TOOLS,
-  scheduledTaskKnowledgeSource,
-  requireScheduledTaskKnowledgeSource,
+  SessionSkills,
   scheduledOccurrencePayloadUtf8Bytes,
   mergeResourceRefs,
   SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES,
   SCHEDULED_TASK_OCCURRENCE_PAYLOAD_INGRESS_HEADROOM_BYTES,
+  SCHEDULED_TASK_AGENT_CHAT_CHANGE_METADATA_KEY,
 } from "@opengeni/contracts";
 import {
   resolveSessionFirstPartyMcpTools,
   resolveFirstPartyMcpToolPolicy,
+  sandboxBackendServed,
+  unservedSandboxBackendMessage,
   type FirstPartyMcpToolPolicySettings,
   type Settings,
 } from "@opengeni/config";
 import { WORKSPACE_XAI_PROVIDER_ACCOUNT_AUTHORITY_SNAPSHOT_V1 } from "@opengeni/contracts";
-import type { VaultPolicy } from "@opengeni/contracts";
-import {
-  ATLASSIAN_NATIVE_RETIRED_MESSAGE,
-  isRetiredNativeAtlassianSource,
-  isRetiredNativeAtlassianTask,
-} from "@opengeni/contracts/atlassian-native-retirement";
+import type { BillingOrigin, VaultPolicy } from "@opengeni/contracts";
 import type {
   AccessGrant,
-  KnowledgeSourceSyncAction,
+  FirstPartyMcpToolName,
   McpConnectionAccountSelection,
   Permission,
   ScheduledTask,
   ScheduledTaskAgentConfig,
+  ScheduledTaskAgentConfigInput,
   Session,
   ToolRef,
   SessionAuthorizationPort,
@@ -64,11 +58,10 @@ import {
   type KnowledgeContext,
   dbSql,
   deleteScheduledTask,
+  enqueueScheduledTaskScheduleReconciliation,
   wakeScheduledTaskEventSubscriptions,
-  getConnectionMetadata,
   getEnrollment,
   getLiveEnrollmentConnection,
-  getKnowledgeSourceForSyncAuthority,
   getNestedAgentDepthDeploymentPolicy,
   getRig,
   getScheduledTask,
@@ -84,10 +77,13 @@ import {
   nestedPostgresMessage,
   nestedPostgresSqlState,
   requireWorkspace,
-  scopedKnowledgeScopeKey,
   updateScheduledTask,
   ScheduledTaskHeadChangedError,
   withWorkspaceSubjectRls,
+  getAgent,
+  manualScheduledTaskRunBillingOrigin,
+  markScheduledTaskApiBilled,
+  recordAuditEvent,
   type Database,
   type ScheduledTaskCreatorPolicy,
   type SessionCommandActor,
@@ -104,7 +100,12 @@ import {
   withSiteOriginMetadata,
 } from "../site-session-origin";
 
+import { withPersonCreatorLabel } from "./session-creator-label";
 import { personalGitHubRepositoryResources } from "./resources";
+import {
+  agentPersonalGitHubRepositoryServices,
+  resolveAgentPersonalGitHubRepositoryResources,
+} from "./agent-personal-github-resources";
 import { knowledgeContextForAccess } from "./knowledge";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
@@ -121,6 +122,7 @@ import {
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
 } from "../session-authorization";
+import { fundedBillingOrigin, resolveTurnBillingOrigin } from "../billing-origin";
 import type { SessionWorkflowClient } from "../dependencies";
 import type { ObjectStorageDependency } from "../dependencies";
 import {
@@ -129,6 +131,11 @@ import {
 } from "./scheduled-task-audience";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import {
+  agentTriggerTurnsOn,
+  eventTriggersUseGitHub,
+  requireAgentTriggerReady,
+} from "./ready-made-setup-readiness";
 import {
   resolveSessionToolPolicy,
   workspaceSessionToolPolicyDefaultServerIds,
@@ -151,8 +158,12 @@ import {
   canonicalConfiguredModel,
   creationInitiatorForGrant,
   modelUnavailableHttpException,
+  resolveFirstPartyMcpToolsForCreate,
   settingsWithSessionMcpServerMetadata,
+  settingsWithSessionMcpServerInputs,
+  validateSessionMcpServersForCreate,
 } from "./sessions";
+import { assertMcpCredentialContentFlowAllowed } from "./mcp-credential-content-flow";
 import {
   hasReservedOpenGeniSlackBotSessionMetadata,
   validateOpenGeniSlackBotConnectionSelection,
@@ -203,10 +214,12 @@ export function scheduledTaskToolsProvided(rawPayload: unknown): boolean {
 /**
  * Only the message survives. The destination chat owns execution: its
  * connectors, and the owner's current accounts resolved at each run. An
- * existing-chat schedule never saves account choices of its own.
+ * existing-chat schedule never saves account choices of its own. An agent's
+ * automation keeps its agent, which the chat must be bound to.
  */
 function scheduledSessionMessageConfig(config: ScheduledTaskAgentConfig): ScheduledTaskAgentConfig {
   return {
+    ...(config.agentId !== undefined ? { agentId: config.agentId } : {}),
     prompt: config.prompt,
     resources: config.resources,
     tools: [],
@@ -251,7 +264,7 @@ export async function scheduledConnectionTools(
   db: Database,
   workspaceId: string,
   settings: Settings,
-  target: Session | null,
+  target: Pick<Session, "tools" | "toolPolicy" | "mcpServers"> | null,
   taskTools: ToolRef[],
   subjectId?: string,
 ): Promise<ToolRef[]> {
@@ -360,7 +373,24 @@ export async function createValidatedScheduledTask(input: {
   verifySlackChannel?: ScheduledTaskSlackChannelVerifier | undefined;
   /** Reads event sources (MCP servers and Gmail) while checking triggers; for tests. */
   eventSourceFetch?: typeof fetch | undefined;
+  /** Asks GitHub as the person in All my repositories; tests replace it. */
+  githubPersonalFetch?: typeof fetch | undefined;
 }): Promise<ScheduledTask> {
+  // Integration Knowledge sync was removed. The request field stays in the
+  // public schema until the next SDK major, so refuse it clearly.
+  if (input.payload.agentConfig.knowledgeSource)
+    throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
+  // The requested Opengeni tools and permissions become the task's creator
+  // selection below; they are never stored in its agentConfig.
+  const {
+    firstPartyMcpTools: requestedFirstPartyMcpTools,
+    firstPartyMcpPermissions: requestedFirstPartyMcpPermissions,
+    ...requestedAgentConfig
+  }: ScheduledTaskAgentConfigInput = input.payload.agentConfig;
+  input = {
+    ...input,
+    payload: { ...input.payload, agentConfig: requestedAgentConfig } as CreateScheduledTaskPayload,
+  };
   if (input.payload.runMode === "existing_session") {
     const target = await validateScheduledTaskTarget({
       ...input,
@@ -369,10 +399,6 @@ export async function createValidatedScheduledTask(input: {
       rigId: input.payload.rigId,
       agentConfig: input.payload.agentConfig,
     });
-    if (input.payload.agentConfig.knowledgeSource)
-      throw new HTTPException(422, {
-        message: "Source ingestion requires a separate scheduled agent",
-      });
     if (input.payload.rigId && input.payload.rigId !== target?.rigId)
       throw new HTTPException(422, {
         message:
@@ -405,14 +431,6 @@ export async function createValidatedScheduledTask(input: {
     learningContext.actor.settingsScopes = [learning.scope];
   // Internal callers can omit the action; agent turns are the default.
   const action = input.payload.action ?? ({ kind: "agent_turn" } as const);
-  const knowledgeAction = input.payload.agentConfig.knowledgeSource ?? null;
-  if (knowledgeAction) {
-    await validateKnowledgeSourceSyncAction({
-      db: input.db,
-      grant: input.grant,
-      action: knowledgeAction,
-    });
-  }
   const validatedAgentConfig: ScheduledTaskAgentConfig = await validateScheduledTaskAgentConfig({
     ...input,
     workspaceId: input.grant.workspaceId,
@@ -443,7 +461,7 @@ export async function createValidatedScheduledTask(input: {
   const requestedPinsRequired =
     "pinnedAccountsRequired" in input.payload && input.payload.pinnedAccountsRequired === true;
   if ((requestedPins?.length ?? 0) > 0 || requestedPinsRequired) {
-    if (input.payload.runMode === "existing_session" || knowledgeAction)
+    if (input.payload.runMode === "existing_session")
       throw new HTTPException(422, {
         message:
           "Pin connector accounts only on a schedule that starts its own session. An existing-chat schedule uses that chat's connectors with the owner's current accounts.",
@@ -459,12 +477,6 @@ export async function createValidatedScheduledTask(input: {
     reusableSessionCanPost: null,
     verifySlackChannel: input.verifySlackChannel,
   });
-  if (
-    knowledgeAction &&
-    input.payload.overlapPolicy !== "skip" &&
-    input.payload.overlapPolicy !== "buffer_one"
-  )
-    throw new HTTPException(422, { message: "Source tasks require skip or buffer_one overlap" });
   const id = crypto.randomUUID();
   validateScheduledTaskSchedule(input.payload.schedule);
   const target = await validateScheduledTaskTarget({
@@ -478,18 +490,9 @@ export async function createValidatedScheduledTask(input: {
     // An omitted Sandbox Environment adopts the target session's own one below.
     agentConfig,
   });
-  if (
-    knowledgeAction?.destination.kind === "personal" &&
-    input.payload.runMode !== "new_session_per_run"
-  )
-    throw new HTTPException(422, {
-      message: "Personal source tasks create a private session for each run",
-    });
   if (learning) {
     const destination =
-      knowledgeAction?.destination.kind === "personal" ||
-      target?.tenancy?.visibility === "private" ||
-      target?.memoryScope === "user"
+      target?.tenancy?.visibility === "private" || target?.memoryScope === "user"
         ? "personal"
         : "workspace";
     if (learning.scope !== destination)
@@ -497,24 +500,18 @@ export async function createValidatedScheduledTask(input: {
         message: `This task saves Knowledge in the ${destination} scope. Set its Agent learning override for that scope.`,
       });
   }
-  if (!knowledgeAction) {
-    await validateScheduledTaskMachineTarget({
-      settings: input.settings,
-      db: input.db,
-      grant: input.grant,
-      runMode: input.payload.runMode,
-      agentConfig,
-      audience:
-        "visibility" in input.payload && input.payload.visibility === "private"
-          ? "user_private"
-          : "workspace_shared",
-    });
-  }
+  await validateScheduledTaskMachineTarget({
+    settings: input.settings,
+    db: input.db,
+    grant: input.grant,
+    runMode: input.payload.runMode,
+    agentConfig,
+  });
   // The rig is stored on the task and resolved to its ACTIVE version per fire
   // (at dispatch), so validate only that the id names a rig in the workspace —
   // NOT that it has an active version now (that is a fire-time concern). RLS
   // makes a cross-workspace id indistinguishable from missing → both 422.
-  if (!knowledgeAction && input.payload.rigId) {
+  if (input.payload.rigId) {
     await requireScheduledTaskRig(
       input.db,
       {
@@ -525,25 +522,21 @@ export async function createValidatedScheduledTask(input: {
       input.payload.rigId,
     );
   }
-  const rigId = knowledgeAction
-    ? (input.payload.rigId ?? null)
-    : await resolveScheduledTaskCreateRigId({
-        settings: input.settings,
-        db: input.db,
-        grant: input.grant,
-        requestedRigId: input.payload.rigId,
-        runMode: input.payload.runMode,
-        target,
-        agentConfig,
-      });
-  const runtimeSettings = knowledgeAction
-    ? null
-    : await settingsWithEnabledCapabilityMcpServers(
-        input.db,
-        input.grant.workspaceId,
-        input.settings,
-        { subjectId: input.grant.subjectId },
-      );
+  const rigId = await resolveScheduledTaskCreateRigId({
+    settings: input.settings,
+    db: input.db,
+    grant: input.grant,
+    requestedRigId: input.payload.rigId,
+    runMode: input.payload.runMode,
+    target,
+    agentConfig,
+  });
+  const runtimeSettings = await settingsWithEnabledCapabilityMcpServers(
+    input.db,
+    input.grant.workspaceId,
+    input.settings,
+    { subjectId: input.grant.subjectId },
+  );
   // Existing-session runs use the target's persisted MCP configuration, with
   // session definitions taking precedence over deployment servers of the same
   // ID. Metadata selects the destination; captured grants still supply authority.
@@ -555,7 +548,7 @@ export async function createValidatedScheduledTask(input: {
   // that every pinned account resolves for the owner. Nothing it resolves is
   // saved: each run resolves the owner's current accounts again, and a
   // schedule that follows the workspace defaults resolves them again too.
-  if (!knowledgeAction && effectiveRuntimeSettings) {
+  if (effectiveRuntimeSettings) {
     const creationWorkspaceSettings = (await requireWorkspace(input.db, input.grant.workspaceId))
       .settings;
     await freezeConnectionAccounts({
@@ -581,10 +574,24 @@ export async function createValidatedScheduledTask(input: {
       authoritySelections: requestedPins ?? [],
     });
   }
-  const storedAgentConfig = knowledgeAction
-    ? agentConfig
-    : withScheduledTaskPins(agentConfig, requestedPins, requestedPinsRequired);
-  const creationInitiator = scheduledTaskInitiatorForGrant(input.grant);
+  const storedAgentConfig = withScheduledTaskPins(
+    agentConfig,
+    requestedPins,
+    requestedPinsRequired,
+  );
+  // Frozen like a chat's creator: a person scheduling from Slack, Teams or an
+  // API call for them gets the label the app would freeze.
+  const grantCreationInitiator = scheduledTaskInitiatorForGrant(input.grant);
+  const labeledCreator = await withPersonCreatorLabel(input.db, grantCreationInitiator.initiator);
+  const creationInitiator = labeledCreator
+    ? { ...grantCreationInitiator, initiator: labeledCreator }
+    : grantCreationInitiator;
+  const creatorLocked = "creatorLocked" in input.payload && input.payload.creatorLocked === true;
+  if (creatorLocked && creationInitiator.actor)
+    throw new HTTPException(422, {
+      message:
+        "An agent can't lock a schedule to itself. Lock it from the app or key that manages it.",
+    });
   const captureLinkAuthority = prepareExternalLinkTaskAdmission(
     input.authorization,
     creationInitiator.actor,
@@ -595,6 +602,11 @@ export async function createValidatedScheduledTask(input: {
     grant: input.grant,
     authorization: input.authorization,
     actor: creationInitiator.actor ?? null,
+    requested: {
+      firstPartyMcpTools: requestedFirstPartyMcpTools,
+      firstPartyMcpPermissions: requestedFirstPartyMcpPermissions,
+    },
+    goal: agentConfig.goal !== undefined,
   });
   const xaiProviderAccountAuthoritySnapshot: XaiProviderAccountAuthoritySnapshotV1 =
     creationInitiator.actor
@@ -653,19 +665,39 @@ export async function createValidatedScheduledTask(input: {
     requested: "visibility" in input.payload ? input.payload.visibility : undefined,
     current: null,
     targetSessionId: target?.id ?? null,
-    personalKnowledge: agentConfig.knowledgeSource?.destination.kind === "personal",
     ownerSubjectId,
   });
-  await requirePersonalMachineAudience({
-    db: input.db,
+  await validateScheduledTaskAgent(input.db, {
     grant: input.grant,
-    agentConfig,
-    audience: visibility,
+    agentId: agentConfig.agentId,
+    runMode: input.payload.runMode,
+    targetSession: target,
+    ownerSubjectId: ownerSubjectId ?? input.grant.subjectId ?? null,
+    privateTask: visibility === "user_private" || (visibility as string) === "private",
+  });
+  // A ready-made agent's trigger stays off until its required connections
+  // are on. Checked once the agent is known to be the caller's to use, so a
+  // private agent's id never earns a readiness message.
+  if (input.payload.status !== "paused")
+    await requireAgentTriggerReady(input, input.grant, agentConfig.agentId, {
+      githubEvents: () =>
+        eventTriggersUseGitHub(
+          input.db,
+          input.grant.workspaceId,
+          "events" in input.payload ? input.payload.events?.triggers : undefined,
+        ),
+    });
+  // Every run is billed as whoever set the task up: in the app, plan credit
+  // first; over the API, credits only.
+  const billingOrigin = await resolveTurnBillingOrigin(input.db, {
+    grant: input.grant,
+    authorization: input.authorization,
   });
   return await withScheduledTaskAuthorityWriteErrors(() =>
     input.db.transaction(async (transaction) => {
       const task = await createScheduledTask(transaction, {
         id,
+        billingOrigin,
         accountId: input.grant.accountId,
         workspaceId: input.grant.workspaceId,
         name: trimmedScheduledTaskName(input.payload.name),
@@ -690,6 +722,7 @@ export async function createValidatedScheduledTask(input: {
           : {}),
         rigId,
         metadata: input.payload.metadata,
+        ...(creatorLocked ? { creatorLocked } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
       await recordScheduledTaskAccountChoiceChanges(transaction, {
@@ -725,6 +758,11 @@ export async function createValidatedScheduledTask(input: {
  * schedule more than itself). The session access policy is copied from the
  * projection when it exposes those facts; each absent fact is stored as null
  * so a generated session keeps its own default for that key.
+ *
+ * A person, key or app that creates the task can instead name the Opengeni
+ * tools and permissions its runs get, as on session create (`requested`):
+ * tools within the deployment's allowed set and permissions it holds itself.
+ * An agent's task always keeps its own chat's selection.
  */
 export async function frozenScheduledTaskCreatorPolicy(input: {
   db: Database;
@@ -732,11 +770,70 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
   grant: AccessGrant;
   authorization?: AccessGrantAuthorization | undefined;
   actor: Extract<SessionCommandActor, { type: "agent_attempt" }> | null;
+  requested?: {
+    firstPartyMcpTools?: FirstPartyMcpToolName[] | undefined;
+    firstPartyMcpPermissions?: Permission[] | undefined;
+  };
+  /** Whether the task's runs carry a goal, which needs goals:manage. */
+  goal?: boolean;
 }): Promise<ScheduledTaskCreatorPolicy | null> {
   let restricted =
     (input.authorization?.grant === input.grant &&
       isDeveloperSetupAuthorization(input.authorization)) ||
     isDeveloperSetupGrant(input.grant);
+  const requestedTools = input.requested?.firstPartyMcpTools;
+  const requestedPermissions = input.requested?.firstPartyMcpPermissions;
+  if (input.actor && (requestedTools !== undefined || requestedPermissions !== undefined)) {
+    throw new HTTPException(422, {
+      message:
+        "A schedule an agent creates uses that agent's own Opengeni tools and permissions; omit firstPartyMcpTools and firstPartyMcpPermissions.",
+    });
+  }
+  if (!input.actor && (requestedTools !== undefined || requestedPermissions !== undefined)) {
+    const firstPartyMcpTools =
+      requestedTools === undefined
+        ? null
+        : resolveFirstPartyMcpToolsForCreate(
+            requestedTools,
+            undefined,
+            resolveFirstPartyMcpToolPolicy(input.settings),
+          );
+    if (requestedPermissions !== undefined) {
+      requireExplicitPermissionDelegation(input.grant, requestedPermissions);
+      for (const permission of requestedPermissions) {
+        if (!hasPermission(input.grant.permissions, permission, input.grant.permissionMode)) {
+          throw new HTTPException(403, {
+            message: `cannot grant first-party MCP permission beyond the creating grant: ${permission}`,
+          });
+        }
+      }
+      if (input.goal && !requestedPermissions.includes("goals:manage")) {
+        throw new HTTPException(422, {
+          message: "goal-bearing scheduled runs require goals:manage in firstPartyMcpPermissions",
+        });
+      }
+    }
+    // Omitted permissions keep what this credential would delegate anyway.
+    const firstPartyMcpPermissions =
+      requestedPermissions ??
+      (input.grant.permissionMode === "explicit"
+        ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+            hasPermission(input.grant.permissions, permission, "explicit"),
+          )
+        : null);
+    if (firstPartyMcpPermissions?.length === 0) {
+      throw new HTTPException(403, {
+        message:
+          "the organization key holds no first-party MCP permission it could delegate to scheduled runs",
+      });
+    }
+    return {
+      firstPartyMcpTools,
+      firstPartyMcpPermissions,
+      sessionPolicy: null,
+      ...(restricted ? { credentialRestriction: "developer_setup" as const } : {}),
+    };
+  }
   if (!input.actor) {
     if (input.grant.permissionMode === "explicit") {
       const permissions = DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
@@ -876,10 +973,20 @@ export async function updateScheduledTaskForApi(
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
+  // An API caller's edit makes every later run API use (credits only).
+  // Pausing spends nothing, so it leaves the origin alone.
+  const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";
+  const callerOrigin = pauseOnly ? null : await resolveTurnBillingOrigin(db, { grant });
   update = {
     ...update,
     beforeUpdateCommit: async (tx) => {
       await assertScheduledTaskMutationOwner(tx, grant, taskId);
+      if (callerOrigin === "api")
+        await markScheduledTaskApiBilled(tx, {
+          accountId: grant.accountId,
+          workspaceId,
+          taskId,
+        });
       await beforeUpdateCommit?.(tx);
     },
   };
@@ -963,10 +1070,18 @@ export async function assertScheduledTaskMutationOwner(
     ...(writer.context ? { createdByContext: writer.context } : {}),
     createdByActor: writer.actor ?? null,
   });
-  if (!matches)
+  if (!matches) {
+    const task = await getScheduledTask(db, grant.workspaceId, taskId);
+    if (task?.creatorLocked)
+      throw new HTTPException(403, {
+        message:
+          "This schedule is locked to the app or key that created it, so only that creator can change, run or delete it. A workspace admin can pause or resume it.",
+      });
     throw new HTTPException(403, {
-      message: "Only the schedule owner can change or run it. Copy it to create your own schedule.",
+      message:
+        "Only the schedule owner can change or run it. A workspace admin can pause or resume it. Copy it to create your own schedule.",
     });
+  }
 }
 
 /**
@@ -985,22 +1100,143 @@ async function assertSiteMayReachScheduledTask(
     throw new HTTPException(404, { message: "scheduled task not found" });
 }
 
+/** Audit actions for an admin turning a schedule they may not edit off or on. */
+export const SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION = "scheduled_task.admin_paused";
+export const SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION = "scheduled_task.admin_resumed";
+
+type AdminToggledTask = Pick<ScheduledTask, "workspaceId" | "id" | "status" | "ownerSubjectId">;
+
+async function recordScheduledTaskAdminToggle(
+  tx: Database,
+  grant: AccessGrant,
+  task: AdminToggledTask,
+  action: string,
+): Promise<void> {
+  await recordAuditEvent(tx, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    action,
+    targetType: "scheduled_task",
+    targetId: task.id,
+    metadata: {
+      principalKind: grant.principalKind ?? null,
+      ownerSubjectId: task.ownerSubjectId,
+      previousStatus: task.status,
+    },
+  });
+}
+
 /**
- * An admin's pause of a schedule they do not own. Pausing is reversible and
- * changes nothing else; only the owner can change, run or resume it again.
+ * An admin's pause of a schedule they may not edit. Pausing is reversible and
+ * changes nothing else; `resumeScheduledTaskAsAdmin` undoes it. Only the
+ * owner can change or run it. Audited, so the owner can see who paused it.
  */
 export async function pauseScheduledTaskAsAdmin(
   db: Database,
-  workspaceId: string,
-  taskId: string,
+  grant: AccessGrant,
+  existing: AdminToggledTask,
 ): Promise<ScheduledTask> {
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, workspaceId, taskId, { status: "paused" }),
+    updateScheduledTask(db, existing.workspaceId, existing.id, {
+      status: "paused",
+      beforeUpdateCommit: async (tx: Database) => {
+        await recordScheduledTaskAdminToggle(
+          tx,
+          grant,
+          existing,
+          SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
+        );
+      },
+    }),
+  );
+}
+
+/**
+ * An admin's resume of a schedule they may not edit: the undo of
+ * `pauseScheduledTaskAsAdmin`, so turning it off and on needs the same
+ * permission. It changes nothing else, so it runs as its owner again, exactly
+ * as before the pause, and its event triggers are re-armed. This also turns
+ * on one its owner paused; the audit event records who did. It deliberately
+ * skips the owner's edit checks (such as a target chat still existing): those
+ * run under the owner's grant, and every run re-checks them as the owner.
+ */
+export async function resumeScheduledTaskAsAdmin(
+  db: Database,
+  grant: AccessGrant,
+  existing: ScheduledTask,
+  settings: Settings,
+): Promise<ScheduledTask> {
+  // An active one is already on, unless it ran once and needs re-arming.
+  if (existing.status === "active" && !(await scheduledTaskFinishedOnce(db, existing)))
+    return existing;
+  // Turning it back on (or re-arming one that finished its one run) needs
+  // its ready-made agent's required connections, the owner's: runs use the
+  // owner's access, not the admin's.
+  await requireAgentTriggerReady(
+    { db, settings },
+    existing.ownerSubjectId ? { ...grant, subjectId: existing.ownerSubjectId } : grant,
+    existing.agentConfig.agentId,
+    {
+      githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
+      forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
+    },
+  );
+  return await withScheduledTaskAuthorityWriteErrors(() =>
+    updateScheduledTask(db, existing.workspaceId, existing.id, {
+      status: "active",
+      beforeUpdateCommit: async (tx: Database) => {
+        await rearmScheduledTaskEventsOnResume(tx, existing);
+        await recordScheduledTaskAdminToggle(
+          tx,
+          grant,
+          existing,
+          SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
+        );
+      },
+    }),
+  );
+}
+
+/**
+ * Whether an admin's pause or resume takes the status-only path: someone
+ * else's schedule, or one locked to the app or key that created it. An admin
+ * may turn either off and on, but never edit it.
+ */
+export function scheduledTaskTogglesAsAdmin(
+  viewer: { subjectId: string | null; admin: boolean },
+  task: Pick<ScheduledTask, "ownerSubjectId" | "creatorLocked">,
+): boolean {
+  return (
+    viewer.admin &&
+    (viewer.subjectId === null ||
+      task.ownerSubjectId !== viewer.subjectId ||
+      task.creatorLocked === true)
   );
 }
 
 export const SCHEDULED_TASK_PAUSED_TRIGGER_MESSAGE =
   "This schedule is paused, so it cannot run now. Resume it first, then trigger it.";
+
+/**
+ * Who pays for a run `grant` starts by hand: API when the caller or the task
+ * is API, else the task's app origin. The edge checks credits with it.
+ */
+export async function manualScheduledTaskTriggerBillingOrigin(
+  db: Database,
+  grant: AccessGrant,
+  taskId: string,
+): Promise<BillingOrigin> {
+  return fundedBillingOrigin(
+    grant.accountId,
+    await manualScheduledTaskRunBillingOrigin(db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      taskId,
+      callerOrigin: await resolveTurnBillingOrigin(db, { grant }),
+    }),
+  );
+}
 
 export async function triggerScheduledTaskForGrant(
   db: Database,
@@ -1008,16 +1244,28 @@ export async function triggerScheduledTaskForGrant(
   workflowClient: SessionWorkflowClient,
   input: Parameters<SessionWorkflowClient["triggerScheduledTask"]>[0],
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    await assertScheduledTaskMutationOwner(tx, grant, input.task.id);
-    if (isRetiredNativeGoogleDriveTask(input.task))
-      throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-    if (isRetiredNativeAtlassianTask(input.task))
-      throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
+  const refuseUnrunnable = () => {
     // The worker never runs a paused schedule. Refuse here so the caller is
     // told, instead of accepting a trigger that would silently do nothing.
     if (input.task.status === "paused")
       throw new HTTPException(409, { message: SCHEDULED_TASK_PAUSED_TRIGGER_MESSAGE });
+  };
+  // An API caller's run, and every later run, is API use (credits only).
+  // Committed before the run starts, so the run's turn reads it.
+  if ((await resolveTurnBillingOrigin(db, { grant })) === "api") {
+    await db.transaction(async (tx) => {
+      await assertScheduledTaskMutationOwner(tx, grant, input.task.id);
+      refuseUnrunnable();
+      await markScheduledTaskApiBilled(tx, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        taskId: input.task.id,
+      });
+    });
+  }
+  await db.transaction(async (tx) => {
+    await assertScheduledTaskMutationOwner(tx, grant, input.task.id);
+    refuseUnrunnable();
     const actor = creationInitiatorForGrant(grant).actor ?? null;
     const restriction = await scheduledTaskCredentialRestrictionForGrant(tx, grant, actor);
     // A caller cannot supply or clear the trusted ceiling. Ownerless and
@@ -1133,52 +1381,22 @@ export async function validateScheduledTaskTarget(input: {
   return session;
 }
 
-export const PERSONAL_MACHINE_SCHEDULE_AUDIENCE_MESSAGE =
-  "Your personal machine can only run schedules that only you can see. Set Who can see it to Only me, or pick a shared machine.";
-
 /** Following a default never counts as consent to run unattended on a personal machine. */
 export const WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE =
   "The workspace default is a personal machine, which runs only automations it is chosen on. Choose the machine for this automation instead of the workspace default.";
 
 /**
- * A schedule's audience is resolved after its machine is validated, and can be
- * changed without touching the machine. Re-check the pairing on the final
- * audience so a personal machine never ends up on a schedule others can see.
+ * A schedule runs as its owner, so it may use the owner's own (personal)
+ * machine whoever can see it, but only when the machine is picked on it. The
+ * owner check is the scoped lookup itself, which returns a personal machine to
+ * nobody else, and only the owner changes or runs a schedule.
  */
-async function requirePersonalMachineAudience(input: {
-  db: Database;
-  grant: AccessGrant;
-  agentConfig: ScheduledTaskAgentConfig;
-  audience: "user_private" | "workspace_shared";
-}): Promise<void> {
-  const target = input.agentConfig.machineTarget;
-  if (!target || input.audience === "user_private") return;
-  const sandbox = await getSandbox(
-    input.db,
-    {
-      accountId: input.grant.accountId,
-      workspaceId: input.grant.workspaceId,
-      subjectId: input.grant.subjectId,
-    },
-    target.targetSandboxId,
-  );
-  if (sandbox?.scope === "user") {
-    throw new HTTPException(422, { message: PERSONAL_MACHINE_SCHEDULE_AUDIENCE_MESSAGE });
-  }
-}
-
 export async function validateScheduledTaskMachineTarget(input: {
   settings: Settings;
   db: Database;
   grant: AccessGrant;
   runMode: ScheduledTask["runMode"];
   agentConfig: ScheduledTaskAgentConfig;
-  /**
-   * Who can see the schedule. A personal machine runs only an Only me schedule
-   * of its owner; the owner check is the scoped lookup itself, which returns a
-   * personal machine to nobody else.
-   */
-  audience: "user_private" | "workspace_shared";
   requireOnline?: boolean;
   /** A reusable chat already owns its placement. */
   reusableSessionId?: string | null;
@@ -1188,6 +1406,15 @@ export async function validateScheduledTaskMachineTarget(input: {
   sandboxOs: Session["sandboxOs"];
 } | null> {
   if (input.runMode === "reusable_session" && input.reusableSessionId) return null;
+  // Generated runs create their session with this backend, so refuse at save
+  // time what the deployment does not serve (see sandboxBackendServed). A
+  // reusable chat that already exists keeps its placement, as at admission.
+  const requestedBackend = input.agentConfig.sandboxBackend;
+  if (requestedBackend !== undefined && !sandboxBackendServed(input.settings, requestedBackend)) {
+    throw new HTTPException(422, {
+      message: unservedSandboxBackendMessage(input.settings, requestedBackend),
+    });
+  }
   let machineTarget = input.agentConfig.machineTarget;
   const followsWorkspace = input.agentConfig.executionTarget === "workspace_default";
   if (followsWorkspace) {
@@ -1256,9 +1483,6 @@ export async function validateScheduledTaskMachineTarget(input: {
     throw new HTTPException(422, {
       message: WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
     });
-  }
-  if (sandbox.scope === "user" && input.audience !== "user_private") {
-    throw new HTTPException(422, { message: PERSONAL_MACHINE_SCHEDULE_AUDIENCE_MESSAGE });
   }
   const enrollment = input.requireOnline
     ? await getLiveEnrollmentConnection(input.db, access, sandbox.enrollmentId)
@@ -1386,10 +1610,11 @@ export async function validatedScheduledTaskUpdate(
   const targetSessionId =
     runMode === "existing_session"
       ? (update.targetSessionId ?? input.existing.targetSessionId)
-      : runMode === "reusable_session" && input.existing.runMode === "reusable_session"
+      : runMode === "reusable_session" &&
+          input.existing.runMode === "reusable_session" &&
+          update.reusableSessionId !== null
         ? input.existing.reusableSessionId
         : null;
-  const agentConfig = update.agentConfig ?? input.existing.agentConfig;
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
@@ -1397,17 +1622,58 @@ export async function validatedScheduledTaskUpdate(
     requested: input.payload.visibility,
     current: input.existing,
     targetSessionId,
-    personalKnowledge: agentConfig.knowledgeSource?.destination.kind === "personal",
     ownerSubjectId: input.existing.ownerSubjectId,
   });
-  await requirePersonalMachineAudience({
-    db: input.db,
-    grant: input.grant,
-    agentConfig,
-    audience: visibility,
-  });
   const current = input.existing.visibility === "private" ? "user_private" : "workspace_shared";
-  const audited = withScheduledTaskAccountChoiceAudit(input.grant, input.existing, update);
+  // The agent each run starts a chat with, checked against the automation as
+  // it will be after this edit (its agent, run mode and who can see it).
+  const nextAgentId = (update.agentConfig ?? input.existing.agentConfig).agentId;
+  if (
+    nextAgentId !== input.existing.agentConfig.agentId ||
+    runMode !== input.existing.runMode ||
+    visibility !== current ||
+    (runMode === "existing_session" && targetSessionId !== input.existing.targetSessionId)
+  ) {
+    const targetSession =
+      nextAgentId && runMode === "existing_session" && targetSessionId
+        ? await getSession(input.db, input.existing.workspaceId, targetSessionId)
+        : null;
+    await validateScheduledTaskAgent(input.db, {
+      grant: input.grant,
+      agentId: nextAgentId,
+      runMode,
+      targetSession,
+      ownerSubjectId: input.existing.ownerSubjectId ?? input.grant.subjectId ?? null,
+      privateTask: visibility === "user_private",
+    });
+  }
+  // Turning a trigger on, re-arming one that finished its one run, or
+  // pointing an active one at another agent, needs that ready-made agent's
+  // required connections (after the agent check).
+  if (
+    agentTriggerTurnsOn({
+      previousStatus: input.existing.status,
+      previousAgentId: input.existing.agentConfig.agentId,
+      nextStatus: update.status ?? input.existing.status,
+      nextAgentId,
+    }) ||
+    (update.status === "active" &&
+      input.existing.status === "active" &&
+      (await scheduledTaskFinishedOnce(input.db, input.existing)))
+  )
+    await requireAgentTriggerReady(input, input.grant, nextAgentId, {
+      githubEvents: () =>
+        eventTriggersUseGitHub(
+          input.db,
+          input.grant.workspaceId,
+          input.payload.events?.triggers ?? input.existing.events?.triggers,
+        ),
+    });
+  const audited = withScheduledTaskAgentChatChangeAudit(
+    input.grant,
+    input.existing,
+    withScheduledTaskAccountChoiceAudit(input.grant, input.existing, update),
+  );
   const withEvents = await withScheduledTaskEventsUpdate(input, audited);
   return visibility === current ? withEvents : { ...withEvents, visibility };
 }
@@ -1469,6 +1735,38 @@ async function withScheduledTaskEventsUpdate(
   };
 }
 
+/** The audit action written when an agent change replaces an automation's own chat. */
+export const SCHEDULED_TASK_AGENT_CHAT_CHANGE_AUDIT_ACTION = "scheduled_task.agent_chat_changed";
+
+function withScheduledTaskAgentChatChangeAudit(
+  grant: AccessGrant,
+  existing: ScheduledTask,
+  update: UpdateScheduledTaskInput,
+): UpdateScheduledTaskInput {
+  if (update.reusableSessionId !== null || existing.reusableSessionId === null) return update;
+  const prior = update.beforeUpdateCommit;
+  return {
+    ...update,
+    beforeUpdateCommit: async (tx) => {
+      await prior?.(tx);
+      await recordAuditEvent(tx, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: grant.subjectId,
+        action: SCHEDULED_TASK_AGENT_CHAT_CHANGE_AUDIT_ACTION,
+        targetType: "scheduled_task",
+        targetId: existing.id,
+        metadata: {
+          principalKind: grant.principalKind ?? null,
+          previousSessionId: existing.reusableSessionId,
+          previousAgentId: existing.agentConfig.agentId ?? null,
+          agentId: update.agentConfig?.agentId ?? null,
+        },
+      });
+    },
+  };
+}
+
 /**
  * Record the edit's account and connector choice changes in the transaction
  * that commits it. Every update writer (form, API, agent tool, access
@@ -1497,6 +1795,23 @@ function withScheduledTaskAccountChoiceAudit(
   };
 }
 
+/** The config with a patched agent: an id sets it, null removes it. */
+function withPatchedAgent(
+  config: ScheduledTaskAgentConfig,
+  agentId: string | null | undefined,
+): ScheduledTaskAgentConfig {
+  if (agentId === undefined) return config;
+  const { agentId: _previous, ...rest } = config;
+  return agentId === null ? rest : { ...rest, agentId };
+}
+
+function withoutPatchedAgent<T extends { agentId?: unknown }>(
+  patch: T | undefined,
+): Omit<T, "agentId"> {
+  const { agentId: _agent, ...rest } = patch ?? ({} as T);
+  return rest;
+}
+
 async function validatedScheduledTaskUpdateWithoutAudience(input: {
   settings: Settings;
   db: Database;
@@ -1513,6 +1828,8 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
   verifySlackChannel?: ScheduledTaskSlackChannelVerifier | undefined;
   /** See createValidatedScheduledTask. */
   eventSourceFetch?: typeof fetch | undefined;
+  /** See createValidatedScheduledTask. */
+  githubPersonalFetch?: typeof fetch | undefined;
 }): Promise<UpdateScheduledTaskInput> {
   const requestedPrompt =
     input.payload.prompt ??
@@ -1548,12 +1865,12 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       payload: { ...input.payload, runMode: "existing_session" },
     };
   const requestedMode = input.payload.runMode ?? input.existing.runMode;
+  const patchedAgentId = input.payload.agentConfigPatch?.agentId;
   if (requestedMode === "existing_session") {
-    const config = input.payload.agentConfig ?? input.existing.agentConfig;
-    if (config.knowledgeSource)
-      throw new HTTPException(422, {
-        message: "Source ingestion requires a separate scheduled agent",
-      });
+    const config = withPatchedAgent(
+      input.payload.agentConfig ?? input.existing.agentConfig,
+      patchedAgentId,
+    );
     const target = await validateScheduledTaskTarget({
       ...input,
       runMode: "existing_session",
@@ -1613,7 +1930,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
           ? {
               agentConfig: scheduledSessionMessageConfig({
                 ...config,
-                ...input.payload.agentConfigPatch,
+                ...withoutPatchedAgent(input.payload.agentConfigPatch),
                 prompt: input.payload.agentConfigPatch?.prompt ?? config.prompt,
               }),
               agentConfigPatch: undefined,
@@ -1639,68 +1956,30 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
   const update: UpdateScheduledTaskInput = {
     expectedExecutionDigest: input.existing.executionDigest,
   };
-  const requestedKnowledgeSource = input.payload.agentConfig?.knowledgeSource ?? null;
+  // Integration Knowledge sync was removed; the request field stays in the
+  // public schema until the next SDK major, so refuse it clearly.
   if (
-    isRetiredNativeGoogleDriveTask(input.existing) &&
-    (input.payload.status === "active" || requestedKnowledgeSource)
+    input.payload.agentConfig?.knowledgeSource ||
+    (input.payload.action && input.payload.action.kind !== "agent_turn")
   )
-    throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-  if (
-    isRetiredNativeAtlassianTask(input.existing) &&
-    (input.payload.status === "active" || requestedKnowledgeSource)
-  )
-    throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
-  const existingKnowledgeSource = scheduledTaskKnowledgeSource(input.existing);
-  // Editing an ordinary source task's prompt/settings must not orphan its
-  // connector binding. Deleting the task is the explicit source-disable path.
-  if (
-    input.payload.agentConfig &&
-    input.existing.agentConfig.knowledgeSource &&
-    !input.payload.agentConfig.knowledgeSource
-  ) {
-    input = {
-      ...input,
-      payload: {
-        ...input.payload,
-        agentConfig: {
-          ...input.payload.agentConfig,
-          knowledgeSource: input.existing.agentConfig.knowledgeSource,
-        },
-      },
-    };
-  }
-  if (input.payload.action && input.payload.action.kind !== "agent_turn") {
-    throw new HTTPException(422, { message: "Source ingestion uses an ordinary agent task" });
-  }
-  const knowledgeSource =
-    input.payload.agentConfig?.knowledgeSource ?? scheduledTaskKnowledgeSource(input.existing);
-  if (
-    knowledgeSource &&
-    requestedKnowledgeSource &&
-    !isDeepStrictEqual(requestedKnowledgeSource, existingKnowledgeSource)
-  ) {
-    await validateKnowledgeSourceSyncAction({
-      db: input.db,
-      grant: input.grant,
-      action: knowledgeSource,
-    });
-  }
-  const nextOverlapPolicy = input.payload.overlapPolicy ?? input.existing.overlapPolicy;
-  if (knowledgeSource && nextOverlapPolicy !== "skip" && nextOverlapPolicy !== "buffer_one")
-    throw new HTTPException(422, { message: "Source tasks require skip or buffer_one overlap" });
-  if (
-    knowledgeSource?.destination.kind === "personal" &&
-    (input.payload.runMode ?? input.existing.runMode) !== "new_session_per_run"
-  )
-    throw new HTTPException(422, {
-      message: "Personal source tasks create a private session for each run",
-    });
+    throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
   const existingTarget = input.existing.targetSessionId;
   const nextRunMode = input.payload.runMode ?? input.existing.runMode;
+  // A chat's agent never changes, so a change of agent on an automation with
+  // its own chat starts a new one with the new agent at the next run.
+  const nextAgentId =
+    withPatchedAgent(input.payload.agentConfig ?? input.existing.agentConfig, patchedAgentId)
+      .agentId ?? null;
+  const replacesAgentChat =
+    input.existing.runMode === "reusable_session" &&
+    nextRunMode === "reusable_session" &&
+    input.existing.reusableSessionId !== null &&
+    nextAgentId !== (input.existing.agentConfig.agentId ?? null);
   const materializedReusable =
     input.existing.runMode === "reusable_session" &&
     nextRunMode === "reusable_session" &&
-    input.existing.reusableSessionId !== null;
+    input.existing.reusableSessionId !== null &&
+    !replacesAgentChat;
   let reusableTarget: Session | null = null;
   const nextTargetSessionId =
     input.payload.targetSessionId !== undefined
@@ -1776,7 +2055,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     // Validate only the newly supplied model settings, not a reconstructed
     // bounded input. Legacy stored text, resources and selections stay exact.
     update.agentConfig = {
-      ...input.existing.agentConfig,
+      ...withPatchedAgent(input.existing.agentConfig, patch.agentId),
       ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(patch.reasoningEffort !== undefined ? { reasoningEffort: patch.reasoningEffort } : {}),
@@ -1800,13 +2079,16 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
         targetSessionId:
           nextRunMode === "existing_session"
             ? nextTargetSessionId
-            : input.existing.reusableSessionId,
+            : replacesAgentChat
+              ? null
+              : input.existing.reusableSessionId,
       },
       ...(input.toolsProvided !== undefined ? { toolsProvided: input.toolsProvided } : {}),
       ...(materializedReusable ? { retainedCreationConfig: input.existing.agentConfig } : {}),
       ...(input.existing.agentConfig.toolPolicy
         ? { existingToolPolicy: input.existing.agentConfig.toolPolicy }
         : {}),
+      githubPersonalFetch: input.githubPersonalFetch,
     });
     if (
       materializedReusable &&
@@ -1888,7 +2170,9 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     next: nextAgentConfig,
     runMode: nextRunMode,
     reusableSessionCanPost:
-      input.existing.runMode === "reusable_session" && input.existing.reusableSessionId !== null
+      input.existing.runMode === "reusable_session" &&
+      input.existing.reusableSessionId !== null &&
+      !replacesAgentChat
         ? async () => {
             const chat = await getSession(
               input.db,
@@ -2118,7 +2402,6 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     agentConfig: update.agentConfig ?? input.existing.agentConfig,
   });
   if (
-    !knowledgeSource &&
     !(
       materializedReusable &&
       nextAgentConfig.executionTarget === input.existing.agentConfig.executionTarget &&
@@ -2132,10 +2415,6 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       grant: input.grant,
       runMode: nextRunMode,
       agentConfig: update.agentConfig ?? input.existing.agentConfig,
-      audience:
-        (input.payload.visibility ?? input.existing.visibility) === "private"
-          ? "user_private"
-          : "workspace_shared",
     });
   }
   if (
@@ -2145,6 +2424,18 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     (input.existing.runMode === "reusable_session" && nextRunMode !== "reusable_session")
   ) {
     update.targetSessionId = nextTargetSessionId;
+  }
+  if (replacesAgentChat) {
+    // The next run starts the new chat; the task records the one it left.
+    update.reusableSessionId = null;
+    update.metadata = {
+      ...(update.metadata ?? input.existing.metadata),
+      [SCHEDULED_TASK_AGENT_CHAT_CHANGE_METADATA_KEY]: {
+        sessionId: input.existing.reusableSessionId,
+        agentId: input.existing.agentConfig.agentId ?? null,
+        changedAt: new Date().toISOString(),
+      },
+    };
   }
   Object.assign(update, scheduledTaskAuthorityUpdateForGrant(input.grant));
   const linkCapture = prepareExternalLinkTaskAdmission(
@@ -2202,83 +2493,84 @@ export async function restoreScheduledTask(
   });
 }
 
-async function validateKnowledgeSourceSyncAction(input: {
-  db: Database;
-  grant: AccessGrant;
-  action: KnowledgeSourceSyncAction;
-}): Promise<void> {
-  if (isRetiredNativeGoogleDriveSource(input.action))
-    throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-  if (isRetiredNativeAtlassianSource(input.action))
-    throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
-  if (input.action.initiatingSubjectId !== input.grant.subjectId) {
-    throw new HTTPException(403, {
-      message: "knowledge source sync must preserve the exact initiating subject",
-    });
-  }
-  if (input.action.connection.ownerSubjectId !== input.grant.subjectId) {
-    throw new HTTPException(403, {
-      message: "knowledge source connection must belong to the initiating subject",
-    });
-  }
-  const resolved = await getKnowledgeSourceForSyncAuthority(input.db, {
-    accountId: input.grant.accountId,
-    workspaceId: input.grant.workspaceId,
-    sourceId: input.action.sourceId,
-    initiatingSubjectId: input.grant.subjectId,
-  });
-  if (!resolved || resolved.source.lifecycleState !== "active") {
-    throw new HTTPException(404, { message: "knowledge source not found" });
-  }
-  if (
-    resolved.source.syncGeneration !== input.action.sourceGeneration ||
-    resolved.source.lifecycleGeneration !== input.action.sourceLifecycleGeneration ||
-    scopedKnowledgeScopeKey(resolved.source.scope) !==
-      scopedKnowledgeScopeKey(input.action.destination)
-  ) {
-    throw new HTTPException(409, {
-      message: "knowledge source authority or generation changed",
-    });
-  }
-  const connection = await getConnectionMetadata(
-    input.db,
-    input.grant.workspaceId,
-    input.action.connection.connectionId,
-    input.grant.subjectId,
-  );
-  if (
-    !connection ||
-    connection.accountId !== input.grant.accountId ||
-    connection.workspaceId !== input.grant.workspaceId ||
-    connection.subjectId !== input.action.connection.ownerSubjectId ||
-    connection.version !== input.action.connection.connectionVersion ||
-    connection.providerDomain.toLowerCase() !==
-      input.action.connection.providerDomain.toLowerCase() ||
-    connection.kind !== input.action.connection.kind ||
-    connection.status !== "active"
-  ) {
-    throw new HTTPException(409, {
-      message: "knowledge source connection authority changed or requires reconnect",
-    });
-  }
-}
-
-export class ScheduledTaskSyncError extends Error {
-  readonly persistenceRestored: boolean;
-
-  constructor(cause: unknown, persistenceRestored: boolean) {
+/**
+ * Temporal could not be reached, or did not answer in time, while a saved task
+ * was being brought in line. The external write's outcome is unknown; a later
+ * sync from the saved row converges it either way.
+ */
+export class ScheduledTaskScheduleUnavailableError extends Error {
+  constructor(cause: unknown) {
     super(errorMessage(cause), { cause });
-    this.name = "ScheduledTaskSyncError";
-    this.persistenceRestored = persistenceRestored;
+    this.name = "ScheduledTaskScheduleUnavailableError";
   }
 }
 
 /**
- * One deletion lifecycle shared by HTTP and first-party MCP adapters.
- * Connector authorization is proven before the one-way tombstone. The same
- * transaction detaches reclaimable task resources and persists both external
- * cleanup obligations; best-effort processing is only an acceleration of that
- * durable receipt.
+ * Why a scheduled-task write could not be brought in line with Temporal:
+ * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
+ *   be queued durably either.
+ * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
+ *   repeating the same write is expected to fail the same way.
+ * - `storage_error`: the writer lock or its transaction commit failed.
+ */
+export type ScheduledTaskSyncFailureReason =
+  | "scheduler_unavailable"
+  | "scheduler_error"
+  | "storage_error";
+
+export class ScheduledTaskSyncError extends Error {
+  readonly persistenceRestored: boolean;
+  readonly reason: ScheduledTaskSyncFailureReason;
+
+  constructor(
+    cause: unknown,
+    persistenceRestored: boolean,
+    reason: ScheduledTaskSyncFailureReason = cause instanceof ScheduledTaskScheduleUnavailableError
+      ? "scheduler_unavailable"
+      : "scheduler_error",
+  ) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskSyncError";
+    this.persistenceRestored = persistenceRestored;
+    this.reason = reason;
+  }
+}
+
+/**
+ * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
+ * unreachable, the saved write stands, and the lifecycle pump installs it from
+ * the outbox once Temporal answers again.
+ */
+export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
+
+/**
+ * Keep a saved write when Temporal is only unreachable. The task row is the
+ * desired state and the outbox pump rereads it, so the write needs no undo;
+ * undoing it would turn a short scheduler outage into a lost request. Runs in
+ * the synchronizer's locked transaction; a savepoint keeps a failed enqueue
+ * from poisoning the compensation that follows it.
+ */
+async function deferUnavailableScheduleSync(
+  db: Database,
+  task: Pick<ScheduledTask, "id" | "workspaceId">,
+  error: unknown,
+): Promise<boolean> {
+  if (!(error instanceof ScheduledTaskScheduleUnavailableError)) return false;
+  try {
+    await db.transaction(async (tx) => {
+      await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One deletion lifecycle shared by HTTP and first-party MCP adapters. The
+ * transaction detaches reclaimable task resources and persists the Temporal
+ * cleanup obligation; best-effort processing only accelerates that durable
+ * receipt.
  */
 export async function deleteScheduledTaskLifecycle(input: {
   db: Database;
@@ -2286,8 +2578,6 @@ export async function deleteScheduledTaskLifecycle(input: {
   taskId: string;
   subjectId: string;
   beforeDeleteCommit?: (tx: Database) => Promise<void>;
-  preflightConnectorAuthorization: (task: ScheduledTask) => Promise<void>;
-  cleanupConnectorAuthorization: (db: Database, task: ScheduledTask) => Promise<void>;
   processCleanupClaims?: (claims: readonly TemporalScheduleCleanupClaim[]) => Promise<void>;
 }): Promise<{
   task: ScheduledTask;
@@ -2307,29 +2597,7 @@ export async function deleteScheduledTaskLifecycle(input: {
       if (!task) throw new HTTPException(404, { message: "Scheduled task not found" });
       await input.beforeDeleteCommit?.(tx);
       const wasLive = task.deletedAt === null;
-      if (
-        scheduledTaskKnowledgeSource(task) &&
-        (requireScheduledTaskKnowledgeSource(task).initiatingSubjectId !== input.subjectId ||
-          requireScheduledTaskKnowledgeSource(task).connection.ownerSubjectId !== input.subjectId)
-      ) {
-        throw new HTTPException(403, {
-          message: "knowledge source schedule requires the exact initiating subject",
-        });
-      }
-      if (wasLive && scheduledTaskKnowledgeSource(task)) {
-        await input.preflightConnectorAuthorization(task);
-      }
-      const deletion = scheduledTaskKnowledgeSource(task)
-        ? await (async () => {
-            await input.cleanupConnectorAuthorization(tx, task);
-            return await deleteScheduledTask(tx, input.workspaceId, task.id, {
-              connectorCleanupSubjectId: input.subjectId,
-              connectorCleanupCompleted: true,
-              expectedAuthorityRevision: task.authorityRevision,
-              expectedExecutionDigest: task.executionDigest,
-            });
-          })()
-        : await deleteScheduledTask(tx, input.workspaceId, task.id);
+      const deletion = await deleteScheduledTask(tx, input.workspaceId, task.id);
       if (wasLive) await wakeScheduledTaskEventSubscriptions(tx, input.workspaceId, task.id);
       return { task, deletion };
     },
@@ -2346,11 +2614,16 @@ export async function syncCreatedScheduledTask(input: {
   db: Database;
   workflowClient: SessionWorkflowClient;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           // The synchronizer keeps its lock through compensation and commit.
@@ -2369,8 +2642,9 @@ export async function syncCreatedScheduledTask(input: {
     if (error instanceof ScheduledTaskSyncError) throw error;
     // Lock admission or transaction commit failed. No committed restoration
     // was acknowledged; never compensate outside the synchronizer's lock.
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 async function requireUnchangedScheduledTaskForCompensation(
@@ -2396,11 +2670,16 @@ export async function syncUpdatedScheduledTask(input: {
   workflowClient: SessionWorkflowClient;
   previous: ScheduledTaskRestoreState;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           await db.transaction(async (tx) => {
@@ -2433,8 +2712,9 @@ export async function syncUpdatedScheduledTask(input: {
     });
   } catch (error) {
     if (error instanceof ScheduledTaskSyncError) throw error;
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 export function scheduledTaskTemporalScheduleId(taskId: string): string {
@@ -2507,6 +2787,8 @@ async function validateScheduledTaskAgentConfig(input: {
    * the tools a read returned) never turns the defaults into a fixed list.
    */
   existingToolPolicy?: ScheduledTaskAgentConfig["toolPolicy"];
+  /** Asks GitHub as the person in All my repositories; tests replace it. */
+  githubPersonalFetch?: typeof fetch | undefined;
 }): Promise<ScheduledTaskAgentConfig> {
   const existingChat = input.payload.runMode === "existing_session";
   if (existingChat)
@@ -2556,7 +2838,23 @@ async function validateScheduledTaskAgentConfig(input: {
   // through session creation later, where the effective default is vetted.
   if (!unchangedCreationField("model"))
     await assertWorkspaceModelPolicyAllows(input.db, input.settings, input.workspaceId, model);
-  const resources = normalizeResources(input.payload.agentConfig.resources ?? []);
+  // An agent may name a repository as the person with just uri, ref and
+  // connectionType; its own turn's Your GitHub delegation fills in the rest.
+  const resources = normalizeResources(
+    await resolveAgentPersonalGitHubRepositoryResources({
+      grant: input.grant,
+      workspaceId: input.workspaceId,
+      settings: input.settings,
+      resources: input.payload.agentConfig.resources ?? [],
+      services: agentPersonalGitHubRepositoryServices({
+        db: input.db,
+        settings: input.settings,
+        workspaceId: input.workspaceId,
+        accountId: input.grant.accountId,
+        githubPersonalFetch: input.githubPersonalFetch,
+      }),
+    }),
+  );
   const runtimeSettings = await settingsWithEnabledCapabilityMcpServers(
     input.db,
     input.workspaceId,
@@ -2566,7 +2864,15 @@ async function validateScheduledTaskAgentConfig(input: {
   const retainTools = unchangedCreationField("tools");
   const requestedTools = retainTools
     ? input.payload.agentConfig.tools
-    : validateToolRefs(input.payload.agentConfig.tools ?? [], runtimeSettings);
+    : // Tools may name the servers the task attaches to each chat it starts, as
+      // a session create's may; those servers are validated below.
+      validateToolRefs(
+        input.payload.agentConfig.tools ?? [],
+        settingsWithSessionMcpServerInputs(
+          runtimeSettings,
+          input.payload.agentConfig.mcpServers ?? [],
+        ),
+      );
   const workspace = await requireWorkspace(input.db, input.workspaceId);
   if (
     parent?.tenancy?.visibility === "private" &&
@@ -2588,15 +2894,13 @@ async function validateScheduledTaskAgentConfig(input: {
   // turned off; its `tools` are then added on top. An edit keeps the policy
   // the schedule already follows. Only a new schedule created with a list of
   // tools and no policy gets exactly that list.
-  // A knowledge sync reads one source and never follows the defaults.
-  const toolPolicy =
-    existingChat || input.payload.agentConfig.knowledgeSource
-      ? undefined
-      : (input.payload.agentConfig.toolPolicy ??
-        input.existingToolPolicy ??
-        (retainTools || (input.toolsProvided ?? true)
-          ? undefined
-          : { mode: "workspace_default" as const, excludedMcpServerIds: [] }));
+  const toolPolicy = existingChat
+    ? undefined
+    : (input.payload.agentConfig.toolPolicy ??
+      input.existingToolPolicy ??
+      (retainTools || (input.toolsProvided ?? true)
+        ? undefined
+        : { mode: "workspace_default" as const, excludedMcpServerIds: [] }));
   const tools = requestedTools;
   const prompt = input.payload.agentConfig.prompt.trim();
   if (!prompt) {
@@ -2657,6 +2961,18 @@ async function validateScheduledTaskAgentConfig(input: {
     );
   }
   const requestedMaxDepth = input.payload.agentConfig.maxNestedAgentDepth;
+  // Servers attached to each chat the task starts pass the same checks as a
+  // session-create attach. They carry no static headers.
+  const mcpServers = input.payload.agentConfig.mcpServers;
+  if (mcpServers?.length && !unchangedCreationField("mcpServers")) {
+    validateSessionMcpServersForCreate(runtimeSettings, input.grant, mcpServers);
+    for (const server of mcpServers) {
+      await assertMcpCredentialContentFlowAllowed(input.db, {
+        target: { accountId: input.grant.accountId, workspaceId: input.workspaceId },
+        url: server.url,
+      });
+    }
+  }
   if (requestedMaxDepth !== undefined && !unchangedCreationField("maxNestedAgentDepth")) {
     const workspaceMaxDepth = workspace.settings.maxNestedAgentDepth;
     const deploymentPolicy = await getNestedAgentDepthDeploymentPolicy(input.db);
@@ -2674,8 +2990,20 @@ async function validateScheduledTaskAgentConfig(input: {
     }
   }
   const { toolPolicy: _requestedToolPolicy, ...requestedConfig } = input.payload.agentConfig;
+  // Inline Skills are validated like a session create's and stored normalized.
+  let skills: ScheduledTaskAgentConfig["skills"];
+  if (requestedConfig.skills !== undefined) {
+    const parsed = SessionSkills.safeParse(requestedConfig.skills);
+    if (!parsed.success) {
+      throw new HTTPException(422, {
+        message: `agentConfig.skills is invalid: ${parsed.error.issues[0]?.message ?? "invalid Skill"}`,
+      });
+    }
+    skills = parsed.data;
+  }
   const validated = {
     ...requestedConfig,
+    ...(skills !== undefined ? { skills } : {}),
     ...(bundledSkillIds !== undefined ? { bundledSkillIds } : {}),
     ...(model === undefined || model === null ? {} : { model }),
     prompt,
@@ -2803,4 +3131,51 @@ function trimmedScheduledTaskName(name: string): string {
     throw new HTTPException(422, { message: "scheduled task name is required" });
   }
   return trimmed;
+}
+
+/**
+ * An automation that starts chats with an agent (its "Starts when"): the
+ * agent must be one of this workspace's that the task's owner can use, and an
+ * automation that posts into an existing chat must use a chat bound to that
+ * agent (the chat itself is checked as the owner's by the target check).
+ * Checked again when each run binds.
+ */
+async function validateScheduledTaskAgent(
+  db: Database,
+  input: {
+    grant: AccessGrant;
+    agentId: string | undefined;
+    runMode: ScheduledTask["runMode"];
+    /** The chat an existing-chat automation posts into. */
+    targetSession: Pick<Session, "agentId"> | null;
+    ownerSubjectId: string | null;
+    privateTask: boolean;
+  },
+): Promise<void> {
+  if (!input.agentId) return;
+  // A chat's agent never changes, so an existing chat must already be the
+  // agent's. A reusable chat is started with the agent and replaced when the
+  // automation's agent changes.
+  if (input.runMode === "existing_session" && input.targetSession?.agentId !== input.agentId) {
+    throw new HTTPException(422, {
+      message: "That chat isn't with this agent. Choose one of the agent's chats.",
+    });
+  }
+  const agent = await getAgent(
+    db,
+    { accountId: input.grant.accountId, workspaceId: input.grant.workspaceId },
+    input.agentId,
+  );
+  const usable =
+    agent !== null &&
+    (agent.visibility === "workspace" ||
+      (input.ownerSubjectId !== null && agent.ownerSubjectId === input.ownerSubjectId));
+  if (!usable) {
+    throw new HTTPException(422, { message: "That agent is not available in this workspace." });
+  }
+  if (agent.visibility === "private" && !input.privateTask) {
+    throw new HTTPException(422, {
+      message: "This agent is Only me, so its automations are Only me too.",
+    });
+  }
 }

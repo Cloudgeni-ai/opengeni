@@ -41,9 +41,35 @@ describe("first-party tool input discovery and validation", () => {
       expect(schemas.get("scheduled_tasks_update")).toContain("everySeconds");
       expect(schemas.get("session_create")).toContain("allowedTools");
       expect(schemas.get("session_create")).toContain("fileId");
-      expect(schemas.get("session_send_message")).toContain("headers");
+      expect(schemas.get("session_queue_message")).toContain("headers");
       expect(schemas.get("session_human_input_respond")).toContain("questionId");
     });
+  });
+
+  test("session_create advertises only the sandbox backends this deployment serves", async () => {
+    await withClient(
+      async (client) => {
+        const tool = (await client.listTools()).tools.find(
+          (item) => item.name === "session_create",
+        )!;
+        const property = (tool.inputSchema.properties as Record<string, { enum?: string[] }>)
+          .sandboxBackend;
+        expect(property?.enum).toEqual(["modal", "none"]);
+        const result = await client.callTool({
+          name: "session_create",
+          arguments: { initialMessage: "Work", sandboxBackend: "local" },
+        });
+        expect(result.isError).toBe(true);
+        const text = JSON.stringify(result.content);
+        expect(text).toContain("sandboxBackend");
+        expect(text).not.toContain("invalid input reached storage");
+      },
+      {
+        sandboxBackend: "modal",
+        modalTokenId: "test-modal-token-id",
+        modalTokenSecret: "test-modal-token-secret",
+      },
+    );
   });
 
   test("the advertised schedule preserves exact chat and separate-agent intent through the gateway", async () => {
@@ -251,7 +277,7 @@ describe("first-party tool input discovery and validation", () => {
     ["session_create", { initialMessage: "Work", tools: [{ kind: "mcp" }] }, "id"],
     ["session_create", { initialMessage: "Work", mcpServers: [{ id: "test" }] }, "url"],
     [
-      "session_send_message",
+      "session_queue_message",
       {
         sessionId: grant.metadata!.sessionId,
         text: "Work",

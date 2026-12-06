@@ -183,10 +183,11 @@ async function buildWorkerAgent(
       enabledModelIds: [],
       defaultModelId: null,
     }),
-    spyOn(db, "ensureSessionSkillCatalog").mockImplementation(async (_db, input) => input.catalog),
-    spyOn(db, "ensureSessionWorkspaceGovernance").mockImplementation(
-      async (_db, input) => input.governance,
-    ),
+    spyOn(db, "ensureSessionTurnContextSnapshots").mockImplementation(async (_db, input) => ({
+      skillCatalog: input.catalog,
+      governance: input.governance,
+      layout: input.layout,
+    })),
     spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   ];
   try {

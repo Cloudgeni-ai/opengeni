@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, type ViewStyle } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { MIN_TOUCH_TARGET, touchTargetSlop } from "./touch-target";
 
 /* Web Button variants at `size="sm"` (h-9, rounded-og-md, text-og-sm font-medium). */
 
@@ -44,6 +45,7 @@ export function Button({
           : variant === "ghost"
             ? { bg: "transparent", border: "transparent", fg: c["fg-muted"] }
             : { bg: c["surface-2"], border: c.border, fg: c["fg-muted"] };
+  const minHeight = size === "form" ? 36 : 32;
   return (
     <Pressable
       accessibilityRole="button"
@@ -51,15 +53,20 @@ export function Button({
       accessibilityState={{ disabled: Boolean(disabled), busy: Boolean(busy) }}
       disabled={disabled || busy}
       onPress={onPress}
+      // The web's 32/36 pt height, with a whole 44 pt target.
+      hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, minHeight)}
       style={({ pressed }) => [
         {
-          minHeight: size === "form" ? 36 : 32,
-          minWidth: label ? undefined : 44,
+          minHeight,
+          minWidth: label ? undefined : MIN_TOUCH_TARGET,
           paddingHorizontal: label ? (size === "form" ? 12 : 10) : 0,
           borderRadius: theme.radius.md,
           borderWidth: variant === "destructive" ? 0 : 1,
           borderColor: palette.border,
           backgroundColor: palette.bg,
+          // A label too long for the line wraps inside the button, never past it.
+          maxWidth: "100%",
+          paddingVertical: label ? 4 : 0,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "center",
@@ -72,7 +79,7 @@ export function Button({
       {busy ? (
         <ActivityIndicator size="small" color={palette.fg} />
       ) : icon ? (
-        <Icon name={icon} size={14} color={palette.fg} />
+        <Icon name={icon} size={14} color={palette.fg} scaleWithText={Boolean(label)} />
       ) : null}
       {label ? (
         <Text
@@ -81,6 +88,8 @@ export function Button({
             fontSize: theme.size.sm,
             lineHeight: 18,
             color: palette.fg,
+            flexShrink: 1,
+            textAlign: "center",
           }}
         >
           {label}

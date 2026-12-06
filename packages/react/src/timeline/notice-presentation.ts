@@ -3,8 +3,9 @@ import { formatElapsed } from "./turn-summary-model";
 import type { NoticeItem } from "./types";
 import { durationBetween } from "./work-presentation";
 import { type OpenGeniText } from "../messages/runtime";
+import { toolActionTitle } from "../tool-action-wording";
 
-/** An approval notice the person has since answered. */
+/** An approval notice that no longer waits, answered or not. */
 export function noticeIsResolvedApproval(
   item: Pick<NoticeItem, "approval" | "resolvedAt">,
 ): boolean {
@@ -12,35 +13,125 @@ export function noticeIsResolvedApproval(
 }
 
 /**
+ * A resolved approval wait with a recorded answer. One that ended without
+ * any (the turn moved on before it was answered) is resolved but not
+ * answered, and never reads as the person's response.
+ */
+export function noticeApprovalAnswered(
+  item: Pick<NoticeItem, "approval" | "resolvedAt" | "approvalActions" | "unmatchedDecision">,
+): boolean {
+  return (
+    noticeIsResolvedApproval(item) &&
+    (item.unmatchedDecision !== undefined ||
+      (item.approvalActions ?? []).some((action) => action.decision !== undefined))
+  );
+}
+
+/**
+ * What an approval asked, as history: its question without the question mark
+ * or anything after it ("Remove the Gmail connection for anna@example.com?
+ * …" → "Remove the Gmail connection for anna@example.com"). A quoted name
+ * (“…”) keeps its own punctuation.
+ */
+export function approvalHistoryTitle(title: string): string {
+  // A question cut short lost its own "?": an earlier one is a name's.
+  if (title.trimEnd().endsWith("…")) return title.trim();
+  let quoted = 0;
+  let end = -1;
+  for (let index = 0; index < title.length; index += 1) {
+    const char = title[index];
+    if (char === "“") quoted += 1;
+    else if (char === "”") quoted = Math.max(0, quoted - 1);
+    // The question ends at the last "?" that ends the title or starts
+    // another sentence, so a "?" inside a name doesn't cut it short.
+    else if (char === "?" && quoted === 0 && /^(\s+\p{Lu}|\s*$)/u.test(title.slice(index + 1)))
+      end = index;
+  }
+  return (end < 0 ? title : title.slice(0, end)).trim();
+}
+
+type ApprovalAction = NonNullable<NoticeItem["approvalActions"]>[number];
+
+/**
+ * "Added: 2 Oct 2026, 10:12 UTC": the first of this action's facts whose
+ * value differs from every other alike action's, or undefined when none do.
+ */
+function tellingFact(action: ApprovalAction, alike: ApprovalAction[]): string | undefined {
+  const valueOf = (other: ApprovalAction, label: string) =>
+    other.facts?.find((fact) => fact.label === label)?.value;
+  const fact = action.facts?.find((candidate) =>
+    alike.every((other) => other === action || valueOf(other, candidate.label) !== candidate.value),
+  );
+  return fact ? `${fact.label}: ${fact.value}` : undefined;
+}
+
+/**
  * A resolved approval notice reads as history, saying what the person
- * decided when the decision is known: "You approved “Send email”."
+ * decided for each action whose answer is known, one line each: "You
+ * approved “Remove the Gmail connection for anna@example.com”." Actions it
+ * asked about without a recorded answer are left out; with none answered it
+ * reads "Not answered.". Two that would read the same get the first fact that
+ * tells them apart: "(Added: 2 Oct 2026, 10:12 UTC)".
  */
 export function noticeDisplayText(
   t: OpenGeniText,
-  item: Pick<NoticeItem, "text" | "approval" | "resolvedAt" | "approvalActions">,
+  item: Pick<
+    NoticeItem,
+    "text" | "approval" | "resolvedAt" | "approvalActions" | "unmatchedDecision"
+  >,
 ): string {
   if (!noticeIsResolvedApproval(item)) return item.text;
   const actions = item.approvalActions ?? [];
   const decided = actions.filter((action) => action.decision !== undefined);
-  // Without every answer (an older or partial replay), say only that it was answered.
-  if (decided.length === 0 || decided.length !== actions.length)
-    return t("timeline.noticePresentation.youRespondedToThisApproval");
+  if (decided.length === 0) {
+    // Answered by a decision that named none of its actions (an older
+    // request): say only that it was answered, and by whom.
+    if (item.unmatchedDecision === "automatic")
+      return t("timeline.noticePresentation.declinedAutomatically");
+    if (item.unmatchedDecision === "person")
+      return t("timeline.noticePresentation.youRespondedToThisApproval");
+    // No answer was recorded (the turn moved on without one).
+    return t("timeline.noticePresentation.notAnswered");
+  }
+  // Each answered action, by what it asked, in the host's words when it named the action.
+  const titleOf = (action: ApprovalAction) =>
+    toolActionTitle(t, action.toolName) ?? action.title ?? undefined;
+  if (decided.every((action) => titleOf(action))) {
+    const titled = decided.map((action) => ({
+      action,
+      title: approvalHistoryTitle(titleOf(action)!),
+    }));
+    return titled
+      .map(({ action, title }) => {
+        const alike = titled.filter((other) => other.title === title).map((other) => other.action);
+        const detail = alike.length > 1 ? tellingFact(action, alike) : undefined;
+        if (detail)
+          return action.decision === "approve"
+            ? t("timeline.noticePresentation.youApprovedTitleWithDetail", { title, detail })
+            : action.decision === "reject"
+              ? t("timeline.noticePresentation.youRejectedTitleWithDetail", { title, detail })
+              : t("timeline.noticePresentation.declinedAutomaticallyTitleWithDetail", {
+                  title,
+                  detail,
+                });
+        return action.decision === "approve"
+          ? t("timeline.noticePresentation.youApprovedTitle", { title })
+          : action.decision === "reject"
+            ? t("timeline.noticePresentation.youRejectedTitle", { title })
+            : t("timeline.noticePresentation.declinedAutomaticallyTitle", { title });
+      })
+      .join("\n");
+  }
   // Declined by Opengeni rather than the person: never say "You".
   const automatic = decided.filter((action) => action.decision === "automatic_reject").length;
   if (automatic === decided.length) return t("timeline.noticePresentation.declinedAutomatically");
   if (automatic > 0) return t("timeline.noticePresentation.youRespondedToThisApproval");
   const approved = decided.filter((action) => action.decision === "approve").length;
   const rejected = decided.length - approved;
-  if (decided.length === 1) {
-    const title = decided[0]!.title;
-    if (approved === 1)
-      return title
-        ? t("timeline.noticePresentation.youApprovedTitle", { title })
-        : t("timeline.noticePresentation.youApprovedThis");
-    return title
-      ? t("timeline.noticePresentation.youRejectedTitle", { title })
+  if (decided.length === 1)
+    return approved === 1
+      ? t("timeline.noticePresentation.youApprovedThis")
       : t("timeline.noticePresentation.youRejectedThis");
-  }
   if (rejected === 0)
     return t("timeline.noticePresentation.youApprovedActions", { count: approved });
   if (approved === 0)

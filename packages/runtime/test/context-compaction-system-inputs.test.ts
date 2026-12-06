@@ -92,6 +92,42 @@ for (const mode of ["portable", "remote_v2"] as const) {
       expect(replacement.slice(0, -1)).toEqual(updates.slice(1));
     });
 
+    test("goal continuations never crowd out the request a goal names", () => {
+      // An unattended request's automatic goal names "this session's first
+      // message" instead of copying it, so that message must survive
+      // compaction however many continuations followed it.
+      const request: CompactionItem = {
+        type: "message",
+        role: "user",
+        content: "Fix the failing parser tests and commit.",
+      };
+      const continuation = (index: number): CompactionItem =>
+        sessionSystemUpdateBatchHistoryItem(
+          [
+            {
+              id: `55555555-5555-4555-8555-${String(index).padStart(12, "0")}`,
+              kind: "goal_continuation",
+              classification: "info",
+              sourceId,
+              summary: `Continue the goal (${index})`,
+              payload: { type: "goal_continuation" },
+              lineage: {},
+              createdAt: capturedAt,
+            },
+          ] as Parameters<typeof sessionSystemUpdateBatchHistoryItem>[0],
+          goal("active", 1),
+          { deliveredAt: capturedAt },
+        );
+      const continuations = Array.from({ length: 30 }, (_, index) => continuation(index + 1));
+      // Each continuation is charged 9k: without the transient rule only the
+      // newest two would fit the shared 20k and the request would be dropped.
+      const replacement = rebuild([request, ...continuations], (item) =>
+        item === request ? 50 : 9_000,
+      );
+      expect(replacement[0]).toEqual(request);
+      expect(replacement.slice(0, -1)).toHaveLength(2);
+    });
+
     test("keeps operational notices only for the turn running the compaction", () => {
       const notice = (text: string): CompactionItem => ({
         type: "message",
@@ -117,6 +153,29 @@ for (const mode of ["portable", "remote_v2"] as const) {
         earlierRequest,
         earlierNotice,
       ]);
+    });
+
+    test("one retained copy of an unchanged operational notice leaves room for the request", () => {
+      const activeTurnId = "00000000-0000-4000-8000-00000000000b";
+      const notice: CompactionItem = {
+        type: "message",
+        role: "system",
+        content: `${TURN_OPERATIONAL_NOTICE_PREFIX}Connector A is unavailable.`,
+      };
+      const changed: CompactionItem = {
+        ...notice,
+        content: `${TURN_OPERATIONAL_NOTICE_PREFIX}Connector B is unavailable.`,
+      };
+      const request: CompactionItem = { type: "message", role: "user", content: "Task" };
+      const duplicate = () => ({ ...notice });
+      const items = [request, ...Array.from({ length: 32 }, duplicate), changed, duplicate()];
+      const original = structuredClone(items);
+      const replacement = rebuild(items, (item) => (item === request ? 50 : 600), {
+        itemTurnIds: items.map(() => activeTurnId),
+        activeTurnId,
+      });
+      expect(replacement.slice(0, -1)).toEqual([request, notice, changed, notice]);
+      expect(items).toEqual(original);
     });
 
     for (const state of ["active", "paused", "completed"] as const) {

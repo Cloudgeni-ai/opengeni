@@ -65,6 +65,8 @@ mock.module("@opengeni/db", () => ({
   }),
   getActiveSessionHistoryItems: async () => [],
   getSessionRealtimeContinuityEntries: async () => [],
+  getSessionRealtimeAgentText: async () => null,
+  readSessionAgentPrompt: async () => null,
   readSubscriptionCoreSessionOwner: async () => ({ ownerSubjectId: "user:owner" }),
   deliverSubscriptionCoreProviderWake: async (
     _db: unknown,
@@ -243,6 +245,24 @@ describe("SuperGrok transcription on the shared core", () => {
   test("core without a shared candidate is final, never a fallback", async () => {
     candidates = [];
     await expect(transcribe()).rejects.toMatchObject({ code: "unavailable", fallbackSafe: false });
+  });
+
+  test("SUB-FAIL-10: core: a subscription out of credit says so, and the next provider may hear it", async () => {
+    upstream = async () =>
+      Response.json(
+        {
+          code: "The caller does not have permission to execute the specified operation",
+          error:
+            "You have run out of credits or need a Grok subscription. Add credits at https://grok.com/?_s=usage or upgrade at https://grok.com/supergrok. [WKE=personal-team-blocked:spending-limit]",
+        },
+        { status: 403 },
+      );
+    await expect(transcribe()).rejects.toMatchObject({
+      code: "unavailable",
+      providerCode: "quota_exceeded",
+      fallbackSafe: true,
+    });
+    expect(calls.filter((call) => call.startsWith("refresh"))).toEqual([]);
   });
 
   test("availability: core needs a shared candidate", async () => {

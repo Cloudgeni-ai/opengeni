@@ -8,7 +8,6 @@ import {
   decodeSubscriptionCoreClaudeQuota,
   SUBSCRIPTION_CORE_CLAUDE,
   SUBSCRIPTION_CORE_CLAUDE_LEASE_TTL_MS,
-  SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES,
   SubscriptionCoreError,
   subscriptionCoreRequests,
   subscriptionCoreTurns,
@@ -16,13 +15,18 @@ import {
   type SubscriptionCoreClaudeTokenSnapshot,
   type SubscriptionCoreProvider,
 } from "@opengeni/db";
-import { parseClaudeUsageHeaders, parseModelProvidersJson, type Settings } from "@opengeni/config";
+import {
+  parseClaudeUsageHeaders,
+  parseModelProvidersJson,
+  withClaudeConnectionCredential,
+  type Settings,
+} from "@opengeni/config";
 import type { PreparedUsageRequest } from "@opengeni/runtime";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import type { ClaudeTurnLease } from "./credential-leases";
 import { classifyClaudeProviderError } from "./errors";
 import {
-  assertCoreSourceConnected,
+  admitCoreRequest,
   coreLeaseRef,
   guardCoreTokenResolver,
   parkCoreSubscriptionTurn,
@@ -152,8 +156,11 @@ export type ClaudeCoreRequestAuthorization = {
   renewAfterUnauthorized: (
     generation: number,
   ) => Promise<SubscriptionCoreClaudeTokenSnapshot | null>;
-  /** The dispatch fence every physical request passes before its reservation. */
-  assertDispatch: () => Promise<void>;
+  /**
+   * Admit one physical request: its reservation is the dispatch fence (the
+   * accepted turn, the source and the live lease, in one transaction).
+   */
+  admit: (reserve: () => Promise<unknown>) => Promise<void>;
   /**
    * A main-lane request with a bearer of `generation` was admitted: the
    * refusal settlement fences its health write on that generation. Main-lane
@@ -189,13 +196,14 @@ export function buildClaudeCoreRequestAuthorization(input: {
   const ref = coreLeaseRef(lease, core, DISPLAY_NAME);
   core.requests = createCoreClaudeRequests(db, core, ref, input.execution, "main");
   core.titleRequests = createCoreClaudeRequests(db, core, ref, input.execution, "title");
+  const isLeaseLost = (error: unknown) => hasCoreCode(error, "subscription_core_lease_lost");
   const resolver = guardCoreTokenResolver(
     db,
     CLAUDE_CORE_TURN_PROVIDER,
     core,
     lease,
     buildSubscriptionCoreClaudeTokenResolver(db, input.settings, core.identity, ref),
-    (error) => hasCoreCode(error, "subscription_core_lease_lost"),
+    isLeaseLost,
   );
   let forced: Promise<SubscriptionCoreClaudeTokenSnapshot> | null = null;
   let observed: Promise<boolean> = Promise.resolve(false);
@@ -209,9 +217,8 @@ export function buildClaudeCoreRequestAuthorization(input: {
       const token = await forced;
       return token.credentialVersion > generation ? token : null;
     },
-    assertDispatch: async () => {
-      await assertCoreSourceConnected(db, CLAUDE_CORE_TURN_PROVIDER, core);
-      await lease.assertCurrentForDispatch();
+    admit: async (reserve) => {
+      await admitCoreRequest(lease, reserve, isLeaseLost);
     },
     mainLaneAdmitted: (generation) => {
       core.credentialVersion = generation;
@@ -290,11 +297,28 @@ export function claudeCoreSettingsCredential(
   });
 }
 
-/** The scope a Claude product model id names (its prefix). */
-export function claudeCoreModelScope(productModelId: string): "organization" | "workspace" {
-  return productModelId.startsWith(`${SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES[1]}/`)
-    ? "workspace"
-    : "organization";
+/**
+ * Settings whose Claude subscription providers carry a core-placed turn's
+ * credential. Every Claude subscription list (workspace and organization)
+ * gets it: whichever one defines the accepted model, in whichever id form,
+ * the turn runs on the connection the core placed it on.
+ */
+export function withClaudeCoreConnectionCredential(
+  settings: Settings,
+  credential: string,
+  credentialBinding: { connectionId: string; credentialVersion: number },
+): Settings {
+  return (["workspace", "organization"] as const).reduce(
+    (current, scope) =>
+      withClaudeConnectionCredential(
+        current,
+        "claude_subscription",
+        credential,
+        scope,
+        credentialBinding,
+      ),
+    settings,
+  );
 }
 
 /** The upstream model ids of the deployment's Claude subscription catalog. */
@@ -307,7 +331,8 @@ export function claudeSubscriptionUpstreamModelIds(
         .filter(
           (provider) =>
             provider.kind === "claude-subscription-workspace" ||
-            provider.kind === "claude-subscription-organization",
+            provider.kind === "claude-subscription-organization" ||
+            provider.kind === "claude-subscription",
         )
         .flatMap((provider) => provider.models.map((model) => model.upstreamModelId ?? model.id)),
     ),
@@ -323,7 +348,8 @@ export function claudeSubscriptionProviderIds(
       .filter(
         (provider) =>
           provider.kind === "claude-subscription-workspace" ||
-          provider.kind === "claude-subscription-organization",
+          provider.kind === "claude-subscription-organization" ||
+          provider.kind === "claude-subscription",
       )
       .map((provider) => provider.id),
   );
@@ -426,8 +452,7 @@ export function claudeCoreRequestPreparer(input: {
           input.observe?.(response, token.credentialVersion, upstreamModelId),
         custody: {
           admit: async () => {
-            await input.authorization.assertDispatch();
-            await input.lane.reserve(request);
+            await input.authorization.admit(() => input.lane.reserve(request));
             if (input.mainLane) input.authorization.mainLaneAdmitted(token.credentialVersion);
           },
           responded: (response) =>
@@ -466,15 +491,16 @@ export function claudeCoreRequestOutcomeUnknown(
 /**
  * Claude's in-turn failover and refusal settlement on the core (C1b) for a
  * turn of `productModelId`: a 401 after the turn's one forced refresh is a
- * sign-in quarantine, a 429 cools that model of the connection, and both
- * re-place the same turn within the shared bound; 529 (overload) and 403
- * (fatal) record nothing and never move the turn to another account.
+ * sign-in quarantine, a 429 cools that model of the connection, and a
+ * generic HTTP 403 quarantines the connection until reconnect.
+ * These re-place the same turn within the shared bound. A 529 (overload)
+ * does not move the turn to another account.
  * A 429 without the accepted model is not settled (null): it never widens
  * into a whole-connection exhaustion.
  *
  * The transport already spent the turn's one forced refresh before a 401
  * reaches settlement (`refreshedBeforeRefusal`), so the plan never asks for
- * a second one: a refused bearer is a sign-in quarantine.
+ * a second one. A 403 is not a token-expiry signal and doesn't force a refresh.
  */
 export function claudeCoreRefusal(productModelId: string | undefined): CoreRefusalBinding {
   return {

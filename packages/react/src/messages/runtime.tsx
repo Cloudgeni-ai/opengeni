@@ -9,6 +9,9 @@ import { singleSendText } from "./single-send";
  * - Keys are stable, dot-separated identifiers (`composer.send`). `englishMessages` is the
  *   complete default catalog; export it to your translation tooling as is.
  * - Templates use single-brace interpolation: `"Move queued prompt {index} up"`.
+ * - A number keeps the word after it on its line: the space right after a numeric value
+ *   (`"{count} files"`, `"{count} s"`) becomes a no-break space, so "40 s" or "3 files"
+ *   never wraps between the number and its unit, in any language.
  * - `{product}` is the product name the person knows (`productName`, "Opengeni" by default), so
  *   an embedding product shows its own name without supplying every string that names it.
  * - Counted text uses plural-category suffixes (`_zero`, `_one`, `_two`, `_few`, `_many`,
@@ -18,6 +21,10 @@ import { singleSendText } from "./single-send";
  *   other count `_other`.
  * - A key a host does not supply falls back to an outer provider, then English, never to a
  *   raw key.
+ * - A connectable service's name and short description come from
+ *   `connectService.<providerId>.name` and `connectService.<providerId>.description`
+ *   (`connectService.microsoft-outlook-calendar.name`). They have no English entry: without
+ *   them the service keeps its built-in name and shows no description.
  */
 type Catalog = typeof englishMessages;
 type CatalogKey = keyof Catalog & string;
@@ -67,11 +74,28 @@ export type OpenGeniText = (<K extends OpenGeniMessageKey>(
 
 /**
  * Host-supplied text. Any subset of keys; counted keys may add the plural forms their
- * language uses (`files.count_few`) even where English has none.
+ * language uses (`files.count_few`) even where English has none. Service names and
+ * descriptions use `connectService.<providerId>.name` and `.description`; a tool
+ * action's title and field labels use `toolAction.<toolName>.title`,
+ * `toolAction.<toolName>.field.<argument>` and, for every tool, `toolField.<argument>`.
  */
 export type OpenGeniMessages = Partial<
   Record<SingularKey<CatalogKey> | `${PluralBaseKey}${PluralSuffix}`, string>
->;
+> &
+  Partial<Record<ConnectServiceMessageKey | ToolActionMessageKey, string>>;
+
+/** A connectable service's own name or description, by its provider id. */
+export type ConnectServiceMessageKey = `connectService.${string}.${"name" | "description"}`;
+
+/**
+ * A tool action's own title or one of its field labels, by the tool's name
+ * without its server prefix and the argument's name; `toolField.<argument>`
+ * names that argument for every tool.
+ */
+export type ToolActionMessageKey =
+  | `toolAction.${string}.title`
+  | `toolAction.${string}.field.${string}`
+  | `toolField.${string}`;
 
 /** A complete catalog: declare yours with this type to be told about every new key. */
 export type OpenGeniMessageCatalog = Record<SingularKey<CatalogKey>, string> &
@@ -104,11 +128,22 @@ function createPluralRules(locale: string | undefined): PluralSelector | null {
   }
 }
 
+const NO_BREAK_SPACE = "\u00a0";
+
+/** A number, or a number already formatted as text: "40", "1.5", "12,345". */
+function isNumericValue(value: MessageParamValue): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  return typeof value === "string" && /^-?\d[\d.,\u00a0\u202f]*$/.test(value);
+}
+
 function interpolate(template: string, params: Record<string, MessageParamValue> | undefined) {
   if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name] ?? "") : match,
-  );
+  return template.replace(/\{(\w+)\}( ?)/g, (match, name: string, space: string) => {
+    if (!Object.prototype.hasOwnProperty.call(params, name)) return match;
+    const value = params[name];
+    // A number and the unit or word after it stay together: "40 s", "3 files".
+    return String(value ?? "") + (space && isNumericValue(value) ? NO_BREAK_SPACE : space);
+  });
 }
 
 function pick(

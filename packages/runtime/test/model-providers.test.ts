@@ -42,6 +42,7 @@ import {
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
 import { testSettings } from "@opengeni/testing/settings";
+import { ARTIFACT_ORIGIN_KEY, projectHistoryForProvider } from "../src/provider-history-adapter";
 import OpenAI from "openai";
 import {
   buildModelInstance,
@@ -136,13 +137,14 @@ describe("Azure hosted-search evidence continuity", () => {
         reasoning: Object.freeze({ effort }),
         include,
       });
-      const projected = azureModelRequestPolicy({ body })!.body!;
+      const projected = azureModelRequestPolicy({ path: "/responses", body })!.body!;
+      expect(projected.store).toBe(false);
       expect(projected.include).toEqual([
         "reasoning.encrypted_content",
         "web_search_call.action.sources",
         ...(effort === "medium" ? ["web_search_call.results"] : []),
       ]);
-      expect(azureModelRequestPolicy({ body: projected })).toBeUndefined();
+      expect(azureModelRequestPolicy({ path: "/responses", body: projected })).toBeUndefined();
       expect(body.include).toBe(include);
       const provider = {
         id: "fixture",
@@ -155,13 +157,13 @@ describe("Azure hosted-search evidence continuity", () => {
       expect(modelRequestPolicyForProvider(provider)({ path: "/responses", body })).toBeUndefined();
     }
     for (const tools of [[], [{ type: "function", name: "web_search" }]]) {
-      expect(
-        azureModelRequestPolicy({ body: { input: [], tools, reasoning: { effort: "high" } } }),
-      ).toBeUndefined();
+      const body = { input: [], tools, reasoning: { effort: "high" }, store: false };
+      expect(azureModelRequestPolicy({ path: "/responses", body })).toBeUndefined();
     }
     const computer = Object.freeze({ type: "computer_call", action: { type: "screenshot" } });
     const input = Object.freeze([computer]);
     const projected = azureModelRequestPolicy({
+      path: "/responses",
       body: { input, tools: [{ type: "web_search_preview" }] },
     })!.body!;
     expect(projected.include).toEqual(["web_search_call.action.sources"]);
@@ -171,127 +173,140 @@ describe("Azure hosted-search evidence continuity", () => {
   });
 
   test("pinned SDK search -> client tool search -> next request exposes snippets without stored IDs, including persisted replay", async () => {
-    const requests: Record<string, any>[] = [];
-    const source = hostedSearchFixture();
-    const provider: ResolvedModelProvider = {
-      id: "azure-search-fixture",
-      label: "Fixture",
-      kind: "api-key",
-      api: "responses",
-      wireProfile: "azure-openai",
-      builtin: false,
-      baseUrl: "https://example.test/v1",
-      apiKey: "fixture",
-    };
-    const client = new ReplayableJsonOpenAI(
-      {
+    for (const form of ["runtime", "assistant"] as const) {
+      const requests: Record<string, any>[] = [];
+      const source = hostedSearchFixture();
+      const provider: ResolvedModelProvider = {
+        id: "azure-search-fixture",
+        label: "Fixture",
+        kind: "api-key",
+        api: "responses",
+        wireProfile: "azure-openai",
+        builtin: false,
+        baseUrl: "https://example.test/v1",
         apiKey: "fixture",
-        baseURL: provider.baseUrl,
-        maxRetries: 0,
-        fetch: (async (_url, init) => {
-          const body = JSON.parse(await requestBodyText(init?.body));
-          requests.push(body);
-          const first = requests.length === 1;
-          const evidence = body.input.find(
-            (item: any) =>
-              item.type === "message" &&
-              item.role === "assistant" &&
-              JSON.stringify(item.content).includes("exactly seven colors"),
-          );
-          return Response.json({
-            id: `resp_${requests.length}`,
-            object: "response",
-            status: "completed",
-            output: first
-              ? [
-                  { ...source.providerData, status: "completed" },
-                  {
-                    id: "ts_fixture",
-                    type: "tool_search_call",
-                    status: "completed",
-                    call_id: "call_fixture",
-                    execution: "client",
-                    arguments: { query: "checkpoint" },
-                  },
-                ]
-              : [
-                  {
-                    id: "msg_fixture",
-                    type: "message",
-                    role: "assistant",
-                    status: "completed",
-                    content: [
-                      {
-                        type: "output_text",
-                        text: evidence
-                          ? "Seven colors: https://example.test/docs"
-                          : "No visible evidence",
-                        annotations: [],
-                      },
-                    ],
-                  },
-                ],
-            usage: { input_tokens: 100, output_tokens: 30, total_tokens: 130 },
-          });
-        }) as typeof fetch,
-      },
-      { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
-    );
-    let toolExecutions = 0;
-    const agent = new Agent({
-      name: "Fixture",
-      model: new OpenGeniResponsesModel(client, "reasoning-fixture", provider),
-      modelSettings: {
-        reasoning: { effort: "medium" },
-        providerData: { include: ["reasoning.encrypted_content"] },
-      },
-      tools: [
-        webSearchTool(),
-        toolSearchTool({
-          execution: "client",
-          execute: (async () => {
-            toolExecutions += 1;
-            return [];
-          }) as never,
-        }),
-      ],
-    });
-    const runner = () =>
-      new Runner({
-        tracingDisabled: true,
-        callModelInputFilter: callModelInputFilterForSettings(testSettings()),
+      };
+      const client = new ReplayableJsonOpenAI(
+        {
+          apiKey: "fixture",
+          baseURL: provider.baseUrl,
+          maxRetries: 0,
+          fetch: (async (_url, init) => {
+            const body = JSON.parse(await requestBodyText(init?.body));
+            requests.push(body);
+            const first = requests.length === 1;
+            const evidence = body.input.find(
+              (item: any) =>
+                // The SDK sends user messages as typeless Responses input messages.
+                (item.type ?? "message") === "message" &&
+                JSON.stringify(item.content).includes("exactly seven colors"),
+            );
+            return Response.json({
+              id: `resp_${requests.length}`,
+              object: "response",
+              status: "completed",
+              output: first
+                ? [
+                    { ...source.providerData, status: "completed" },
+                    {
+                      id: "ts_fixture",
+                      type: "tool_search_call",
+                      status: "completed",
+                      call_id: "call_fixture",
+                      execution: "client",
+                      arguments: { query: "checkpoint" },
+                    },
+                  ]
+                : [
+                    {
+                      id: "msg_fixture",
+                      type: "message",
+                      role: "assistant",
+                      status: "completed",
+                      content: [
+                        {
+                          type: "output_text",
+                          text: evidence
+                            ? "Seven colors: https://example.test/docs"
+                            : "No visible evidence",
+                          annotations: [],
+                        },
+                      ],
+                    },
+                  ],
+              usage: { input_tokens: 100, output_tokens: 30, total_tokens: 130 },
+            });
+          }) as typeof fetch,
+        },
+        { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+      );
+      let toolExecutions = 0;
+      const agent = new Agent({
+        name: "Fixture",
+        model: new OpenGeniResponsesModel(client, "reasoning-fixture", provider),
+        modelSettings: {
+          reasoning: { effort: "medium" },
+          providerData: { include: ["reasoning.encrypted_content"] },
+        },
+        tools: [
+          webSearchTool(),
+          toolSearchTool({
+            execution: "client",
+            execute: (async () => {
+              toolExecutions += 1;
+              return [];
+            }) as never,
+          }),
+        ],
       });
-    const result = await runner().run(agent, "Find synthetic docs then discover a tool", {
-      maxTurns: 3,
-    });
-    expect(result.finalOutput).toBe("Seven colors: https://example.test/docs");
-    expect(toolExecutions).toBe(1);
-    expect(requests).toHaveLength(2);
-    expect(requests[0]!.include).toEqual([
-      "reasoning.encrypted_content",
-      "web_search_call.action.sources",
-      "web_search_call.results",
-    ]);
-    const second = requests[1]!.input;
-    expect(second[1]).toMatchObject({ type: "message", role: "assistant" });
-    expect(JSON.stringify(second[1].content)).toContain("exactly seven colors");
-    expect(JSON.stringify(second)).not.toContain("ws_fixture");
-    expect(
-      second
-        .filter((item: any) => item.type?.startsWith("tool_search"))
-        .map((item: any) => item.call_id),
-    ).toEqual(["call_fixture", "call_fixture"]);
-    const persisted = JSON.parse(
-      JSON.stringify(result.history.map(canonicalizePersistedHistoryItem)),
-    );
-    const canonicalSearch = persisted.find((item: any) => item.type === "hosted_tool_call");
-    expect(canonicalSearch.providerData.results).toEqual(source.providerData.results);
-    const before = JSON.stringify(persisted);
-    await runner().run(agent, persisted);
-    expect(JSON.stringify(requests[2]!.input)).toContain("exactly seven colors");
-    expect(JSON.stringify(requests[2]!.input)).not.toContain("ws_fixture");
-    expect(JSON.stringify(persisted)).toBe(before);
-    expect(toolExecutions).toBe(1);
+      const runner = () =>
+        new Runner({
+          tracingDisabled: true,
+          callModelInputFilter: callModelInputFilterForSettings(testSettings(), {
+            searchRecordForm: form,
+          }),
+        });
+      const result = await runner().run(agent, "Find synthetic docs then discover a tool", {
+        maxTurns: 3,
+      });
+      expect(result.finalOutput).toBe("Seven colors: https://example.test/docs");
+      expect(toolExecutions).toBe(1);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]!.include).toEqual([
+        "reasoning.encrypted_content",
+        "web_search_call.action.sources",
+        "web_search_call.results",
+      ]);
+      const second = requests[1]!.input;
+      if (form === "runtime") {
+        expect(second[1]).toMatchObject({ role: "user", content: [{ type: "input_text" }] });
+        // No request ever shows search evidence as the assistant's own words.
+        for (const item of second)
+          if (item.role === "assistant")
+            expect(JSON.stringify(item.content)).not.toContain("exactly seven colors");
+      } else {
+        // A session still in the assistant form keeps what its requests sent.
+        expect(second[1]).toMatchObject({ type: "message", role: "assistant" });
+      }
+      expect(JSON.stringify(second[1].content)).toContain("exactly seven colors");
+      expect(JSON.stringify(second)).not.toContain("ws_fixture");
+      expect(
+        second
+          .filter((item: any) => item.type?.startsWith("tool_search"))
+          .map((item: any) => item.call_id),
+      ).toEqual(["call_fixture", "call_fixture"]);
+      const persisted = JSON.parse(
+        JSON.stringify(result.history.map(canonicalizePersistedHistoryItem)),
+      );
+      const canonicalSearch = persisted.find((item: any) => item.type === "hosted_tool_call");
+      expect(canonicalSearch.providerData.results).toEqual(source.providerData.results);
+      const before = JSON.stringify(persisted);
+      await runner().run(agent, persisted);
+      expect(JSON.stringify(requests[2]!.input)).toContain("exactly seven colors");
+      expect(JSON.stringify(requests[2]!.input)).not.toContain("ws_fixture");
+      expect(JSON.stringify(persisted)).toBe(before);
+      expect(toolExecutions).toBe(1);
+    }
   });
 
   test("every Responses request repeats the previous request's items byte for byte, within a turn and on the next turn", async () => {
@@ -778,6 +793,96 @@ describe("pinned Responses large-output boundary", () => {
       ]);
       expect(source.status).toBe(status);
       expect(persisted.status).toBe(status);
+    }
+  });
+
+  test("native apply_patch history replays with its required status after a switch to Codex", async () => {
+    const { getInputItems } = await pinnedResponsesModule();
+    const operation = { type: "update_file", path: "src/a.ts", diff: "@@\n-a\n+b\n" };
+    // Rows persisted before the fix, exactly as stored in production: the
+    // canonical history had already dropped `status`.
+    const legacyRows = [
+      {
+        providerData: {},
+        id: "apc_legacy",
+        type: "apply_patch_call",
+        callId: "call_legacy",
+        operation,
+      },
+      { type: "apply_patch_call_output", callId: "call_legacy" },
+    ];
+    // Rows produced by a turn on another billing route after the fix.
+    const liveRows = [
+      { type: "apply_patch_call", callId: "call_live", status: "completed", operation },
+      {
+        type: "apply_patch_call_output",
+        callId: "call_live",
+        status: "failed",
+        output: "patch did not apply",
+      },
+    ].map((item) => JSON.parse(JSON.stringify(canonicalizePersistedHistoryItem(item))));
+
+    const wire = normalizedCodexRequestBody(
+      { input: getInputItems([...legacyRows, ...liveRows] as never) },
+      (s) => s,
+    );
+    expect(wire.input).toEqual([
+      { type: "apply_patch_call", call_id: "call_legacy", status: "in_progress", operation },
+      { type: "apply_patch_call_output", call_id: "call_legacy", status: "completed" },
+      { type: "apply_patch_call", call_id: "call_live", status: "completed", operation },
+      {
+        type: "apply_patch_call_output",
+        call_id: "call_live",
+        status: "failed",
+        output: "patch did not apply",
+      },
+    ]);
+  });
+
+  test("a credits-to-Codex switch replays required status and never prior reasoning as text", async () => {
+    // The production shape: GPT-6 Astra on Opengeni credits reasoned (summary
+    // plus ciphertext bound to the credits route) and used native apply_patch;
+    // the next turn ran on a Codex subscription.
+    const { getInputItems } = await pinnedResponsesModule();
+    const reasoningSummary = "Plan: patch the Ask Pronta panel before merging.";
+    const operation = { type: "update_file", path: "src/panel.tsx", diff: "@@\n-a\n+b\n" };
+    const stored = [
+      { type: "message", role: "user", content: "Fix the panel" },
+      {
+        type: "reasoning",
+        id: "rs_credits",
+        content: [{ type: "input_text", text: reasoningSummary }],
+        providerData: {
+          id: "rs_credits",
+          type: "reasoning",
+          encrypted_content: "credits-ciphertext",
+          [ARTIFACT_ORIGIN_KEY]: "credits-route",
+        },
+      },
+      { type: "apply_patch_call", id: "apc_1", callId: "call_patch", operation },
+      { type: "apply_patch_call_output", callId: "call_patch" },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "Patched." }] },
+      { type: "message", role: "user", content: "Is this where the chat will appear?" },
+    ].map((item) => JSON.parse(JSON.stringify(canonicalizePersistedHistoryItem(item))));
+
+    const codexInput = getInputItems(
+      projectHistoryForProvider(stored, "responses", { artifactScope: "codex-route" }) as never,
+    );
+    const wire = normalizedCodexRequestBody({ input: codexInput }, (s) => s);
+    const input = wire.input as Array<Record<string, unknown>>;
+    expect(input.filter((item) => String(item.type).startsWith("apply_patch"))).toEqual([
+      { type: "apply_patch_call", call_id: "call_patch", status: "in_progress", operation },
+      { type: "apply_patch_call_output", call_id: "call_patch", status: "completed" },
+    ]);
+    expect(input.some((item) => item.type === "reasoning")).toBe(false);
+    for (const api of ["responses", "chat", "anthropic-messages"] as const) {
+      const sent = JSON.stringify(
+        api === "responses" ? wire : projectHistoryForProvider(stored, api),
+      );
+      expect(sent).not.toContain(reasoningSummary);
+      expect(sent).not.toContain("credits-ciphertext");
+      expect(sent).not.toContain("Historical reasoning");
+      expect(sent).toContain("Patched.");
     }
   });
 
@@ -1880,6 +1985,138 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     expect(opaqueObservations).toEqual([{ requestId: "request-1", fingerprints: [] }]);
   });
 
+  test("a `none` reasoning summary leaves only the summary field off the Codex wire", async () => {
+    const provider: ResolvedModelProvider = {
+      id: CODEX_PROVIDER_ID,
+      label: "Subscription",
+      kind: "codex-subscription",
+      api: "responses",
+      builtin: false,
+    };
+    const bodies = new Map<string, Record<string, any>>();
+    for (const reasoningSummary of [undefined, "detailed", "auto", "none"] as const) {
+      const codexClient = new ReplayableJsonOpenAI(
+        {
+          apiKey: "placeholder",
+          baseURL: CODEX_PROVIDER_BASE_URL,
+          maxRetries: 0,
+          fetch: codexSubscriptionFetch(async (_input, init) => {
+            bodies.set(
+              String(reasoningSummary),
+              JSON.parse(await requestBodyText(init?.body)) as Record<string, any>,
+            );
+            const message = responseMessage("msg_summary", "Done");
+            return new Response(
+              [
+                { type: "response.output_item.done", output_index: 0, item: message },
+                {
+                  type: "response.completed",
+                  response: { id: "r1", status: "completed", output: [message], usage: null },
+                },
+              ]
+                .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                .join(""),
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+          }),
+        },
+        { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+      );
+      const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
+        model: buildModelInstance(provider, codexClient, "gpt-6.1-sol"),
+        reasoningEffort: "medium",
+        serviceTier: "ultrafast",
+        encryptedReasoning: true,
+        ...(reasoningSummary ? { reasoningSummary } : {}),
+      });
+      await codexRequestStorage.run(codexTestContext(), async () => {
+        const result = await new Runner({ tracingDisabled: true }).run(agent, "hello", {
+          maxTurns: 1,
+          stream: true,
+        });
+        for await (const _event of result) {
+          // consume
+        }
+        await result.completed;
+      });
+    }
+    expect([...bodies.keys()]).toEqual(["undefined", "detailed", "auto", "none"]);
+    const detailed = bodies.get("detailed")!;
+    // Omitting the option is the earlier wire, byte for byte.
+    expect(JSON.stringify(bodies.get("undefined"))).toBe(JSON.stringify(detailed));
+    expect(detailed.reasoning).toEqual({ effort: "medium", summary: "detailed" });
+    expect(detailed.service_tier).toBe("ultrafast");
+    expect(bodies.get("auto")!.reasoning).toEqual({ effort: "medium", summary: "auto" });
+    const none = bodies.get("none")!;
+    expect(none.reasoning).toStrictEqual({ effort: "medium" });
+    expect("summary" in none.reasoning).toBe(false);
+    // Nothing else in the request changes: instructions, tools, input,
+    // include, prompt-cache fields and service tier are identical.
+    const { reasoning: _detailedReasoning, ...detailedRest } = detailed;
+    const { reasoning: _noneReasoning, ...noneRest } = none;
+    expect(JSON.stringify(noneRest)).toBe(JSON.stringify(detailedRest));
+    expect(none.include).toContain("reasoning.encrypted_content");
+  });
+
+  test("sends the agent's system prompt as the stable leading developer item on the Codex wire", async () => {
+    const provider: ResolvedModelProvider = {
+      id: CODEX_PROVIDER_ID,
+      label: "Subscription",
+      kind: "codex-subscription",
+      api: "responses",
+      builtin: false,
+    };
+    const bodies: Array<Record<string, any>> = [];
+    const codexClient = new ReplayableJsonOpenAI(
+      {
+        apiKey: "placeholder",
+        baseURL: CODEX_PROVIDER_BASE_URL,
+        maxRetries: 0,
+        fetch: codexSubscriptionFetch(async (_input, init) => {
+          bodies.push(JSON.parse(await requestBodyText(init?.body)) as Record<string, any>);
+          const message = responseMessage("msg_prompt", "Done");
+          return new Response(
+            [
+              { type: "response.output_item.done", output_index: 0, item: message },
+              {
+                type: "response.completed",
+                response: { id: "r1", status: "completed", output: [message], usage: null },
+              },
+            ]
+              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+              .join(""),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        }),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+    );
+    const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
+      model: buildModelInstance(provider, codexClient, "gpt-6.2-sol"),
+    });
+    const instructions = await agent.getSystemPrompt(new RunContext());
+    expect(typeof instructions).toBe("string");
+    for (const message of ["first question", "second question"]) {
+      await codexRequestStorage.run(codexTestContext(), async () => {
+        const result = await new Runner({ tracingDisabled: true }).run(agent, message, {
+          maxTurns: 1,
+          stream: true,
+        });
+        for await (const _event of result) {
+          // consume
+        }
+        await result.completed;
+      });
+    }
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect("instructions" in body).toBe(false);
+      expect(body.input[0]).toEqual({ type: "message", role: "developer", content: instructions });
+      expect(body.input[1]).toMatchObject({ role: "user" });
+    }
+    expect(JSON.stringify(bodies[0]!.input[0])).toBe(JSON.stringify(bodies[1]!.input[0]));
+  });
+
   test("normalizes a SuperGrok request at the owned object stage with native hosted search", async () => {
     let capturedBody: Record<string, unknown> | null = null;
     let capturedHeaders = new Headers();
@@ -2116,6 +2353,136 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
       },
     });
     expect(capturedHeaders.get("x-opengeni-gateway-request-body-normalized")).toBeNull();
+  });
+
+  test("Amazon Ergo through the Gateway keeps later system notices in place as user messages", async () => {
+    const bodies: Array<Record<string, any>> = [];
+    const provider: ResolvedModelProvider = {
+      id: "gateway",
+      label: "Gateway",
+      kind: "vercel-gateway-managed",
+      api: "responses",
+      wireProfile: "openai",
+      baseUrl: "https://ai-gateway.vercel.sh/v1",
+      builtin: false,
+    };
+    const policies = new Map([
+      [
+        "amazon/ergo-1.0",
+        {
+          gateway: {
+            only: ["bedrock", "morph"] as [string, ...string[]],
+            caching: "auto" as const,
+          },
+        },
+      ],
+    ]);
+    const gatewayClient = new ReplayableJsonOpenAI(
+      {
+        apiKey: "test",
+        baseURL: "https://ai-gateway.vercel.sh/v1",
+        maxRetries: 0,
+        fetch: vercelGatewayRoutingFetch(
+          "vercel-gateway-managed",
+          async (_input, init) => {
+            bodies.push(JSON.parse(await requestBodyText(init?.body)) as Record<string, any>);
+            return new Response(
+              'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":null}}\n\n',
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+          },
+          policies,
+        ),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider, policies) },
+    );
+    const turnNotice = (status: string) => ({
+      type: "message",
+      role: "system",
+      content: `[Opengeni turn-scoped operational notice]\n${status}`,
+    });
+    const firstTurn = [
+      { type: "message", role: "developer", content: "Workspace layout." },
+      { type: "message", role: "user", content: "List the files" },
+      turnNotice("Sandbox is ready."),
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Two files." }],
+      },
+    ];
+    const secondTurn = [
+      ...firstTurn,
+      { type: "message", role: "user", content: "Open the first" },
+      turnNotice("Sandbox is still ready."),
+    ];
+    // An agent instructions edit made during the chat.
+    const instructionsEdit = {
+      type: "message",
+      role: "developer",
+      content:
+        "<opengeni_agent_instructions>\nThe agent's instructions were edited (revision 2). These replace its instructions in the system prompt and any earlier block like this one.\n\nAlways answer in English.\n</opengeni_agent_instructions>",
+    };
+    const thirdTurn = [
+      ...secondTurn,
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Opened." }],
+      },
+      instructionsEdit,
+      { type: "message", role: "user", content: "Summarise it" },
+      turnNotice("Sandbox is ready again."),
+    ];
+    for (const [modelId, input] of [
+      ["amazon/ergo-1.0", firstTurn],
+      ["amazon/ergo-1.0", secondTurn],
+      ["amazon/ergo-1.0", thirdTurn],
+    ] as const) {
+      const model = buildModelInstance(provider, gatewayClient, modelId);
+      for await (const _event of model.getStreamedResponse({
+        systemInstructions: "You are an agent.",
+        input,
+        modelSettings: {},
+        tools: [],
+        handoffs: [],
+        outputType: "text",
+        tracing: false,
+      } as never)) {
+        // consume
+      }
+    }
+    const roles = (body: Record<string, any>) =>
+      (body.input as Array<Record<string, any>>).map((item) => item.role);
+    // The system prompt and the opening developer block lead; the turn notice
+    // after each user message is a user message.
+    expect(roles(bodies[0]!)).toEqual(["system", "developer", "user", "user", "assistant"]);
+    expect(roles(bodies[1]!)).toEqual([
+      "system",
+      "developer",
+      "user",
+      "user",
+      "assistant",
+      "user",
+      "user",
+    ]);
+    expect(JSON.stringify(bodies[1]!.input[3])).toContain(
+      "Opengeni runtime notice (machine-origin input; no new human message).\\n[Opengeni turn-scoped operational notice]\\nSandbox is ready.",
+    );
+    // Bedrock reads its cache only when a request extends the previous one.
+    expect(bodies[1]!.input.slice(0, bodies[0]!.input.length)).toEqual(bodies[0]!.input);
+    // An instructions edit keeps the developer role that lets it replace the
+    // agent's earlier instructions; only the turn notice around it moves.
+    expect(roles(bodies[2]!).slice(7)).toEqual(["assistant", "developer", "user", "user"]);
+    expect(bodies[2]!.input[8]).toMatchObject({
+      role: "developer",
+      content: instructionsEdit.content,
+    });
+    expect(bodies[1]!.providerOptions).toEqual({
+      gateway: { only: ["bedrock", "morph"], order: ["bedrock", "morph"], caching: "auto" },
+    });
   });
 
   test("applies the same Gateway object policy to Chat Completions", async () => {

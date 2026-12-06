@@ -1,5 +1,7 @@
 import { compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { newConversationErrorMessage } from "@opengeni/react/session";
 import { homeSessionSections } from "@opengeni/react/session-list-model";
 import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
 import { useNativeFileAttachments } from "@opengeni/react-native";
@@ -16,8 +18,6 @@ import {
   SectionLabel,
   SessionComposer,
   SessionRowList,
-  nativeInboxAttentionCount,
-  useNativeInbox,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { Stack, router, useFocusEffect } from "expo-router";
@@ -31,13 +31,17 @@ import {
   Text,
   View,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import { useAccount } from "@/account";
+import { useAccount, usePickAccount } from "@/account";
 import { useAgentCall } from "@/call";
-import { cachedLists, rememberLists } from "@/session-list-cache";
+import {
+  cachedLists,
+  rememberLists,
+  rememberSessionRow,
+  subscribeLists,
+} from "@/session-list-cache";
 import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
-import { serverLabel } from "@/account-store";
+import { accountMenuTitle } from "@/account-switching";
 import { BrandMark } from "@/brand-mark";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import {
@@ -46,12 +50,17 @@ import {
   useNewSessionOptions,
 } from "@/new-session-options";
 import { useHomeDraftSync } from "@/new-session-draft-sync";
+import { createSessionFromDraft } from "@/new-session-create";
 import { SignInScreen } from "@/sign-in-screen";
 import { AppThemeProvider } from "@/theme";
 import { useComposerVoice } from "@/voice";
+import { useAiConsent } from "@/ai-consent";
+import { isAiConsentRequired } from "@/ai-consent-gate";
 import { AccountMenuButton, WorkspaceSwitcherTitle } from "@/workspace-switcher";
 import { openOnWeb, webPaths } from "@/web-links";
 import { rememberPendingPrompt } from "@/pending-prompt";
+import { TabScreen } from "@/app-tab-bar";
+import { openSessionsDrawer } from "@/sessions-drawer";
 
 export default function HomeScreen() {
   return (
@@ -63,13 +72,14 @@ export default function HomeScreen() {
 
 /* Signed out: the web sign-in. Signed in: the home canvas. */
 function Gate() {
-  const { status } = useAccount();
+  const { status, account } = useAccount();
   const theme = useNativeTimelineTheme();
   if (status === "signedOut") {
     return (
       <>
         <Stack.Screen options={{ headerShown: false }} />
-        <SignInScreen />
+        {/* Keyed by account: picking another account from its list starts over for it. */}
+        <SignInScreen key={account?.id ?? "new"} target={account} />
       </>
     );
   }
@@ -97,13 +107,20 @@ function Gate() {
    and the quiet Recent sessions list under it. The rail lives behind the menu. */
 function Home() {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  // A refused first message says why in the stock new chat's words; in the iOS
+  // app without a way to buy what's missing.
+  const createFailure = (caught: unknown) =>
+    newConversationErrorMessage(
+      t,
+      caught instanceof Error ? caught : new Error(String(caught)),
+      showPurchasePrompts,
+    );
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const insets = useSafeAreaInsets();
   const {
     account,
     accounts,
-    switchAccount,
     adapters,
     client,
     config,
@@ -114,6 +131,7 @@ function Home() {
     error,
     reload,
   } = useAccount();
+  const pickAccount = usePickAccount();
   const [lists, setLists] = useState<SessionLists>(
     () => cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS,
   );
@@ -123,10 +141,6 @@ function Home() {
   const [draft, setDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
-  // What waits on the person, for the Inbox button's badge.
-  const inbox = useNativeInbox(client);
-  const refreshInbox = inbox.refresh;
-  const waiting = nativeInboxAttentionCount(inbox.data);
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
@@ -148,13 +162,18 @@ function Home() {
   // A workspace switch shows that workspace's last list at once.
   useEffect(() => {
     setLists(cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS);
+    if (!workspaceId) return;
+    // A chat open above this screen keeps its row here current, so coming back
+    // shows the list already in order instead of reordering under a tap.
+    return subscribeLists(workspaceId, (next) => {
+      if (next.home) setLists(next.home);
+    });
   }, [workspaceId]);
 
   useFocusEffect(
     useCallback(() => {
       void load();
-      void refreshInbox();
-    }, [load, refreshInbox]),
+    }, [load]),
   );
 
   // The new session's model: the person's pick in this workspace, else the
@@ -242,44 +261,63 @@ function Home() {
     !attachments.uploading &&
     !attachments.hasUnresolved;
 
-  const create = async () => {
+  const consent = useAiConsent();
+  // `retried`: the one Send again after the server asked for permission and the person gave it.
+  const create = async (retried = false) => {
     const text = draft.trim();
     if (!workspaceId || !canCreate) return;
+    // Not now keeps the draft and sends nothing.
+    if (!(await consent.ensure())) return;
     setCreating(true);
     const sentAt = new Date().toISOString();
+    let again = false;
     try {
       // The exact snapshot being sent; acknowledged once the session exists.
       const flushed = await draftSync.flushForSend().catch(() => null);
       const chosen = options.request();
-      const created = await client.createSession(workspaceId, {
-        // A file-only message still says what it carries, as the web composer does.
-        initialMessage: text || "See the attached files.",
-        ...(model ? { model } : {}),
-        ...(effort ? { reasoningEffort: effort } : {}),
-        ...(latencyMode !== "standard" ? { latencyMode } : {}),
-        ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
-        ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
-        ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
-        ...(chosen.excludedMcpServerIds
-          ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
-          : {}),
-        resources: [...chosen.resources, ...attachments.readyResources],
-      });
+      // Names the draft this Send was composed in. Once the chat is accepted
+      // the server clears that draft, unless another device saved a newer one.
+      const created = await createSessionFromDraft(
+        client,
+        workspaceId,
+        {
+          // A file-only message still says what it carries, as the web composer does.
+          initialMessage: text || "See the attached files.",
+          ...(model ? { model } : {}),
+          ...(effort ? { reasoningEffort: effort } : {}),
+          ...(latencyMode !== "standard" ? { latencyMode } : {}),
+          ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
+          ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
+          ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
+          ...(chosen.excludedMcpServerIds
+            ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
+            : {}),
+          resources: [...chosen.resources, ...attachments.readyResources],
+        },
+        flushed?.revision ?? null,
+      );
       rememberPendingPrompt(client, workspaceId, created.id, {
         text: text || "See the attached files.",
         sentAt,
         resources: [...chosen.resources, ...attachments.readyResources],
       });
-      if (flushed) await draftSync.acknowledgeConsumed(flushed).catch(() => null);
+      // The new chat leads the lists before anyone comes back to them.
+      rememberSessionRow(created, { created: true });
+      // The draft is the server's now. Settling its saved copy starts here, before
+      // the composer empties, but needn't hold the chat back.
+      if (flushed) void draftSync.acknowledgeConsumed(flushed).catch(() => null);
       setDraft("");
       attachments.clear();
       options.reset();
       router.push(`/session/${created.id}`);
     } catch (caught) {
-      setListError(caught instanceof Error ? caught.message : String(caught));
+      // Permission withdrawn elsewhere: ask again, and send once more only if allowed.
+      if (!retried && isAiConsentRequired(caught)) again = await consent.refused();
+      else setListError(createFailure(caught));
     } finally {
       setCreating(false);
     }
+    if (again) await create(true);
   };
 
   // A call from the empty composer starts a new conversation as a call, with
@@ -288,6 +326,8 @@ function Home() {
   const [calling, setCalling] = useState(false);
   const startCall = async () => {
     if (!workspaceId || calling || creating) return;
+    // Before the conversation exists: Not now starts nothing.
+    if (!(await consent.ensure())) return;
     setCalling(true);
     void Haptics.selectionAsync();
     try {
@@ -309,7 +349,7 @@ function Home() {
       router.push(`/session/${created.id}`);
       agentCall.callSession(created.id);
     } catch (caught) {
-      setListError(caught instanceof Error ? caught.message : String(caught));
+      setListError(createFailure(caught));
     } finally {
       setCalling(false);
     }
@@ -338,7 +378,7 @@ function Home() {
                     label: "Sessions",
                     accessibilityLabel: "Open sessions",
                     icon: { type: "sfSymbol" as const, name: "line.3.horizontal" },
-                    onPress: () => router.push("/sessions"),
+                    onPress: () => openSessionsDrawer(),
                   },
                 ],
                 unstable_headerRightItems: () => [
@@ -348,19 +388,6 @@ function Home() {
                     accessibilityLabel: "Search chats and workspaces",
                     icon: { type: "sfSymbol" as const, name: "magnifyingglass" },
                     onPress: openSearch,
-                  },
-                  {
-                    type: "button" as const,
-                    label: "Inbox",
-                    accessibilityLabel: waiting > 0 ? `Inbox, ${waiting} waiting` : "Inbox",
-                    icon: {
-                      type: "sfSymbol" as const,
-                      name: waiting > 0 ? "tray.full" : "tray",
-                    },
-                    ...(waiting > 0
-                      ? { badge: { value: waiting > 99 ? "99+" : String(waiting) } }
-                      : {}),
-                    onPress: () => router.push("/inbox"),
                   },
                   {
                     type: "menu" as const,
@@ -377,12 +404,9 @@ function Home() {
                           inline: true,
                           items: accounts.map((each) => ({
                             type: "action" as const,
-                            label:
-                              servers > 1
-                                ? `${each.email} · ${serverLabel(each.baseUrl)}`
-                                : each.email,
+                            label: accountMenuTitle(each, servers),
                             state: each.id === account?.id ? ("on" as const) : ("off" as const),
-                            onPress: () => switchAccount(each.id),
+                            onPress: () => pickAccount(each.id),
                           })),
                         },
                         {
@@ -405,144 +429,153 @@ function Home() {
             : {}),
         }}
       />
-      <ScrollView
-        style={{ flex: 1, backgroundColor: c.bg }}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        refreshControl={
-          <RefreshControl
-            refreshing={pulling}
-            onRefresh={() => {
-              setPulling(true);
-              void reload()
-                .then(load)
-                .finally(() => setPulling(false));
-            }}
-          />
-        }
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 40,
-          paddingBottom: Math.max(insets.bottom, 16) + 48,
-        }}
-      >
-        <Text
-          accessibilityRole="header"
-          maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
-          style={{
-            ...fontStyle(theme, 600),
-            fontSize: 24,
-            lineHeight: 32,
-            letterSpacing: -0.6,
-            color: c.fg,
-            textAlign: "center",
+      <TabScreen tab="chats">
+        <ScrollView
+          style={{ flex: 1, backgroundColor: c.bg }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          refreshControl={
+            <RefreshControl
+              refreshing={pulling}
+              onRefresh={() => {
+                setPulling(true);
+                void reload()
+                  .then(load)
+                  .finally(() => setPulling(false));
+              }}
+            />
+          }
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 40,
+            paddingBottom: 48,
           }}
         >
-          What should the agent do?
-        </Text>
-        <View style={{ marginTop: 28 }}>
-          <SessionComposer
-            value={draft}
-            onChangeText={setDraft}
-            onSend={() => void create()}
-            canSend={canCreate}
-            sending={creating}
-            placeholder="Describe a task for the agent..."
-            voice={voice}
-            call={
-              workspaceId
-                ? { onPress: () => void startCall(), busy: calling, disabled: creating }
-                : undefined
-            }
-            onPasteImages={(files) => void attachments.addFiles(files)}
-            renderLeading={() => (
-              <ComposerPlusMenu
-                onTakePhoto={
-                  attachments.takePhoto ? () => void attachments.takePhoto?.() : undefined
-                }
-                onPickImages={() => void attachments.pickImages()}
-                onPickFiles={() => void attachments.pickDocuments()}
-                options={options}
-              />
-            )}
-            header={
-              <>
-                <NewSessionOptionChips options={options} />
-                <AttachmentChips attachments={attachments} />
-              </>
-            }
-            inset={0}
-            liftWithKeyboard={false}
-            bottomInset={0}
-            options={
-              pill ? (
-                <ComposerPill
-                  label={pill.name}
-                  detail={pill.effort}
-                  fast={latencyMode === "fast"}
-                  ultrafast={latencyMode === "ultrafast"}
-                  leading={<ModelMark model={model ?? ""} size={14} color={c.fg} />}
-                  onPress={() => {
-                    catalog.refresh();
-                    setPickerOpen(true);
-                  }}
+          <Text
+            accessibilityRole="header"
+            maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme, 600),
+              fontSize: 24,
+              lineHeight: 32,
+              letterSpacing: -0.6,
+              color: c.fg,
+              textAlign: "center",
+            }}
+          >
+            What can I help with?
+          </Text>
+          <View style={{ marginTop: 28 }}>
+            <SessionComposer
+              value={draft}
+              onChangeText={setDraft}
+              onSend={() => void create()}
+              canSend={canCreate}
+              sending={creating}
+              placeholder="Ask anything, or describe what you need..."
+              voice={voice}
+              call={
+                workspaceId
+                  ? { onPress: () => void startCall(), busy: calling, disabled: creating }
+                  : undefined
+              }
+              onPasteImages={(files) => void attachments.addFiles(files)}
+              renderLeading={() => (
+                <ComposerPlusMenu
+                  onTakePhoto={
+                    attachments.takePhoto ? () => void attachments.takePhoto?.() : undefined
+                  }
+                  onPickImages={() => void attachments.pickImages()}
+                  onPickFiles={() => void attachments.pickDocuments()}
+                  options={options}
                 />
-              ) : null
-            }
-          />
-        </View>
-        {accessContext && workspaces.length === 0 && account ? (
-          <View style={{ marginTop: 16, alignItems: "center", gap: 12 }}>
+              )}
+              header={
+                <>
+                  <NewSessionOptionChips options={options} />
+                  <AttachmentChips attachments={attachments} />
+                </>
+              }
+              inset={0}
+              liftWithKeyboard={false}
+              bottomInset={0}
+              options={
+                pill ? (
+                  <ComposerPill
+                    label={pill.name}
+                    detail={pill.effort}
+                    fast={latencyMode === "fast"}
+                    ultrafast={latencyMode === "ultrafast"}
+                    leading={<ModelMark model={model ?? ""} size={14} color={c.fg} />}
+                    onPress={() => {
+                      catalog.refresh();
+                      setPickerOpen(true);
+                    }}
+                  />
+                ) : null
+              }
+            />
+          </View>
+          {accessContext && workspaces.length === 0 && account ? (
+            <View style={{ marginTop: 16, alignItems: "center", gap: 12 }}>
+              <Text
+                style={{
+                  ...fontStyle(theme),
+                  fontSize: 14,
+                  lineHeight: 20,
+                  color: c["fg-muted"],
+                  textAlign: "center",
+                }}
+              >
+                You aren't in a workspace yet. Create an organization on the web, then pull to
+                refresh.
+              </Text>
+              <Button
+                label="Open Opengeni on the web"
+                icon="external-link"
+                onPress={() => openOnWeb(account.baseUrl, webPaths.home())}
+              />
+            </View>
+          ) : null}
+          {problem ? (
             <Text
               style={{
                 ...fontStyle(theme),
-                fontSize: 14,
-                lineHeight: 20,
-                color: c["fg-muted"],
-                textAlign: "center",
+                fontSize: 13,
+                color: c["status-failed"],
+                marginTop: 12,
               }}
             >
-              You aren't in a workspace yet. Create an organization on the web, then pull to
-              refresh.
+              {problem}
             </Text>
-            <Button
-              label="Open Opengeni on the web"
-              icon="external-link"
-              onPress={() => openOnWeb(account.baseUrl, webPaths.home())}
-            />
-          </View>
-        ) : null}
-        {problem ? (
-          <Text
-            style={{ ...fontStyle(theme), fontSize: 13, color: c["status-failed"], marginTop: 12 }}
-          >
-            {problem}
-          </Text>
-        ) : null}
-        {sections.pinned.length > 0 ? (
-          <View style={{ marginTop: 48 }}>
-            <SectionLabel>Pinned</SectionLabel>
-            <SessionRowList
-              sessions={sections.pinned}
-              models={models}
-              onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
-              onTogglePin={(session) => void togglePin(session)}
-            />
-          </View>
-        ) : null}
-        {sections.recent.length > 0 ? (
-          <View style={{ marginTop: sections.pinned.length > 0 ? 28 : 48 }}>
-            <SectionLabel>Recent</SectionLabel>
-            <SessionRowList
-              sessions={sections.recent}
-              models={models}
-              onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
-              onTogglePin={(session) => void togglePin(session)}
-            />
-          </View>
-        ) : null}
-        {sections.pinned.length + sections.recent.length > 0 ? <AllSessionsRow /> : null}
-      </ScrollView>
+          ) : null}
+          {sections.pinned.length > 0 ? (
+            <View style={{ marginTop: 48 }}>
+              <SectionLabel>Pinned</SectionLabel>
+              <SessionRowList
+                sessions={sections.pinned}
+                models={models}
+                avatarClient={client}
+                onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
+                onTogglePin={(session) => void togglePin(session)}
+              />
+            </View>
+          ) : null}
+          {sections.recent.length > 0 ? (
+            <View style={{ marginTop: sections.pinned.length > 0 ? 28 : 48 }}>
+              <SectionLabel>Recent</SectionLabel>
+              <SessionRowList
+                sessions={sections.recent}
+                models={models}
+                avatarClient={client}
+                onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
+                onTogglePin={(session) => void togglePin(session)}
+              />
+            </View>
+          ) : null}
+          {sections.pinned.length + sections.recent.length > 0 ? <AllSessionsRow /> : null}
+        </ScrollView>
+      </TabScreen>
       <ModelPickerSheet
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
@@ -591,13 +624,12 @@ function HeaderMenuButton() {
   );
 }
 
-/* Android and older iOS: the Inbox and account buttons drawn by the app. */
+/* Android and older iOS: the search and account buttons drawn by the app. */
 function HeaderRightButtons() {
   return (
     <AppThemeProvider>
       <View style={{ flexDirection: "row", alignItems: "center" }}>
         <SearchButton />
-        <InboxButton />
         <AccountMenuButton />
       </View>
     </AppThemeProvider>
@@ -606,7 +638,7 @@ function HeaderRightButtons() {
 
 /** Chat search across workspaces opens ready to type, as ⌘K does on the web. */
 function openSearch() {
-  router.push("/sessions?search=1");
+  openSessionsDrawer({ search: true });
 }
 
 function SearchButton() {
@@ -624,47 +656,6 @@ function SearchButton() {
   );
 }
 
-function InboxButton() {
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  const { client } = useAccount();
-  const waiting = nativeInboxAttentionCount(useNativeInbox(client).data);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={waiting > 0 ? `Inbox, ${waiting} waiting` : "Inbox"}
-      hitSlop={8}
-      onPress={() => router.push("/inbox")}
-      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
-    >
-      <Icon name="inbox" size={20} color={c.fg} />
-      {waiting > 0 ? (
-        <View
-          style={{
-            position: "absolute",
-            top: 6,
-            right: 4,
-            minWidth: 16,
-            minHeight: 16,
-            paddingHorizontal: 4,
-            borderRadius: 8,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: c["status-waiting"],
-          }}
-        >
-          <Text
-            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-            style={{ ...fontStyle(theme, 600), fontSize: 10, lineHeight: 12, color: "#fff" }}
-          >
-            {waiting > 99 ? "99+" : waiting}
-          </Text>
-        </View>
-      ) : null}
-    </Pressable>
-  );
-}
-
 /** Recent chats under the pins; everything else is one tap away. */
 const HOME_RECENT_LIMIT = 15;
 
@@ -676,7 +667,7 @@ function AllSessionsRow() {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="All sessions"
-      onPress={() => router.push("/sessions")}
+      onPress={() => openSessionsDrawer()}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
@@ -711,7 +702,7 @@ function MenuButton() {
       accessibilityRole="button"
       accessibilityLabel="Open sessions"
       hitSlop={8}
-      onPress={() => router.push("/sessions")}
+      onPress={() => openSessionsDrawer()}
       style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
     >
       <Icon name="menu" size={20} color={theme.colors.fg} />

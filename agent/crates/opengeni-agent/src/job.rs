@@ -14,6 +14,8 @@
 //!   the gate is `flow.allowance() > 0` (window exhaustion stops reads → the
 //!   child blocks on write(2) → end-to-end throttle); while detached, and while
 //!   draining after child exit, the gate is retention headroom (ruling M2).
+//!   A consumer that unfollows (`OpAck.detach`) leaves the op detached but
+//!   ungated: it drains to retention's typed overflow, sending nothing.
 //! * Ack accounting: freed sent-bytes are computed against retention BEFORE
 //!   anything is freed (the frames are gone afterwards), and EVERY ack side
 //!   effect — the credit window, the retention floor, final-ack honoring — is
@@ -101,6 +103,18 @@ pub enum JobCommand {
         from_seq: u64,
         /// The fresh send-credit window in bytes.
         window_bytes: u64,
+    },
+    /// The consumer stops following the op's frames (wire: `OpAck.detach`):
+    /// its turn yielded or its read ended, and nothing receives the op's
+    /// subject until a later attach. Sending stops and the child keeps
+    /// draining into retention ungated by credit, so an unread noisy command
+    /// still ends typed at its quota instead of parking. Applies only from the
+    /// exact current generation, like every ack side effect.
+    Unfollow {
+        /// The consumer's attach generation.
+        generation: u64,
+        /// Cumulative: every frame with `seq <= acked_seq` is acknowledged.
+        acked_seq: u64,
     },
     /// The transport is gone (connection loss). Sending stops; the op keeps
     /// running and retention keeps accumulating (op ⊥ connection).
@@ -441,15 +455,31 @@ impl JobState {
     }
 }
 
-/// The frame send hook: fire-and-forget, called in ascending seq order.
-type EmitFn = Box<dyn Fn(Frame) + Send>;
+/// Resolves once a full output lane has room again.
+pub type LaneRoom = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// What the output lane did with an emitted frame.
+pub enum Delivery {
+    /// The lane took the frame. Also the answer when no lane exists at all
+    /// (between connections): the frame is gone, and the consumer's next
+    /// attach replays it.
+    Taken,
+    /// The lane is full and did not take the frame. The pump keeps it as its
+    /// next frame to send and sends it once `LaneRoom` resolves: a full lane
+    /// holds a replay back, it never loses frames the consumer could only
+    /// recover by noticing a gap after the fact.
+    Full(LaneRoom),
+}
+
+/// The frame send hook, called in ascending seq order. It never blocks.
+type EmitFn = Box<dyn Fn(Frame) -> Delivery + Send>;
 /// Encodes the terminal record into the retained Exit-frame payload.
 type EncodeExitFn = Box<dyn Fn(&JobExit) -> Vec<u8> + Send>;
 /// The exactly-once lifecycle notification at completion.
 type OnExitFn = Box<dyn FnOnce(Option<u64>, &JobExit) + Send>;
 
-/// The supervisor-injected seams. All fire-and-forget: the pump never awaits
-/// or retries them (publishing and its failures belong to the supervisor).
+/// The supervisor-injected seams. None blocks the pump; a frame a full lane
+/// refuses is retained and sent again when the lane has room.
 pub struct JobHooks {
     emit: EmitFn,
     encode_exit: EncodeExitFn,
@@ -460,7 +490,8 @@ impl JobHooks {
     /// Bundles the three seams.
     ///
     /// * `emit` — called for every frame the pump sends (live or replay), in
-    ///   strictly ascending seq order per attachment.
+    ///   strictly ascending seq order per attachment; it reports whether the
+    ///   lane took the frame (see [`Delivery`]).
     /// * `encode_exit` — produces the opaque Exit-frame payload the retention
     ///   log stores and replays (the wire encoding, at supervisor level).
     /// * `on_exit` — fires exactly once when the job reaches its terminal
@@ -468,7 +499,7 @@ impl JobHooks {
     ///   Exit frame itself could not be retained (see module docs). The
     ///   supervisor routes this to `registry.complete()`.
     pub fn new(
-        emit: impl Fn(Frame) + Send + 'static,
+        emit: impl Fn(Frame) -> Delivery + Send + 'static,
         encode_exit: impl Fn(&JobExit) -> Vec<u8> + Send + 'static,
         on_exit: impl FnOnce(Option<u64>, &JobExit) + Send + 'static,
     ) -> Self {
@@ -533,6 +564,7 @@ pub async fn run_job(
         ),
         retention_config: retention,
         flow: CreditFlow::new(),
+        unfollowed: false,
         hooks,
         watermark,
         heard,
@@ -558,6 +590,7 @@ pub async fn run_job(
         deadline,
         config,
         spool_dir: spool_dir.clone(),
+        lane_room: None,
     };
     // Boxed: the pump future carries the read buffers' state machine and this
     // sits at a task's root, so one heap allocation per job is the right trade.
@@ -607,6 +640,7 @@ pub struct ResumeParams {
 /// The carried state or frames could not be restored. The adopted exec is
 /// returned so the caller can end it; nothing was emitted.
 #[allow(clippy::result_large_err)] // a cold path; the caller kills the returned process
+#[allow(clippy::too_many_lines)] // one restore sequence: state, frames, pump
 pub async fn run_job_resumed(
     params: ResumeParams,
     mailbox: mpsc::Receiver<JobCommand>,
@@ -676,6 +710,7 @@ pub async fn run_job_resumed(
         retention,
         retention_config,
         flow: CreditFlow::resumed(state.generation),
+        unfollowed: false,
         hooks,
         watermark,
         heard,
@@ -703,6 +738,7 @@ pub async fn run_job_resumed(
         deadline: state.deadline_ms.map(|ms| now + Duration::from_millis(ms)),
         config,
         spool_dir: spool_dir.clone(),
+        lane_room: None,
     };
     let end = if lingering {
         Box::pin(pump.linger()).await
@@ -857,6 +893,8 @@ enum Event {
     Deadline,
     /// The progress ticker fired (data silence).
     ProgressTick,
+    /// The output lane that refused a frame has room again.
+    LaneRoom,
     /// A pipe read completed on `channel` (`Ok(0)` = EOF).
     Read(Channel, std::io::Result<usize>),
 }
@@ -867,6 +905,9 @@ struct Pump {
     retention: RetentionLog,
     retention_config: RetentionConfig,
     flow: CreditFlow,
+    /// The current generation's consumer stopped following (see
+    /// [`JobCommand::Unfollow`]); cleared by the next accepted attach.
+    unfollowed: bool,
     hooks: JobHooks,
     /// Mirror of `retention.high_seq()` for supervisor-side status answers.
     watermark: Arc<AtomicU64>,
@@ -906,6 +947,9 @@ struct Pump {
     config: JobConfig,
     /// The op's spool directory; a handover exports frames beside it.
     spool_dir: PathBuf,
+    /// The output lane refused the next frame to send: resolves when it has
+    /// room, and sending resumes from the pending-send cursor.
+    lane_room: Option<LaneRoom>,
 }
 
 impl Pump {
@@ -925,8 +969,10 @@ impl Pump {
             // below are ungated) — a throttled pump must keep receiving the
             // credit that un-throttles it.
             let may_read = self.may_read();
+            let lane_full = self.lane_room.is_some();
             let event = tokio::select! {
                 cmd = self.mailbox.recv(), if !self.mailbox_closed => Event::Command(cmd),
+                () = lane_room(&mut self.lane_room), if lane_full => Event::LaneRoom,
                 status = wait_child(self.child.as_mut(), self.child_done) => Event::ChildExit(status),
                 () = sleep_until_opt(self.deadline), if self.deadline.is_some()
                     && !self.child_done
@@ -954,6 +1000,10 @@ impl Pump {
                     }
                 }
                 Event::Command(Some(cmd)) => self.handle_command(cmd),
+                Event::LaneRoom => {
+                    self.lane_room = None;
+                    self.drive_catch_up();
+                }
                 Event::ChildExit(Ok(status)) => {
                     self.child_done = true;
                     self.child_code = status.code().unwrap_or(-1);
@@ -1051,7 +1101,16 @@ impl Pump {
     /// logged, not fatal — the terminal record already exists.
     async fn linger(mut self) -> JobEnd {
         while !self.final_acked && !self.mailbox_closed {
-            let Some(cmd) = self.mailbox.recv().await else {
+            let lane_full = self.lane_room.is_some();
+            let cmd = tokio::select! {
+                cmd = self.mailbox.recv() => cmd,
+                () = lane_room(&mut self.lane_room), if lane_full => {
+                    self.lane_room = None;
+                    self.drive_catch_up();
+                    continue;
+                }
+            };
+            let Some(cmd) = cmd else {
                 break;
             };
             #[cfg(unix)]
@@ -1111,6 +1170,10 @@ impl Pump {
                 from_seq,
                 window_bytes,
             } => self.apply_attach(generation, from_seq, window_bytes),
+            JobCommand::Unfollow {
+                generation,
+                acked_seq,
+            } => self.apply_unfollow(generation, acked_seq),
             JobCommand::Detach { completed } => {
                 self.flow.detach();
                 if let Some(completed) = completed {
@@ -1302,9 +1365,33 @@ impl Pump {
     fn apply_attach(&mut self, generation: u64, from_seq: u64, window_bytes: u64) {
         let from = from_seq.min(self.retention.high_seq());
         match self.flow.attach(generation, from, window_bytes) {
-            AttachOutcome::Accepted => self.drive_catch_up(),
+            AttachOutcome::Accepted => {
+                self.unfollowed = false;
+                self.drive_catch_up();
+            }
             AttachOutcome::StaleGeneration { current } => {
                 debug!(generation, current, "stale attach refused");
+            }
+        }
+    }
+
+    /// Handles an unfollow: the ack floor applies as for any current-generation
+    /// ack, then sending stops without replaying anything the departed
+    /// consumer would never receive. The read gate becomes ungated draining
+    /// (see [`Self::may_read`]).
+    fn apply_unfollow(&mut self, generation: u64, acked_seq: u64) {
+        let upper = acked_seq.min(self.flow.sent_hi());
+        let freed = self
+            .retention
+            .payload_bytes_in_range(self.retention.floor(), upper);
+        match self.flow.on_ack(generation, 0, freed) {
+            AckOutcome::Applied => {
+                self.retention.ack(acked_seq);
+                self.flow.detach();
+                self.unfollowed = true;
+            }
+            AckOutcome::StaleGeneration { current } => {
+                debug!(generation, current, "stale unfollow refused");
             }
         }
     }
@@ -1365,7 +1452,11 @@ impl Pump {
                     // next current-generation ack resumes from here.
                     return Ok(());
                 }
-                self.send(frame);
+                if !self.send(frame) {
+                    // The lane is full: the cursor holds, and sending
+                    // resumes from here once it has room.
+                    return Ok(());
+                }
             }
             // Everything in this bite was sent; loop for the next bite (the
             // cursor advanced, so the walk always terminates).
@@ -1384,16 +1475,28 @@ impl Pump {
         let seq = self.retention.append(body)?;
         self.watermark.store(seq, Ordering::Relaxed);
         if let Some(body) = live_copy {
+            // A refused frame stays retained behind the cursor.
             self.send(Frame { seq, body });
         }
         Ok(seq)
     }
 
-    /// The single emit choke point: every frame that leaves the pump passes
-    /// through `flow.on_sent` accounting first (a pinned invariant).
-    fn send(&mut self, frame: Frame) {
-        self.flow.on_sent(frame.seq, payload_len(&frame.body));
-        (self.hooks.emit)(frame);
+    /// The single emit choke point: every frame the lane takes passes through
+    /// `flow.on_sent` accounting (a pinned invariant). A frame a full lane
+    /// refuses is not sent: the pending-send cursor stays before it, and the
+    /// lane's room wakes [`Self::catch_up`]. Returns whether it was sent.
+    fn send(&mut self, frame: Frame) -> bool {
+        let (seq, len) = (frame.seq, payload_len(&frame.body));
+        match (self.hooks.emit)(frame) {
+            Delivery::Taken => {
+                self.flow.on_sent(seq, len);
+                true
+            }
+            Delivery::Full(room) => {
+                self.lane_room = Some(room);
+                false
+            }
+        }
     }
 
     /// Digests + appends one chunk of child output.
@@ -1438,6 +1541,10 @@ impl Pump {
             self.retention_headroom()
         } else if self.flow.is_attached() {
             self.flow.sent_hi() >= self.retention.high_seq() && self.flow.allowance() > 0
+        } else if self.unfollowed {
+            // Nobody follows and nobody throttles: drain until retention's
+            // typed overflow, as an unlimited window would, without sending.
+            true
         } else {
             self.retention_headroom()
         }
@@ -1523,6 +1630,14 @@ async fn wait_child(
 async fn sleep_until_opt(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Waits for a full output lane to have room; pends forever when none is full.
+async fn lane_room(room: &mut Option<LaneRoom>) {
+    match room.as_mut() {
+        Some(room) => room.await,
         None => std::future::pending().await,
     }
 }
@@ -1625,6 +1740,7 @@ mod tests {
             let hooks = JobHooks::new(
                 move |frame| {
                     let _ = frame_tx.send(frame);
+                    Delivery::Taken
                 },
                 move |exit| match exit_payload_bytes {
                     Some(n) => vec![0xEE; n],
@@ -2410,6 +2526,99 @@ mod tests {
         job.join().await;
     }
 
+    /// A consumer that stops following (its turn yielded, its read ended)
+    /// must not leave the runner sending to an unsubscribed subject: those
+    /// frames share the machine's bulk connection with every other command's
+    /// output and completion. The child still runs to completion unthrottled,
+    /// and a later attach replays everything byte-exact.
+    #[tokio::test]
+    async fn an_unfollowed_op_stops_sending_drains_its_child_and_replays_on_attach() {
+        let script = blocking_producer_script(4096);
+        let mut job = job(&script).frame_bytes(4096).start();
+
+        job.attach(1, 0, 8192).await;
+        job.barrier().await;
+        release_producer(&job);
+        let first = vec![job.next_frame().await, job.next_frame().await];
+        assert_eq!(data_total(&first), 8192, "exactly one window was emitted");
+        assert_eq!(job.wait_for_watermark_at_least(2).await, 2);
+
+        // A stale generation cannot unfollow for the live consumer.
+        job.send(JobCommand::Unfollow {
+            generation: 0,
+            acked_seq: 0,
+        })
+        .await;
+        job.barrier().await;
+        assert_eq!(job.watermark.load(Ordering::Relaxed), 2, "still throttled");
+
+        job.send(JobCommand::Unfollow {
+            generation: 1,
+            acked_seq: 0,
+        })
+        .await;
+        let (exit_seq, exit) = job.wait_exit().await;
+        assert_eq!(exit.outcome, JobOutcome::Exited { exit_code: 0 });
+        assert_eq!(exit.stdout.total_bytes, 819_200);
+        assert_eq!(
+            producer_counts(&job),
+            (200, 200),
+            "the child was never parked"
+        );
+        job.no_frame_for(Duration::from_millis(150)).await;
+
+        job.attach(2, 0, 1 << 30).await;
+        let replay = job.collect_until_exit().await;
+        assert_eq!(reassemble(&replay, Channel::Stdout), vec![b' '; 200 * 4096]);
+        assert_eq!(
+            replay.last().expect("exit").seq,
+            exit_seq.expect("exit seq")
+        );
+        job.final_ack(2, exit_seq.expect("exit seq"), 1 << 20).await;
+        job.join().await;
+    }
+
+    /// Unfollowing keeps the unlimited-credit retention contract: an unread
+    /// noisy command ends typed at its quota instead of parking forever.
+    #[tokio::test]
+    async fn an_unfollowed_noisy_op_ends_typed_at_its_retention_quota() {
+        use opengeni_agent_engine::retention::RECORD_OVERHEAD_BYTES;
+        let frame_cost = 1024 + RECORD_OVERHEAD_BYTES;
+        let mut job = job("while :; do head -c 1024 /dev/zero; done")
+            .frame_bytes(1024)
+            .retention(RetentionConfig {
+                memory_max_bytes: usize::try_from(4 * frame_cost).expect("fits"),
+                memory_max_frames: 64,
+                spool_max_bytes: 0,
+                spool_segment_bytes: 4096,
+            })
+            .start();
+        job.attach(1, 0, 0).await;
+        job.send(JobCommand::Unfollow {
+            generation: 1,
+            acked_seq: 0,
+        })
+        .await;
+        let (_, exit) = job.wait_exit().await;
+        assert!(
+            matches!(
+                exit.outcome,
+                JobOutcome::Failed(JobFailure::Overflow { .. })
+            ),
+            "expected typed overflow, got {:?}",
+            exit.outcome
+        );
+        while let Ok(frame) = job.frames.try_recv() {
+            assert!(
+                !matches!(frame.body, FrameBody::Data { .. }),
+                "nothing follows the op, so no data was sent: {frame:?}"
+            );
+        }
+        job.final_ack(1, job.watermark.load(Ordering::Relaxed), 1 << 20)
+            .await;
+        job.join().await;
+    }
+
     #[tokio::test]
     async fn overshoot_frame_closes_the_read_gate_end_to_end() {
         // Window 1536, frames <= 1024: frame 1 (1024) sends; frame 2 cannot
@@ -2652,6 +2861,7 @@ mod tests {
         let hooks = JobHooks::new(
             move |frame| {
                 let _ = frame_tx.send(frame);
+                Delivery::Taken
             },
             |exit| format!("{exit:?}").into_bytes(),
             move |exit_seq, exit: &JobExit| {
@@ -2783,6 +2993,7 @@ mod tests {
         let hooks = JobHooks::new(
             move |frame| {
                 let _ = frame_tx.send(frame);
+                Delivery::Taken
             },
             |exit| format!("{exit:?}").into_bytes(),
             |_, _| panic!("a lingering job's lifecycle hook already ran"),

@@ -51,13 +51,14 @@ pub const BOUNDS: [f64; 16] = [
 
 /// Steps, as [`crate::host::step_name`] names them, in
 /// [`compute_core::Step::ALL`] order.
-pub const STEPS: [&str; 12] = [
+pub const STEPS: [&str; 13] = [
     "resume",
     "restore",
     "boot",
     "fetch",
     "pause",
     "drop",
+    "end",
     "compress",
     "save",
     "archive",
@@ -80,10 +81,14 @@ pub const STEP_OUTCOMES: [&str; 8] = [
 ];
 /// How a step ended, in classes: what step durations are kept by.
 pub const OUTCOME_CLASSES: [&str; 3] = ["done", "cancelled", "failed"];
+
+/// What a step's bytes went to: uploaded to object storage, copied within
+/// it, fetched from it, or freed for the host.
+pub const BYTE_KINDS: [&str; 4] = ["uploaded", "copied", "fetched", "freed"];
 /// The kinds of request the host answers.
-pub const REQUESTS: [&str; 14] = [
+pub const REQUESTS: [&str; 16] = [
     "create", "remove", "touch", "wake", "connect", "sleep", "hold", "release", "status", "adopt",
-    "hand_off", "prepare", "capture", "invalid",
+    "hand_off", "restart", "prepare", "keep", "capture", "invalid",
 ];
 /// What a request's answer was: `ok`, or its error code.
 pub const RESULTS: [&str; 14] = [
@@ -105,7 +110,7 @@ pub const RESULTS: [&str; 14] = [
 /// Which way a stream's bytes went.
 pub const DIRECTIONS: [&str; 2] = ["to_guest", "to_client"];
 /// Things that must never happen.
-pub const ALARMS: [&str; 8] = [
+pub const ALARMS: [&str; 9] = [
     "only_copy_kept",
     "verification_failed",
     "quarantined",
@@ -114,6 +119,7 @@ pub const ALARMS: [&str; 8] = [
     "programs_lost",
     "ended_for_memory",
     "oom_killed",
+    "fenced",
 ];
 /// How a guest asked to shrink for host memory answered.
 pub const SHRINK_OUTCOMES: [&str; 3] = ["freed", "spent", "failed"];
@@ -201,7 +207,7 @@ const fn by(metric: Metric, labels: &'static [Label]) -> Metric {
 
 /// Every metric a host exports: its own, and its process's as
 /// OpenTelemetry's semantic conventions name them.
-pub const METRICS: [Metric; 42] = [
+pub const METRICS: [Metric; 46] = [
     by(
         sum(
             "compute.step.count",
@@ -227,6 +233,24 @@ pub const METRICS: [Metric; 42] = [
             Label {
                 name: "compute.outcome",
                 values: &OUTCOME_CLASSES,
+            },
+        ],
+    ),
+    by(
+        sum(
+            "compute.step.moved",
+            "By",
+            "Bytes finished steps uploaded, copied, fetched or freed, by kind and cause.",
+        ),
+        &[
+            STEP,
+            Label {
+                name: "compute.cause",
+                values: &CAUSES,
+            },
+            Label {
+                name: "compute.bytes.kind",
+                values: &BYTE_KINDS,
             },
         ],
     ),
@@ -394,6 +418,16 @@ pub const METRICS: [Metric; 42] = [
         "Memory zswap holds, before compression.",
     ),
     gauge(
+        "compute.host.swap.total",
+        "By",
+        "Swap on the host: zswap's slots, one per page it holds at its original size.",
+    ),
+    gauge(
+        "compute.host.swap.free",
+        "By",
+        "Free swap slots: with none left zswap takes no more pages and running sandboxes are no longer compressed.",
+    ),
+    gauge(
         "compute.host.hugepages.free",
         "{page}",
         "Free pages in the huge-page pool.",
@@ -489,6 +523,13 @@ pub const METRICS: [Metric; 42] = [
         "{sandbox}",
         "Running sandboxes holding more than their bound while the host is below its low \
          watermark: memory the kernel cannot compress.",
+    ),
+    gauge(
+        "compute.memory.bringing_down",
+        "{sandbox}",
+        "Running sandboxes holding more than their bound while the host is below its low \
+         watermark that the kernel is still bringing down: slow to start compressing, \
+         aging their pages first, and not yet counted over their bound.",
     ),
     by(
         sum(

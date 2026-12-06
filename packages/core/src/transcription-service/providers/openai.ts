@@ -3,8 +3,12 @@ import {
   type VoiceInputPricing,
   type VoiceInputUsage,
 } from "@opengeni/config";
-import type { RecordingTranscriptionProvider } from "../../recording-transcription";
+import {
+  transcriptionProviderOutOfCredit,
+  type RecordingTranscriptionProvider,
+} from "../../recording-transcription";
 import { TranscriptionServiceError } from "../../transcription";
+import { longProviderRequest } from "../../provider-request";
 import {
   deploymentTextModel,
   keytermsPrompt,
@@ -72,20 +76,25 @@ export function createOpenAiTranscriptionProvider(input: {
       }
       let response: Response;
       try {
-        response = await fetchImpl(`${input.baseUrl}/audio/transcriptions`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${input.apiKey}`,
-            // Observability only; the upstream API is not treated as idempotent.
-            "x-opengeni-request-id": requestId,
-          },
-          body: form,
-          ...(signal ? { signal } : {}),
-        });
+        response = await fetchImpl(
+          `${input.baseUrl}/audio/transcriptions`,
+          longProviderRequest({
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${input.apiKey}`,
+              // Observability only; the upstream API is not treated as idempotent.
+              "x-opengeni-request-id": requestId,
+            },
+            body: form,
+            ...(signal ? { signal } : {}),
+          }),
+        );
       } catch (error) {
         throw fetchError(error);
       }
-      if (!response.ok) throw responseError(response.status);
+      if (!response.ok) {
+        throw responseError(response.status, await response.json().catch(() => null));
+      }
       const body = await response.json().catch(() => null);
       const parsed = parseTranscriptionResponseBody(body);
       if (!parsed) {
@@ -165,15 +174,29 @@ function seconds(value: unknown): number | null {
 }
 
 function audioBlob(audio: Uint8Array, mimeType: string): Blob {
-  return new Blob([Uint8Array.from(audio).buffer], { type: mimeType });
+  return new Blob([new Uint8Array(audio).buffer], { type: mimeType });
 }
 
-export function responseError(status: number): TranscriptionServiceError {
+/**
+ * A failed response as a voice input error. `body` is the provider's error
+ * body, when read: an account out of credit (OpenAI says so with 429
+ * `insufficient_quota`) is told apart from a busy or rejecting provider.
+ */
+export function responseError(status: number, body?: unknown): TranscriptionServiceError {
+  if (transcriptionProviderOutOfCredit(body)) {
+    return new TranscriptionServiceError({
+      fallbackSafe: true,
+      code: "unavailable",
+      message: "Transcription is unavailable.",
+      providerCode: "quota_exceeded",
+    });
+  }
   if (status === 401 || status === 403) {
     return new TranscriptionServiceError({
       fallbackSafe: true,
       code: "unavailable",
       message: "Transcription is unavailable.",
+      providerCode: "unauthorized",
     });
   }
   if (status === 413) {

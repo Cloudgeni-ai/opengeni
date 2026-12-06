@@ -1,5 +1,10 @@
+export * from "./billing-credit-notifications";
 export { readSessionAttachmentFiles } from "./domain/session-file-access";
 export {
+  assertCompatibleModelBaseUrlAllowed,
+  COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
+  compatibleModelBaseUrlRefusal,
+  discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
   verifyOrganizationAzureOpenAIDeployment,
@@ -85,8 +90,10 @@ export {
 } from "./managed-session";
 export * from "./transcription";
 export * from "./recording-transcription";
+export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
 export * from "./side-feature-availability";
@@ -122,6 +129,7 @@ export * from "./billing/limits";
 export * from "./domain/browser-retained-downloads";
 export * from "./billing/agent-run-admission";
 export * from "./billing/model-usage-settlement";
+export * from "./billing/byok-platform-fee";
 export * from "./billing/model-call-admission";
 export * from "./model-call";
 
@@ -130,6 +138,8 @@ export * from "./model-call";
 // scheduled-task/workspace-member logic, …).
 export * from "./domain/capabilities";
 export * from "./domain/mcp-credential-content-flow";
+export * from "./domain/organization-connectors";
+export * from "./domain/mcp-auto-connect";
 export * from "./domain/native-mcp-connection-admission";
 export * from "./domain/skill-imports";
 export * from "./domain/skill-search";
@@ -141,6 +151,12 @@ export * from "./rigs";
 export * from "./domain/event-triggers";
 
 export * from "./domain/personal-connection-delegations";
+export * from "./domain/personal-github-repository-access";
+export * from "./domain/personal-github-reader";
+export * from "./domain/connections-needing-reconnect";
+export * from "./domain/nango-integrations";
+export * from "./domain/nango-connection-sharing";
+export * from "./domain/built-in-integration-duplicates";
 export {
   listApiIntegrationsWithPersonalExtension,
   type PersonalWorkspaceExtensionApiIntegration,
@@ -155,10 +171,24 @@ export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
 export * from "./domain/automation-templates";
+export * from "./domain/agents";
+export * from "./agent-templates";
+export * from "./app-templates";
+export * from "./domain/ready-made-setup-readiness";
+export * from "./domain/org-agent-config";
+export * from "./domain/org-agents";
+export * from "./domain/org-agent-runs-on";
+export * from "./domain/org-agent-moves";
+export * from "./domain/agent-memory";
 export * from "./domain/bot-templates";
 export * from "./domain/site-audience";
+export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export * from "./domain/session-links";
+export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";
+export * from "./domain/session-resource-removal";
+export * from "./domain/session-repository-attach";
 export * from "./domain/insights";
 export * from "./domain/insights-usage";
 export * from "./domain/memory-slack-publication";
@@ -176,6 +206,7 @@ export * from "./domain/video-generation";
 export * from "./domain/video-generation-capabilities";
 export * from "./domain/organization-membership-lifecycle";
 export * from "./application/new-session-drafts";
+export * from "./application/sidebar-layout";
 export * from "./application/composer-submit";
 export * from "./application/session-commands";
 export * from "./application/site-session-cancellation";
@@ -185,6 +216,7 @@ export * from "./application/organization-privacy";
 export * from "./application/session-share-links";
 export * from "./application/sandbox-recovery";
 export * from "./application/user-resource-grants";
+export * from "./application/admission-release";
 export * from "./application/api-integration-servers";
 
 // Durable editable-artifact live broker, ticket, ports, and projection types.
@@ -207,9 +239,22 @@ export {
   type HostSessionUsageLimit,
 } from "./host-session-usage-limit";
 export { resolveTurnSurface } from "./turn-surface";
+export {
+  billingOriginForGrant,
+  configureBillingLegacyAccounts,
+  fundedBillingOrigin,
+  requestBillingOrigin,
+  resolveTurnBillingOrigin,
+  stampRequestBillingOrigin,
+} from "./billing-origin";
 export { turnAppActionGrant } from "./app-action-turn-grant";
 
-export { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./domain/file-owner";
+export {
+  agentPrivateFileOwnerSubjectId,
+  fileOwnerContextForAccess,
+  fileOwnerContextForAgent,
+  inProcessFileOwnerContext,
+} from "./domain/file-owner";
 
 export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
@@ -217,5 +262,7 @@ export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export { retainKnowledgeMessage } from "./domain/knowledge-messages";
 
 export * from "./domain/connector-tool-permissions";
+export * from "./domain/org-tool-servers";
+export * from "./domain/connector-tool-choice-accounts";
 export * from "./session-usage-limits";
 export * from "./session-usage-limit-metrics";

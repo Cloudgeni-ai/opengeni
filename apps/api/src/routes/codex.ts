@@ -1,6 +1,7 @@
 import type { CodexRateLimitResetCreditsAccountResult } from "@opengeni/db";
 import type { CodexResetRedemptionRecovery } from "@opengeni/db";
 import { codexOverviewProviderCall, type CodexProviderCall } from "./codex-overview-budget";
+import { codexCatalogModels, codexConnectOfferedModels } from "./codex-connect-models";
 // Codex (ChatGPT) subscription connect / status / usage routes.
 //
 // Connect uses the device-code flow split into two stateless calls: `start`
@@ -12,10 +13,8 @@ import { codexOverviewProviderCall, type CodexProviderCall } from "./codex-overv
 
 import {
   environmentsEncryptionKeyBytes,
-  configuredModels,
   getSettings,
   productLabelForModelId,
-  withCodexCatalogProvider,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -111,6 +110,7 @@ export function codexAccountJson(
     active: row.isActive,
     expiresAt: row.expiresAt,
     lastRefreshAt: row.lastRefreshAt,
+    signedInAt: row.signedInAt ?? null,
     lastError: row.lastError,
     fiveHour: buildCodexUsageWindowFromCache(
       row.primaryUsedPercent,
@@ -216,19 +216,13 @@ export function codexModelsForPicker(
   providerLabel: string;
   api: "responses";
 }> {
-  return configuredModels(withCodexCatalogProvider(settings))
-    .filter(
-      (model) =>
-        model.providerId === CODEX_PROVIDER_ID &&
-        (supportedSlugs === undefined || supportedSlugs.includes(model.upstreamModelId)),
-    )
-    .map((model) => ({
-      id: model.id,
-      label: model.label,
-      provider: CODEX_PROVIDER_ID,
-      providerLabel: CODEX_PROVIDER_LABEL,
-      api: "responses" as const,
-    }));
+  return codexCatalogModels(settings, supportedSlugs).map((model) => ({
+    id: model.id,
+    label: model.label,
+    provider: CODEX_PROVIDER_ID,
+    providerLabel: CODEX_PROVIDER_LABEL,
+    api: "responses" as const,
+  }));
 }
 import { createSignedState, readSignedState } from "@opengeni/github";
 import {
@@ -236,9 +230,11 @@ import {
   hasPermission,
   requireAccessContext,
   requireAccessGrant,
+  requireAccessGrantAuthorization,
   requireCanonicalLocalAccountAdministrator,
   resolveAccountAdminAuthorizationStamp,
   resolveCatalogSettings,
+  workspaceSettingsAuthorized,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
@@ -294,9 +290,14 @@ const redemptionPrepareBody = z.object({
   attemptId: z.string().uuid(),
   creditId: z.string().min(1).max(1024),
 });
+/**
+ * The browser sends the token its prepare step minted and the typed
+ * confirmation; an agent sends neither (see coreCodexResetRedeem), and one it
+ * still sends is ignored.
+ */
 const redemptionBody = redemptionPrepareBody.extend({
-  confirmationToken: z.string().min(1).max(8192),
-  confirmation: z.literal(CODEX_REDEMPTION_CONFIRMATION),
+  confirmationToken: z.string().min(1).max(8192).optional(),
+  confirmation: z.string().max(256).optional(),
 });
 
 type ManagedCookieHuman = {
@@ -307,15 +308,21 @@ type ManagedCookieHuman = {
    * membership to read people, gateways or defaults through).
    */
   accountAdministrator?: true;
+  /** An agent acting as this person, on its stand-in session (agentHuman). */
+  agent?: true;
 };
 
 /**
- * The stand-in browser session for an agent acting as a person: stable per
- * person, so the agent can confirm a usage limit reset it prepared, and never
+ * An agent acting as a person, on a stand-in browser session: stable per
+ * person, so a sign-in or reset attempt it started stays its own, and never
  * equal to a real browser session's hash.
  */
-async function agentSessionHash(subjectId: string): Promise<string> {
-  return await hashCodexBrowserSession(`agent:${subjectId}`);
+async function agentHuman(subjectId: string): Promise<ManagedCookieHuman> {
+  return {
+    subjectId,
+    browserSessionHash: await hashCodexBrowserSession(`agent:${subjectId}`),
+    agent: true,
+  };
 }
 
 export async function managedCookieHuman(
@@ -355,12 +362,7 @@ export async function managedHumanOrAgent(
   const human = await managedCookieHuman(c, deps);
   if (human) return human;
   const agent = agentActingAsPersonBeforeGrantCheck(c);
-  return agent
-    ? {
-        subjectId: agent.subjectId,
-        browserSessionHash: await agentSessionHash(agent.subjectId),
-      }
-    : null;
+  return agent ? await agentHuman(agent.subjectId) : null;
 }
 
 export async function requireOrganizationCodexHuman(
@@ -386,12 +388,7 @@ export async function requireOrganizationCodexHuman(
   if (!human) {
     const agent = agentActingAsPerson(c, parsed.data, organizationSettingsPermission(c));
     // An agent has no browser session, so it never matches a sign-in started in one.
-    if (agent) {
-      human = {
-        subjectId: agent.subjectId,
-        browserSessionHash: await agentSessionHash(agent.subjectId),
-      };
-    }
+    if (agent) human = await agentHuman(agent.subjectId);
   }
   if (
     !human &&
@@ -491,9 +488,9 @@ async function requireRedemptionHuman(
     });
   }
   // An agent the person signed in (organization MCP) acts as that person and
-  // may redeem, within the same exact-person grant check below. Its
-  // confirmation binds to a stable per-person agent hash, which can never equal
-  // a browser session hash.
+  // may redeem in one request (coreCodexResetRedeem), within the same
+  // exact-person grant check below. Its attempts bind to a stable per-person
+  // agent hash, which can never equal a browser session hash.
   const agent = isAgentActingAsPerson(c) ? agentActingAsPersonBeforeGrantCheck(c) : null;
   if (!agent) {
     // Normal managed auth prefers a bearer over a cookie. This irreversible
@@ -508,10 +505,7 @@ async function requireRedemptionHuman(
     requireSameOriginBrowserMutation(c, deps);
   }
   const human: ManagedCookieHuman | null = agent
-    ? {
-        subjectId: agent.subjectId,
-        browserSessionHash: await agentSessionHash(agent.subjectId),
-      }
+    ? await agentHuman(agent.subjectId)
     : await managedCookieHuman(c, deps);
   if (!human) {
     throw new HTTPException(401, {
@@ -652,7 +646,13 @@ async function fetchCodexAccountOverview(
   ]);
   const liveUsage = usageSettled.status === "fulfilled" ? usageSettled.value : null;
   const cached = cachedUsage(row);
-  const usageFromProvider = liveUsage != null && liveUsage.status !== "error";
+  // A live read with no windows (`no-data`, for example a personal account
+  // this caller's context can't read live) never hides a saved reading: the
+  // account was used, so its last known usage shows, marked by its age.
+  const usageFromProvider =
+    liveUsage != null &&
+    liveUsage.status !== "error" &&
+    !(liveUsage.status === "no-data" && (cached?.fiveHour || cached?.weekly));
   const usageValue = usageFromProvider ? liveUsage : cached;
   const usageSource = usageFromProvider ? "provider" : cached ? "cache" : "none";
   const liveSummary = liveUsage?.rateLimitResetCredits ?? null;
@@ -765,6 +765,35 @@ type CodexConnectState = {
 
 const CODEX_DEVICE_EXPIRY_SECONDS = 15 * 60; // the device code expires 15 min after start (spec §1.1)
 
+/**
+ * A workspace's Codex settings writer, after the route's `connections:write`
+ * check (as before); the database decides who changes the workspace's settings
+ * row. In a Personal workspace that is its owner acting as themselves (1233),
+ * which only `workspaceSettingsAuthorized` establishes: a delegated bearer
+ * naming the owner holds `connections:write` too.
+ */
+async function codexWorkspaceSettingsWriter(
+  deps: ApiRouteDeps,
+  authorization: Awaited<ReturnType<typeof requireAccessGrantAuthorization>>,
+  workspaceId: string,
+): Promise<{
+  accountId: string;
+  workspaceId: string;
+  subjectId: string;
+  personalWorkspaceOwnerVerified: boolean;
+}> {
+  return {
+    accountId: authorization.grant.accountId,
+    workspaceId,
+    subjectId: authorization.grant.subjectId,
+    personalWorkspaceOwnerVerified: await workspaceSettingsAuthorized(
+      deps,
+      authorization,
+      workspaceId,
+    ),
+  };
+}
+
 export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings, githubStateSecret } = deps;
 
@@ -777,18 +806,19 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch("/v1/workspaces/:workspaceId/codex/source", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "connections:write",
+    );
+    const writer = await codexWorkspaceSettingsWriter(deps, authorization, workspaceId);
     const parsed = parseRequestBody(CodexSourceRequest, await c.req.json().catch(() => null), {
       status: 400,
       message: "a valid Codex source mode is required",
     });
 
-    return await coreCodexSetSource(c, deps, {
-      accountId: grant.accountId,
-      workspaceId,
-      subjectId: grant.subjectId,
-      mode: parsed.mode,
-    });
+    return await coreCodexSetSource(c, deps, { ...writer, mode: parsed.mode });
   });
 
   app.get("/v1/organizations/:organizationId/codex/accounts", async (c) => {
@@ -998,6 +1028,14 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
         label: id.email ?? id.chatgptAccountId ?? null,
         connectedBySubjectId: (await managedCookieHuman(c, deps))?.subjectId ?? null,
       },
+      offeredModels: async () =>
+        await codexConnectOfferedModels({
+          settings: (await resolveCatalogSettings(db, settings)).settings,
+          accessToken: tokens.accessToken,
+          chatgptAccountId: id.chatgptAccountId,
+          isFedramp: id.isFedramp,
+          fetchImpl: deps.codexFetch as CodexFetch | undefined,
+        }),
     });
   });
 
@@ -1238,6 +1276,7 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId: startedIn,
       subjectId: grant.subjectId,
       ...(personal ? { personal: true } : {}),
+      ...(personal && startedIn !== workspaceId ? { addedFrom: workspaceId } : {}),
       credential: {
         credentialEncrypted: encryptEnvironmentValue(
           key,
@@ -1257,6 +1296,14 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
         label: id.email ?? id.chatgptAccountId ?? null,
         connectedBySubjectId: connectingHuman?.subjectId ?? null,
       },
+      offeredModels: async () =>
+        await codexConnectOfferedModels({
+          settings: (await resolveCatalogSettings(db, settings)).settings,
+          accessToken: tokens.accessToken,
+          chatgptAccountId: id.chatgptAccountId,
+          isFedramp: id.isFedramp,
+          fetchImpl: deps.codexFetch as CodexFetch | undefined,
+        }),
     });
   });
 
@@ -1310,14 +1357,15 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
   // Pure pointer flip; in-flight turns pick it up on their next token fetch.
   app.post("/v1/workspaces/:workspaceId/codex/accounts/:accountId/activate", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
-
-    return await coreCodexActivate(
+    const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
-      { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-      c.req.param("accountId"),
+      workspaceId,
+      "connections:write",
     );
+    const writer = await codexWorkspaceSettingsWriter(deps, authorization, workspaceId);
+
+    return await coreCodexActivate(c, deps, writer, c.req.param("accountId"));
   });
 
   // Update rotation settings. Connection-management access. Sharded-rotation policy: the strategy picker is GONE —
@@ -1327,7 +1375,13 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
   // the stored column is historical residue, not authority to restart old binaries.
   app.patch("/v1/workspaces/:workspaceId/codex/settings", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "connections:write",
+    );
+    const writer = await codexWorkspaceSettingsWriter(deps, authorization, workspaceId);
 
     const body = (await c.req.json().catch(() => ({}))) as {
       rotationEnabled?: unknown;
@@ -1349,12 +1403,7 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
     }
 
-    return await coreCodexSetRotation(
-      c,
-      deps,
-      { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-      patch.rotationEnabled,
-    );
+    return await coreCodexSetRotation(c, deps, writer, patch.rotationEnabled);
   });
 
   // Rename an account (label only in P1).
@@ -1648,7 +1697,7 @@ function organizationManagedRedemption(): never {
  * An organization administrator redeeming from the organization's Models
  * page: the person in their own managed browser, or an agent acting as them
  * (never an API key or a delegated bearer), and the workspace whose ledger
- * files the attempt. An agent's confirmation binds to its stable per-person
+ * files the attempt. An agent's attempts bind to its stable per-person
  * stand-in session, which never equals a browser session.
  */
 async function requireOrganizationRedemptionHuman(
@@ -1828,8 +1877,50 @@ async function coreCodexResetPrepare(
     status: 400,
     message: "attemptId and creditId are required",
   });
+  const { human, workspaceId } = input;
+  const target = await resolveTarget();
+  const existing = await prepareCodexRedemption(deps, input, target, parsed);
+  const secret = deps.settings.betterAuthSecret;
+  if (!secret) {
+    throw new HTTPException(503, { message: "managed browser confirmation is unavailable" });
+  }
+  const expiresAt = Math.floor(Date.now() / 1000) + CODEX_REDEMPTION_CONFIRMATION_SECONDS;
+  const confirmationToken = await signCodexRedemptionConfirmation(secret, {
+    version: 1,
+    attemptId: parsed.attemptId,
+    workspaceId,
+    credentialId: target.credentialId,
+    creditId: parsed.creditId,
+    subjectId: human.subjectId,
+    browserSessionHash: human.browserSessionHash,
+    expiresAt,
+  });
+  return c.json({
+    attemptId: parsed.attemptId,
+    confirmationToken,
+    expiresAt: new Date(expiresAt * 1000).toISOString(),
+    resumable: existing?.status === "provider_started" || existing?.status === "completed",
+    recoveryStatus:
+      existing?.status === "provider_started" || existing?.status === "completed"
+        ? existing.status
+        : null,
+  });
+}
+
+/**
+ * Everything a redemption checks and settles before it is confirmed: the
+ * person's authority over the account, one logical attempt per reset across
+ * workspaces, and this caller taking over an earlier attempt of the same
+ * reset so it is recovered on its one upstream key. Returns that attempt.
+ */
+async function prepareCodexRedemption(
+  deps: ApiRouteDeps,
+  input: CoreRedemptionInput,
+  target: RedemptionTarget,
+  parsed: { attemptId: string; creditId: string },
+) {
   const { human, accountId, workspaceId } = input;
-  const { credentialId, organizationManaged } = await resolveTarget();
+  const { credentialId, organizationManaged } = target;
   return await asRedemptionHuman(human, async () => {
     const authority = await readSubscriptionCoreCodexResetAuthority(deps.db, {
       accountId,
@@ -1893,7 +1984,8 @@ async function coreCodexResetPrepare(
       );
       if (adoption.kind === "in_progress") {
         throw new HTTPException(409, {
-          message: "this redemption is still in progress in another browser request",
+          message:
+            "this redemption is still in progress; try again shortly with the same attemptId",
         });
       }
       if (adoption.kind === "not_found") {
@@ -1910,34 +2002,23 @@ async function coreCodexResetPrepare(
     if (authority.status !== "active" && existing?.status !== "completed") {
       throw new HTTPException(403, { message: "redemption credential is unavailable" });
     }
-    const secret = deps.settings.betterAuthSecret;
-    if (!secret) {
-      throw new HTTPException(503, { message: "managed browser confirmation is unavailable" });
-    }
-    const expiresAt = Math.floor(Date.now() / 1000) + CODEX_REDEMPTION_CONFIRMATION_SECONDS;
-    const confirmationToken = await signCodexRedemptionConfirmation(secret, {
-      version: 1,
-      attemptId: parsed.attemptId,
-      workspaceId,
-      credentialId,
-      creditId: parsed.creditId,
-      subjectId: human.subjectId,
-      browserSessionHash: human.browserSessionHash,
-      expiresAt,
-    });
-    return c.json({
-      attemptId: parsed.attemptId,
-      confirmationToken,
-      expiresAt: new Date(expiresAt * 1000).toISOString(),
-      resumable: existing?.status === "provider_started" || existing?.status === "completed",
-      recoveryStatus:
-        existing?.status === "provider_started" || existing?.status === "completed"
-          ? existing.status
-          : null,
-    });
+    return existing;
   });
 }
 
+/**
+ * Redeem one reset. The person in the browser confirms twice: the Redeem
+ * dialog prepares and returns a short-lived token bound to their browser
+ * session, which this request must carry with the typed confirmation.
+ *
+ * An agent acting as the person (a chat's app action, or a connected agent)
+ * redeems in this one request: it prepares here and confirms now. Its token
+ * would prove nothing more, since its stand-in session is the same for every
+ * request it makes as that person; in a chat, the person's approval of this
+ * exact call is the explicit decision, and it holds however long they took to
+ * give it. The ledger's DB-time confirmation fence and the one upstream key
+ * per attempt apply on both paths.
+ */
 async function coreCodexResetRedeem(
   c: Context,
   deps: ApiRouteDeps,
@@ -1945,28 +2026,44 @@ async function coreCodexResetRedeem(
   resolveTarget: () => Promise<RedemptionTarget> = () => workspaceRedemptionTarget(deps, input),
 ) {
   c.header("cache-control", "no-store");
-  const parsed = parseRequestBody(redemptionBody, await c.req.json().catch(() => null), {
-    status: 400,
-    message: "explicit redemption confirmation is required",
-  });
+  const { human, accountId, workspaceId } = input;
+  const body = await c.req.json().catch(() => null);
+  const parsed = human.agent
+    ? parseRequestBody(redemptionBody, body, {
+        status: 400,
+        message: "attemptId and creditId are required",
+      })
+    : parseRequestBody(redemptionBody.required(), body, {
+        status: 400,
+        message: "explicit redemption confirmation is required",
+      });
+  if (!human.agent && parsed.confirmation !== CODEX_REDEMPTION_CONFIRMATION) {
+    throw new HTTPException(400, { message: "explicit redemption confirmation is required" });
+  }
   const secret = deps.settings.betterAuthSecret;
-  if (!secret) {
+  if (!human.agent && !secret) {
     throw new HTTPException(503, { message: "managed browser confirmation is unavailable" });
   }
-  const { human, accountId, workspaceId } = input;
   const target = await resolveTarget();
   const { credentialId } = target;
-  const claims = await verifyCodexRedemptionConfirmation(secret, parsed.confirmationToken);
-  if (
-    !claims ||
-    claims.attemptId !== parsed.attemptId ||
-    claims.workspaceId !== workspaceId ||
-    claims.credentialId !== credentialId ||
-    claims.creditId !== parsed.creditId ||
-    claims.subjectId !== human.subjectId ||
-    claims.browserSessionHash !== human.browserSessionHash
-  ) {
-    throw new HTTPException(403, { message: "redemption confirmation is invalid or expired" });
+  let confirmationExpiresAt: number;
+  if (human.agent) {
+    await prepareCodexRedemption(deps, input, target, parsed);
+    confirmationExpiresAt = Math.floor(Date.now() / 1000) + CODEX_REDEMPTION_CONFIRMATION_SECONDS;
+  } else {
+    const claims = await verifyCodexRedemptionConfirmation(secret!, parsed.confirmationToken!);
+    if (
+      !claims ||
+      claims.attemptId !== parsed.attemptId ||
+      claims.workspaceId !== workspaceId ||
+      claims.credentialId !== credentialId ||
+      claims.creditId !== parsed.creditId ||
+      claims.subjectId !== human.subjectId ||
+      claims.browserSessionHash !== human.browserSessionHash
+    ) {
+      throw new HTTPException(403, { message: "redemption confirmation is invalid or expired" });
+    }
+    confirmationExpiresAt = claims.expiresAt;
   }
   const db = deps.db;
   return await asRedemptionHuman(human, async () => {
@@ -1981,7 +2078,7 @@ async function coreCodexResetRedeem(
         subjectId: human.subjectId,
         browserSessionHash: human.browserSessionHash,
         creditId: parsed.creditId,
-        confirmationExpiresAt: new Date(claims.expiresAt * 1000),
+        confirmationExpiresAt: new Date(confirmationExpiresAt * 1000),
         claimHolderId,
       },
       subscriptionCoreCodexResetAuthority,

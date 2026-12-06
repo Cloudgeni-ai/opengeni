@@ -40,6 +40,8 @@ import {
   ToolOutputPreviewProvider,
 } from "./shared";
 import { invokedToolCall } from "./invoked-tool";
+import { ToolCallRowProvider } from "./tool-details";
+import { redactToolCall } from "./credential-redaction";
 import { toolDisplayName } from "./tool-display-name";
 import { ToolKindIcon } from "./tool-icon";
 import { genericToolIconKind } from "./tool-presentation";
@@ -326,7 +328,8 @@ export function renderActivity(
       );
     case "tool-call": {
       // A deferred tool run through tool_invoke reads as the tool it ran.
-      const shown = invokedToolCall(item);
+      // Renderers only ever see the call with its credentials hidden.
+      const shown = invokedToolCall(redactToolCall(item));
       const Renderer = toolRegistry.resolve(shown);
       const outputPreview = item.outputPreview ?? null;
       // A row that cannot read its preview waits for its exact output; one
@@ -339,19 +342,22 @@ export function renderActivity(
           : Renderer;
       return (
         <ToolRowBoundary name={toolDisplayName(msg, shown.name)} resetKeys={[item.status, Shown]}>
-          <ToolCallTruncationProvider value={item.truncation ?? null}>
-            <ToolOutputPreviewProvider value={outputPreview}>
-              {exactFirst && outputPreview.load && outputPreview.state !== "error" ? (
-                <ToolOutputExactRow item={shown} preview={outputPreview} />
-              ) : (
-                <Shown
-                  item={shown}
-                  loadRetainedScreenshot={loadRetainedScreenshot}
-                  loadRetainedArtifact={loadRetainedArtifact}
-                />
-              )}
-            </ToolOutputPreviewProvider>
-          </ToolCallTruncationProvider>
+          {/* Marks the row as a tool call, so the embedder's `toolRows` applies. */}
+          <ToolCallRowProvider value={true}>
+            <ToolCallTruncationProvider value={item.truncation ?? null}>
+              <ToolOutputPreviewProvider value={outputPreview}>
+                {exactFirst && outputPreview.load && outputPreview.state !== "error" ? (
+                  <ToolOutputExactRow item={shown} preview={outputPreview} />
+                ) : (
+                  <Shown
+                    item={shown}
+                    loadRetainedScreenshot={loadRetainedScreenshot}
+                    loadRetainedArtifact={loadRetainedArtifact}
+                  />
+                )}
+              </ToolOutputPreviewProvider>
+            </ToolCallTruncationProvider>
+          </ToolCallRowProvider>
         </ToolRowBoundary>
       );
     }

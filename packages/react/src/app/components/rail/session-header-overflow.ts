@@ -15,10 +15,10 @@ export const SESSION_HEADER_PARTS = [
   "access",
   "fullAccess",
   "automations",
-  "pin",
   "find",
   "machine",
   "site",
+  "agent",
   "model",
   "accessKey",
 ] as const;

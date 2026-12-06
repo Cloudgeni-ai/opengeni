@@ -26,7 +26,6 @@ import {
   type VaultProviderRegistry,
   type VaultProviderAuthority,
 } from "@opengeni/vaults";
-import { rememberingAttemptSecretResolver } from "./secret-values";
 
 /**
  * Q-17: a frozen configuration without the key reads `from === "all"` (the
@@ -44,6 +43,11 @@ export function secretsCapabilityEnabled(agentConfig: ResolvedAgentConfig | null
 export type AttemptVaultAccess = {
   providers: VaultProviderRegistry;
   attemptBudget: ProviderCallBudget;
+  /**
+   * Connected vaults as the workspace reaches them with no acting person:
+   * what a shared service connection's key resolves through.
+   */
+  serviceProviders?: VaultProviderRegistry;
 };
 
 export function createAttemptVaultAccess(input: {
@@ -56,17 +60,20 @@ export function createAttemptVaultAccess(input: {
   externalVaultProviders?: ExternalVaultProviderFactories | null;
   executionContext?: Pick<VaultProviderAuthority, "sessionId" | "turnId" | "attemptId" | "siteId">;
 }): AttemptVaultAccess {
-  return {
-    providers: createWorkspaceVaultProviderRegistry({
+  const registry = (subjectId: string | null) =>
+    createWorkspaceVaultProviderRegistry({
       db: input.db,
       settings: input.settings,
       workspaceId: input.workspaceId,
-      subjectId: input.subjectId,
+      subjectId,
       hostVaultProvider: input.hostVaultProvider ?? null,
       onePasswordVaultProvider: input.onePasswordVaultProvider ?? null,
       externalVaultProviders: input.externalVaultProviders ?? null,
       ...(input.executionContext ? { executionContext: input.executionContext } : {}),
-    }),
+    });
+  return {
+    providers: registry(input.subjectId),
+    serviceProviders: registry(null),
     attemptBudget: createProviderCallBudget(VAULT_LIMITS.providerReadsPerAttempt),
   };
 }
@@ -105,27 +112,23 @@ function attemptPrincipal(
 
 export function attemptSecretResolver(input: AttemptSecretInput): SecretResolver {
   const bus = input.bus;
-  // Every value this attempt resolves, on any surface, is masked afterwards
-  // in its tool results and stored text (docs/secrets.md, Masking).
-  return rememberingAttemptSecretResolver(
-    createSecretResolver(
-      {
-        db: input.db,
-        encryptionKey: environmentsEncryptionKeyBytes(input.settings) ?? null,
-        ...(input.vaultAccess ? { providers: input.vaultAccess.providers } : {}),
-      },
-      attemptPrincipal(input),
-      {
-        capabilityEnabled: secretsCapabilityEnabled(input.agentConfig),
-        ...(input.vaultAccess ? { attemptBudget: input.vaultAccess.attemptBudget } : {}),
-        ...(bus
-          ? {
-              publishEvents: (events) =>
-                publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events),
-            }
-          : {}),
-      },
-    ),
+  return createSecretResolver(
+    {
+      db: input.db,
+      encryptionKey: environmentsEncryptionKeyBytes(input.settings) ?? null,
+      ...(input.vaultAccess ? { providers: input.vaultAccess.providers } : {}),
+    },
+    attemptPrincipal(input),
+    {
+      capabilityEnabled: secretsCapabilityEnabled(input.agentConfig),
+      ...(input.vaultAccess ? { attemptBudget: input.vaultAccess.attemptBudget } : {}),
+      ...(bus
+        ? {
+            publishEvents: (events) =>
+              publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events),
+          }
+        : {}),
+    },
   );
 }
 

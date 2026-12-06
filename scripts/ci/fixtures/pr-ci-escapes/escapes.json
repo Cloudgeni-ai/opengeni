@@ -1,0 +1,208 @@
+{
+  "about": "PRs whose PR CI passed and whose batch then failed on tests PR CI had not selected. Each .diff is the merged change (git diff --unified=0 <merge>^ <merge>) without test-file hunks, which the planner ignores. pr-ci-escapes.test.ts replays them through impact.ts and pr-fast-plan.ts on the current tree.",
+  "escapes": [
+    {
+      "name": "#8398 retired a prompt flag; its own prompt tests failed in Batch",
+      "pr": 8398,
+      "mergeCommit": "e54635a1c264aa21994b70a64eeb242c97a353fa",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/46788045711",
+      "diff": "8398.diff",
+      "changedFiles": [
+        ".changeset/retire-knowledge-retrieval-guidance-flag.md",
+        ".env.example",
+        "apps/api/test/fixtures/session-create-golden.json",
+        "apps/worker/src/activities/agent-turn/compaction-prep.ts",
+        "apps/worker/test/compaction-instructions.test.ts",
+        "apps/worker/test/prompt-tool-availability.test.ts",
+        "docs/run-lifecycle.md",
+        "packages/config/src/index.ts",
+        "packages/config/test/config.test.ts",
+        "packages/config/test/knowledge-retrieval-guidance-default.test.ts",
+        "packages/runtime/src/agent-instructions/modules/knowledge.ts",
+        "packages/runtime/src/agent-instructions/prompt-changelog/2026-12-02-flag-cleanup-2.md",
+        "packages/runtime/src/agent-instructions/types.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/sandbox/lean-exec-arguments.ts",
+        "packages/runtime/src/sandbox/turn-tool-cancellation.ts",
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts",
+        "packages/runtime/test/agent-instructions/tool-availability.test.ts",
+        "packages/runtime/test/knowledge-guidance.test.ts",
+        "packages/runtime/test/project-skill.test.ts",
+        "packages/runtime/test/runtime.test.ts",
+        "packages/runtime/test/skill-catalog.test.ts",
+        "packages/runtime/test/turn-tool-cut-polling.test.ts",
+        "packages/testing/src/settings.ts"
+      ],
+      "missedUnitTests": [
+        "apps/worker/test/prompt-tool-availability.test.ts",
+        "packages/runtime/test/project-skill.test.ts",
+        "packages/runtime/test/skill-catalog.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "#8398 without its test edits: prompt text and a settings flag change, the prompt suites must still run",
+      "pr": 8398,
+      "mergeCommit": "e54635a1c264aa21994b70a64eeb242c97a353fa",
+      "diff": "8398.diff",
+      "changedFiles": [
+        ".changeset/retire-knowledge-retrieval-guidance-flag.md",
+        ".env.example",
+        "apps/worker/src/activities/agent-turn/compaction-prep.ts",
+        "docs/run-lifecycle.md",
+        "packages/config/src/index.ts",
+        "packages/runtime/src/agent-instructions/modules/knowledge.ts",
+        "packages/runtime/src/agent-instructions/prompt-changelog/2026-12-02-flag-cleanup-2.md",
+        "packages/runtime/src/agent-instructions/types.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/sandbox/lean-exec-arguments.ts",
+        "packages/runtime/src/sandbox/turn-tool-cancellation.ts",
+        "packages/testing/src/settings.ts"
+      ],
+      "missedUnitTests": [
+        "apps/worker/test/prompt-tool-availability.test.ts",
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts",
+        "packages/runtime/test/project-skill.test.ts",
+        "packages/runtime/test/skill-catalog.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "#8333 changed web chunking; an E2E test reading the build manifest failed in Batch",
+      "pr": 8333,
+      "mergeCommit": "3ca7987765231d5c6dccefe75cba9baea3af5be5",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/46489389869",
+      "diff": "8333.diff",
+      "changedFiles": [
+        ".changeset/web-first-load-chunks.md",
+        "apps/web/src/App.tsx",
+        "apps/web/vite-eager-graph.test.ts",
+        "apps/web/vite-eager-graph.ts",
+        "apps/web/vite.config.ts",
+        "packages/react/src/app/lib/inbox.tsx",
+        "packages/react/src/hooks/use-last-started-turn-policy.ts",
+        "packages/react/test/chat-open-shared-reads.test.tsx",
+        "packages/react/test/chat-open-turn-policy-reads.test.ts"
+      ],
+      "missedUnitTests": [],
+      "missedE2eTests": [
+        "test/e2e/session-lazy-panels.browser.e2e.ts"
+      ]
+    },
+    {
+      "name": "#8377 changed vite.config.ts and a workflow; its chunk boundary tests failed in Batch",
+      "pr": 8377,
+      "mergeCommit": "bf58405616456a7d601cfb94283f4d4b364f164c",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/46698726667",
+      "diff": "8377.diff",
+      "changedFiles": [
+        ".changeset/gk19-console-first-load-turn-prep.md",
+        ".github/workflows/ci.yml",
+        ".github/workflows/pr-ci.yml",
+        "apps/web/src/vite-contract-runtime-boundary.test.ts",
+        "apps/web/src/vite-management-boundary.test.ts",
+        "apps/web/vite.config.ts",
+        "apps/worker/src/activities/agent-turn/run.ts",
+        "docs/design/one-session-ui.md",
+        "package.json",
+        "packages/codex/test/responses-websocket.test.ts",
+        "packages/db/src/attempt-tool-catalogs.ts",
+        "packages/db/test/session-content-blobs.test.ts",
+        "packages/network/src/responses-websocket.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/model-provider-client.ts",
+        "packages/runtime/src/model-provider.ts",
+        "packages/runtime/test/fixtures/openai-agents-request-headers-entry.ts",
+        "packages/runtime/test/openai-websocket-warmup.test.ts",
+        "patches/@openai%2Fagents-openai@0.14.3.patch",
+        "scripts/check-web-bundle-budget.ts",
+        "scripts/ci/github-pr-ci-workflow.test.ts",
+        "scripts/ci/pr-fast-plan.test.ts",
+        "scripts/ci/pr-fast-plan.ts",
+        "scripts/web-bundle-budget-policy.test.ts",
+        "scripts/web-bundle-budget-policy.ts",
+        "scripts/web-bundle-budget-unified-tool-gateway.test.ts",
+        "scripts/web-bundle-budget-unified-tool-gateway.ts",
+        "scripts/web-bundle-budget.test.ts",
+        "scripts/web-bundle-budget.ts",
+        "scripts/workflow-execution-graph-manifest.json"
+      ],
+      "missedUnitTests": [
+        "apps/web/src/vite-contract-runtime-boundary.test.ts",
+        "apps/web/src/vite-management-boundary.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "#8377's vite.config.ts alone: the tests that read it at run time must run",
+      "pr": 8377,
+      "mergeCommit": "bf58405616456a7d601cfb94283f4d4b364f164c",
+      "diff": "8377.diff",
+      "diffPaths": [
+        "apps/web/vite.config.ts"
+      ],
+      "changedFiles": [
+        "apps/web/vite.config.ts"
+      ],
+      "missedUnitTests": [
+        "apps/web/src/vite-contract-runtime-boundary.test.ts",
+        "apps/web/src/vite-management-boundary.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "#8330 patched a dependency; PR CI ran 2 of 4,951 impacted unit files and none of its own",
+      "pr": 8330,
+      "mergeCommit": "ec3a005463234cdee55d29a31a99dde279fbea8f",
+      "diff": "8330.diff",
+      "changedFiles": [
+        ".changeset/turn-start-warm-pool.md",
+        "apps/worker/src/activities/agent-turn/claim.ts",
+        "apps/worker/src/database-pool.ts",
+        "apps/worker/src/index.ts",
+        "apps/worker/test/claim-read-overlap.test.ts",
+        "apps/worker/test/database-pool.test.ts",
+        "docs/deployment.md",
+        "packages/config/src/index.ts",
+        "packages/db/src/database.ts",
+        "packages/db/src/index.ts",
+        "packages/db/test/database-pool-observer-postgres.test.ts",
+        "patches/postgres@3.4.9.patch"
+      ],
+      "missedUnitTests": [
+        "apps/worker/test/claim-read-overlap.test.ts",
+        "apps/worker/test/database-pool.test.ts",
+        "packages/db/test/database-pool-observer-postgres.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "A one-sentence goals.ts prompt edit with an .env.example change: the prompt locks fail on it, so they must run",
+      "diff": "goals-prompt-edit.diff",
+      "changedFiles": [
+        ".env.example",
+        "packages/runtime/src/agent-instructions/modules/goals.ts"
+      ],
+      "missedUnitTests": [
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "A one-sentence skills.ts prompt edit with an .env.example change: the prompt locks fail on it, so they must run",
+      "diff": "skills-prompt-edit.diff",
+      "changedFiles": [
+        ".env.example",
+        "packages/runtime/src/agent-instructions/modules/skills.ts"
+      ],
+      "missedUnitTests": [
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
+      ],
+      "missedE2eTests": []
+    }
+  ]
+}

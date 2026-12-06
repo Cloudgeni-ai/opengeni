@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { sessionWithEffectiveToolPolicy, resolveSessionAgentConfigForCreate } from "@opengeni/core";
@@ -20,9 +21,11 @@ import {
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
   FIRST_PARTY_MCP_TOOL_NAMES,
   FIRST_PARTY_IN_PROCESS_TOOL_NAMES,
+  AGENT_FUNCTION_TOOL_CAPABILITIES,
   allAgentCapabilities,
   noneAgentCapabilities,
   projectAgentEffectiveTools,
+  resolveAgentToolFamilies,
   type AgentCapabilityId,
   type AgentConfigCreator,
   type AgentSkillsCapability,
@@ -31,6 +34,7 @@ import {
   type ResolvedAgentConfig,
   type AgentMediaAttachment,
   metadataWithTurnExecutionPolicyV1,
+  SESSION_UNATTENDED_METADATA_KEY,
   verifyDelegatedAccessToken,
 } from "@opengeni/contracts";
 import { sessionEffectiveToolProjectionInput } from "@opengeni/core";
@@ -39,7 +43,6 @@ import * as runtimeExports from "@opengeni/runtime";
 import { createObservability } from "@opengeni/observability";
 import {
   buildOpenGeniAgent,
-  prefixedMcpToolName,
   prepareAgentTools,
   resolveTurnModel,
   runAgentStream,
@@ -47,6 +50,7 @@ import {
   type OpenGeniRuntime,
   type PrepareToolsOptions,
 } from "@opengeni/runtime";
+import type { StoredToolResultReaders } from "@opengeni/runtime";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
@@ -67,6 +71,19 @@ const SCOPE = {
   attemptId: "55555555-5555-4555-8555-555555555555",
 };
 const SKILL_SENTINEL = "m3-enforcement-installed-skill";
+/**
+ * The product connector's one tool. Its id is not a readable slug, so its
+ * namespace is the slug and 6 hex of the id's digest; Opengeni's `files` and
+ * `docs` servers keep their `server__tool` names.
+ */
+const PRODUCT_TOOL = `customer_product_${createHash("sha256")
+  .update(JSON.stringify(["customer-product", ""]))
+  .digest("hex")
+  .slice(0, 6)}__search_documents`;
+
+function isExternalToolName(name: string): boolean {
+  return name === PRODUCT_TOOL || name.startsWith("files__") || name.startsWith("docs__");
+}
 const SKILL_MANAGEMENT_TOOLS = [
   "skill_search",
   "skill_checkout",
@@ -104,6 +121,9 @@ function toolName(tool: Tool | ModelRequest["tools"][number]): string {
 
 type FixtureOptions = {
   agent?: ResolvedAgentConfig | null;
+  humanRecipient?: boolean;
+  /** The product server is listed eagerly with lazy tool search on: the embedding profile. */
+  eagerProduct?: boolean;
   hasSkills?: boolean;
   inlineSkills?: BuildTurnAgentDeps["session"]["skills"];
   loadSkillDescriptors?: () => Promise<Awaited<ReturnType<typeof db.listSkillDescriptors>>>;
@@ -124,10 +144,29 @@ type FixtureOptions = {
   credentialRestrictionSource?: "accepted" | "initial" | "spoof" | "none";
   /** Route this turn to an attached Connected Machine (home stays `none`). */
   machineAttached?: boolean;
+  /** The turn minted a Codemode bearer. */
+  codemodeToken?: boolean;
   /** The stored bundled selection; `"omit"` leaves it undefined. Default `[]`. */
   bundledSkillIds?: BundledSkillId[] | "omit";
   /** Rendered workspace governance for this turn. */
   workspaceGovernance?: string;
+  /** The agent revision in the chat's system prompt (sessions.agent_prompt_revision). */
+  agentPrompt?: BuildTurnAgentDeps["agentPrompt"];
+  /** The session started unattended (frozen in its metadata) and still is. */
+  unattended?: boolean;
+  /** Above zero: a child session, which a parent agent can answer. */
+  nestedAgentDepth?: number;
+  /** The deployment Files server's allow-list (default: only the fixture tool). */
+  filesAllowedTools?: string[];
+  /**
+   * The product connector needs the person's own sign-in, and none was
+   * admitted for this turn (no accepted account binding).
+   */
+  productSignInNotAdmitted?: boolean;
+  /** The goal frozen with the turn; omitted leaves it unknown. */
+  goal?: "none" | "paused";
+  /** The session's frozen first-request tools revision; omitted is 0, an existing session. */
+  firstRequestToolsRevision?: number;
 };
 
 // Execute all three production worker phases and the production runtime builder.
@@ -135,6 +174,16 @@ type FixtureOptions = {
 // token-scoped tools/list response, and transport providers. It never applies
 // agent capability filtering itself.
 async function captureWorkerRequest(options: FixtureOptions = {}) {
+  const toolResultReaders: StoredToolResultReaders[] = [];
+  const toolResultStore = {
+    store: async () => {
+      throw new Error("fixture results are small");
+    },
+    inlineMaxBytes: () => 100_000,
+    readers: () => toolResultReaders.at(-1) ?? { reader: "none" as const, shell: false },
+    setReaders: (readers: StoredToolResultReaders) => toolResultReaders.push(readers),
+    readBytes: async () => null,
+  } as unknown as PrepareTurnToolRuntimeDeps["toolResultStore"];
   const delegatedPayloads: Awaited<ReturnType<typeof verifyDelegatedAccessToken>>[] = [];
   const interactionPayloads: Awaited<ReturnType<typeof verifyDelegatedAccessToken>>[] = [];
   const mcp = startTestMcpServer({
@@ -166,7 +215,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       : {}),
     ...(options.modelId ? { openaiModel: options.modelId } : {}),
     webSearchEnabled: disabled !== "webSearch",
-    lazyToolSearchEnabled: options.lazy === true,
+    lazyToolSearchEnabled: options.lazy === true || options.eagerProduct === true,
     allowedFirstPartyMcpTools: FIRST_PARTY_MCP_TOOL_NAMES.filter(
       (name) => FIRST_PARTY_MCP_TOOL_CAPABILITIES[name] !== disabled,
     ),
@@ -174,7 +223,22 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       id,
       url: mcp.url,
       cacheToolsList: false,
-      allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
+      allowedTools:
+        id === "opengeni"
+          ? [...FIRST_PARTY_MCP_TOOL_NAMES]
+          : id === "files" && options.filesAllowedTools
+            ? options.filesAllowedTools
+            : ["search_documents"],
+      ...(options.productSignInNotAdmitted && id === "customer-product"
+        ? {
+            name: "Customer Product",
+            connectionRef: {
+              providerDomain: "product.example",
+              kind: "oauth2" as const,
+              subjectScope: "subject" as const,
+            },
+          }
+        : {}),
     })),
   });
   const settings =
@@ -190,6 +254,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
   context.eventing.publish = async () => {};
   const skillCatalogWrites: string[] = [];
   const governanceWrites: Array<string | null> = [];
+  const agentInstructionChecks: Array<NonNullable<BuildTurnAgentDeps["agentPrompt"]>> = [];
   let preparationPhase: "tool-preparation" | "agent-build" = "tool-preparation";
   const metadataReads = { skillDescriptors: 0, videoPolicy: 0 };
   const persistence = [
@@ -223,13 +288,19 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
             } as Awaited<ReturnType<typeof db.listSkillDescriptors>>[number],
           ];
     }),
-    spyOn(db, "ensureSessionSkillCatalog").mockImplementation(async (_db, input) => {
+    spyOn(db, "ensureSessionTurnContextSnapshots").mockImplementation(async (_db, input) => {
       skillCatalogWrites.push(input.catalog);
-      return input.catalog;
-    }),
-    spyOn(db, "ensureSessionWorkspaceGovernance").mockImplementation(async (_db, input) => {
       governanceWrites.push(input.governance);
-      return input.governance;
+      return {
+        // A session that never saw an index keeps none when told to omit it.
+        skillCatalog: input.omitEmptyCatalog ? "" : input.catalog,
+        governance: input.governance,
+        layout: input.layout,
+      };
+    }),
+    spyOn(db, "ensureSessionAgentInstructions").mockImplementation(async (_db, input) => {
+      agentInstructionChecks.push(input.prompt);
+      return null;
     }),
     spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
     ...(typeof db.sessionHasToolRouterHistory === "function"
@@ -237,6 +308,9 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       : []),
     spyOn(db, "persistAttemptToolCatalog").mockImplementation(async (_db, catalog) => catalog),
     spyOn(db, "cancelQueuedCodemodeOperationsForAttempt").mockResolvedValue(0),
+    spyOn(db, "settleSessionFirstRequestToolsRevision").mockResolvedValue(
+      options.firstRequestToolsRevision ?? 0,
+    ),
   ];
   if (options.credentialRestrictionSource) {
     const createInteractionTools = runtimeExports.createFirstPartyInteractionAttemptToolDefinitions;
@@ -339,14 +413,19 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
           )
         : options.credentialRestrictionSource === "spoof"
           ? { credentialRestriction: "developer_setup" }
-          : {},
+          : options.unattended
+            ? { [SESSION_UNATTENDED_METADATA_KEY]: true }
+            : {},
+    ...(options.unattended ? { unattended: true } : {}),
     ...(Object.hasOwn(options, "agent") ? { agent: options.agent } : {}),
     instructions: null,
     resources: [],
     tools: configuredServerIds.map((id) => ({
       kind: "mcp" as const,
       id,
-      ...(options.lazy ? { eager: true } : {}),
+      ...(options.lazy || (options.eagerProduct && id === "customer-product")
+        ? { eager: true }
+        : {}),
     })),
     toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
     ...(options.bundledSkillIds === "omit"
@@ -358,7 +437,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     model: options.modelId ?? "scripted-model",
     sandboxBackend: "none",
     mcpServers: [{ id: "customer-product" }],
-    nestedAgentDepth: 0,
+    nestedAgentDepth: options.nestedAgentDepth ?? 0,
     effectiveMaxNestedAgentDepth: 3,
   } as BuildTurnAgentDeps["session"];
   const turn = {
@@ -366,9 +445,28 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     executionGeneration: 1,
     reasoningEffort: "low",
     sandboxBackend: "none",
-    initiator: { kind: "user", subjectId: "fixture-human" },
+    initiator:
+      options.humanRecipient === false
+        ? { kind: "api_key", subjectId: "api_key:fixture" }
+        : { kind: "subject", subjectId: "user:fixture-human" },
     resources: [],
     tools: session.tools,
+    ...(options.goal === "none"
+      ? { goalSnapshot: { state: "none", capturedAt: "2026-01-01T00:00:00.000Z" } }
+      : options.goal === "paused"
+        ? {
+            goalSnapshot: {
+              state: "paused",
+              goalId: "77777777-7777-4777-8777-777777777777",
+              objectiveRevision: 1,
+              text: "Finish the migration",
+              successCriteria: null,
+              rootConstraints: [],
+              mutationPolicy: "preserve_intent",
+              capturedAt: "2026-01-01T00:00:00.000Z",
+            },
+          }
+        : {}),
     personalConnectionDelegations: [],
     mcpAccountBindings: [],
   } as BuildTurnAgentDeps["turn"];
@@ -434,6 +532,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       objectStorage: null,
       observability: createObservability(settings, { component: "worker" }),
       media: {} as BuildTurnAgentDeps["media"],
+      toolResultStore,
       turn,
       session,
       fileAuthoritySubjectId: null,
@@ -463,12 +562,14 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       ...(options.workspaceGovernance !== undefined
         ? { workspaceGovernance: options.workspaceGovernance }
         : {}),
+      agentPrompt: options.agentPrompt ?? null,
       input,
       db: {} as BuildTurnAgentDeps["db"],
       runtime: runtime as OpenGeniRuntime,
       observability: createObservability(settings, { component: "worker" }),
       objectStorage: {} as NonNullable<BuildTurnAgentDeps["objectStorage"]>,
       media: {} as BuildTurnAgentDeps["media"],
+      toolResultStore,
       turn,
       session,
       runSettings: settings,
@@ -542,15 +643,20 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       fileResourceDownloads: [],
       modelInputPolicy: { inputFileMediaTypes: [], supportsImageInput: true },
       groupBoxBackend: "none",
-      lazyToolTransport: options.lazy ? "generic_dispatch" : undefined,
+      lazyToolTransport: options.lazy || options.eagerProduct ? "generic_dispatch" : undefined,
+      ...(options.machineAttached ? { activeSandboxBackend: "selfhosted" as const } : {}),
+      ...(options.codemodeToken ? { sandboxCodemodeToken: "fixture-codemode-token" } : {}),
     } as BuildTurnAgentDeps);
     const visibleTools = await built.agent.getAllTools(new RunContext());
     const result = await runAgentStream(
       built.agent,
       {
+        // As in session history: an omitted Skill index leaves no item.
         input: [
-          { role: "developer", content: built.modelVisibleSkillCatalogText },
-          { role: "user", content: "Reply done without calling tools." },
+          ...(built.modelVisibleSkillCatalogText
+            ? [{ role: "developer" as const, content: built.modelVisibleSkillCatalogText }]
+            : []),
+          { role: "user" as const, content: "Reply done without calling tools." },
         ],
         persistedHistoryCount: 0,
       },
@@ -580,6 +686,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       interactionPayloads,
       request,
       names: request.tools.map(toolName).sort(),
+      toolResultReaders,
       visibleNames: visibleTools.map(toolName).sort(),
       catalog: prepared.attemptToolCatalog!,
       preparation: preparation!,
@@ -590,9 +697,11 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         video: buildOptions?.videoGeneration !== undefined,
       } satisfies AgentMediaAttachment,
       skillCatalog: toolRuntime.skillCatalog,
+      mcpAvailabilityNote: toolRuntime.mcpAvailabilityNote,
       modelVisibleSkillCatalogText: built.modelVisibleSkillCatalogText,
       skillCatalogWrites,
       governanceWrites,
+      agentInstructionChecks,
       selectedServerIds: policy.turnTools.map((tool) => tool.id).sort(),
       settings,
       session,
@@ -635,16 +744,9 @@ function expectedFirstPartyTools(
   settings: Settings,
   sandboxAttached = false,
 ) {
+  const families = resolveAgentToolFamilies(config, { sandboxAttached });
   return allowedFirstPartyMcpToolsForSession(settings, [...FIRST_PARTY_MCP_TOOL_NAMES]).filter(
-    (name) => {
-      const owner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[name];
-      if (owner === "sandbox") return sandboxAttached;
-      return (
-        !config ||
-        owner === "runtime" ||
-        (config.capabilities[owner] !== false && !config.unavailable.includes(owner))
-      );
-    },
+    (name) => families.allowsFirstPartyTool(name),
   );
 }
 
@@ -682,6 +784,8 @@ function assertCapabilitySurface(
     enabled("humanInput") && captured.buildOptions.humanInputEnabled !== false,
   );
   expect(captured.names.includes("list_models")).toBe(enabled("subagents"));
+  // Privacy answers come from server facts whenever privacyFacts is on.
+  expect(captured.names.includes("privacy_facts")).toBe(enabled("privacyFacts"));
   expect(captured.names.includes("image_generation")).toBe(enabled("media"));
   expect(captured.names.includes("skill_read")).toBe(enabled("skills"));
   for (const name of SKILL_MANAGEMENT_TOOLS) {
@@ -691,8 +795,11 @@ function assertCapabilitySurface(
   }
   expect(captured.selectedServerIds.includes("files")).toBe(enabled("workspaceFiles"));
   expect(captured.selectedServerIds.includes("docs")).toBe(enabled("knowledge"));
-  expect(captured.names).toContain(prefixedMcpToolName("customer-product", "search_documents"));
-  expect(captured.names).toContain("opengeni__wait_for_input");
+  expect(captured.names).toContain(PRODUCT_TOOL);
+  // Waiting follows the families: something must be able to resume the agent.
+  expect(captured.names.includes("opengeni__wait_for_input")).toBe(
+    resolveAgentToolFamilies(config, { sandboxAttached: false }).waitForInput,
+  );
   // No sandbox or Connected Machine is attached, so no command can exist.
   expect(captured.names).not.toContain("opengeni__command_read");
   expect(captured.names).not.toContain("opengeni__command_wait");
@@ -814,6 +921,36 @@ describe("agent configuration reaches the production model request", () => {
     },
   );
 
+  test.each(["legacy", "all"] as const)(
+    "an agent chat's instructions are a system-prompt layer; edits are checked each turn (%s config)",
+    async (from) => {
+      const agent = from === "all" ? agentConfig("all") : null;
+      const prompt = { agentId: crypto.randomUUID(), revision: 3 };
+      const bound = await captureWorkerRequest({
+        agent,
+        agentPrompt: { ...prompt, instructions: "Agent rule: answer as a pirate." },
+      });
+      expect(bound.request.systemInstructions).toContain(
+        "# Instructions for this agent\n\nThese take precedence over the default behavior above;",
+      );
+      expect(bound.request.systemInstructions).toContain("Agent rule: answer as a pirate.");
+      expect(bound.agentInstructionChecks).toEqual([
+        { ...prompt, instructions: "Agent rule: answer as a pirate." },
+      ]);
+      // A plain chat neither gets the layer nor checks for edits; a deleted
+      // agent checks (to withdraw an earlier edit) and runs as a plain chat.
+      const plain = await captureWorkerRequest({ agent });
+      expect(plain.agentInstructionChecks).toEqual([]);
+      const deleted = await captureWorkerRequest({
+        agent,
+        agentPrompt: { ...prompt, instructions: null },
+      });
+      expect(deleted.agentInstructionChecks).toHaveLength(1);
+      expect(deleted.request.systemInstructions).toBe(plain.request.systemInstructions);
+      expect(plain.request.systemInstructions).not.toContain("Instructions for this agent");
+    },
+  );
+
   test.each([
     "foreign scope",
     "plaintext reasoning",
@@ -870,9 +1007,81 @@ describe("agent configuration reaches the production model request", () => {
     assertCapabilitySurface(captured, config);
     expect(captured.names).toContain("request_human_input");
     expect(captured.names).toContain("skill_read");
+    // Nothing can resume a none agent without compute: it has no wait.
+    expect(captured.names).not.toContain("opengeni__wait_for_input");
+    expect(captured.names).not.toContain("privacy_facts");
     expect(captured.names).not.toContain("web_search");
     expect(captured.names).not.toContain("list_models");
     expect(captured.names).not.toContain("skill_search");
+  });
+
+  test("a product connector whose sign-in was not admitted is named to the model, never silently missing", async () => {
+    // The person's own sign-in for the product connector was not usable in this
+    // workspace when the turn was accepted (for example right after a
+    // membership change), so the turn carries no account for it.
+    const captured = await captureWorkerRequest({ productSignInNotAdmitted: true });
+    const productTool = PRODUCT_TOOL;
+    expect(captured.names).not.toContain(productTool);
+    expect(captured.deferredNames).not.toContain(productTool);
+    // The turn's own notice names the connector and the reason category.
+    expect(captured.mcpAvailabilityNote).toContain(
+      '- "Customer Product" (customer-product): no signed-in account for it was available to this turn.',
+    );
+    // Tool search and tool listing report it beside runtime failures.
+    expect(captured.preparation.preparationUnavailableMcpServers?.get("customer-product")).toMatch(
+      /^not loaded this turn: no signed-in account for it was available to this turn\./u,
+    );
+
+    // With every connector available there is no notice at all.
+    const ordinary = await captureWorkerRequest();
+    expect(ordinary.names).toContain(productTool);
+    expect(ordinary.mcpAvailabilityNote).toBeUndefined();
+    expect(ordinary.preparation.preparationUnavailableMcpServers).toBeUndefined();
+  });
+
+  test("Codemode guidance needs a sandbox or Connected Machine to run it from", async () => {
+    const codemode = "Every tool in the Codemode catalog";
+    const detached = await captureWorkerRequest({
+      agent: agentConfig("none"),
+      codemodeToken: true,
+    });
+    expect(detached.request.systemInstructions).not.toContain(codemode);
+    const attached = await captureWorkerRequest({
+      agent: agentConfig("none"),
+      codemodeToken: true,
+      machineAttached: true,
+    });
+    expect(attached.request.systemInstructions).toContain(codemode);
+    // run_on opens a Codemode-enabled shell on another machine.
+    const remote = await captureWorkerRequest({
+      agent: agentConfig("none", "workspaceAdmin", true),
+      codemodeToken: true,
+    });
+    expect(remote.request.systemInstructions).toContain(codemode);
+  });
+
+  test.each([true, false])(
+    "none leaves out wait_for_input and keeps questions (a person started the turn: %s)",
+    async (human) => {
+      const config = agentConfig("none");
+      const captured = await captureWorkerRequest({ agent: config, humanRecipient: human });
+      expect(captured.preparation.firstPartyTools).toEqual(
+        expectedFirstPartyTools(config, captured.settings),
+      );
+      expect(captured.names).not.toContain("opengeni__wait_for_input");
+      expect(captured.names).toContain("request_human_input");
+    },
+  );
+
+  test("anything that can resume a none agent brings waiting back", async () => {
+    // Turning on anything that can resume the agent brings waiting back.
+    const scheduled = agentConfig("none", "schedules", true);
+    const withSchedules = await captureWorkerRequest({ agent: scheduled, humanRecipient: false });
+    expect(withSchedules.names).toContain("opengeni__wait_for_input");
+    // A run_on command on another machine settles later and wakes the wait.
+    const admin = agentConfig("none", "workspaceAdmin", true);
+    const withRunOn = await captureWorkerRequest({ agent: admin, humanRecipient: false });
+    expect(withRunOn.names).toContain("opengeni__wait_for_input");
   });
 
   test.each(["all", "none", "legacy"] as const)(
@@ -883,7 +1092,8 @@ describe("agent configuration reaches the production model request", () => {
       expect(detached.preparation.firstPartyTools).toEqual(
         expectedFirstPartyTools(config, detached.settings),
       );
-      expect(detached.names).toContain("opengeni__wait_for_input");
+      // Waiting needs something that can resume the agent: compute does.
+      expect(detached.names.includes("opengeni__wait_for_input")).toBe(from !== "none");
       expect(detached.names).not.toContain("opengeni__command_read");
       expect(detached.names).not.toContain("opengeni__command_wait");
 
@@ -917,11 +1127,7 @@ describe("agent configuration reaches the production model request", () => {
         } as Parameters<typeof sessionWithEffectiveToolPolicy>[3],
       );
       const known = result.effectiveTools!.tools;
-      const externalNames = captured.names.filter((name) =>
-        ["files", "docs", "customer-product"].some((id) =>
-          name.startsWith(`${prefixedMcpToolName(id, "search_documents").split("__")[0]}__`),
-        ),
-      );
+      const externalNames = captured.names.filter((name) => isExternalToolName(name));
       expect(known.map((tool) => tool.name).sort()).toEqual(
         captured.names.filter((name) => !externalNames.includes(name)),
       );
@@ -982,6 +1188,30 @@ describe("agent configuration reaches the production model request", () => {
   );
 });
 
+// A session's first goal must not change the tool list or the system prompt
+// under earlier requests: that re-reads the whole history uncached. Every goal
+// state, including none, sends goal_resume and its guidance.
+describe("goal_resume never follows the session's goal", () => {
+  const resume = "opengeni__goal_resume";
+  test("a configured session's tools and prompt are identical before and after its first goal", async () => {
+    const before = await captureWorkerRequest({ agent: agentConfig("all"), goal: "none" });
+    const after = await captureWorkerRequest({ agent: agentConfig("all"), goal: "paused" });
+    expect(before.names).toContain(resume);
+    expect(before.request.systemInstructions).toContain("goal_resume");
+    expect(after.names).toEqual(before.names);
+    expect(after.request.systemInstructions).toBe(before.request.systemInstructions);
+  });
+
+  test.each([
+    ["an unknown goal", { agent: agentConfig("all") }],
+    ["a legacy session without a goal", { agent: null, goal: "none" }],
+  ] as const)("%s keeps goal_resume", async (_label, options) => {
+    const captured = await captureWorkerRequest(options);
+    expect(captured.names).toContain(resume);
+    expect(captured.request.systemInstructions).toContain("goal_resume");
+  });
+});
+
 describe("effective-tools projection agrees with actual model preparation", () => {
   const subscriptionModels = [
     {
@@ -1012,7 +1242,10 @@ describe("effective-tools projection agrees with actual model preparation", () =
         expect(captured.resolvedModel!.provider.kind).toBe(subscription);
         expect(captured.resolvedModel!.configured.id).toBe(modelId);
         expect(captured.resolvedModel!.configured.capabilities.reasoning.runnable).toBe(true);
-        expect(captured.buildOptions.reasoningSummary).toBeUndefined();
+        // Codex states the same `detailed` the runtime default sends; SuperGrok keeps the default.
+        expect(captured.buildOptions.reasoningSummary).toBe(
+          subscription === "codex-subscription" ? "detailed" : undefined,
+        );
         const result = sessionWithEffectiveToolPolicy(
           captured.session,
           captured.selectedServerIds,
@@ -1097,6 +1330,92 @@ describe("effective-tools projection agrees with actual model preparation", () =
     }
   });
 
+  test("a new session finds list_models and privacy_facts through search; an existing one keeps them", async () => {
+    const existing = await captureWorkerRequest({
+      agent: agentConfig("all"),
+      modelId: "gpt-5.6-sol",
+      lazy: true,
+    });
+    const created = await captureWorkerRequest({
+      agent: agentConfig("all"),
+      modelId: "gpt-5.6-sol",
+      lazy: true,
+      firstRequestToolsRevision: 1,
+    });
+    const rarelyUsed = ["list_models", "privacy_facts"];
+    // An existing session (revision 0) sends both in its first request, as before.
+    for (const name of rarelyUsed) {
+      expect(existing.names).toContain(name);
+      expect(existing.deferredNames).not.toContain(name);
+    }
+    expect(existing.buildOptions).not.toHaveProperty("firstRequestToolsRevision");
+    // A new session's first request is the same request without them: no
+    // other tool and no instruction text changes.
+    expect(created.buildOptions.firstRequestToolsRevision).toBe(1);
+    for (const name of rarelyUsed) {
+      expect(created.names).not.toContain(name);
+      expect(created.deferredNames).toContain(name);
+    }
+    expect(created.request.tools).toEqual(
+      existing.request.tools.filter((entry) => !rarelyUsed.includes(toolName(entry))),
+    );
+    expect(created.request.systemInstructions).toBe(existing.request.systemInstructions);
+    expect(created.request.input).toEqual(existing.request.input);
+    // The removed bytes are the two serialized tool definitions.
+    const removed = existing.request.tools.filter((entry) => rarelyUsed.includes(toolName(entry)));
+    expect(removed.map(toolName).sort()).toEqual(rarelyUsed);
+    expect(JSON.stringify(existing.request.tools).length).toBeGreaterThan(
+      JSON.stringify(created.request.tools).length,
+    );
+  });
+
+  test("a new session keeps privacy_facts in the request when nothing else brings the router", async () => {
+    const captured = await captureWorkerRequest({
+      agent: agentConfig("none", "privacyFacts", true),
+      builtins: false,
+      hasSkills: false,
+      humanRecipient: false,
+      lazy: true,
+      firstRequestToolsRevision: 1,
+    });
+    expect(captured.names).toContain("privacy_facts");
+    expect(captured.names).not.toContain("tool_search");
+    expect(captured.deferredNames).toEqual([]);
+  });
+
+  test("the projection follows a new session's search visibility", async () => {
+    const captured = await captureWorkerRequest({
+      agent: agentConfig("all"),
+      modelId: "gpt-5.6-sol",
+      lazy: true,
+      firstRequestToolsRevision: 1,
+    });
+    const projection = projectAgentEffectiveTools(
+      sessionEffectiveToolProjectionInput(
+        captured.session as Parameters<typeof sessionEffectiveToolProjectionInput>[0],
+        captured.turnTools,
+        {
+          settings: captured.settings,
+          humanInputEnabled: true,
+          hasWorkspaceSkills: true,
+          objectStorageAvailable: true,
+          mediaAttachments: new Map([[captured.session.id, captured.mediaAttachment]]),
+          rarelyUsedToolsSearchableSessionIds: new Set([captured.session.id]),
+        },
+      ),
+    );
+    for (const name of ["list_models", "privacy_facts"])
+      expect(projection.tools.find((entry) => entry.name === name)?.visibility).toBe("search");
+    for (const entry of projection.tools) {
+      if (entry.visibility === "search") {
+        expect(captured.deferredNames).toContain(entry.name);
+        expect(captured.names).not.toContain(entry.name);
+      } else {
+        expect(captured.names).toContain(entry.name);
+      }
+    }
+  });
+
   test.each([
     { label: "all", agent: agentConfig("all") },
     { label: "none", agent: agentConfig("none") },
@@ -1122,12 +1441,7 @@ describe("effective-tools projection agrees with actual model preparation", () =
       },
     );
     const projected = projectAgentEffectiveTools(input);
-    const actualKnownNames = captured.names.filter(
-      (name) =>
-        !["files", "docs", "customer-product"].some((id) =>
-          name.startsWith(`${prefixedMcpToolName(id, "search_documents").split("__")[0]}__`),
-        ),
-    );
+    const actualKnownNames = captured.names.filter((name) => !isExternalToolName(name));
     expect(projected.tools.map((tool) => tool.name).sort()).toEqual(actualKnownNames);
     expect(projected.tools.every((tool) => tool.visibility === "upfront")).toBe(true);
     expect(projected.mcpServers.map((server) => server.id)).toEqual(captured.selectedServerIds);
@@ -1137,6 +1451,47 @@ describe("effective-tools projection agrees with actual model preparation", () =
       toolsKnown: false,
     });
   });
+
+  // With tool search on, the projection follows the worker's router decision:
+  // no router or title tool when nothing is deferred, and no wait_for_input
+  // when nothing can resume the agent. (The fixture's `opengeni` server is not
+  // first party, so harness control tools cannot join its first request here;
+  // "search visibility matches" covers "all" with tool search on.)
+  test.each([
+    { label: "embedding, API turn", agent: agentConfig("none"), eagerProduct: true, human: false },
+    { label: "none, lazy, API turn", agent: agentConfig("none"), lazy: true, human: false },
+  ])(
+    "$label projects the captured lazy tool surface",
+    async ({ agent, eagerProduct, lazy, human }) => {
+      const captured = await captureWorkerRequest({
+        agent,
+        builtins: false,
+        hasSkills: false,
+        humanRecipient: human,
+        ...(eagerProduct ? { eagerProduct } : {}),
+        ...(lazy ? { lazy } : {}),
+      });
+      const projected = projectAgentEffectiveTools(
+        sessionEffectiveToolProjectionInput(
+          captured.session as Parameters<typeof sessionEffectiveToolProjectionInput>[0],
+          captured.turnTools,
+          {
+            settings: captured.settings,
+            humanInputEnabled: true,
+            hasWorkspaceSkills: false,
+            objectStorageAvailable: true,
+            mediaAttachments: new Map([[captured.session.id, captured.mediaAttachment]]),
+          },
+        ),
+      );
+      const upfront = projected.tools.filter((tool) => tool.visibility === "upfront");
+      expect(upfront.map((tool) => tool.name).sort()).toEqual(
+        captured.names.filter((name) => name !== PRODUCT_TOOL).sort(),
+      );
+      for (const entry of projected.tools.filter((tool) => tool.visibility === "search"))
+        expect(captured.deferredNames).toContain(entry.name);
+    },
+  );
 });
 
 describe("Skill attachment is distinct from Skill catalog availability", () => {
@@ -1206,6 +1561,40 @@ describe("Skill attachment is distinct from Skill catalog availability", () => {
       expect(captured.names).toContain("generate_video");
     },
   );
+  test("a short personal Skill is shown in full in the model-visible Skill index", async () => {
+    const captured = await captureWorkerRequest({
+      agent: agentConfig("all"),
+      loadSkillDescriptors: async () => [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          title: "reply-in-norwegian",
+          description: "Applies in every conversation with this user.",
+          activationMode: "workspace_managed",
+          personalSkillMarkdown:
+            "---\nname: reply-in-norwegian\ndescription: Applies in every conversation with this user.\n---\n\nAlways reply in Norwegian.\n",
+        } as Awaited<ReturnType<typeof db.listSkillDescriptors>>[number],
+        {
+          id: "88888888-8888-4888-8888-888888888888",
+          title: SKILL_SENTINEL,
+          description: "Installed test Skill",
+          activationMode: "workspace_managed",
+          personalSkillMarkdown: null,
+        } as Awaited<ReturnType<typeof db.listSkillDescriptors>>[number],
+      ],
+    });
+    expect(captured.modelVisibleSkillCatalogText).toContain(
+      '- {"name":"reply-in-norwegian","description":"Applies in every conversation with this user.","instructions":"Always reply in Norwegian."}',
+    );
+    expect(captured.modelVisibleSkillCatalogText).toContain(
+      '- {"name":"' + SKILL_SENTINEL + '","description":"Installed test Skill"}',
+    );
+    expect(captured.modelVisibleSkillCatalogText).toContain(
+      "The following entries are descriptors, except that an instructions field holds that Skill's complete instructions",
+    );
+    expect(captured.modelVisibleSkillCatalogText).not.toContain(
+      "The following entries are descriptors, not the Skill instructions.",
+    );
+  });
   test("omitted video descriptor reads no video policy at turn start", async () => {
     const failure = new Error("live video policy unavailable");
     const phases: string[] = [];
@@ -1493,4 +1882,301 @@ test("a configured retained router survives deployment search disabled", async (
     { agentConfig: agentConfig("none"), toolRouterInHistory: true, skillCatalog: [] },
   );
   expect((await agent.getAllTools(new RunContext())).map(toolName)).toContain("tool_list");
+});
+
+/**
+ * The embedding profile: capabilities "none", no sandbox, one eager product
+ * MCP server, no goal, identity or instructions, started through the API or by
+ * a person. Everything in its first request except the product's own tools is
+ * a fixed per-call cost.
+ */
+async function embeddingFixedPrefix(human = false, extra: FixtureOptions = {}) {
+  const captured = await captureWorkerRequest({
+    agent: agentConfig("none"),
+    builtins: false,
+    eagerProduct: true,
+    hasSkills: false,
+    humanRecipient: human,
+    ...extra,
+  });
+  const productTool = PRODUCT_TOOL;
+  const system = captured.request.systemInstructions ?? "";
+  const sections: Record<string, number> = {};
+  let heading = "identity";
+  for (const block of system.split(/\n(?=#{1,3} )/)) {
+    const first = block.split("\n", 1)[0]!;
+    if (/^#{1,3} /.test(first)) heading = first;
+    sections[heading] = (sections[heading] ?? 0) + Buffer.byteLength(block);
+  }
+  const tools: Record<string, number> = {};
+  for (const tool of captured.request.tools) {
+    const name = toolName(tool);
+    if (name === productTool) continue;
+    tools[name] = Buffer.byteLength(JSON.stringify(tool));
+  }
+  const developer = captured.request.input.filter(
+    (item) => (item as { role?: string }).role === "developer",
+  );
+  return { captured, system, sections, tools, developer };
+}
+
+describe("embedding profile fixed prefix", () => {
+  // Raise only with a reviewed reason: every byte here is paid on every call.
+  const BUDGET_BYTES = 12_000;
+
+  test("stays within its budget", async () => {
+    const prefix = await embeddingFixedPrefix();
+    const toolBytes = Object.values(prefix.tools).reduce((sum, size) => sum + size, 0);
+    expect(prefix.developer).toEqual([]);
+    expect(Buffer.byteLength(prefix.system) + toolBytes).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  // Who started the turn never changes the prefix, so mixed API and person
+  // turns share one prompt cache.
+  test("is the same whether the API or a person started the turn", async () => {
+    const api = await embeddingFixedPrefix(false);
+    const person = await embeddingFixedPrefix(true);
+    expect(person.system).toBe(api.system);
+    expect(person.tools).toEqual(api.tools);
+  });
+
+  // A reviewed inventory: a change to any section or built-in tool shows up
+  // here by name, so growth in the minimal profile is always a decision.
+  test("inventory of sections and built-in tools", async () => {
+    const prefix = await embeddingFixedPrefix();
+    expect({ sections: prefix.sections, tools: prefix.tools }).toEqual(INVENTORY);
+  });
+
+  // A backend that no person answers creates the session with
+  // `unattended: true`: it pays for no question tool and is told so instead.
+  test("an unattended session has no question tool and stays within its budget", async () => {
+    const prefix = await embeddingFixedPrefix(false, { unattended: true });
+    const toolBytes = Object.values(prefix.tools).reduce((sum, size) => sum + size, 0);
+    expect(prefix.developer).toEqual([]);
+    expect(Object.keys(prefix.tools)).toEqual([]);
+    expect(prefix.system).toContain(runtimeExports.UNATTENDED_SESSION_GUIDANCE);
+    expect(prefix.system).not.toContain("request_human_input");
+    expect(Buffer.byteLength(prefix.system) + toolBytes).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(prefix.sections["# Unattended session"]).toBe(559);
+  });
+});
+
+// request_human_input is sent only where someone can answer it: a person in
+// an interactive chat or an API-started one (the API can answer), and the
+// parent agent of a child session. A session created unattended, one whose
+// `humanInput` capability is off, and a workspace that turned questions off
+// get none (the workspace switch is applied with the governance read, see
+// runtime.test.ts).
+describe("request_human_input follows who can answer", () => {
+  const hasQuestionTool = async (options: FixtureOptions) => {
+    const captured = await captureWorkerRequest(options);
+    const tool = captured.request.tools.find(
+      (candidate) => toolName(candidate) === "request_human_input",
+    );
+    return { captured, tool: tool as { description?: string } | undefined };
+  };
+  const embedding: FixtureOptions = {
+    agent: agentConfig("none"),
+    builtins: false,
+    eagerProduct: true,
+    hasSkills: false,
+  };
+
+  const kept: Array<[string, FixtureOptions]> = [
+    ["embedding profile, a person started the turn", { ...embedding, humanRecipient: true }],
+    ["embedding profile, the API started the turn", { ...embedding, humanRecipient: false }],
+    ["all", { agent: agentConfig("all") }],
+    ["legacy", { agent: null }],
+  ];
+  test.each(kept)("%s keeps it", async (_label, options) => {
+    const { tool } = await hasQuestionTool(options);
+    expect(tool).toBeDefined();
+    expect(tool!.description).not.toContain("parent agent");
+  });
+
+  const children: Array<[string, FixtureOptions]> = [
+    ["embedding profile", { ...embedding, nestedAgentDepth: 1 }],
+    ["all", { agent: agentConfig("all"), nestedAgentDepth: 2 }],
+  ];
+  test.each(children)(
+    "a child session (%s) keeps it, with the parent-agent guidance",
+    async (_label, options) => {
+      const { tool } = await hasQuestionTool(options);
+      expect(tool!.description).toContain("message your parent agent instead");
+    },
+  );
+
+  const leftOut: Array<[string, FixtureOptions]> = [
+    ["embedding profile, unattended", { ...embedding, unattended: true }],
+    ["all, unattended", { agent: agentConfig("all"), unattended: true }],
+    ["legacy, unattended", { agent: null, unattended: true }],
+    [
+      "embedding profile, humanInput off",
+      { ...embedding, agent: agentConfig("none", "humanInput", false) },
+    ],
+    ["all, humanInput off", { agent: agentConfig("all", "humanInput", false) }],
+  ];
+  test.each(leftOut)("%s leaves it out", async (_label, options) => {
+    const { captured, tool } = await hasQuestionTool(options);
+    expect(tool).toBeUndefined();
+    expect(captured.request.systemInstructions ?? "").not.toContain("request_human_input");
+  });
+});
+
+// `tool_result_read` reads tool results too large to show whole. A session of
+// first-request tools revision 2 or later carries it in every request; earlier
+// sessions never had it in a first-request tool list, so for them it stays
+// deferred and no existing session's prompt prefix changes for it.
+describe("stored tool result reader", () => {
+  const embedding: FixtureOptions = {
+    agent: agentConfig("none"),
+    builtins: false,
+    eagerProduct: true,
+    hasSkills: false,
+  };
+
+  test("with a search router it is a deferred tool, loaded by exact name; the tool list is unchanged", async () => {
+    const turn = await captureWorkerRequest({ lazy: true });
+    expect(turn.names).not.toContain("tool_result_read");
+    expect(turn.toolResultReaders.at(-1)?.reader).toBe("searchable");
+    expect(turn.deferredNames).toContain("tool_result_read");
+  });
+
+  test("without a search router the tool list is unchanged and the sandbox copy is the reader", async () => {
+    const turn = await captureWorkerRequest(embedding);
+    expect(turn.names).not.toContain("tool_result_read");
+    expect(turn.toolResultReaders.at(-1)).toEqual({ reader: "none", shell: false });
+    const machine = await captureWorkerRequest({ ...embedding, machineAttached: true });
+    expect(machine.names).not.toContain("tool_result_read");
+    expect(machine.toolResultReaders.at(-1)).toEqual({ reader: "none", shell: true });
+  });
+
+  test("a revision 1 session keeps it deferred behind the router", async () => {
+    const turn = await captureWorkerRequest({ lazy: true, firstRequestToolsRevision: 1 });
+    expect(turn.names).not.toContain("tool_result_read");
+    expect(turn.deferredNames).toContain("tool_result_read");
+    expect(turn.toolResultReaders.at(-1)?.reader).toBe("searchable");
+  });
+
+  test("a new session (revision 2) lists it in every request; nothing else changes", async () => {
+    const before = await captureWorkerRequest({ lazy: true, firstRequestToolsRevision: 1 });
+    const turn = await captureWorkerRequest({ lazy: true, firstRequestToolsRevision: 2 });
+    expect(turn.names).toContain("tool_result_read");
+    expect(turn.deferredNames).not.toContain("tool_result_read");
+    expect(turn.toolResultReaders.at(-1)?.reader).toBe("listed");
+    // The request is the revision 1 request plus only the reader's definition.
+    expect(turn.request.tools.filter((entry) => toolName(entry) !== "tool_result_read")).toEqual(
+      before.request.tools,
+    );
+    expect(turn.request.systemInstructions).toBe(before.request.systemInstructions);
+    expect(turn.request.input).toEqual(before.request.input);
+  });
+
+  test("a new session without a search router lists it too", async () => {
+    const turn = await captureWorkerRequest({ ...embedding, firstRequestToolsRevision: 2 });
+    expect(turn.names).toContain("tool_result_read");
+    expect(turn.names).not.toContain("tool_search");
+    expect(turn.toolResultReaders.at(-1)).toEqual({ reader: "listed", shell: false });
+  });
+});
+
+const INVENTORY = {
+  sections: {
+    identity: 476,
+    "# Personality": 349,
+    "## Writing style": 552,
+    "# Working with the user": 128,
+    "## Match effort to the request": 733,
+    "## Progress updates": 939,
+    "## Final answer": 434,
+    "### Formatting rules": 127,
+    "# Rules for getting work done": 626,
+    "## Autonomy and persistence": 3047,
+    "# Destructive Actions": 547,
+    "# Runtime mechanics": 20,
+    "## New messages while you work": 589,
+    "## Compaction": 698,
+  },
+  tools: { request_human_input: 2048 },
+};
+
+// Every tool the prompt names must be one the model can reach in that request:
+// in the tool list, or behind the search router when the router is there.
+describe("the prompt names only attached tools", () => {
+  // "remember" is also an English word in prose. The media module names the
+  // provider-dependent media tools on purpose: the capability permits
+  // discovering them, and it says an adapter may not be attached.
+  const NAMED_BY_DESIGN: ReadonlySet<string> = new Set([
+    "remember",
+    "generate_image",
+    "generate_video",
+    "get_video_generation_capabilities",
+    "image_generation",
+  ]);
+  const KNOWN_TOOLS = [
+    ...new Set([
+      ...FIRST_PARTY_MCP_TOOL_NAMES,
+      ...FIRST_PARTY_IN_PROCESS_TOOL_NAMES,
+      ...Object.keys(AGENT_FUNCTION_TOOL_CAPABILITIES),
+      "tool_search",
+      "tool_invoke",
+      "tool_list",
+      "web_search",
+    ]),
+  ].filter((tool) => !NAMED_BY_DESIGN.has(tool));
+  const named = (text: string, tool: string) =>
+    new RegExp(`(?:^|[^a-z0-9_]|__)${tool}(?![a-z0-9_])`, "u").test(text);
+  const bare = (name: string) => name.replace(/^(?:opengeni|interaction)__/u, "");
+  const cases: Array<[string, FixtureOptions]> = [
+    ["none, API turn", { agent: agentConfig("none"), humanRecipient: false, builtins: false }],
+    ["none, user turn", { agent: agentConfig("none"), builtins: false }],
+    [
+      "embedding profile",
+      {
+        agent: agentConfig("none"),
+        builtins: false,
+        eagerProduct: true,
+        hasSkills: false,
+        humanRecipient: false,
+      },
+    ],
+    [
+      "embedding profile, unattended",
+      {
+        agent: agentConfig("none"),
+        builtins: false,
+        eagerProduct: true,
+        hasSkills: false,
+        humanRecipient: false,
+        unattended: true,
+      },
+    ],
+    ["all", { agent: agentConfig("all") }],
+    ["all, tool search on", { agent: agentConfig("all"), lazy: true }],
+    ...AGENT_CAPABILITY_IDS.map(
+      (id) =>
+        [
+          `none + ${id}`,
+          {
+            agent: agentConfig("none", id, id === "skills" ? "manage" : true),
+            humanRecipient: false,
+          },
+        ] as [string, FixtureOptions],
+    ),
+  ];
+  for (const [name, options] of cases) {
+    test(name, async () => {
+      const captured = await captureWorkerRequest(options);
+      const system = captured.request.systemInstructions ?? "";
+      const reachable = new Set([...captured.names, ...captured.deferredNames].map(bare));
+      const router = reachable.has("tool_search");
+      const missing = KNOWN_TOOLS.filter(
+        (tool) =>
+          named(system, tool) &&
+          !reachable.has(tool) &&
+          !(router && captured.catalog.entries.some((entry) => entry.identity.toolName === tool)),
+      );
+      expect(missing).toEqual([]);
+    });
+  }
 });

@@ -12,23 +12,26 @@ import {
 } from "@opengeni/db";
 import type { EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
+import { githubPersonalFeed } from "./github-personal-source";
 import { gmailFeed } from "./gmail-source";
 import type { McpEventsFetch } from "./mcp-event-source-client";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
-import { postTriggerNotices } from "./trigger-notices";
+import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trigger-notices";
 import { workspaceFeed } from "./workspace-source";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /**
  * Reads the sources whose events Opengeni takes from the app's own change
- * history (Gmail), or from its own database ("This workspace"). One step reads one source's feed as the source's owner,
+ * history (Gmail), by reading GitHub with a person's own connection ("GitHub
+ * (your connection)"), or from its own database ("This workspace"). One step reads one source's feed as the source's owner,
  * records what changed since its cursor and advances the cursor, while a
  * runnable automation listens to the source. A feed nothing listens to
  * forgets its cursor and idles; triggers and source changes wake it.
  *
  * A failure a person has to fix (a sign-in, a removed connector) blocks the
  * source's triggers with a plain reason, tells each automation's owner once,
- * and the feed retries every 15 minutes; the first good read unblocks them.
+ * and the feed retries every 15 minutes; while the app isn't answering, less
+ * often the longer it lasts, up to 6 hours. The first good read unblocks them.
  * Other failures retry with backoff and block after an hour.
  */
 
@@ -38,8 +41,12 @@ export type EventSourceFeedPumpDeps = {
   bus: EventBus;
   /** Replaces the pinned integration transport, for tests. */
   fetch?: McpEventsFetch | undefined;
+  /** Replaces fetch for "GitHub (your connection)" reads, for tests. */
+  githubFetch?: typeof fetch | undefined;
   observability?: Pick<Observability, "warn" | "error"> | undefined;
   now?: () => Date;
+  /** True while this process hears fact hints, so "This workspace" feeds read on a slow safety timer. */
+  workspaceFactsHeard?: (() => boolean) | undefined;
 };
 
 /** What one read found out: where to continue and when to read again. */
@@ -70,12 +77,12 @@ export type EventSourceFeedAdapter = {
 const FEED_ADAPTERS: Partial<Record<EventSourceRecord["kind"], EventSourceFeedAdapter>> = {
   gmail: gmailFeed,
   workspace: workspaceFeed,
+  github_personal: githubPersonalFeed,
 };
 
 const LEASE_MS = 5 * 60_000;
 /** A feed nothing listens to is looked at again this often, besides being woken. */
 const IDLE_RECHECK_MS = 60 * 60_000;
-const BLOCKED_RETRY_MS = 15 * 60_000;
 const TRANSIENT_FIRST_RETRY_MS = 30_000;
 const BLOCK_AFTER_FAILING_MS = 60 * 60_000;
 
@@ -158,7 +165,7 @@ async function handleReadFailure(
       });
       const backoff = Math.min(
         TRANSIENT_FIRST_RETRY_MS * 2 ** Math.min(feed.failures, 10),
-        BLOCKED_RETRY_MS,
+        BLOCKED_RETRY_MIN_MS,
       );
       await finish(new Date(now.getTime() + backoff));
       return;
@@ -168,7 +175,7 @@ async function handleReadFailure(
       `${adapter.appName} hasn't answered for over an hour`,
     );
   }
-  await finish(new Date(now.getTime() + BLOCKED_RETRY_MS));
+  await finish(blockedRetryAt(feed.failingSince, now, reason.code));
   await setTriggers(deps, source, { blocked: true, reason });
 }
 

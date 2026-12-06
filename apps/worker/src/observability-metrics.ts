@@ -1,3 +1,9 @@
+import {
+  failureOrigin,
+  isCustomerEndpointMetricProvider,
+  isCustomerManagedMetricProvider,
+  type FailureOrigin,
+} from "@opengeni/observability";
 import { createHash } from "node:crypto";
 import type { ResponsesTransportDiagnostic } from "@opengeni/network/responses-websocket";
 import { errorCodeToJSON } from "@opengeni/agent-proto";
@@ -11,8 +17,12 @@ import {
 } from "@opengeni/contracts";
 import {
   ACTIVE_USER_WINDOWS,
+  CAPACITY_WAITING_TURN_PROVIDERS,
   QUEUED_TURN_HOLDS,
   type ActiveUserWindow,
+  type AutomationInventoryCount,
+  type CapacityWaitingTurnProvider,
+  type CapacityWaitingTurnSummary,
   type CreditGrantTotals,
   type IdleInteractionInspection,
   type ModelCallTiming,
@@ -27,6 +37,7 @@ import {
 } from "@opengeni/events";
 import type { Attributes, AttributeValue, Observability } from "@opengeni/observability";
 import type { PromptCacheDiagnostics } from "@opengeni/contracts";
+import type { InsightsUsageSource } from "@opengeni/contracts/insights-usage";
 import type { CompanyBrainContributionReceipt } from "./model-context-contributions";
 import {
   createTelemetryClock,
@@ -41,6 +52,8 @@ import {
 } from "./opensandbox-kubernetes-inventory";
 import {
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
+  type ModelPreparationMeasurement,
+  REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES,
   SANDBOX_OPERATION_PURPOSES,
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
@@ -54,6 +67,27 @@ import {
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type TurnOutcome = "completed" | "failed" | "cancelled" | "recovering";
+/**
+ * Why a turn attempt ended recovering. A closed set chosen at each recovery
+ * site: `provider` (the model provider or its subscription lease), `route_change`
+ * (the session's active sandbox was deliberately moved mid-turn, so the turn
+ * continues on its new machine in a fresh attempt), `organization_limit` (the
+ * organization already runs as many boxes as its plan allows, so the turn
+ * parks until one drains), `sandbox`,
+ * `tool` (MCP and first-party tool setup), `worker` (shutdown or death),
+ * `database` (settlement could not be written), `control` (admission holds)
+ * and `other`.
+ */
+export type TurnRecoveryCause =
+  | "provider"
+  | "route_change"
+  | "organization_limit"
+  | "sandbox"
+  | "tool"
+  | "worker"
+  | "database"
+  | "control"
+  | "other";
 export type WorkerDeathRecoveryOutcome = "recovering" | "exhausted";
 export type CreditMicrosKind = "usage" | "grant" | "topup" | "refund";
 export type SandboxLeaseLiveness = "cold" | "warming" | "warm" | "draining";
@@ -110,6 +144,21 @@ const initializedContextCompactionMetrics = new WeakSet<Observability>();
 // process-local Prometheus registry and this guard together.
 const MAX_MODEL_CACHE_COUNTER_TOTAL = 1_000_000_000_000;
 const TURN_OUTCOMES: readonly TurnOutcome[] = ["completed", "failed", "cancelled", "recovering"];
+const TURN_RECOVERY_CAUSES: readonly TurnRecoveryCause[] = [
+  "provider",
+  "route_change",
+  "organization_limit",
+  "sandbox",
+  "tool",
+  "worker",
+  "database",
+  "control",
+  "other",
+];
+const TURN_RECOVERIES_METRIC = {
+  name: "opengeni_turn_recoveries_total",
+  help: 'Agent turn attempts that ended recovering, by bounded cause. Each also counts as opengeni_turns_total{outcome="recovering"}.',
+} as const;
 const WORKER_DEATH_RECOVERY_OUTCOMES: readonly WorkerDeathRecoveryOutcome[] = [
   "recovering",
   "exhausted",
@@ -193,7 +242,14 @@ export function runtimeMetricsHooksForObservability(
   observability: Observability,
 ): RuntimeMetricsHooks {
   return {
-    onModelCall: ({ provider, outcome, durationSeconds }) => {
+    onModelCall: ({
+      provider,
+      outcome,
+      durationSeconds,
+      httpStatus,
+      providerAccountRefusal,
+      transportFailure,
+    }) => {
       completedOperationSpan(observability, "worker.model.call", durationSeconds, {
         provider,
         outcome,
@@ -201,13 +257,31 @@ export function runtimeMetricsHooksForObservability(
       observability.incrementCounter({
         name: "opengeni_model_calls_total",
         help: "Total model calls by provider and outcome.",
-        labels: { provider, outcome },
+        labels: {
+          provider,
+          outcome,
+          failure_origin: failureOrigin({
+            customerManaged: isCustomerManagedMetricProvider(provider),
+            customerEndpoint: isCustomerEndpointMetricProvider(provider),
+            outcome,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+            ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+            ...(transportFailure ? { transportFailure } : {}),
+          }),
+        },
       });
       observability.observeHistogram({
         name: "opengeni_model_call_duration_seconds",
         help: "Model call duration in seconds by provider.",
         labels: { provider },
         value: durationSeconds,
+      });
+    },
+    onModelInvalidRequest: ({ provider, path, code }) => {
+      observability.incrementCounter({
+        name: "opengeni_model_invalid_requests_total",
+        help: "Provider 400 invalid-request answers to model calls by request path (indices collapsed) and error code. Monitoring only.",
+        labels: { provider, path, code },
       });
     },
     onSandboxCreate: ({ backend, imageSource, outcome, durationSeconds }) => {
@@ -287,7 +361,7 @@ export function runtimeMetricsHooksForObservability(
       });
       observability.observeHistogram({
         name: "opengeni_sandbox_setup_operation_duration_seconds",
-        help: "Platform setup operations on a raw provider session (lifecycle hooks, run credentials, file resources, repository skills), by purpose. Count is the number of provider round trips.",
+        help: "Platform setup operations on a raw provider session (lifecycle hooks, run credentials, file resources, repository skills), by purpose. Count is the number of provider round trips. outcome=not_found is a read-only probe that found no such path (an expected answer, not a failure), as in the routed per-operation metric.",
         buckets: SANDBOX_SETUP_OPERATION_BUCKETS,
         labels: { backend: safeBackend, op: safeOp, purpose: safePurpose, outcome },
         value: durationSeconds,
@@ -344,11 +418,26 @@ export function runtimeMetricsHooksForObservability(
         value: durationSeconds,
       });
     },
-    onSandboxOp: ({ backend, op, outcome, code, healed, durationSeconds, replyBytes }) => {
+    onSandboxOp: ({
+      backend,
+      op,
+      outcome,
+      code,
+      infrastructure,
+      healed,
+      durationSeconds,
+      replyBytes,
+    }) => {
       observability.incrementCounter({
         name: "opengeni_machine_op_total",
-        help: "Total Connected Machine control ops by op, outcome, and typed fault code.",
-        labels: { backend, op, outcome, code: code ?? "" },
+        help: "Total Connected Machine control ops by op, outcome, typed fault code, and whether a failure was an infrastructure fault.",
+        labels: {
+          backend,
+          op,
+          outcome,
+          code: code ?? "",
+          infrastructure: outcome === "failed" ? String(infrastructure === true) : "",
+        },
       });
       observability.observeHistogram({
         name: "opengeni_machine_op_duration_seconds",
@@ -396,9 +485,22 @@ export function selfhostedOpObserverForMetrics(hooks: RuntimeMetricsHooks): Self
       retries: o.retries,
       durationSeconds: o.durationMs / 1000,
       ...(o.code !== undefined ? { code: errorCodeToJSON(o.code) } : {}),
+      ...(o.outcome === "failed" ? { infrastructure: isInfrastructureFailure(o) } : {}),
       ...(o.replyBytes !== undefined ? { replyBytes: o.replyBytes } : {}),
     });
   };
+}
+
+/** Whether a failed op's fault class is an infrastructure fault. A semantic miss
+ *  the caller asked about (`not_found`, `consent`, `fenced`, …) is not. The same
+ *  set decides the `machine.op.failed` event and the metric's `infrastructure`
+ *  label, so the alert and the session events agree. */
+function isInfrastructureFailure(o: SelfhostedOpObservation): boolean {
+  return (
+    o.outcome === "failed" &&
+    o.faultClass !== undefined &&
+    SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES.has(o.faultClass)
+  );
 }
 
 /** A session-scoped `machine.op.*` event mapped from a completed-op observation. */
@@ -417,11 +519,7 @@ export type MachineOpSessionEvent = {
  *  semantic miss the model asked about is an outcome, not an infra fault);
  *  `machine.op.recovered` fires for a healed op (success after ≥1 retry). */
 export function machineOpSessionEventFor(o: SelfhostedOpObservation): MachineOpSessionEvent | null {
-  if (
-    o.outcome === "failed" &&
-    o.faultClass &&
-    SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES.has(o.faultClass)
-  ) {
+  if (isInfrastructureFailure(o) && o.faultClass) {
     return {
       type: "machine.op.failed",
       payload: {
@@ -481,15 +579,50 @@ export function turnLifecycleMetricsFor(observability: Observability): TurnLifec
   return tracker;
 }
 
+const UNPAID_SANDBOX_FLEET_STATES: readonly UnpaidSandboxFleetState[] = [
+  "normal",
+  "pressure",
+  "daily_budget_exhausted",
+];
+
+const UNPAID_SANDBOX_FLEET_CHECKS_METRIC = {
+  name: "opengeni_sandbox_unpaid_fleet_checks_total",
+  help: "Sandbox reaper passes by the unpaid fleet's state (normal, fleet pressure engaged, or today's unpaid box time exhausted).",
+} as const;
+
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {
   for (const outcome of TURN_OUTCOMES) {
     observability.incrementCounter({
       name: "opengeni_turns_total",
       help: "Total agent turns by terminal outcome.",
-      labels: { outcome },
+      labels: { outcome, failure_origin: failureOrigin({ customerManaged: false, outcome }) },
       amount: 0,
     });
   }
+  for (const cause of TURN_RECOVERY_CAUSES) {
+    observability.incrementCounter({ ...TURN_RECOVERIES_METRIC, labels: { cause }, amount: 0 });
+  }
+  // Every unpaid fleet state exists from start, so an alert on its increase
+  // fires on the first pass in that state.
+  for (const state of UNPAID_SANDBOX_FLEET_STATES) {
+    observability.incrementCounter({
+      ...UNPAID_SANDBOX_FLEET_CHECKS_METRIC,
+      labels: { state },
+      amount: 0,
+    });
+  }
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_provider" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_plan" },
+    amount: 0,
+  });
   for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {
     for (const timeoutType of WORKER_DEATH_TIMEOUT_TYPES) {
       observability.incrementCounter({
@@ -547,8 +680,14 @@ export function recordWorkerDeathRecoveryMetrics(
   observability.incrementCounter({
     name: "opengeni_turns_total",
     help: "Total agent turns by terminal outcome.",
-    labels: { outcome: turnOutcome },
+    labels: {
+      outcome: turnOutcome,
+      failure_origin: failureOrigin({ customerManaged: false, outcome: turnOutcome }),
+    },
   });
+  if (turnOutcome === "recovering") {
+    observability.incrementCounter({ ...TURN_RECOVERIES_METRIC, labels: { cause: "worker" } });
+  }
 }
 
 export class TurnLifecycleMetrics {
@@ -579,7 +718,10 @@ export class TurnLifecycleMetrics {
   finish(input: {
     attemptId: string;
     outcome: TurnOutcome | null;
+    failureOrigin?: FailureOrigin;
     durationSeconds?: number;
+    /** Required in spirit for `recovering`; an unset cause is counted as `other`. */
+    recoveryCause?: TurnRecoveryCause | null | undefined;
   }): void {
     const startedAt = this.attempts.get(input.attemptId)?.startedAt;
     if (startedAt !== undefined) {
@@ -592,8 +734,17 @@ export class TurnLifecycleMetrics {
       this.observability.incrementCounter({
         name: "opengeni_turns_total",
         help: "Total agent turns by terminal outcome.",
-        labels: { outcome: input.outcome },
+        labels: {
+          outcome: input.outcome,
+          failure_origin: input.outcome === "failed" ? (input.failureOrigin ?? "platform") : "none",
+        },
       });
+      if (input.outcome === "recovering") {
+        this.observability.incrementCounter({
+          ...TURN_RECOVERIES_METRIC,
+          labels: { cause: input.recoveryCause ?? "other" },
+        });
+      }
       this.observability.observeHistogram({
         name: "opengeni_turn_duration_seconds",
         help: "Agent turn duration in seconds by terminal outcome.",
@@ -787,21 +938,20 @@ export function recordTurnsQueuedGauge(observability: Observability, value: numb
 
 /**
  * Split the durable queued-turn count by what holds each prompt. Only `ready`
- * prompts are waiting for dispatch; an old `ready` prompt is a stranded queue.
- * Every class is always published so an emptied class drops to 0.
+ * prompts are waiting for dispatch. A `ready` prompt older than a few seconds
+ * is waiting somewhere before it runs: in the session's control activities
+ * before any turn-queue task exists, or in the turn-queue backlog. Every class
+ * is always published so an emptied class drops to 0.
  */
 export function recordQueuedTurnHoldGauges(
   observability: Observability,
-  summary: Record<QueuedTurnHold, QueuedTurnHoldSummary> | null,
+  summary: Record<QueuedTurnHold, QueuedTurnHoldSummary>,
 ): void {
-  // Null until a later migration grants 0988's withheld runtime EXECUTE:
-  // publish nothing rather than a misleading all-zero split.
-  if (!summary) return;
   for (const hold of QUEUED_TURN_HOLDS) {
     const entry = summary[hold];
     observability.setGauge({
       name: "opengeni_turns_queued_by_hold",
-      help: "Durable queued session turns by what holds them: ready (waiting for dispatch), behind_active_turn, paused, failed (resumes on the next message), requires_action, waiting_capacity or cancelled.",
+      help: "Durable queued session turns by what holds them: ready (waiting for dispatch), behind_active_turn, paused, failed (resumes on the next message), requires_action, waiting_capacity (queued behind a turn parked on capacity; the parked turn itself is opengeni_turns_waiting_capacity) or cancelled.",
       labels: { hold },
       value: nonnegativeFinite(entry?.count ?? 0),
     });
@@ -809,6 +959,54 @@ export function recordQueuedTurnHoldGauges(
       name: "opengeni_turns_queued_oldest_age_seconds",
       help: "Age in seconds of the oldest durable queued session turn in each hold class; 0 when the class is empty.",
       labels: { hold },
+      value: nonnegativeFinite(entry?.oldestAgeSeconds ?? 0),
+    });
+  }
+}
+
+/**
+ * Automations that exist right now, deployment-wide, by trigger kind and
+ * status (deleted ones are not counted). The summary always carries every
+ * kind and status, so an emptied class drops to 0.
+ */
+export function recordAutomationInventoryGauges(
+  observability: Observability,
+  counts: readonly AutomationInventoryCount[],
+): void {
+  for (const entry of counts) {
+    observability.setGauge({
+      name: "opengeni_automations",
+      help: "Automations (scheduled tasks) that exist right now across the deployment, by trigger kind (clock, event, manual, once) and status (active, paused). Deleted automations are not counted.",
+      labels: { trigger_kind: entry.triggerKind, status: entry.status },
+      value: nonnegativeFinite(entry.count),
+    });
+  }
+}
+
+/**
+ * Turns parked waiting for subscription capacity right now that run as soon
+ * as capacity returns, by the provider they wait on: a paused or stopped
+ * chat's wait, or a waiter the reconcile would supersede, is not counted. A
+ * parked turn is its session's active turn, so the queued hold split above
+ * never counts it. Every provider is always published so an emptied provider
+ * drops to 0.
+ */
+export function recordCapacityWaitingTurnGauges(
+  observability: Observability,
+  summary: Record<CapacityWaitingTurnProvider, CapacityWaitingTurnSummary>,
+): void {
+  for (const provider of CAPACITY_WAITING_TURN_PROVIDERS) {
+    const entry = summary[provider];
+    observability.setGauge({
+      name: "opengeni_turns_waiting_capacity",
+      help: "Turns parked right now waiting for subscription capacity (usage limit or no eligible account) that run as soon as it returns, by the provider they wait on. Each is its session's active turn; waits in a paused or stopped chat are not counted.",
+      labels: { provider },
+      value: nonnegativeFinite(entry?.count ?? 0),
+    });
+    observability.setGauge({
+      name: "opengeni_turns_waiting_capacity_oldest_age_seconds",
+      help: "Seconds since the oldest turn now waiting for subscription capacity parked, by provider; 0 when none waits. A resumption that finds no capacity parks again and starts a new wait.",
+      labels: { provider },
       value: nonnegativeFinite(entry?.oldestAgeSeconds ?? 0),
     });
   }
@@ -1106,13 +1304,16 @@ export function recordSessionRecoveryBacklogGauges(
   }
 }
 
+/** How often the control worker re-reads the durable recovery aggregate. */
+export const SESSION_RECOVERY_MONITOR_INTERVAL_MS = 60_000;
+
 export function startSessionRecoveryMonitor(input: {
   observability: Observability;
   read: () => Promise<SessionRecoveryBacklog>;
   intervalMs?: number;
   now?: () => number;
 }): { close: () => Promise<void> } {
-  const intervalMs = input.intervalMs ?? 60_000;
+  const intervalMs = input.intervalMs ?? SESSION_RECOVERY_MONITOR_INTERVAL_MS;
   const now = input.now ?? Date.now;
   const startedAt = now();
   let lastSuccessAt: number | null = null;
@@ -1379,6 +1580,72 @@ export function recordCreditBalanceGauges(
 }
 
 /**
+ * The latest sampled consistency check of the per-account ledger totals that
+ * balance reads use: how many sampled accounts differ from a recount of their
+ * ledger. Anything above zero is drift and is also logged with the accounts.
+ */
+export function recordCreditLedgerTotalsCheck(
+  observability: Observability,
+  check: { checked: number; mismatchedAccountIds: string[] },
+): void {
+  observability.setGauge({
+    name: "opengeni_credit_ledger_totals_mismatched_accounts",
+    help: "Sampled accounts whose kept credit ledger totals differ from a ledger recount.",
+    value: check.mismatchedAccountIds.length,
+  });
+  if (check.mismatchedAccountIds.length > 0) {
+    observability.warn("credit ledger totals differ from the ledger", {
+      checked: check.checked,
+      accountIds: check.mismatchedAccountIds.join(","),
+    });
+  }
+}
+
+export function recordSessionTurnCreditTotalsCheck(
+  observability: Observability,
+  /** Null when the check failed: both gauges read -1, never "no drift". */
+  check: { checked: number; skipped?: number; mismatchedTurnIds: string[] } | null,
+): void {
+  // Mismatched 0 with checked 0 means nothing was compared, not "no drift".
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_checked_turns",
+    help: "Sampled turns whose kept credit totals were compared with a full recount; -1 when the check failed.",
+    value: check ? check.checked : -1,
+  });
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_skipped_turns",
+    help: "Sampled kept turns left out of the full recount because they have too many calls; -1 when the check failed.",
+    value: check ? (check.skipped ?? 0) : -1,
+  });
+  observability.setGauge({
+    name: "opengeni_session_turn_credit_totals_mismatched_turns",
+    help: "Sampled turns whose kept credit totals give a different usage than a full recount; -1 when the check failed.",
+    value: check ? check.mismatchedTurnIds.length : -1,
+  });
+  if (check && check.mismatchedTurnIds.length > 0) {
+    observability.warn("session turn credit totals differ from a full recount", {
+      checked: check.checked,
+      turnIds: check.mismatchedTurnIds.join(","),
+    });
+  }
+}
+
+/** Up to `count` distinct ids chosen uniformly at random (partial Fisher-Yates). */
+export function sampleAccountIds(
+  accountIds: readonly string[],
+  count: number,
+  random: () => number = Math.random,
+): string[] {
+  const pool = [...accountIds];
+  const size = Math.min(count, pool.length);
+  for (let index = 0; index < size; index += 1) {
+    const pick = index + Math.floor(random() * (pool.length - index));
+    [pool[index], pool[pick]] = [pool[pick]!, pool[index]!];
+  }
+  return pool.slice(0, size);
+}
+
+/**
  * Distinct managed people with authenticated browser activity in each fixed
  * window (migration 0565 presence). Every control worker publishes the same
  * global value, so dashboards must aggregate with `max()` across pods, never
@@ -1639,6 +1906,94 @@ export function recordSandboxCommandContainment(
   });
 }
 
+/** Fixed reasons the reaper drains a warm box held only by viewers
+ * (docs/run-lifecycle.md, "Boxes held only by viewers"). */
+export const SANDBOX_VIEWER_ONLY_DRAIN_REASONS = [
+  "viewer_idle",
+  "viewer_workspace_limit",
+  "viewer_organization_limit",
+] as const;
+
+export type SandboxViewerOnlyDrainReason = (typeof SANDBOX_VIEWER_ONLY_DRAIN_REASONS)[number];
+
+/** One drained viewer-only box, by fixed reason. */
+export function recordSandboxViewerOnlyDrain(
+  observability: Observability,
+  reason: SandboxViewerOnlyDrainReason,
+): void {
+  observability.incrementCounter({
+    name: "opengeni_sandbox_viewer_only_drains_total",
+    help: "Warm boxes held only by viewers that the reaper released and drained, by fixed reason.",
+    labels: { reason },
+  });
+}
+
+/** Fixed reasons the reaper drains a warm box no turn holds under the plan's
+ * compute bounds (docs/deployment.md, "Free compute bounds"). */
+export const SANDBOX_COMPUTE_BOUNDS_DRAIN_REASONS = [
+  "compute_closed",
+  "compute_daily_budget",
+  "compute_card_required",
+  "compute_idle",
+  "compute_turnless",
+] as const;
+
+export type SandboxComputeBoundsDrainReason = (typeof SANDBOX_COMPUTE_BOUNDS_DRAIN_REASONS)[number];
+
+/** One box drained (`drained`) or asked to stop its commands
+ * (`stop_requested`) under the plan's compute bounds, by fixed reason. */
+export function recordSandboxComputeBoundsDrain(
+  observability: Observability,
+  reason: SandboxComputeBoundsDrainReason,
+  mode: "drained" | "stop_requested",
+): void {
+  observability.incrementCounter({
+    name: "opengeni_sandbox_compute_bounds_drains_total",
+    help: "Warm boxes no turn holds that the reaper drained or stopped under the plan's compute bounds, by fixed reason and mode.",
+    labels: { reason, mode },
+  });
+}
+
+/** The unpaid sandbox fleet as one reaper pass saw it (docs/deployment.md,
+ * "Unpaid fleet limits"). `state` counts passes, so an alert on its increase
+ * stops on its own when the reaper moves to another replica. */
+export type UnpaidSandboxFleetState = "normal" | "pressure" | "daily_budget_exhausted";
+
+export function recordUnpaidSandboxFleet(
+  observability: Observability,
+  input: {
+    state: UnpaidSandboxFleetState;
+    warmBoxes: number | null;
+    unpaidRunningBoxes: number | null;
+    unpaidBoxSecondsToday: number | null;
+  },
+): void {
+  observability.incrementCounter({
+    ...UNPAID_SANDBOX_FLEET_CHECKS_METRIC,
+    labels: { state: input.state },
+  });
+  const gauges: Array<[string, string, number | null]> = [
+    [
+      "opengeni_sandbox_fleet_warm_boxes",
+      "Boxes of every plan on a managed provider (not self-hosted) starting or warm, as fleet pressure reads them.",
+      input.warmBoxes,
+    ],
+    [
+      "opengeni_sandbox_unpaid_fleet_running_boxes",
+      "Boxes of unpaid organizations starting or warm.",
+      input.unpaidRunningBoxes,
+    ],
+    [
+      "opengeni_sandbox_unpaid_fleet_box_seconds_today",
+      "Metered box seconds of unpaid organizations since 00:00 UTC.",
+      input.unpaidBoxSecondsToday,
+    ],
+  ];
+  for (const [name, help, value] of gauges) {
+    if (value !== null) observability.setGauge({ name, help, value });
+  }
+}
+
 /** Only call after the exact draining->cold commit reports wentCold. The
  * backend is validated against the closed contract so provider IDs and other
  * per-sandbox values can never become metric labels. */
@@ -1650,6 +2005,20 @@ export function recordSandboxProviderMissingBeforeCapture(
   observability.incrementCounter({
     name: "opengeni_sandbox_provider_missing_before_capture_total",
     help: "Exact sandbox cold commits after definitive provider disappearance before workspace capture.",
+    labels: { backend: safeBackend },
+  });
+}
+
+/** Only call after the exact draining->cold commit reports wentCold: the box
+ * was already gone when a drain resumed its saved (or discarded) teardown. */
+export function recordSandboxProviderGoneAfterSave(
+  observability: Observability,
+  backend: string,
+): void {
+  const safeBackend = SandboxBackend.safeParse(backend).success ? backend : "unknown";
+  observability.incrementCounter({
+    name: "opengeni_sandbox_provider_gone_after_save_total",
+    help: "Exact sandbox cold commits whose provider box was already gone after its workspace save, before the drain stopped it.",
     labels: { backend: safeBackend },
   });
 }
@@ -1836,6 +2205,22 @@ export function recordRetainedProcessInventoryGauges(
 }
 
 export const EXPIRED_DRAINING_BACKENDS = [...SandboxBackend.options, "unknown"] as const;
+
+/** One reaper check of a Modal create whose reply was lost: still unresolved,
+ * recovered from an exact provider receipt, or settled once the provider's
+ * maximum sandbox lifetime passed. */
+export function recordModalProviderCreateRecovery(
+  observability: Observability,
+  outcome: "unresolved" | "recovered" | "settled_expired",
+): void {
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_modal_create_recovery_checks_total",
+      help: "Reaper checks of Modal creates whose outcome is unknown, by outcome.",
+      labels: { outcome },
+    }),
+  );
+}
 const EXPIRED_DRAINING_BACKEND_SET = new Set<string>(EXPIRED_DRAINING_BACKENDS);
 export const EXPIRED_DRAINING_AGE_BUCKETS = ["lt_5m", "5m_1h", "1h_1d", "gte_1d"] as const;
 
@@ -1864,6 +2249,149 @@ export function recordExpiredDrainingSandboxLeaseGauges(
       value,
     });
   }
+}
+
+/** Consecutive settled drain snapshot failures one lease epoch has reached. */
+export const SANDBOX_DRAIN_CAPTURE_CONSECUTIVE_FAILURE_BUCKETS = [1, 2, 3, 5, 8, 13, 21];
+
+function safeSandboxBackend(backend: string): string {
+  return SandboxBackend.safeParse(backend).success ? backend : "unknown";
+}
+
+/** Closed reasons a drain pass left its box running. A drain is retried every
+ * reaper period, so a box that keeps skipping must say why on each pass
+ * instead of looking idle until its provider deadline. */
+export const SANDBOX_DRAIN_SKIP_REASONS = [
+  // The lease is gone, warm again, held again or on a newer epoch.
+  "lease_gone",
+  "lease_changed",
+  // The capture claim's own refusals (claimWorkspaceArchiveCapture).
+  "lease_fenced",
+  "attempt_fenced",
+  "reaper_held",
+  "holder_in_progress",
+  "throttled",
+  "clean",
+  // An open request or supervised command still owns writes on a live box.
+  "mutation_in_progress",
+  // The capture preflight, termination or cold commit was fenced.
+  "capture_preflight_fenced",
+  "not_terminated",
+  "cold_commit_fenced",
+] as const;
+export type SandboxDrainSkipReason = (typeof SANDBOX_DRAIN_SKIP_REASONS)[number];
+
+/** One drain pass that left its box running, by fixed reason. */
+export function recordSandboxDrainSkipped(
+  observability: Observability,
+  input: { backend: string; reason: SandboxDrainSkipReason },
+): void {
+  const reason = (SANDBOX_DRAIN_SKIP_REASONS as readonly string[]).includes(input.reason)
+    ? input.reason
+    : "unknown";
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_skipped_total",
+      help: "Drain passes that left an idle sandbox running, by backend and fixed reason. A box whose drain keeps skipping for the same reason is waiting on that blocker.",
+      labels: { backend: safeSandboxBackend(input.backend), reason },
+    }),
+  );
+}
+
+/** Drain metrics are diagnostics: a sink that lacks a method or throws must
+ * never change a drain's outcome. */
+function bestEffortDrainMetric(record: () => void): void {
+  try {
+    record();
+  } catch {
+    // Ignored: the drain's own result never depends on a metric.
+  }
+}
+
+/** One settled drain snapshot failure, observed with the lease epoch's new
+ * consecutive failure count so alerts can tell one flaky attempt from a box
+ * that keeps failing without a per-lease label. */
+export function recordSandboxDrainCaptureFailure(
+  observability: Observability,
+  input: { backend: string; consecutiveFailures: number },
+): void {
+  const backend = safeSandboxBackend(input.backend);
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_capture_failures_total",
+      help: "Settled workspace snapshot failures while draining an idle sandbox.",
+      labels: { backend },
+    }),
+  );
+  bestEffortDrainMetric(() =>
+    observability.observeHistogram({
+      name: "opengeni_sandbox_drain_capture_consecutive_failures",
+      help: "Consecutive settled drain snapshot failures of one sandbox lease epoch, observed at each failure.",
+      buckets: SANDBOX_DRAIN_CAPTURE_CONSECUTIVE_FAILURE_BUCKETS,
+      labels: { backend },
+      value: Math.max(1, Math.floor(input.consecutiveFailures)),
+    }),
+  );
+}
+
+/** What a drain did once full snapshots of a lease epoch kept failing:
+ * `reduced_saved` published a save without rebuildable folders,
+ * `reduced_failed` tried one and it failed, `reduced_unavailable` could not
+ * try one (nothing to leave out, or what remains is too large), and
+ * `abandoned` stopped the box without a new save. */
+export function recordSandboxDrainCaptureFallback(
+  observability: Observability,
+  input: {
+    backend: string;
+    outcome: "reduced_saved" | "reduced_failed" | "reduced_unavailable" | "abandoned";
+  },
+): void {
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_capture_fallback_total",
+      help: "Drain snapshot fallbacks after repeated failures: reduced saves and boxes stopped without a new save.",
+      labels: { backend: safeSandboxBackend(input.backend), outcome: input.outcome },
+    }),
+  );
+}
+
+const SANDBOX_WORKSPACE_SNAPSHOT_BYTE_BUCKETS = [
+  1e6, 1e7, 1e8, 5e8, 1e9, 2e9, 5e9, 1e10, 2e10, 5e10,
+];
+const SANDBOX_WORKSPACE_SNAPSHOT_FILE_BUCKETS = [1e3, 1e4, 5e4, 1e5, 2.5e5, 5e5, 1e6, 2.5e6, 5e6];
+
+/** Size of /workspace when a drain snapshot settled: from the archive itself
+ * when it carries a tree fingerprint, otherwise from a bounded probe taken
+ * only after a failed snapshot. */
+export function recordSandboxWorkspaceSnapshotSize(
+  observability: Observability,
+  input: {
+    backend: string;
+    outcome: "captured" | "failed";
+    fileCount: number;
+    totalFileBytes: number;
+  },
+): void {
+  if (!Number.isFinite(input.fileCount) || !Number.isFinite(input.totalFileBytes)) return;
+  const labels = { backend: safeSandboxBackend(input.backend), outcome: input.outcome };
+  bestEffortDrainMetric(() =>
+    observability.observeHistogram({
+      name: "opengeni_sandbox_workspace_snapshot_bytes",
+      help: "Total regular-file bytes under /workspace when a drain snapshot settled.",
+      buckets: SANDBOX_WORKSPACE_SNAPSHOT_BYTE_BUCKETS,
+      labels,
+      value: Math.max(0, input.totalFileBytes),
+    }),
+  );
+  bestEffortDrainMetric(() =>
+    observability.observeHistogram({
+      name: "opengeni_sandbox_workspace_snapshot_files",
+      help: "Regular files under /workspace when a drain snapshot settled.",
+      buckets: SANDBOX_WORKSPACE_SNAPSHOT_FILE_BUCKETS,
+      labels,
+      value: Math.max(0, input.fileCount),
+    }),
+  );
 }
 
 export const RETAINED_PROCESS_RECONCILIATION_OUTCOMES = [
@@ -1962,11 +2490,11 @@ function nonnegativeSafeInteger(value: unknown): number {
  * so a duplicate or late response is not counted twice.
  *   - `opengeni_model_responses_total{provider,model,priced}` — responses with
  *     reported usage; `priced="false"` means no provider cost estimate exists.
- *   - `opengeni_model_tokens_total{provider,model,type}` — `input` (all prompt
+ *   - `opengeni_model_tokens_total{provider,model,type,source}` — `input` (all prompt
  *     tokens, including cached and cache-write), `cached_input` and
  *     `cache_write` (subsets of `input`), `output`, and `reasoning` (a subset
  *     of `output`).
- *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source}`
+ *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source,source}`
  *     — estimated upstream cost in USD micros: configured list price, or the
  *     gateway-reported cost. `payer="external"` is a customer-paid subscription
  *     or key, so that cost is a list-price equivalent Opengeni does not pay.
@@ -1977,6 +2505,7 @@ export function recordModelResponseUsage(
     provider: string;
     model: string;
     payer: ModelUsagePayer;
+    source?: InsightsUsageSource;
     tokens: {
       inputTokens: number | null;
       cachedTokens: number | null;
@@ -2011,7 +2540,7 @@ export function recordModelResponseUsage(
       name: "opengeni_model_tokens_total",
       help: "Tokens of authoritative model responses by provider, catalog model and token type (cached_input and cache_write are subsets of input; reasoning is a subset of output).",
       provider: input.provider,
-      labels: { ...base, type },
+      labels: { ...base, type, source: input.source ?? "other" },
       amount,
     });
   }
@@ -2028,7 +2557,12 @@ export function recordModelResponseUsage(
     observability.incrementCounter({
       name: "opengeni_model_provider_cost_micros_total",
       help: "Estimated upstream provider cost in USD micros by provider, catalog model, payer and pricing source.",
-      labels: { ...base, payer: input.payer, pricing_source: input.pricingSource },
+      labels: {
+        ...base,
+        payer: input.payer,
+        pricing_source: input.pricingSource,
+        source: input.source ?? "other",
+      },
       amount: cost,
     });
   }
@@ -2287,6 +2821,8 @@ export type TurnStartupPhase =
   | "tool_server_construction"
   | "tool_required_connect"
   | "tool_optional_connect"
+  | "tool_eager_tool_list"
+  | "tool_list_join"
   | "tool_attempt_catalog_build"
   | "tool_attempt_catalog_persist"
   | "tool_workspace_gateway_catalog_build"
@@ -2309,6 +2845,7 @@ export type TurnStartupPhase =
   | "history_generated_image_materialization"
   | "history_position_load"
   | "owned_sandbox_setup"
+  | "earlier_attempt_usage_settlement"
   | "runtime_stream_initialization"
   | "model_request_preparation"
   | "model_sdk_serialization"
@@ -2344,7 +2881,6 @@ export type TurnStartupPhase =
   | "model_prepare_input_filter_base"
   | "model_prepare_input_filter_genesis"
   | "model_prepare_input_filter_host"
-  | "model_prepare_input_filter_secret_mask"
   | "model_prepare_input_filter_tool_output"
   | "model_prepare_input_filter_modality"
   | "model_prepare_input_filter_context"
@@ -2458,6 +2994,78 @@ export function recordTurnStartupPhase(
     },
     value: Math.max(0, input.durationSeconds),
   });
+}
+
+const REPOSITORY_SKILL_DISCOVERY_ERROR_CLASS_SET: ReadonlySet<string> = new Set(
+  REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES,
+);
+const REPOSITORY_SKILL_DISCOVERY_HANDLING = new Set(["propagated", "degraded", "unreachable"]);
+
+/** Failed repository skill discovery runs by bounded error class. `handling`
+ * says whether the turn continued without repository skills (`degraded`,
+ * `unreachable`) or the error reached turn recovery (`propagated`). */
+export function recordRepositorySkillDiscoveryFailure(
+  observability: Observability,
+  input: { backend: string; errorClass: string; handling: string },
+): void {
+  observability.incrementCounter({
+    name: "opengeni_repository_skill_discovery_failures_total",
+    help: "Failed repository skill discovery runs by bounded error class and handling (propagated reached turn recovery; degraded and unreachable continued without repository skills).",
+    labels: {
+      backend: SandboxBackend.safeParse(input.backend).success ? input.backend : "unknown",
+      error_class: REPOSITORY_SKILL_DISCOVERY_ERROR_CLASS_SET.has(input.errorClass)
+        ? input.errorClass
+        : "other",
+      handling: REPOSITORY_SKILL_DISCOVERY_HANDLING.has(input.handling) ? input.handling : "other",
+    },
+  });
+}
+
+/** One unusable repository skill search path or skill folder skipped in a
+ * run that otherwise completed. Counts entries, not runs. */
+export function recordRepositorySkillEntrySkipped(
+  observability: Observability,
+  input: { backend: string; errorClass: string },
+): void {
+  observability.incrementCounter({
+    name: "opengeni_repository_skill_entries_skipped_total",
+    help: "Repository skill search paths or skill folders skipped because the workspace answered but the entry could not be used, by bounded error class. Counts entries, not discovery runs.",
+    labels: {
+      backend: SandboxBackend.safeParse(input.backend).success ? input.backend : "unknown",
+      error_class: REPOSITORY_SKILL_DISCOVERY_ERROR_CLASS_SET.has(input.errorClass)
+        ? input.errorClass
+        : "other",
+    },
+  });
+}
+
+/** One model-preparation phase measurement from the runtime: its startup
+ * phase timing, plus the bounded discovery-failure counter when it failed. */
+export function recordModelPreparationPhase(
+  observability: Observability,
+  input: {
+    provider: string;
+    backend: string;
+    measurement: ModelPreparationMeasurement;
+  },
+): void {
+  const { measurement } = input;
+  recordTurnStartupPhase(observability, {
+    phase: `model_prepare_${measurement.phase}`,
+    provider: input.provider,
+    backend: input.backend,
+    outcome: measurement.outcome,
+    durationSeconds: measurement.durationSeconds,
+    ...(measurement.count === undefined ? {} : { count: measurement.count }),
+  });
+  if (measurement.failure)
+    recordRepositorySkillDiscoveryFailure(observability, {
+      backend: input.backend,
+      errorClass: measurement.failure.errorClass,
+      handling: measurement.failure.handling,
+    });
+  for (const errorClass of measurement.skipped ?? [])
+    recordRepositorySkillEntrySkipped(observability, { backend: input.backend, errorClass });
 }
 
 /** Observe an existing dependency only. Child intervals can overlap and are
@@ -2732,20 +3340,50 @@ export function recordTurnStartupMilestone(
     provider: string;
     backend: string;
     outcome: TurnStartupOutcome;
+    failureOrigin?: FailureOrigin;
     durationSeconds: number;
+    /**
+     * Seconds from the start of the turn attempt that reached the milestone.
+     * Ignored for the queue milestone.
+     */
+    sinceAttemptStartSeconds?: number | null;
   },
 ): void {
+  const labels = {
+    milestone: input.milestone,
+    provider: input.provider,
+    backend: input.backend,
+    outcome: input.outcome,
+  };
   observability.observeHistogram({
     name: "opengeni_turn_startup_milestone_duration_seconds",
     help: "Cumulative seconds from durable turn queueing to a bounded startup milestone.",
     buckets: TURN_STARTUP_MILESTONE_BUCKETS,
     labels: {
-      milestone: input.milestone,
-      provider: input.provider,
-      backend: input.backend,
-      outcome: input.outcome,
+      ...labels,
+      failure_origin: input.outcome === "failed" ? (input.failureOrigin ?? "platform") : "none",
     },
     value: Math.max(0, input.durationSeconds),
+  });
+  if (
+    input.milestone === "queue" ||
+    input.sinceAttemptStartSeconds === null ||
+    input.sinceAttemptStartSeconds === undefined ||
+    !Number.isFinite(input.sinceAttemptStartSeconds)
+  ) {
+    return;
+  }
+  // Same milestone measured from the start of the attempt that reached it
+  // rather than from acceptance. It excludes time a prompt spent queued behind
+  // an earlier turn in its session, a subscription capacity wait or a gap
+  // before a recovery attempt, so it reflects only this attempt's claim,
+  // preparation and provider latency.
+  observability.observeHistogram({
+    name: "opengeni_turn_startup_since_attempt_start_seconds",
+    help: "Seconds from the start of the turn attempt that reached a startup milestone; excludes time queued behind an earlier turn, capacity waits and recovery gaps.",
+    buckets: TURN_STARTUP_MILESTONE_BUCKETS,
+    labels,
+    value: Math.max(0, input.sinceAttemptStartSeconds),
   });
 }
 
@@ -2787,6 +3425,37 @@ const MODEL_REQUEST_PRE_DISPATCH_BUCKETS = [
   0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120,
 ];
 
+/**
+ * Exclusive, consecutive stages of one model request's pre-dispatch time. Each
+ * runs from the moment it is entered until the next stage is entered or the
+ * request is dispatched, so the stages of one request add up to its
+ * `opengeni_model_request_pre_dispatch_seconds` sample.
+ *
+ *   - `settlement_wait`: the previous response's durable settlement.
+ *   - `admission`: the per-call admission (durable history reconcile, run and
+ *     credit revalidation, Steer check).
+ *   - `request_build`: SDK request serialization and provider body policy,
+ *     up to the provider transport.
+ *   - `credential`: the provider credential for this request.
+ *   - `dispatch_checkpoint`: the durable history and route checkpoint.
+ *   - `request_audit`: the durable request audit event.
+ *   - `provider_admission`: provider-side admission, such as the durable
+ *     one-shot subscription reservation.
+ *   - `transport`: the remaining transport work: residency, wire capture and
+ *     the connection, up to the bytes leaving this process.
+ */
+export const MODEL_REQUEST_PRE_DISPATCH_STAGES = [
+  "settlement_wait",
+  "admission",
+  "request_build",
+  "credential",
+  "dispatch_checkpoint",
+  "request_audit",
+  "provider_admission",
+  "transport",
+] as const;
+export type ModelRequestPreDispatchStage = (typeof MODEL_REQUEST_PRE_DISPATCH_STAGES)[number];
+
 /** First streamed content of a provider response. `any` is the first reasoning
  *  or answer delta; `text` is the first answer-text delta. They overlap — never
  *  sum across `content`. */
@@ -2805,6 +3474,9 @@ export type ProviderFirstContent = "any" | "text";
  *     latency: SDK model entry (the first admission check) to the literal
  *     provider dispatch. Covers admission, the durable history checkpoint,
  *     credit revalidation, the durable request audit and request build.
+ *   - `opengeni_model_request_pre_dispatch_stage_seconds{provider,stage}` —
+ *     the same per-request latency split into exclusive consecutive stages
+ *     (`MODEL_REQUEST_PRE_DISPATCH_STAGES`) that add up to it.
  *   - `opengeni_model_provider_ttft_seconds{provider,content}` — the PROVIDER's
  *     latency: literal dispatch to the first streamed `any` (reasoning or text)
  *     delta and to the first answer `text` delta. Includes network, provider
@@ -2833,8 +3505,22 @@ export class StreamTimingMetrics {
   private ttftArmed = true;
   private readonly lastDeltaAt = new Map<StreamDeltaClass, number>();
   private modelEntryAt: number | null = null;
+  /** The pre-dispatch stage now running, and since when. */
+  private stage: { name: ModelRequestPreDispatchStage; since: number } | null = null;
+  private readonly stageMs = new Map<ModelRequestPreDispatchStage, number>();
   private dispatchedAt: number | null = null;
   private readonly providerFirstRecorded = new Set<ProviderFirstContent>();
+  /** When the previous call's terminal response was read, until the next model entry. */
+  private responseEndedAt: number | null = null;
+  /** Response end to model entry of the request now in preparation. */
+  private beforeModelEntryMs: number | null = null;
+  /**
+   * Set when the previous response's end was read after the request now in
+   * preparation had already entered (the SDK starts the next request before
+   * the terminal event is read): the gap starts at that read, and each stage
+   * counts only its time after it.
+   */
+  private lateResponseEnd: { at: number; stageMsBefore: Map<string, number> } | null = null;
   /** The model call awaiting its terminal response, if one was dispatched. */
   private openCall: {
     dispatchedAt: number;
@@ -2856,7 +3542,33 @@ export class StreamTimingMetrics {
    *  providers can run those after dispatch, while the response is in flight. */
   onModelRequestEntry(point: "model_entry" | "transport" = "model_entry"): void {
     if (point !== "model_entry") return;
-    if (this.modelEntryAt === null) this.modelEntryAt = this.now();
+    if (this.modelEntryAt !== null) return;
+    this.modelEntryAt = this.now();
+    this.beforeModelEntryMs =
+      this.responseEndedAt === null ? null : Math.max(0, this.modelEntryAt - this.responseEndedAt);
+    this.responseEndedAt = null;
+    this.stageMs.clear();
+    this.stage = { name: "settlement_wait", since: this.modelEntryAt };
+  }
+
+  /**
+   * Producer side: the model request now in preparation entered `stage`. The
+   * stage before it ends here. Ignored between a dispatch and the next model
+   * entry, so post-dispatch work (a continuation's re-admission, a transport
+   * recheck) never lands in a later request's stages.
+   */
+  enterPreDispatchStage(stage: ModelRequestPreDispatchStage): void {
+    if (this.modelEntryAt === null || this.stage === null) return;
+    if (this.stage.name === stage) return;
+    const at = this.now();
+    this.closeStage(at);
+    this.stage = { name: stage, since: at };
+  }
+
+  private closeStage(at: number): void {
+    if (!this.stage) return;
+    const elapsed = Math.max(0, at - this.stage.since);
+    this.stageMs.set(this.stage.name, (this.stageMs.get(this.stage.name) ?? 0) + elapsed);
   }
 
   /** Producer side: request bytes are about to leave this process. */
@@ -2872,8 +3584,44 @@ export class StreamTimingMetrics {
         labels: { provider: this.options.provider },
         value: preDispatchMs / 1000,
       });
+      this.closeStage(at);
+      for (const [stage, ms] of this.stageMs) {
+        this.observability.observeHistogram({
+          name: "opengeni_model_request_pre_dispatch_stage_seconds",
+          help: "Seconds of one model request's pre-dispatch time spent in each exclusive stage; a request's stages add up to its pre-dispatch time.",
+          buckets: MODEL_REQUEST_PRE_DISPATCH_BUCKETS,
+          labels: { provider: this.options.provider, stage },
+          value: ms / 1000,
+        });
+      }
+      if (this.beforeModelEntryMs !== null) {
+        // The whole gap from the previous response to this dispatch, split
+        // into the time before the SDK asked for this request (tools and the
+        // run loop) and this request's own pre-dispatch stages.
+        const gap = (phase: string, ms: number) =>
+          this.observability.observeHistogram({
+            name: "opengeni_model_response_to_next_dispatch_seconds",
+            help: "Seconds from a model response's end to the next request's literal provider dispatch in the same stream, by phase; total is the whole gap.",
+            buckets: MODEL_REQUEST_PRE_DISPATCH_BUCKETS,
+            labels: { provider: this.options.provider, phase },
+            value: ms / 1000,
+          });
+        const late = this.lateResponseEnd;
+        gap("total", late ? Math.max(0, at - late.at) : this.beforeModelEntryMs + preDispatchMs);
+        gap("before_model_entry", this.beforeModelEntryMs);
+        for (const [stage, ms] of this.stageMs) {
+          gap(stage, Math.max(0, ms - (late?.stageMsBefore.get(stage) ?? 0)));
+        }
+      }
+      this.beforeModelEntryMs = null;
+      this.lateResponseEnd = null;
+      this.stageMs.clear();
+      this.stage = null;
       this.modelEntryAt = null;
     }
+    // A response end not yet claimed by a model entry never carries over a
+    // dispatch into a later request's gap.
+    this.responseEndedAt = null;
     // A transport retry re-dispatches the same request; the first delta then
     // belongs to the latest dispatch.
     this.dispatchedAt = at;
@@ -2935,6 +3683,22 @@ export class StreamTimingMetrics {
     const call = this.openCall;
     if (!call) return null;
     this.openCall = null;
+    const endedAt = this.now();
+    if (this.modelEntryAt === null) {
+      this.responseEndedAt = endedAt;
+    } else {
+      // The next request already entered: its gap starts now, with nothing
+      // before its model entry, and its stages count only from here.
+      const stageMsBefore = new Map<string, number>(this.stageMs);
+      if (this.stage) {
+        stageMsBefore.set(
+          this.stage.name,
+          (stageMsBefore.get(this.stage.name) ?? 0) + Math.max(0, endedAt - this.stage.since),
+        );
+      }
+      this.beforeModelEntryMs = 0;
+      this.lateResponseEnd = { at: endedAt, stageMsBefore };
+    }
     const since = (at: number | null) =>
       at === null ? null : Math.round(Math.max(0, at - call.dispatchedAt));
     return {
@@ -2993,6 +3757,10 @@ const MODEL_STEP_PHASE_BUCKETS = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.
  *     the moment the next model request is allowed to proceed (`settle`).
  *   - `response_usage` — the part of settlement that meters the response
  *     (lease renewal, usage and credit recording, the usage event).
+ *   - `response_usage_lease`, `response_usage_billing`, `response_usage_cache`,
+ *     `response_usage_checkpoint` — the serial parts of `response_usage`:
+ *     serving lease renewal, usage and credit recording, the prompt cache
+ *     observation, and the usage event with its history checkpoint.
  *   - `response_history` — the part that retains media and reconciles history.
  *   - `settlement_wait` — producer: a model request entered and waited this
  *     long for the previous response's settlement.
@@ -3003,9 +3771,16 @@ const MODEL_STEP_PHASE_BUCKETS = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.
  * with settlement; only `settlement_wait` and `admission` delay the next
  * request beyond the tools themselves.
  */
+export type ResponseUsageStepPhase =
+  | "response_usage_lease"
+  | "response_usage_billing"
+  | "response_usage_cache"
+  | "response_usage_checkpoint";
+
 export type ModelStepPhase =
   | "response_settlement"
   | "response_usage"
+  | ResponseUsageStepPhase
   | "response_history"
   | "settlement_wait"
   | "admission";
@@ -3195,7 +3970,11 @@ const MODEL_CACHE_HIT_RATIO_BUCKETS = [
  *     A reported cached-token zero records a real 0%; absent/null telemetry remains
  *     unknown and must not fabricate a low-cache signal.
  *   - `opengeni_model_cache_read_telemetry_total{provider,status}` — one bounded
- *     availability observation per authoritative call (`reported` or `missing`).
+ *     availability observation per authoritative call: `reported`, `missing` (the
+ *     call reported token usage but left out the cached-token field) or
+ *     `no_usage` (the call reported no token usage at all, for example a
+ *     terminal response without a usage object, which the SDK turns into zeros).
+ *     A call without any usage says nothing about the provider's cache fields.
  * Invalid, fractional, unsafe, or over-contract token telemetry is rejected. A call
  * with no prompt tokens has no ratio (skipped).
  */
@@ -3206,16 +3985,25 @@ export function recordModelCacheTokens(
     cachedTokens: number | null | undefined;
     cacheWriteTokens?: number | null | undefined;
     promptTokens: number | null | undefined;
+    /**
+     * False when the call reported no token usage at all (no counts, nothing
+     * rejected). Counted as `no_usage`, never as a missing cache field.
+     */
+    usageReported?: boolean;
   },
 ): void {
   const cached = modelUsageTokenCountOrNull(input.cachedTokens);
   const cacheWrite = modelUsageTokenCountOrNull(input.cacheWriteTokens);
   const prompt = modelUsageTokenCountOrNull(input.promptTokens);
+  const noUsage = cached === null && input.usageReported === false;
   incrementBoundedModelCacheCounter(observability, {
     name: "opengeni_model_cache_read_telemetry_total",
-    help: "Authoritative model calls with reported or missing cache-read telemetry, by provider.",
+    help: "Authoritative model calls with reported, missing or no-usage cache-read telemetry, by provider.",
     provider,
-    labels: { provider, status: cached === null ? "missing" : "reported" },
+    labels: {
+      provider,
+      status: noUsage ? "no_usage" : cached === null ? "missing" : "reported",
+    },
     amount: 1,
   });
   if (cached !== null && cached > 0) {

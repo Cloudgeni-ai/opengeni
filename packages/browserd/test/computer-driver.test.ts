@@ -9,6 +9,7 @@ import { ComputerInteractionController } from "@opengeni/interaction";
 import {
   ComputerDriver,
   ComputerBackendError,
+  ComputerHelperStoppedError,
   type ComputerBackendCaptureOptions,
   type ComputerBackend,
   type ComputerBackendActionCommand,
@@ -90,6 +91,55 @@ describe("ComputerDriver", () => {
     expect(await outcome).toMatchObject({ code: "controller_lost" });
     expect(transport.closed).toBe(true);
     expect(replacements).toBe(0);
+  });
+
+  test("replaces a helper that stopped, for reads, checks and actions alike", async () => {
+    const stopped = new FixtureNativeTransport();
+    stopped.targetsError = new ComputerHelperStoppedError("the worker stopped before list");
+    stopped.validateError = new ComputerHelperStoppedError("the worker stopped before check");
+    stopped.dispatchError = new ComputerHelperStoppedError("the worker stopped before click");
+    const replacements: FixtureNativeTransport[] = [];
+    const driver = new ComputerDriver({
+      computerSessionId,
+      controllerGeneration,
+      client: stopped,
+      clientFactory: async () => {
+        const replacement = new FixtureNativeTransport();
+        replacements.push(replacement);
+        return replacement;
+      },
+    });
+
+    // A read is answered by a fresh helper.
+    expect(await driver.listTargets()).toHaveLength(1);
+    expect(stopped.closed).toBe(true);
+    expect(replacements).toHaveLength(1);
+
+    // So is a check before an action.
+    replacements[0]!.validateError = new ComputerHelperStoppedError("the worker stopped");
+    await driver.validate(command());
+    expect(replacements).toHaveLength(2);
+    expect(replacements[1]!.validated).not.toBeNull();
+
+    // An action that never reached the stopped helper did nothing: it fails
+    // plainly and retryably, and the next call uses a fresh helper.
+    replacements[1]!.dispatchError = new ComputerHelperStoppedError("the worker stopped");
+    const failure = await driver.dispatch(command()).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({
+      code: "resource_unavailable",
+      retryable: true,
+      message:
+        "The computer helper had stopped, so nothing was done. It has been restarted: observe the screen again, then retry.",
+    });
+    expect(failure).not.toBeInstanceOf(ComputerHelperStoppedError);
+    expect(replacements).toHaveLength(3);
+    expect(replacements[1]!.closed).toBe(true);
+    expect(await driver.dispatch(command())).not.toBeNull();
+    expect(replacements[2]!.dispatched).not.toBeNull();
+    await driver.close();
   });
 
   test("rejects continuation before native delivery unless the active helper advertised support", async () => {
@@ -343,6 +393,37 @@ describe("ComputerDriver", () => {
       transport.observationFrameId = "frame-2";
       await expect(driver.observe("window-1")).resolves.toMatchObject({ frameId: "frame-2" });
       expect(transport.captures).toBe(1);
+    } finally {
+      await driver.close();
+    }
+  });
+
+  test("observes a window whose picture is refused without a frame fence", async () => {
+    const transport = new FixtureNativeTransport();
+    transport.observationFrameId = null;
+    transport.captureError = new ComputerBackendError(
+      "unsupported",
+      "window-1 is still open, but no usable picture of it could be taken",
+      false,
+      false,
+    );
+    const driver = new ComputerDriver({
+      computerSessionId,
+      controllerGeneration,
+      client: transport,
+    });
+    try {
+      await expect(driver.observe("window-1")).resolves.toMatchObject({ frameId: null });
+      // Any other failure of the primer still fails the observation.
+      transport.captureError = new ComputerBackendError(
+        "target_not_found",
+        "CUA window is no longer present",
+        false,
+        false,
+      );
+      await expect(driver.observe("window-1")).rejects.toMatchObject({
+        code: "target_not_found",
+      });
     } finally {
       await driver.close();
     }
@@ -777,178 +858,26 @@ describe("ComputerDriver", () => {
     }
   });
 
-  test("a backend's failure text is redacted in full before it is bounded", async () => {
-    const raw = ["{{", "secret:Desk/token", "}}"].join("");
-    for (const secret of [
-      "line-one\nline-two-secret",
-      `long-${"x".repeat(3_000)}-secret`,
-      "trailing-secret \n",
-    ]) {
-      const transport = new FixtureNativeTransport();
-      transport.dispatchError = new ComputerBackendError(
-        "driver_failed",
-        `CUA type_text refused the operation: could not type ${secret} into the field`,
-        false,
-        false,
-      );
-      const driver = new ComputerDriver({
-        computerSessionId,
-        controllerGeneration,
-        client: transport,
-      });
-      const error = await driver
-        .dispatch({
-          ...typeCommand(raw),
-          secretValues: { [referenceKey(parseSecretReference(raw))]: secret },
-        })
-        .then(
-          () => null,
-          (caught: unknown) => caught as Error,
-        );
-      expect(error?.message).toBe(
-        "CUA type_text refused the operation: could not type [secret] into the field",
-      );
-    }
-  });
-
-  test("a read failure's backend text is redacted against typed secrets", async () => {
-    const raw = ["{{", "secret:Desk/read token", "}}"].join("");
-    const secret = "read-path-secret-0123456789";
-    const transport = new FixtureNativeTransport();
-    const driver = new ComputerDriver({
-      computerSessionId,
-      controllerGeneration,
-      client: transport,
-    });
-    await driver.dispatch({
-      ...typeCommand(raw),
-      secretValues: { [referenceKey(parseSecretReference(raw))]: secret },
-    });
-    transport.targetsError = new ComputerBackendError(
-      "driver_failed",
-      `CUA list_windows did not return a valid result: window ${secret} is gone`,
-      false,
-      false,
-    );
-    const error = await driver.listTargets().then(
-      () => null,
-      (caught: unknown) => caught as Error,
-    );
-    expect(error?.message).toBe(
-      "CUA list_windows did not return a valid result: window [secret] is gone",
-    );
-  });
-
-  test("never pastes text that carries a resolved secret", async () => {
+  test("pastes a resolved value the layout cannot type, like any other text", async () => {
     const transport = new UntypeableTextTransport();
     const driver = new ComputerDriver({
       computerSessionId,
       controllerGeneration,
       client: transport,
     });
-    const raw = "{{secret:Desk/password}}";
-    const typing: ComputerActionCommand = {
-      ...typeCommand(raw),
-      secretValues: { [referenceKey(parseSecretReference(raw))]: "pÆss密" },
-    };
-    const error = await driver.dispatch(typing).then(
-      () => null,
-      (caught: unknown) => caught as Error,
-    );
-    expect(error).toMatchObject({ code: "unsupported" });
-    expect(error?.message).not.toContain("pÆss密");
-    expect(transport.calls).toEqual([
-      ["dispatch", { type: "keyboard", action: "type", value: "pÆss密" }],
-    ]);
-  });
-
-  test("a secret the layout cannot type is refused without naming a character or the clipboard", async () => {
     const raw = ["{{", "secret:Desk/password", "}}"].join("");
-    const untypeable =
-      "the desktop keyboard layout cannot type every character of this secret, and secrets are never pasted; nothing was typed, so ask the person to enter it";
-    const refusals: Array<[ComputerBackendError, string]> = [
-      [
-        new ComputerBackendError(
-          "unsupported",
-          "X11 keymap cannot type Unicode scalar U+00F8; use clipboard paste",
-          false,
-          false,
-        ),
-        untypeable,
-      ],
-      [
-        new ComputerBackendError(
-          "unsupported",
-          "the active keyboard layout cannot type U+00F8; use clipboard paste",
-          false,
-          false,
-        ),
-        untypeable,
-      ],
-      [
-        new ComputerBackendError(
-          "timeout",
-          "the keyboard layout is not ready yet; retry, or use clipboard paste",
-          true,
-          false,
-        ),
-        "the keyboard layout is not ready yet; retry",
-      ],
-    ];
-    for (const [refusal, message] of refusals) {
-      const transport = new UntypeableTextTransport();
-      transport.refusal = refusal;
-      const driver = new ComputerDriver({
-        computerSessionId,
-        controllerGeneration,
-        client: transport,
-      });
-      const error = await driver
-        .dispatch({
-          ...typeCommand(raw),
-          secretValues: { [referenceKey(parseSecretReference(raw))]: "Søren1!" },
-        })
-        .then(
-          () => null,
-          (caught: unknown) => caught as Error,
-        );
-      expect(error).toMatchObject({
-        name: "InteractionDefiniteDriverError",
-        code: refusal.code,
-        retryable: refusal.retryable,
-        message,
-      });
-      expect(error?.message).not.toContain("U+");
-      expect(error?.message).not.toContain("clipboard");
-      expect(transport.calls).toEqual([
-        ["dispatch", { type: "keyboard", action: "type", value: "Søren1!" }],
-      ]);
-    }
-  });
-  test("redacts a typed secret from later observations of the field that holds it", async () => {
-    const transport = new EchoingFieldTransport();
-    const driver = new ComputerDriver({
-      computerSessionId,
-      controllerGeneration,
-      client: transport,
-    });
-    const raw = ["{{", "secret:Desk/api key", "}}"].join("");
-    const secret = "sk-live-0123456789abcdef";
-    const typed = await driver.dispatch({
-      ...typeCommand(raw),
-      secretValues: { [referenceKey(parseSecretReference(raw))]: secret },
-    });
-    expect(JSON.stringify(typed)).not.toContain(secret);
-    expect(transport.typed).toBe(secret);
-    // A later observation carries no secret of its own, yet the desktop
-    // still shows the field's value: it stays redacted.
-    const later = await driver.observe("window-1");
-    expect(JSON.stringify(later)).not.toContain(secret);
-    expect(later.semantic?.kind === "snapshot" && later.semantic.roots[0]).toMatchObject({
-      role: "textbox",
-      value: "[secret]",
-    });
-    expect(JSON.stringify(await driver.listTargets())).not.toContain(secret);
+    const value = "pÆss密";
+    await expect(
+      driver.dispatch({
+        ...typeCommand(raw),
+        secretValues: { [referenceKey(parseSecretReference(raw))]: value },
+      }),
+    ).resolves.toMatchObject({ observationId: "observation-2" });
+    expect(transport.calls).toEqual([
+      ["dispatch", { type: "keyboard", action: "type", value }],
+      ["validate", { type: "clipboard", operation: "paste", text: value }],
+      ["dispatch", { type: "clipboard", operation: "paste", text: value }],
+    ]);
   });
 });
 
@@ -1149,37 +1078,6 @@ function typeCommand(value: string): ComputerActionCommand {
   return { ...command(), action: { type: "keyboard", action: "type", value } };
 }
 
-/** A desktop whose text field (and window title) shows what was typed into it. */
-class EchoingFieldTransport extends FixtureNativeTransport {
-  typed = "";
-
-  private field(observationId: string) {
-    return {
-      ...observation(observationId),
-      roots: [
-        { ref: "e1", role: "textbox", name: "API key", value: this.typed, states: [], actions: [] },
-      ],
-    };
-  }
-
-  override async observe() {
-    return { ...this.field("observation-1"), frameId: this.observationFrameId };
-  }
-
-  override async targets() {
-    return (await super.targets()).map((entry) => ({ ...entry, title: `Settings ${this.typed}` }));
-  }
-
-  override async dispatch(nativeCommand: ComputerBackendActionCommand) {
-    if (nativeCommand.action.type === "keyboard" && nativeCommand.action.action === "type")
-      this.typed = nativeCommand.action.value;
-    return this.field("observation-2");
-  }
-}
-
-/** Numbers frames when a capture lands, like the native helpers, whose newest
- * frame of a target alone keeps its authority. Starts with no frame, as after
- * an action. */
 class NewestFrameTransport extends FixtureNativeTransport {
   frames: string[] = [];
   primers = 0;

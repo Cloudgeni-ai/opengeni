@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type { ToolResult } from "@trycua/cua-driver";
-import { ComputerBackendError, type ComputerBackendErrorCode } from "../computer-backend";
+import {
+  ComputerBackendError,
+  ComputerHelperStoppedError,
+  type ComputerBackendErrorCode,
+} from "../computer-backend";
 
 /** Only the desktop tool seam is exposed. Browser tools never enter this adapter. */
 export interface CuaDesktopRuntime {
@@ -116,6 +120,10 @@ const errorCodes: Record<string, ComputerBackendErrorCode> = {
   // Background keys refused before any was sent: another window of the app
   // (a sheet, a dialog) has the keyboard focus.
   window_not_key: "invalid_action",
+  // Background typing refused before any key was sent: the window's focused
+  // element is not a text input, as far as accessibility shows (a Simulator
+  // device or other content drawn outside it), so keys could drive the view.
+  no_focused_text_input: "invalid_action",
   // Background keys refused before any was sent: the app named no focused
   // window, so where they would go is unknown.
   key_focus_unknown: "invalid_action",
@@ -154,6 +162,13 @@ const errorCodes: Record<string, ComputerBackendErrorCode> = {
   // An option of a dropdown with no text to choose it by, which a press in
   // the background could open the menu with; nothing was sent.
   popup_option_without_text: "unsupported",
+};
+
+/** CUA codes for a request refused before anything ran, reported as an
+ * error rather than as a refused effect. macOS launch_app names no installed
+ * app this way: nothing was launched or activated. */
+const refusedBeforeEffect: Record<string, ComputerBackendErrorCode> = {
+  APP_NOT_INSTALLED: "invalid_action",
 };
 
 /** A failure CUA reported itself, with CUA's own code, so the backend can
@@ -322,15 +337,13 @@ export async function runSteps(
 
 /** CUA's own explanation of a refused or unconfirmed action (why it refused,
  * what to do instead), so the failure says more than that it failed. The text
- * is kept exactly as CUA wrote it: the computer driver redacts typed secrets
- * from it first and only then bounds its length. */
+ * is kept exactly as CUA wrote it. */
 function cuaFailureReason(result: ToolResult, data: Record<string, unknown>): string | null {
   const message = (entry: unknown): unknown =>
     entry !== null && typeof entry === "object"
       ? ((entry as Record<string, unknown>).message ?? (entry as Record<string, unknown>).detail)
       : undefined;
-  // Raw text, never trimmed: a typed secret can end in whitespace, and the
-  // driver can only recognize it unchanged.
+  // Raw text, kept exactly as CUA wrote it.
   const rawText = (entry: unknown): string =>
     typeof entry === "string" && entry.trim().length > 0 ? entry : "";
   const reason =
@@ -373,6 +386,18 @@ export const WINDOWS_SET_VALUE_REFUSED = "windows_set_value_refused";
 const WINDOWS_SET_VALUE_REFUSAL =
   /^set_value: element \[\d+\] does not implement ValuePattern or RangeValuePattern\b/u;
 
+/** Whether a CUA SDK call failed because its worker process is gone before
+ * the request reached it: the SDK reports Shutdown once it knows, and
+ * ActionInterrupted when the worker exited before the request was written. */
+export function cuaWorkerGone(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { tag, inner } = error as { tag?: unknown; inner?: unknown };
+  if (tag === "Shutdown") return true;
+  if (tag !== "ActionInterrupted" || typeof inner !== "object" || inner === null) return false;
+  const { reason } = inner as { reason?: unknown };
+  return typeof reason === "string" && /\bbefore the request was written\b/u.test(reason);
+}
+
 export async function callDesktop(
   runtime: CuaDesktopRuntime,
   name: string,
@@ -387,7 +412,10 @@ export async function callDesktop(
     if (!result.structuredJson || result.structuredJson.length > 8 * 1024 * 1024)
       throw new Error("invalid envelope");
     data = z.record(z.string(), z.unknown()).parse(JSON.parse(result.structuredJson));
-  } catch {
+  } catch (error) {
+    // Nothing reached a worker that is gone, whether or not the call writes.
+    if (result === undefined && cuaWorkerGone(error))
+      throw new ComputerHelperStoppedError(`the CUA worker stopped before ${name}`);
     // Windows CUA reports a window that was not in front only as text, both
     // when it refused before sending anything (its text then says no input
     // was sent, or could be sent) and after a click it already sent.
@@ -453,15 +481,18 @@ export async function callDesktop(
     effect === "suspected_noop"
   ) {
     // A write CUA reports as not applied changed nothing, like a refusal.
-    const refused = effect === "refused" || effect === "not_applied";
     const code = refusal.success
       ? refusal.data.code
       : error.success
         ? error.data.code
         : typeof data.code === "string"
           ? data.code
-          : result.errorCode;
-    const mapped = code ? errorCodes[code] : undefined;
+          : typeof data.error === "string"
+            ? data.error
+            : result.errorCode;
+    const refusedEarly = code ? refusedBeforeEffect[code] : undefined;
+    const refused = effect === "refused" || effect === "not_applied" || refusedEarly !== undefined;
+    const mapped = code ? (refusedEarly ?? errorCodes[code]) : undefined;
     const reason = cuaFailureReason(result, data);
     throw new CuaFailure(
       mutation && !refused ? "outcome_unknown" : (mapped ?? "driver_failed"),

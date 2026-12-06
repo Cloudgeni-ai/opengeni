@@ -56,6 +56,7 @@ export function projectSubscriptionCoreXaiAccount(
   return {
     id: row.id,
     scope,
+    ownerWorkspaceId: row.managed_by_workspace_id ?? null,
     providerAccountId: row.provider_account_id,
     allowedModelIds: row.allowed_model_ids,
     label: row.label,
@@ -68,6 +69,7 @@ export function projectSubscriptionCoreXaiAccount(
     allocatorUpdatedAt: date(row.updated_at),
     expiresAt: date(row.expires_at),
     lastRefreshAt: date(row.last_refresh_at),
+    signedInAt: date(row.signed_in_at),
     lastError: row.last_error,
     quotaUsedPercent: window?.usedPercent ?? null,
     quotaResetAt: epoch(window?.resetsAt),

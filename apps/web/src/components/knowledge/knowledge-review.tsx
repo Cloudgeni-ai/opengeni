@@ -42,10 +42,10 @@ import { ToolbarSummary } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 import {
-  canManageWorkspaceSettings,
-  hasAccountPermission,
+  canContributeWorkspaceContent,
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
+import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 
 import { errorText } from "./knowledge-data";
 import { Markdown } from "./knowledge-markdown";
@@ -161,7 +161,8 @@ export function useReviewQueue(workspaceId: string, refresh: number): ReviewQueu
   const canReviewKnowledge =
     hasWorkspacePermission(context.accessContext, workspaceId, "documents:search") &&
     hasWorkspacePermission(context.accessContext, workspaceId, "documents:manage");
-  const canManage = canManageWorkspaceSettings(
+  // Whoever may edit the workspace instructions reviews the agent's changes to them.
+  const canManage = canContributeWorkspaceContent(
     context.accessContext,
     workspace,
     context.managedSelfContext,
@@ -173,9 +174,11 @@ export function useReviewQueue(workspaceId: string, refresh: number): ReviewQueu
     workspaceId,
     "documents:manage",
   );
-  const canManageOrganization = workspace
-    ? hasAccountPermission(context.accessContext, workspace.accountId, "account:admin")
-    : false;
+  const canManageOrganization = canAdministerOrganization({
+    accessContext: context.accessContext,
+    clientConfig: context.clientConfig,
+    accountId: workspace?.accountId,
+  });
   const [state, setState] = useState<{
     identity: string;
     items: ReviewItem[];
@@ -1453,6 +1456,9 @@ function ProposalBody({
       ? loaded.beforeTitle
       : null;
   const fresh = !before.trim();
+  // Instructions and Skills are long: their changed lines, with the rest
+  // folded, read faster than the whole text with words struck through.
+  const lineDiff = loaded.kind !== "knowledge";
   const sectionTitle = fresh
     ? loaded.kind === "knowledge"
       ? "What agents will know"
@@ -1466,13 +1472,22 @@ function ProposalBody({
       <DetailSection
         title={sectionTitle}
         description={
-          fresh
+          fresh || lineDiff
             ? undefined
             : `${renamed ? `Renamed from “${renamed}”. ` : ""}Added text is highlighted and removed text is struck through.`
         }
       >
         {fresh ? (
           read(after)
+        ) : lineDiff ? (
+          <DiffView
+            before={before}
+            after={after}
+            format={markdown ? "markdown" : "text"}
+            size="sm"
+            label={`Changes to ${item.title}`}
+            emptyMessage="The text doesn't change. Only its details do."
+          />
         ) : (
           <DiffView
             before={before}

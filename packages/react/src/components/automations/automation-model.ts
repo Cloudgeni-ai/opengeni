@@ -17,7 +17,6 @@ import type {
 } from "@opengeni/sdk";
 
 import type { OpenGeniMessageKey, OpenGeniText } from "../../messages/runtime";
-import { inSentence } from "../../ui/relative-time";
 import {
   sessionAutomationWait,
   sessionAutomationWaitLabel,
@@ -34,7 +33,7 @@ import {
   validateCadence,
   type CadenceScheduleSpec,
   type CadenceValue,
-} from "../../ui/cadence-picker";
+} from "../../ui/cadence-model";
 import {
   emptyEventTriggersDraft,
   eventTriggersDraftFrom,
@@ -170,7 +169,11 @@ export function automationListensForEvents(task: AutomationState): boolean {
   return task.status === "active" && hasEventTriggers(task) && !isFinishedOnce(task);
 }
 
-/** An agent automation, as opposed to a knowledge source sync. */
+/**
+ * An agent automation. Every current schedule is one; this stays exported for
+ * the public `@opengeni/react/automations` surface and filters out the removed
+ * Knowledge source sync tasks an older server may still list.
+ */
 export function isAgentAutomation(
   task: Pick<ScheduledTask, "action"> & { agentConfig?: { knowledgeSource?: unknown } },
 ): boolean {
@@ -315,6 +318,7 @@ const RUN_ERROR_KEYS: Readonly<Record<string, RunErrorKey>> = {
   scheduled_session_paused: "automations.run.error.chatPaused",
   session_cancelled: "automations.run.error.chatEnded",
   scheduled_target_session_unavailable: "automations.run.error.chatGone",
+  scheduled_agent_unavailable: "automations.run.error.agentUnavailable",
   scheduled_target_execution_changed: "automations.run.error.chatChanged",
   scheduled_workspace_paused: "automations.run.error.workspacePaused",
   scheduled_task_paused_before_claim: "automations.run.error.automationInactive",
@@ -337,6 +341,9 @@ const RUN_ERROR_KEYS: Readonly<Record<string, RunErrorKey>> = {
   monthly_agent_run_limit: "automations.run.error.monthlyRunLimit",
   session_usage_limit: "automations.run.error.usageLimit",
   chain_limit: "automations.run.error.chainLimit",
+  duplicate_agent_run: "automations.run.error.duplicateAgentRun",
+  owner_only_event: "automations.run.error.ownerOnlyEvent",
+  account_denied: "automations.run.error.accountDenied",
 };
 
 /** Older runs recorded an unavailable model as the API's own sentence. */
@@ -418,6 +425,31 @@ export function newAutomationDraft(
     cadence: options.cadence === undefined ? defaultAutomationCadence() : options.cadence,
     events: emptyEventTriggersDraft(),
   };
+}
+
+/**
+ * The change a new event list makes. In a blank new automation, picking the
+ * first event replaces the default schedule the person never touched, so
+ * "when a transcript is ready" doesn't also run every weekday; removing every
+ * event brings it back. Saved, duplicated and template automations keep the
+ * schedule they came with.
+ */
+export function automationEventsPatch<D extends Pick<AutomationDraft, "cadence" | "events">>(
+  draft: D,
+  events: AutomationDraft["events"],
+  initial: D,
+  startsBlank: boolean,
+): Pick<AutomationDraft, "events"> & Partial<Pick<AutomationDraft, "cadence">> {
+  if (!startsBlank || initial.cadence === null) return { events };
+  const before = hasPickedEvent(draft.events);
+  const after = hasPickedEvent(events);
+  if (!before && after && draft.cadence === initial.cadence) return { events, cadence: null };
+  if (before && !after && draft.cadence === null) return { events, cadence: initial.cadence };
+  return { events };
+}
+
+function hasPickedEvent(events: AutomationDraft["events"]): boolean {
+  return events.triggers.some((trigger) => trigger.eventTypes.length > 0);
 }
 
 /** The draft of a saved automation. */
@@ -559,6 +591,26 @@ export function automationUpdateRequest(
 }
 
 /* ----------------------------------------------------------------------------
+   Create with Opengeni.
+   -------------------------------------------------------------------------- */
+
+/**
+ * The first message of a "Create with Opengeni" chat: the person says what
+ * should happen and how often, and the agent finds what the automation needs
+ * and creates it. Setup guidance belongs in the bundled schedules Skill, which
+ * the agent reads when this request is relevant.
+ */
+export function automationAgentOpeningMessage(request: string, timeZone: string): string {
+  return [
+    "Help me create an automation in this workspace.",
+    "",
+    request.trim(),
+    "",
+    `My time zone is ${timeZone}.`,
+  ].join("\n");
+}
+
+/* ----------------------------------------------------------------------------
    What a chat waits for.
    -------------------------------------------------------------------------- */
 
@@ -593,12 +645,11 @@ function listWords(
   }
 }
 
-/** "deploy.finished or deploy.failed from Deploys", "every event from a source you can't see". */
+/** "“Check finished” or “Release published” from GitHub", "every event from a source you can't see". */
 function waitEventWords(t: OpenGeniText, event: SessionAutomationWaitEvent): string {
-  const types = eventTypesLabel(t, event.eventTypes);
   return t("automations.trigger.short", {
-    // "Every event" reads "every event" mid-sentence; event names keep their case.
-    events: event.eventTypes[0]?.endsWith("*") ? inSentence(types, t) : types,
+    // It reads mid-sentence: "Waiting for “Meeting transcript ready” from This workspace".
+    events: eventTypesLabel(t, event.eventTypes, event.source, { quoted: true }),
     source: event.source?.name ?? t("automations.trigger.hiddenSourceInline"),
   });
 }

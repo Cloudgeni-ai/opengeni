@@ -11,6 +11,7 @@ type Finding = { file: string; line?: number; reason: string };
 
 const GENERIC_HOME_NAMES = new Set([
   "app",
+  "bun",
   "me",
   "node",
   "root",
@@ -69,18 +70,18 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
 > = {
   // Upstream affine matrix field names in the generated desktop schema.
   "packages/contracts/src/cua-desktop-tools.gen.json": {
-    bytes: 235_293,
-    sha256: "2e8ac52c0a24ba70713ee5da5dedafa33a0fbaaee4bf43f516ea4c98b9d2e24a",
+    bytes: 245_748,
+    sha256: "ac594a810383d3f5b83f7f4357881c2a72309aaf6e66458ee9c99de98fe70460",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.linux.gen.json": {
-    bytes: 240_708,
-    sha256: "1c6e616e1213731500f719a1ee88671593290f2bfa4d26953a490949e2ac82ad",
+    bytes: 246_549,
+    sha256: "64bb9016da22befeabde45d1df84c6347076165072f8c2773bd2a9e12a92bab0",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {
-    bytes: 248_409,
-    sha256: "6e8f4da503bdd91d8d16b91cb97bd5d14c21249a3bca247debac7271cb9b6157",
+    bytes: 256_161,
+    sha256: "26bc43ab835ae0385791ac538c00e4e19ead1ec84ed0dbfa8cd04dc7215c299d",
     offsets: "all",
   },
   // Lucide's SVG path data for the bot avatar icons; its move-to commands look like labels.
@@ -100,14 +101,14 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "agent/vendor/async-nats/src/lib.rs": {
-    bytes: 61_798,
-    sha256: "d87f015a7be4c3abffa9df0366e59e2b6dfd64c89bee26d2437f50f280f296fe",
+    bytes: 61_891,
+    sha256: "f453d8de7e2dfc7bf479e63c24485a45e489472ed4520e5ff5d52b2f00943572",
     // Only the signed-byte field primitive, not a string or comment.
     offsets: [9_379],
   },
 };
-// Preserve the four published copyright contacts from agentkeepalive, fastq,
-// follow-redirects and isomorphic-ws. Only these personal-mail matches are
+// Preserve the five published copyright contacts from agentkeepalive, fastq,
+// follow-redirects, isomorphic-ws and yaml. Only these personal-mail matches are
 // suppressed, at this exact notices path, UTF-8 size, hash and string offsets.
 // Every other rule still runs; changed license bytes require renewed review.
 const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
@@ -115,9 +116,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 153_257,
-    sha256: "9707320e0eb9229ed6689610215129d10463c91a79e15d8a65ad748265e62870",
-    offsets: [84_593, 101_439, 102_325, 124_221],
+    bytes: 153_969,
+    sha256: "30d9bdbf27f1f06272f2cb8ffe49bfd737c7eecb3ce842b9d442b5b1ea2c5a17",
+    offsets: [84_471, 101_317, 102_203, 124_099, 153_247],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");
@@ -156,6 +157,7 @@ export function auditPublicText(file: string, source: string): Finding[] {
   collectMatches(file, source, PRIVATE_ISSUE_REFERENCE, "private issue reference", findings);
   collectMatches(file, source, INTERNAL_WORK_LABEL, "internal work label", findings);
   const reviewedLabels = reviewedUpstreamLabelOffsets(file, source);
+  const pathData = svgPathDataRanges(file, source);
   collectMatches(
     file,
     source,
@@ -164,6 +166,7 @@ export function auditPublicText(file: string, source: string): Finding[] {
     findings,
     (match) =>
       reviewedLabels === "all" ||
+      insideRanges(pathData, match.index ?? -1) ||
       (match[0] === RUST_SIGNED_BYTE_TYPE && reviewedLabels?.includes(match.index ?? -1) === true),
   );
   collectMatches(file, source, MACHINE_NIX_STORE_PATH, "machine-specific Nix store path", findings);
@@ -486,6 +489,37 @@ function collectMatches(
     if (ignore?.(match)) continue;
     findings.push({ file, line: lineAt(source, match.index ?? 0), reason });
   }
+}
+
+// SVG path data is drawing commands: a move-to command followed by its
+// coordinate can read like a retired label (vendored brand marks are full of them).
+// Only the values of a `.svg` file's `d` and `points` attributes are skipped,
+// and only for that rule; text, titles and every other attribute still run.
+const SVG_PATH_DATA_ATTRIBUTE = /\s(?:d|points)\s*=\s*("[^"]*"|'[^']*')/g;
+// Android vector drawables draw with the same path syntax.
+const ANDROID_PATH_DATA_ATTRIBUTE = /\sandroid:pathData\s*=\s*("[^"]*"|'[^']*')/g;
+
+/** Where an SVG or an Android vector drawable keeps its path coordinates. */
+function svgPathDataRanges(file: string, source: string): Array<[number, number]> {
+  const extension = extname(file).toLowerCase();
+  const attribute =
+    extension === ".svg"
+      ? SVG_PATH_DATA_ATTRIBUTE
+      : extension === ".xml" && /(?:^|\/)res\/drawable[^/]*\//u.test(file)
+        ? ANDROID_PATH_DATA_ATTRIBUTE
+        : null;
+  if (!attribute) return [];
+  const ranges: Array<[number, number]> = [];
+  for (const match of source.matchAll(attribute)) {
+    const value = match[1]!;
+    const start = (match.index ?? 0) + match[0].length - value.length;
+    ranges.push([start, start + value.length]);
+  }
+  return ranges;
+}
+
+function insideRanges(ranges: Array<[number, number]>, index: number): boolean {
+  return ranges.some(([start, end]) => index > start && index < end);
 }
 
 function reviewedUpstreamLabelOffsets(

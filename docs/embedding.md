@@ -103,6 +103,27 @@ Its words come from the `automations.*` keys of the message catalog, so
 `automationWhenSentence` and the rest) are exported for hosts that build their
 own layout.
 
+**Skills in the host.** `SkillsPanel` from `@opengeni/react/skills` is a
+workspace's Skills page: list, view, a folder editor with save and remove,
+version history and restore when the client can read them, and upload of a
+SKILL.md, a folder or a .zip. The host passes its client (or a relay that
+forwards the Skill routes as the person), the scopes it offers and who may
+change them; the server still authorizes every save and removal, so
+`canManage` only decides what the page offers. The page's list and skill view
+use `@opengeni/react/connect.css`, so the host imports it once.
+
+```tsx
+import { SkillsPanel } from "@opengeni/react/skills";
+import "@opengeni/react/connect.css";
+
+<SkillsPanel
+  client={client}
+  workspaceId={workspaceId}
+  scopes={["workspace"]}
+  canManage={() => canManageWorkspace}
+/>;
+```
+
 `NewConversation` exposes the same new-chat flow that `OpenGeniChat` uses.
 For a persistent shell, `useNewConversation`/`NewConversationView` and
 `useSessionConversation`/`SessionConversationView` separate ownership from
@@ -196,6 +217,14 @@ the HTTP API, send the same names as `modelContextTools` next to
 `modelContext` when creating a session; the session proxy forwards them only
 with the browser's own context.
 With the dock off, entries that only open a dock panel hide with it.
+
+`starters` replaces Opengeni's suggestions under the new-chat composer with
+the host's own, such as tasks that fit the app the chat sits in (the Excel
+add-in suggests explaining a sheet or writing a formula). Each one has an
+`id`, a `title`, an optional `description` and `icon`, and the `prompt` it puts
+in the composer for the person to edit and send. An empty list shows none, and
+the `starters` feature still turns them off. The new-chat page's recent chats
+lead with the ones the person opened there most recently.
 
 Links in agent messages to Opengeni objects (files, Sites, editable
 artifacts) open in the dock when it is on, and otherwise open the object's
@@ -308,8 +337,8 @@ control (`sessions:control`) plus one of these:
   custom MCP servers, shared or workspace connections, other people's
   connections, or removing or reconfiguring an integration, and an
   organization can reserve turning integrations on for admins.
-- `connections:write` with `connections:read` and `capabilities:manage` (or an
-  integration that is already on): any account, shared or personal.
+- `connections:write` with `connections:read`: any account, shared or
+  personal, turning the integration on if it is not on yet.
 - `connections:read` alone, when the integration is already on and bound to a
   shared workspace account.
 
@@ -475,12 +504,17 @@ expect the documented dependency slice plus an `AccessGrant`.
 `submitComposerDraftForRequest` lives in
 `packages/core/src/application/composer-submit.ts`; it is the composer-shaped
 application boundary used by both the stock HTTP route and an in-process host.
-It validates/accepts the exact durable draft revision, appends the event,
-creates or steers the turn, rotates the draft, and returns the native
-`SubmitComposerDraftResponse`. An in-process host may provide
+It validates and accepts the submitted content, appends the event, creates or
+steers the turn, clears the draft if it still holds what was sent, and returns
+the native `SubmitComposerDraftResponse`. Send is never refused because the
+saved draft changed: `expectedDraftRevision` (and `expectedNewSessionDraftRevision`
+on create) is the revision the sender last saw, the basis for that clear. The
+draft is cleared when it is still at that revision or holds exactly the sent
+content; otherwise another device saved something newer, which stays and is
+returned as `draft`. A sender that saw no saved draft names revision 0. Retries
+stay idempotent through `clientEventId`. An in-process host may provide
 `additionalResources`; they join the accepted command, idempotency hash, turn,
-and durable session resource set atomically while the saved actor draft remains
-the exact fence. This avoids a trusted draft PUT solely to add host-authorized
+and durable session resource set atomically. This avoids a trusted draft PUT solely to add host-authorized
 repositories or files. Terminal control lives in
 `packages/core/src/application/session-commands.ts` and uses an explicit
 authenticated command context. Scheduled-task validation/sync helpers live in
@@ -546,7 +580,8 @@ workspace's `settings.sessionAgentDefaults`, a scheduled task's
 `agentConfig.agent`, or a parent's configuration) freeze one resolved
 `sessions.agent_config`: `capabilities` (`"all"`, `"none"`, or a starting point
 plus toggles over fourteen capabilities, including `secrets`), `identity`, `renderer`, and the
-instructions alias. Workers gate every tool family and compose a modular prompt
+instructions alias. Workspace defaults contribute capabilities and renderer
+only; their `identity` is deprecated and ignored. Workers gate every tool family and compose a modular prompt
 (identity, base behavior, runtime mechanics, then only the modules of enabled
 capabilities and attached resources) from it; `session.agent` and
 `session.effectiveTools` report the result, and `PUT
@@ -566,6 +601,39 @@ and is recorded as a `session.skills.updated` event with the Skill names. An
 agent can only remove Skills this way. A session Skill shadows a workspace
 Skill with the same name.
 
+Repositories attached to a session can be removed with
+`POST /v1/workspaces/:workspaceId/sessions/:sessionId/resources/remove` (SDK
+`removeSessionResources`) and a body of `{ resources: [{ kind: "repository", uri }] }`.
+The repositories are removed from the session and its child sessions, each
+recording a `session.resources.removed` event. Matching ignores letter case
+and a trailing `.git`. Removing a repository that is not attached is a no-op,
+so a retry completes a partial removal.
+
+When a person approves an agent's `github_repository_attach` call, the
+repository is added to the session and a `session.resources.added` event
+records it (see [An agent asking for a repository](github-app.md#an-agent-asking-for-a-repository)).
+
+Access through Opengeni ends on the next call: the personal Git broker, the
+GitHub tools and every new Git credential mint check the session's current
+repositories each time, including for a running turn, a child or a goal
+continuation. A token already written into a sandbox is not recalled: a
+shared GitHub App token stays valid until it expires (at most an hour). When
+Opengeni's own GitHub App minted a token for that repository alone, the next
+managed-sandbox turn best-effort revokes it; a token supplied by a host
+credential callback is never revoked. A sandbox shared with another session
+that still attaches the repository keeps its folder and credentials.
+
+Each session keeps a record of the removal (`session.removedRepositories`)
+until a person attaches the repository again with a message. Until then an
+agent cannot attach it again (to the chat or to a child it creates), turns
+queued earlier leave it out, and child sessions created later inherit the
+record. An agent acting through `admin_action_call` acts with the person's
+own authority and counts as that person. The next turn in a managed sandbox
+removes the repository folder and credential binding before the agent starts
+and then sets the record's `sandboxCleanupPending` to false; files on a
+Connected Machine are left alone. Check `session.git.read` status first if
+the folder may hold uncommitted or unpushed work.
+
 ### Agent instructions and per-message application context
 
 For sessions without an agent configuration, a host has two system-level instruction scopes, composed as **deployment default
@@ -573,7 +641,7 @@ template → workspace persona → per-session instructions**, with the
 non-bypassable CORE (goal-loop ownership) always
 substituted in. Exact-message application context does not enter this prefix.
 
-- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the white-label persona for _every_ session in a workspace. Use it for stable, tenant-wide branding/behavior. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
+- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the earlier form of workspace instructions: a white-label persona for every session in a workspace while no workspace instructions are active (activating any workspace instruction, including through Agent learning, turns it off for every session). For a persona that must always apply, set a per-session `agent.identity` or use Agents. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
 - **Per-session `instructions`** (`CreateSessionRequest.instructions`) — an optional, per-_session_ refinement layered after the workspace persona. Use it to deliver a **per-agent-type prompt** (reviewer vs. planner vs. fixer) when many personas share one workspace, without minting a workspace per persona. It is org-visible metadata (returned on the session record, exposed like `title`/`goal`), never a timeline event, carries system-level authority, and is capped at 65536 characters.
 - **Per-message `modelContext`** (`CreateSessionRequest.modelContext`,
   `SendMessageInput.modelContext`, and supported realtime inbound entries) —
@@ -589,10 +657,11 @@ substituted in. Exact-message application context does not enter this prefix.
   is created, without restarting the controller when the callback changes. A
   failing or oversized callback omits only that entry's context and does not
   discard or block the provider message.
-- **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. The UUID is identity/correlation only and grants no access.
+- **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. A create answered with a `4xx` keeps neither the session nor its key, so a corrected request may reuse both (for a keyed create, from the release that grants migration 1501's discard). The UUID is identity/correlation only and grants no access.
 
-Use workspace `agentInstructions` for stable tenant-wide behavior and session
-`instructions` for a durable session persona. Use `modelContext` for concise
+Use workspace instructions (or, while none are active, workspace
+`agentInstructions`) for stable tenant-wide behavior and session `agent.identity`
+or `instructions` for a durable session persona. Use `modelContext` for concise
 submit-time route, selection, viewport, or entity context that belongs to the
 user's current message but should not clutter the ordinary chat presentation.
 Do not put secrets in it: authorized full event/audit surfaces may return the
@@ -970,14 +1039,15 @@ from the clone transport URI.
 
 A repository resource may carry `optional: true` to make its materialization
 best effort: when its clone fails (for example the repository is empty, the
-ref no longer exists, or an anonymous remote is unreachable), the clone hook logs a warning, reports the
-mount path in `skippedOptionalRepositories` on the `repository-clone`
-`sandbox.operation.completed` event, and the session continues without it.
-Without the flag a failed clone fails sandbox setup, as before. Opengeni sets
-it only on repositories it attaches on a person's behalf (a Slack task's
-recently used repositories); it grants no access and changes no credential
-routing. An optional clone is bounded to 60 seconds (90 seconds for all
-optional clones of one setup command) when the sandbox has a `timeout` binary,
+ref no longer exists, or an anonymous remote is unreachable), the clone hook
+logs a warning, reports the mount path in `skippedOptionalRepositories` on the
+`repository-clone` `sandbox.operation.completed` event, and the session
+continues without it. Without the flag a failed clone fails sandbox setup, as
+before. Opengeni sets it only on repositories it attaches on a person's behalf
+(a Slack task's repositories from the person's new-chat form); it grants no
+access and changes no credential routing. An optional clone is bounded to 60
+seconds (90 seconds for all optional clones of one setup command) when the
+sandbox has a `timeout` binary,
 so a hung fetch is skipped the same way. Before each turn's strict GitHub App
 allowlist recheck and installation-token mint, the worker also drops, for that
 turn only, an optional GitHub App repository that the workspace allowlist no
@@ -987,6 +1057,23 @@ them as `skippedOptionalRepositories` on a `sandbox.operation.completed` event
 named `optional-repository-access`. This only removes repositories from the
 turn. A repository without the flag keeps the strict checks and still fails
 the turn when its access is gone.
+
+The clone hook runs again on every turn and never deletes a repository folder
+that may hold work. A folder that another user owns (Git reports "dubious
+ownership", for example after `chown -R` on the chat's workspace machine) is
+added to that machine's global `safe.directory` and kept as it is. A folder that
+is not a readable work tree (a corrupt `.git`, or an interrupted clone), or that
+was cloned for a different `expectedCommitSha` than the repository now has, is
+renamed to the sibling `<mount path>.opengeni-recovered-<UTC yyyymmddThhmmssZ>`
+(with a numeric suffix if that name exists) and a fresh clone takes its place. A
+pinned clone records its commit as `opengeni.materializedCommit` in the
+repository's Git config, so the agent's own commits and branches stay in place
+while the pin is unchanged. Folders cloned before that record count while `HEAD`
+is the pin or built on it. The model is told where the moved copy is, and the
+`repository-clone` `sandbox.operation.completed` event
+lists each move in `recoveredRepositories` as `{ path, movedTo }`
+(workspace-relative). Only an empty folder, Opengeni's own temporary clone, or an
+untouched empty-remote stub is removed.
 
 When upgrading existing sessions that omitted `mountPath`, the new default
 materializes the repository at the host-aware location. A host that must retain
@@ -1259,9 +1346,11 @@ fetch remains behind `guardedMcpFetch` and must honor the supplied Undici
 `dispatcher`; it is not a bypass for destination policy.
 
 Private integration targets are denied by default. A self-hosted operator may
-explicitly enable `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` for
-trusted internal MCP/OAuth endpoints; local/test already has the narrow
-loopback escape needed by fixtures. Keep credential resolution outside the
+set `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS` to exact trusted
+hosts, optionally restricted by port; see [private destinations](workspace-integrations.md#trusted-private-network-destinations).
+The older `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` opens all
+private targets and is not needed for this list. Local/test retains its existing
+private-network escape. Keep credential resolution outside the
 pinned final transport so headers are attached only to the exact request URL
 that the broker audience-checks.
 
@@ -1411,6 +1500,13 @@ through `opengeni_host_export.host_export_claim_analytics_sidecars(kind,
 consumer, lease)` in the same transaction as the claim, and `createHostExportPump`
 sinks receive them on each `HostEventExport` / `HostUsageExport`. The fields are
 optional on the wire; rows enqueued before the migration export them as null.
+Migration `1748_turn_failure_analytics_sidecars.sql` adds
+`opengeni_host_export.host_export_claim_failure_sidecars(kind, consumer, lease)`
+on the same pattern: one row per leased cursor with `failure_code`,
+`failure_origin` and `failure_recovery`, non-null only on `turn.failed` rows and
+only when the payload's `code`, `failureOrigin` and `recoveryHint` match their
+fixed formats (see [`goals.md`](goals.md)). Pump sinks already receive these
+fields in the `turn.failed` payload.
 
 
 An embedded host can project Opengeni's bounded durable session events and exact usage facts into

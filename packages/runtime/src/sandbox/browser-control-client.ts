@@ -2,14 +2,18 @@ import {
   ComputerNativeCommand,
   ComputerNativeReceipt,
   ComputerOperationReceipt,
+  parseInteractionFailureReason,
   parseInteractionDriverDiagnostic,
   type InteractionDriverDiagnostic,
+  type InteractionFailureReason,
 } from "@opengeni/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { posix as posixPath } from "node:path";
 import { parseBrowserFrameMetadata, type BrowserFrameMetadata } from "@opengeni/sdk";
+import { z } from "zod";
 import { olderBrowserControllerMessage } from "./browser-controller-compatibility";
 import {
+  BROWSER_ACTION_RECEIPT_FAILURE_REASON_PARAMETER,
   BROWSER_ACTION_RECEIPT_NOTES_PARAMETER,
   BROWSER_ACTION_RECEIPT_NOTES_VERSION,
   BROWSER_ACTION_RECEIPT_TARGETS_PARAMETER,
@@ -31,6 +35,8 @@ import {
   BrowserDiagnosticBatch,
   BrowserDownload,
   BrowserDownloadExportReceipt,
+  BrowserDownloadUploadRequest,
+  BrowserDownloadUploadStatus,
   BrowserRecordingExportReceipt,
   BrowserRecordingExportRequest,
   BrowserRecordingStartRequest,
@@ -67,6 +73,8 @@ import {
   type BrowserDiagnosticBatch as BrowserDiagnosticBatchValue,
   type BrowserDownload as BrowserDownloadValue,
   type BrowserDownloadExportReceipt as BrowserDownloadExportReceiptValue,
+  type BrowserDownloadUploadRequest as BrowserDownloadUploadRequestValue,
+  type BrowserDownloadUploadStatus as BrowserDownloadUploadStatusValue,
   type BrowserRecordingExportReceipt as BrowserRecordingExportReceiptValue,
   type BrowserRecordingExportRequest as BrowserRecordingExportRequestValue,
   type BrowserRecordingSummary as BrowserRecordingSummaryValue,
@@ -125,6 +133,60 @@ const CLIENT_ROOT = "/tmp/opengeni-private/browser-control-client";
 const MANAGED_PLACEMENT_CONTROLLER_WORKDIR = "/workspace";
 const NATIVE_PLACEMENT_CONTROLLER_WORKDIR = "/tmp";
 export const BROWSER_CONTROL_ADMIN_TOKEN_FILE = "/tmp/opengeni-browserd/authority/admin-token";
+
+const nonNegative = z.number().finite().nonnegative();
+const shortText = z.string().max(256);
+
+/** A browser controller's report on its live frame streams (diagnostics). */
+export const BrowserFrameHealth = z.object({
+  browserSessionId: z.string(),
+  controllerGeneration: z.string(),
+  windowParking: z
+    .object({
+      holders: nonNegative,
+      parkedWindows: nonNegative,
+      mayHaveParkedWindows: z.boolean(),
+      renderingSuspended: z.boolean(),
+    })
+    .nullable(),
+  streams: z
+    .array(
+      z.object({
+        targetId: shortText,
+        subscribers: nonNegative,
+        sequence: nonNegative,
+        ageMs: nonNegative,
+        sinceLastFrameMs: nonNegative.nullable(),
+        seeded: z.boolean(),
+        pollerRunning: z.boolean(),
+        pollerEnded: z.enum(["aborted", "replaced", "failed"]).nullable(),
+        capturing: z.boolean(),
+        capturesRunning: nonNegative,
+        framesPaused: z.boolean(),
+        frontTab: z.boolean(),
+        unresponsiveForMs: nonNegative.nullable(),
+        unresponsiveMethod: shortText.nullable(),
+        consecutiveFailures: nonNegative,
+        lastFailure: shortText.nullable(),
+        sinceLastFailureMs: nonNegative.nullable(),
+        emptyCaptures: nonNegative,
+      }),
+    )
+    .max(64),
+  sockets: z
+    .array(
+      z.object({
+        targetId: shortText,
+        ageMs: nonNegative,
+        subscribed: z.boolean(),
+        framesSent: nonNegative,
+        sinceLastSentMs: nonNegative.nullable(),
+        bufferedBytes: nonNegative,
+      }),
+    )
+    .max(64),
+});
+export type BrowserFrameHealthValue = z.infer<typeof BrowserFrameHealth>;
 const COMMAND_OK = "OPENGENI_BROWSER_CONTROL_CLIENT_OK";
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{32,2048}$/u;
 const MAX_REQUEST_TIMEOUT_MS = INTERACTION_ACTION_DEADLINE_MAX_MS;
@@ -132,7 +194,7 @@ const BROWSER_STATE_TRANSFER_TIMEOUT_MS = 20 * 60_000;
 /** Stopping writes the recording's bundle (up to 200 MB) to local disk. */
 const BROWSER_RECORDING_STOP_TIMEOUT_MS = 2 * 60_000;
 /** Slack for the controller to answer after its bounded upload wait. */
-const BROWSER_RECORDING_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
+const BROWSER_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
 const PRIVATE_READ_CHUNK_BYTES = 512 * 1024;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 
@@ -231,6 +293,9 @@ export type BrowserControlFrame = {
   metadata: BrowserFrameMetadata;
   /** Set when a full-page capture could not keep every scrollbar's space. */
   inexactScrollbars?: true;
+  /** CSS px a full-page capture left out inside one of the page's own
+   * scrolling areas (the most of any such area). */
+  hiddenScrolledHeight?: number;
 };
 
 export type BrowserControlScreenshotOptions = {
@@ -326,6 +391,7 @@ export type PlacementComputerSession = PlacementComputerSessionReference & {
 };
 
 export type CreatePlacementComputerSessionInput = PlacementComputerSessionReference & {
+  cursorIdentity?: import("@opengeni/contracts").ComputerCursorIdentity;
   tokenGeneration: number;
   controlToken: string;
   viewToken: string;
@@ -625,11 +691,22 @@ export class BrowserControlRequestError extends Error {
     /** Operator-only context the controller sent beside a driver failure;
      * logged, never shown to callers. */
     readonly diagnostic: InteractionDriverDiagnostic | null = null,
+    /** Operator-only reason the controller sent beside a typed driver
+     * failure (see InteractionFailureReason); for metrics, never shown to
+     * callers. */
+    readonly failureReason: InteractionFailureReason | null = null,
   ) {
     super(error.message);
     this.retryable = error.retryable;
   }
 }
+
+/** A browser action receipt with the operator-only failure reason the
+ * controller returned beside it, if any. The reason is not part of
+ * BrowserActionReceipt: remove it before passing the receipt on. */
+export type BrowserControlActionReceipt = BrowserActionReceiptValue & {
+  failureReason?: InteractionFailureReason;
+};
 
 export class BrowserControlUnsupportedError extends Error {
   readonly name = "BrowserControlUnsupportedError";
@@ -855,7 +932,7 @@ export class BrowserControlClient {
     input: CreatePlacementComputerSessionInput,
   ): Promise<PlacementComputerSession> {
     const reference = parseComputerReference(input);
-    const data = await this.requestJson({
+    const request = {
       method: "POST",
       path: "/v1/computer-sessions",
       token: this.adminToken,
@@ -864,8 +941,27 @@ export class BrowserControlClient {
         tokenGeneration: positiveSafeInteger(input.tokenGeneration, "token generation"),
         controlToken: requireToken(input.controlToken, "computer control token"),
         viewToken: requireToken(input.viewToken, "computer view token"),
+        ...(input.cursorIdentity ? { cursorIdentity: input.cursorIdentity } : {}),
       },
-    });
+    } as const;
+    let data: unknown;
+    try {
+      data = await this.requestJson(request);
+    } catch (error) {
+      // Older agents reject the new field in their request parser, before
+      // creating a session. Only this exact, definite pre-dispatch rejection
+      // permits a metadata-free retry; never replay an uncertain create.
+      if (
+        !input.cursorIdentity ||
+        !(error instanceof BrowserControlRequestError) ||
+        error.status !== 400 ||
+        error.error.code !== "invalid_action" ||
+        error.error.message !== "request contains unknown fields"
+      )
+        throw error;
+      const { cursorIdentity: _identity, ...body } = request.body;
+      data = await this.requestJson({ ...request, body });
+    }
     if (!isRecord(data) || !Array.isArray(data.targets)) {
       throw new BrowserControlProtocolError(
         "interaction controller returned malformed computer session data",
@@ -1980,6 +2076,27 @@ export class BrowserControlSessionClient {
     return data.map((target) => BrowserTarget.parse(target));
   }
 
+  /** How the session's live frame streams are doing, from controllers that
+   * report it (an older controller refuses the route). Diagnostics only:
+   * states, counts and times, never page content. */
+  async frameHealth(): Promise<BrowserFrameHealthValue> {
+    const data = await this.parent.requestForSession({
+      method: "GET",
+      path: this.path("frame-health"),
+      token: this.viewToken,
+    });
+    const health = BrowserFrameHealth.parse(data);
+    if (
+      health.browserSessionId !== this.reference.browserSessionId ||
+      health.controllerGeneration !== this.reference.controllerGeneration
+    ) {
+      throw new BrowserControlProtocolError(
+        "browser controller returned frame health for another session binding",
+      );
+    }
+    return health;
+  }
+
   async listDownloads(): Promise<BrowserDownloadListResponseValue> {
     const data = await this.parent.requestForSession({
       method: "GET",
@@ -2037,6 +2154,38 @@ export class BrowserControlSessionClient {
       throw new BrowserControlProtocolError("browser controller returned another export receipt");
     }
     return receipt;
+  }
+
+  /** Starts or joins a download export with a bounded wait. Null means the
+   * controller predates this route, not that an upload is still running. */
+  async uploadDownload(
+    requestInput: BrowserDownloadUploadRequestValue,
+  ): Promise<BrowserDownloadUploadStatusValue | null> {
+    const request = BrowserDownloadUploadRequest.parse(requestInput);
+    let data: unknown;
+    try {
+      data = await this.parent.requestForSession({
+        method: "POST",
+        path: this.path(`downloads/${request.downloadId}/uploads`),
+        token: this.controlToken,
+        body: request,
+        timeoutMs: request.waitMs + BROWSER_UPLOAD_RESPONSE_MARGIN_MS,
+      });
+    } catch (error) {
+      if (isLegacyRouteMiss(error)) return null;
+      throw error;
+    }
+    const status = BrowserDownloadUploadStatus.parse(data);
+    if (
+      status.downloadId !== request.downloadId ||
+      status.operationId !== request.operationId ||
+      (status.receipt &&
+        (status.receipt.downloadId !== request.downloadId ||
+          status.receipt.operationId !== request.operationId))
+    ) {
+      throw new BrowserControlProtocolError("browser controller returned another export receipt");
+    }
+    return status;
   }
 
   async startRecording(targetId: string): Promise<BrowserRecordingSummaryValue> {
@@ -2120,7 +2269,7 @@ export class BrowserControlSessionClient {
         path: this.path(`recordings/${request.recordingId}/uploads`),
         token: this.controlToken,
         body: request,
-        timeoutMs: request.waitMs + BROWSER_RECORDING_UPLOAD_RESPONSE_MARGIN_MS,
+        timeoutMs: request.waitMs + BROWSER_UPLOAD_RESPONSE_MARGIN_MS,
       });
     } catch (error) {
       if (isLegacyRouteMiss(error)) return null;
@@ -2369,7 +2518,7 @@ export class BrowserControlSessionClient {
   async action(
     command: BrowserActionCommandValue,
     options: BrowserObservationNoticeRequest = {},
-  ): Promise<BrowserActionReceiptValue> {
+  ): Promise<BrowserControlActionReceipt> {
     const parsed = BrowserActionCommand.parse(command);
     if (
       parsed.browserSessionId !== this.reference.browserSessionId ||
@@ -2385,10 +2534,10 @@ export class BrowserControlSessionClient {
         async (timeoutMs) =>
           await this.parent.requestForSession({
             method: "POST",
-            // Controllers that predate resolved targets, notes or notices
-            // ignore these parameters.
+            // Controllers that predate resolved targets, notes, notices or
+            // failure reasons ignore these parameters.
             path: withObservationNotices(
-              `${this.path("actions")}?${BROWSER_ACTION_RECEIPT_TARGETS_PARAMETER}=1&${BROWSER_ACTION_RECEIPT_NOTES_PARAMETER}=${BROWSER_ACTION_RECEIPT_NOTES_VERSION}`,
+              `${this.path("actions")}?${BROWSER_ACTION_RECEIPT_TARGETS_PARAMETER}=1&${BROWSER_ACTION_RECEIPT_NOTES_PARAMETER}=${BROWSER_ACTION_RECEIPT_NOTES_VERSION}&${BROWSER_ACTION_RECEIPT_FAILURE_REASON_PARAMETER}=1`,
               options,
             ),
             token: this.controlToken,
@@ -2419,7 +2568,15 @@ export class BrowserControlSessionClient {
       }
       throw error;
     }
-    return BrowserActionReceipt.parse(data);
+    // The failure reason travels beside the receipt's own fields.
+    let failureReason: InteractionFailureReason | null = null;
+    if (isRecord(data) && "failureReason" in data) {
+      const { failureReason: sent, ...receipt } = data;
+      failureReason = parseInteractionFailureReason(sent);
+      data = receipt;
+    }
+    const receipt = BrowserActionReceipt.parse(data);
+    return failureReason === null ? receipt : { ...receipt, failureReason };
   }
 
   /** API-broker-only file authority path. Signed read URLs are materialized by
@@ -2462,12 +2619,16 @@ export class BrowserControlSessionClient {
     ) {
       throw new BrowserControlProtocolError("passkey sync targets another controller binding");
     }
+    // The owner rides in the query: controllers that predate it parse the
+    // body strictly and ignore unknown query parameters.
+    const { owner, ...body } = parsed;
+    const query = owner ? `backupFlags=1&owner=${encodeURIComponent(owner)}` : "backupFlags=1";
     return BrowserPasskeySyncResponse.parse(
       await this.parent.requestForSession({
         method: "POST",
-        path: this.path("passkeys/sync?backupFlags=1"),
+        path: this.path(`passkeys/sync?${query}`),
         token: this.controlToken,
-        body: parsed,
+        body,
       }),
     );
   }
@@ -2968,7 +3129,16 @@ function browserControlFrame(
     ...(get("x-opengeni-browser-frame-note") === "inexact-scrollbars"
       ? { inexactScrollbars: true as const }
       : {}),
+    ...hiddenScrolledHeightHeader(get("x-opengeni-browser-frame-hidden-scrolled-height")),
   };
+}
+
+/** Ignores an absent or malformed value: the note only adds detail. */
+function hiddenScrolledHeightHeader(value: string | null | undefined): {
+  hiddenScrolledHeight?: number;
+} {
+  if (!value || !/^[1-9][0-9]{0,8}$/.test(value)) return {};
+  return { hiddenScrolledHeight: Number(value) };
 }
 
 function computerControlFrame(
@@ -3178,9 +3348,12 @@ function parseEnvelope(body: string, status: number): unknown {
       throw new BrowserControlRequestError(
         status,
         parsed.data,
-        parsed.data.code === "driver_failed"
+        // A driver failure, or a read that kept failing for an unclassified
+        // reason, carries the driver's error class and frame for logs.
+        parsed.data.code === "driver_failed" || parsed.data.code === "resource_unavailable"
           ? parseInteractionDriverDiagnostic(value.diagnostic)
           : null,
+        parseInteractionFailureReason(value.failureReason),
       );
     }
   }
@@ -4103,7 +4276,7 @@ async function readBytes(
     }
     chunks.push(decoded);
   }
-  return Uint8Array.from(Buffer.concat(chunks));
+  return new Uint8Array(Buffer.concat(chunks));
 }
 
 async function runPrivateReadCommand(

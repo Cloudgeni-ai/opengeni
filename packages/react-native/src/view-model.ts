@@ -1,5 +1,10 @@
 import type { HumanInputAnswer, HumanInputQuestion } from "@opengeni/sdk";
-import type { SessionDisplayStatus } from "@opengeni/react/timeline-model";
+import {
+  sessionStatusItemDisplayStatus,
+  type SessionDisplayStatus,
+} from "@opengeni/react/timeline-model";
+import type { OpenGeniText } from "@opengeni/react/messages";
+import { formatDate, relativeTimeSpan } from "@opengeni/react/time-format";
 import type { ActivityItem, TimelineItem } from "@opengeni/react/session";
 import type { OpenGeniNativeLabels } from "./presentation";
 import { humanInputAnswerLines } from "./timeline/secret-field-model";
@@ -37,6 +42,7 @@ export function nativeSessionStatusTone(
     case "failed":
       return "failed";
     case "cancelled":
+    case "archived":
       return "complete";
     default:
       return "neutral";
@@ -250,31 +256,38 @@ function formatLabel(template: string, values: Readonly<Record<string, string | 
   );
 }
 
+/**
+ * The compact timeline age, on the same rule as every Opengeni relative
+ * label: `relativeNow` under a minute, then minutes, hours and calendar days
+ * up to 6, then the date ("14 Aug", "3 Jan 2027"), in the words of `text`
+ * (English when omitted). Times a little ahead of `now` read `relativeNow`.
+ * `relativeSeconds` is no longer shown.
+ */
 export function formatNativeRelativeTime(
   iso: string,
   labels: Pick<
     OpenGeniNativeLabels,
-    "relativeNow" | "relativeSeconds" | "relativeMinutes" | "relativeHours" | "relativeDays"
+    "relativeNow" | "relativeMinutes" | "relativeHours" | "relativeDays"
   >,
   now: Date = new Date(),
+  text?: OpenGeniText,
 ): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
 
-  const seconds = Math.max(0, Math.floor((now.getTime() - then) / 1_000));
-  if (seconds < 10) return labels.relativeNow;
-  if (seconds < 60) return formatLabel(labels.relativeSeconds, { value: seconds });
-
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return formatLabel(labels.relativeMinutes, { value: minutes });
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return formatLabel(labels.relativeHours, { value: hours });
-
-  const days = Math.floor(hours / 24);
-  if (days < 14) return formatLabel(labels.relativeDays, { value: days });
-  // oxlint-disable-next-line architecture/no-unsafe-date-format -- Timeline age intentionally matches Opengeni's device-local relative-time formatter; this is not an organization-domain date.
-  return new Date(iso).toLocaleDateString();
+  const span = relativeTimeSpan(then.getTime() > now.getTime() ? now : then, { now });
+  switch (span.unit) {
+    case "now":
+      return labels.relativeNow;
+    case "minute":
+      return formatLabel(labels.relativeMinutes, { value: span.count });
+    case "hour":
+      return formatLabel(labels.relativeHours, { value: span.count });
+    case "day":
+      return formatLabel(labels.relativeDays, { value: span.count });
+    case "date":
+      return formatDate(then, { now, text });
+  }
 }
 
 export function nativeTimelineStatusLabel(
@@ -405,7 +418,7 @@ export function timelineAccessibilityLabel(
     case "startup-phase":
       return `${labels.activity}, ${nativeTimelineStatusLabel(item.status, labels)}`;
     case "session-status":
-      return nativeSessionStatusLabel(item.blocked ? "blocked" : item.status, labels);
+      return nativeSessionStatusLabel(sessionStatusItemDisplayStatus(item), labels);
     case "goal":
       return `${nativeGoalActionLabel(item.action, labels)}${item.text ? `: ${item.text}` : ""}`;
     case "notice":
@@ -454,6 +467,8 @@ export function nativeSessionStatusLabel(
       return labels.statusFailed;
     case "cancelled":
       return labels.statusCancelled;
+    case "archived":
+      return labels.statusArchived;
   }
 }
 

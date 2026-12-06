@@ -221,13 +221,24 @@ The API and `OpenGeniClient` expose:
 
 They also expose list/create onboarding proposals below
 `/v1/workspaces/:workspaceId/instruction-policies/onboarding-proposals`. Listing
-requires `workspace:read`; creating an inactive proposal requires
-`workspace:admin`.
+requires `workspace:read`; creating an inactive proposal requires the same
+access as editing (below).
 
 The routes live below
 `/v1/workspaces/:workspaceId/instruction-policies`. List, get, and diff require
-`workspace:read`. Draft creation, legacy import, activation, and rollback require
-`workspace:admin`.
+`workspace:read`. Draft creation, legacy import, activation, and rollback are
+open to everyone who may start chats in the workspace (`sessions:create`), like
+shared Skills and Knowledge: workspace admins, the owner of a Personal workspace,
+and Members. A Member must act as themselves: signed in to the app, or through
+their own chat, connected agent or personal API key within what they allowed
+(those act as the Member). An agent's own token, organization and workspace
+API keys without settings access, services and people from another product
+are refused (`requireWorkspaceContributorGrant` in
+`packages/core/src/access/index.ts`); agents change instructions only through
+agent learning below. Reviewing the agent's proposed instruction changes
+(`/v1/workspaces/:workspaceId/agent-learning/instructions/*`) needs the same
+access. The workspace's learning settings (Off, Review first, Automatic) stay
+with workspace admins and the Personal owner.
 
 The agent-facing `instruction_policy_save` surface is deliberately an edit
 contract rather than a complete-document save. The agent must read the active
@@ -284,28 +295,31 @@ session/turn/attempt/generation and is the only runtime insert path.
 
 ## Runtime composition and precedence
 
-For an exact attempt, the worker combines the account company-profile snapshot,
-policy snapshot, and existing preference-registry descriptor snapshot.
-Automatic model context follows this order after the non-bypassable platform
-CORE:
+For an exact attempt, the worker combines the policy snapshot and the existing
+preference-registry descriptor snapshot. Automatic model context follows this
+order after the non-bypassable platform CORE:
 
-1. organization company profile, when active;
-2. organization preference descriptors;
-3. workspace charter;
-4. workspace global policy;
-5. workspace preference descriptors;
-6. immutable initiating-user preference descriptors;
-7. matching session role policy;
-8. durable session instructions;
-9. selected skills and repository/tool substrate;
-10. bounded retrieved memory/knowledge.
+1. organization preference descriptors;
+2. workspace charter;
+3. workspace global policy;
+4. workspace preference descriptors;
+5. immutable initiating-user preference descriptors;
+6. matching session role policy;
+7. durable session instructions;
+8. selected skills and repository/tool substrate;
+9. bounded retrieved memory/knowledge.
 
 Per-message `modelContext` is outside this authority block. It enters only as ordinary chronological user-role content attached to its accepted message and cannot modify governance or the persistent instruction prefix.
 
-The company profile is the separate account-scoped authority documented in
-[`company-profile.md`](company-profile.md). It does not turn company facts into
-preferences or widen workspace policy authority. When absent, the prior
-policy/preference order and legacy behavior remain byte-for-byte unchanged.
+The organization identity (company profile, [`company-profile.md`](company-profile.md))
+is retired and never rendered. The workspace agent identity
+(`settings.sessionAgentDefaults.identity`) is retired too: new chats take no
+identity from the workspace, and migration 1742 moved each workspace's identity
+text into its global workspace instructions as a new activated revision
+(provenance `legacy_import`, actor
+`service:migration:retire-workspace-agent-identity`). The setting is still
+accepted by the API and ignored. A distinct agent gets its own identity through
+Agents or a session's `agent.identity`.
 
 Preference entries are sanitized descriptors only. Full content remains behind
 the exact attempt's authorized retrieval handle. Documents, imports, Slack
@@ -317,6 +331,65 @@ The complete governance block is deterministic and fails closed above 131,072
 UTF-8 bytes. Evidence includes snapshot IDs/hashes, revision IDs/hashes,
 ordering, role source, descriptor counts, truncation, provenance, and retrieval
 handles without copying private full preference content.
+
+## Personal instructions
+
+Each person has one short instruction text per workspace (Knowledge >
+Instructions > Personal; not shown in a Personal workspace, whose workspace
+instructions are already the person's own). It lives in
+`personal_instruction_revisions` and `personal_instruction_heads`, whose FORCE
+RLS policy also requires `subject_id = current_subject_id()`: only that person
+reads or writes it, and no workspace-wide or admin read can. The HTTP routes
+under `/v1/workspaces/:id/personal-instructions` always act on the caller's own
+subject; none names another person.
+
+The worker reads the text of the person the turn works for (the turn's
+initiating human, which worker chats inherit from the chat that started them;
+the agent's tools resolve the same person) and sends it in its own
+`<opengeni_personal_instructions>` developer item, after the governance item,
+appended before the first turn that sees a new value (an edit, or another
+person starting a turn in a shared chat). The item says the text has the
+authority of that person's own requests and that a workspace rule wins on
+conflict, which the agent then says. Personal text cannot open or close an
+Opengeni context block (`<opengeni_` is escaped). It is bounded by its own
+8,000 characters.
+
+They are preferences, not secrets: in a chat others can open, they can read
+the text there like the rest of the chat's context. When another member starts
+a turn in a shared chat, that member's own personal instructions apply.
+
+The agent changes it with `instruction_policy_get`/`instruction_policy_save`
+and target `"personal"`, under the Instructions learning mode: Automatic
+applies the change and the chat shows an Undo card, Review first saves a
+pending suggestion with Apply and Dismiss (on the card and on the Personal
+tab; a suggestion made against text that changed since is shown as
+superseded), Off saves nothing and is reported as not saved, never turned into
+a Skill. The HTTP write routes need `sessions:create` and refuse agent tokens,
+so agents change the text only through those tools. Undo restores the
+replaced text as a new revision while the change is still current. Existing
+personal preference Skills are not moved; a person can ask the agent to move
+one.
+
+## Running chats keep their prompt
+
+Provider prompt caching keys on the exact bytes a chat already sent, so no
+instruction change rewrites a running chat's system prompt or earlier history:
+
+- governance (policies, learning settings), personal instructions, the Skill
+  index, the filesystem layout and agent-revision instruction edits reach a
+  running chat as developer history items appended before the next turn; the
+  newest item of each kind replaces older ones, and compaction keeps only it;
+- the earlier-settings workspace instructions (and, for a chat that started
+  before its retirement, the workspace agent identity), which the system prompt
+  is built from, are pinned per chat on its first turn
+  (`sessions.prompt_workspace_persona`); an edit made later, or the identity's
+  retirement, reaches the chat as a note in its governance item, and new chats
+  use the new text.
+
+`apps/worker/test/instruction-updates-prefix-postgres.test.ts` proves that the
+system prompt, tools and earlier input stay byte-identical across these
+updates. Turning a learning mode Off still narrows the tool list, a setting
+change rather than an instruction.
 
 ## Agent-authored budgets and style
 
@@ -432,7 +505,7 @@ Canonical implementation: `packages/contracts/src/workspace-instruction-policies
 `packages/db/src/workspace-instruction-policies-schema.ts`,
 `packages/db/src/workspace-instruction-policies.ts`,
 `apps/api/src/routes/workspace-instruction-policies.ts`, and
-`packages/sdk/src/workspace-instruction-policies.ts`, with the bounded admin
+`packages/sdk/src/workspace-instruction-policies.ts`, with the bounded
 composer in `apps/web/src/routes/workspace-state.tsx`, plus runtime composition in
 `packages/runtime/src/workspace-governance.ts` and
 `apps/worker/src/activities/agent-turn/governance-model.ts`.

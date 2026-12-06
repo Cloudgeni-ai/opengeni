@@ -93,13 +93,7 @@ async function organization(): Promise<Org> {
     name: "Core Codex consumers fixture",
   });
   const accountId = access.workspaceGrants[0]!.accountId;
-  // Migration 0680 seeds every organization enabled on the shared core. These
-  // dormant-gate fixtures start from the pre-cutover world (no Codex row) and
-  // enable or disable the gate explicitly.
-  await shared!.admin`
-    delete from subscription_provider_cutovers
-    where account_id = ${accountId}::uuid and provider = 'codex'`;
-  // ...and its seeded organization settings row, which the fixture writes itself.
+  // The seeded organization settings row, which the fixture writes itself.
   await shared!.admin`
     delete from subscription_settings
     where account_id = ${accountId}::uuid and workspace_id is null`;
@@ -133,13 +127,6 @@ async function organization(): Promise<Org> {
     personalWorkspaceId: membership!.personal_workspace_id,
     sharedWorkspaceId: sharedWorkspace!.id,
   };
-}
-
-async function setCutover(accountId: string, enabled: boolean): Promise<void> {
-  await shared!.admin`
-    insert into subscription_provider_cutovers (account_id, provider, enabled)
-    values (${accountId}::uuid, 'codex', ${enabled})
-    on conflict (account_id, provider) do update set enabled = excluded.enabled`;
 }
 
 async function sharedConnection(
@@ -395,6 +382,14 @@ const rotate = async () => ({
   idToken: "id-rotated",
 });
 
+/** An id_token whose claims report `planType` (unsigned: only its payload is read). */
+function idTokenWithPlan(planType: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_plan_type: planType } }),
+  ).toString("base64url");
+  return `header.${payload}.signature`;
+}
+
 describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () => {
   test("runs as the non-superuser, non-bypass application role", async () => {
     const [role] = await rawRows<{ currentUser: string; superuser: boolean; bypassRls: boolean }>(
@@ -408,7 +403,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("image operations lease the turn's connection per call, never the chat lease, fenced on generation", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-image");
     const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
     await placeChat(turn, connectionId);
@@ -531,31 +525,10 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
     expect(await releaseSubscriptionCoreCodexOperationLease(client!.db, scope, first)).toBe(true);
     expect(await releaseSubscriptionCoreCodexOperationLease(client!.db, scope, second)).toBe(true);
     expect(await operationLeases(connectionId)).toEqual([]);
-
-    // Switch-off fails closed mid-operation: a live lease reads nothing.
-    const third = ref(connectionId, {
-      attemptId: turn.attemptId,
-      generation: turn.executionGeneration,
-    });
-    expect((await acquireSubscriptionCoreCodexOperationLease(client!.db, scope, third)).kind).toBe(
-      "acquired",
-    );
-    await setCutover(org.accountId, false);
-    expect(
-      await loadSubscriptionCoreCodexConnectionCredential(
-        client!.db,
-        settings,
-        scope,
-        connectionId,
-        third,
-      ),
-    ).toEqual({ kind: "not_visible" });
-    expect(await renewSubscriptionCoreCodexOperationLease(client!.db, scope, third)).toBeNull();
   });
 
   test("personal connections serve only the owner's private turn under its frozen v2 authority", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const personal = await personalConnection(org, "ops-personal");
     const authorized = await runningTurn(org, {
       workspaceId: org.personalWorkspaceId,
@@ -606,7 +579,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
         {},
         lease,
       ),
-    ).toEqual({ applied: false, recovered: false });
+    ).toEqual({ applied: false, recovered: false, notApplied: "credential_changed" });
     expect(
       (
         await shared!
@@ -628,7 +601,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
         {},
         lease,
       ),
-    ).toEqual({ applied: false, recovered: false });
+    ).toEqual({ applied: false, recovered: false, notApplied: "not_visible" });
     expect(
       (
         await shared!
@@ -699,8 +672,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
   test("sessionless transcription uses only shared capacity in its workspace scope, isolated by organization and workspace", async () => {
     const org = await organization();
     const other = await organization();
-    await setCutover(org.accountId, true);
-    await setCutover(other.accountId, true);
     const organizationScoped = await sharedConnection(org, "ops-org", { fedramp: true });
     const assignedHere = await sharedConnection(org, "ops-here", {
       scope: "workspaces",
@@ -834,7 +805,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("under the automatic source, operations use the organization pool when the workspace pool cannot serve, as chat does", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const organizationScoped = await sharedConnection(org, "ops-auto-org");
     // The workspace's own pool holds one paused account, so the automatic
     // source resolves to the workspace pool while chat still admits both.
@@ -855,7 +825,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("a sessionless completion holds its own lease and reserves each request in workspace scope", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-completion");
     const scope = workspaceScope(org);
     const lease = ref(connectionId, { operationKind: "completion" });
@@ -887,10 +856,68 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
     expect(await releaseSubscriptionCoreCodexOperationLease(client!.db, scope, lease)).toBe(true);
   });
 
+  test("a refresh outside a chat turn records the plan the new token reports, and a changed plan clears model cooldowns", async () => {
+    const org = await organization();
+    // Recorded as pro; the provider now reports another plan.
+    const connectionId = await sharedConnection(org, "ops-plan");
+    await shared!.admin`
+      insert into subscription_connection_quota (
+        account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
+      ) values (
+        ${org.accountId}::uuid, ${connectionId}::uuid,
+        ${shared!.admin.json({ modelCooldowns: { [MODEL]: { until: Date.now() + 86_400_000 } } })}::jsonb,
+        1, 1, now()
+      )`;
+    const stored = async () =>
+      (
+        await shared!.admin<{ plan_type: string | null; generation: number; cooldowns: unknown }[]>`
+          select connection.plan_type, connection.refresh_generation::int as generation,
+            quota.quota->'modelCooldowns' as cooldowns
+          from subscription_connections connection
+          join subscription_connection_quota quota on quota.connection_id = connection.id
+          where connection.id = ${connectionId}::uuid`
+      )[0];
+    const rotateTo = (label: string, idToken: string) => ({
+      refresh: async () => ({
+        accessToken: `access-${label}`,
+        refreshToken: `refresh-${label}`,
+        idToken,
+      }),
+    });
+    const scope = workspaceScope(org);
+
+    expect(
+      await refreshSubscriptionCoreCodexConnectionCredential(
+        client!.db,
+        settings,
+        scope,
+        connectionId,
+        null,
+        1,
+        rotateTo("free", idTokenWithPlan("free")),
+      ),
+    ).toEqual({ kind: "refreshed", accessToken: "access-free", refreshGeneration: 2 });
+    expect(await stored()).toEqual({ plan_type: "free", generation: 2, cooldowns: {} });
+
+    // A token that reports no plan keeps the recorded one.
+    expect(
+      await refreshSubscriptionCoreCodexConnectionCredential(
+        client!.db,
+        settings,
+        scope,
+        connectionId,
+        null,
+        2,
+        rotateTo("no-plan", "id-without-claims"),
+      ),
+    ).toEqual({ kind: "refreshed", accessToken: "access-no-plan", refreshGeneration: 3 });
+    expect(await stored()).toEqual({ plan_type: "free", generation: 3, cooldowns: {} });
+  });
+
   // No refresher at all (an API key), or a refresher the credential's format
   // does not use (a setup token next to renewable OAuth credentials).
   test.each(["no refresher", "format does not renew"] as const)(
-    "a connection credential that never renews is marked needs-relogin, only under an enabled cutover (%s)",
+    "a connection credential that never renews is marked needs-relogin (%s)",
     async (shape) => {
       const org = await organization();
       const connectionId = await sharedConnection(
@@ -930,21 +957,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
           await shared!.admin<{ status: string; last_error: string | null }[]>`
           select status, last_error from subscription_connections where id = ${connectionId}::uuid`
         )[0];
-      // Without an enabled cutover nothing is written.
-      expect(
-        (
-          await operations.refreshSubscriptionCoreConnectionCredential(
-            client!.db,
-            settings,
-            scope,
-            connectionId,
-            null,
-            1,
-          )
-        ).kind,
-      ).toBe("refused");
-      expect(await statusOf()).toEqual({ status: "active", last_error: null });
-      await setCutover(org.accountId, true);
       const message = codex.adapter.reloginText("");
       expect(
         await operations.refreshSubscriptionCoreConnectionCredential(
@@ -973,7 +985,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("realtime leases are session-bound: owner context for owned sessions, shared-only for ownerless ones", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-realtime");
     const owned = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
     const ownedScope: SubscriptionCoreCodexOperationScope = {
@@ -1053,8 +1064,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
   test("usage observations are fenced on the refresh generation and isolated by organization", async () => {
     const org = await organization();
     const other = await organization();
-    await setCutover(org.accountId, true);
-    await setCutover(other.accountId, true);
     const connectionId = await sharedConnection(org, "ops-usage");
     const observation = (generation: number, percent: number) => ({
       windows: [{ id: "primary", usedPercent: percent, resetsAt: null, status: "ok" as const }],
@@ -1082,7 +1091,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
         connectionId,
         observation(0, 99),
       ),
-    ).toEqual({ applied: false, recovered: false });
+    ).toEqual({ applied: false, recovered: false, notApplied: "credential_changed" });
     expect(
       await recordSubscriptionCoreCodexUsageObservation(
         client!.db,
@@ -1090,7 +1099,7 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
         connectionId,
         observation(1, 99),
       ),
-    ).toEqual({ applied: false, recovered: false });
+    ).toEqual({ applied: false, recovered: false, notApplied: "not_visible" });
     const [quota] = await shared!.admin<{ used: number }[]>`
       select (quota->'windows'->0->>'usedPercent')::int as used
       from subscription_connection_quota where connection_id = ${connectionId}::uuid`;
@@ -1099,7 +1108,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("a /wham/usage reading is recorded as a complete usage reading: it ends a refusal's window and reports recovery only once nothing is exhausted", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-usage-complete");
     const [connection] = await shared!.admin<{ generation: number }[]>`
       select refresh_generation::int as generation from subscription_connections
@@ -1192,7 +1200,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("compaction turns copy the accepted v2 authority; core usage facts carry the connection", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-compaction");
     const turn = await runningTurn(org, {
       workspaceId: org.personalWorkspaceId,
@@ -1253,7 +1260,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
   });
   test("an image operation needs its turn's running attempt, generation and live chat lease", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-liveness");
     const operation = async (
       turn: TurnFixture,
@@ -1327,7 +1333,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("a connection not readable in this workspace reports no data, not an error", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const people = await peopleConnection(org, "ops-usage-people");
     const personal = await personalConnection(org, "ops-usage-personal");
     for (const connectionId of [people, personal]) {
@@ -1347,7 +1352,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
   test("the connection target helper is owner-only", async () => {
     const org = await organization();
-    await setCutover(org.accountId, true);
     const connectionId = await sharedConnection(org, "ops-helper");
     const direct = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
       rawRows(
@@ -1399,7 +1403,6 @@ describe.skipIf(!realDb)("Codex operations on the shared core (M3 PR 2c)", () =>
 
 async function personalRevocationCase(): Promise<void> {
   const org = await organization();
-  await setCutover(org.accountId, true);
   const personal = await personalConnection(org, "ops-revocation");
   const turn = await runningTurn(org, {
     workspaceId: org.personalWorkspaceId,

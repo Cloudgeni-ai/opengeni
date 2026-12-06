@@ -1,13 +1,23 @@
 import { integrationAvailable, requireIntegrationAvailable } from "./teams-rollout";
-import { GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE } from "@opengeni/contracts/google-drive-native-retirement";
-import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
+import {
+  readOrganizationIntegrationPolicyForServing,
+  withOrganizationIntegrationAcquisition,
+} from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import {
+  oauthCallbackBrowserAccepted,
+  oauthCallbackNeedsSignIn,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
   integrationDefinitionProviderDomain,
   integrationDefinitionById,
+  CORE_INTEGRATION_DEFINITIONS,
   type IntegrationDefinition,
 } from "@opengeni/capabilities";
 import {
@@ -21,6 +31,8 @@ import {
   OAuthStartResponse,
   type ApiIntegrationOAuthStartRequest,
   type ConnectionOwnership,
+  type OrganizationIntegrationPolicy,
+  oauthSignInToFinishPath,
 } from "@opengeni/contracts";
 import {
   integrationKeyForConnectProvider,
@@ -37,6 +49,7 @@ import {
   persistProviderOAuthConnection,
   getConnectAttempt,
   finishConnectOperation,
+  isConnectionAccountIdentityConflict,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import {
@@ -51,6 +64,15 @@ import {
   microsoftAdminConsentUrl,
   microsoftAuthorizationNotGranted,
 } from "./microsoft-admin-consent";
+import type { ConnectAttempt } from "@opengeni/contracts/connect";
+import {
+  curatedConnectFinishEligible,
+  curatedConnectFinishPermissions,
+  installCuratedConnectTools,
+  resolveCuratedConnectTools,
+  retryUnfinishedCuratedSetup,
+  type CuratedConnectFinishPermission,
+} from "./curated-connect-finish";
 
 import {
   assertConnectionOwnershipAllowedForPrincipal,
@@ -87,6 +109,9 @@ type ProviderOAuthState = {
   subjectId: string;
   ownership: ConnectionOwnership;
   personalOwnerVerified: boolean;
+  /** Absent only on states minted before browser binding. */
+  browserProof?: OAuthStateBrowserBinding["browserProof"];
+  browserBinding?: string;
   definitionId: string;
   definitionFingerprint: string;
   providerDomain: string;
@@ -98,6 +123,8 @@ type ProviderOAuthState = {
   connectionId?: string;
   connectionVersion?: number;
   expectedProviderPrincipalId?: string;
+  /** What the person who started setup may do to finish it here (see curated-connect-finish). */
+  finishPermissions?: CuratedConnectFinishPermission[];
   nonce: string;
   iat: number;
 };
@@ -120,6 +147,7 @@ type ProviderOAuthFailureReason =
   | "state_invalid"
   | "state_expired"
   | "state_replayed"
+  | "browser_mismatch"
   | "provider_denied"
   | "missing_code"
   | "client_unavailable"
@@ -151,8 +179,16 @@ export async function startApiIntegrationProviderOAuth(
      * route from the live authenticated principal, never inferred here.
      */
     personalOwnershipAllowed: boolean;
+    /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+    browserBinding: OAuthStateBrowserBinding;
     externalContinuation?: ExternalActorContinuation;
     connectAttemptId?: string;
+    /**
+     * The starting request's own permissions that let its callback finish a
+     * built-in integration's setup. Signed into the state, since the callback
+     * has no request of its own; it still re-checks the owner's live authority.
+     */
+    finishPermissions?: CuratedConnectFinishPermission[];
     requestUrl: string;
     payload: ApiIntegrationOAuthStartRequest;
   },
@@ -221,6 +257,7 @@ export async function startApiIntegrationProviderOAuth(
     // principal of its own and enforces exactly this decision.
     ...connectOwnerStateFields(input, input.personalOwnershipAllowed),
     ownership,
+    ...input.browserBinding,
     definitionId: definition.id,
     definitionFingerprint: providerDefinitionFingerprint(definition),
     providerDomain,
@@ -230,6 +267,9 @@ export async function startApiIntegrationProviderOAuth(
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
     returnPath,
     ...(input.connectAttemptId ? { connectAttemptId: input.connectAttemptId } : {}),
+    ...(input.connectAttemptId && input.finishPermissions?.length
+      ? { finishPermissions: [...input.finishPermissions] }
+      : {}),
     ...(input.externalContinuation
       ? {
           encryptedExternalContinuation: encryptEnvironmentValue(
@@ -277,6 +317,8 @@ export async function completeApiIntegrationProviderOAuth(
     state?: string | undefined;
     error?: string | undefined;
     errorDescription?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
@@ -285,8 +327,19 @@ export async function completeApiIntegrationProviderOAuth(
   let state: ProviderOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let connectOperation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  // A built-in integration's setup finishes here, not in the app that started it.
+  let curatedAttempt: ConnectAttempt | null = null;
   try {
     state = readProviderOAuthState(input.state, deps.settings);
+    // Before any attempt is claimed or nonce consumed: a consent finished in
+    // someone else's browser leaves the starter's attempt untouched (CASA 3.2.2).
+    if (!oauthCallbackBrowserAccepted(state, input.browser)) {
+      // Started in the app and returned to a browser signed in to no one: the
+      // browser signs in and this callback runs again, as that person.
+      if (input.code && !input.error && oauthCallbackNeedsSignIn(state, input.browser))
+        return { redirectTo: `${returnBaseUrl}${oauthSignInToFinishPath(input.requestUrl)}` };
+      throw new ProviderOAuthCallbackError("browser_mismatch");
+    }
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (
@@ -295,6 +348,7 @@ export async function completeApiIntegrationProviderOAuth(
       )
         throw new ProviderOAuthCallbackError("state_invalid");
       exactReturnUrl = stored.returnUrl;
+      if (curatedConnectFinishEligible(stored.attempt)) curatedAttempt = stored.attempt;
       connectOperation = {
         attemptId: state.connectAttemptId,
         operationId: `oauth:${state.nonce}`,
@@ -327,7 +381,7 @@ export async function completeApiIntegrationProviderOAuth(
     if (!consumed) throw new ProviderOAuthCallbackError("state_replayed");
     if (connectOperation && (input.error || !input.code)) {
       const denial = input.error
-        ? microsoftDenial(deps.settings, state, apiBaseUrl, input.error, input.errorDescription)
+        ? await microsoftDenial(deps, state, apiBaseUrl, input.error, input.errorDescription)
         : null;
       await finishConnectOperation(deps.db, state, {
         ...connectOperation,
@@ -377,6 +431,13 @@ export async function completeApiIntegrationProviderOAuth(
     ) {
       throw new ProviderOAuthCallbackError("client_unavailable");
     }
+    // Read a built-in integration's reviewed tools while the code is
+    // exchanged (they need no token), never inside the commit below.
+    const finishPermissions = state.finishPermissions ?? [];
+    const reviewedTools =
+      connectOperation && curatedAttempt && finishPermissions.length > 0
+        ? resolveCuratedConnectTools(deps, state, definition.id)
+        : Promise.resolve(null);
     const key = requireEnvironmentEncryption(deps.settings);
     const verifier = decryptEnvironmentValue(key, state.encryptedPkceVerifier);
     const redirectUri = `${apiBaseUrl}${providerOAuthCallbackPath(definition)}`;
@@ -491,20 +552,36 @@ export async function completeApiIntegrationProviderOAuth(
           }
         : {}),
     };
+    // Another live row already holds this account: a conflict, not a crash.
     const persist = (database: import("@opengeni/db").Database) =>
-      persistProviderOAuthConnection(database, persistenceInput);
+      persistProviderOAuthConnection(database, persistenceInput).catch((error: unknown) => {
+        if (isConnectionAccountIdentityConflict(error))
+          throw new ProviderOAuthCallbackError("connection_conflict");
+        throw error;
+      });
     if (connectOperation) {
-      await finishOAuthAcquisition(
+      // Null (unreadable in time) saves the account and finishes it later.
+      const owner = state;
+      const tools = await reviewedTools;
+      let origin: ExternalActorContinuation | null = null;
+      const settled = await finishOAuthAcquisition(
         deps.db,
         state,
         {
           ...connectOperation,
-          authorize: (tx, _attempt, origin) =>
-            requireConnectOwnerAuthority(tx, state!, callbackPermission(state!), origin),
+          authorize: (tx, _attempt, attemptOrigin) => {
+            origin = attemptOrigin;
+            return requireConnectOwnerAuthority(
+              tx,
+              owner,
+              callbackPermission(owner),
+              attemptOrigin,
+            );
+          },
           commit: async (tx, current) => {
             const connection = await persist(tx);
             if (!connection) throw new ProviderOAuthCallbackError("connection_conflict");
-            return {
+            const connected: ConnectAttempt = {
               ...current,
               revision: current.revision + 1,
               state: "connected_but_incomplete",
@@ -518,10 +595,51 @@ export async function completeApiIntegrationProviderOAuth(
                 status: "connected",
               },
             };
+            const installed =
+              tools &&
+              curatedConnectFinishEligible(current) &&
+              (await installCuratedConnectTools(tx, {
+                settings: deps.settings,
+                owner,
+                origin,
+                finishPermissions,
+                attempt: connected,
+                connectionId: connection.id,
+                resolved: tools,
+              }));
+            return installed
+              ? {
+                  ...connected,
+                  state: "complete",
+                  integrationInstalled: true,
+                  error: undefined,
+                }
+              : connected;
           },
         },
         definition.id,
       );
+      // The tools could not be read in time: keep trying here, so setup
+      // still finishes with nobody waiting in the app.
+      if (
+        curatedAttempt &&
+        finishPermissions.length > 0 &&
+        !tools &&
+        settled.state === "connected_but_incomplete"
+      )
+        retryUnfinishedCuratedSetup(deps, {
+          owner: {
+            accountId: owner.accountId,
+            workspaceId: owner.workspaceId,
+            subjectId: owner.subjectId,
+            personalOwnerVerified: owner.personalOwnerVerified,
+            ...(owner.externalContinuation
+              ? { externalContinuation: owner.externalContinuation }
+              : {}),
+          },
+          attemptId: settled.id,
+          finishPermissions,
+        });
       return { redirectTo: exactReturnUrl!, exactReturn: true };
     }
     const connection = await withOrganizationIntegrationAcquisition(
@@ -544,7 +662,11 @@ export async function completeApiIntegrationProviderOAuth(
     const reason = providerOAuthFailureReason(error);
     // An unreadable state carries no return path; an authentic but aged one
     // still names its workspace and is reported as expired.
-    const failure = state ? null : oauthStateFailureReturn(deps.settings, input.state);
+    const failure = state
+      ? null
+      : oauthStateFailureReturn(deps.settings, input.state, {
+          providerError: input.error,
+        });
     return {
       redirectTo: providerOAuthReturnUrl(
         returnBaseUrl,
@@ -586,8 +708,9 @@ function providerClientForDefinition(
   settings: Settings,
   definition: IntegrationDefinition,
 ): ProviderOAuthClient {
+  // Google Drive connects through its MCP connection, never provider OAuth.
   if (definition.id === "google-drive")
-    throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
+    throw new HTTPException(410, { message: "Google Drive connects through its MCP connection." });
   const configured = parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson);
   const candidates = providerClientKeys(definition);
   let entry: IntegrationOAuthClientConfig | undefined;
@@ -625,31 +748,91 @@ export function isApiIntegrationProviderOAuthState(
   }
 }
 
-/** Microsoft denial with an administrator approval link, or null for other providers. */
-function microsoftDenial(
+function configuredClientId(settings: Settings, definition: IntegrationDefinition): string | null {
+  try {
+    return providerClientForDefinition(settings, definition).clientId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The link an organization's administrator opens once to approve every
+ * Microsoft service this workspace offers through the same app (Outlook Mail
+ * and Calendar together), so a person adding another later needs no second
+ * approval. Offered means what the workspace's Connect catalog lists: rolled
+ * out to the workspace, signed in through the same app and callback, and
+ * allowed by the organization's integration policy. The requested service is
+ * always included. Services the workspace does not offer are left out, so IT is
+ * not asked for OneDrive or SharePoint access to approve mail. Null for other
+ * providers or without a configured client.
+ */
+export function microsoftOrganizationApprovalUrl(
   settings: Settings,
+  offer: { workspaceId: string; policy: OrganizationIntegrationPolicy },
+  definition: IntegrationDefinition,
+  apiBaseUrl: string,
+): string | null {
+  if (definition.provider.id !== "microsoft") return null;
+  const clientId = configuredClientId(settings, definition);
+  if (!clientId) return null;
+  const redirectPath = providerOAuthCallbackPath(definition);
+  const allowed = (definitionId: string) =>
+    offer.policy.mode === "unrestricted" ||
+    offer.policy.allowedIntegrationKeys.includes(
+      integrationKeyForConnectProvider(definitionId) ?? "",
+    );
+  return microsoftAdminConsentUrl({
+    clientId,
+    redirectUri: `${apiBaseUrl}${redirectPath}`,
+    definitions: CORE_INTEGRATION_DEFINITIONS.filter(
+      (other) =>
+        other.id === definition.id ||
+        (other.provider.id === "microsoft" &&
+          providerOAuthCallbackPath(other) === redirectPath &&
+          integrationAvailable(settings, offer.workspaceId, other.id) &&
+          allowed(other.id) &&
+          configuredClientId(settings, other) === clientId),
+    ),
+  });
+}
+
+/**
+ * `microsoftOrganizationApprovalUrl` for a workspace, reading its
+ * organization's current integration policy. Reads nothing for other providers.
+ */
+export async function microsoftOrganizationApprovalUrlForWorkspace(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
+  scope: { accountId: string; workspaceId: string },
+  definition: IntegrationDefinition,
+  apiBaseUrl: string,
+): Promise<string | null> {
+  if (definition.provider.id !== "microsoft") return null;
+  const policy = await readOrganizationIntegrationPolicyForServing(deps.db, {
+    accountId: scope.accountId,
+  });
+  return microsoftOrganizationApprovalUrl(
+    deps.settings,
+    { workspaceId: scope.workspaceId, policy },
+    definition,
+    apiBaseUrl,
+  );
+}
+
+/** Microsoft denial with an administrator approval link, or null for other providers. */
+async function microsoftDenial(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
   state: ProviderOAuthState,
   apiBaseUrl: string,
   error: string,
   description: string | undefined,
-): ReturnType<typeof microsoftAuthorizationNotGranted> | null {
+): Promise<ReturnType<typeof microsoftAuthorizationNotGranted> | null> {
   const definition = integrationDefinitionById(state.definitionId);
-  if (!definition || definition.provider.id !== "microsoft") return null;
-  let clientId: string;
-  try {
-    clientId = providerClientForDefinition(settings, definition).clientId;
-  } catch {
-    return null;
-  }
-  return microsoftAuthorizationNotGranted({
-    error,
-    description,
-    adminConsentUrl: microsoftAdminConsentUrl({
-      clientId,
-      redirectUri: `${apiBaseUrl}${providerOAuthCallbackPath(definition)}`,
-      definition,
-    }),
-  });
+  const adminConsentUrl = definition
+    ? await microsoftOrganizationApprovalUrlForWorkspace(deps, state, definition, apiBaseUrl)
+    : null;
+  if (!adminConsentUrl) return null;
+  return microsoftAuthorizationNotGranted({ error, description, adminConsentUrl });
 }
 
 function providerOAuthCallbackPath(definition: IntegrationDefinition): string {
@@ -752,6 +935,7 @@ function readProviderOAuthState(raw: string | undefined, settings: Settings): Pr
     subjectId: requiredStateString(payload.subjectId),
     ownership,
     personalOwnerVerified: personalOwnerVerifiedInState(payload),
+    ...oauthStateBrowserBinding(payload),
     definitionId: requiredStateString(payload.definitionId),
     definitionFingerprint: requiredStateString(payload.definitionFingerprint),
     providerDomain: requiredStateString(payload.providerDomain),
@@ -763,6 +947,9 @@ function readProviderOAuthState(raw: string | undefined, settings: Settings): Pr
     ...(connectionId ? { connectionId, connectionVersion: connectionVersion! } : {}),
     ...(optionalString(payload.expectedProviderPrincipalId)
       ? { expectedProviderPrincipalId: optionalString(payload.expectedProviderPrincipalId)! }
+      : {}),
+    ...(Array.isArray(payload.finishPermissions)
+      ? { finishPermissions: curatedConnectFinishPermissions(payload.finishPermissions) }
       : {}),
     nonce: requiredStateString(payload.nonce),
     iat,

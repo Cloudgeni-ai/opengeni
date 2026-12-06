@@ -21,6 +21,7 @@
 // `createEditor` for text when `exec` is absent.
 
 import { createHash } from "node:crypto";
+import { gitCommandCapture } from "./git-command-capture";
 import { confinedFileReadCommand, parseConfinedFileRead } from "./confined-file-read";
 import { constants as zlibConstants, createGunzip } from "node:zlib";
 import type {
@@ -275,6 +276,14 @@ export type WorkspaceFileDigest = {
   sha256: string;
 };
 
+/** How a file operation resolves its path. `workspace` (the default) keeps the
+ * service's own path scope. `shell` resolves a path the way the session's shell
+ * does, absolute as given and relative from the workspace root, and reaches it
+ * with the shell's own access, so any file that shell can read is readable.
+ * Only a caller that can run that shell asks for it. */
+export type SandboxFilePathScope = "workspace" | "shell";
+export type SandboxFilePathOptions = { pathScope?: SandboxFilePathScope };
+
 /** Upload one exact workspace file to a signed PUT URL from the box itself, so
  * its bytes never cross the control plane. The file must still have `sizeBytes`
  * and `sha256` before and after the upload. */
@@ -330,6 +339,9 @@ export class ChannelAValidationError extends Error {
     this.name = "ChannelAValidationError";
   }
 }
+/** The requested path itself is a symbolic link, which the confined file API
+ * refuses because it cannot prove the target stays inside the workspace. */
+export class ChannelASymlinkPathError extends ChannelAValidationError {}
 /** A structurally valid Channel-A request could not be completed because the
  * sandbox/provider control plane was temporarily unavailable. Callers may retry
  * this class; it must never be presented as a bad user path. */
@@ -392,6 +404,8 @@ export type SandboxChannelAServiceOptions = {
   session: ChannelASession;
   /** Worker lifecycle registration/cancellation, without model background adoption. */
   commandRunner?: SynchronousCommandRunner;
+  /** Stop admitting new Git reads; already-started reads retain collection/cleanup ownership. */
+  signal?: AbortSignal;
   // Canonical filesystem root advertised by the selected target. Relative paths
   // resolve beneath it; already-canonical absolute paths stay byte-for-byte paths
   // after validation against the operation's path scope.
@@ -743,6 +757,32 @@ async function settleConcurrentReads<const T extends readonly unknown[]>(reads: 
   return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as unknown as T;
 }
 
+/** Large Git captures fall back to individual files. Admit those reads lazily:
+ * eager Promise construction dispatches one physical command per file before
+ * any cancellation or failure can be observed. Preserve every file and its
+ * ordering, but join dispatched reads and stop admitting work after failure. */
+async function readGitFiles<T, R>(
+  files: readonly T[],
+  read: (file: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(files.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < files.length) {
+      const index = next++;
+      try {
+        results[index] = await read(files[index]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await settleConcurrentReads(Array.from({ length: Math.min(4, files.length) }, worker));
+  return results;
+}
+
 function isNonReplayableCommandFault(error: unknown): boolean {
   return (
     error instanceof SynchronousCommandOutcomeUnknownError ||
@@ -755,6 +795,7 @@ function isNonReplayableCommandFault(error: unknown): boolean {
 export class SandboxChannelAService {
   private readonly session: ChannelASession;
   private readonly commandRunner: SynchronousCommandRunner | undefined;
+  private readonly signal: AbortSignal | undefined;
   private readonly workspaceRoot: string;
   private readonly providerPathMode: "canonical" | "workspace-relative";
   private readonly fileReadScope: "workspace" | "machine";
@@ -766,6 +807,7 @@ export class SandboxChannelAService {
   constructor(opts: SandboxChannelAServiceOptions) {
     this.session = opts.session;
     this.commandRunner = opts.commandRunner;
+    this.signal = opts.signal;
     const workspaceRoot = opts.workspaceRoot ?? "";
     this.workspaceRoot = isConnectedMachineAbsolutePath(workspaceRoot)
       ? resolveConnectedMachinePath(workspaceRoot, undefined)
@@ -1060,8 +1102,16 @@ export class SandboxChannelAService {
     return { root: rootNode, revision: this.revision, truncated };
   }
 
-  async fsRead(req: FsReadRequest): Promise<FsReadResponse> {
+  async fsRead(req: FsReadRequest, options: SandboxFilePathOptions = {}): Promise<FsReadResponse> {
     this.assertFileSystemRoute(req.route);
+    if (options.pathScope === "shell" && !req.workspaceOnly) {
+      const path = this.shellFilePath(req.path);
+      // A Connected Machine reads host paths natively. A managed box's native
+      // read confines to the workspace, so read through its shell instead.
+      return this.fileReadScope === "machine"
+        ? await this.readFileAt(path, req)
+        : await this.fsReadViaExec(path, req, { confine: false });
+    }
     if (req.workspaceOnly) {
       const canonical = assertSafeRelPath(req.path, this.workspaceRoot);
       const relative = isConnectedMachineAbsolutePath(canonical)
@@ -1093,6 +1143,21 @@ export class SandboxChannelAService {
       this.fileReadScope === "machine" && isConnectedMachineAbsolutePath(req.path)
         ? resolveConnectedMachinePath(this.workspaceRoot, req.path)
         : assertSafeRelPath(req.path, this.workspaceRoot);
+    return await this.readFileAt(path, req);
+  }
+
+  /** The path the session's shell would open for `value`: absolute as given,
+   * relative from the workspace root (the shell's working directory). */
+  private shellFilePath(value: string): string {
+    try {
+      if (!isConnectedMachineAbsolutePath(this.workspaceRoot)) throw new Error("no root");
+      return resolveConnectedMachinePath(this.workspaceRoot, value.trim());
+    } catch {
+      throw new ChannelAValidationError(`file path is invalid: ${value}`);
+    }
+  }
+
+  private async readFileAt(path: string, req: FsReadRequest): Promise<FsReadResponse> {
     if (!this.session.readFile) {
       // No native readFile: read an exact descriptor through exec, retaining
       // workspace confinement for managed providers.
@@ -1195,7 +1260,7 @@ export class SandboxChannelAService {
       throw new ChannelAValidationError(`path resolves outside workspace: ${path}`);
     }
     if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
-      throw new ChannelAValidationError(`${kind} path must not be a symbolic link: ${path}`);
+      throw new ChannelASymlinkPathError(`${kind} path must not be a symbolic link: ${path}`);
     }
     if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
       throw new ChannelANotFoundError(`${kind} path not found: ${path}`);
@@ -1208,20 +1273,24 @@ export class SandboxChannelAService {
   /** Binary-safe fallback for sessions without native reads. Match the resolved
    * path to the open descriptor's inode before reading; managed providers also
    * require that path to remain beneath the workspace. */
-  private async fsReadViaExec(path: string, req: FsReadRequest): Promise<FsReadResponse> {
+  private async fsReadViaExec(
+    path: string,
+    req: FsReadRequest,
+    { confine = this.fileReadScope === "workspace" }: { confine?: boolean } = {},
+  ): Promise<FsReadResponse> {
     const root = this.providerWorkspaceRoot();
-    const abs = this.fileReadPath(path);
+    const abs = !confine && isConnectedMachineAbsolutePath(path) ? path : this.fileReadPath(path);
     const script = [
       PORTABLE_REALPATH_EXISTING_FUNCTION,
       PORTABLE_DESCRIPTOR_FUNCTIONS,
-      ...(this.fileReadScope === "workspace"
+      ...(confine
         ? [
             `root=$(opengeni_realpath_existing ${shellQuote(root)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
           ]
         : []),
       `exec 3<${shellQuote(abs)} || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
       `target=$(opengeni_realpath_existing ${shellQuote(abs)}) || { printf '__OPENGENI_FS_NOT_FOUND__'; exit 66; }`,
-      ...(this.fileReadScope === "workspace"
+      ...(confine
         ? [
             `case "$target" in "$root"|"\${root%/}/"*) ;; *) printf '__OPENGENI_FS_ESCAPE__'; exit 67 ;; esac`,
           ]
@@ -1879,15 +1948,19 @@ export class SandboxChannelAService {
 
   /** Size and SHA-256 of one regular workspace file, computed on the box. The
    * resolved file must stay inside the workspace root. */
-  async digestWorkspaceFile(value: string): Promise<WorkspaceFileDigest> {
-    const path = assertSafeRelPath(value, this.workspaceRoot);
+  async digestWorkspaceFile(
+    value: string,
+    options: SandboxFilePathOptions = {},
+  ): Promise<WorkspaceFileDigest> {
+    const shell = options.pathScope === "shell";
+    const path = shell ? this.shellFilePath(value) : assertSafeRelPath(value, this.workspaceRoot);
     const frame = crypto.randomUUID().replaceAll("-", "");
     const markers = workspaceFileMarkers("DIGEST", frame);
     const script = [
       "set +e",
       PORTABLE_REALPATH_EXISTING_FUNCTION,
       PORTABLE_SHA256_FILE_FUNCTION,
-      ...this.confinedWorkspaceFileScript(path, markers),
+      ...this.workspaceFileScript(path, markers, shell),
       `bytes=$(wc -c <"$target" | tr -d ' \\n') || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
       `digest=$(opengeni_sha256_file "$target") || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
       `printf '%s\\t%s\\t%s' ${shellQuote(markers.ok)} "$bytes" "$digest"`,
@@ -1920,8 +1993,14 @@ export class SandboxChannelAService {
    * never enter argv, environment, stdout or events. The file is verified
    * against the expected size and digest before and after the upload, so a
    * file changed mid-upload is reported instead of published. */
-  async exportWorkspaceFile(req: WorkspaceFileExportRequest): Promise<WorkspaceFileDigest> {
-    const path = assertSafeRelPath(req.path, this.workspaceRoot);
+  async exportWorkspaceFile(
+    req: WorkspaceFileExportRequest,
+    options: SandboxFilePathOptions = {},
+  ): Promise<WorkspaceFileDigest> {
+    const shell = options.pathScope === "shell";
+    const path = shell
+      ? this.shellFilePath(req.path)
+      : assertSafeRelPath(req.path, this.workspaceRoot);
     if (!Number.isSafeInteger(req.sizeBytes) || req.sizeBytes < 0) {
       throw new ChannelAValidationError("workspace export size is invalid");
     }
@@ -1940,7 +2019,7 @@ export class SandboxChannelAService {
       PORTABLE_SHA256_FILE_FUNCTION,
       `config=${shellQuote(configPath)}`,
       `trap 'rm -f "$config"' EXIT`,
-      ...this.confinedWorkspaceFileScript(path, markers),
+      ...this.workspaceFileScript(path, markers, shell),
       verify("before"),
       `curl --config "$config" --upload-file "$target" >/dev/null 2>&1 || { printf %s ${shellQuote(markers.unavailable)}; exit 73; }`,
       verify("after"),
@@ -1969,8 +2048,20 @@ export class SandboxChannelAService {
   }
 
   /** Shell steps that set `$target` to the resolved regular file at `path`,
-   * failing with the frame's markers when it is missing or escapes the root. */
-  private confinedWorkspaceFileScript(path: string, markers: WorkspaceFileMarkers): string[] {
+   * failing with the frame's markers when it is missing or escapes the root.
+   * A shell-scoped `path` is already the absolute path the shell opens and is
+   * not confined to the root. */
+  private workspaceFileScript(
+    path: string,
+    markers: WorkspaceFileMarkers,
+    shell = false,
+  ): string[] {
+    if (shell) {
+      return [
+        `target=$(opengeni_realpath_existing ${shellQuote(path)}) || { printf %s ${shellQuote(markers.missing)}; exit 66; }`,
+        `test -f "$target" || { printf %s ${shellQuote(markers.notFile)}; exit 65; }`,
+      ];
+    }
     const file = this.workspaceRoot ? this.joinRoot(path) : `./${path}`;
     return [
       `root=$(opengeni_realpath_existing ${shellQuote(this.providerWorkspaceRoot())}) || { printf %s ${shellQuote(markers.unavailable)}; exit 70; }`,
@@ -2336,13 +2427,11 @@ export class SandboxChannelAService {
     return { sizeBytes: size, sha256: match[3]! };
   }
 
-  /** Read an exact prefix of a command's output in chunks that remain below
-   * every supported execCommand retained-output ceiling. The producer is
-   * intentionally rerun per chunk; turn-end capture calls this only after the
-   * durable mutation authority has quiesced the workspace. */
+  /** Read the sealed producer output in bounded transport chunks. Replaying
+   * Git for each chunk makes a large branch diff quadratic in output size. */
   private async readConfinedCommandPrefix(
     repo: string,
-    command: string,
+    spool: { name: string; identity: string },
     measurement: { sizeBytes: number; sha256: string },
     prefixByteLength = measurement.sizeBytes,
     initialBytes: Buffer = Buffer.alloc(0),
@@ -2365,7 +2454,7 @@ export class SandboxChannelAService {
         "Workspace Git data is temporarily unavailable. Retry the operation.",
       );
     }
-    if (prefixByteLength === 0) return Buffer.alloc(0);
+
     const chunks: Buffer[] = initialBytes.byteLength > 0 ? [initialBytes] : [];
     for (
       let offset = initialBytes.byteLength;
@@ -2374,18 +2463,15 @@ export class SandboxChannelAService {
     ) {
       const expected = Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength - offset);
       const chunk = await this.runInConfinedDirectory(repo, {
-        cmd: [
-          PORTABLE_SHA256_FILE_FUNCTION,
-          "tmp=$(mktemp) || exit 70",
-          "trap 'rm -f \"$tmp\"' EXIT",
-          `/bin/bash --noprofile --norc -c ${shellQuote(command)} >"$tmp" 2>/dev/null`,
-          "producer_status=$?",
-          `bytes=$(wc -c <"$tmp" | tr -d ' \\n')`,
-          `sha256=$(opengeni_sha256_file "$tmp") || exit 71`,
-          `printf '${GIT_CHUNK_FRAME}\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$producer_status" "$bytes" "$sha256" ${offset} ${expected}`,
-          `if [ "$producer_status" -eq 0 ]; then tail -c +${offset + 1} "$tmp" | head -c ${expected} | base64 | tr -d '\\n'; fi`,
-          `printf '\\n${GIT_CHUNK_FRAME_END}'`,
-        ].join("; "),
+        cmd: gitCommandCapture({
+          ...spool,
+          action: "read",
+          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+          sizeBytes: measurement.sizeBytes,
+          sha256: measurement.sha256,
+          offset,
+          expected,
+        }),
         maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
       });
       if (chunk.exitCode !== 0) {
@@ -2417,7 +2503,13 @@ export class SandboxChannelAService {
       }
       chunks.push(bytes);
     }
-    return Buffer.concat(chunks, prefixByteLength);
+    const bytes = Buffer.concat(chunks, prefixByteLength);
+    if (createHash("sha256").update(bytes).digest("hex") !== measurement.sha256) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data changed during capture. Retry the operation.",
+      );
+    }
+    return bytes;
   }
 
   private async readConfinedCommandBytes(
@@ -2425,69 +2517,97 @@ export class SandboxChannelAService {
     command: string,
     maxBytes: number,
   ): Promise<{ bytes: Buffer; sizeBytes: number; truncated: boolean }> {
-    // Measure and return the first safe chunk in one provider operation. The
-    // previous measure-then-read protocol reran every Git command even when its
-    // complete output fit in one chunk, doubling latency on remote sandboxes.
-    const captured = await this.runInConfinedDirectory(repo, {
-      cmd: [
-        PORTABLE_SHA256_FILE_FUNCTION,
-        "tmp=$(mktemp) || exit 70",
-        "trap 'rm -f \"$tmp\"' EXIT",
-        `/bin/bash --noprofile --norc -c ${shellQuote(command)} >"$tmp" 2>/dev/null`,
-        "producer_status=$?",
-        `bytes=$(wc -c <"$tmp" | tr -d ' \\n')`,
-        `sha256=$(opengeni_sha256_file "$tmp") || exit 71`,
-        `capture_bytes=0; if [ "$producer_status" -eq 0 ] && [ "$bytes" -le ${maxBytes} ]; then capture_bytes="$bytes"; if [ "$capture_bytes" -gt ${GIT_COMMAND_CHUNK_BYTES} ]; then capture_bytes=${GIT_COMMAND_CHUNK_BYTES}; fi; fi`,
-        `printf '${GIT_CHUNK_FRAME}\\t%s\\t%s\\t%s\\t0\\t%s\\n' "$producer_status" "$bytes" "$sha256" "$capture_bytes"`,
-        'if [ "$capture_bytes" -gt 0 ]; then head -c "$capture_bytes" "$tmp" | base64 | tr -d \'\\n\'; fi',
-        `printf '\\n${GIT_CHUNK_FRAME_END}'`,
-      ].join("; "),
-      maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
-    });
-    if (captured.exitCode !== 0) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    const parsed = parseGitChunkCapture(captured.stdout);
-    const sizeBytes = parsed ? Number(parsed.sizeBytes) : Number.NaN;
-    const capturedBytes = parsed ? Number(parsed.capturedBytes) : Number.NaN;
-    if (
-      !parsed ||
-      parsed.producerStatus !== "0" ||
-      !Number.isSafeInteger(sizeBytes) ||
-      sizeBytes < 0 ||
-      parsed.offset !== "0" ||
-      !Number.isSafeInteger(capturedBytes) ||
-      capturedBytes < 0 ||
-      capturedBytes !== (sizeBytes > maxBytes ? 0 : Math.min(sizeBytes, GIT_COMMAND_CHUNK_BYTES))
-    ) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    const encoded = parsed.encoded;
-    const initialBytes = Buffer.from(encoded, "base64");
-    if (initialBytes.byteLength !== capturedBytes || initialBytes.toString("base64") !== encoded) {
-      throw new ChannelAUnavailableError(
-        "Workspace Git data is temporarily unavailable. Retry the operation.",
-      );
-    }
-    if (sizeBytes > maxBytes) {
-      return { bytes: Buffer.alloc(0), sizeBytes, truncated: true };
-    }
-    const measurement = { sizeBytes, sha256: parsed.sha256 };
-    return {
-      bytes: await this.readConfinedCommandPrefix(
-        repo,
-        command,
-        measurement,
+    // A cancelled review must not start the next queued file. Finish collection
+    // and exact spool cleanup for reads already dispatched; cancellation alone
+    // is neither provider exit proof nor permission to abandon their output.
+    if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+    // A private, unpredictable spool belongs to this read only. Small results
+    // are removed by the producer; multi-chunk results live until the finally.
+    const name = `opengeni-git-capture-${crypto.randomUUID()}`;
+    let identity: string | undefined;
+    let needsCleanup = false;
+    try {
+      // Measure and return the first safe chunk in one provider operation. The
+      // previous measure-then-read protocol reran every Git command even when its
+      // complete output fit in one chunk, doubling latency on remote sandboxes.
+      const captured = await this.runInConfinedDirectory(repo, {
+        cmd: gitCommandCapture({
+          name,
+          action: "capture",
+          command,
+          maxBytes,
+          chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+        }),
+        maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
+      });
+      identity = /__OPENGENI_GIT_SPOOL__(\d+:\d+)/.exec(captured.stdout)?.[1];
+      needsCleanup = identity !== undefined;
+      if (captured.exitCode !== 0) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      const parsed = parseGitChunkCapture(captured.stdout);
+      const sizeBytes = parsed ? Number(parsed.sizeBytes) : Number.NaN;
+      const capturedBytes = parsed ? Number(parsed.capturedBytes) : Number.NaN;
+      if (
+        !parsed ||
+        parsed.producerStatus !== "0" ||
+        !Number.isSafeInteger(sizeBytes) ||
+        sizeBytes < 0 ||
+        parsed.offset !== "0" ||
+        !Number.isSafeInteger(capturedBytes) ||
+        capturedBytes < 0 ||
+        capturedBytes !== (sizeBytes > maxBytes ? 0 : Math.min(sizeBytes, GIT_COMMAND_CHUNK_BYTES))
+      ) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      needsCleanup = sizeBytes > GIT_COMMAND_CHUNK_BYTES && sizeBytes <= maxBytes;
+      const encoded = parsed.encoded;
+      const initialBytes = Buffer.from(encoded, "base64");
+      if (
+        initialBytes.byteLength !== capturedBytes ||
+        initialBytes.toString("base64") !== encoded
+      ) {
+        throw new ChannelAUnavailableError(
+          "Workspace Git data is temporarily unavailable. Retry the operation.",
+        );
+      }
+      if (sizeBytes > maxBytes) {
+        return { bytes: Buffer.alloc(0), sizeBytes, truncated: true };
+      }
+      if (needsCleanup && !identity)
+        throw new ChannelAUnavailableError("Workspace Git capture identity is unavailable.");
+      const measurement = { sizeBytes, sha256: parsed.sha256 };
+      return {
+        bytes: await this.readConfinedCommandPrefix(
+          repo,
+          { name, identity: identity ?? "" },
+          measurement,
+          sizeBytes,
+          initialBytes,
+        ),
         sizeBytes,
-        initialBytes,
-      ),
-      sizeBytes,
-      truncated: false,
-    };
+        truncated: false,
+      };
+    } finally {
+      // Only these two exact owned entries are removable, never a recursive
+      // directory or an arbitrary provider-returned path. The helper bounds
+      // cleanup in-process. A lost initial receipt or killed worker can leave
+      // a private temporary spool; never guess its identity or delete broadly.
+      if (needsCleanup && identity)
+        await this.runInConfinedDirectory(repo, {
+          cmd: gitCommandCapture({
+            name,
+            identity: identity!,
+            action: "cleanup",
+            chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+          }),
+          maxOutputTokens: 1_024,
+        }).catch(() => undefined);
+    }
   }
 
   /** Bind untracked regular-file descriptors to their repository root and lstat
@@ -2620,7 +2740,14 @@ export class SandboxChannelAService {
     // Selector precedence: refs > staged > worktree.
     let range = "";
     let rangeSetup = "";
-    if (req.fromRef && req.toRef) range = `${shellQuote(req.fromRef)} ${shellQuote(req.toRef)}`;
+    if (req.fromRef && req.mergeBase) {
+      // Resolve the merge base in the same provider operation as the diff. A
+      // missing ref or unrelated history fails the read, like any bad ref.
+      const tip = req.toRef ? shellQuote(req.toRef) : "HEAD";
+      rangeSetup = `opengeni_git_base="$(git merge-base ${shellQuote(req.fromRef)} ${tip})" || exit 128; `;
+      range = req.toRef ? `"$opengeni_git_base" ${tip}` : '"$opengeni_git_base"';
+    } else if (req.fromRef && req.toRef)
+      range = `${shellQuote(req.fromRef)} ${shellQuote(req.toRef)}`;
     else if (req.fromRef) {
       if (req.fromRef === "HEAD") {
         // An unborn repository has no HEAD tree. `--cached` compares its index
@@ -2747,7 +2874,7 @@ export class SandboxChannelAService {
               };
             }),
           )
-        : settleConcurrentReads(stats.map(readTrackedFile));
+        : readGitFiles(stats, readTrackedFile);
 
     const shapeUntrackedSnapshot = (snapshot: CombinedUntrackedSnapshot): GitFileDiff => {
       let { sampled, sizeBytes, lineCount } = snapshot;
@@ -2879,8 +3006,9 @@ export class SandboxChannelAService {
               "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
             );
           }
-          return settleConcurrentReads(
-            decodeGitMetadataUtf8(listing.bytes).split(NUL).filter(Boolean).map(readUntrackedFile),
+          return readGitFiles(
+            decodeGitMetadataUtf8(listing.bytes).split(NUL).filter(Boolean),
+            readUntrackedFile,
           );
         })();
       }
@@ -2968,6 +3096,7 @@ export class SandboxChannelAService {
       includeUntracked: false,
       fromRef: `${req.ref}^`,
       toRef: req.ref,
+      mergeBase: false,
       pathspec: [],
       contextLines: 3,
       maxBytesPerFile: req.maxBytesPerFile,
@@ -3729,7 +3858,7 @@ export class SandboxChannelAService {
         throw new ChannelAValidationError(`path resolves outside workspace: ${safe || "."}`);
       }
       if (result.stdout.includes("__OPENGENI_FS_SYMLINK__") || result.exitCode === 68) {
-        throw new ChannelAValidationError(`directory path must not be a symbolic link: ${safe}`);
+        throw new ChannelASymlinkPathError(`directory path must not be a symbolic link: ${safe}`);
       }
       if (result.stdout.includes("__OPENGENI_FS_NOT_FOUND__") || result.exitCode === 66) {
         throw new ChannelANotFoundError(`directory path not found: ${safe || "."}`);

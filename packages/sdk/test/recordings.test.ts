@@ -7,9 +7,13 @@ import type {
   FinalizeRecordingRequest,
 } from "@opengeni/contracts";
 import {
+  audioFileCreatedAt,
+  audioFileDurationMilliseconds,
   createIndexedDbRecordingChunkStore,
   createMemoryRecordingChunkStore,
   desktopSystemAudioSource,
+  discardLocalRecordingsOf,
+  localRecordingsOf,
   RECORDING_AUDIO_UPLOAD_PIECE_BYTES,
   RecorderCaptureError,
   RecordingUploader,
@@ -38,6 +42,9 @@ function fakeServer() {
     refuse: null as null | { status: number; code: string },
     calls: [] as string[],
     createdTitle: undefined as string | undefined,
+    createdTitleSource: undefined as string | undefined,
+    /** A title the server names an unnamed or app-named recording with, as from a calendar event. */
+    calendarTitle: undefined as string | undefined,
     titles: [] as string[],
   };
   const key = (track: number, chunk: number) => `${track}/${chunk}`;
@@ -56,7 +63,21 @@ function fakeServer() {
       refusal();
       state.created += 1;
       state.createdTitle = request.title;
-      return { id: request.recordingId } as never;
+      state.createdTitleSource = request.titleSource;
+      const fromCalendar =
+        state.calendarTitle !== undefined &&
+        (request.title === undefined || request.titleSource === "app");
+      return {
+        id: request.recordingId,
+        ...(fromCalendar
+          ? { title: state.calendarTitle, titleSource: "calendar" }
+          : request.title
+            ? {
+                title: request.title,
+                titleSource: request.titleSource ?? "person",
+              }
+            : { title: "Recording", titleSource: "default" }),
+      } as never;
     },
     async createRecordingUploads(
       _workspaceId: string,
@@ -196,6 +217,32 @@ function uploaderFor(
   });
   return { uploader, store };
 }
+
+describe("local recordings of a person", () => {
+  test("a recording keeps who made it, to find and remove at their sign-out", async () => {
+    const server = fakeServer();
+    const { uploader, store } = uploaderFor(server);
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, ownerId: "a", create });
+    await uploader.addChunk(await testChunk(0, 0, "mic-0"));
+    const { ownerId: _owner, ...untagged } = (await store.getRecording(RECORDING))!;
+    await store.putRecording({ ...untagged, recordingId: "untagged" });
+    await store.putRecording({
+      ...(await store.getRecording(RECORDING))!,
+      recordingId: "theirs",
+      ownerId: "b",
+    });
+    expect((await store.getRecording(RECORDING))?.ownerId).toBe("a");
+    const of = async (owner: string | null) =>
+      (await localRecordingsOf(store, owner)).map((each) => each.recordingId).sort();
+    expect(await of("a")).toEqual([RECORDING, "untagged"]);
+    expect(await of(null)).toEqual([RECORDING, "theirs", "untagged"]);
+
+    expect((await discardLocalRecordingsOf(store, "a")).sort()).toEqual([RECORDING, "untagged"]);
+    expect(await of(null)).toEqual(["theirs"]);
+    expect(await store.listChunks(RECORDING)).toEqual([]);
+    uploader.dispose();
+  });
+});
 
 describe("RecordingUploader", () => {
   test("stores chunks locally, uploads them straight to storage and finalizes with the counts", async () => {
@@ -357,6 +404,105 @@ describe("RecordingUploader", () => {
     expect((await store.listChunks(RECORDING)).length).toBe(1);
   });
 
+  test("storage refusing every upload is retried, never dropped, and a later page finishes it once storage accepts", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    // Storage turns this page away: an HTTP refusal, or a cross-origin
+    // refusal that reaches fetch as a TypeError, the way a dropped connection does.
+    let attempts = 0;
+    const refusing = (async () => {
+      attempts += 1;
+      if (attempts % 2 === 0) throw new TypeError("Failed to fetch");
+      return new Response(null, { status: 403 });
+    }) as unknown as typeof fetch;
+    let retries = 0;
+    let reachedRetries: () => void = () => {};
+    const enoughRetries = new Promise<void>((done) => (reachedRetries = done));
+    const earlier = new RecordingUploader({
+      client: server.client,
+      store,
+      fetch: refusing,
+      isCaptureActive: async () => false,
+      sleep: async () => {
+        retries += 1;
+        if (retries >= 6) {
+          reachedRetries();
+          await new Promise(() => {});
+        }
+      },
+    });
+    const seen: Array<{ error: string | null; online: boolean | undefined }> = [];
+    earlier.subscribe((status) =>
+      seen.push({ error: status.retryingAfterError, online: status.retryingWhileOnline }),
+    );
+    await earlier.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await earlier.addChunk(await testChunk(0, 0, "a"));
+    await earlier.addChunk(await testChunk(0, 1, "b"));
+    const stopping = new AbortController();
+    const finishing = earlier.finish(RECORDING, { signal: stopping.signal }).catch(() => null);
+    await enoughRetries;
+    stopping.abort();
+    await finishing;
+
+    // Still retrying, never failed, and both refusals count as online.
+    const status = earlier.status(RECORDING)!;
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(false);
+    const retried = seen.filter((entry) => entry.error !== null);
+    expect(retried.some((entry) => entry.error?.includes("HTTP 403"))).toBe(true);
+    expect(retried.some((entry) => entry.error === "Failed to fetch")).toBe(true);
+    expect(retried.every((entry) => entry.online === true)).toBe(true);
+    // Every chunk is still here, stopped, for a later page.
+    expect((await store.listChunks(RECORDING)).length).toBe(2);
+    expect((await store.getRecording(RECORDING))?.phase).toBe("stopped");
+    expect(server.stored.size).toBe(0);
+    earlier.dispose();
+
+    // The tab is closed and opened again after storage is fixed.
+    const { uploader } = uploaderFor(server, store);
+    expect(await uploader.resume()).toEqual([RECORDING]);
+    const finished = await uploader.finish(RECORDING);
+    expect(finished.finalized).toBe(true);
+    expect(server.state.finalized?.tracks).toEqual([
+      { trackNumber: 0, chunkCount: 2 },
+      { trackNumber: 1, chunkCount: 0 },
+    ]);
+    expect(await store.listRecordings()).toEqual([]);
+  });
+
+  test("an API that can't be reached at all reads as offline, not as a refused upload", async () => {
+    const server = fakeServer();
+    const unreachable = {
+      ...server.client,
+      createRecordingUploads: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    };
+    const store = createMemoryRecordingChunkStore();
+    let reachedRetry: () => void = () => {};
+    const retrying = new Promise<void>((done) => (reachedRetry = done));
+    const uploader = new RecordingUploader({
+      client: unreachable,
+      store,
+      fetch: server.fetchImpl,
+      isCaptureActive: async () => false,
+      sleep: async () => {
+        reachedRetry();
+        await new Promise(() => {});
+      },
+    });
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const stopping = new AbortController();
+    const finishing = uploader.finish(RECORDING, { signal: stopping.signal }).catch(() => null);
+    await retrying;
+    stopping.abort();
+    await finishing;
+    expect(uploader.status(RECORDING)?.retryingAfterError).toBe("Failed to fetch");
+    expect(uploader.status(RECORDING)?.retryingWhileOnline).toBe(false);
+    uploader.dispose();
+  });
+
   test("retry() finishes a failed upload once its cause is fixed, from the audio kept here", async () => {
     const server = fakeServer();
     server.state.refuse = { status: 402, code: "insufficient_credits" };
@@ -495,7 +641,11 @@ describe("RecordingUploader", () => {
       },
     };
     const { uploader } = uploaderFor(server, store);
-    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
     const adding = uploader.addChunk(await testChunk(0, 0, "a"));
     await held;
     const discarding = uploader.discard(RECORDING);
@@ -518,7 +668,11 @@ describe("RecordingUploader", () => {
       return await create0(...args);
     };
     const { uploader, store } = uploaderFor(server);
-    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
     await started;
     // The record still says the server has no copy, so discard has none to remove.
     await uploader.discard(RECORDING);
@@ -544,7 +698,11 @@ describe("RecordingUploader", () => {
       return await create0(...args);
     };
     const { uploader } = uploaderFor(server);
-    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
     await started;
     await uploader.rename(WORKSPACE, RECORDING, "Customer call");
     finishCreate!();
@@ -558,10 +716,100 @@ describe("RecordingUploader", () => {
     );
   });
 
+  test("a name the server found for an unnamed recording shows in its status", async () => {
+    const server = fakeServer();
+    server.state.calendarTitle = "Quarterly planning with Acme";
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(status.serverTitle).toBe("Quarterly planning with Acme");
+    expect(server.state.titles).toEqual([]);
+  });
+
+  test("a server from before title sources still gets the app's title", async () => {
+    const server = fakeServer();
+    const create0 = server.client.createRecording.bind(server.client);
+    server.client.createRecording = async (...args: Parameters<typeof create0>) => {
+      if (args[1].titleSource !== undefined) {
+        throw Object.assign(new Error("Unrecognized key: titleSource"), {
+          status: 400,
+          retryable: false,
+          details: { code: "invalid_request" },
+        });
+      }
+      return await create0(...args);
+    };
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create: { ...create, title: "Zoom meeting", titleSource: "app" },
+    });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(true);
+    expect(server.state.createdTitle).toBe("Zoom meeting");
+  });
+
+  test("a name someone typed is sent as theirs and never replaced by the server's", async () => {
+    const server = fakeServer();
+    server.state.calendarTitle = "Quarterly planning with Acme";
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create: { ...create, title: "Board prep" },
+    });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(server.state.createdTitle).toBe("Board prep");
+    expect(status.serverTitle).toBeUndefined();
+  });
+
+  test("renaming before the server has it turns the app's guess into the person's name", async () => {
+    const server = fakeServer();
+    server.state.calendarTitle = "Quarterly planning with Acme";
+    server.state.refuse = { status: 503, code: "unavailable" };
+    const { uploader } = uploaderFor(server);
+    let refused = true;
+    const create0 = server.client.createRecording.bind(server.client);
+    server.client.createRecording = async (...args: Parameters<typeof create0>) => {
+      if (refused)
+        throw Object.assign(new Error("offline"), {
+          status: 0,
+          retryable: true,
+        });
+      return await create0(...args);
+    };
+    server.state.refuse = null;
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create: { ...create, title: "Zoom meeting", titleSource: "app" },
+    });
+    await uploader.rename(WORKSPACE, RECORDING, "Customer call");
+    refused = false;
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(server.state.createdTitle).toBe("Customer call");
+    expect(server.state.createdTitleSource).toBeUndefined();
+    expect(status.serverTitle).toBeUndefined();
+  });
+
   test("a rename after the server has the recording waits out a dropped connection", async () => {
     const server = fakeServer();
     const { uploader, store } = uploaderFor(server);
-    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
     for (let attempt = 0; attempt < 50 && !uploader.status(RECORDING)?.created; attempt += 1) {
       await new Promise((done) => setTimeout(done, 1));
     }
@@ -582,7 +830,11 @@ describe("RecordingUploader", () => {
   test("a rename once the recording is finalized goes straight to the server", async () => {
     const server = fakeServer();
     const { uploader } = uploaderFor(server);
-    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+    });
     await uploader.addChunk(await testChunk(0, 0, "a"));
     await uploader.finish(RECORDING);
     await uploader.rename(WORKSPACE, RECORDING, "Retro");
@@ -786,7 +1038,10 @@ describe("desktopSystemAudioSource", () => {
 
   test("an app that only records other apps' audio defines it on its own global", async () => {
     await withMediaGlobals(async (frames) => {
-      const desktop = fakeDesktop(async () => ({ captureId: "cap-1", sampleRate: 4 }));
+      const desktop = fakeDesktop(async () => ({
+        captureId: "cap-1",
+        sampleRate: 4,
+      }));
       const scope = globalThis as Record<string, unknown>;
       // Half an implementation is no implementation.
       scope.opengeniSystemAudio = { start: desktop.bridge.systemAudio!.start };
@@ -897,7 +1152,10 @@ describe("uploadRecordingAudio", () => {
       recordingId: "recording",
       audio: new Blob([bytes], { type: "audio/webm;codecs=opus" }),
       durationMilliseconds: 4_000,
-      create: { purpose: "dictation", transcription: { keyterms: ["Kubernetes"] } },
+      create: {
+        purpose: "dictation",
+        transcription: { keyterms: ["Kubernetes"] },
+      },
     });
     expect(calls.map((call) => call.kind)).toEqual(["begin", "chunk", "chunk", "finish"]);
     expect(calls[0]!.value).toMatchObject({
@@ -907,7 +1165,13 @@ describe("uploadRecordingAudio", () => {
         recordingId: "recording",
         purpose: "dictation",
         transcription: { keyterms: ["Kubernetes"] },
-        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm;codecs=opus" }],
+        tracks: [
+          {
+            trackNumber: 0,
+            source: "microphone",
+            mimeType: "audio/webm;codecs=opus",
+          },
+        ],
       },
     });
     const chunks = calls.slice(1, 3).map((call) => call.value as RecordingChunk);
@@ -930,7 +1194,129 @@ describe("uploadRecordingAudio", () => {
       }),
     ).rejects.toThrow(TypeError);
     await expect(
-      uploadRecordingAudio({ uploader, workspaceId: "w", audio: new Blob([new Uint8Array(3)]) }),
+      uploadRecordingAudio({
+        uploader,
+        workspaceId: "w",
+        audio: new Blob([new Uint8Array(3)]),
+      }),
     ).rejects.toThrow(TypeError);
+  });
+
+  test("places a brought-in file at its own date, for as long as it plays", async () => {
+    const order: string[] = [];
+    let begun: { create: CreateRecordingRequest } | undefined;
+    let endedAt: Date | undefined;
+    const uploader = {
+      begin: async (value: { create: CreateRecordingRequest }) => {
+        order.push("begin");
+        begun = value;
+      },
+      addChunk: async () => {
+        order.push("chunk");
+      },
+      finish: async (recordingId: string, options: { endedAt: Date }) => {
+        order.push("finish");
+        endedAt = options.endedAt;
+        return { recordingId, discarded: false, failed: null } as never;
+      },
+    } as unknown as RecordingUploader;
+    await uploadRecordingAudio({
+      uploader,
+      workspaceId: "w",
+      recordingId: "call",
+      audio: new Blob([mp4WithDuration(0, 44_100, 44_100 * 754)], {
+        type: "audio/mp4",
+      }),
+      source: "upload",
+      create: { purpose: "meeting", startedAt: "2026-10-31T09:00:00.000Z" },
+      onStored: (id) => order.push(`stored:${id}`),
+    });
+    expect(order).toEqual(["begin", "chunk", "stored:call", "finish"]);
+    expect(begun!.create.startedAt).toBe("2026-10-31T09:00:00.000Z");
+    expect(begun!.create.tracks[0]!.source).toBe("upload");
+    expect(endedAt!.toISOString()).toBe("2026-10-31T09:12:34.000Z");
+  });
+});
+
+/** A minimal MP4: an ftyp box, then a moov holding one mvhd. */
+function mp4WithDuration(
+  version: 0 | 1,
+  timescale: number,
+  duration: number,
+  created?: Date,
+): Uint8Array<ArrayBuffer> {
+  const box = (type: string, body: Uint8Array) => {
+    const out = new Uint8Array(8 + body.byteLength);
+    new DataView(out.buffer).setUint32(0, out.byteLength);
+    out.set(new TextEncoder().encode(type), 4);
+    out.set(body, 8);
+    return out;
+  };
+  const mvhd = new Uint8Array(version === 1 ? 112 : 100);
+  const view = new DataView(mvhd.buffer);
+  mvhd[0] = version;
+  const createdSeconds = created ? Math.round(created.getTime() / 1000) + 2_082_844_800 : 0;
+  if (version === 1) {
+    view.setBigUint64(4, BigInt(createdSeconds));
+    view.setUint32(20, timescale);
+    view.setBigUint64(24, BigInt(duration));
+  } else {
+    view.setUint32(4, createdSeconds);
+    view.setUint32(12, timescale);
+    view.setUint32(16, duration);
+  }
+  const ftyp = box("ftyp", new TextEncoder().encode("M4A \0\0\0\0isomM4A "));
+  const moov = box("moov", box("mvhd", mvhd));
+  const file = new Uint8Array(ftyp.byteLength + moov.byteLength);
+  file.set(ftyp);
+  file.set(moov, ftyp.byteLength);
+  return file;
+}
+
+describe("audioFileDurationMilliseconds", () => {
+  test("reads an M4A's length from its movie header, in both header versions", () => {
+    expect(audioFileDurationMilliseconds(mp4WithDuration(0, 600, 600 * 65))).toBe(65_000);
+    expect(audioFileDurationMilliseconds(mp4WithDuration(1, 48_000, 48_000 * 3 * 3600))).toBe(
+      3 * 3600 * 1000,
+    );
+  });
+
+  test("knows nothing of other containers or a broken header", () => {
+    expect(audioFileDurationMilliseconds(new TextEncoder().encode("\x1aE\xdf\xa3webm"))).toBeNull();
+    expect(audioFileDurationMilliseconds(mp4WithDuration(0, 0, 100))).toBeNull();
+    expect(audioFileDurationMilliseconds(mp4WithDuration(0, 600, 0xffffffff))).toBeNull();
+    expect(audioFileDurationMilliseconds(mp4WithDuration(0, 600, 6000).subarray(0, 40))).toBeNull();
+  });
+
+  test("reads when an M4A was recorded, when it says", () => {
+    const at = new Date("2026-10-31T14:05:09.000Z");
+    expect(audioFileCreatedAt(mp4WithDuration(0, 600, 6000, at))).toEqual(at);
+    expect(audioFileCreatedAt(mp4WithDuration(1, 600, 6000, at))).toEqual(at);
+    expect(audioFileCreatedAt(mp4WithDuration(0, 600, 6000))).toBeNull();
+  });
+
+  test("an import without a start lands at the time the file was recorded", async () => {
+    let startedAt: string | undefined;
+    let endedAt: Date | undefined;
+    const uploader = {
+      begin: async (value: { create: CreateRecordingRequest }) => {
+        startedAt = value.create.startedAt;
+      },
+      addChunk: async () => {},
+      finish: async (recordingId: string, options: { endedAt: Date }) => {
+        endedAt = options.endedAt;
+        return { recordingId, discarded: false, failed: null } as never;
+      },
+    } as unknown as RecordingUploader;
+    const at = new Date("2026-10-31T14:05:00.000Z");
+    await uploadRecordingAudio({
+      uploader,
+      workspaceId: "w",
+      audio: new Blob([mp4WithDuration(0, 1000, 90_000, at)], {
+        type: "audio/mp4",
+      }),
+    });
+    expect(startedAt).toBe(at.toISOString());
+    expect(endedAt!.toISOString()).toBe("2026-10-31T14:06:30.000Z");
   });
 });

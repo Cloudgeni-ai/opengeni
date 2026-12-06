@@ -1,5 +1,7 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
+import { liveStreamSignal } from "../http/server-drain";
+import { approvalForbiddenHttpError } from "../http/api-error";
 import {
   AuthRun,
   AuthRunListResponse,
@@ -42,6 +44,7 @@ import {
   listInteractionInterventions,
   listNetworkRoutes,
   listSiteAuthConnections,
+  anyVisibleBadgeApp,
   listVisibleSessionInvalidationHints,
   sessionListChangesFor,
   resolveInteractionIntervention,
@@ -50,6 +53,8 @@ import {
 } from "@opengeni/db";
 import {
   getManagedAuthRequestActorEpoch,
+  hasPermission,
+  siteViewerForGrant,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   requireAccessGrant,
@@ -94,7 +99,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
       workspaceId,
       nonnegativeSafeIntegerQuery(context, "controlAfter", 0),
       nonnegativeSafeIntegerQuery(context, "interactionAfter", 0),
-      context.req.raw.signal,
+      liveStreamSignal(context),
       {
         ...browserSseDeliveryOptions(context.req.query("transport")),
         observability: deps.observability,
@@ -124,6 +129,31 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
                     hasVerifiedOwningUserAuthorization(authorization),
                 });
               },
+              authorizeBadgeApps: async (appIds) => {
+                const freshGrant = await requireFreshAccessGrant(
+                  context,
+                  deps,
+                  workspaceId,
+                  "sessions:read",
+                );
+                if (
+                  !hasPermission(
+                    freshGrant.permissions,
+                    "artifacts:read",
+                    freshGrant.permissionMode,
+                  )
+                )
+                  return false;
+                if (appIds === null) return true;
+                const viewer = await siteViewerForGrant(deps.db, freshGrant);
+                return viewer.subjectId
+                  ? await anyVisibleBadgeApp(deps.db, {
+                      workspaceId,
+                      subjectId: viewer.subjectId,
+                      siteIds: appIds,
+                    })
+                  : false;
+              },
             }
           : undefined,
         reauthorize: async () => {
@@ -147,7 +177,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
       grant.accountId,
       workspaceId,
       after,
-      context.req.raw.signal,
+      liveStreamSignal(context),
       {
         ...browserSseDeliveryOptions(context.req.query("transport")),
         observability: deps.observability,
@@ -652,6 +682,8 @@ export function interactionResourceRouteError(error: unknown): HTTPException {
   ) {
     return new HTTPException(404, { message: error.message, cause: error });
   }
+  const forbidden = approvalForbiddenHttpError(error);
+  if (forbidden) return forbidden;
   if (
     error instanceof InteractionResourceConflictError ||
     error instanceof InteractionResourceStateError

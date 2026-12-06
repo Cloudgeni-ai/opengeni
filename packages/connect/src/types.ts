@@ -28,6 +28,11 @@ export type ConnectAccount = {
   label: string;
   ownership: ConnectOwnership;
   status: "connected" | "auth_needed" | "disabled";
+  /**
+   * `nango`: held by an integration platform. Sign it in again through its
+   * connector's own Connect, never a native reconnect; its access is fixed.
+   */
+  backend?: "nango";
 };
 export type ConnectResource = { id: string; label: string; kind: string };
 export type ConnectInstallationTarget = {
@@ -36,7 +41,12 @@ export type ConnectInstallationTarget = {
   expectedInstanceVersion?: number;
 };
 export type ConnectNextAction =
-  | { type: "authorize"; url: string }
+  | {
+      type: "authorize";
+      url: string;
+      /** Where the person's organization approves the app once for everyone (Microsoft work accounts). */
+      organizationApprovalUrl?: string;
+    }
   | {
       type: "credentials";
       fields: Array<{
@@ -82,6 +92,8 @@ export type ConnectAttempt = {
   installationTarget?: ConnectInstallationTarget;
   mcpSetup?: PreparedMcpSetup;
   mcpCapabilityId?: string;
+  /** Additional provider access this reconnect asks for. */
+  requestedScopes?: string[];
   source?:
     | { kind: "definition"; definitionId: string }
     | { kind: "openapi" | "auto"; url: string; baseUrl?: string }
@@ -102,6 +114,12 @@ export interface ConnectTransport {
   catalog(workspaceId: string, options?: ConnectCallOptions): Promise<ConnectProvider[]>;
   accounts(workspaceId: string, options?: ConnectCallOptions): Promise<ConnectAccount[]>;
   pending(workspaceId: string, options?: ConnectCallOptions): Promise<ConnectAttempt[]>;
+  /**
+   * Finish the caller's built-in integration setups that saved an account but
+   * never added its tools (the app closed before the last step). Returns the
+   * setups it completed. Optional for hosts without this route.
+   */
+  finishUnfinished?(workspaceId: string, options?: ConnectCallOptions): Promise<ConnectAttempt[]>;
   begin(
     workspaceId: string,
     input: {
@@ -111,6 +129,8 @@ export interface ConnectTransport {
       finishInPopup?: true;
       idempotencyKey: string;
       reconnectAccountId?: string;
+      /** Additional provider access to ask for; only with `reconnectAccountId`. */
+      requestedScopes?: string[];
       installationTarget?: ConnectInstallationTarget;
       mcpSetup?: PreparedMcpSetup;
     },

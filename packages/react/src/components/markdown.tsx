@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import ReactMarkdown, {
@@ -22,6 +23,7 @@ import remarkGfm from "remark-gfm";
 import { PanelsTopLeftIcon } from "lucide-react";
 import { ActivityDisclosure } from "../timeline/shared";
 import { cn } from "../lib/cn";
+import { isStripePaymentLink, useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { tableElementToTsv } from "../lib/clipboard";
 import { prefersReducedMotion } from "../lib/motion";
 import { MOTION_INSPECT_SCALE } from "../lib/motion-inspect";
@@ -63,7 +65,11 @@ import {
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { prepareMathMarkdown } from "../markdown-math";
 import { useMathPlugins } from "./markdown-math-loader";
+import { useArtifactLinkTarget } from "./artifact-link-scope";
 import { LazyPart } from "./lazy-part";
+import { displayImageSrc } from "../lib/content-hosting";
+import { useAppLinks } from "../lib/app-links";
+import { appLinkPath } from "../lib/app-link-path";
 
 /**
  * The default renderer for chat message bodies in {@link MessageTimeline}.
@@ -73,7 +79,7 @@ import { LazyPart } from "./lazy-part";
  * package's `og-*` design tokens so it reads as one cohesive dark surface — no
  * stock Tailwind colors leak in.
  *
- * It re-parses on every render, which is exactly right for streaming: a body
+ * It re-parses when the display text or a parsing option changes. A body
  * that is still arriving (an unterminated `**`, a half-open code fence, a table
  * mid-row) renders as best-effort markdown and resolves cleanly as the rest of
  * the tokens land. Consumers who want a different renderer can still pass
@@ -130,8 +136,9 @@ export type MarkdownProps = {
    */
   resolveLink?: OpenGeniLinkResolver | undefined;
   /**
-   * Draw the host's own links (its scheme, in-app paths, web URLs) instead of
-   * the default link. Asked before any `renderLink` on an
+   * Draw the host's own links (its scheme, in-app paths, web URLs), and
+   * optionally Opengeni object links (with `target` and `resolution` set),
+   * instead of the default link. Asked before any `renderLink` on an
    * {@link OpenGeniLinkProvider} above this body. A link that is the only
    * content of its paragraph or list item arrives with `standalone: true`, and
    * that paragraph renders as a block so the host may return block content.
@@ -295,6 +302,7 @@ const UNAVAILABLE_LABEL = (
   "editable-artifact": t("markdown.thisArtifactNeedsAWorkspace"),
   site: t("markdown.thisSiteNeedsAWorkspace"),
   session: t("markdown.thisChatNeedsAWorkspace"),
+  meeting: t("markdown.thisMeetingNeedsAWorkspace"),
 });
 
 function linkActionTitle(t: OpenGeniText, target: OpenGeniLinkTarget): string {
@@ -304,6 +312,7 @@ function linkActionTitle(t: OpenGeniText, target: OpenGeniLinkTarget): string {
       : t("markdown.openPath", { path: target.path });
   }
   if (target.kind === "session") return t("markdown.openChat");
+  if (target.kind === "meeting") return t("markdown.openMeeting");
   return target.kind === "file"
     ? t("markdown.openFile")
     : target.kind === "site"
@@ -331,6 +340,26 @@ function MarkdownSecretRef({ raw, children }: { raw: string; children?: ReactNod
 
 // Module-level so react-markdown keeps stable component identities across
 // renders; renderers that need host text read it through the hook.
+/**
+ * Open an in-app link in this view on a plain left click; ⌘/Ctrl/Shift/Alt and
+ * middle clicks keep the browser's (or desktop shell's) own handling of the href.
+ */
+function openOnPlainClick(open: () => void) {
+  return (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    open();
+  };
+}
+
 const markdownComponents: Components = {
   ...baseComponents,
   span: MarkdownSpan,
@@ -353,51 +382,67 @@ const markdownComponents: Components = {
   },
   a: ({ children, href, ...linkProps }) => {
     const t = useOpenGeniText();
+    const showPurchasePrompts = useShowPurchasePrompts();
     const { onSandboxFile, artifactHref, resolveLink, renderLink, inline } =
       useContext(MarkdownLinkContext);
     const linkClass = inline ? INLINE_MARKDOWN_LINK_CLASS : MARKDOWN_LINK_CLASS;
     const inherited = useOpenGeniLinkResolver();
+    const appLinks = useAppLinks();
     const { [STANDALONE_LINK_ATTRIBUTE]: standaloneMarker, ...props } =
       linkProps as typeof linkProps & Record<typeof STANDALONE_LINK_ATTRIBUTE, unknown>;
-    const target = parseOpenGeniLink(href);
+    const parsed = parseOpenGeniLink(href);
+    const resolved = useArtifactLinkTarget(parsed);
+    if (!showPurchasePrompts && isStripePaymentLink(href)) return null;
+    if (resolved.pending) return <span aria-busy="true">{children}</span>;
+    if (resolved.error) {
+      return (
+        <ActionMarkdownLink
+          className={linkClass}
+          title={t("markdown.openArtifact")}
+          onOpen={resolved.retry}
+        >
+          {children}
+        </ActionMarkdownLink>
+      );
+    }
+    const target = resolved.target;
     if (target) {
       // Explicit per-kind props keep their historical precedence.
-      if (target.kind === "file" && target.workspaceId === null && artifactHref) {
-        const destination = defaultUrlTransform(artifactHref(target.fileId));
-        if (destination) {
-          return (
-            <a className={linkClass} href={destination} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          );
-        }
-      }
+      const fileHref =
+        target.kind === "file" &&
+        parsed?.kind === "file" &&
+        parsed.workspaceId === null &&
+        artifactHref
+          ? artifactHref(target.fileId)
+          : "";
       const resolution =
-        target.kind === "sandbox-file" && onSandboxFile
-          ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
-          : chainLinkResolvers(resolveLink, inherited)?.(target);
+        fileHref && defaultUrlTransform(fileHref)
+          ? { href: fileHref }
+          : target.kind === "sandbox-file" && onSandboxFile
+            ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
+            : chainLinkResolvers(resolveLink, inherited)?.(target);
+      // The host may draw the object itself (a chip or card), knowing what it
+      // names and how it would open; undefined keeps the drawing below.
+      if (href && renderLink) {
+        const drawn = renderLink({
+          href,
+          children,
+          standalone: standaloneMarker !== undefined,
+          target,
+          resolution: resolution ?? null,
+        });
+        if (drawn !== undefined) return <>{drawn}</>;
+      }
       const destination = resolution?.href ? defaultUrlTransform(resolution.href) : "";
       const navigate = resolution?.href ? resolution.open : undefined;
       if (destination && navigate) {
-        // An in-app page: a plain click stays in this view; modified clicks keep
-        // the browser's (or desktop shell's) own new-tab handling of the href.
+        // An in-app page: a plain click stays in this view; modified clicks
+        // keep the browser's own handling of the href (see openOnPlainClick).
         return (
           <a
             className={MARKDOWN_LINK_CLASS}
             href={destination}
-            onClick={(event) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-              event.preventDefault();
-              navigate();
-            }}
+            onClick={openOnPlainClick(navigate)}
           >
             {children}
           </a>
@@ -433,10 +478,10 @@ const markdownComponents: Components = {
         );
       }
       // Never navigate: a console path resolves against the host origin and 404s.
-      // A chat reference's text is its title, which reads fine on its own.
-      if (target.kind === "session") {
+      // A chat or meeting reference's text is its title, which reads fine on its own.
+      if (target.kind === "session" || target.kind === "meeting") {
         return (
-          <span title={UNAVAILABLE_LABEL(t).session} data-og-link-unavailable="session">
+          <span title={UNAVAILABLE_LABEL(t)[target.kind]} data-og-link-unavailable={target.kind}>
             {children}
           </span>
         );
@@ -469,8 +514,19 @@ const markdownComponents: Components = {
         </span>
       );
     }
+    // A link to one of this app's workspace pages or chats opens in place,
+    // like the app's own links.
+    const appPath =
+      appLinks && typeof window !== "undefined" ? appLinkPath(safeHref, window.location) : null;
     return (
-      <a className={linkClass} target="_blank" rel="noreferrer noopener" href={safeHref} {...props}>
+      <a
+        className={linkClass}
+        target="_blank"
+        rel="noreferrer noopener"
+        href={safeHref}
+        {...props}
+        {...(appPath ? { onClick: openOnPlainClick(() => appLinks?.open(appPath)) } : {})}
+      >
         {children}
       </a>
     );
@@ -559,7 +615,14 @@ function MarkdownImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
         {alt || t("markdown.image")} {t("markdown.previewUnavailable")}
       </span>
     );
-  return <img src={src} alt={alt ?? ""} loading="lazy" className="my-3 max-w-full rounded-og-md" />;
+  return (
+    <img
+      src={displayImageSrc(src)}
+      alt={alt ?? ""}
+      loading="lazy"
+      className="my-3 max-w-full rounded-og-md"
+    />
+  );
 }
 
 // Link hrefs stay as authored: Opengeni object links and host renderers need
@@ -782,6 +845,48 @@ const SOFT_LINE_BREAK_REMARK_PLUGINS = [
   remarkSoftLineBreaks,
 ] as unknown as RemarkPlugins;
 
+// Link navigation and host preview callbacks live in context, below the
+// parser. Keep the parsed tree when only those callbacks (or shell state)
+// change. Context still reaches the individual link and preview components.
+const MarkdownContent = memo(function MarkdownContent({
+  text,
+  softLineBreaks,
+  mathPlugins,
+  annotateStandaloneLinks,
+  tokenize,
+  reveal,
+  revealTime,
+}: {
+  text: string;
+  softLineBreaks: boolean;
+  mathPlugins: ReturnType<typeof useMathPlugins>;
+  annotateStandaloneLinks: boolean;
+  tokenize: NonNullable<ReturnType<typeof useSecretsUi>>["tokenize"] | undefined;
+  reveal: StreamReveal | null;
+  revealTime: number;
+}) {
+  const baseRemarkPlugins = softLineBreaks ? SOFT_LINE_BREAK_REMARK_PLUGINS : REMARK_PLUGINS;
+  const remarkPlugins = mathPlugins
+    ? ([...baseRemarkPlugins, mathPlugins.remarkMathPlugin] as unknown as RemarkPlugins)
+    : baseRemarkPlugins;
+  const rehypePlugins = [
+    ...(annotateStandaloneLinks ? [rehypeStandaloneLinks] : []),
+    ...(tokenize ? [[rehypeSecretRefs, { tokenize }]] : []),
+    ...(reveal ? [[rehypeStreamReveal, { reveal, now: revealTime }]] : []),
+    ...(mathPlugins ? [mathPlugins.rehypeKatexPlugin] : []),
+  ] as unknown as Parameters<typeof ReactMarkdown>[0]["rehypePlugins"];
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      components={markdownComponents}
+      urlTransform={markdownUrlTransform}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 function MarkdownImpl({
   children,
   artifactHref,
@@ -835,17 +940,8 @@ function MarkdownImpl({
   // Secret references become chip placeholders before the ink split, so a
   // reference is never cut into ink spans. Without a host tokenizer, or when
   // the text names no reference, the pipeline is unchanged.
-  const secretRefs =
-    secretsUi && mayContainSecretReference(children)
-      ? [[rehypeSecretRefs, { tokenize: secretsUi.tokenize }]]
-      : [];
-  // The plugins walk the standard hast tree; structural local types keep the
-  // modules dependency-free, at the cost of this narrowing cast at the seam.
-  const rehypePluginList: unknown[] = [
-    ...(linkRenderer ? [rehypeStandaloneLinks] : []),
-    ...secretRefs,
-    ...(revealActive && reveal !== null ? [[rehypeStreamReveal, { reveal, now }]] : []),
-  ];
+  const tokenize =
+    secretsUi && mayContainSecretReference(children) ? secretsUi.tokenize : undefined;
 
   // Drop tip ink after trailing age windows finish. Same commit crystallizes:
   // ink spans → final plain markdown (soften off) + a short local settle breath.
@@ -899,19 +995,6 @@ function MarkdownImpl({
   // KaTeX runs last so it reads math text whole, whatever earlier plugins did.
   const math = useMemo(() => prepareMathMarkdown(parseText), [parseText]);
   const mathPlugins = useMathPlugins(math.hasMath);
-  if (mathPlugins) {
-    rehypePluginList.push(mathPlugins.rehypeKatexPlugin);
-  }
-  const rehypePlugins =
-    rehypePluginList.length > 0
-      ? (rehypePluginList as unknown as NonNullable<
-          Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]
-        >)
-      : undefined;
-  const baseRemarkPlugins = softLineBreaks ? SOFT_LINE_BREAK_REMARK_PLUGINS : REMARK_PLUGINS;
-  const remarkPlugins = mathPlugins
-    ? ([...baseRemarkPlugins, mathPlugins.remarkMathPlugin] as unknown as RemarkPlugins)
-    : baseRemarkPlugins;
   const linkContext = useMemo(
     () => ({ onSandboxFile, artifactHref, resolveLink, renderLink: linkRenderer }),
     [onSandboxFile, artifactHref, resolveLink, linkRenderer],
@@ -942,14 +1025,15 @@ function MarkdownImpl({
               className,
             )}
           >
-            <ReactMarkdown
-              remarkPlugins={remarkPlugins}
-              rehypePlugins={rehypePlugins}
-              components={markdownComponents}
-              urlTransform={markdownUrlTransform}
-            >
-              {mathPlugins ? math.text : parseText}
-            </ReactMarkdown>
+            <MarkdownContent
+              text={mathPlugins ? math.text : parseText}
+              softLineBreaks={softLineBreaks}
+              mathPlugins={mathPlugins}
+              annotateStandaloneLinks={linkRenderer !== undefined}
+              tokenize={tokenize}
+              reveal={revealActive ? reveal : null}
+              revealTime={revealActive ? now : 0}
+            />
           </div>
         </TooltipProvider>
       </InteractiveContext.Provider>

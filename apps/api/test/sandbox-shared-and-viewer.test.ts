@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
+import { Hono } from "hono";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -11,6 +12,8 @@ import {
   claimSessionWorkForAttempt,
   commitWarmingToWarm,
   createDb,
+  createEnrollment,
+  createSandbox,
   createSession,
   forceDrainOverLimitViewerOnlyBoxes,
   getSession,
@@ -19,13 +22,18 @@ import {
   listSessionTurns,
   reapStaleLeaseHolders,
   readLease,
+  SandboxOrganizationBoxLimitError,
+  SandboxViewerAdmissionBlockedError,
+  waitWhileLeaseWarming,
   type Database,
   type DbClient,
 } from "@opengeni/db";
-import type { AccessGrant } from "@opengeni/contracts";
+import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
+import { UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE } from "@opengeni/config";
 import {
   establishSandboxSessionFromEnvelope,
+  PROVIDER_REGISTRY,
   SandboxResumeStateUnavailableError,
   serializeEstablishedSandboxEnvelope,
   type EstablishedSandboxSession,
@@ -34,9 +42,16 @@ import {
   attachViewer,
   detachViewer,
   ensureSessionGroupReady,
-  heartbeatViewer,
+  heartbeatSessionViewer,
+  viewerAdmissionRefusal,
 } from "../src/sandbox/viewer";
-import { withChannelA } from "../src/sandbox/channel-a";
+import {
+  WARMING_POLL_INTERVAL_MS,
+  WARMING_POLL_MAX_INTERVAL_MS,
+  withChannelA,
+} from "../src/sandbox/channel-a";
+import { ApiHttpError, apiErrorRetryAfterSeconds } from "../src/http/api-error";
+import { registerSessionRoutes } from "../src/routes/sessions";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -79,6 +94,10 @@ const settings = testSettings({
   // env-aware grouping tests attach a workspace Environment/Variable Set at create.
   environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
 });
+
+// The viewer-lifecycle tests run real `local` boxes, so their deployment
+// default is `local`: a host backend is served only as the deployment default.
+const localDeploymentSettings = testSettings({ ...settings, sandboxBackend: "local" });
 
 async function freshWorkspace(): Promise<{ accountId: string; workspaceId: string }> {
   const [a] = await admin<{ id: string }[]>`
@@ -855,6 +874,7 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
     // Both sessions acquire a holder on the GROUP lease (kind 'viewer' here just
     // to exercise the fan-in without an establish). Refcount counts BOTH.
     await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: a.sandboxGroupId,
@@ -865,6 +885,7 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
       leaseTtlMs: 5_000,
     });
     await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: b.sandboxGroupId,
@@ -910,6 +931,7 @@ async function seedWarmBox(
   const sandboxGroupId = session.sandboxGroupId;
   // Spawner acquires (cold->warming), then commit warm with a (null) envelope.
   const acquired = await acquireLease(db, {
+    sandboxPlanLimits: "unbounded_test_fixture",
     accountId,
     workspaceId,
     sandboxGroupId,
@@ -920,7 +942,7 @@ async function seedWarmBox(
     leaseTtlMs: 5_000,
   });
   expect(acquired.role).toBe("spawner");
-  const established = await establishSandboxSessionFromEnvelope(settings, null, {
+  const established = await establishSandboxSessionFromEnvelope(localDeploymentSettings, null, {
     sessionId: session.id,
     recovery: "create-or-restore",
     backendOverride: "local",
@@ -986,6 +1008,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       sandboxBackend: "local",
     });
     const acquired = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1061,6 +1084,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     });
     // A fresh chat's first turn is still bringing its sandbox up.
     const acquired = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1119,7 +1143,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     expect(legacy?.recovery.workspace.status).toBe("unknown");
 
     const attached = await attachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
@@ -1139,12 +1163,12 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
 
     // Refresh the viewer holder so its heartbeat stays fresh across the sweep,
     // then run the reaper. With a live viewer holder the box must NOT drain.
-    await heartbeatViewer(
-      { db, settings },
+    await heartbeatSessionViewer(
+      { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
       },
@@ -1178,13 +1202,20 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
 
     let blocked: unknown;
     try {
-      await attachViewer({ db, settings }, { accountId, workspaceId, session: session! });
+      await attachViewer(
+        { db, settings: localDeploymentSettings },
+        { accountId, workspaceId, session: session! },
+      );
     } catch (error) {
       blocked = error;
     }
     expect(blocked).toBeInstanceOf(HTTPException);
     expect((blocked as HTTPException).status).toBe(429);
     expect((blocked as Error).message).toContain("warm allowance exhausted");
+    // The allowance is monthly: no near retry time is named.
+    expect((blocked as ApiHttpError).details).toEqual({ viewerRefusal: "warm_allowance" });
+    expect((blocked as ApiHttpError).retryable).toBe(false);
+    expect(apiErrorRetryAfterSeconds(blocked)).toBeNull();
     expect(await readLease(db, workspaceId, sandboxGroupId)).toMatchObject({
       liveness: "draining",
       refcount: 0,
@@ -1199,7 +1230,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       idleGraceMs: settings.sandboxIdleGraceMs,
     });
     const attached = await attachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session! },
     );
     expect(attached.liveness).toBe("warm");
@@ -1210,6 +1241,486 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     });
   }, 60_000);
 
+  test("an exhausted warm allowance detaches an already attached viewer so its task-less box drains", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const attached = await attachViewer(
+      { db, settings: localDeploymentSettings },
+      { accountId, workspaceId, session: session! },
+    );
+    const capEventKey = `viewer-warm-cap:${crypto.randomUUID()}`;
+    await admin`INSERT INTO usage_events(account_id,workspace_id,event_type,quantity,unit,idempotency_key,occurred_at)
+      VALUES(${accountId},${workspaceId},'sandbox.warm_seconds',10,'seconds',${capEventKey},now())`;
+    await forceDrainOverLimitViewerOnlyBoxes(db, {
+      workspaceId,
+      enforceBalance: false,
+      maxWarmSecondsPerWorkspace: 5,
+      idleGraceMs: settings.sandboxIdleGraceMs,
+    });
+    // The force drain alone spares the attached viewer; its next heartbeat ends it.
+    expect((await readLease(db, workspaceId, sandboxGroupId))?.viewerHolders).toBe(1);
+
+    const alive = await heartbeatSessionViewer(
+      { db, settings: localDeploymentSettings },
+      {
+        accountId,
+        workspaceId,
+        sessionId,
+        viewerId: attached.viewerId,
+        expectedEpoch: attached.leaseEpoch,
+      },
+    );
+    expect(alive).toBe(false);
+    expect(await readLease(db, workspaceId, sandboxGroupId)).toMatchObject({
+      liveness: "draining",
+      refcount: 0,
+      viewerHolders: 0,
+    });
+  }, 60_000);
+
+  test("a viewer that would keep one box too many warm without a task receives 429", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const first = await seedWarmBox(accountId, workspaceId);
+    const second = await seedWarmBox(accountId, workspaceId);
+    const limited = testSettings({
+      ...localDeploymentSettings,
+      sandboxMaxViewerOnlyBoxesPerWorkspace: 1,
+    });
+    const firstSession = await getSession(db, workspaceId, first.sessionId);
+    const secondSession = await getSession(db, workspaceId, second.sessionId);
+    expect(
+      (
+        await attachViewer(
+          { db, settings: limited },
+          { accountId, workspaceId, session: firstSession! },
+        )
+      ).liveness,
+    ).toBe("warm");
+
+    let blocked: unknown;
+    try {
+      await attachViewer(
+        { db, settings: limited },
+        { accountId, workspaceId, session: secondSession! },
+      );
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(HTTPException);
+    expect((blocked as HTTPException).status).toBe(429);
+    expect((blocked as Error).message).toContain("no task");
+    // Clients branch on the machine-readable refusal, not the message. A slot
+    // can free, so the refusal names when to retry (sent as Retry-After).
+    expect((blocked as { details?: unknown }).details).toEqual({
+      viewerRefusal: "computer_limit",
+      retryAfterSeconds: 60,
+    });
+    expect((blocked as ApiHttpError).retryable).toBe(true);
+    expect(apiErrorRetryAfterSeconds(blocked)).toBe(60);
+    expect((await readLease(db, workspaceId, second.sandboxGroupId))?.viewerHolders).toBe(0);
+  }, 60_000);
+
+  test("viewer refusals name a retry time only when a wait can lift them, like the sandbox route", () => {
+    // The organization's running-box limit frees when a box stops.
+    const running = viewerAdmissionRefusal(
+      new SandboxOrganizationBoxLimitError("w", "g", 1, "running"),
+    ) as ApiHttpError;
+    expect(running.status).toBe(429);
+    expect(running.retryable).toBe(true);
+    expect(running.details).toEqual({ viewerRefusal: "computer_limit", retryAfterSeconds: 60 });
+    expect(apiErrorRetryAfterSeconds(running)).toBe(60);
+    // A young organization's first-day bound names when it lifts.
+    const liftsAt = new Date(Date.now() + 3_600_000);
+    const young = viewerAdmissionRefusal(
+      new SandboxOrganizationBoxLimitError("w", "g", 7200, "young_box_time", liftsAt),
+    ) as ApiHttpError;
+    expect(young.retryable).toBe(true);
+    expect(apiErrorRetryAfterSeconds(young)).toBeGreaterThanOrEqual(3_590);
+    // Refusals only the person can lift name no retry time and are not retryable.
+    for (const refusal of [
+      viewerAdmissionRefusal(new SandboxOrganizationBoxLimitError("w", "g", 600, "young_turnless")),
+      viewerAdmissionRefusal(new SandboxOrganizationBoxLimitError("w", "g", 0, "card_required")),
+      viewerAdmissionRefusal(new SandboxViewerAdmissionBlockedError("w", "g", "warm_cap")),
+      viewerAdmissionRefusal(new SandboxViewerAdmissionBlockedError("w", "g", "viewer_idle")),
+    ] as ApiHttpError[]) {
+      expect(refusal.status).toBe(429);
+      expect(refusal.retryable).toBe(false);
+      expect(refusal.details?.retryAfterSeconds).toBeUndefined();
+      expect(apiErrorRetryAfterSeconds(refusal)).toBeNull();
+    }
+    expect(
+      (
+        viewerAdmissionRefusal(
+          new SandboxViewerAdmissionBlockedError("w", "g", "warm_cap"),
+        ) as ApiHttpError
+      ).details,
+    ).toEqual({ viewerRefusal: "warm_allowance" });
+    expect(viewerAdmissionRefusal(new Error("other"))).toBeNull();
+  });
+
+  test("a live viewer heartbeat is one transaction with the same answers", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const services = { db, settings: localDeploymentSettings };
+    const attached = await attachViewer(services, { accountId, workspaceId, session: session! });
+    const beat = { accountId, workspaceId, sessionId, viewerId: attached.viewerId };
+    const transactions = spyOn(db, "transaction");
+    try {
+      // The route's heartbeat: session lookup, holder touch and lease renewal
+      // share one transaction (before: session read, heartbeat, lease reread).
+      expect(
+        await heartbeatSessionViewer(services, { ...beat, expectedEpoch: attached.leaseEpoch }),
+      ).toBe(true);
+      expect(transactions).toHaveBeenCalledTimes(1);
+    } finally {
+      transactions.mockRestore();
+    }
+    // The same answers: a stale epoch or an unknown viewer is not alive, and a
+    // session outside the workspace is the route's 404.
+    expect(
+      await heartbeatSessionViewer(services, { ...beat, expectedEpoch: attached.leaseEpoch + 1 }),
+    ).toBe(false);
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        viewerId: crypto.randomUUID(),
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBe(false);
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        sessionId: crypto.randomUUID(),
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBeNull();
+    const other = await freshWorkspace();
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBeNull();
+    expect(await readLease(db, workspaceId, sandboxGroupId)).toMatchObject({
+      liveness: "warm",
+      viewerHolders: 1,
+    });
+    await detachViewer(services, {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      viewerId: attached.viewerId,
+    });
+  }, 60_000);
+
+  test("an attach waiting on a box still starting sees it ready within one quick poll", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    const session = await getSession(db, workspaceId, created.id);
+    // Every lease read the waiting attach makes, by when it started.
+    const readStarts: number[] = [];
+    const transaction = db.transaction.bind(db);
+    const reads = spyOn(db, "transaction").mockImplementation(((...args: unknown[]) => {
+      readStarts.push(Date.now());
+      return (transaction as (...inner: unknown[]) => unknown)(...args);
+    }) as typeof db.transaction);
+    const attachStartedAt = Date.now();
+    const attach = attachViewer(
+      { db, settings: localDeploymentSettings },
+      { accountId, workspaceId, session: session! },
+    );
+    let committedAt = 0;
+    let readsBeforeCommit = 0;
+    try {
+      // The sibling spawner brings a real box up and commits it 2 s in, the
+      // p90 box start, while the attach keeps waiting.
+      const established = await establishSandboxSessionFromEnvelope(localDeploymentSettings, null, {
+        sessionId: created.id,
+        recovery: "create-or-restore",
+        backendOverride: "local",
+      });
+      seededLocalBoxes.push(established);
+      const resumeState = await serializeEstablishedSandboxEnvelope(established);
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.max(0, attachStartedAt + 2_000 - Date.now())),
+      );
+      readsBeforeCommit = readStarts.length;
+      const committed = await commitWarmingToWarm(db, {
+        accountId,
+        workspaceId,
+        sandboxGroupId: created.sandboxGroupId,
+        expectedEpoch: spawner.lease.leaseEpoch,
+        instanceId: established.instanceId,
+        dataPlaneUrl: null,
+        resumeBackendId: established.backendId,
+        resumeState,
+        leaseTtlMs: 60_000,
+      });
+      committedAt = Date.now();
+      expect(committed.committed).toBe(true);
+      const attached = await attach;
+      expect(attached.liveness).toBe("warm");
+      await detachViewer(
+        { db, settings: localDeploymentSettings },
+        {
+          accountId,
+          workspaceId,
+          sandboxGroupId: created.sandboxGroupId,
+          viewerId: attached.viewerId,
+        },
+      );
+    } finally {
+      reads.mockRestore();
+      await attach.catch(() => undefined);
+    }
+    // The read that saw it warm started within one 100 ms poll of the commit
+    // (plus timer slack); a doubling backoff would have read it about 1 s late.
+    const observedAt = readStarts.find((startedAt) => startedAt >= committedAt);
+    expect(observedAt).toBeDefined();
+    expect(observedAt! - committedAt).toBeLessThanOrEqual(150);
+    // Before the commit it read at the quick interval, about every 100 ms.
+    expect(readsBeforeCommit).toBeGreaterThanOrEqual(12);
+  }, 60_000);
+
+  test("a file or terminal operation joining a starting box sees it ready within one quick poll", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    // The operation path's wait, with its own intervals.
+    const waiting = waitWhileLeaseWarming(db, workspaceId, created.sandboxGroupId, {
+      timeoutMs: 30_000,
+      pollMs: WARMING_POLL_INTERVAL_MS,
+      maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const committed = await commitWarmingToWarm(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      expectedEpoch: spawner.lease.leaseEpoch,
+      instanceId: "ops-wait-box",
+      resumeBackendId: "unix_local",
+      resumeState: null,
+      leaseTtlMs: 60_000,
+    });
+    const committedAt = Date.now();
+    expect(committed.committed).toBe(true);
+    const seen = await waiting;
+    // Seen within one 250 ms poll of the commit (plus timer and read slack).
+    expect(Date.now() - committedAt).toBeLessThanOrEqual(300);
+    expect(seen?.liveness).toBe("warm");
+  }, 60_000);
+
+  test("an attach waiting on a box still starting stops when its request goes", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    // Another spawner holds the box at warming and never commits.
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    const session = await getSession(db, workspaceId, created.id);
+    const request = new AbortController();
+    const reads = spyOn(db, "transaction");
+    const attach = attachViewer(
+      { db, settings: localDeploymentSettings },
+      { accountId, workspaceId, session: session!, waitSignal: request.signal },
+    ).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const readsWhileWaiting = reads.mock.calls.length;
+    const abortedAt = Date.now();
+    request.abort(new Error("client went away"));
+    const outcome = await attach;
+    const settledMs = Date.now() - abortedAt;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const readsAfterAbort = reads.mock.calls.length;
+    reads.mockRestore();
+    // It was still waiting at the quick interval; before, those reads went on
+    // for the whole warming timeout after the request had gone.
+    expect(readsWhileWaiting).toBeGreaterThan(3);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toBe("client went away");
+    expect(settledMs).toBeLessThan(1_000);
+    // The abort released the holder (one release transaction), then no reads.
+    expect(readsAfterAbort - readsWhileWaiting).toBeLessThanOrEqual(2);
+    expect((await readLease(db, workspaceId, created.sandboxGroupId))?.viewerHolders).toBe(0);
+  }, 60_000);
+
+  test("a caller that goes away while its attach cold-starts the box holds no viewer", async () => {
+    if (!available) return;
+    const delegationSecret = "abandoned-attach-delegation-secret";
+    const routeSettings = testSettings({
+      ...localDeploymentSettings,
+      productAccessMode: "managed",
+      delegationSecret,
+    });
+    const app = new Hono();
+    registerSessionRoutes(app, {
+      settings: routeSettings,
+      db,
+      bus: new MemoryEventBus(),
+      workflowClient: stubWorkflowClient(),
+      githubStateSecret: "x",
+      objectStorage: null,
+      documentIndexer: { indexDocument: async () => {} },
+      getDocumentServices: () => ({}) as never,
+    } as unknown as ApiRouteDeps);
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "cold attach",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const token = await signDelegatedAccessToken(delegationSecret, {
+      accountId,
+      workspaceId,
+      subjectId: "file-writer",
+      permissions: ["files:write"],
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3_600,
+    });
+    // The box is cold, so this attach is the one that starts it, and an abort
+    // does not stop that start. The client aborts 20 ms in (switching chats),
+    // so it never learns the viewer id and cannot detach it itself.
+    const request = new AbortController();
+    const pending = app.request(
+      new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ desktop: false, terminal: false, files: true }),
+        signal: request.signal,
+      }),
+    );
+    setTimeout(() => request.abort(new Error("client went away")), 20);
+    const response = await pending;
+    // The client-gone convention, and the holder it can never detach is released.
+    expect(response.status).toBe(499);
+    const lease = await readLease(db, workspaceId, created.sandboxGroupId);
+    // With no holder left the box is stopping, not kept warm for the 90 s
+    // viewer timeout (before: warm, one viewer held).
+    expect(lease).toMatchObject({ viewerHolders: 0, refcount: 0 });
+    expect(["draining", "cold"]).toContain(lease!.liveness);
+  }, 60_000);
+
+  test("the person-facing attach reports the idle window and the heartbeat records reported interaction", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const idleSettings = testSettings({
+      ...localDeploymentSettings,
+      sandboxViewerIdleDrainMs: 1_800_000,
+    });
+
+    // Joining the warm box is allowed and advertises the idle window.
+    const attached = await attachViewer(
+      { db, settings: idleSettings },
+      { accountId, workspaceId, session: session!, interactionAgeMs: 1_000 },
+    );
+    expect(attached.liveness).toBe("warm");
+    expect(attached.viewerIdleDrainMs).toBe(1_800_000);
+
+    // The heartbeat records the interaction the client reports.
+    const alive = await heartbeatSessionViewer(
+      { db, settings: idleSettings },
+      {
+        accountId,
+        workspaceId,
+        sessionId,
+        viewerId: attached.viewerId,
+        expectedEpoch: attached.leaseEpoch,
+        interactionAgeMs: 4_000,
+      },
+    );
+    expect(alive).toBe(true);
+    const [holder] = await admin<{ age_ms: number }[]>`
+      select (extract(epoch from now() - holder.last_interaction_at) * 1000)::int as age_ms
+      from sandbox_lease_holders holder
+      join sandbox_leases lease on lease.id = holder.lease_id
+      where lease.workspace_id = ${workspaceId} and lease.sandbox_group_id = ${sandboxGroupId}
+        and holder.kind = 'viewer'`;
+    // The attach reported 1 s ago, the heartbeat 4 s ago: the newest is kept.
+    expect(holder!.age_ms).toBeGreaterThanOrEqual(500);
+    expect(holder!.age_ms).toBeLessThan(60_000);
+  }, 60_000);
+
   test("fleet readiness returns a live viewer hold until its route owner releases it", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
@@ -1217,7 +1728,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     const session = await getSession(db, workspaceId, sessionId);
     const readinessSubject = `user:fleet-${crypto.randomUUID()}`;
     const hold = await ensureSessionGroupReady(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session!, subjectId: readinessSubject },
     );
 
@@ -1274,19 +1785,71 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     await hold.release();
   }, 60_000);
 
+  test("a machine-home session reaches a controller on its managed box while a machine is selected", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const enrollment = await createEnrollment(db, {
+      accountId,
+      workspaceId,
+      pubkey: `ed25519:${crypto.randomUUID()}`,
+      exposure: "whole-machine",
+      hasDisplay: true,
+      allowScreenControl: true,
+      os: "linux",
+      arch: "x86_64",
+    });
+    const machine = await createSandbox(db, {
+      accountId,
+      workspaceId,
+      kind: "selfhosted",
+      name: "selected-machine",
+      enrollmentId: enrollment.id,
+    });
+    // The session's home is a machine; a browser was started on its managed
+    // group box, then the session selected a Connected Machine (offline here).
+    await admin`
+      update sessions
+      set sandbox_backend = 'selfhosted', active_sandbox_id = ${machine.id},
+        active_epoch = active_epoch + 1
+      where workspace_id = ${workspaceId} and id = ${sessionId}
+    `;
+    const session = await getSession(db, workspaceId, sessionId);
+    const box = await readLease(db, workspaceId, sandboxGroupId);
+    expect(box?.instanceId).toBeTruthy();
+    const run = async (managedHome: boolean) =>
+      await withChannelA(
+        { db, settings: localDeploymentSettings, bus: new MemoryEventBus() },
+        {
+          accountId,
+          workspaceId,
+          session: session!,
+          subjectId: "browser",
+          operation: "browser.control",
+          ...(managedHome ? { managedHome: true } : {}),
+        },
+        async (handle) => handle.lease?.instanceId ?? null,
+      );
+
+    // Ordinary operations follow the selected machine.
+    await expect(run(false)).rejects.toThrow();
+    // A controller placed on the managed box still reaches that exact box.
+    expect(await run(true)).toBe(box!.instanceId);
+  }, 60_000);
+
   test("releasing the viewer → the reaper drains the box (liveness = turn OR viewer)", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
     const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
     const session = await getSession(db, workspaceId, sessionId);
     const attached = await attachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session! },
     );
 
     // Detach the viewer → refcount 0, warm->draining (guarded turn_holders=0).
     const released = await detachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
@@ -1313,7 +1876,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
     const session = await getSession(db, workspaceId, sessionId);
     const attached = await attachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session! },
     );
     expect(attached.liveness).toBe("warm");
@@ -1334,31 +1897,31 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
   test("a stale-epoch viewer heartbeat is rejected (the split-brain fence)", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
-    const { sandboxGroupId, leaseEpoch, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const { leaseEpoch, sessionId } = await seedWarmBox(accountId, workspaceId);
     const session = await getSession(db, workspaceId, sessionId);
     const attached = await attachViewer(
-      { db, settings },
+      { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session! },
     );
     // A heartbeat on the WRONG (superseded) epoch is rejected.
-    const stale = await heartbeatViewer(
-      { db, settings },
+    const stale = await heartbeatSessionViewer(
+      { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: leaseEpoch + 99,
       },
     );
     expect(stale).toBe(false);
     // A heartbeat on the CURRENT epoch succeeds.
-    const fresh = await heartbeatViewer(
-      { db, settings },
+    const fresh = await heartbeatSessionViewer(
+      { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
       },
@@ -1392,6 +1955,96 @@ function hasModalCredentials(): boolean {
   }
   return false;
 }
+
+describe("a stored host-backend session the deployment does not serve", () => {
+  // Rows stored before the create-time gate (or shared-box children of one)
+  // may still name `local` or `docker` on a cloud deployment. Every API-direct
+  // surface (terminal exec, files, browser, computer through Channel A, and
+  // viewer attach) must refuse with a plain 409 before building a box on the
+  // API host. The local provider is runnable in this process, so the refusal
+  // comes from deployment configuration, not a missing runtime.
+  const modalDeployment = testSettings({
+    ...settings,
+    sandboxBackend: "modal",
+    modalTokenId: "ak-test",
+    modalTokenSecret: "as-test",
+  });
+
+  async function storedHostSession(backend: "local" | "docker") {
+    const { accountId, workspaceId } = await freshWorkspace();
+    const session = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "stored before the create gate",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: backend,
+    });
+    return { accountId, workspaceId, session };
+  }
+
+  async function refusal(run: () => Promise<unknown>): Promise<HTTPException> {
+    let caught: unknown;
+    try {
+      await run();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(HTTPException);
+    return caught as HTTPException;
+  }
+
+  for (const backend of ["local", "docker"] as const) {
+    test(`a ${backend} row gets 409 from a Channel A command and from viewer attach, with no box`, async () => {
+      if (!available) return;
+      const { accountId, workspaceId, session } = await storedHostSession(backend);
+      const build = spyOn(PROVIDER_REGISTRY[backend], "build");
+      let ran = false;
+      try {
+        const exec = await refusal(() =>
+          withChannelA(
+            { db, settings: modalDeployment, bus: new MemoryEventBus() },
+            { accountId, workspaceId, session: session as never, subjectId: "terminal-exec" },
+            async () => {
+              ran = true;
+              return "ran on the API host";
+            },
+          ),
+        );
+        expect(exec.status).toBe(409);
+        expect(exec.message).toBe(UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE);
+
+        const viewer = await refusal(() =>
+          attachViewer({ db, settings: modalDeployment }, { accountId, workspaceId, session }),
+        );
+        expect(viewer.status).toBe(409);
+        expect(viewer.message).toBe(UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE);
+
+        expect(ran).toBe(false);
+        expect(build).not.toHaveBeenCalled();
+        expect(await readLease(db, workspaceId, session.sandboxGroupId)).toBeNull();
+      } finally {
+        build.mockRestore();
+      }
+    }, 60_000);
+  }
+
+  test("the deployment's own host backend still attaches", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const result = await withChannelA(
+      { db, settings: localDeploymentSettings, bus: new MemoryEventBus() },
+      { accountId, workspaceId, session: session as never, subjectId: "terminal-exec" },
+      async () => "ran in the deployment's own box",
+    );
+    expect(result).toBe("ran in the deployment's own box");
+  }, 60_000);
+});
 
 const liveGate = process.env.OPENGENI_P14_LIVE_MODAL === "1" && hasModalCredentials();
 
@@ -1440,6 +2093,7 @@ describe("P1.4 GATED live-Modal viewer-keep-warm (opt-in)", () => {
         box = await modalClient.create();
         const resumeState = await modalClient.serializeSessionState(box.state);
         const acquired = await acquireLease(db, {
+          sandboxPlanLimits: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: session.sandboxGroupId,

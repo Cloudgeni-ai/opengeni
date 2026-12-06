@@ -4,18 +4,21 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use compute_core::SandboxId;
-use compute_engine::{Found, SnapshotFiles};
+use compute_engine::{Found, MemoryProfile, Readable, RestoreFiles, SnapshotFiles};
 use tokio::task::JoinHandle;
 
 use crate::layout::tests::FAILPOINTS;
 use crate::layout::vm_spec;
+#[cfg(target_os = "linux")]
+use crate::paging::Paging;
 use crate::protocol::{SandboxConfig, SleepConfig};
-use crate::state::Allocation;
+use crate::state::{Allocation, Disk};
 use crate::store::{Directory, NoStore};
 
 /// A VMM with one VM, which counts what it is asked to do.
 #[derive(Debug, Default)]
 struct Counting {
+    boots: AtomicUsize,
     restores: AtomicUsize,
     resumes: AtomicUsize,
     stops: AtomicUsize,
@@ -26,8 +29,6 @@ struct Counting {
     /// Whether it refuses every memory image, as a VMM refuses a snapshot
     /// format it no longer reads.
     refuses: AtomicBool,
-    /// How its next resumes fail, one each, before they succeed again.
-    resume_failures: std::sync::Mutex<std::collections::VecDeque<ErrorKind>>,
     /// Whether its VM has ended: [`Engine::exited`] resolves once it has.
     ended: tokio::sync::watch::Sender<bool>,
 }
@@ -59,7 +60,8 @@ impl Engine for Counting {
     }
 
     async fn boot(&self, _: &VmSpec) -> Result<(), EngineError> {
-        unreachable!("no step here boots")
+        self.boots.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn restore(&self, _: &VmSpec, _: &RestoreFiles) -> Result<(), EngineError> {
@@ -80,10 +82,7 @@ impl Engine for Counting {
 
     async fn resume(&self, (): &()) -> Result<(), EngineError> {
         self.resumes.fetch_add(1, Ordering::SeqCst);
-        let failure = self.resume_failures.lock().unwrap().pop_front();
-        failure.map_or(Ok(()), |kind| {
-            Err(EngineError::new(kind, "resume", "refused"))
-        })
+        Ok(())
     }
 
     async fn compress(&self, (): &(), _: &CancellationToken) -> Result<Completion, EngineError> {
@@ -171,6 +170,11 @@ impl Sandbox {
 
     /// Inserts the sandbox's record and applies `change` to it.
     async fn record(&self, change: Change) -> Record {
+        self.record_as(1_000_000, change).await
+    }
+
+    /// Like [`Self::record`], with its VM's user and group `uid`.
+    async fn record_as(&self, uid: u32, change: Change) -> Record {
         let config = SandboxConfig {
             disk_mib: None,
             reach: Vec::new(),
@@ -183,8 +187,8 @@ impl Sandbox {
             link: None,
         };
         let allocation = Allocation {
-            uid: 1_000_000,
-            gid: 1_000_000,
+            uid,
+            gid: uid,
             link: None,
             disk_bytes: None,
         };
@@ -234,6 +238,7 @@ impl Sandbox {
             unthrottle: None,
             meter: None,
             last_used_ms: 1_700_000_000_000,
+            failures: 0,
         }
     }
 
@@ -562,11 +567,13 @@ async fn an_archive_a_later_owner_fenced_hands_the_sandbox_off() {
 
 /// A refusal alone proves nothing about a sound image: the host may have
 /// run short of memory, or the VMM been killed while loading. So an image
-/// is kept for a retry when the engine reads its runtime, made it under
-/// another processor, or cannot tell (an image labelled before runtimes
-/// named their snapshot format, say). Only an image the engine proves no
-/// VMM of its reads is given up, and the sandbox wakes from its disk
-/// instead of retrying forever.
+/// is kept for a retry when the engine reads its runtime or cannot tell
+/// (an image labelled before runtimes named their snapshot format, say).
+/// An image the engine proves no VMM of its reads is given up, and the
+/// sandbox wakes from its disk instead of retrying forever; so is one made
+/// on another kind of host (another processor or host kernel) once it has
+/// been refused several wakes in a row, since retrying on a host that does
+/// not change would never end either.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_image_no_vmm_here_reads_is_given_up() {
     const NOW: &str = "Firecracker snapshot format v13.0.0 on a new processor";
@@ -574,13 +581,21 @@ async fn only_an_image_no_vmm_here_reads_is_given_up() {
     const ELSEWHERE: &str = "Firecracker snapshot format v13.0.0 on another processor";
     const LEGACY: &str = "Firecracker v1.13.1 on a new processor";
     let unreadable = || Some(Readable::No("format v12 is not read here".into()));
-    for (made_under, runtime, reads, kept) in [
-        (NOW, NOW, None, true),
-        (OLD, NOW, unreadable(), false),
-        (OLD, NOW, Some(Readable::Yes), true),
-        (ELSEWHERE, NOW, Some(Readable::Yes), true),
-        (LEGACY, NOW, Some(Readable::Unknown), true),
-        (OLD, "", None, true),
+    let elsewhere = || {
+        Some(Readable::Elsewhere(
+            "it was made on another processor".into(),
+        ))
+    };
+    let last = super::restore::REFUSALS_FROM_ELSEWHERE - 1;
+    for (made_under, runtime, reads, failures, kept) in [
+        (NOW, NOW, None, last, true),
+        (OLD, NOW, unreadable(), 0, false),
+        (OLD, NOW, Some(Readable::Yes), last, true),
+        (ELSEWHERE, NOW, elsewhere(), 0, true),
+        (ELSEWHERE, NOW, elsewhere(), last - 1, true),
+        (ELSEWHERE, NOW, elsewhere(), last, false),
+        (LEGACY, NOW, Some(Readable::Unknown), last, true),
+        (OLD, "", None, last, true),
     ] {
         let mut sandbox = Sandbox::new().await;
         sandbox.engine = Arc::new(Counting {
@@ -604,19 +619,35 @@ async fn only_an_image_no_vmm_here_reads_is_given_up() {
                     memory: &memory,
                     len: 8192,
                 },
-                Some(made_under),
+                Made {
+                    runtime: Some(made_under),
+                    ..Made::default()
+                },
             )
             .unwrap();
 
-        let ran = sandbox.job(NoStore, saved, false).run(Step::Restore).await;
+        let mut job = sandbox.job(NoStore, saved, false);
+        job.failures = failures;
+        let ran = job.run(Step::Restore).await;
         assert_eq!(Counting::count(&sandbox.engine.restores), 1);
         let durable = sandbox.records.settle(sandbox.id).await.unwrap();
         if kept {
-            assert_eq!(ran.outcome, Outcome::Failed(Failure::Transient));
-            assert!(durable.image, "a sound image of this runtime was given up");
+            assert_eq!(
+                ran.outcome,
+                Outcome::Failed(Failure::Transient),
+                "{made_under} after {failures}"
+            );
+            assert!(durable.image, "a sound image was given up: {made_under}");
         } else {
-            assert_eq!(ran.outcome, Outcome::Failed(Failure::MemoryLost));
-            assert!(!durable.image, "the sandbox would retry the image forever");
+            assert_eq!(
+                ran.outcome,
+                Outcome::Failed(Failure::MemoryLost),
+                "{made_under} after {failures}"
+            );
+            assert!(
+                !durable.image,
+                "the sandbox would retry the image forever: {made_under}"
+            );
         }
     }
 }
@@ -647,7 +678,10 @@ async fn a_restore_tells_the_streams_before_it_starts_a_vm_process() {
                 memory: &memory,
                 len: 8192,
             },
-            Some(RUNTIME),
+            Made {
+                runtime: Some(RUNTIME),
+                ..Made::default()
+            },
         )
         .unwrap();
     let clock = crate::resume::RunClock::default();
@@ -684,7 +718,10 @@ async fn a_restore_that_cannot_tell_the_streams_starts_no_vm_process() {
                 memory: &memory,
                 len: 8192,
             },
-            Some(RUNTIME),
+            Made {
+                runtime: Some(RUNTIME),
+                ..Made::default()
+            },
         )
         .unwrap();
     let (clock, _door) = crate::resume::RunClock::with_broken_door();
@@ -696,6 +733,51 @@ async fn a_restore_that_cannot_tell_the_streams_starts_no_vm_process() {
     assert_eq!(clock.launches(), 0);
     let durable = sandbox.records.settle(sandbox.id).await.unwrap();
     assert!(durable.image, "the saved image was given up");
+}
+
+/// A memory image restores the machine it was saved from, so one that
+/// records another shape than the sandbox's is given up before any VMM
+/// sees it, and the sandbox wakes from its disk. One that records none was
+/// made before shapes were recorded, at the sandbox's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_image_saved_at_another_shape_is_given_up_unrestored() {
+    const MIB: u64 = 1 << 20;
+    for (vcpus, len, given_up) in [
+        (Some(2), 256 * MIB, true),
+        (Some(1), 128 * MIB, true),
+        (Some(1), 256 * MIB, false),
+    ] {
+        let sandbox = Sandbox::new().await;
+        let saved = sandbox.record(Change::new().image(true)).await;
+        let (state, memory) = (
+            sandbox.paths.dir.join("state"),
+            sandbox.paths.dir.join("memory"),
+        );
+        fs::write(&state, "state").unwrap();
+        fs::File::create(&memory).unwrap().set_len(len).unwrap();
+        images_of(&sandbox.paths)
+            .publish_made_by(
+                Parts::Whole {
+                    state: &state,
+                    memory: &memory,
+                    len,
+                },
+                Made {
+                    vcpus,
+                    ..Made::default()
+                },
+            )
+            .unwrap();
+        let ran = sandbox.job(NoStore, saved, false).run(Step::Restore).await;
+        let durable = sandbox.records.settle(sandbox.id).await.unwrap();
+        if given_up {
+            assert_eq!(ran.outcome, Outcome::Failed(Failure::MemoryLost));
+            assert_eq!(Counting::count(&sandbox.engine.restores), 0);
+            assert!(!durable.image, "{vcpus:?} vcpus, {len} bytes");
+        } else {
+            assert_eq!(Counting::count(&sandbox.engine.restores), 1);
+        }
+    }
 }
 
 /// A save of a VM whose memory is still arriving waits for it, but a wake
@@ -730,10 +812,10 @@ async fn a_save_waiting_for_memory_that_does_not_arrive_can_be_cancelled() {
     assert!(!durable.image);
 }
 
-/// A checkpoint cancelled before it began, or while it waits for its
-/// memory, reports that it wrote nothing, so the core books nothing for
-/// it; a step that began its work, such as a save waiting for its memory,
-/// may have written.
+/// A checkpoint cancelled before it began reports that it wrote nothing,
+/// so the core books nothing for it; a step that began its work, such as a
+/// save waiting for its memory, may have written. A checkpoint never waits
+/// for the memory: it copies the disk alone.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_checkpoint_cancelled_before_it_captured_anything_reports_it_wrote_nothing() {
@@ -754,25 +836,23 @@ async fn a_checkpoint_cancelled_before_it_captured_anything_reports_it_wrote_not
             Vec::new(),
         )
     };
-    for (step, wrote) in [(Step::Checkpoint, false), (Step::Save, true)] {
-        let mut job = sandbox.job(NoStore, record.clone(), true);
-        // A pager that never listens: the memory it serves never completes.
-        job.live.as_mut().unwrap().memory.paging = Some(silent(&format!("{step:?}.sock")));
-        let cancel = job.cancel.clone();
-        let running = tokio::spawn(async move { job.run(step).await });
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !running.is_finished(),
-            "{step:?} did not wait for the memory"
-        );
-        cancel.cancel();
-        let ran = tokio::time::timeout(Duration::from_secs(5), running)
-            .await
-            .expect("the cancelled step ends")
-            .unwrap();
-        assert_eq!(ran.outcome, Outcome::Cancelled, "{step:?}");
-        assert_eq!(ran.report.wrote, wrote, "{step:?}");
-    }
+    let mut job = sandbox.job(NoStore, record, true);
+    // A pager that never listens: the memory it serves never completes.
+    job.live.as_mut().unwrap().memory.paging = Some(silent("save.sock"));
+    let cancel = job.cancel.clone();
+    let running = tokio::spawn(async move { job.run(Step::Save).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !running.is_finished(),
+        "the save did not wait for the memory"
+    );
+    cancel.cancel();
+    let ran = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("the cancelled save ends")
+        .unwrap();
+    assert_eq!(ran.outcome, Outcome::Cancelled);
+    assert!(ran.report.wrote);
 }
 
 /// A checkpoint cancelled once it asked its guest to write its disks out
@@ -820,10 +900,12 @@ async fn a_checkpoint_cancelled_while_its_guest_syncs_reports_it_wrote() {
     );
 }
 
-/// A failed disk check, or one an agent never finished, keeps every later
-/// snapshot of the VM untrusted, even by a new agent; only a new VM starts
-/// clean. A new agent watches through the description the engine kept,
-/// and through nothing else.
+/// A failed disk check, or a sync an agent never finished, keeps every
+/// later snapshot of the VM untrusted, even by a new agent; only a new VM
+/// starts clean. An agent that stops between a check's start and its sync,
+/// as it may while the VMM takes a snapshot, costs nothing: only the sync
+/// can take an error from the description. A new agent watches through
+/// the description the engine kept, and through nothing else.
 #[tokio::test]
 async fn a_disk_check_that_failed_or_never_ended_outlives_the_agent() {
     let sandbox = Sandbox::new().await;
@@ -846,13 +928,27 @@ async fn a_disk_check_that_failed_or_never_ended_outlives_the_agent() {
         "another file was taken for the disk"
     );
 
-    // An agent stops part way through a check.
+    // An agent stops after starting a check, before its sync: the next
+    // sync through the kept description still sees every lost write.
     watch.begin().unwrap();
+    assert!(!marker.exists(), "a check marked the disk before its sync");
     let kept = watch.description().unwrap();
     drop(watch);
+    let adopted = DiskWatch::adopt(paths, kept);
+    assert!(
+        !adopted.failed(),
+        "a check stopped before its sync cost trust"
+    );
+    adopted.sync().unwrap();
+    assert!(!marker.exists(), "a clean sync left its marker");
+
+    // An agent stops part way through a sync, which leaves its marker.
+    let kept = adopted.description().unwrap();
+    drop(adopted);
+    fs::write(&marker, "").unwrap();
     assert!(
         DiskWatch::adopt(paths, kept).failed(),
-        "an unfinished check was forgotten"
+        "an unfinished sync was forgotten"
     );
 
     let watch = DiskWatch::fresh(paths).unwrap();
@@ -889,8 +985,9 @@ async fn a_disk_check_that_failed_or_never_ended_outlives_the_agent() {
 }
 
 /// A VM whose disk no one can vouch for, here because an agent stopped
-/// part way through a check, is never saved, yet keeps running: the save
-/// fails as unsavable and leaves the VM and its record as they were.
+/// part way through a disk check's sync, is never saved, yet keeps
+/// running: the save fails as unsavable and leaves the VM and its record
+/// as they were.
 #[tokio::test]
 async fn a_vm_whose_disk_cannot_be_vouched_for_is_kept_unsaved() {
     let sandbox = Sandbox::new().await;
@@ -914,58 +1011,6 @@ async fn a_vm_whose_disk_cannot_be_vouched_for_is_kept_unsaved() {
     );
     let durable = sandbox.records.settle(sandbox.id).await.unwrap();
     assert!(!durable.image, "the record vouches for an image");
-}
-
-/// A checkpoint resumes the VM it paused through failures that changed
-/// nothing, even once cancelled, since its sandbox is in use, for as long
-/// as the VM lives; a failure that may have changed something, or the VM
-/// ending, ends the tries.
-#[tokio::test]
-async fn a_checkpoint_resumes_its_paused_vm_through_transient_failures() {
-    let sandbox = Sandbox::new().await;
-    let record = sandbox.record(Change::new()).await;
-    let job = sandbox.job(NoStore, record, true);
-    job.cancel.cancel();
-    let fail = |kinds: &[ErrorKind]| {
-        let mut failures = sandbox.engine.resume_failures.lock().unwrap();
-        failures.clear();
-        failures.extend(kinds);
-    };
-
-    fail(&[ErrorKind::Transient; 3]);
-    job.resume_paused(&()).await.unwrap();
-    assert_eq!(Counting::count(&sandbox.engine.resumes), 4);
-
-    fail(&[
-        ErrorKind::Transient,
-        ErrorKind::MemoryLost,
-        ErrorKind::Transient,
-    ]);
-    let error = job.resume_paused(&()).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::MemoryLost);
-    assert_eq!(Counting::count(&sandbox.engine.resumes), 6);
-
-    // A VMM that goes on answering that nothing changed is tried for as
-    // long as the VM lives, well past the point where that is an error,
-    // about once a second once the waits have grown.
-    tokio::time::pause();
-    fail(&[ErrorKind::Transient; 1_000]);
-    let begin = tokio::time::Instant::now();
-    let ends = async {
-        tokio::time::sleep(Duration::from_secs(120)).await;
-        sandbox.engine.ended.send_replace(true);
-    };
-    let (resumed, ()) = tokio::join!(job.resume_paused(&()), ends);
-    // Once the VM ends, its memory is gone.
-    assert_eq!(resumed.unwrap_err().kind, ErrorKind::MemoryLost);
-    assert!(begin.elapsed() >= Duration::from_secs(120));
-    let tries = Counting::count(&sandbox.engine.resumes) - 6;
-    assert!((115..135).contains(&tries), "{tries} tries");
-
-    // An ended VM is not asked to resume at all.
-    let error = job.resume_paused(&()).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::MemoryLost);
-    assert_eq!(Counting::count(&sandbox.engine.resumes), tries + 6);
 }
 
 fn written(jail: &Path) -> SnapshotFiles {
@@ -1000,4 +1045,101 @@ fn snapshot_outputs_must_be_plain_files_of_their_own() {
     fs::write(&files.state, "state").unwrap();
     assert!(take_written(&files, &scratch).is_err());
     assert_eq!(fs::read_to_string(&secret).unwrap(), "host only");
+}
+
+/// Runs `debugfs -w` with each of `requests` on the file system at `disk`.
+fn debugfs(disk: &Path, requests: &[&str]) {
+    for request in requests {
+        let ran = std::process::Command::new("debugfs")
+            .args(["-w", "-R", request])
+            .arg(disk)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "debugfs {request}: {ran:?}");
+    }
+}
+
+/// A fresh boot repairs a disk whose superblock records errors before its
+/// VM starts, as the VM's own user, and its step says what was fixed; the
+/// next fresh boot finds the disk healthy and leaves it alone (ADR 43).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_boot_repairs_a_file_system_its_guest_found_errors_in() {
+    let sandbox = Sandbox::new().await;
+    let disk = &sandbox.paths.disk;
+    fs::File::create(disk).unwrap().set_len(64 << 20).unwrap();
+    let made = std::process::Command::new("mkfs.ext4")
+        .args(["-q", "-F"])
+        .arg(disk)
+        .status();
+    if !made.is_ok_and(|made| made.success()) {
+        eprintln!("skipped: no mkfs.ext4");
+        return;
+    }
+    // A directory entry naming a cleared inode, as lost writes leave one,
+    // and the errors the guest's kernel recorded meeting it.
+    debugfs(
+        disk,
+        &[
+            "mkdir work",
+            "write /dev/null work/file",
+            "clri work/file",
+            "ssv state 3",
+            "ssv error_count 12",
+            "ssv first_error_time 20261106000914",
+            "ssv first_error_func ext4_orphan_get",
+            "ssv last_error_time 20261113182733",
+            "ssv last_error_func ext4_lookup",
+        ],
+    );
+    fs::write(sandbox.root.path().join("vmlinux"), "kernel").unwrap();
+    // As root the repair runs as the VM's own user; otherwise as the
+    // test's, which is all it can hand the disk to.
+    let euid = rustix::process::geteuid().as_raw();
+    let uid = if euid == 0 { 1_000_000 } else { euid };
+    let record = sandbox.record_as(uid, Change::new()).await;
+
+    let ran = sandbox.job(NoStore, record, false).run(Step::Boot).await;
+    assert_eq!(ran.outcome, Outcome::Done);
+    assert_eq!(Counting::count(&sandbox.engine.boots), 1);
+    let [event] = ran.report.notes.events.as_slice() else {
+        panic!("no single repair event: {:?}", ran.report.notes.events);
+    };
+    assert_eq!(event.name, "compute.disk.repair");
+    let attribute = |key: &str| {
+        event
+            .attributes
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        attribute("compute.disk.repair"),
+        Some("repaired".into()),
+        "{event:?}"
+    );
+    assert_eq!(attribute("compute.disk.errors"), Some(12_u32.into()));
+    assert_eq!(
+        attribute("compute.disk.last_error_function"),
+        Some("ext4_lookup:0".to_owned().into())
+    );
+    let checked = std::process::Command::new("e2fsck")
+        .args(["-f", "-n"])
+        .arg(disk)
+        .output()
+        .unwrap();
+    assert!(checked.status.success(), "{checked:?}");
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::uid(&fs::metadata(disk).unwrap()),
+        uid
+    );
+
+    // Healthy now: the next fresh boot only reads its superblock.
+    let record = sandbox.records.settle(sandbox.id).await.unwrap();
+    let ran = sandbox.job(NoStore, record, false).run(Step::Boot).await;
+    assert_eq!(ran.outcome, Outcome::Done);
+    assert!(
+        ran.report.notes.events.is_empty(),
+        "{:?}",
+        ran.report.notes.events
+    );
 }

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { ClientModelResidencyV1 } from "@opengeni/contracts";
+import {
+  DirectModelProvider,
+  directModelProviderOfProviderId,
+  type ClientModelResidencyV1,
+} from "@opengeni/contracts";
 import type { WorkspaceModelCatalogModel } from "@opengeni/sdk";
 
 import {
@@ -7,12 +11,14 @@ import {
   billingClassForModel,
   coerceReasoningEffortForModel,
   compactModelPill,
+  connectedSubscriptionProvider,
   effortOptionsForModel,
   groupPickerRowsByBillingClass,
   payerSummaryForModel,
   modelUsesCredits,
   projectClientModelRows,
   projectPickerRows,
+  requiredPlanHint,
 } from "../src/model-policy";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { modelPickerMenuView } from "../src/model-picker-model";
@@ -71,6 +77,41 @@ describe("model-policy", () => {
       "Uses credits",
       "Not covered by your credits",
     ]);
+  });
+  test("names the plan an own subscription waits for, and keeps it selectable", () => {
+    const team = { key: "team", label: "Team", monthlyPriceMicros: 30_000_000 };
+    const rows = projectPickerRows(englishText, [
+      catalogModel({
+        id: "codex/gpt-6-astra",
+        label: "GPT-6 Astra",
+        cost: "subscription",
+        requiredPlan: team,
+      }),
+      catalogModel({ id: "codex/gpt-6-luna", label: "GPT-6 Luna", cost: "subscription" }),
+    ]);
+    expect(rows.map((row) => [row.id, row.selectable, row.fundingHint ?? null])).toEqual([
+      ["codex/gpt-6-astra", true, "Needs Team"],
+      ["codex/gpt-6-luna", true, null],
+    ]);
+    expect(requiredPlanHint(englishText, rows[0]!.catalog)).toBe("Needs Team");
+    expect(requiredPlanHint(englishText, rows[1]!.catalog)).toBe(null);
+  });
+  test("purchase-free rows and plan hints keep eligibility without naming a paid plan", () => {
+    const model = catalogModel({
+      id: "codex/gpt-6-astra",
+      label: "Astra",
+      cost: "subscription",
+      requiredPlan: { key: "pro", label: "Pro", monthlyPriceMicros: 20_000_000 },
+    });
+    const options = { showPurchasePrompts: false };
+    expect(requiredPlanHint(englishText, model, options)).toBe(
+      "Not available on your current plan",
+    );
+    expect(projectPickerRows(englishText, [model], options)[0]).toMatchObject({
+      selectable: true,
+      fundingHint: "Not available on your current plan",
+    });
+    expect(requiredPlanHint(englishText, model)).toBe("Needs Pro");
   });
   test.each([
     {
@@ -301,6 +342,63 @@ describe("model-policy", () => {
     );
     expect(billingClassForModel(deploymentModel)).toBe("opengeni_credits");
     expect(payerSummaryForModel(englishText, deploymentModel)).toBe("Free in this deployment");
+  });
+
+  test("bills every kind of workspace direct model connection to the workspace", () => {
+    const providerIds = [
+      "workspace-openai-c1",
+      "workspace-azure-openai-c2",
+      "workspace-compatible-c3",
+    ];
+    // The picker inlines these prefixes; every direct provider kind must be covered.
+    expect(providerIds.map((id) => directModelProviderOfProviderId(id)).sort()).toEqual(
+      [...DirectModelProvider.options].sort(),
+    );
+    for (const provider of providerIds) {
+      const model = catalogModel({ id: `${provider}/some-model`, label: "Some model", provider });
+      expect(billingClassForModel(model)).toBe("byok");
+    }
+  });
+
+  test("names the subscription of catalog models, which carry no credential source", () => {
+    const subscription = { upstreamPayer: "connected_subscription", metering: "external" } as const;
+    const claude = catalogModel({
+      id: "organization-claude-subscription/claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      provider: "organization-claude-subscription",
+      providerLabel: "Claude subscription",
+      cost: "subscription",
+      billing: subscription,
+    });
+    const supergrok = catalogModel({
+      id: "supergrok/grok-4.7",
+      label: "Grok 4.7",
+      provider: "supergrok",
+      providerLabel: "SuperGrok",
+      source: "supergrok",
+      cost: "subscription",
+      billing: subscription,
+    });
+    const codex = catalogModel({
+      id: "codex/gpt-6-astra",
+      label: "GPT-6 Astra",
+      provider: "codex",
+      providerLabel: "Codex",
+      source: "codex",
+      cost: "subscription",
+      billing: subscription,
+    });
+    expect(connectedSubscriptionProvider(claude)).toBe("claude");
+    expect(connectedSubscriptionProvider(supergrok)).toBe("xai");
+    expect(connectedSubscriptionProvider(codex)).toBe("codex");
+    expect(payerSummaryForModel(englishText, claude)).toBe(
+      "Claude subscription · external billing",
+    );
+    expect(payerSummaryForModel(englishText, { ...claude, cost: undefined })).toBe(
+      "Claude subscription · external billing",
+    );
+    expect(advancedSourceSummary(englishText, claude)).toBe("Connected Claude subscription");
+    expect(advancedSourceSummary(englishText, codex)).toBe("Connected Codex subscription");
   });
 
   test("keeps workspace and organization Opper billing separate from deployment Opper", () => {
@@ -754,6 +852,20 @@ describe("models listed under the same name", () => {
     expect(view.selected?.label).toBe("GPT-6.1 Sol (EU)");
     const scoped = modelPickerMenuView(englishText, { ...input, collapseScopes: false }, "");
     expect(scoped.rows.map((row) => row.label)).toEqual(["GPT-6.1 Sol", "GPT-6.1 Sol (EU)"]);
+  });
+
+  test("the picker can give neutral plan status even when the host supplies rows", () => {
+    const model = {
+      ...sol("azure-sol/gpt-6.1-sol", unknown),
+      requiredPlan: { key: "pro" as const, label: "Pro", monthlyPriceMicros: 20_000_000 },
+    };
+    const rows = projectPickerRows(englishText, [model]);
+    const props = { rows, model: model.id, effort: "medium", latencyMode: "standard" } as const;
+    const normal = modelPickerMenuView(englishText, props, "");
+    const quiet = modelPickerMenuView(englishText, { ...props, showPurchasePrompts: false }, "");
+    expect(normal.rows[0]?.fundingHint).toBe("Needs Pro");
+    expect(quiet.rows[0]?.fundingHint).toBe("Not available on your current plan");
+    expect(quiet.rows[0]?.selectable).toBe(normal.rows[0]?.selectable);
   });
 
   test("an EU-only workspace still tells the restricted twin from the EU one", () => {

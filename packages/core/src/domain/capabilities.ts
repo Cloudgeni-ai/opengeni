@@ -6,13 +6,23 @@ import {
   type PersonalWorkspaceExtensionMcpServer,
 } from "./personal-workspace-connectors";
 import { personalWorkspaceOwnerOriginConnections } from "./personal-connection-delegations";
-import { isIntegrationDefinitionEnabled, type IntegrationDefinition } from "@opengeni/capabilities";
+import type { ConnectionAccountReads } from "./connection-account-reads";
+import {
+  integrationMentionMatcher,
+  integrationNamesAgree,
+  isDistinctiveIntegrationMention,
+  isIntegrationDefinitionEnabled,
+  registrableHostDomain,
+  sharedVendorDomains,
+  type IntegrationDefinition,
+} from "@opengeni/capabilities";
 import { isDeepStrictEqual } from "node:util";
 import { withLockedCapabilityInstallation } from "@opengeni/db/capability-reconciliation";
 import {
   environmentsEncryptionKeyBytes,
   findIntegrationsOauthClient,
   parseIntegrationsOauthClientsJson,
+  parseSocialOauthClientsJson,
   type Settings,
 } from "@opengeni/config";
 import { pinnedFetch } from "@opengeni/network";
@@ -21,6 +31,10 @@ import { storeMcpServerLogo, type McpServerLogoStorage } from "./mcp-server-logo
 import {
   CapabilityCatalogItem,
   capabilityCatalogItemIsTrustedForExposure,
+  nangoToolsMcpUrl,
+  nativeNangoIntegrationForMcpUrl,
+  NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS,
+  type EffectiveNangoIntegration,
   FIKEN_PROVIDER_DOMAIN,
   FIRST_PARTY_MCP_TOOL_NAMES,
   OPENGENI_BROWSER_EXTENSION_URL,
@@ -52,12 +66,23 @@ import {
   decryptEnvironmentValue,
   decryptedCapabilityHeaders,
   disableCapabilityInstallation,
+  listCapabilityInstallationInstallers,
+  removeCapabilityInstallation,
+  deleteWorkspaceCatalogItem,
   enableCapabilityInstallation,
   encryptEnvironmentValue,
   getCapabilityCatalogItem,
   getCapabilityInstallation,
   getConnectionMetadata,
+  isOrganizationConnectorOverride,
   isTransactionHandle,
+  listOrganizationConnectorsReachingWorkspace,
+  organizationConnectorAsInstallation,
+  organizationConnectorCatalogItem,
+  organizationConnectorLogin,
+  restoreOrganizationConnectorInWorkspace,
+  turnOffOrganizationConnectorInWorkspace,
+  type OrganizationConnectorRow,
   resolveSubscriptionCoreCodexAppsDesignation,
   rlsContextForWorkspace,
   subscriptionCoreCodexAppsRequestAuth,
@@ -80,6 +105,18 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { isPersonalIntegrationSetupCandidate } from "@opengeni/contracts/personal-integration-setup";
+import { PERSONAL_GITHUB_CAPABILITY_ID } from "@opengeni/contracts/personal-github";
+import {
+  canonicalMcpEndpointUrl,
+  microsoftDynamicsAddressProblem,
+  microsoftDynamicsProductForMcpUrl,
+  MICROSOFT_DYNAMICS_CAPABILITY_ID,
+  MICROSOFT_DYNAMICS_CONNECTION_NAME,
+} from "@opengeni/contracts/microsoft-dynamics";
+import {
+  capabilityConnectEndpoint,
+  capabilityConnectInputs,
+} from "@opengeni/contracts/capability-connect-inputs";
 import {
   withOrganizationIntegrationAcquisition,
   withOrganizationIntegrationPolicyFence,
@@ -91,6 +128,13 @@ import { isOnePasswordConnection, onePasswordConnectionMetadata } from "./vaults
 import { listSkillLibraryEntries, type SkillLibraryEntry } from "@opengeni/runtime/skill-library";
 import { assertNativeMcpConnectionRef } from "./native-mcp-connection-admission";
 import { errorMessage } from "@opengeni/contracts/values";
+import {
+  applyNangoBackendsToSettings,
+  catalogProviderDomain,
+  nangoBackendsFor,
+  nangoReplacedSocialProviders,
+  type NangoBackends,
+} from "./nango-integrations";
 
 const officialMcpRegistryUrl = "https://registry.modelcontextprotocol.io";
 const firstPartyMcpServerIds = new Set(["opengeni", "files", "docs"]);
@@ -110,6 +154,11 @@ export async function buildCapabilityCatalog(input: {
   /** The workspace's organization, when the caller knows it (skips a lookup). */
   accountId?: string;
 }): Promise<CapabilityCatalogResponse> {
+  // The integration backend switch: config-only Nango integrations become
+  // deployment connectors, and a Nango-served social provider's native card
+  // is hidden, so one service is never listed twice.
+  const nangoBackends = await nangoBackendsFor(input.db, input.settings);
+  input = { ...input, settings: applyNangoBackendsToSettings(input.settings, nangoBackends) };
   // Scoped readers use savepoints and transaction-local actor settings. They
   // must not overlap on a caller's transaction: one reader can otherwise
   // restore another reader's subject instead of the enclosing caller's.
@@ -131,6 +180,7 @@ export async function buildCapabilityCatalog(input: {
           )
         : Promise.resolve(null),
     () => listEnabledMcpCapabilityServers(input.db, input.workspaceId),
+    () => listOrganizationConnectorsReachingWorkspace(input.db, input.workspaceId),
   ] as const;
   const [
     persistedItems,
@@ -141,6 +191,7 @@ export async function buildCapabilityCatalog(input: {
     installedSkills,
     codexAppsDesignation,
     runnableMcpServers,
+    organizationConnectors,
   ] = serial
     ? ([
         await reads[0](),
@@ -151,6 +202,7 @@ export async function buildCapabilityCatalog(input: {
         await reads[5](),
         await reads[6](),
         await reads[7](),
+        await reads[8](),
       ] as const)
     : await Promise.all([
         reads[0](),
@@ -161,6 +213,7 @@ export async function buildCapabilityCatalog(input: {
         reads[5](),
         reads[6](),
         reads[7](),
+        reads[8](),
       ]);
   const runnableCapabilityIds = new Set(runnableMcpServers.map((server) => server.capabilityId));
   const operatorOAuthClientConfigured = operatorOAuthClientResolver(input.settings);
@@ -176,11 +229,15 @@ export async function buildCapabilityCatalog(input: {
       .map((skill) => [skill.capabilityId, skill]),
   );
   const builtIns = [
-    ...configuredMcpCatalogItems(input.settings),
-    ...providerIntegrationCatalogItems(socialConnections),
-    fikenCatalogItem(workspaceConnections.filter(isFikenConnection)),
-    onePasswordCatalogItem(workspaceConnections.filter(isOnePasswordConnection)),
-    excelAddinCatalogItem(excelAddin(input.settings)),
+    ...configuredMcpCatalogItems(input.settings, nangoBackends),
+    ...withoutNangoReplacedSocialItems(
+      builtInConnectorCatalogItems({
+        settings: input.settings,
+        socialConnections,
+        workspaceConnections,
+      }),
+      nangoBackends,
+    ),
     ...curatedLibrarySkills.filter((item) => installedSkillById.has(item.id)),
     ...installedSkills
       .filter(
@@ -192,7 +249,7 @@ export async function buildCapabilityCatalog(input: {
   const codexApps = input.settings.codexConnectedAppsEnabled
     ? codexAppsCatalogItem(codexAppsDesignation !== null)
     : null;
-  const items = dedupeCatalogItems([
+  const mergedItems = dedupeCatalogItems([
     ...builtIns,
     ...persistedItems.filter(
       (item) =>
@@ -204,38 +261,47 @@ export async function buildCapabilityCatalog(input: {
     // Keep the reserved, server-derived item authoritative over any stale
     // legacy catalog row with the same id.
     ...(codexApps ? [codexApps] : []),
-  ])
-    .map((item) => {
-      const projected =
-        item.kind === "skill"
-          ? applyInstalledSkillEnablement(item, installedSkillById.get(item.id))
-          : applyCapabilityEnablement(item, capabilityInstallationById.get(item.id));
-      // An installed connector can become unrunnable after a lifecycle or
-      // ownership change. Use the execution registry rather than presenting
-      // its stale catalog definition as a selectable tool.
-      const runtimeProjected =
-        projected.kind === "mcp" &&
-        projected.enabled &&
-        projected.source !== "configured" &&
-        projected.source !== "built_in" &&
-        !runnableCapabilityIds.has(projected.id)
-          ? {
-              ...projected,
-              runtime: {
-                ...projected.runtime,
-                available: false,
-                notes: "This installed connection is unavailable. Review its connection settings.",
-              },
-            }
-          : projected;
-      return applyCapabilityLifecycle(
-        applyGoogleConnectorSetupAvailability(
-          applyOperatorOAuthClientRequirement(runtimeProjected, operatorOAuthClientConfigured),
-          input.settings,
-        ),
-      );
-    })
-    .sort(compareCatalogItems);
+  ]);
+  const requirementsByHost = oauthClientRequirementsByHost(mergedItems);
+  const ownItems = mergedItems.map((item) => {
+    const projected =
+      item.kind === "skill"
+        ? applyInstalledSkillEnablement(item, installedSkillById.get(item.id))
+        : applyCapabilityEnablement(item, capabilityInstallationById.get(item.id));
+    // An installed connector can become unrunnable after a lifecycle or
+    // ownership change. Use the execution registry rather than presenting
+    // its stale catalog definition as a selectable tool.
+    const runtimeProjected =
+      projected.kind === "mcp" &&
+      projected.enabled &&
+      projected.source !== "configured" &&
+      projected.source !== "built_in" &&
+      !runnableCapabilityIds.has(projected.id)
+        ? {
+            ...projected,
+            runtime: {
+              ...projected.runtime,
+              available: false,
+              notes: "This installed connection is unavailable. Review its connection settings.",
+            },
+          }
+        : projected;
+    return applyCapabilityLifecycle(
+      applyConnectorSetupGates(
+        runtimeProjected,
+        input.settings,
+        operatorOAuthClientConfigured,
+        nangoBackends,
+        requirementsByHost,
+      ),
+    );
+  });
+  const items = withOrganizationConnectorItems(ownItems, {
+    connectors: organizationConnectors,
+    installations: capabilityInstallationById,
+    runnableCapabilityIds,
+    workspaceId: input.workspaceId,
+  }).sort(compareCatalogItems);
   // A Personal workspace also shows the connectors its owner's "Only me"
   // connections carry in from the organization's other workspaces.
   const carried = input.subjectId
@@ -244,6 +310,9 @@ export async function buildCapabilityCatalog(input: {
         subjectId: input.subjectId,
         accountId: input.accountId,
         ownServers: [...input.settings.mcpServers, ...runnableMcpServers],
+        // Listed even when the owner's account stopped working, so its
+        // connector keeps showing that it needs reconnecting.
+        includeLapsed: true,
       })
     : [];
   return {
@@ -254,6 +323,79 @@ export async function buildCapabilityCatalog(input: {
       : items,
     installations: catalogInstallations,
   };
+}
+
+/**
+ * Organization connectors that reach this workspace (OR-11), listed once and
+ * marked as the organization's (`lifecycle.managedBy: "organization"`,
+ * `metadata.organizationConnector`). The workspace's own installation of the
+ * same connector wins and is listed as usual, except a turned-off override,
+ * which shows the organization's connector as off here. Workspace managers
+ * can turn it off here (`disconnect`) and back on (`connect`); nobody edits
+ * it here. With "each person signs in", people connect their own account
+ * through its subject-scoped `connectionRef`, as for a workspace connector.
+ */
+function withOrganizationConnectorItems(
+  items: CapabilityCatalogItem[],
+  input: {
+    connectors: readonly OrganizationConnectorRow[];
+    installations: ReadonlyMap<string, CapabilityInstallation>;
+    runnableCapabilityIds: ReadonlySet<string>;
+    workspaceId: string;
+  },
+): CapabilityCatalogItem[] {
+  if (input.connectors.length === 0) return items;
+  const result = [...items];
+  for (const connector of input.connectors) {
+    const installation = input.installations.get(connector.capabilityId);
+    const turnedOff = !!installation && isOrganizationConnectorOverride(installation);
+    if (installation && !turnedOff) continue;
+    const index = result.findIndex((item) => item.id === connector.capabilityId);
+    const base = connector.customDefinition
+      ? organizationConnectorCatalogItem(connector, input.workspaceId)
+      : index >= 0
+        ? result[index]!
+        : null;
+    if (!base || base.kind !== "mcp") continue;
+    const login = organizationConnectorLogin(connector.config);
+    const metadata = {
+      ...base.metadata,
+      organizationConnector: {
+        id: connector.id,
+        generation: connector.generation,
+        login,
+        source: connector.customDefinition ? "custom" : "catalog",
+      },
+    };
+    const ready = !turnedOff && input.runnableCapabilityIds.has(connector.capabilityId);
+    const connectionRef = ready ? installationConnectionRef(connector.config) : null;
+    const detail = turnedOff
+      ? "From your organization. Turned off in this workspace."
+      : ready
+        ? login === "auto_connect"
+          ? "From your organization. Connects you automatically the first time you use it."
+          : "From your organization"
+        : "Your organization's setup of this connector is unavailable. Ask an organization admin to review it.";
+    const projected: CapabilityCatalogItem = {
+      ...base,
+      authKind: base.authKind ?? (connectionRef?.kind === "oauth2" ? "oauth2" : null),
+      enabled: ready,
+      enabledReason: ready ? detail : null,
+      connectionRef,
+      runtime:
+        ready || turnedOff ? base.runtime : { ...base.runtime, available: false, notes: detail },
+      lifecycle: turnedOff
+        ? { status: "available", readiness: "setup_required", detail, managedBy: "organization" }
+        : ready
+          ? { status: "ready", readiness: "ready", detail, managedBy: "organization" }
+          : { status: "unavailable", readiness: "unavailable", detail, managedBy: "organization" },
+      actions: turnedOff ? ["connect", "inspect"] : ["disconnect", "inspect"],
+      metadata,
+    };
+    if (index >= 0) result[index] = projected;
+    else result.push(projected);
+  }
+  return result;
 }
 
 /**
@@ -280,7 +422,12 @@ async function withPersonalWorkspaceCarriedItems(
           );
     if (!item || item.kind !== "mcp") continue;
     const origin = server.personalExtension;
-    const detail = `From ${origin.originWorkspaceName}`;
+    // Listed so it shows as needing reconnecting, but not runnable: nothing
+    // selects it by default or offers it as ready until it is reconnected.
+    const lapsed = server.lapsedConnection !== undefined;
+    const detail = lapsed
+      ? `From ${origin.originWorkspaceName}. Reconnect your account to use it.`
+      : `From ${origin.originWorkspaceName}`;
     const projected: CapabilityCatalogItem = {
       ...item,
       enabled: true,
@@ -290,8 +437,12 @@ async function withPersonalWorkspaceCarriedItems(
         kind: server.connectionRef.kind ?? "oauth2",
         subjectScope: "subject",
       },
-      runtime: { ...item.runtime, available: true, mcpServerId: server.id },
-      lifecycle: { status: "ready", readiness: "ready", detail, managedBy: "workspace" },
+      runtime: lapsed
+        ? { ...item.runtime, available: false, mcpServerId: server.id, notes: detail }
+        : { ...item.runtime, available: true, mcpServerId: server.id },
+      lifecycle: lapsed
+        ? { status: "installed", readiness: "attention", detail, managedBy: "workspace" }
+        : { status: "ready", readiness: "ready", detail, managedBy: "workspace" },
       actions: ["inspect"],
       metadata: {
         ...item.metadata,
@@ -326,6 +477,25 @@ function operatorOAuthClientResolver(settings: Settings): (issuer: string) => bo
     findIntegrationsOauthClient(configured, [issuer]) !== null;
 }
 
+/**
+ * Whether this deployment can start a new connection to the item: its
+ * operator OAuth client and Google setup gates. A Google connector Nango
+ * serves signs in through Nango's own app, so neither gate applies to it.
+ */
+export function applyConnectorSetupGates(
+  item: CapabilityCatalogItem,
+  settings: Settings,
+  operatorOAuthClientConfigured: (issuer: string) => boolean,
+  nangoBackends: NangoBackends,
+  requirementsByHost?: ReadonlyMap<string, string>,
+): CapabilityCatalogItem {
+  if (servedByNango(item, nangoBackends)) return item;
+  return applyGoogleConnectorSetupAvailability(
+    applyOperatorOAuthClientRequirement(item, operatorOAuthClientConfigured, requirementsByHost),
+    settings,
+  );
+}
+
 export function applyGoogleConnectorSetupAvailability(
   item: CapabilityCatalogItem,
   settings: Settings,
@@ -353,20 +523,72 @@ export function applyGoogleConnectorSetupAvailability(
   };
 }
 
-export function applyOperatorOAuthClientRequirement(
-  item: CapabilityCatalogItem,
-  configured: (issuer: string) => boolean,
-): CapabilityCatalogItem {
-  if (item.kind !== "mcp") return item;
+function oauthClientRequirementIssuer(item: CapabilityCatalogItem): string | null {
   const requirement = item.metadata.oauthClientRequirement;
   const issuer =
     requirement && typeof requirement === "object" && !Array.isArray(requirement)
       ? (requirement as Record<string, unknown>).issuer
       : undefined;
-  if (typeof issuer !== "string" || !issuer) return item;
+  return typeof issuer === "string" && issuer ? issuer : null;
+}
+
+function mcpHost(item: Pick<CapabilityCatalogItem, "mcpUrl" | "endpointUrl">): string | null {
+  const url = item.mcpUrl ?? item.endpointUrl;
+  if (!url) return null;
+  try {
+    return new URL(url).host.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The issuer each MCP host's catalog row records an operator-client
+ * requirement for. The requirement is a fact about the provider's
+ * authorization server, not about one URL: the same provider is often listed
+ * again under another path (a plugin's bundled server, a registry duplicate),
+ * and those rows refuse self-registration just the same.
+ */
+export function oauthClientRequirementsByHost(
+  items: readonly CapabilityCatalogItem[],
+): ReadonlyMap<string, string> {
+  const byHost = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind !== "mcp") continue;
+    const issuer = oauthClientRequirementIssuer(item);
+    const host = issuer ? mcpHost(item) : null;
+    if (issuer && host && !byHost.has(host)) byHost.set(host, issuer);
+  }
+  return byHost;
+}
+
+export function applyOperatorOAuthClientRequirement(
+  item: CapabilityCatalogItem,
+  configured: (issuer: string) => boolean,
+  requirementsByHost?: ReadonlyMap<string, string>,
+): CapabilityCatalogItem {
+  if (item.kind !== "mcp") return item;
+  const host = mcpHost(item);
+  const issuer =
+    oauthClientRequirementIssuer(item) ?? (host ? requirementsByHost?.get(host) : undefined);
+  if (!issuer) return item;
+  const isConfigured = configured(issuer);
+  // An installed row keeps its own status note; the setup note is for rows
+  // that are not on yet.
+  if (isConfigured || item.enabled) {
+    return {
+      ...item,
+      runtime: { ...item.runtime, operatorOAuthClient: { configured: isConfigured } },
+    };
+  }
   return {
     ...item,
-    runtime: { ...item.runtime, operatorOAuthClient: { configured: configured(issuer) } },
+    runtime: {
+      ...item.runtime,
+      operatorOAuthClient: { configured: false },
+      notes:
+        "New connections are unavailable until this deployment registers an OAuth client with the provider.",
+    },
   };
 }
 
@@ -375,7 +597,58 @@ export async function createCatalogItem(input: {
   accountId: string;
   workspaceId: string;
   payload: CreateCapabilityCatalogItemRequest;
+  /**
+   * The caller is a member, not an integration admin: they add a new server
+   * and never change or shadow one that exists (a built-in, configured or
+   * registry entry, or another workspace entry), and the server id is always
+   * derived from the capability id. Their organization must let members turn
+   * on integrations. See `INTEGRATION_SETUP_PERMISSION`.
+   */
+  memberCreate?: { settings: Settings } | undefined;
 }): Promise<CapabilityCatalogItem> {
+  // A connection a Connect card asked inputs for must follow the rule of the
+  // entry that asked: its endpoint is the one those inputs name, never another.
+  if (input.payload.connectFor !== undefined) {
+    const declaring = connectInputsDeclaringEntry(input.payload.connectFor);
+    const endpoint = declaring
+      ? capabilityConnectEndpoint(
+          declaring.surfaceType,
+          input.payload.connectInputs ?? { endpointUrl: input.payload.endpointUrl ?? "" },
+        )
+      : null;
+    if (!endpoint)
+      throw new HTTPException(422, { message: "That entry doesn't take connection inputs." });
+    if ("problem" in endpoint) throw new HTTPException(422, { message: endpoint.problem });
+    // A member's add needs their organization's permission, even when the
+    // connection is already here.
+    if (input.memberCreate)
+      await requireMemberIntegrationSetupAllowed(input.db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+      });
+    // The connection is already here (added before, or by someone else): it
+    // is the result, so a repeated Connect never adds a second one.
+    const existing = (await listCapabilityCatalogItems(input.db, input.workspaceId)).find(
+      (candidate) =>
+        candidate.workspaceId === input.workspaceId &&
+        candidate.kind === "mcp" &&
+        !candidate.stale &&
+        candidate.endpointUrl === endpoint.endpointUrl,
+    );
+    if (existing) return existing;
+    const { connectFor: _connectFor, connectInputs: _connectInputs, ...payload } = input.payload;
+    input = { ...input, payload: { ...payload, endpointUrl: endpoint.endpointUrl } };
+  }
+  // A Dynamics environment address is stored as its MCP endpoint, so a pasted
+  // browser address reaches the reviewed Microsoft Dynamics sign-in.
+  if (input.payload.endpointUrl) {
+    // An unreadable Dynamics address is refused, never stored as a server.
+    const addressProblem = microsoftDynamicsAddressProblem(input.payload.endpointUrl);
+    if (addressProblem) throw new HTTPException(422, { message: addressProblem });
+    const endpointUrl = canonicalMcpEndpointUrl(input.payload.endpointUrl);
+    if (endpointUrl !== input.payload.endpointUrl)
+      input = { ...input, payload: { ...input.payload, endpointUrl } };
+  }
   const id = input.payload.id?.trim() || generatedCapabilityId(input.payload);
 
   if (id.startsWith("skill:")) {
@@ -410,15 +683,61 @@ export async function createCatalogItem(input: {
     input.payload.source === "registry"
       ? "manual"
       : input.payload.source;
+  if (input.memberCreate) {
+    if (
+      input.payload.metadata.mcpServerId !== undefined &&
+      input.payload.metadata.mcpServerId !== mcpServerIdForCapability(id, {})
+    )
+      throw new HTTPException(403, { message: "Only an admin can choose a server's tool ID" });
+    await requireMemberIntegrationSetupAllowed(input.db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+    });
+    const catalog = await buildCapabilityCatalog({
+      db: input.db,
+      workspaceId: input.workspaceId,
+      settings: input.memberCreate.settings,
+    });
+    const existing =
+      catalog.items.find((candidate) => candidate.id === id) ??
+      (await getCapabilityCatalogItem(input.db, input.workspaceId, id));
+    if (existing && !sameMemberCatalogEntry(existing, input.workspaceId, input.payload))
+      throw new HTTPException(409, {
+        message: "A connection with this ID already exists. Only an admin can change it.",
+      });
+    if (existing) return existing;
+    // Nor may the new server take the tool ID another connection runs under.
+    const serverId = mcpServerIdForCapability(id, {});
+    if (
+      catalog.items.some(
+        (candidate) =>
+          candidate.kind === "mcp" &&
+          candidate.id !== id &&
+          mcpServerIdForCapability(candidate.id, candidate.metadata) === serverId,
+      ) ||
+      input.memberCreate.settings.mcpServers.some((server) => server.id === serverId)
+    )
+      throw new HTTPException(409, {
+        message: "A connection with this ID already exists. Only an admin can change it.",
+      });
+  }
+  // A Dynamics environment signs in through its reviewed Microsoft profile,
+  // as the person: record that with the entry so every card shows its sign-in
+  // (not a server review) and connects the person's own account.
+  const dynamicsEndpoint =
+    input.payload.endpointUrl && microsoftDynamicsProductForMcpUrl(input.payload.endpointUrl)
+      ? input.payload.endpointUrl
+      : null;
   const metadata = {
     ...input.payload.metadata,
+    ...(dynamicsEndpoint ? { defaultConnectionOwnership: "personal" } : {}),
     ...(input.payload.kind === "mcp" &&
     input.payload.endpointUrl &&
     !input.payload.metadata.mcpServerId
       ? { mcpServerId: mcpServerIdForCapability(id, input.payload.metadata) }
       : {}),
   };
-  return await upsertCapabilityCatalogItem(input.db, {
+  const saved = await upsertCapabilityCatalogItem(input.db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     id,
@@ -432,8 +751,38 @@ export async function createCatalogItem(input: {
     endpointUrl: input.payload.endpointUrl ?? null,
     installUrl: input.payload.installUrl ?? null,
     authModel: input.payload.authModel?.trim() || null,
+    // Not `mcpUrl`: that column is unique by (source, provider domain, MCP URL)
+    // across workspaces, so a second workspace adding the same environment
+    // would collide. Reads derive it from `endpointUrl`.
+    ...(dynamicsEndpoint
+      ? {
+          authKind: "oauth2" as const,
+          providerDomain: new URL(dynamicsEndpoint).hostname,
+        }
+      : {}),
     metadata,
+    ...(input.memberCreate ? { createOnly: true } : {}),
   });
+  // Another request created this id first: a member never rewrites it.
+  if (input.memberCreate && !sameMemberCatalogEntry(saved, input.workspaceId, input.payload))
+    throw new HTTPException(409, {
+      message: "A connection with this ID already exists. Only an admin can change it.",
+    });
+  return saved;
+}
+
+/** An existing entry a member's add request may return as its own result: the
+ * same workspace's MCP server at the same address. */
+function sameMemberCatalogEntry(
+  existing: CapabilityCatalogItem,
+  workspaceId: string,
+  payload: CreateCapabilityCatalogItemRequest,
+): boolean {
+  return (
+    existing.workspaceId === workspaceId &&
+    existing.kind === payload.kind &&
+    existing.endpointUrl === (payload.endpointUrl ?? null)
+  );
 }
 
 type EnableCapabilityInput = {
@@ -449,6 +798,14 @@ type EnableCapabilityInput = {
    * change nothing else. See {@link assertPersonalIntegrationSetupRequest}.
    */
   personalSetup?: boolean;
+  /**
+   * The caller is a member, not an integration admin (see
+   * `INTEGRATION_SETUP_PERMISSION`): turn any integration on if it is not on
+   * yet, with their own or a shared account, but never change one that is
+   * already on, turn back on one an admin turned off, or choose its tool
+   * approval. See {@link assertMemberIntegrationSetupRequest}.
+   */
+  memberSetup?: boolean;
   payload: EnableCapabilityRequest;
   probeMcpServer?: McpCapabilityProbe;
   /** Where a workspace MCP server's advertised icon is stored as its catalog logo. */
@@ -467,13 +824,15 @@ export async function enableCapability(
   input: EnableCapabilityInput,
 ): Promise<CapabilityInstallation> {
   const prepared = await prepareCapabilityEnable(input);
-  const installation = await prepared.commit(input.db);
-  // Personal setup never turns back on what an admin turned off.
-  if (input.personalSetup && installation.status !== "active")
+  return await prepared.commit(input.db);
+}
+
+/** Personal and member setup never turn back on what an admin turned off. */
+function assertSetupLeftInstallationOn(installation: CapabilityInstallation): void {
+  if (installation.status !== "active")
     throw new HTTPException(409, {
       message: "An admin turned this integration off; ask them to turn it back on",
     });
-  return installation;
 }
 
 /**
@@ -509,16 +868,47 @@ function assertPersonalIntegrationSetupRequest(
     });
 }
 
-function assertPersonalIntegrationSetupAllowed(policy: OrganizationIntegrationPolicy): void {
+/**
+ * What a member may enable: anything not on yet, but tool approval stays with
+ * admins. An explicit `requireApproval` overrides the catalog's recommendation,
+ * so only asking for every tool (which can never widen it) is accepted.
+ */
+function assertMemberIntegrationSetupRequest(payload: EnableCapabilityRequest): void {
+  if (
+    Object.hasOwn(payload.config ?? {}, "requireApproval") &&
+    payload.config.requireApproval !== true
+  )
+    throw new HTTPException(403, {
+      message: "Only an admin can choose which tools run without asking",
+    });
+}
+
+/**
+ * Personal and member setup both need the organization to let members turn on
+ * integrations (`personalIntegrationSetup: "members"`, the default).
+ */
+export function assertMemberIntegrationSetupAllowed(policy: OrganizationIntegrationPolicy): void {
   if (policy.personalIntegrationSetup !== "members")
     throw new HTTPException(403, {
       message: "Your organization lets only admins turn on integrations",
     });
 }
 
+/** {@link assertMemberIntegrationSetupAllowed} for a route without its own policy transaction. */
+export async function requireMemberIntegrationSetupAllowed(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+): Promise<void> {
+  await withOrganizationIntegrationPolicyFence(db, scope, async (_tx, policy) =>
+    assertMemberIntegrationSetupAllowed(policy),
+  );
+}
+
 /** Probe outside a durable Connect commit; persist the exact prepared settings
  * inside the caller's authorized receipt transaction. Native enable uses this too. */
 export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
+  const organizationOverride = await organizationConnectorEnableShortcut(input);
+  if (organizationOverride) return organizationOverride;
   input = { ...input, payload: structuredClone(input.payload) };
   const item = await requireCatalogItem(
     input.db,
@@ -555,6 +945,10 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
     assertPersonalIntegrationSetupRequest(item, input.payload);
     // Create-only: an existing installation is returned unchanged.
     input.payload.onlyIfUninstalled = true;
+  } else if (input.memberSetup) {
+    assertMemberIntegrationSetupRequest(input.payload);
+    // Create-only: an existing installation is returned unchanged.
+    input.payload.onlyIfUninstalled = true;
   }
   let installationMetadata = input.payload.metadata;
   // Credential-header storage is written exclusively by this flow; strip the
@@ -568,11 +962,7 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
   let mcpServerLogoAssetPath: string | null = null;
   if (item.kind === "mcp") {
     if (
-      [
-        "https://gmailmcp.googleapis.com/mcp/v1",
-        "https://drivemcp.googleapis.com/mcp/v1",
-        "https://calendarmcp.googleapis.com/mcp/v1",
-      ].includes(item.endpointUrl?.replace(/\/+$/u, "") ?? "") &&
+      mcpEndpointRequiresPersonalConnection(item) &&
       (input.payload.connectionRef?.subjectScope !== "subject" ||
         Object.keys(input.payload.headers ?? {}).length > 0)
     ) {
@@ -586,7 +976,7 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
       input.db,
       input,
       async (tx, policy) => {
-        if (input.personalSetup) assertPersonalIntegrationSetupAllowed(policy);
+        if (input.personalSetup || input.memberSetup) assertMemberIntegrationSetupAllowed(policy);
         const existing = await unchangedMcpInstallation(
           { ...input, db: tx },
           item,
@@ -611,6 +1001,7 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
                 message: "Capability installation changed; reload before reconciling",
               });
             }
+            if (input.personalSetup || input.memberSetup) assertSetupLeftInstallationOn(current);
             return current;
           }),
       };
@@ -666,6 +1057,8 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
     config: installationConfig,
     metadata: installationMetadata,
     ...(input.payload.onlyIfUninstalled ? { onlyIfUninstalled: true } : {}),
+    // Whoever turns it on or changes it; a member removes only their own.
+    installedBySubjectId: input.grant.subjectId,
   };
   const withServerLogo = async (tx: Database, enabled: CapabilityInstallation) => {
     if (mcpServerLogoAssetPath)
@@ -679,11 +1072,15 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
   };
   return {
     commit: (db: Database) =>
-      item.kind === "mcp" && input.personalSetup
+      item.kind === "mcp" && (input.personalSetup || input.memberSetup)
         ? withOrganizationIntegrationPolicyFence(db, installation, async (tx, policy) => {
-            assertPersonalIntegrationSetupAllowed(policy);
+            assertMemberIntegrationSetupAllowed(policy);
             assertOrganizationIntegrationAllowed(policy, "custom:mcp");
-            return withServerLogo(tx, await enableCapabilityInstallation(tx, installation));
+            if (input.verifiedConnection)
+              await validateVerifiedMcpConnection({ ...input, db: tx }, item);
+            const enabled = await enableCapabilityInstallation(tx, installation);
+            assertSetupLeftInstallationOn(enabled);
+            return withServerLogo(tx, enabled);
           })
         : item.kind === "mcp"
           ? withOrganizationIntegrationAcquisition(db, installation, ["custom:mcp"], async (tx) => {
@@ -693,6 +1090,100 @@ export async function prepareCapabilityEnable(input: EnableCapabilityInput) {
             })
           : enableCapabilityInstallation(db, installation),
   };
+}
+
+/** Google's MCP servers act as one person's account: only "each person signs in" fits them. */
+export function mcpEndpointRequiresPersonalConnection(
+  item: Pick<CapabilityCatalogItem, "endpointUrl">,
+): boolean {
+  return [
+    "https://gmailmcp.googleapis.com/mcp/v1",
+    "https://drivemcp.googleapis.com/mcp/v1",
+    "https://calendarmcp.googleapis.com/mcp/v1",
+  ].includes(item.endpointUrl?.replace(/\/+$/u, "") ?? "");
+}
+
+/**
+ * Enabling a connector the organization serves here (OR-11). An enable that
+ * brings no setup of its own (no login, key, config or metadata) means "use
+ * the organization's": it removes this workspace's turned-off override, or
+ * changes nothing. So does a person connecting their own account to an
+ * "each person signs in" connector, which is how they use the organization's
+ * setup, not a new one. Personal setup never adds a workspace setup over the
+ * organization's (that would replace it for everyone here) and never turns
+ * back on what an admin turned off. An admin's enable with a setup of its own
+ * becomes this workspace's own installation, which wins; a custom
+ * organization server has no definition outside the organization's, so it
+ * can only be used as the organization set it up.
+ */
+async function organizationConnectorEnableShortcut(
+  input: EnableCapabilityInput,
+): Promise<{ commit: (db: Database) => Promise<CapabilityInstallation> } | null> {
+  if (input.verifiedConnection) return null;
+  const connector = (
+    await listOrganizationConnectorsReachingWorkspace(input.db, input.workspaceId)
+  ).find((candidate) => candidate.capabilityId === input.capabilityId);
+  if (!connector) return null;
+  const existing = await getCapabilityInstallation(
+    input.db,
+    input.workspaceId,
+    connector.capabilityId,
+  );
+  if (existing && !isOrganizationConnectorOverride(existing)) return null;
+  const ownSetup =
+    (!!input.payload.connectionRef &&
+      !isOwnSignInToOrganizationConnector(input.payload.connectionRef, connector)) ||
+    Object.keys(input.payload.headers ?? {}).length > 0 ||
+    Object.keys(input.payload.config ?? {}).length > 0 ||
+    Object.keys(input.payload.metadata ?? {}).length > 0;
+  if (ownSetup && !input.personalSetup) {
+    if (connector.customDefinition)
+      throw new HTTPException(409, {
+        message:
+          "Your organization set up this server. Turn it on here to use its setup, or ask an organization admin to change it.",
+      });
+    return null;
+  }
+  if (existing && input.personalSetup)
+    throw new HTTPException(409, {
+      message: "An admin turned this integration off; ask them to turn it back on",
+    });
+  return {
+    commit: async (db: Database) => {
+      if (existing)
+        await restoreOrganizationConnectorInWorkspace(
+          db,
+          input.workspaceId,
+          connector.capabilityId,
+        );
+      return organizationConnectorAsInstallation(connector, input.workspaceId);
+    },
+  };
+}
+
+/**
+ * A person's own sign-in to an "each person signs in" organization connector:
+ * a subject-scoped OAuth reference to the same provider, with no pinned
+ * account, resources or host authority (what connecting your own account
+ * sends). A shared workspace account is a setup of the workspace's own.
+ */
+function isOwnSignInToOrganizationConnector(
+  ref: NonNullable<EnableCapabilityRequest["connectionRef"]>,
+  connector: OrganizationConnectorRow,
+): boolean {
+  const login = organizationConnectorLogin(connector.config);
+  // An auto-connect connector falls back to the same own sign-in.
+  if (login !== "each_person" && login !== "auto_connect") return false;
+  const organizationRef = installationConnectionRef(connector.config);
+  return (
+    !!organizationRef &&
+    ref.subjectScope === "subject" &&
+    ref.kind === "oauth2" &&
+    !ref.connectionId &&
+    ref.authoritySource !== "host" &&
+    !ref.selectedResources &&
+    canonicalDomain(ref.providerDomain) === canonicalDomain(organizationRef.providerDomain)
+  );
 }
 
 /**
@@ -837,7 +1328,7 @@ async function resolveMcpCredentialHeaders(
   }
 }
 
-function normalizedMcpCredentialHeaders(
+export function normalizedMcpCredentialHeaders(
   headers: Record<string, string>,
 ): Record<string, string> | null {
   const entries = Object.entries(headers)
@@ -956,6 +1447,7 @@ async function validateMcpCapabilityConnectionRef(
       accountId: input.grant.accountId,
       workspaceId: input.workspaceId,
       subjectId: input.grant.subjectId,
+      reach: "anywhere",
       includeInactive: true,
     });
     connection =
@@ -976,7 +1468,7 @@ async function validateMcpCapabilityConnectionRef(
       return {
         ...normalized,
         kind: "oauth2",
-        providerDomain: canonicalDomain(normalized.providerDomain),
+        providerDomain: catalogProviderDomain(canonicalDomain(normalized.providerDomain)),
       };
     throw new HTTPException(422, {
       message: "connectionRef does not reference a visible active connection",
@@ -1006,7 +1498,13 @@ async function validateMcpCapabilityConnectionRef(
     });
   }
   if (subjectScope === "subject") {
-    const genericSubjectRef = { ...normalized, kind: connection.kind };
+    // A Nango connection of a native Google connector enables the same
+    // catalog identity; the runtime picks the backend (docs/nango.md).
+    const genericSubjectRef = {
+      ...normalized,
+      providerDomain: catalogProviderDomain(normalized.providerDomain),
+      kind: connection.kind,
+    };
     delete genericSubjectRef.connectionId;
     return genericSubjectRef;
   }
@@ -1027,6 +1525,25 @@ function hostOf(url: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The "each person signs in" reference for this server, stored as each
+ * person's own sign-in records it, or null when the server has no sign-in of
+ * its own to offer (an API-key or credential-free catalog connector).
+ */
+export function perPersonOAuthRefForItem(
+  item: CapabilityCatalogItem,
+): McpServerConnectionRef | null {
+  if (item.authKind === "api_key" || item.authKind === "none") return null;
+  const domain = item.providerDomain ?? hostOf(item.mcpUrl ?? item.endpointUrl);
+  if (!domain) return null;
+  const ref: McpServerConnectionRef = {
+    providerDomain: canonicalDomain(domain),
+    kind: "oauth2",
+    subjectScope: "subject",
+  };
+  return isPerPersonOAuthRefForItem(item, ref) ? ref : null;
 }
 
 /**
@@ -1054,7 +1571,7 @@ function isPerPersonOAuthRefForItem(
   );
 }
 
-function authDeferredMcpConnectivity(): Record<string, unknown> {
+export function authDeferredMcpConnectivity(): Record<string, unknown> {
   return {
     mcpConnectivity: {
       status: "auth_deferred",
@@ -1063,7 +1580,7 @@ function authDeferredMcpConnectivity(): Record<string, unknown> {
   };
 }
 
-function assertRequiredMcpCredentialHeaders(
+export function assertRequiredMcpCredentialHeaders(
   item: CapabilityCatalogItem,
   headers: Record<string, string> | null,
   connectionRef: McpServerConnectionRef | null,
@@ -1096,7 +1613,7 @@ function requiredCapabilityHeaders(metadata: Record<string, unknown>): string[] 
     .map((name) => name.trim());
 }
 
-function requireCapabilityHeaderEncryption(settings: Settings): Uint8Array {
+export function requireCapabilityHeaderEncryption(settings: Settings): Uint8Array {
   const key = environmentsEncryptionKeyBytes(settings);
   if (!key) {
     throw new HTTPException(503, {
@@ -1263,11 +1780,147 @@ export async function disableCapability(input: {
     });
   }
   if (!(await getCapabilityInstallation(input.db, input.workspaceId, item.id))) {
+    // A connector only the organization serves here is turned off here by a
+    // turned-off installation of the workspace's own, which wins (OR-11).
+    const organization = (
+      await listOrganizationConnectorsReachingWorkspace(input.db, input.workspaceId)
+    ).some((connector) => connector.capabilityId === item.id);
+    if (organization)
+      return await turnOffOrganizationConnectorInWorkspace(input.db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        capabilityId: item.id,
+      });
     throw new HTTPException(409, {
       message: "capability is not currently enabled",
     });
   }
   return await disableCapabilityInstallation(input.db, input.workspaceId, item.id);
+}
+
+/**
+ * A custom MCP server added in this workspace (`POST …/capabilities`): its
+ * own catalog entry, not a reviewed, registry, built-in or configured one,
+ * not a server a plugin brings (removed with its plugin), and not one the
+ * organization serves here (managed in its settings, turned off here instead).
+ */
+export function isWorkspaceCustomMcpServer(
+  item: Pick<CapabilityCatalogItem, "kind" | "workspaceId" | "source" | "provenance" | "metadata">,
+  workspaceId: string,
+): boolean {
+  return (
+    item.kind === "mcp" &&
+    item.workspaceId === workspaceId &&
+    item.source !== "built_in" &&
+    item.source !== "configured" &&
+    item.provenance !== "plugin_configured_mcp" &&
+    item.metadata.pluginInstallationId === undefined &&
+    item.metadata.organizationConnector === undefined
+  );
+}
+
+/**
+ * Whether the caller may remove each custom MCP server that is set up in the
+ * workspace: integration admins remove any, a member only one they turned on
+ * that is still on. False for everything else.
+ */
+export async function customMcpServerRemovability(input: {
+  db: Database;
+  workspaceId: string;
+  items: readonly CapabilityCatalogItem[];
+  canRemove: (installerSubjectId: string | null) => boolean;
+  admin: boolean;
+}): Promise<(item: CapabilityCatalogItem) => boolean> {
+  const installers = await listCapabilityInstallationInstallers(input.db, input.workspaceId);
+  return (item) => {
+    if (!isWorkspaceCustomMcpServer(item, input.workspaceId)) return false;
+    const installation = installers.get(item.id);
+    // Never set up here (its first Connect failed, say): only its entry is
+    // left, and whoever may remove a server an admin added removes it.
+    if (!installation) return input.canRemove(null);
+    if (input.admin) return true;
+    return installation.status === "active" && input.canRemove(installation.installedBySubjectId);
+  };
+}
+
+/**
+ * Removes a custom MCP server from the workspace: its installation goes, so
+ * it is no longer on, and anyone who may turn integrations on can add it
+ * again (becoming its installer). Its catalog entry stays, so it keeps its
+ * address and an admin's tool rules. With `memberRemoval` (the caller lacks
+ * `capabilities:manage`) only the person who turned it on removes it, while
+ * it is on; the check runs in the removal transaction.
+ */
+export async function removeCustomMcpServer(input: {
+  db: Database;
+  accountId: string;
+  workspaceId: string;
+  settings: Settings;
+  capabilityId: string;
+  subjectId: string;
+  memberRemoval?: boolean;
+}): Promise<CapabilityInstallation> {
+  const item = await requireRemovableCustomMcpServer(input);
+  const removed = await removeCapabilityInstallation(input.db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    capabilityId: item.id,
+    subjectId: input.subjectId,
+    ...(input.memberRemoval ? { memberRemoval: true } : {}),
+  });
+  if (!removed) throw new HTTPException(409, { message: "capability is not currently enabled" });
+  return removed;
+}
+
+/**
+ * Deletes a custom MCP server added in this workspace: its catalog entry and,
+ * if it was set up here, its installation. This is how a server that never
+ * connected (its first Connect failed, say), which has no installation to
+ * remove, leaves the workspace. Connected accounts are kept. Integration
+ * admins only; the route checks that.
+ */
+export async function deleteCustomMcpServer(input: {
+  db: Database;
+  accountId: string;
+  workspaceId: string;
+  settings: Settings;
+  capabilityId: string;
+}): Promise<void> {
+  const item = await requireRemovableCustomMcpServer(input);
+  const deleted = await deleteWorkspaceCatalogItem(input.db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    capabilityId: item.id,
+  });
+  if (!deleted) throw new HTTPException(404, { message: "capability not found" });
+}
+
+async function requireRemovableCustomMcpServer(input: {
+  db: Database;
+  workspaceId: string;
+  settings: Settings;
+  capabilityId: string;
+}): Promise<CapabilityCatalogItem> {
+  const item = await requireCatalogItem(
+    input.db,
+    input.workspaceId,
+    input.settings,
+    input.capabilityId,
+  );
+  if (!isWorkspaceCustomMcpServer(item, input.workspaceId))
+    throw new HTTPException(409, {
+      message: "Only a custom MCP server added in this workspace is removed here",
+    });
+  // The organization serving the same server here would take its place.
+  if (
+    (await listOrganizationConnectorsReachingWorkspace(input.db, input.workspaceId)).some(
+      (connector) => connector.capabilityId === item.id,
+    )
+  )
+    throw new HTTPException(409, {
+      message: "Your organization serves this server here; turn it off instead",
+    });
+  return item;
 }
 
 export async function settingsWithEnabledCapabilityMcpServers(
@@ -1292,8 +1945,15 @@ export async function settingsWithEnabledCapabilityMcpServers(
     oneReadAtATime?: boolean;
     /** The workspace's organization, when the caller knows it (skips a lookup). */
     accountId?: string;
+    /**
+     * One connection-account resolution's shared reads, when `db` is that
+     * resolution's transaction (see `ConnectionAccountReads`).
+     */
+    connectionAccountReads?: ConnectionAccountReads;
   },
 ): Promise<Settings> {
+  const nangoBackends = await nangoBackendsFor(db, settings);
+  settings = applyNangoBackendsToSettings(settings, nangoBackends);
   const readApiIntegrations = () =>
     options?.subjectId
       ? listInstalledApiIntegrations(db, workspaceId, options.subjectId)
@@ -1338,11 +1998,11 @@ export async function settingsWithEnabledCapabilityMcpServers(
         ? options.codexApps.accountId
         : undefined) ??
       (await rlsContextForWorkspace(db, workspaceId)).accountId;
-    const origins = await personalWorkspaceOwnerOriginConnections(db, {
-      accountId,
-      workspaceId,
-      subjectId: extensionSubject,
-    });
+    const origins = await personalWorkspaceOwnerOriginConnections(
+      db,
+      { accountId, workspaceId, subjectId: extensionSubject },
+      options?.connectionAccountReads,
+    );
     if (origins.length > 0) {
       enabled = [
         ...enabled,
@@ -1383,13 +2043,16 @@ export async function settingsWithEnabledCapabilityMcpServers(
   );
   options?.onResolvedApiIntegrations?.(apiIntegrations);
   options?.onResolvedCapabilityServers?.(enabled);
-  return settingsWithCodexAppsMcpServer(
-    settingsWithApiIntegrationServers(
-      settingsWithMcpCapabilityServers(settings, enabled),
-      apiIntegrations,
-      workspaceId,
+  return applyNangoBackendsToSettings(
+    settingsWithCodexAppsMcpServer(
+      settingsWithApiIntegrationServers(
+        settingsWithMcpCapabilityServers(settings, enabled),
+        apiIntegrations,
+        workspaceId,
+      ),
+      codexAppsDesignation !== null,
     ),
-    codexAppsDesignation !== null,
+    nangoBackends,
   );
 }
 
@@ -1433,6 +2096,8 @@ export async function settingsWithEnabledCapabilityMcpServersForTargets(
     signal?: AbortSignal;
   },
 ): Promise<Settings> {
+  const nangoBackends = await nangoBackendsFor(db, settings);
+  settings = applyNangoBackendsToSettings(settings, nangoBackends);
   const serverIds = new Set(options.serverIds);
   // One RLS scope at a time: `db` may be a single bounded transaction.
   const enabled = (
@@ -1507,13 +2172,16 @@ export async function settingsWithEnabledCapabilityMcpServersForTargets(
       ? await resolveCodexAppsDesignationForRun(db, workspaceId, { accountId: options.accountId })
       : null;
   options.onResolvedApiIntegrations?.(apiIntegrations);
-  return settingsWithCodexAppsMcpServer(
-    settingsWithApiIntegrationServers(
-      settingsWithMcpCapabilityServers(settings, enabled),
-      apiIntegrations,
-      workspaceId,
+  return applyNangoBackendsToSettings(
+    settingsWithCodexAppsMcpServer(
+      settingsWithApiIntegrationServers(
+        settingsWithMcpCapabilityServers(settings, enabled),
+        apiIntegrations,
+        workspaceId,
+      ),
+      codexAppsDesignation !== null,
     ),
-    codexAppsDesignation !== null,
+    nangoBackends,
   );
 }
 
@@ -1875,7 +2543,15 @@ async function requireCatalogItem(
   return item;
 }
 
-function configuredMcpCatalogItems(settings: Settings): CapabilityCatalogItem[] {
+export function configuredMcpCatalogItems(
+  settings: Settings,
+  nangoBackends: NangoBackends = new Map(),
+): CapabilityCatalogItem[] {
+  const nangoByServerUrl = new Map(
+    [...nangoBackends.values()]
+      .filter((integration) => !integration.native)
+      .map((integration) => [nangoToolsMcpUrl(integration.integrationKey), integration] as const),
+  );
   return (
     settings.mcpServers
       // Opengeni, Files, and Document Search are native runtime surfaces. They
@@ -1886,44 +2562,132 @@ function configuredMcpCatalogItems(settings: Settings): CapabilityCatalogItem[] 
           server.id !== CODEX_APPS_MCP_SERVER_ID && !firstPartyMcpServerIds.has(server.id),
       )
       .map((server) =>
-        CapabilityCatalogItem.parse({
-          id: `mcp:${server.id}`,
-          kind: "mcp",
-          source: "configured",
-          name: server.name ?? server.id,
-          description: null,
-          category: "configured",
-          tags: ["mcp", ...(server.allowedTools?.length ? ["limited-tools"] : [])],
-          endpointUrl: server.url,
-          authKind:
-            server.connectionRef?.authoritySource !== "host" &&
-            server.connectionRef?.kind === "oauth2"
-              ? "oauth2"
-              : null,
-          // Deployment-managed personal selectors need the same account picker
-          // as installed connectors. Fixed bindings remain server-resolved.
-          connectionRef:
-            server.connectionRef?.subjectScope === "subject" && !server.connectionRef.connectionId
-              ? installationConnectionRef({ connectionRef: server.connectionRef })
-              : null,
-          tools: [{ kind: "mcp", id: server.id }],
-          runtime: {
-            available: true,
-            mcpServerId: server.id,
-            transport: "streamable-http",
-            notes: "Managed by this Opengeni deployment through OPENGENI_MCP_SERVERS.",
-          },
-          metadata: {
-            mcpServerId: server.id,
-            allowedTools: server.allowedTools ?? [],
-            cacheToolsList: server.cacheToolsList,
-          },
-        }),
+        nangoConfiguredCatalogItem(
+          CapabilityCatalogItem.parse({
+            id: `mcp:${server.id}`,
+            kind: "mcp",
+            source: "configured",
+            name: server.name ?? server.id,
+            description: null,
+            category: "configured",
+            tags: ["mcp", ...(server.allowedTools?.length ? ["limited-tools"] : [])],
+            endpointUrl: server.url,
+            authKind:
+              server.connectionRef?.authoritySource !== "host" &&
+              server.connectionRef?.kind === "oauth2"
+                ? "oauth2"
+                : null,
+            // Deployment-managed personal selectors need the same account picker
+            // as installed connectors. Fixed bindings remain server-resolved.
+            connectionRef:
+              server.connectionRef?.subjectScope === "subject" && !server.connectionRef.connectionId
+                ? installationConnectionRef({ connectionRef: server.connectionRef })
+                : null,
+            tools: [{ kind: "mcp", id: server.id }],
+            runtime: {
+              available: true,
+              mcpServerId: server.id,
+              transport: "streamable-http",
+              notes: "Managed by this Opengeni deployment through OPENGENI_MCP_SERVERS.",
+            },
+            metadata: {
+              mcpServerId: server.id,
+              allowedTools: server.allowedTools ?? [],
+              cacheToolsList: server.cacheToolsList,
+            },
+          }),
+          nangoByServerUrl.get(server.url),
+        ),
       )
   );
 }
 
-function isReservedCodexAppsCatalogItem(item: CapabilityCatalogItem): boolean {
+/**
+ * A config-only Nango integration's catalog entry: its operator definition
+ * names it, and its sign-in is the Nango Connect card of the ordinary flow.
+ */
+function nangoConfiguredCatalogItem(
+  item: CapabilityCatalogItem,
+  integration: EffectiveNangoIntegration | undefined,
+): CapabilityCatalogItem {
+  if (!integration) return item;
+  const definition = integration.definition;
+  const serviceDomain = nangoServiceDomain(integration);
+  return CapabilityCatalogItem.parse({
+    ...item,
+    name: definition.displayName ?? item.name,
+    description: definition.description ?? null,
+    category: "integrations",
+    tags: uniqueTags(["mcp", "nango", integration.integrationKey]),
+    mcpUrl: item.endpointUrl,
+    providerDomain: integration.providerDomain,
+    authKind: "oauth2",
+    runtime: {
+      ...item.runtime,
+      notes: "Signs in through Nango; tools run through this deployment's Nango integration.",
+    },
+    metadata: {
+      ...item.metadata,
+      integrationBackend: "nango",
+      nangoIntegrationKey: integration.integrationKey,
+      personalOnly: true,
+      ...(serviceDomain ? { serviceDomain } : {}),
+      ...(definition.logoUrl ? { logoUrl: definition.logoUrl } : {}),
+    },
+  });
+}
+
+/**
+ * The provider domain of the service a config-only Nango integration
+ * connects, so a registry entry for that service is known to duplicate it:
+ * the native connector's domain when Nango replaces one (X), else the domain
+ * of the read-only call that names the connected account when that call goes
+ * to the domain itself or its api. host; null otherwise.
+ */
+function nangoServiceDomain(integration: EffectiveNangoIntegration): string | null {
+  const replaced = NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS[integration.integrationKey];
+  const social = SOCIAL_PROVIDER_INTEGRATIONS.find(
+    (definition) => definition.provider === replaced,
+  );
+  if (social) return social.providerDomain;
+  const identityUrl = integration.definition.accountIdentity?.url;
+  if (!identityUrl) return null;
+  try {
+    const host = new URL(identityUrl).hostname.toLowerCase();
+    const domain = registrableHostDomain(host);
+    // Only a host that is the service's own domain, or its api. host, names
+    // the service: shared API hosts (graph.microsoft.com, www.googleapis.com)
+    // serve many unrelated products under one domain.
+    return domain && (host === domain || host === `api.${domain}`) ? domain : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether Nango serves this reviewed Google connector here (docs/nango.md). */
+function servedByNango(item: CapabilityCatalogItem, nangoBackends: NangoBackends): boolean {
+  if (item.kind !== "mcp") return false;
+  const native = nativeNangoIntegrationForMcpUrl(item.mcpUrl ?? item.endpointUrl);
+  return !!native && nangoBackends.has(native.integrationKey);
+}
+
+export function withoutNangoReplacedSocialItems(
+  items: CapabilityCatalogItem[],
+  nangoBackends: NangoBackends,
+): CapabilityCatalogItem[] {
+  const hidden = nangoReplacedSocialProviders(nangoBackends);
+  if (hidden.size === 0) return items;
+  return items.filter(
+    (item) =>
+      !(
+        item.metadata.providerAdapter === "social" &&
+        typeof item.metadata.provider === "string" &&
+        hidden.has(item.metadata.provider)
+      ),
+  );
+}
+
+export function isReservedCodexAppsCatalogItem(item: CapabilityCatalogItem): boolean {
   return (
     item.id === `mcp:${CODEX_APPS_MCP_SERVER_ID}` ||
     (item.kind === "mcp" &&
@@ -2019,6 +2783,29 @@ const SOCIAL_PROVIDER_TOOL_NAMES = {
     "reddit_post_reply",
   ],
 } as const;
+
+/**
+ * Opengeni's own connector rows. No registry import supplies them, so each
+ * needs a mark bundled with the shared UI (see capability-logo-source); a
+ * test fails when one is added without it. Codex Apps is the other built-in
+ * connector (codexAppsCatalogItem); deployment-configured MCP servers are the
+ * operator's own and carry no known brand.
+ */
+export function builtInConnectorCatalogItems(input: {
+  settings: Parameters<typeof excelAddin>[0] & { socialOauthClientsJson?: string | undefined };
+  socialConnections: SocialConnection[];
+  workspaceConnections: ConnectionMetadata[];
+}): CapabilityCatalogItem[] {
+  return [
+    ...providerIntegrationCatalogItems(
+      input.socialConnections,
+      socialOAuthClientConfigured(input.settings),
+    ),
+    fikenCatalogItem(input.workspaceConnections.filter(isFikenConnection)),
+    onePasswordCatalogItem(input.workspaceConnections.filter(isOnePasswordConnection)),
+    excelAddinCatalogItem(excelAddin(input.settings)),
+  ];
+}
 
 /**
  * The first-party Fiken accounting connector tile. Enablement is derived from
@@ -2199,12 +2986,31 @@ export function excelAddinCatalogItem(addin: ExcelAddin): CapabilityCatalogItem 
   });
 }
 
+/**
+ * X and Reddit connect through Opengeni's own OAuth client, which the operator
+ * registers in `OPENGENI_SOCIAL_OAUTH_CLIENTS_JSON`. Without it the OAuth
+ * start fails with 503, so the catalog says so instead of offering a Connect.
+ */
+function socialOAuthClientConfigured(settings: {
+  socialOauthClientsJson?: string | undefined;
+}): (provider: SocialProviderIntegrationDefinition["provider"]) => boolean {
+  let configured: ReturnType<typeof parseSocialOauthClientsJson> = {};
+  try {
+    configured = parseSocialOauthClientsJson(settings.socialOauthClientsJson);
+  } catch {
+    // Startup validates this setting; a malformed value can configure nothing.
+  }
+  return (provider) => configured[provider] !== undefined;
+}
+
 function providerIntegrationCatalogItems(
   socialConnections: SocialConnection[],
+  oauthClientConfigured: (provider: SocialProviderIntegrationDefinition["provider"]) => boolean,
 ): CapabilityCatalogItem[] {
   return SOCIAL_PROVIDER_INTEGRATIONS.map((definition) => {
     const counts = socialConnectionCounts(socialConnections, definition.provider);
     const enabled = counts.connected + counts.needsReauth > 0;
+    const clientConfigured = oauthClientConfigured(definition.provider);
     return CapabilityCatalogItem.parse({
       id: `api:${definition.provider}`,
       kind: "api",
@@ -2222,8 +3028,13 @@ function providerIntegrationCatalogItems(
       runtime: {
         available: true,
         mcpServerId: "opengeni",
+        operatorOAuthClient: { configured: clientConfigured },
+        // Existing accounts keep their status note; the setup note is for a
+        // provider nobody here has connected yet.
         notes:
-          "Opengeni's social provider adapter routes every call through an exact visible account Connection.",
+          clientConfigured || counts.total > 0
+            ? "Opengeni's social provider adapter routes every call through an exact visible account Connection."
+            : "New connections are unavailable until this deployment registers an OAuth client with the provider.",
       },
       enabled,
       enabledReason: socialConnectionSummary(counts),
@@ -2375,9 +3186,15 @@ export function integrationDefinitionCapabilityRecommendations(
 export function nativeConnectionCapabilityRecommendations(
   options: {
     connectedMachines?: boolean;
+    /** Personal GitHub OAuth is enabled: offer the person's own GitHub identity. */
+    personalGitHub?: boolean;
+    /** All my repositories is offered: the person may allow all their repositories. */
+    personalGitHubAllRepositories?: boolean;
     browserExtension?: BrowserExtension;
     /** Reviewed API integration definitions this deployment can connect here. */
     integrationDefinitions?: readonly IntegrationDefinition[];
+    /** This deployment has its Microsoft Dynamics sign-in app configured. */
+    microsoftDynamics?: boolean;
   } = {},
 ): CapabilityCatalogItem[] {
   const extensionUrl = options.browserExtension?.installUrl ?? OPENGENI_BROWSER_EXTENSION_URL;
@@ -2387,9 +3204,10 @@ export function nativeConnectionCapabilityRecommendations(
       kind: "api",
       source: "built_in",
       name: "GitHub App",
-      description: "Connect repositories through Opengeni's GitHub resource picker.",
+      description:
+        "The Opengeni GitHub App: work appears as the Opengeni bot, shared with the workspace, installed per organization or account. Use for 'install the GitHub app' or giving Opengeni access to an org's repositories.",
       category: "source-control",
-      tags: ["github", "repositories", "source-control"],
+      tags: ["github", "repositories", "source-control", "github app", "install", "bot"],
       homepageUrl: "https://github.com",
       providerDomain: "github.com",
       authModel: "github_app_owner_consent",
@@ -2410,11 +3228,59 @@ export function nativeConnectionCapabilityRecommendations(
       actions: ["connect", "inspect"],
       metadata: {
         endpointPath: "/v1/workspaces/{workspaceId}/github/app",
-        firstPartyMcpTools: ["github_connect_link", "github_repositories_list"],
+        firstPartyMcpTools: [
+          "github_connect_link",
+          "github_repositories_list",
+          "github_repository_attach",
+        ],
         recommendationOnly: true,
       },
     }),
   ];
+  if (options.personalGitHub) {
+    items.push(
+      CapabilityCatalogItem.parse({
+        id: PERSONAL_GITHUB_CAPABILITY_ID,
+        kind: "api",
+        source: "built_in",
+        name: "Your GitHub",
+        description: `The person's own GitHub account: commits, branches, pull requests and reviews appear under their name, only in chats they start, on repositories they choose${options.personalGitHubAllRepositories ? " or all of theirs" : ""}. Use for 'connect my GitHub', 'use my account' or 'do it as me'.`,
+        category: "source-control",
+        tags: [
+          "github",
+          "repositories",
+          "source-control",
+          "my github",
+          "personal",
+          "my account",
+          "as me",
+          "identity",
+        ],
+        homepageUrl: "https://github.com",
+        providerDomain: "github.com",
+        authModel: "github_personal_oauth",
+        authKind: "oauth2",
+        surfaceType: "first_party_github_personal",
+        tools: [{ kind: "mcp", id: "opengeni" }],
+        runtime: {
+          available: true,
+          notes:
+            "Only the person can connect their own GitHub account; the token never reaches the sandbox.",
+        },
+        lifecycle: {
+          status: "available",
+          readiness: "setup_required",
+          detail: "The person connects their GitHub account from the chat card.",
+          managedBy: "platform",
+        },
+        actions: ["connect", "inspect"],
+        metadata: {
+          firstPartyMcpTools: ["github_connect_link"],
+          recommendationOnly: true,
+        },
+      }),
+    );
+  }
   if (options.connectedMachines) {
     items.push(
       CapabilityCatalogItem.parse({
@@ -2471,6 +3337,49 @@ export function nativeConnectionCapabilityRecommendations(
           browserExtensionUrl: extensionUrl,
           recommendationOnly: true,
         },
+      }),
+    );
+  }
+  if (options.microsoftDynamics) {
+    items.push(
+      CapabilityCatalogItem.parse({
+        id: MICROSOFT_DYNAMICS_CAPABILITY_ID,
+        kind: "api",
+        source: "built_in",
+        name: MICROSOFT_DYNAMICS_CONNECTION_NAME,
+        description:
+          "Read and update the person's Dynamics 365 Sales, Customer Service and other Dataverse apps, Business Central, or Finance and Operations data (accounts, contacts, opportunities, customers, invoices and any other table) as them, with their Microsoft work account.",
+        // Product names only: a question that names no system must not rank
+        // Dynamics above other CRMs.
+        category: "sales",
+        tags: [
+          "dynamics",
+          "dynamics 365",
+          "microsoft dynamics",
+          "d365",
+          "dataverse",
+          "power apps",
+          "business central",
+        ],
+        homepageUrl: "https://dynamics.microsoft.com",
+        providerDomain: "dynamics.com",
+        authModel: "oauth2_authorization_code",
+        authKind: "oauth2",
+        surfaceType: "microsoft_dynamics",
+        tools: [],
+        runtime: {
+          available: true,
+          notes:
+            "Each connection is one Dynamics environment, identified by the web address the person opens Dynamics at.",
+        },
+        lifecycle: {
+          status: "available",
+          readiness: "setup_required",
+          detail: "Connect an environment from the chat card.",
+          managedBy: "platform",
+        },
+        actions: ["connect", "inspect"],
+        metadata: { recommendationOnly: true },
       }),
     );
   }
@@ -2556,6 +3465,25 @@ async function discoverCuratedSkillLibraryItems(): Promise<CapabilityCatalogItem
   return listSkillLibraryEntries().map((entry) => curatedSkillCatalogItem(entry));
 }
 
+/**
+ * Every reviewed library skill this deployment can install, `enabled` once
+ * the workspace added it directly. The capability catalog lists only added
+ * ones; this is the list to add from.
+ */
+export async function listLibrarySkillCatalogItems(
+  db: Database,
+  workspaceId: string,
+): Promise<CapabilityCatalogItem[]> {
+  const installed = new Set(
+    (await listInstalledSkills(db, workspaceId))
+      .filter((skill) => skill.owners.some((owner) => owner.kind === "direct"))
+      .map((skill) => skill.capabilityId),
+  );
+  return (await discoverCuratedSkillLibraryItems()).map((item) =>
+    installed.has(item.id) ? { ...item, enabled: true } : item,
+  );
+}
+
 function curatedSkillCatalogItem(entry: SkillLibraryEntry): CapabilityCatalogItem {
   return CapabilityCatalogItem.parse({
     id: `skill:${entry.id}`,
@@ -2575,6 +3503,7 @@ function curatedSkillCatalogItem(entry: SkillLibraryEntry): CapabilityCatalogIte
     metadata: {
       libraryId: entry.id,
       version: entry.version,
+      ...(entry.team ? { team: entry.team } : {}),
       contentSha256: entry.contentSha256,
       sourceCommit: entry.sourceCommit,
       sourceUrl: entry.sourceUrl,
@@ -2919,6 +3848,11 @@ export type CapabilityCatalogSearchMatch = {
    * distance hit), never through an exact, prefix, or substring hit.
    */
   approximate: boolean;
+  /**
+   * The query names this entry (or one whose name agrees with it), not just
+   * words it shares with the entry.
+   */
+  named: boolean;
 };
 
 export type CapabilityCatalogSuggestion = {
@@ -2934,6 +3868,8 @@ const FUZZY_MIN_TOKEN_LENGTH = 4;
 const FUZZY_PREFIX_MIN_TOKEN_LENGTH = 5;
 const FUZZY_MAX_COMPARED_LENGTH = 48;
 const FUZZY_MAX_TOKENS = 8;
+/** Above any sum of ordinary word hits a search sentence can collect. */
+const NAMED_ENTRY_BONUS = 10_000;
 const FUZZY_FIELDS = new Set<CapabilityCatalogSearchMatch["matchedOn"][number]>([
   "name",
   "provider",
@@ -2961,6 +3897,25 @@ export function searchCapabilityCatalogItems(
   if (tokens.length === 0) return [];
   const compactPhrase = phrase.replaceAll(" ", "");
   const fuzzyTokens = tokens.slice(0, FUZZY_MAX_TOKENS);
+  const trusted = items.filter((item) => capabilityCatalogItemIsTrustedForExposure(item));
+  const providerDomains = new Map(
+    trusted.map((item) => [item, capabilityCatalogSearchProviderDomain(item)] as const),
+  );
+  // A vendor word names an entry only when its domain is one product's.
+  const mentionsOf = integrationMentionMatcher(query, {
+    sharedDomains: sharedVendorDomains(
+      trusted.map((item) => ({ name: item.name, providerDomain: providerDomains.get(item) })),
+    ),
+  });
+  // Entries the query names distinctively ("dictate this note with
+  // whisperflow"); "send a message" does not name Send.
+  const namedNames = trusted.flatMap((item) =>
+    mentionsOf({ name: item.name, providerDomain: providerDomains.get(item) }).some((mention) =>
+      isDistinctiveIntegrationMention(mention, item.name),
+    )
+      ? [item.name]
+      : [],
+  );
   const boundedLimit = Math.min(20, Math.max(1, Math.trunc(limit)));
   const weightedFields = (item: CapabilityCatalogItem) =>
     [
@@ -2972,8 +3927,7 @@ export function searchCapabilityCatalogItems(
       ["description", item.description ?? "", 15],
     ] as const;
 
-  return items
-    .filter((item) => capabilityCatalogItemIsTrustedForExposure(item))
+  return trusted
     .flatMap((item): CapabilityCatalogSearchMatch[] => {
       let score = 0;
       let approximate = true;
@@ -3027,11 +3981,20 @@ export function searchCapabilityCatalogItems(
           }
         }
       }
+      // An entry the query names (its name, a near spelling of it or its
+      // vendor's domain word) ranks above entries that only share ordinary
+      // words with a sentence. So do entries whose names agree with a named
+      // one ("GitHub App" when "GitHub" is named), keeping their usual order.
+      const named = namedNames.some((name) => integrationNamesAgree(name, item.name));
+      if (named) {
+        if (score === 0) matchedOn.add("name");
+        score += NAMED_ENTRY_BONUS;
+      }
       if (score === 0) return [];
       if (item.enabled) score += 12;
       if (item.tier === "verified") score += 8;
       if (item.source === "built_in") score += 6;
-      return [{ item, score, matchedOn: [...matchedOn], approximate }];
+      return [{ item, score, matchedOn: [...matchedOn], approximate, named }];
     })
     .sort(
       (left, right) =>
@@ -3042,6 +4005,48 @@ export function searchCapabilityCatalogItems(
     )
     .slice(0, boundedLimit);
 }
+
+/**
+ * The order to present catalog matches in once their setup in this chat is
+ * known, as indexes into `matches`. Matches the query names come first, in
+ * ranked order: asking for a service by name still finds it first. After
+ * them, a match the person can already use (ready) comes before a match of
+ * the same specific kind they would still have to connect, so a request for a
+ * kind of service ("read my email") reaches the connected service before a
+ * Connect card for an unconnected alternative. Generic categories
+ * ("integrations", "custom") name no kind and are never grouped. Everything
+ * else keeps the ranked order.
+ */
+export function connectedFirstCatalogMatchOrder(
+  matches: readonly Pick<CapabilityCatalogSearchMatch, "item" | "named">[],
+  ready: readonly boolean[],
+): number[] {
+  const kindOf = (index: number) => {
+    const category = matches[index]!.item.category;
+    return category && !GENERIC_MATCH_CATEGORIES.has(category) ? category : undefined;
+  };
+  const order: number[] = [];
+  const placed = new Set<number>();
+  const place = (index: number) => {
+    if (placed.has(index)) return;
+    placed.add(index);
+    order.push(index);
+  };
+  for (const [index, match] of matches.entries()) if (match.named) place(index);
+  for (const index of matches.keys()) {
+    const kind = kindOf(index);
+    if (!ready[index] && kind && !placed.has(index)) {
+      for (const other of matches.keys()) {
+        if (other > index && ready[other] && kindOf(other) === kind) place(other);
+      }
+    }
+    place(index);
+  }
+  return order;
+}
+
+/** Catalog categories that name no particular need (see connectedAccountKind). */
+const GENERIC_MATCH_CATEGORIES: ReadonlySet<string> = new Set(["integrations", "custom"]);
 
 /**
  * Closest catalog names for a query that matched nothing. A miss must never
@@ -3109,40 +4114,14 @@ export function capabilityCatalogSearchProviderDomain(item: CapabilityCatalogIte
   return null;
 }
 
-// Common two-label public suffixes. Without a full public-suffix list this
-// keeps hosts such as api.example.co.uk on example.co.uk rather than co.uk.
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "ac.uk",
-  "co.uk",
-  "gov.uk",
-  "org.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "co.nz",
-  "co.jp",
-  "co.kr",
-  "co.in",
-  "co.za",
-  "com.br",
-  "com.cn",
-  "com.mx",
-  "com.sg",
-  "com.tr",
-]);
-
 function registrableDomain(url: string): string | null {
   let hostname: string;
   try {
-    hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+    hostname = new URL(url).hostname;
   } catch {
     return null;
   }
-  if (!hostname || hostname.includes(":") || /^\d+(\.\d+){3}$/.test(hostname)) return null;
-  const labels = hostname.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".") || null;
-  const lastTwo = labels.slice(-2).join(".");
-  return TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) ? labels.slice(-3).join(".") : lastTwo;
+  return registrableHostDomain(hostname);
 }
 
 function fuzzyEditBudget(length: number): number {
@@ -3213,6 +4192,24 @@ function normalizeCapabilitySearchText(value: string): string {
     .trim();
 }
 
+/**
+ * The native catalog entry with this id, when its Connect card asks for
+ * connect-time inputs. Every native entry is considered, whatever this
+ * deployment offers, because only the entry's own rule is applied here.
+ */
+function connectInputsDeclaringEntry(capabilityId: string): CapabilityCatalogItem | null {
+  return (
+    nativeConnectionCapabilityRecommendations({
+      connectedMachines: true,
+      personalGitHub: true,
+      microsoftDynamics: true,
+    }).find(
+      (candidate) =>
+        candidate.id === capabilityId && capabilityConnectInputs(candidate.surfaceType) !== null,
+    ) ?? null
+  );
+}
+
 function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest): string {
   const source = [
     payload.kind,
@@ -3220,6 +4217,18 @@ function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest): str
     payload.endpointUrl ?? payload.installUrl ?? payload.homepageUrl ?? "",
   ].join(":");
   return `${payload.kind}:${slugify(payload.name)}-${shortHash(source)}`;
+}
+
+/**
+ * A custom organization server's capability id: from its name and endpoint,
+ * so adding the same server again (after removing it) gives the same tool
+ * names, and marked as the organization's so it can't take a workspace's id.
+ */
+export function organizationCustomCapabilityId(definition: {
+  name: string;
+  endpointUrl: string;
+}): string {
+  return `mcp:organization-${slugify(definition.name)}-${shortHash(`organization:mcp:${definition.name}:${definition.endpointUrl}`)}`;
 }
 
 function publicRegistryCapabilityId(name: string, version: string, endpointUrl: string): string {

@@ -32,6 +32,8 @@ import {
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
 } from "./presentation-editor";
+import { PresentationSlideViewer } from "./presentation-slide-viewer";
+import { cn } from "../../lib/cn";
 import { EditableArtifactDownloadButton, type EditableArtifactDownload } from "./artifact-download";
 import {
   ArtifactSubmissionProvider,
@@ -79,6 +81,14 @@ export type EditablePresentationArtifactSurfaceProps = Omit<
   onCommit?: PresentationCommitHandler | undefined;
   /** Host-authenticated PPTX export; omitted for hosts without export support. */
   download?: EditableArtifactDownload | undefined;
+  /** Host-authenticated PDF export, offered beside PPTX; omitted where PDF isn't served. */
+  downloadPdf?: EditableArtifactDownload | undefined;
+  /**
+   * `slides` shows the deck to look through, one slide at a time and swiped
+   * (the phone app's viewer); read-only, without the editor's tools. Default
+   * `editor`.
+   */
+  display?: "editor" | "slides" | undefined;
 };
 
 export type ComposedPresentationProjection = Readonly<{
@@ -115,7 +125,9 @@ function EditablePresentationArtifactSurfaceSession({
   onCommit,
   onCommandError,
   download,
+  downloadPdf,
   actions: actionsProp,
+  display = "editor",
   ...surfaceProps
 }: EditablePresentationArtifactSurfaceProps) {
   const t = useOpenGeniText();
@@ -191,9 +203,18 @@ function EditablePresentationArtifactSurfaceSession({
         return;
       }
       if (commit.kind === "slide-delete") {
+        // The kernel deletes only empty slides, so one atomic batch empties
+        // the slide and then deletes it.
         await session.applyPresentationCommands({
           version: PRESENTATION_ARTIFACT_COMMAND_VERSION,
-          commands: [{ kind: "slide.delete", id: commit.slideId }],
+          commands: [
+            ...presentationNodeDeletionCommands(
+              [...sceneNodes.current.values()],
+              commit.slideId,
+              null,
+            ),
+            { kind: "slide.delete", id: commit.slideId },
+          ],
         });
         notifyPresentationCommit(t, onCommit, onCommandError, commit);
         refresh();
@@ -237,7 +258,11 @@ function EditablePresentationArtifactSurfaceSession({
       if (commit.kind === "object-delete") {
         await session.applyPresentationCommands({
           version: PRESENTATION_ARTIFACT_COMMAND_VERSION,
-          commands: [{ kind: "node.delete", id: commit.objectId }],
+          commands: presentationNodeDeletionCommands(
+            [...sceneNodes.current.values()],
+            commit.slideId,
+            commit.objectId,
+          ),
         });
         notifyPresentationCommit(t, onCommit, onCommandError, commit);
         refresh();
@@ -315,6 +340,7 @@ function EditablePresentationArtifactSurfaceSession({
         session={session}
         title={title}
         download={download}
+        pdf={downloadPdf}
         format="pptx"
       />
     </>
@@ -325,6 +351,15 @@ function EditablePresentationArtifactSurfaceSession({
   const projection = state.composed?.projection ?? null;
   const status = editableArtifactStatusLabel(t, view);
   const accessRevoked = editableArtifactAccessRevoked(view);
+  // The viewer is full-bleed: the host's screen is its frame.
+  const surfaceClassName =
+    display === "slides"
+      ? cn(surfaceProps.className, "rounded-none border-0 shadow-none")
+      : surfaceProps.className;
+  if (projection && !accessRevoked && display === "slides")
+    return (
+      <PresentationSlideViewer projection={projection} title={title} className={surfaceClassName} />
+    );
   return projection && !accessRevoked ? (
     <PresentationProjectionArtifactSurface
       {...surfaceProps}
@@ -353,7 +388,7 @@ function EditablePresentationArtifactSurfaceSession({
       subtitle={subtitle ?? status}
       actions={accessRevoked ? actionsProp : actions}
       busy={!accessRevoked && !state.error}
-      className={surfaceProps.className}
+      className={surfaceClassName}
     >
       <EditableArtifactMessage
         title={
@@ -368,6 +403,102 @@ function EditablePresentationArtifactSurfaceSession({
       />
     </ArtifactSurface>
   );
+}
+
+/**
+ * Commands that delete slide-owned scene nodes in an order the kernel
+ * accepts: group children before their group, connectors before the nodes
+ * they attach to, and connectors that stay behind detached from deleted nodes.
+ * `rootId` null deletes everything the slide owns (inherited layout and master
+ * objects are untouched); otherwise it deletes that node and its descendants.
+ * Linear in the slide's node count.
+ */
+export function presentationNodeDeletionCommands(
+  nodes: readonly PresentationArtifactEditorSceneNode[],
+  slideId: string,
+  rootId: string | null,
+): PresentationArtifactCommand[] {
+  const owned = nodes.filter(
+    (node) => !node.inherited && node.source.kind === "slide" && node.source.id === slideId,
+  );
+  if (rootId !== null && !owned.some((node) => node.id === rootId)) {
+    return [{ kind: "node.delete", id: rootId }];
+  }
+  let targets: Set<string>;
+  if (rootId === null) {
+    targets = new Set(owned.map((node) => node.id));
+  } else {
+    const children = new Map<string, string[]>();
+    for (const node of owned) {
+      if (node.parentId === null) continue;
+      const siblings = children.get(node.parentId);
+      if (siblings) siblings.push(node.id);
+      else children.set(node.parentId, [node.id]);
+    }
+    targets = new Set([rootId]);
+    const stack = [rootId];
+    while (stack.length > 0) {
+      for (const child of children.get(stack.pop()!) ?? []) {
+        if (targets.has(child)) continue;
+        targets.add(child);
+        stack.push(child);
+      }
+    }
+  }
+  const commands: PresentationArtifactCommand[] = [];
+  for (const node of owned) {
+    if (targets.has(node.id) || node.content.kind !== "connector") continue;
+    const { start, end } = node.content;
+    const detachStart = start.nodeId !== null && targets.has(start.nodeId);
+    const detachEnd = end.nodeId !== null && targets.has(end.nodeId);
+    if (!detachStart && !detachEnd) continue;
+    commands.push({
+      kind: "node.content.set",
+      id: node.id,
+      content: {
+        ...node.content,
+        start: detachStart ? { ...start, nodeId: null } : start,
+        end: detachEnd ? { ...end, nodeId: null } : end,
+      },
+    });
+  }
+  // A node can be deleted once nothing still present refers to it: no child
+  // names it as parent and no connector attaches to it.
+  const doomed = owned.filter((node) => targets.has(node.id));
+  const referencedBy = (node: PresentationArtifactEditorSceneNode): Set<string> => {
+    const referenced = new Set<string>();
+    if (node.parentId !== null && targets.has(node.parentId)) referenced.add(node.parentId);
+    if (node.content.kind === "connector") {
+      for (const endpoint of [node.content.start.nodeId, node.content.end.nodeId]) {
+        if (endpoint !== null && endpoint !== node.id && targets.has(endpoint)) {
+          referenced.add(endpoint);
+        }
+      }
+    }
+    return referenced;
+  };
+  const references = new Map(doomed.map((node) => [node.id, referencedBy(node)]));
+  const blockers = new Map(doomed.map((node) => [node.id, 0]));
+  for (const referenced of references.values()) {
+    for (const id of referenced) blockers.set(id, blockers.get(id)! + 1);
+  }
+  const ready = doomed.filter((node) => blockers.get(node.id) === 0).map((node) => node.id);
+  const deleted = new Set<string>();
+  for (let index = 0; index < ready.length; index += 1) {
+    const id = ready[index]!;
+    deleted.add(id);
+    commands.push({ kind: "node.delete", id });
+    for (const referenced of references.get(id)!) {
+      const left = blockers.get(referenced)! - 1;
+      blockers.set(referenced, left);
+      if (left === 0) ready.push(referenced);
+    }
+  }
+  // A reference cycle cannot be ordered; let the kernel report it.
+  for (const node of doomed) {
+    if (!deleted.has(node.id)) commands.push({ kind: "node.delete", id: node.id });
+  }
+  return commands;
 }
 
 /** Builds a deterministic, bounded catalog + editor-slide projection at one revision. */

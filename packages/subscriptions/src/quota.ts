@@ -1,4 +1,10 @@
-import type { ModelId, QuotaBlockClaim, SubscriptionConnection, SubscriptionQuota } from "./types";
+import type {
+  ModelId,
+  QuotaBlockClaim,
+  QuotaProviderDetail,
+  SubscriptionConnection,
+  SubscriptionQuota,
+} from "./types";
 
 /**
  * What the shared quota model says about a connection's capacity now
@@ -110,11 +116,14 @@ export type StoredQuotaDocument = Pick<
   SubscriptionQuota,
   | "windows"
   | "modelCooldowns"
+  | "modelCooldownCauses"
   | "modelCooldownClaims"
   | "exhaustedUntil"
   | "exhaustedKind"
   | "exhaustedClaim"
   | "source"
+  | "constrainedUntil"
+  | "providerDetails"
 >;
 
 /** The stored document of one quota (a claim that no longer explains its block is dropped). */
@@ -125,15 +134,42 @@ export function storedQuotaDocument(quota: SubscriptionQuota): StoredQuotaDocume
     if (claim) modelCooldownClaims[modelId] = claim;
   }
   const exhaustedClaim = quotaBlockClaim(quota, null);
+  const modelCooldownCauses = Object.fromEntries(
+    Object.entries(quota.modelCooldownCauses ?? {}).filter(
+      ([modelId, evidence]) => evidence.until === quota.modelCooldowns[modelId],
+    ),
+  );
   return {
     windows: quota.windows,
     modelCooldowns: quota.modelCooldowns,
+    ...(Object.keys(modelCooldownCauses).length > 0 ? { modelCooldownCauses } : {}),
     ...(Object.keys(modelCooldownClaims).length > 0 ? { modelCooldownClaims } : {}),
     exhaustedUntil: quota.exhaustedUntil,
     exhaustedKind: quota.exhaustedKind,
     ...(exhaustedClaim ? { exhaustedClaim } : {}),
     source: quota.source,
+    ...(quota.constrainedUntil != null ? { constrainedUntil: quota.constrainedUntil } : {}),
+    ...(quota.providerDetails && Object.keys(quota.providerDetails).length > 0
+      ? { providerDetails: quota.providerDetails }
+      : {}),
   };
+}
+
+/**
+ * Provider detail parts merged one by one: the newer of each part wins, and
+ * a part only one side carries is kept (a model response's headers never
+ * erase the reset grants a usage read stored).
+ */
+export function mergeQuotaProviderDetails(
+  current: SubscriptionQuota["providerDetails"],
+  incoming: SubscriptionQuota["providerDetails"],
+): Record<string, QuotaProviderDetail> | undefined {
+  const merged: Record<string, QuotaProviderDetail> = { ...current };
+  for (const [key, part] of Object.entries(incoming ?? {})) {
+    const previous = merged[key];
+    if (!previous || previous.observedAt <= part.observedAt) merged[key] = part;
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 /**
@@ -228,6 +264,11 @@ export function quotaAfterRateLimitReset(
  * never with a header reading. A caller's own refusal must be tagged
  * `refusal`, not `usage_endpoint`, or a complete adapter's reading would
  * erase the stored windows.
+ * A running quota exhaustion (`exhaustedKind: "quota"`) lasts at least until
+ * every window still exhausted beside it resets (`quotaExhaustionHeldByWindows`):
+ * the provider refused while those limits were spent, so it serves the
+ * account again (extra credits included) only once the last of them resets,
+ * not when a refusal's own fallback deadline guessed.
  * Clearing a cooldown early is an explicit, revision-fenced store operation,
  * not an observation. Revision numbers are assigned by the store.
  */
@@ -264,11 +305,26 @@ export function applyQuotaObservation(
     current.exhaustedUntil !== null &&
     current.exhaustedUntil > observedAt &&
     (observation.exhaustedUntil === null || observation.exhaustedUntil < current.exhaustedUntil);
-  const exhaustedUntil = keepCurrentDeadline ? current.exhaustedUntil : observation.exhaustedUntil;
+  const mergedUntil = keepCurrentDeadline ? current.exhaustedUntil : observation.exhaustedUntil;
+  const exhaustedKind = keepCurrentDeadline ? current.exhaustedKind : observation.exhaustedKind;
   // A block keeps its evidence only where every observation that set its
   // merged deadline explained it (`QuotaBlockClaim`).
   const sources = [current, observation];
   const modelCooldownClaims: Record<string, QuotaBlockClaim> = {};
+  const modelCooldownCauses: NonNullable<SubscriptionQuota["modelCooldownCauses"]> =
+    Object.fromEntries(
+      Object.entries(modelCooldowns).flatMap(([modelId, until]) => {
+        const winning = sources.filter((source) => source.modelCooldowns[modelId] === until);
+        const evidence = winning[0]?.modelCooldownCauses?.[modelId];
+        return evidence?.until === until &&
+          winning.every((source) => {
+            const other = source.modelCooldownCauses?.[modelId];
+            return other?.until === until && other.cause === evidence.cause;
+          })
+          ? [[modelId, evidence] as const]
+          : [];
+      }),
+    );
   for (const [modelId, until] of Object.entries(modelCooldowns)) {
     const claim = mergedClaim(
       until,
@@ -279,11 +335,11 @@ export function applyQuotaObservation(
     );
     if (claim) modelCooldownClaims[modelId] = claim;
   }
-  const exhaustedClaim =
-    exhaustedUntil === null
+  const mergedExhaustedClaim =
+    mergedUntil === null
       ? null
       : mergedClaim(
-          exhaustedUntil,
+          mergedUntil,
           sources.map((source) => ({
             until: source.exhaustedUntil,
             claim: quotaBlockClaim(source, null),
@@ -300,18 +356,76 @@ export function applyQuotaObservation(
             window.resetsAt !== null &&
             window.resetsAt > observedAt,
         );
+  const windows = omittedExhausted.length
+    ? [...observation.windows, ...omittedExhausted]
+    : observation.windows;
+  const held = quotaExhaustionHeldByWindows(
+    { exhaustedUntil: mergedUntil, exhaustedKind, exhaustedClaim: mergedExhaustedClaim, windows },
+    observedAt,
+  );
+  const exhaustedUntil = held.exhaustedUntil;
+  const exhaustedClaim = held.exhaustedClaim;
   const merged: SubscriptionQuota = {
     ...observation,
-    windows: omittedExhausted.length
-      ? [...observation.windows, ...omittedExhausted]
-      : observation.windows,
+    windows,
     modelCooldowns,
     exhaustedUntil,
-    exhaustedKind: keepCurrentDeadline ? current.exhaustedKind : observation.exhaustedKind,
+    exhaustedKind,
   };
   delete merged.modelCooldownClaims;
+  delete merged.modelCooldownCauses;
   delete merged.exhaustedClaim;
   if (Object.keys(modelCooldownClaims).length > 0) merged.modelCooldownClaims = modelCooldownClaims;
+  if (Object.keys(modelCooldownCauses).length > 0) merged.modelCooldownCauses = modelCooldownCauses;
   if (exhaustedClaim) merged.exhaustedClaim = exhaustedClaim;
+  const providerDetails = mergeQuotaProviderDetails(
+    current.providerDetails,
+    observation.providerDetails,
+  );
+  delete merged.providerDetails;
+  if (providerDetails) merged.providerDetails = providerDetails;
   return merged;
+}
+
+/**
+ * The deadline of a quota exhaustion still running at `at`, held until every
+ * window exhausted beside it with a known later reset has reset. A refusal
+ * that came without a reset gets an adapter's fallback deadline (a few
+ * hours), and a refusal while the included windows are already spent is the
+ * provider refusing the account's extra credits too; either way the account
+ * serves again only once the last spent window resets. Its claim then names
+ * those windows as well, so a usage reading that shows them below the limit
+ * can still end the block early; an unexplained block stays unexplained
+ * (fail closed). A rate limit, a deadline that ended, and an exhausted window
+ * with no known reset (which keeps the account exhausted by itself) change
+ * nothing.
+ */
+export function quotaExhaustionHeldByWindows(
+  quota: Pick<SubscriptionQuota, "exhaustedUntil" | "exhaustedKind" | "windows"> & {
+    exhaustedClaim: QuotaBlockClaim | null;
+  },
+  at: number,
+): { exhaustedUntil: number | null; exhaustedClaim: QuotaBlockClaim | null } {
+  const { exhaustedUntil, exhaustedClaim } = quota;
+  if (quota.exhaustedKind !== "quota" || exhaustedUntil === null || exhaustedUntil <= at) {
+    return { exhaustedUntil, exhaustedClaim };
+  }
+  const holding = quota.windows.filter(
+    (window) =>
+      window.status === "exhausted" && window.resetsAt !== null && window.resetsAt > exhaustedUntil,
+  );
+  if (holding.length === 0) return { exhaustedUntil, exhaustedClaim };
+  const until = Math.max(...holding.map((window) => window.resetsAt!));
+  return {
+    exhaustedUntil: until,
+    exhaustedClaim: exhaustedClaim
+      ? {
+          until,
+          observedAt: exhaustedClaim.observedAt,
+          windowIds: [
+            ...new Set([...exhaustedClaim.windowIds, ...holding.map((window) => window.id)]),
+          ],
+        }
+      : null,
+  };
 }

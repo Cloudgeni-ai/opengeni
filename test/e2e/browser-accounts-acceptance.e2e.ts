@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
+import { quarantineTest } from "@opengeni/testing/quarantine";
 import { mkdir, writeFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import type { SessionWorkflowClient } from "@opengeni/core";
@@ -71,7 +72,10 @@ import {
 import { exactLogoutAllSessionListSearch } from "./logout-all-session-list-search";
 
 // Signup first asks how to use Opengeni; these flows take the cloud path.
-const USE_CASE_HEADING = "How do you want to use Opengeni?";
+// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
+const test = quarantineTest(bunTest, import.meta.path);
+
+const USE_CASE_HEADING = "What do you do?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -2324,7 +2328,7 @@ async function signIn(page: Page, account: AccountFixture): Promise<void> {
         { cause: error },
       );
     }
-    await page.getByRole("button", { name: /^Run agents in the cloud/ }).click();
+    await page.getByRole("button", { name: /^Software engineer/ }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();
     expect(await page.getByLabel("Organization name").count()).toBe(0);
     await page

@@ -27,6 +27,22 @@ for a channel to the same replica (consistent-hash / session affinity keyed on
 the channel) whenever more than one relay replica runs. See `docs/deployment.md`
 (Connected Machines) for the full relay/NATS/secret wiring.
 
+## Outbound connection capacity
+
+`aks_outbound_ports_allocated` sets SNAT ports per node on the existing static
+egress IP. The default `0` preserves Azure's automatic allocation; an explicit
+value must be a multiple of 8. Size it against **all** node-pool ceilings plus
+upgrade surge, not the current node count: one IP supplies 64,000 ports, so
+4,000 ports per node supports at most 16 nodes including surge. This root does
+not add outbound IPs when the budget is exceeded.
+
+When importing a cluster or reconciling an operational repair, pass the live
+explicit allocation so Terraform does not reset it to automatic. Monitor Azure
+`UsedSnatPorts`, `AllocatedSnatPorts` and failed `SnatConnectionCount`, together
+with actual application journeys. Change the cluster through AKS rather than
+editing its managed load balancer directly; network changes can affect flows.
+See [Microsoft's allocation guidance](https://learn.microsoft.com/en-us/azure/aks/configure-load-balancer-standard#configure-the-allocated-outbound-ports).
+
 ## Phases
 
 Use `deployment_phase = "bootstrap"` to create cloud substrate before runtime dependencies are known. Bootstrap mode does not require Temporal, object storage, or external Postgres endpoints unless those resources are being created by Terraform.
@@ -406,6 +422,8 @@ tfvars.
 - Default region is `westeurope`. If Azure PostgreSQL is offer-restricted there for the active subscription, set `postgres.location` to an allowed region such as `northeurope` while keeping the rest of the stack in the primary region.
 - Default AKS node count is 2.
 - AKS node-pool upgrades default to Azure's standard `10%` max surge and can be overridden through the `aks` object.
+- `aks.scale_down_utilization_threshold` (greater than 0 and at most 1; needs `aks.auto_scaling_enabled`) sets the cluster autoscaler's scale-down threshold. The setting is cluster-wide, so it applies to every autoscaled pool, including the sandbox pool. Azure's default is 0.5: a node whose requested CPU and memory are both below half its allocatable becomes a scale-down candidate. Unset leaves the autoscaler profile unmanaged.
+- `aks.node_os_maintenance_window` sets a weekly window for node OS image upgrades (`day_of_week`, `start_time` as `HH:MM`, `duration_hours` from 4 to 24, optional whole-number `interval_weeks`, `utc_offset` and `start_date`). Unset means no window is configured, and Terraform removes a window created outside it; to keep one, set it here to the live values.
 - If `aks.microsoft_defender_log_analytics_workspace_id` is set, Terraform enables the AKS Microsoft Defender block. The workspace ID field is ignored after creation because Azure may normalize resource ID casing in plan output.
 - Key Vault purge protection defaults to enabled for production-like usage. Disable it only for short-lived evaluation resources that must be deleted immediately.
 - ACR pull role assignment defaults to enabled. Set `create_acr_pull_role_assignment = false` if the current Azure identity cannot create role assignments; in that case an operator with RBAC permissions must grant AKS `AcrPull` before private images can run.

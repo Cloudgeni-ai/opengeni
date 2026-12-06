@@ -8,7 +8,9 @@ import {
   addSessionSystemUpdate,
   addSessionSystemUpdateWithSourceMutation,
   applySessionTurnSettlement,
+  appendSessionEvents,
   armSubscriptionCoreCapacityWait,
+  reconcileSubscriptionCoreCapacityWait,
   bootstrapWorkspace,
   buildChildRequiresActionPayload,
   childRequiresActionSummary,
@@ -25,6 +27,7 @@ import {
   configureChildLifecycleNotices,
   createDb,
   createSession,
+  sessionTreeStatsForSessions,
   getSessionSystemUpdateOutboxByDedupeKey,
   waitForSessionInputWithEvent,
   initializeSessionStartAtomically,
@@ -38,6 +41,7 @@ import {
   recordSessionGoalProgressWithEvent,
   sessionSystemUpdateOutboxKindPayload,
   settleConnectedMachineSessionBackgroundCommand,
+  withWorkspaceRls,
   withWorkspaceSessionActivityRls,
   type SessionSystemUpdateOutboxDelivery,
 } from "../src/index";
@@ -63,7 +67,7 @@ afterAll(async () => {
 
 type Grant = { accountId: string; workspaceId: string; subjectId: string };
 
-async function workspace() {
+async function workspace(subjectPrefix = "subject-") {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "child-lifecycle-notices",
@@ -72,7 +76,7 @@ async function workspace() {
     workspaceExternalSource: "child-lifecycle-notices",
     workspaceExternalId: `workspace-${suffix}`,
     workspaceName: "Child lifecycle notices",
-    subjectId: `subject-${suffix}`,
+    subjectId: `${subjectPrefix}${suffix}`,
   });
   const grant = access.workspaceGrants[0]!;
   return {
@@ -406,15 +410,21 @@ const questions = [
 async function freezeChild(
   grant: Grant,
   child: Started,
-  options: { approvals?: unknown[]; requestId?: string; parallelRequestId?: string } = {},
+  options: {
+    approvals?: unknown[];
+    requestId?: string;
+    parallelRequestId?: string;
+    questions?: unknown[];
+  } = {},
 ) {
+  const asked = (options.questions ?? questions) as typeof questions;
   const requestId = options.requestId ?? crypto.randomUUID();
   const parallelRequests = options.parallelRequestId
     ? [
         {
           id: options.parallelRequestId,
           toolCallId: "human-call-2",
-          questions,
+          questions: asked,
           allowSkip: false,
           expiresAt: null,
         },
@@ -432,18 +442,28 @@ async function freezeChild(
       serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
       pendingApprovals: options.approvals ?? [],
       humanInputRequests: [
-        { id: requestId, toolCallId: "human-call-1", questions, allowSkip: false, expiresAt: null },
+        {
+          id: requestId,
+          toolCallId: "human-call-1",
+          questions: asked,
+          allowSkip: false,
+          expiresAt: null,
+        },
         ...parallelRequests,
       ],
     },
     events: [
       {
         type: "session.humanInput.requested",
-        payload: { request: { id: requestId, questions, allowSkip: false, expiresAt: null } },
+        payload: {
+          request: { id: requestId, questions: asked, allowSkip: false, expiresAt: null },
+        },
       },
       ...parallelRequests.map((request) => ({
         type: "session.humanInput.requested" as const,
-        payload: { request: { id: request.id, questions, allowSkip: false, expiresAt: null } },
+        payload: {
+          request: { id: request.id, questions: asked, allowSkip: false, expiresAt: null },
+        },
       })),
       ...(options.approvals && options.approvals.length > 0
         ? [
@@ -1334,6 +1354,69 @@ describe("child lifecycle notices", () => {
     ).toMatchObject({ kind: "child_terminal_result" });
   });
 
+  test("cancelling a chat with an undelivered update and an unanswered tool call writes events in order and ends its input wait", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await freezeChild(grant, child);
+    const json = shared.admin.json;
+    const updateId = crypto.randomUUID();
+    const call = { type: "function_call", callId: "call-1", name: "exec_command", arguments: "{}" };
+    // Fixture only: an update still waiting for the chat and a tool call of
+    // the frozen turn that never got its result.
+    await shared.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`insert into session_system_updates
+        (id, account_id, workspace_id, session_id, kind, source_id, dedupe_key, summary, payload, state)
+        values (${updateId}, ${grant.accountId}, ${grant.workspaceId}, ${child.session.id},
+          'agent_message', ${updateId}, ${updateId}, 'update', ${json({ type: "agent_message" })},
+          'pending')`;
+      await sql`insert into session_pending_tool_calls
+        (account_id, workspace_id, session_id, turn_id, execution_generation, attempt_id, call_id,
+          call_type, call_item, call_item_ordered)
+        values (${grant.accountId}, ${grant.workspaceId}, ${child.session.id}, ${child.turn.id},
+          ${child.turn.executionGeneration}, ${child.attemptId}, 'call-1', 'function_call',
+          ${json(call)}, ${JSON.stringify(call)})`;
+      // An input wait an earlier turn set, which nothing will settle once
+      // the chat is cancelled.
+      await sql`update sessions set input_wait_turn_id = ${child.turn.id},
+          input_wait_until = now() - interval '1 day', input_wait_reason = 'Waiting for CI',
+          input_wait_set_at = now() - interval '2 days'
+        where id = ${child.session.id}`;
+    });
+    const [before] = await shared.admin<{ last: number }[]>`
+      select last_sequence as last from session_event_cursors where session_id = ${child.session.id}`;
+
+    await withWorkspaceSessionActivityRls(client.db, grant.workspaceId, (db) =>
+      db.transaction((tx) =>
+        mutateSessionControlInTransaction(tx as unknown as typeof db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId: child.session.id,
+          actor: { type: "human", subjectId: grant.subjectId },
+          operationKey: crypto.randomUUID(),
+          action: "cancel",
+        }),
+      ),
+    );
+
+    const written = await shared.admin<{ sequence: number; type: string }[]>`
+      select sequence, type from session_events
+      where session_id = ${child.session.id} and sequence > ${before!.last} order by sequence`;
+    expect(written.map((event) => event.sequence)).toEqual(
+      written.map((_, index) => before!.last + 1 + index),
+    );
+    const types = written.map((event) => event.type);
+    expect(types).toContain("system.update.cancelled");
+    expect(types).toContain("turn.cancelled");
+    expect(types.indexOf("agent.toolCall.output")).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf("agent.toolCall.output")).toBeLessThan(types.indexOf("turn.cancelled"));
+    const [session] = await shared.admin<{ status: string; waiting: boolean }[]>`
+      select status, input_wait_until is not null as waiting from sessions
+      where id = ${child.session.id}`;
+    expect(session).toEqual({ status: "cancelled", waiting: false });
+  });
+
   test("direct human pause notifies the parent; the parent's own attempt or an ancestor pause does not", async () => {
     const grant = await workspace();
     const parent = await startSession(grant, { goal: true, message: "orchestrate" });
@@ -1493,30 +1576,30 @@ describe("child lifecycle notices", () => {
     expect(events.filter((event) => event.type === "system.update.pending")).toHaveLength(2);
   });
 
-  test("subscription capacity waits enqueue child_waiting_capacity", async () => {
+  test("a long subscription capacity wait tells the parent at once, with its reset time", async () => {
     const grant = await workspace();
     const parent = await startSession(grant, { goal: true, message: "orchestrate" });
     const codexChild = await startSession(grant, { parent, message: "codex work" });
+    const resetsAt = new Date(Date.now() + 4 * 24 * 60 * 60_000);
     const codex = await armSubscriptionCoreCapacityWait(client.db, "codex", {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
       sessionId: codexChild.session.id,
       turnId: codexChild.turn.id,
       attemptId: codexChild.attemptId,
-      waitReason: "capacity",
-      earliestResetAt: new Date(Date.now() + 5 * 60_000),
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: resetsAt,
       failurePayload: { error: "all connected Codex subscriptions are unavailable" },
     });
     if (codex.action !== "waiting") throw new Error(`codex wait not armed: ${codex.action}`);
-    expect(
-      await outbox(
-        grant,
-        childWaitingCapacityDedupeKey({
-          childSessionId: codexChild.session.id,
-          waiterId: codex.waiter.waiterId,
-        }),
-      ),
-    ).toMatchObject({
+    const codexNotice = await outbox(
+      grant,
+      childWaitingCapacityDedupeKey({
+        childSessionId: codexChild.session.id,
+        waiterId: codex.waiter.waiterId,
+      }),
+    );
+    expect(codexNotice).toMatchObject({
       kind: "child_waiting_capacity",
       classification: "info",
       targetSessionId: parent.session.id,
@@ -1526,8 +1609,19 @@ describe("child lifecycle notices", () => {
         childTurnId: codexChild.turn.id,
         provider: "codex",
         nextCheckAt: codex.waiter.nextCheckAt.toISOString(),
+        resetsAt: resetsAt.toISOString(),
       },
     });
+    expect(codexNotice!.summary).toContain(
+      `until about ${resetsAt.toISOString().slice(0, 16).replace("T", " ")} UTC`,
+    );
+    expect(codexNotice!.summary).toContain("session_set_model");
+    // A worker's wait does not also notify the person: the parent handles it.
+    expect(
+      (await listSessionEvents(client.db, grant.workspaceId, codexChild.session.id)).some(
+        (event) => event.type === "session.notification.posted",
+      ),
+    ).toBe(false);
 
     const claudeChild = await startSession(grant, { parent, message: "claude work" });
     const claude = await armSubscriptionCoreCapacityWait(client.db, "claude", {
@@ -1553,6 +1647,186 @@ describe("child lifecycle notices", () => {
       kind: "child_waiting_capacity",
       payload: { provider: "claude", childTurnId: claudeChild.turn.id },
     });
+
+    // A wait that ends within minutes resumes by itself and stays quiet.
+    const shortChild = await startSession(grant, { parent, message: "short wait" });
+    const short = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: shortChild.session.id,
+      turnId: shortChild.turn.id,
+      attemptId: shortChild.attemptId,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: new Date(Date.now() + 5 * 60_000),
+      failurePayload: { error: "all connected Codex subscriptions are unavailable" },
+    });
+    if (short.action !== "waiting") throw new Error(`short wait not armed: ${short.action}`);
+    expect(
+      await outbox(
+        grant,
+        childWaitingCapacityDedupeKey({
+          childSessionId: shortChild.session.id,
+          waiterId: short.waiter.waiterId,
+        }),
+      ),
+    ).toBeNull();
+
+    // Immediate: it wakes the orchestrating parent instead of riding its next claim.
+    await settleIdle(grant, parent);
+    const delivered = await deliver(codexNotice!);
+    if (delivered.reason !== "added") throw new Error("capacity notice not added");
+    expect(delivered.workflowWakeRevision).not.toBeNull();
+    expect(await peekSessionWork(client.db, grant.workspaceId, parent.session.id)).toEqual({
+      kind: "runnable",
+    });
+
+    // A later check finds the reset later than the parent was told (its time
+    // passed without capacity, or a longer limit binds): the parent gets a
+    // second notice naming the reset that now holds, and the worker's
+    // timeline a waiting event; the person still gets nothing.
+    const laterReset = new Date(resetsAt.getTime() + 2 * 24 * 60 * 60_000);
+    const reconcileCodex = (earliestResetAt: Date | null, healthRetryAt: Date | null = null) =>
+      reconcileSubscriptionCoreCapacityWait(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: codexChild.session.id,
+        waiterId: codex.waiter.waiterId,
+        generation: codex.waiter.generation,
+        evaluatedWakeRevision: codex.waiter.wakeRevision,
+        evaluation: {
+          kind: "wait",
+          waitReason: "no_eligible_capacity",
+          earliestResetAt,
+          healthRetryAt,
+        },
+      });
+    const restated = await reconcileCodex(laterReset);
+    expect(restated.action).toBe("waiting");
+    expect(restated.events.map((event) => event.type)).toEqual(["codex.capacity.waiting"]);
+    expect(restated.events[0]!.payload).toMatchObject({
+      earliestResetAt: laterReset.toISOString(),
+    });
+    const restatedNotice = await outbox(
+      grant,
+      childWaitingCapacityDedupeKey({
+        childSessionId: codexChild.session.id,
+        waiterId: codex.waiter.waiterId,
+        restatedResetsAt: laterReset.toISOString(),
+      }),
+    );
+    expect(restatedNotice).toMatchObject({
+      kind: "child_waiting_capacity",
+      targetSessionId: parent.session.id,
+      payload: { resetsAt: laterReset.toISOString() },
+    });
+    expect(restatedNotice!.summary).toContain(
+      `until about ${laterReset.toISOString().slice(0, 16).replace("T", " ")} UTC`,
+    );
+    // Unchanged or sooner: nothing more is said.
+    expect((await reconcileCodex(laterReset)).events).toEqual([]);
+    expect((await reconcileCodex(resetsAt)).events).toEqual([]);
+    // A health-retry time that moves later while the told time still lies
+    // ahead does not wake the parent at every check.
+    const laterRetry = new Date(laterReset.getTime() + 60 * 60_000);
+    expect((await reconcileCodex(null, laterRetry)).events).toEqual([]);
+    expect(
+      await outbox(
+        grant,
+        childWaitingCapacityDedupeKey({
+          childSessionId: codexChild.session.id,
+          waiterId: codex.waiter.waiterId,
+          restatedResetsAt: laterRetry.toISOString(),
+        }),
+      ),
+    ).toBeFalsy();
+    expect(
+      (await listSessionEvents(client.db, grant.workspaceId, codexChild.session.id)).some(
+        (event) => event.type === "session.notification.posted",
+      ),
+    ).toBe(false);
+  });
+
+  test("a worker waiting on its pinned account tells the parent to return it to automatic account choice", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "claude work" });
+    const resetsAt = new Date(Date.now() + 4 * 86_400_000);
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "claude", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      attemptId: child.attemptId,
+      waitReason: "pinned_account_unavailable",
+      waitAccount: { label: "“Team Max”", personal: false },
+      earliestResetAt: resetsAt,
+      failurePayload: {},
+    });
+    if (armed.action !== "waiting") throw new Error("expected a parked child");
+    const notice = await outbox(
+      grant,
+      childWaitingCapacityDedupeKey({
+        childSessionId: child.session.id,
+        waiterId: armed.waiter.waiterId,
+      }),
+    );
+    const reset = `${resetsAt.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    expect(notice?.summary).toBe(
+      `Worker ${child.session.id} is blocked. This chat is pinned to the Claude account “Team Max”, which has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice. That account is expected to have room again around ${reset}. To switch the worker back to automatic account choice, call the setSessionModelAccount action for it with connectionId null and provider claude; its waiting turn then continues on another account.`,
+    );
+    expect(notice?.summary).not.toContain("session_set_model");
+  });
+
+  test("a changed Codex blocker appends a new parent notice without rewriting the first", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "codex work" });
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      attemptId: child.attemptId,
+      waitReason: "codex_plan_no_capacity",
+      earliestResetAt: null,
+      failurePayload: {},
+    });
+    if (armed.action !== "waiting") throw new Error("expected a parked child");
+    const base = { childSessionId: child.session.id, waiterId: armed.waiter.waiterId };
+    const originalKey = childWaitingCapacityDedupeKey(base);
+    const original = await outbox(grant, originalKey);
+    expect(original?.summary).toContain("don’t provide Codex capacity for this model");
+    expect(original?.summary).not.toContain("resumes by itself");
+
+    const reevaluate = () =>
+      reconcileSubscriptionCoreCapacityWait(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: armed.waiter.wakeRevision,
+        evaluation: {
+          kind: "wait",
+          waitReason: "codex_relogin_required",
+          waitAccount: { label: "“Primary”", personal: false },
+          earliestResetAt: null,
+          healthRetryAt: null,
+        },
+      });
+    const changed = await reevaluate();
+    expect(changed.events).toHaveLength(1);
+    const nextKey = childWaitingCapacityDedupeKey({
+      ...base,
+      restatedReasonSequence: changed.events[0]!.sequence,
+    });
+    const next = await outbox(grant, nextKey);
+    expect(next?.summary).toContain(
+      "account “Primary” needs a new sign-in. An admin must reconnect it.",
+    );
+    expect(next?.summary).not.toContain("resumes by itself");
+    expect((await outbox(grant, originalKey))?.summary).toBe(original?.summary);
+    expect((await reevaluate()).events).toEqual([]);
   });
 
   test("a child_requires_action auto-resumes a cap-paused parent goal and wakes it", async () => {
@@ -2036,5 +2310,289 @@ describe("child lifecycle notices", () => {
     } finally {
       configureChildLifecycleNotices({ enabled: true });
     }
+  });
+});
+
+describe("a sub-agent's question goes to the agent that started it first", () => {
+  async function held(childSessionId: string) {
+    const rows = await shared.admin<Array<{ held: boolean }>>`
+      select held_for_agent as held from session_human_input_requests
+      where session_id = ${childSessionId}::uuid`;
+    return rows.map((row) => row.held);
+  }
+
+  async function inboxQuestions(childSessionId: string) {
+    const rows = await shared.admin<Array<{ status: string }>>`
+      select status from opengeni_private.inbox_items
+      where session_id = ${childSessionId}::uuid and kind = 'question'`;
+    return rows.map((row) => row.status);
+  }
+
+  async function attention(grant: Grant, rootId: string) {
+    const stats = await withWorkspaceRls(client.db, grant.workspaceId, (scoped) =>
+      sessionTreeStatsForSessions(scoped, grant.workspaceId, [rootId]),
+    );
+    return Number(stats.get(rootId)?.attentionDescendants ?? 0);
+  }
+
+  test("an agent-started worker's question reaches its agent, and the person only after that agent's turn ends without an answer", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await freezeChild(grant, child);
+
+    // With the agent: no inbox card, not counted as needing the person.
+    expect(await held(child.session.id)).toEqual([true]);
+    expect(await inboxQuestions(child.session.id)).toEqual([]);
+    expect(await attention(grant, parent.session.id)).toBe(0);
+
+    const row = (await outbox(
+      grant,
+      childRequiresActionDedupeKey({
+        childSessionId: child.session.id,
+        turnId: child.turn.id,
+        turnGeneration: child.turn.executionGeneration,
+      }),
+    ))!;
+    const delivered = await deliver(row);
+    if (delivered.reason !== "added") throw new Error("notice not added");
+    // The parent's current turn ends before it sees the notice: still held.
+    await settleIdle(grant, parent);
+    expect(await held(child.session.id)).toEqual([true]);
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+      sessionId: parent.session.id,
+      workflowId: `session-${parent.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("parent turn not claimed");
+    expect(await attention(grant, parent.session.id)).toBe(0);
+
+    // The turn that received it ends with the question open: the person gets it.
+    await settleIdle(grant, { session: parent.session, turn: claim.turn, attemptId });
+    expect(await held(child.session.id)).toEqual([false]);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+    expect(await attention(grant, parent.session.id)).toBe(1);
+  });
+
+  test("a question the agent answers never reaches the person", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    const { requestId } = await freezeChild(grant, child);
+    const row = (await outbox(
+      grant,
+      childRequiresActionDedupeKey({
+        childSessionId: child.session.id,
+        turnId: child.turn.id,
+        turnGeneration: child.turn.executionGeneration,
+      }),
+    ))!;
+    const delivered = await deliver(row);
+    if (delivered.reason !== "added") throw new Error("notice not added");
+    await settleIdle(grant, parent);
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+      sessionId: parent.session.id,
+      workflowId: `session-${parent.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("parent turn not claimed");
+    const answered = await acceptSessionHumanInputResponse(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: `agent_attempt:${attemptId}`,
+      clientEventId: crypto.randomUUID(),
+    });
+    expect(answered.action).toBe("accepted");
+    await settleIdle(grant, { session: parent.session, turn: claim.turn, attemptId });
+    expect(await inboxQuestions(child.session.id)).toEqual([]);
+  });
+
+  test("a question reaches the person when its agent fails before answering", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await freezeChild(grant, child);
+    const row = (await outbox(
+      grant,
+      childRequiresActionDedupeKey({
+        childSessionId: child.session.id,
+        turnId: child.turn.id,
+        turnGeneration: child.turn.executionGeneration,
+      }),
+    ))!;
+    const delivered = await deliver(row);
+    if (delivered.reason !== "added") throw new Error("notice not added");
+    expect(await held(child.session.id)).toEqual([true]);
+    const settled = await applySessionTurnSettlement(client.db, grant.workspaceId, {
+      sessionId: parent.session.id,
+      turnId: parent.turn.id,
+      triggerEventId: parent.turn.triggerEventId,
+      attemptId: parent.attemptId,
+      turnStatus: "failed",
+      sessionStatus: "failed",
+      activeTurnId: null,
+      events: [
+        { type: "turn.failed", payload: { error: "boom" } },
+        { type: "session.status.changed", payload: { status: "failed" } },
+      ],
+    });
+    expect(settled.action).toBe("settled");
+    expect(await held(child.session.id)).toEqual([false]);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+  });
+
+  test("a held question reaches the person once the same sub-agent's pause asks the person too", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await freezeChild(grant, child);
+    expect(await held(child.session.id)).toEqual([true]);
+    await appendSessionEvents(client.db, grant.workspaceId, child.session.id, [
+      {
+        type: "session.requiresAction",
+        turnId: child.turn.id,
+        payload: { approvals: [{ id: "tool-call-2", rawItem: { name: "write_file" } }] },
+      },
+    ]);
+    expect(await held(child.session.id)).toEqual([false]);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+  });
+
+  test("a question only a person can answer, or an approval, reaches the person at once", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const secretChild = await startSession(grant, { parent, message: "sign in" });
+    await freezeChild(grant, secretChild, {
+      questions: [
+        {
+          id: "github_password",
+          kind: "secret",
+          prompt: "GitHub password",
+          options: [],
+          required: true,
+          allowOther: false,
+          secret: {
+            item: "GitHub",
+            field: "password",
+            fieldKind: "concealed",
+            itemType: "login",
+            website: "https://github.com",
+            username: null,
+            looksLike: null,
+            saveTo: "user",
+            allowGenerate: false,
+            autocomplete: "current-password",
+          },
+        },
+      ],
+    });
+    const approvalChild = await startSession(grant, { parent, message: "write" });
+    await freezeChild(grant, approvalChild, {
+      approvals: [{ id: "tool-call-1", rawItem: { name: "write_file", arguments: "{}" } }],
+    });
+    for (const child of [secretChild, approvalChild]) {
+      expect(await held(child.session.id)).toEqual([false]);
+      expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+    }
+    expect(await attention(grant, parent.session.id)).toBe(2);
+  });
+
+  test("a root session's question, with no agent above it, reaches the person at once", async () => {
+    const grant = await workspace("user:");
+    const root = await startSession(grant, { message: "standalone" });
+    await freezeChild(grant, root);
+    expect(await held(root.session.id)).toEqual([false]);
+    expect(await inboxQuestions(root.session.id)).toEqual(["open"]);
+  });
+
+  test("a question whose agent won't wake (its goal is paused) reaches the person", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleIdle(grant, parent);
+    await setSessionGoalStatus(client.db, grant.workspaceId, parent.session.id, {
+      status: "paused",
+      rationale: "waiting on the person",
+    });
+    await freezeChild(grant, child);
+    const delivered = await deliver(
+      (await outbox(
+        grant,
+        childRequiresActionDedupeKey({
+          childSessionId: child.session.id,
+          turnId: child.turn.id,
+          turnGeneration: child.turn.executionGeneration,
+        }),
+      ))!,
+    );
+    if (delivered.reason !== "added") throw new Error("notice not added");
+    // The paused parent is not woken, so no agent turn will ever see it.
+    expect(delivered.shouldWake).toBe(false);
+    expect(await held(child.session.id)).toEqual([false]);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+    expect(await attention(grant, parent.session.id)).toBe(1);
+  });
+
+  test("a question delivered while its agent is busy, which then pauses its goal, is seen by its next turn and then reaches the person", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await freezeChild(grant, child);
+    const delivered = await deliver(
+      (await outbox(
+        grant,
+        childRequiresActionDedupeKey({
+          childSessionId: child.session.id,
+          turnId: child.turn.id,
+          turnGeneration: child.turn.executionGeneration,
+        }),
+      ))!,
+    );
+    if (delivered.reason !== "added") throw new Error("notice not added");
+    // Busy: the running turn may still see it, so it stays with the agent.
+    expect(delivered.shouldWake).toBe(false);
+    expect(await held(child.session.id)).toEqual([true]);
+    // That turn pauses its goal and ends before draining the notice.
+    await setSessionGoalStatus(client.db, grant.workspaceId, parent.session.id, {
+      status: "paused",
+      rationale: "waiting on the person",
+    });
+    await settleIdle(grant, parent);
+    // The session workflow peeks again after every turn: the pending notice
+    // is work despite the paused goal, so the agent gets another turn.
+    expect(await held(child.session.id)).toEqual([true]);
+    expect(await peekSessionWork(client.db, grant.workspaceId, parent.session.id)).toEqual({
+      kind: "runnable",
+    });
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+      sessionId: parent.session.id,
+      workflowId: `session-${parent.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("parent turn not claimed");
+    expect(await inboxQuestions(child.session.id)).toEqual([]);
+    // That turn ends without answering: the person gets the question.
+    await settleIdle(grant, { session: parent.session, turn: claim.turn, attemptId });
+    expect(await held(child.session.id)).toEqual([false]);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+    expect(await attention(grant, parent.session.id)).toBe(1);
   });
 });

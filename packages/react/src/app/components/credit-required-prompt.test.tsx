@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { act, type ReactNode } from "react";
+import { act, createContext, useContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { BillingPlanBalance } from "@opengeni/sdk";
+import { PurchasePresentationProvider } from "../lib/purchase-presentation";
 
 type TestBillingSummary = {
   mode: "stripe" | "disabled";
@@ -47,17 +48,25 @@ mock.module("../lib/navigation", () => ({
   ),
 }));
 
+// Complete: bun shares module mocks across the test files of one process.
+const MockAppContext = createContext<unknown>(null);
+// A stable Provider value; tests swap its client.
+const providedContext: { client: unknown } = { client };
 mock.module("../app-context", () => ({
-  useAppContext: () => ({
-    client,
-  }),
+  AppContext: MockAppContext,
+  useAppContext: () => useContext(MockAppContext) ?? { client },
+  useOptionalAppContext: () => useContext(MockAppContext),
 }));
 
 mock.module("../../ui/dialog", () => ({
   Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
     open ? <div>{children}</div> : null,
   DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogDescription: ({ children }: { children: ReactNode }) => <p>{children}</p>,
+  DialogDescription: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <p data-description className={className}>
+      {children}
+    </p>
+  ),
   DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
@@ -79,6 +88,7 @@ beforeAll(() => {
 let root: Root | undefined;
 afterEach(async () => {
   await act(async () => root?.unmount());
+  providedContext.client = client;
   document.body.replaceChildren();
   getBilling.mockClear();
   getBilling.mockImplementation(async () => ({
@@ -89,6 +99,175 @@ afterEach(async () => {
 });
 
 describe("credit required prompt", () => {
+  test("iOS presentation keeps an empty-balance explanation but no card, top-up or promo actions", async () => {
+    const getBillingCardVerification = mock(async () => ({
+      required: true,
+      verified: false,
+      canVerify: true,
+    }));
+    const custom = { ...client, getBillingCardVerification } as unknown as Parameters<
+      typeof CreditRequiredPromptView
+    >[0]["client"];
+    providedContext.client = custom;
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <PurchasePresentationProvider showPurchasePrompts={false}>
+          <MockAppContext.Provider value={providedContext}>
+            <EmptyCreditsNotice
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              canReadBilling
+            />
+            <CreditRequiredPromptView
+              client={custom}
+              open
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              onOpenChange={() => {}}
+            />
+          </MockAppContext.Provider>
+        </PurchasePresentationProvider>,
+      ),
+    );
+    expect(container.textContent).toContain("No credits left");
+    expect(container.textContent).toContain("Couldn’t start the request");
+    expect(container.textContent).toContain("Use your own provider account");
+    expect(container.textContent).not.toMatch(/add a card|add credits|have a code|stripe/i);
+    expect(getBillingCardVerification).not.toHaveBeenCalled();
+    expect(createBillingCheckout).not.toHaveBeenCalled();
+  });
+
+  test("a Free organization without a verified card is offered Add a card for its Free credit", async () => {
+    const plan: BillingPlanBalance = {
+      key: "free",
+      label: "Free",
+      status: "active",
+      creditGrantedMicros: 0,
+      creditRemainingMicros: 0,
+      periodResetAt: null,
+      seatsUsed: 1,
+      seatLimit: 5,
+      cancelAtPeriodEnd: false,
+    };
+    getBilling.mockResolvedValue({ mode: "stripe", balance: { balanceMicros: 0, plan } });
+    const card = { required: true, verified: false, canVerify: true };
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      ...card,
+    }));
+    const custom = {
+      ...client,
+      getBillingSubscriptionPlans: async () => ({ plan, plans: [] }),
+      getBillingCardVerification,
+    } as unknown as Parameters<typeof CreditRequiredPromptView>[0]["client"];
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async () =>
+      act(async () =>
+        root!.render(
+          <CreditRequiredPromptView
+            client={custom}
+            open
+            workspaceId="workspace-a"
+            accountId="account-a"
+            canBuyCredits
+            onOpenChange={() => {}}
+          />,
+        ),
+      );
+    await render();
+    expect(getBillingCardVerification).toHaveBeenCalledWith({ accountId: "account-a" });
+    expect(container.textContent).toContain("Add a card so this organization can get Free credit.");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Add a card",
+    );
+    // Verified (or not gated): no card offer.
+    await act(async () => root!.unmount());
+    card.verified = true;
+    root = createRoot(container);
+    await render();
+    expect(container.textContent).not.toContain("Add a card");
+  });
+
+  test("a new organization not yet enrolled in Free is offered Add a card too", async () => {
+    getBilling.mockResolvedValue({ mode: "stripe", balance: { balanceMicros: 0 } });
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      required: true,
+      verified: false,
+      canVerify: true,
+    }));
+    const custom = { ...client, getBillingCardVerification } as unknown as Parameters<
+      typeof CreditRequiredPromptView
+    >[0]["client"];
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <CreditRequiredPromptView
+          client={custom}
+          open
+          workspaceId="workspace-a"
+          accountId="account-a"
+          canBuyCredits
+          onOpenChange={() => {}}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Add a card so this organization can get Free credit.");
+  });
+
+  test("the empty-credits notice offers Add a card to an unverified Free owner", async () => {
+    const card = { required: true, verified: false, canVerify: true };
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      ...card,
+    }));
+    providedContext.client = { ...client, getBillingCardVerification };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const render = async () => {
+      root = createRoot(container);
+      await act(async () =>
+        root!.render(
+          <MockAppContext.Provider value={providedContext}>
+            <EmptyCreditsNotice
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              canReadBilling
+            />
+          </MockAppContext.Provider>,
+        ),
+      );
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    };
+    await render();
+    expect(getBillingCardVerification).toHaveBeenCalledWith({ accountId: "account-a" });
+    expect(container.textContent).toContain("Add a card for Free credit");
+    expect(container.textContent).not.toContain("Add credits");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Add a card",
+    );
+    // Someone who can't add the card (not the owner) keeps the credit notice.
+    await act(async () => root!.unmount());
+    card.canVerify = false;
+    await render();
+    expect(container.textContent).toContain("Add credits to start chatting");
+    expect(container.textContent).not.toContain("Add a card");
+    providedContext.client = client;
+  });
+
   test("an enrolled Free account offers plans while a disabled catalog preserves the legacy action", async () => {
     const plan: BillingPlanBalance = {
       key: "free",
@@ -151,6 +330,130 @@ describe("credit required prompt", () => {
     await render(true);
     expect(container.textContent).not.toContain("View upgrade options");
     expect(container.textContent).toContain("Use your own provider account");
+  });
+
+  test("own-key and API refusals offer their one fix, never another model or own key", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async (
+      refusalCode:
+        | "byok_upgrade_required"
+        | "subscription_upgrade_required"
+        | "byok_paid_credit_required"
+        | "api_credits_required",
+      billingClient: object = client,
+    ) =>
+      act(async () =>
+        root!.render(
+          <CreditRequiredPromptView
+            client={billingClient as never}
+            open
+            workspaceId="workspace-a"
+            accountId="account-a"
+            canBuyCredits
+            refusalCode={refusalCode}
+            onOpenChange={() => undefined}
+          />,
+        ),
+      );
+    await render("byok_upgrade_required");
+    expect(container.querySelector("h2")!.textContent).toBe("Upgrade to Pro to use your own key");
+    expect([...container.querySelectorAll("a, button")].map((node) => node.textContent)).toEqual([
+      "Upgrade to Pro",
+    ]);
+    await render("subscription_upgrade_required");
+    expect(container.querySelector("h2")!.textContent).toBe(
+      "Upgrade to Pro to use your own subscription",
+    );
+    expect([...container.querySelectorAll("a, button")].map((node) => node.textContent)).toEqual([
+      "Upgrade to Pro",
+    ]);
+    await render("byok_paid_credit_required");
+    expect(container.querySelector("h2")!.textContent).toBe("Add credits to use your own key");
+    expect(container.textContent).not.toContain("Use your own provider account");
+    expect(container.textContent).not.toContain("choose another model");
+    // Without checkout here, Billing is still the one fix, not a dead end.
+    await render("api_credits_required", {
+      getBilling: mock(async () => ({ mode: "disabled" as const })),
+      createBillingCheckout,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector("h2")!.textContent).toBe(
+      "API usage uses credits, not your plan credit",
+    );
+    expect([...container.querySelectorAll("a, button")].map((node) => node.textContent)).toEqual([
+      "Add credits",
+    ]);
+    // The (visually hidden) description matches what is on screen.
+    expect(container.textContent).toContain("Add credits on Billing.");
+    expect(container.textContent).not.toContain("Stripe Checkout");
+  });
+
+  test("an own-key refusal offers no coupon, and a member is told who can fix it once", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async (
+      refusalCode: "byok_paid_credit_required" | "api_credits_required",
+      canBuyCredits = true,
+    ) => {
+      await act(async () =>
+        root!.render(
+          <CreditRequiredPromptView
+            client={client as never}
+            open
+            workspaceId="workspace-a"
+            accountId="account-a"
+            canBuyCredits={canBuyCredits}
+            refusalCode={refusalCode}
+            onOpenChange={() => undefined}
+          />,
+        ),
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    // Add credits beside an own-key refusal opens the top-up with no coupon either.
+    await act(async () =>
+      root!.render(
+        <CreditRequiredPromptView
+          client={client as never}
+          purpose="topup"
+          refusalCode="byok_paid_credit_required"
+          open
+          workspaceId="workspace-a"
+          accountId="account-a"
+          canBuyCredits
+          onOpenChange={() => undefined}
+        />,
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.textContent).toContain("Add Opengeni credits");
+    expect(container.textContent).not.toContain("coupon");
+    expect(container.textContent).not.toContain("Have a code?");
+    // A coupon's credit can't pay the own-key fee: checkout is the one fix.
+    await render("byok_paid_credit_required");
+    expect(container.textContent).toContain("Choose an amount and pay in Stripe Checkout.");
+    expect(container.textContent).not.toContain("Have a code?");
+    // A coupon's unscoped credit does pay for API use.
+    await render("api_credits_required");
+    expect(container.textContent).toContain("Have a code?");
+    await render("byok_paid_credit_required", false);
+    expect(container.textContent!.split("Ask an organization owner to add credits.").length).toBe(
+      2,
+    );
+    // Shown once, and visibly: the description is the dialog's only body text.
+    const description = container.querySelector<HTMLElement>("[data-description]")!;
+    expect(description.textContent).toBe("Ask an organization owner to add credits.");
+    expect(description.className ?? "").not.toContain("sr-only");
+    expect(container.querySelectorAll("a, button")).toHaveLength(0);
   });
 
   test("the notice follows selected-model funding rather than the total credit balance", async () => {

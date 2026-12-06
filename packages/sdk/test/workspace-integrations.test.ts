@@ -39,6 +39,8 @@ test("organization helpers preserve method, organization, filter and one-time re
       createdAt: "2026-09-30T08:00:00Z",
       updatedAt: "2026-09-30T08:00:00Z",
       workspaceFilter: { externalSource: "product:production" },
+      allowPersonalWorkspaces: false,
+      allowedWorkspaceIds: null,
     },
   };
   const client = new OpenGeniClient({
@@ -378,4 +380,35 @@ test("test and inherited helpers use exact workspace-scoped routes", async () =>
     ["POST", "/v1/workspaces/ws%2Fone/credential-provider/test"],
     ["GET", "/v1/workspaces/ws%2Fone/inherited-integrations"],
   ]);
+});
+
+test("a verified App data change event names the workspace and App but no session", async () => {
+  const secret = "whsec_test";
+  const appId = crypto.randomUUID();
+  const body = JSON.stringify({
+    id: crypto.randomUUID(),
+    type: "app.record.changed",
+    lane: "workspace",
+    workspaceId: crypto.randomUUID(),
+    workspace: {
+      id: crypto.randomUUID(),
+      externalSource: null,
+      externalId: null,
+    },
+    occurredAt: new Date().toISOString(),
+    data: {
+      appId,
+      collection: "contacts",
+      recordId: "r1",
+      recordWithheld: true,
+      chainDepth: 0,
+    },
+  });
+  const { event } = await verifyWebhookEvent({
+    body,
+    headers: { "OpenGeni-Signature": await signOpenGeniPayload(secret, body) },
+    secret,
+  });
+  expect(event.type).toBe("app.record.changed");
+  expect((event.data as { appId?: string }).appId).toBe(appId);
 });

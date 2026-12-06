@@ -1,9 +1,16 @@
-import { CODEX_CREDENTIAL_LEASE_TTL_MS } from "@opengeni/db";
 import {
+  CODEX_CREDENTIAL_LEASE_TTL_MS,
   subscriptionCapacityWaitReasonText,
   subscriptionCapacityWaitNeedsAction,
-  type WaitReason,
-} from "@opengeni/subscriptions";
+} from "@opengeni/db";
+import type {
+  ProviderCapacityWaitReason,
+  SubscriptionWaitAccount,
+} from "@opengeni/contracts/subscription-capacity-wait";
+import type { WaitReason } from "@opengeni/subscriptions";
+import { productLabelForModelId } from "@opengeni/config";
+
+type SubscriptionCapacityWaitReason = WaitReason | ProviderCapacityWaitReason;
 
 /*
  * Failures of a chat turn on the shared subscription core, for any provider.
@@ -27,9 +34,11 @@ export type SubscriptionCoreCodexFailurePayload = {
   retryable: boolean;
   detail?: string;
   /** Placement wait reason when `code` is `subscription_capacity_unavailable`. */
-  waitReason?: WaitReason;
+  waitReason?: SubscriptionCapacityWaitReason;
   /** Refusal class when `code` is `subscription_account_refused`. */
   refusal?: SubscriptionCoreAccountRefusal;
+  /** Model refused by every eligible account in the placement pool. */
+  model?: string;
   /** ISO time the earliest known capacity returns, when placement knows it. */
   resetsAt?: string;
   /**
@@ -39,6 +48,14 @@ export type SubscriptionCoreCodexFailurePayload = {
    */
   refusals?: number;
   maxRefusals?: number;
+  /**
+   * How an automatic goal continuation recovers (`turnFailureRecoveryHint`):
+   * `automatic` when the next placement decides afresh (paced retries that
+   * count toward the backstop), `wait` when the turn only waited (paced
+   * retries that don't count), `user` when a person must act (the goal
+   * pauses). Absent falls back to the payload's `recovery`/`resetsAt`.
+   */
+  recoveryHint?: "user" | "automatic" | "wait";
   /** Combined model/provider changes and refusals, not a refusal count. */
   failoverSteps?: number;
   maxFailoverSteps?: number;
@@ -64,9 +81,12 @@ export class SubscriptionCoreCodexTurnError extends Error {
   }
 }
 
-const WAIT_COPY = (name: string): Record<WaitReason, string> => ({
+const WAIT_COPY = (
+  name: string,
+  account?: SubscriptionWaitAccount,
+): Partial<Record<SubscriptionCapacityWaitReason, string>> & Record<WaitReason, string> => ({
   pinned_account_disabled: `The ${name} account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone will not fix this.`,
-  pinned_account_unavailable: `The ${name} account chosen for this session is unavailable right now. Send a new message once it is available again, or switch the session back to automatic.`,
+  pinned_account_unavailable: `This chat is pinned to the ${name} account${account ? ` ${account.label}` : ""}, which has no capacity right now. Switch the chat back to automatic account choice to continue on another account, or send a new message once that account has room again.`,
   pinned_account_ineligible: `The ${name} account chosen for this session can no longer serve this work. Choose another account or switch the session back to automatic.`,
   no_eligible_capacity: `No ${name} subscription has capacity for this turn right now. Send a new message once an account is available again.`,
   model_not_allowed: `This model is not allowed for the ${name} subscriptions available here.`,
@@ -82,12 +102,13 @@ const WAIT_COPY = (name: string): Record<WaitReason, string> => ({
  * earliest known reset.
  */
 export function subscriptionCoreCapacityWaitPayload(
-  reason: WaitReason,
+  reason: SubscriptionCapacityWaitReason,
   earliestResetAt: Date | null,
   displayName: string = DEFAULT_DISPLAY_NAME,
+  account?: SubscriptionWaitAccount,
 ): Record<string, unknown> {
   return {
-    error: subscriptionCapacityWaitReasonText(reason, displayName),
+    error: subscriptionCapacityWaitReasonText(reason, displayName, account),
     code: "subscription_capacity_unavailable",
     waitReason: reason,
     ...(subscriptionCapacityWaitNeedsAction(reason) ? { actionRequired: true } : {}),
@@ -106,6 +127,7 @@ export function subscriptionCoreFailoverExhaustedFailure(
       error: `${displayName} accounts refused this turn too many times in a row. Send a new message after checking the accounts' health or capacity.`,
       code: "subscription_failover_exhausted",
       retryable: false,
+      recoveryHint: "automatic",
       refusals,
       maxRefusals,
     },
@@ -123,6 +145,7 @@ export function subscriptionCoreServingFailoverExhaustedFailure(
         "Model accounts reached this turn's failover limit. Send a new message after checking the accounts' health or capacity.",
       code: "subscription_failover_exhausted",
       retryable: false,
+      recoveryHint: "automatic",
       failoverSteps: steps,
       maxFailoverSteps: limit,
     },
@@ -136,15 +159,23 @@ export function subscriptionCoreServingFailoverExhaustedFailure(
  * cannot wait.
  */
 export function subscriptionCoreCapacityFailure(
-  reason: WaitReason,
+  reason: SubscriptionCapacityWaitReason,
   earliestResetAt: Date | null,
   displayName: string = DEFAULT_DISPLAY_NAME,
+  account?: SubscriptionWaitAccount,
 ): SubscriptionCoreCodexTurnError {
   return new SubscriptionCoreCodexTurnError(
     {
-      error: WAIT_COPY(displayName)[reason],
+      error:
+        WAIT_COPY(displayName, account)[reason] ??
+        subscriptionCapacityWaitReasonText(reason, displayName, account)!,
       code: "subscription_capacity_unavailable",
       retryable: false,
+      // A wait that needs action (a disabled or ineligible pinned account, a
+      // model not allowed) does not pass by itself, not even at a reset. Any
+      // other only waited for capacity, which is not a failure of the goal's
+      // work.
+      recoveryHint: subscriptionCapacityWaitNeedsAction(reason) ? "user" : "wait",
       waitReason: reason,
       ...(earliestResetAt ? { resetsAt: earliestResetAt.toISOString() } : {}),
     },
@@ -235,6 +266,8 @@ export function subscriptionCoreLeaseBusyExhaustedFailure(
       error: `A previous attempt of this turn kept holding its ${displayName} account, so the turn stopped. Send a new message to try again.`,
       code: "subscription_lease_busy",
       retryable: false,
+      // It only waited for its own older attempt's lease.
+      recoveryHint: "wait",
     },
     displayName,
   );
@@ -268,10 +301,31 @@ export function subscriptionCoreAccountRefusedFailure(
       error: REFUSAL_COPY(displayName)[refusal],
       code: "subscription_account_refused",
       retryable: false,
+      // The refusal is recorded against the leased account; the next
+      // placement can serve the turn on another one.
+      recoveryHint: "automatic",
       refusal,
     },
     displayName,
   );
+}
+
+/**
+ * Placement found no usable account whose plan includes the model. Unlike a
+ * refusal from a leased account, it is not a capacity reset and repeats on
+ * every later placement until a person changes the model or accounts, so it
+ * carries no recovery hint: its `recovery: "user_message"` pauses a goal.
+ */
+export function subscriptionCoreCodexPlanBlockedFailure(
+  modelId: string,
+): SubscriptionCoreCodexTurnError {
+  return new SubscriptionCoreCodexTurnError({
+    error: `None of the Codex subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
+    code: "subscription_account_refused",
+    retryable: false,
+    refusal: "entitlement",
+    model: modelId,
+  });
 }
 
 /** A Codex consumer that has not moved to the core yet (PR 2) must not read legacy tables. */

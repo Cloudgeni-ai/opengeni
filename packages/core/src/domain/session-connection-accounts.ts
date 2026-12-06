@@ -13,10 +13,12 @@ import { type Settings } from "@opengeni/config";
 import {
   requireSession,
   requireWorkspace,
+  stagedRealtimeConnectionAccountIntent,
   type Database,
   type ClaimSessionWorkForAttemptInput,
 } from "@opengeni/db";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { ConnectionAccountReads } from "./connection-account-reads";
 import {
   ConnectionAccountSelectionError,
   freezeConnectionAccounts,
@@ -31,7 +33,12 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
 
 /** Freeze the authenticated request's eligible accounts before starting voice.
  * The resulting lease snapshot, not a later participant or ambient connection,
- * supplies authority to both live delegations and automatic transcript handoff. */
+ * supplies authority to both live delegations and automatic transcript handoff.
+ * A voice-first chat's creator keeps the account picks of their create request
+ * until the chat has a turn; they are checked again here exactly as a
+ * follow-up turn's are, against that person's own current accounts. A pick
+ * that can no longer be used is left out with its connector, as on that turn,
+ * and never stops the call. */
 export async function freezeSessionRealtimeConnectionAccounts(input: {
   db: Database;
   settings: Settings;
@@ -62,16 +69,46 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       workspace.settings,
     ),
   });
-  return await freezeConnectionAccounts({
+  const source = personalConnectionDelegationSourceForGrant(grant);
+  const staged =
+    source.kind === "subject"
+      ? await stagedRealtimeConnectionAccountIntent(db, {
+          workspaceId,
+          sessionId,
+          subjectId: source.subjectId,
+        })
+      : null;
+  const freeze = async () =>
+    await freezeConnectionAccounts({
+      db,
+      settings: runtimeSettings,
+      accountId: grant.accountId,
+      workspaceId,
+      tools,
+      resources: session.resources,
+      source,
+      targetSessionId: sessionId,
+    });
+  if (!staged) return await freeze();
+  // The picks resolve exactly as on the creator's follow-up turn: a pick for a
+  // connector the chat no longer uses doesn't apply, and a pick that can no
+  // longer be used is left out with its connector, never replaced by another
+  // account, while every other pick still applies.
+  const resolved = await resolveContinuedConnectionAccounts({
     db,
-    settings: runtimeSettings,
+    settings,
     accountId: grant.accountId,
     workspaceId,
-    tools,
-    resources: session.resources,
-    source: personalConnectionDelegationSourceForGrant(grant),
-    targetSessionId: sessionId,
+    sessionId,
+    intent: staged,
   });
+  return {
+    mcpAccountBindings: resolved.mcpAccountBindings,
+    personalConnectionDelegations: resolved.personalConnectionDelegations,
+    // Every pick, including any left out: the call's turns re-resolve it and
+    // narrow to the same accounts, never widen to the connector's defaults.
+    connectionAccountIntent: staged,
+  };
 }
 
 /** One connector a continued turn runs without, and why. */
@@ -91,12 +128,18 @@ export type ContinuedConnectionAccountGap = {
  * current accounts. Nothing from an earlier turn's accounts is copied.
  *
  * A picked account that can no longer be used is never replaced by another
- * account: its connector is left out of this turn. The same applies to a
- * connector whose account can no longer be chosen automatically (for example
- * several accounts now match and none was picked). Every other connector is
- * unaffected.
+ * account. The connector keeps the person's other picks that still work, as a
+ * new message with the same picks would; with none left it is left out of
+ * this turn. The same applies to a connector whose account can no longer be
+ * chosen automatically (for example several accounts now match and none was
+ * picked). Every other connector is unaffected. Each left-out pick or
+ * connector is recorded as a gap.
  *
- * `db` is the claim transaction, so every read runs one at a time.
+ * `db` is the claim transaction, so every read runs one at a time. The
+ * resolution shares its reads (`ConnectionAccountReads`): membership, the
+ * Personal-workspace check, the person's accounts and logins, and connection
+ * metadata are each read once, in as few scopes as their security contexts
+ * allow, however many connectors and retries the resolution has.
  */
 export async function resolveContinuedConnectionAccounts(input: {
   db: Database;
@@ -120,13 +163,18 @@ export async function resolveContinuedConnectionAccounts(input: {
     intent.principal.kind === "subject" ? intent.principal.subjectId : null;
   const session = input.claimedSession ?? (await requireSession(db, workspaceId, sessionId));
   const workspace = await requireWorkspace(db, workspaceId);
+  const reads = new ConnectionAccountReads(db);
   const capabilitySettings = await settingsWithEnabledCapabilityMcpServers(
     db,
     workspaceId,
     settings,
-    principalSubjectId
-      ? { subjectId: principalSubjectId, oneReadAtATime: true }
-      : { oneReadAtATime: true },
+    {
+      ...(principalSubjectId ? { subjectId: principalSubjectId } : {}),
+      oneReadAtATime: true,
+      // The workspace row just read names its organization.
+      accountId: workspace.accountId,
+      connectionAccountReads: reads,
+    },
   );
   const runtimeSettings = settingsWithSessionMcpServerMetadata(
     capabilitySettings,
@@ -172,11 +220,22 @@ export async function resolveContinuedConnectionAccounts(input: {
           : { kind: "none" },
         targetSessionId: sessionId,
         authoritySelections: selections,
+        reads,
+        // A pick that stopped working is left out exactly as on a new message:
+        // its connector keeps only the other picks that still work.
+        unusableSelections: "omit",
       });
       return {
         mcpAccountBindings: resolved.mcpAccountBindings,
         personalConnectionDelegations: resolved.personalConnectionDelegations,
-        gaps,
+        gaps: [
+          ...gaps,
+          ...resolved.omittedSelections.map((account) => ({
+            serverId: account.serverId,
+            connectionId: account.connectionId,
+            reason: account.reason,
+          })),
+        ],
       };
     } catch (error) {
       if (!(error instanceof ConnectionAccountSelectionError)) throw error;
@@ -196,8 +255,7 @@ export async function resolveContinuedConnectionAccounts(input: {
           : error.diagnostic.reason === "owner_access_unavailable"
             ? selections.map((selection) => ({ ...selection, reason: error.diagnostic.reason }))
             : [];
-      const dropped = new Set(unusable.map((account) => account.serverId));
-      if (dropped.size === 0 || round > intent.selections.length + tools.length + 2) throw error;
+      if (unusable.length === 0 || round > intent.selections.length + tools.length + 2) throw error;
       gaps.push(
         ...unusable.map((account) => ({
           serverId: account.serverId,
@@ -205,7 +263,22 @@ export async function resolveContinuedConnectionAccounts(input: {
           reason: account.reason,
         })),
       );
-      selections = selections.filter((selection) => !dropped.has(selection.serverId));
+      // Drop only the unusable picks while the connector has another pick
+      // left; drop the connector when none remain (no pick would mean its
+      // defaults, which would widen the person's choice).
+      const unusablePick = (selection: McpConnectionAccountSelection) =>
+        unusable.some(
+          (account) =>
+            account.serverId === selection.serverId &&
+            (account.connectionId === null || account.connectionId === selection.connectionId),
+        );
+      const kept = selections.filter((selection) => !unusablePick(selection));
+      const dropped = new Set(
+        unusable
+          .map((account) => account.serverId)
+          .filter((serverId) => !kept.some((selection) => selection.serverId === serverId)),
+      );
+      selections = kept.filter((selection) => !dropped.has(selection.serverId));
       tools = tools.filter((tool) => !(tool.kind === "mcp" && dropped.has(tool.id)));
       if (dropped.has(PERSONAL_GITHUB_CONNECTION_SURFACE_ID)) {
         resources = withoutPersonalRepositories(resources);

@@ -1,4 +1,5 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import type { SitePlatformUsage } from "@opengeni/sdk";
 import { useEffect, useState } from "react";
 
@@ -22,7 +23,7 @@ export type SitePlatformUsageLoad =
  * dashboard's selected window. Hidden where the workspace can't publish.
  */
 export function useSitePlatformUsage(
-  client: Pick<OpenGeniBrowserClient, "getSitePlatformUsage">,
+  client: Pick<ChatClient<OpenGeniBrowserClient>, "getSitePlatformUsage">,
   workspaceId: string,
 ): SitePlatformUsageLoad {
   const [load, setLoad] = useState<SitePlatformUsageLoad>({ state: "loading" });
@@ -75,13 +76,13 @@ export function SitePlatformUsageView({ usage }: { usage: SitePlatformUsage }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {usage.brake.engaged ? (
-        <Notice tone="failed" title="Sites are paused">
-          Opengeni paused Site writes, publishing and visitor agents while it reviews unusual usage.
+        <Notice tone="failed" title="Apps are paused">
+          Opengeni paused app writes, publishing and visitor agents while it reviews unusual usage.
           Pages still load.
         </Notice>
       ) : null}
       {usage.meters.length > 0 ? (
-        <StatGroup columns={4} label="Site platform activity this month">
+        <StatGroup columns={4} label="App platform activity this month">
           {usage.meters.map((meter) => (
             <StatTile
               key={meter.meter}

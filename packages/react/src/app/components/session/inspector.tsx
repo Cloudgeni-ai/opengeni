@@ -7,6 +7,7 @@ import { labelReasoningEffort } from "../../../model-policy";
 import { ModelName } from "../../../components/model-mark";
 import { PreferenceToggleRow } from "../transcription-settings";
 import { SessionStatus as SessionStatusBadge } from "../../../components/session-status";
+import { sessionDisplayStatus } from "../../../session-status-model";
 import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
 import { MACHINES_SESSION_POLL_MS } from "../../../machines";
 import { useNavigate } from "../../lib/navigation";
@@ -20,7 +21,7 @@ import { sessionSandboxLabel } from "./sandbox-switcher";
 import { Button } from "../../../ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../ui/collapsible";
 import { ScrollArea } from "../../../ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../ui/tabs";
+import { LineTabs, LineTabsContent, LineTabsList, LineTabsTrigger } from "../../../ui/line-tabs";
 import { Select } from "../../../ui/select";
 import { useAppContext } from "../../app-context";
 import { eventDisplayLabel, isTerminalSessionStatus } from "../../lib/events";
@@ -162,31 +163,29 @@ export function SessionInspector(props: {
         <ConnectionPill state={props.connectionState} />
       </div>
 
-      <Tabs defaultValue="overview" className="min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
-        <div className="min-w-0 border-b border-border px-2 py-2">
-          <TabsList className="flex !h-auto w-full min-w-0 flex-wrap justify-start gap-1 rounded-md bg-bg p-1">
-            <TabsTrigger value="overview" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Overview
-            </TabsTrigger>
-            <TabsTrigger value="context" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Context
-            </TabsTrigger>
-            <TabsTrigger value="events" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Events
-            </TabsTrigger>
-            <TabsTrigger value="timeline" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Timeline
-            </TabsTrigger>
-            <TabsTrigger value="startup" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Startup
-            </TabsTrigger>
-            <TabsTrigger value="raw" className="h-7 min-w-max flex-none rounded px-2 text-2xs">
-              Raw
-            </TabsTrigger>
-          </TabsList>
-        </div>
+      <LineTabs defaultValue="overview" className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <LineTabsList aria-label="Inspector" barClassName="px-3" className="gap-4">
+          <LineTabsTrigger value="overview" className="h-9 text-xs">
+            Overview
+          </LineTabsTrigger>
+          <LineTabsTrigger value="context" className="h-9 text-xs">
+            Context
+          </LineTabsTrigger>
+          <LineTabsTrigger value="events" className="h-9 text-xs">
+            Events
+          </LineTabsTrigger>
+          <LineTabsTrigger value="timeline" className="h-9 text-xs">
+            Timeline
+          </LineTabsTrigger>
+          <LineTabsTrigger value="startup" className="h-9 text-xs">
+            Startup
+          </LineTabsTrigger>
+          <LineTabsTrigger value="raw" className="h-9 text-xs">
+            Raw
+          </LineTabsTrigger>
+        </LineTabsList>
 
-        <TabsContent value="startup" className="min-h-0 min-w-0 overflow-hidden">
+        <LineTabsContent value="startup" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <ScrollArea className="h-full min-w-0">
             <div className="space-y-5 p-3">
               <PreferenceToggleRow
@@ -199,15 +198,15 @@ export function SessionInspector(props: {
               <StartupTimings phases={startupPhases} />
             </div>
           </ScrollArea>
-        </TabsContent>
-        <TabsContent value="overview" className="min-h-0 min-w-0 overflow-hidden">
+        </LineTabsContent>
+        <LineTabsContent value="overview" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <ScrollArea className="h-full min-w-0">
             <div className="min-w-0 space-y-4 p-3">
               <InspectorSection title="Session">
                 <InfoRow label="ID" value={<CopyableMono value={props.session.id} />} />
                 <InfoRow
                   label="Status"
-                  value={<SessionStatusBadge status={props.session.status} />}
+                  value={<SessionStatusBadge status={sessionDisplayStatus(props.session)} />}
                 />
                 <InfoRow
                   label="Workflow"
@@ -322,18 +321,18 @@ export function SessionInspector(props: {
               </InspectorSection>
             </div>
           </ScrollArea>
-        </TabsContent>
+        </LineTabsContent>
 
-        <TabsContent value="context" className="min-h-0 min-w-0 overflow-hidden">
+        <LineTabsContent value="context" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <ModelContextInspectorPane
             workspaceId={props.session.workspaceId}
             sessionId={props.session.id}
             events={displayEvents}
             isRunning={props.session.status === "running"}
           />
-        </TabsContent>
+        </LineTabsContent>
 
-        <TabsContent value="events" className="min-h-0 min-w-0 overflow-hidden">
+        <LineTabsContent value="events" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <ScrollArea className="h-full min-w-0">
             <div className="min-w-0 space-y-2 p-3">
               {sortedEvents.map((event) => (
@@ -341,9 +340,9 @@ export function SessionInspector(props: {
               ))}
             </div>
           </ScrollArea>
-        </TabsContent>
+        </LineTabsContent>
 
-        <TabsContent value="timeline" className="min-h-0 min-w-0 overflow-hidden">
+        <LineTabsContent value="timeline" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <ScrollArea className="h-full min-w-0">
             <div className="min-w-0 space-y-2 p-3">
               {lifecycleEvents.map((event) => (
@@ -361,12 +360,12 @@ export function SessionInspector(props: {
               ))}
             </div>
           </ScrollArea>
-        </TabsContent>
+        </LineTabsContent>
 
-        <TabsContent value="raw" className="min-h-0 min-w-0 overflow-hidden">
+        <LineTabsContent value="raw" className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <RawJsonPane value={{ session: props.session, events: displayEvents }} />
-        </TabsContent>
-      </Tabs>
+        </LineTabsContent>
+      </LineTabs>
     </div>
   );
 }

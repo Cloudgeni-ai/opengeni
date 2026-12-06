@@ -10,6 +10,8 @@
 // allows other people's agents to (per workspace, off by default). It shows
 // them who it came from: the person the session works for.
 import {
+  CONNECTION_CARD_NOTICE_PREFIX,
+  isConnectionCardNoticeKey,
   NOTIFICATION_BODY_MAX_CHARS,
   NOTIFICATION_FACT_LABEL_MAX_CHARS,
   NOTIFICATION_FACT_VALUE_MAX_CHARS,
@@ -22,12 +24,15 @@ import {
   SessionNotificationWithdrawnPayload,
   type AccessGrant,
 } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import {
+  countWebhookDeliveriesForEvent,
   dismissInboxNotification,
   getInboxTidyPolicy,
   getManagedUserByEmail,
-  getManagedUserProfilesByIds,
+  readWorkspacePeople,
+  workspacePersonId,
+  type WorkspacePerson,
   getMemberNotificationsAllowed,
   getSession,
   getSessionInboxRecipient,
@@ -40,6 +45,7 @@ import {
 import { appendAndPublishEvents, appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { ToolArgumentError } from "./tool-argument-error";
 
 type JsonResult = (value: unknown) => {
   content: { type: "text"; text: string }[];
@@ -67,15 +73,6 @@ function needsPerson(item: InboxItemRow): boolean {
   return item.kind === "question" || item.kind === "approval" || item.kind === "goal_paused";
 }
 
-/** The person a session works for (its owner, else who started it), or null when no person does. */
-async function sessionOwner(
-  deps: ApiRouteDeps,
-  workspaceId: string,
-  sessionId: string,
-): Promise<{ subjectId: string; parentSessionId: string | null } | null> {
-  return await getSessionInboxRecipient(deps.db, workspaceId, sessionId);
-}
-
 /** Whether `ancestorId` is `sessionId` or one of the sessions above it (bounded). */
 async function isSelfOrAncestor(
   deps: ApiRouteDeps,
@@ -91,63 +88,132 @@ async function isSelfOrAncestor(
   return false;
 }
 
-type Member = { subjectId: string; label: string };
+type Member = { subjectId: string; label: string; personId: string };
 
 /**
- * The workspace member a `recipient` names: their subject id, their email or
- * their member name (case-insensitive). Null when it names nobody in the
- * workspace, or more than one person.
+ * The workspace's members, each with the person id and name tools show
+ * (readWorkspacePeople). A member without a known name is shown by their id.
  */
-async function resolveMember(
+async function workspaceMembers(deps: ApiRouteDeps, workspaceId: string) {
+  const members = await listWorkspaceMembers(deps.db, workspaceId);
+  const people = await readWorkspacePeople(
+    deps.db,
+    workspaceId,
+    members.map((member) => member.subjectId),
+  ).catch(() => new Map<string, WorkspacePerson>());
+  return members.map((member) => {
+    const person = people.get(member.subjectId);
+    const personId = person?.personId ?? workspacePersonId(member.subjectId);
+    return {
+      subjectId: member.subjectId,
+      subjectLabel: member.subjectLabel?.trim() || null,
+      label: person?.name ?? (member.subjectLabel?.trim() || personId),
+      personId,
+    };
+  });
+}
+
+/**
+ * The workspace member a `recipient` names: their person id (as tools show
+ * it), their email, or their name (case-insensitive). Null when it names
+ * nobody in the workspace, or more than one person.
+ */
+export async function resolveMember(
   deps: ApiRouteDeps,
   workspaceId: string,
   recipient: string,
 ): Promise<Member | null> {
-  const members = await listWorkspaceMembers(deps.db, workspaceId);
+  const members = await workspaceMembers(deps, workspaceId);
   const wanted = recipient.trim();
   const lowered = wanted.toLowerCase();
   const toMember = (member: (typeof members)[number]): Member => ({
     subjectId: member.subjectId,
-    label: member.subjectLabel?.trim() || member.subjectId,
+    label: member.label,
+    personId: member.personId,
   });
-  const byId = members.find((member) => member.subjectId === wanted);
-  if (byId) return toMember(byId);
+  const one = (found: typeof members) => (found.length === 1 ? toMember(found[0]!) : null);
+  const byPersonId = one(members.filter((member) => member.personId === wanted));
+  if (byPersonId) return byPersonId;
+  // Integrations and older results may still pass the subject itself.
+  const bySubject = members.find((member) => member.subjectId === wanted);
+  if (bySubject) return toMember(bySubject);
   if (wanted.includes("@")) {
     const userId = await getManagedUserByEmail(deps.db, wanted).catch(() => null);
     const byEmail = userId
       ? members.find((member) => member.subjectId === `user:${userId}`)
-      : members.find((member) => member.subjectLabel?.trim().toLowerCase() === lowered);
+      : members.find((member) => member.subjectLabel?.toLowerCase() === lowered);
     if (byEmail) return toMember(byEmail);
   }
-  const byName = members.filter((member) => member.subjectLabel?.trim().toLowerCase() === lowered);
-  return byName.length === 1 ? toMember(byName[0]!) : null;
+  return one(
+    members.filter(
+      (member) =>
+        member.subjectLabel?.toLowerCase() === lowered || member.label.toLowerCase() === lowered,
+    ),
+  );
 }
 
-/** How a person is named to other members: their member name, else their profile. */
-async function personLabel(
+/**
+ * A failed lookup gives the agent exact recipients it can retry with, when its
+ * grant may already read the workspace's members (`workspace:read`, like the
+ * member-list API). A narrower grant keeps the plain refusal.
+ */
+export async function requireMember(
+  deps: ApiRouteDeps,
+  grant: Pick<AccessGrant, "workspaceId" | "permissions">,
+  recipient: string,
+): Promise<Member> {
+  const member = await resolveMember(deps, grant.workspaceId, recipient);
+  if (member) return member;
+  const unresolved = `${recipient} is not a member of this workspace (or the name matches more than one member).`;
+  if (!hasPermission(grant.permissions, "workspace:read")) {
+    throw new ToolArgumentError(`${unresolved} Use their email.`);
+  }
+  const members = await workspaceMembers(deps, grant.workspaceId);
+  const choices = members.map(
+    (each) => `- ${JSON.stringify(each.label)}: recipient=${JSON.stringify(each.personId)}`,
+  );
+  throw new ToolArgumentError(
+    `${unresolved} ` +
+      "Retry with the exact recipient ID of the intended member below.\n" +
+      (choices.length > 0
+        ? `Workspace members:\n${choices.join("\n")}`
+        : "No workspace members are available."),
+  );
+}
+
+/**
+ * How a person is named to other members (readWorkspacePeople): their
+ * account's or product-sent name, else their member name, else their email.
+ */
+export async function personLabel(
   deps: ApiRouteDeps,
   workspaceId: string,
   subjectId: string,
 ): Promise<string> {
-  const member = (await listWorkspaceMembers(deps.db, workspaceId)).find(
-    (each) => each.subjectId === subjectId,
-  );
-  const named = member?.subjectLabel?.trim();
-  if (named) return named.slice(0, 200);
-  if (subjectId.startsWith("user:")) {
-    const [profile] = await getManagedUserProfilesByIds(deps.db, [subjectId.slice(5)]).catch(
-      () => [],
+  const people = await readWorkspacePeople(deps.db, workspaceId, [subjectId]);
+  return people.get(subjectId)?.name ?? "A teammate";
+}
+
+/**
+ * An agent's own notification key. Connection-card keys belong to the chat's
+ * connection cards, which mark it as needing the person until they are done,
+ * so an agent can neither set nor clear that state through them.
+ */
+export function agentNotificationKey(key: string): string {
+  const parsed = NotificationKey.parse(key);
+  if (isConnectionCardNoticeKey(parsed))
+    throw new ToolArgumentError(
+      `Notification keys starting with "${CONNECTION_CARD_NOTICE_PREFIX}" are reserved for connection cards. Use another key.`,
     );
-    const fromProfile = profile?.name?.trim() || profile?.email?.trim();
-    if (fromProfile) return fromProfile.slice(0, 200);
-  }
-  return "A teammate";
+  return parsed;
 }
 
 export function registerNotificationTools(input: RegisterNotificationToolsInput): void {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
 
-  const appendOwn = async (events: Array<{ type: string; payload: unknown }>) => {
+  const appendOwn = async (
+    events: Array<{ type: string; payload: unknown }>,
+  ): Promise<Array<{ id: string }>> => {
     const claims = attempt();
     const appended = await appendAndPublishTurnEventsFenced(
       deps.db,
@@ -162,6 +228,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
     if (!appended.accepted) {
       throw new Error("The calling turn was replaced before the notification committed.");
     }
+    return appended.events;
   };
 
   server.registerTool(
@@ -172,7 +239,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         "Use it sparingly, for something they would want to know while away: a long task finished, a result is ready, or you are blocked on them. Questions and approvals already reach them; don't duplicate those.",
         "Write it like a good phone notification. title: what happened, a few words ('Release 2.4 is live'). subtitle (optional): what it's about ('Billing service'). message (optional): one or two short sentences or up to four '- ' bullets; **bold**, `code` and [links](https://…) render in the inbox and become plain text on the lock screen. facts (optional): up to four short label/value pairs for the numbers that matter ('Tests' / '412 passed'). link (optional): one https place outside the session worth opening, such as a pull request or dashboard. Keep secrets out.",
         "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
-        "recipient (optional): notify another member of this workspace instead, by their email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
+        "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
       ].join(" "),
       inputSchema: {
         title: z.string().trim().min(1).max(NOTIFICATION_TITLE_MAX_CHARS),
@@ -206,13 +273,13 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
           .max(320)
           .optional()
           .describe(
-            "Another workspace member to notify, by email or name. Omit to notify the person you work for.",
+            "Another workspace member to notify, by person id, email or name. Omit to notify the person you work for.",
           ),
       },
     },
     async ({ title, subtitle, message, facts, link, key, urgency, recipient }) => {
       await authorize();
-      const resolvedKey = NotificationKey.parse(key ?? `n-${crypto.randomUUID().slice(0, 8)}`);
+      const resolvedKey = agentNotificationKey(key ?? `n-${crypto.randomUUID().slice(0, 8)}`);
       const owner = await getSessionInboxRecipient(
         deps.db,
         grant.workspaceId,
@@ -227,12 +294,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
             "This session works for no person, so it cannot notify other members of the workspace.",
           );
         }
-        member = await resolveMember(deps, grant.workspaceId, recipient);
-        if (!member) {
-          throw new Error(
-            `${recipient} is not a member of this workspace (or the name matches more than one member). Use their email.`,
-          );
-        }
+        member = await requireMember(deps, grant, recipient);
         if (member.subjectId === owner.subjectId) {
           member = null;
         } else if (
@@ -283,19 +345,38 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
       });
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
-        throw new Error(
+        throw new ToolArgumentError(
           `Invalid notification${issue ? ` (${issue.path.join(".") || "input"}): ${issue.message}` : ""}`,
         );
       }
       const payload = parsed.data;
-      await appendOwn([{ type: "session.notification.posted", payload }]);
+      const [posted] = await appendOwn([{ type: "session.notification.posted", payload }]);
+      // No person owns this session (a key or service started it): Opengeni
+      // notifies nobody itself, but an integration subscribed to notifications
+      // through a webhook receives it and delivers it. Runs of an ownerless
+      // scheduled task are not offered this tool at all.
+      const handedToIntegration =
+        target === null && posted
+          ? (await countWebhookDeliveriesForEvent(deps.db, {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              eventId: posted.id,
+            })) > 0
+          : false;
       return json({
         ok: true,
         key: resolvedKey,
-        // No person owns this session (a key or service started it): nobody is notified.
-        delivered: target !== null,
-        ...(target === null ? { undeliveredReason: "no_human_recipient" } : {}),
-        ...(member ? { recipient: member.label } : {}),
+        // Handed off is not proof a person got it, and not a failure either.
+        ...(handedToIntegration
+          ? {
+              handedToIntegration: true,
+              note: "No person owns this session, so no one was notified directly. The notification was handed to the integration that delivers this workspace's notifications; don't retry it or report it as failed.",
+            }
+          : {
+              delivered: target !== null,
+              ...(target === null ? { undeliveredReason: "no_human_recipient" } : {}),
+            }),
+        ...(member ? { recipient: member.label, recipientId: member.personId } : {}),
         updatedInPlace: Boolean(existing),
       });
     },
@@ -320,7 +401,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         recipientSubjectId = member?.subjectId ?? recipient;
       }
       const payload = SessionNotificationWithdrawnPayload.parse({
-        key: NotificationKey.parse(key),
+        key: agentNotificationKey(key),
         ...(recipientSubjectId ? { recipientSubjectId } : {}),
       });
       await appendOwn([{ type: "session.notification.withdrawn", payload }]);
@@ -352,7 +433,14 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
     },
     async ({ dismissItemIds, snooze, unsnoozeItemIds }) => {
       await authorize();
-      const owner = await sessionOwner(deps, grant.workspaceId, sessionId);
+      // The person whose message started this turn, as for notify_user: a
+      // shared chat's other members never reach its owner's inbox.
+      const owner = await getSessionInboxRecipient(
+        deps.db,
+        grant.workspaceId,
+        sessionId,
+        attempt().callerTurnId,
+      );
       if (!owner) {
         return json({ ok: true, items: [], dismissed: [], snoozed: [], unsnoozed: [] });
       }
@@ -362,6 +450,8 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
       const allowed = async (item: InboxItemRow): Promise<boolean> => {
         if (fullAccess) return true;
         if (item.kind !== "notification") return false;
+        // A connection card waits on the person as an approval does.
+        if (isConnectionCardNoticeKey(item.sourceKey)) return false;
         if (policy === "any_agent") return true;
         return (
           item.workspaceId === grant.workspaceId &&
@@ -404,7 +494,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         if (dismissed.includes(itemId) || !find(itemId)) continue;
         const at = new Date(until);
         if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) {
-          throw new Error(`Snooze time for ${itemId} must be in the future`);
+          throw new ToolArgumentError(`Snooze time for ${itemId} must be in the future`);
         }
         const iso = at.toISOString();
         if (await updateInboxItemAttention(deps.db, { itemId, ...scope, snoozedUntil: iso })) {

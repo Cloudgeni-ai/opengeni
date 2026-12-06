@@ -1,10 +1,23 @@
-import { CheckIcon, InfoIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import {
+  CalendarIcon,
+  CheckIcon,
+  CloudIcon,
+  ContactIcon,
+  FilesIcon,
+  InfoIcon,
+  MailIcon,
+  ShieldCheckIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { Dialog } from "radix-ui";
+import { ModalLayer } from "../lib/modal-layer";
+import type { IntegrationExperienceIcon } from "../integration-presentation";
 import { containedPortal } from "../ui/portal-container";
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePortalTokenStyle } from "../lib/use-portal-token-style";
 import { useOpenGeniText } from "../messages/runtime";
-import { useTimelineAnswerFollow } from "./timeline-answer-follow";
+import { displayImageSrc } from "../lib/content-hosting";
 
 const DialogContainedPortal = containedPortal(Dialog.Portal);
 
@@ -12,11 +25,18 @@ export type SessionCapabilityFrameProps = {
   name: string;
   subtitle: string;
   logo: string | null;
+  /**
+   * The service's kind of content, drawn when it has no logo, so a reviewed
+   * service never reads as two letters of its name.
+   */
+  icon?: IntegrationExperienceIcon | undefined;
   /** A short kind label for the setup dialog's subtitle; the card itself shows none. */
   typeLabel: string;
   /**
-   * A quiet label beside the name, only where it tells a person what they are
-   * trusting (a server someone added by hand). Reviewed services show none.
+   * A quiet kind label in the line under the name ("MCP server"), only where
+   * it tells a person what they are trusting (a server someone added by
+   * hand) before they connect it. Reviewed services show none, and a
+   * connected card drops it: its status is the one thing it says.
    */
   badge?: string | undefined;
   description: string;
@@ -52,16 +72,67 @@ export type SessionCapabilityFrameProps = {
   details?: ReactNode;
   /** Protected setup can stay in the conversation instead of opening a dialog. */
   inlineSetup?: ReactNode;
+  /**
+   * Still finding out whether setup is needed: show the description only, with
+   * no action, so the card never offers a step it may not need.
+   */
+  pending?: boolean | undefined;
+  /**
+   * The card couldn't check its state: the description is the announced
+   * problem and the action only retries, so there is nothing to authorize.
+   */
+  problem?: boolean | undefined;
 };
 
-function Mark({ src, name }: { src: string | null; name: string }) {
+const MARK_ICONS: Readonly<Record<IntegrationExperienceIcon, LucideIcon>> = {
+  calendar: CalendarIcon,
+  cloud: CloudIcon,
+  contacts: ContactIcon,
+  files: FilesIcon,
+  mail: MailIcon,
+};
+
+/** "Google Calendar" reads as GC, a one-word name keeps its first two letters. */
+export function capabilityMarkInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const initials =
+    words.length > 1 ? words.map((word) => [...word][0]).join("") : [...(words[0] ?? "")].join("");
+  return [...initials].slice(0, 2).join("").toUpperCase();
+}
+
+function Mark({
+  src,
+  name,
+  icon,
+  blank = false,
+}: {
+  src: string | null;
+  name: string;
+  icon?: IntegrationExperienceIcon | undefined;
+  /** Still checking: an empty tile, so initials never swap for the logo. */
+  blank?: boolean;
+}) {
   const [failed, setFailed] = useState<string | null>(null);
+  const Icon = icon ? MARK_ICONS[icon] : null;
   return (
-    <span className="og-session-capability-logo" aria-hidden>
+    <span
+      className="og-session-capability-logo"
+      data-mark={src && failed !== src ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
+      aria-hidden
+    >
       {src && failed !== src ? (
-        <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} />
-      ) : (
-        name.trim().slice(0, 2).toUpperCase()
+        <img
+          src={displayImageSrc(src)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(src)}
+        />
+      ) : Icon ? (
+        <Icon size={18} strokeWidth={1.75} />
+      ) : blank ? null : (
+        capabilityMarkInitials(name)
       )}
     </span>
   );
@@ -73,6 +144,7 @@ export function SessionCapabilityFrame({
   name,
   subtitle,
   logo,
+  icon,
   typeLabel,
   badge,
   description,
@@ -94,83 +166,65 @@ export function SessionCapabilityFrame({
   actionUnavailable,
   details,
   inlineSetup,
+  pending = false,
+  problem = false,
 }: SessionCapabilityFrameProps) {
   const t = useOpenGeniText();
   const localOpener = useRef<HTMLButtonElement>(null);
   const localCard = useRef<HTMLElement>(null);
   const buttonRef = opener ?? localOpener;
   const sectionRef = cardRef ?? localCard;
-  const rootRef = useRef<HTMLDivElement>(null);
   const portalStyle = usePortalTokenStyle(sectionRef.current);
-  // Finishing the card here is the person's answer and the agent continues
-  // from it: let the conversation follow that answer. Only a completion the
-  // person brought about in this card counts. A card that was already complete
-  // when it appeared, or whose saved completion loads after it appears while
-  // the person reads elsewhere, asks nothing.
-  const followAnswer = useTimelineAnswerFollow();
-  const wasComplete = useRef(complete);
-  const engaged = useRef(false);
-  useLayoutEffect(() => {
-    if (expanded || busy) engaged.current = true;
-  }, [expanded, busy]);
-  const engage = () => {
-    engaged.current = true;
-  };
-  useLayoutEffect(() => {
-    if (complete && !wasComplete.current && engaged.current && rootRef.current)
-      followAnswer?.(rootRef.current);
-    wasComplete.current = complete;
-  }, [complete, followAnswer]);
+  // A row without a better name is titled by its domain; never say it twice.
+  const shownSubtitle = subtitle.trim().toLowerCase() === name.trim().toLowerCase() ? "" : subtitle;
+  // One quiet line under the name; the kind label only before connecting.
+  const meta = [complete ? "" : badge, shownSubtitle].filter(Boolean).join(" · ");
   const identity = (
     <>
-      <Mark src={logo} name={name} />
+      <Mark src={logo} name={name} icon={icon} blank={pending} />
       <div className="og-session-capability-identity">
         <h3>{name}</h3>
-        {subtitle ? <span>{subtitle}</span> : null}
+        {meta ? <span>{meta}</span> : null}
       </div>
-      {badge ? <span className="og-session-capability-type">{badge}</span> : null}
     </>
   );
   return (
-    // React bubbles the setup dialog's portaled events here too.
-    <div
-      ref={rootRef}
-      className="og-session-capability"
-      onPointerDownCapture={engage}
-      onClickCapture={engage}
-      onKeyDownCapture={engage}
-    >
+    <div className="og-session-capability">
       <section
         hidden={dialogOnly}
         style={dialogOnly ? { display: "none" } : undefined}
         ref={sectionRef}
         tabIndex={-1}
         aria-label={t("sessionCapabilityFrame.nameSetup", { name })}
-        data-state={complete ? "complete" : expanded ? "setup" : "suggested"}
+        data-state={complete ? "complete" : pending ? "pending" : expanded ? "setup" : "suggested"}
         className="og-session-capability-shell"
       >
-        <div className="og-session-capability-header">
-          {identity}
-          {complete ? <CheckIcon size={16} aria-hidden /> : null}
-        </div>
+        <div className="og-session-capability-header">{identity}</div>
         {complete ? (
-          // Focusable so a card that just finished can keep keyboard focus.
-          <p role="status" tabIndex={-1} className="og-session-capability-copy">
+          // One status, its check beside it. Focusable so a card that just
+          // finished can keep keyboard focus.
+          <p
+            role="status"
+            tabIndex={-1}
+            className="og-session-capability-copy og-session-capability-status"
+          >
+            <CheckIcon size={14} aria-hidden />
             {completeLabel ??
               (skill
-                ? t("sessionCapabilityFrame.installedWorkspace")
-                : t("sessionCapabilityFrame.connectedAvailableInThisConversation"))}
+                ? t("sessionCapabilityFrame.installed")
+                : t("sessionCapabilityFrame.connected"))}
           </p>
         ) : (
           <>
             <p
+              role={problem ? "status" : undefined}
               className="og-session-capability-copy"
               data-clamp={clampDescription ? "" : undefined}
               title={clampDescription ? description : undefined}
             >
               {description}
             </p>
-            {inlineSetup ? (
+            {pending ? null : inlineSetup ? (
               <div className="og-session-capability-setup">{inlineSetup}</div>
             ) : actionUnavailable ? (
               <div className="og-session-capability-actions" data-unavailable="">
@@ -181,12 +235,14 @@ export function SessionCapabilityFrame({
               </div>
             ) : (
               <div className="og-session-capability-actions">
-                <span>
-                  <ShieldCheckIcon size={13} aria-hidden />
-                  {skill
-                    ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
-                    : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
-                </span>
+                {problem ? null : (
+                  <span>
+                    <ShieldCheckIcon size={13} aria-hidden />
+                    {skill
+                      ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
+                      : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
+                  </span>
+                )}
                 <button
                   ref={buttonRef}
                   type="button"
@@ -203,51 +259,52 @@ export function SessionCapabilityFrame({
         )}
         {details}
       </section>
-      {!complete && !dialogOnly && note ? (
+      {!complete && !pending && !dialogOnly && note ? (
         <p className="og-session-capability-note">{note}</p>
       ) : null}
       <Dialog.Root
-        open={expanded && !complete}
+        open={expanded && !complete && !pending}
         onOpenChange={(open) => {
           if (!open && !busy) onClose();
         }}
       >
         <DialogContainedPortal>
-          <Dialog.Overlay className="og-root og-session-capability-overlay" style={portalStyle} />
-          <Dialog.Content
-            className="og-root og-session-capability-dialog"
-            style={portalStyle}
-            onEscapeKeyDown={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onInteractOutside={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              const target = buttonRef.current?.isConnected
-                ? buttonRef.current
-                : sectionRef.current;
-              // Keep the view where the conversation is; focus alone must not scroll.
-              if (target?.isConnected) target.focus({ preventScroll: true });
-            }}
-          >
-            <div className="og-session-capability-dialog-header">
-              <Mark src={logo} name={name} />
-              <div>
-                <Dialog.Title>{name}</Dialog.Title>
-                <Dialog.Description>
-                  {[typeLabel, subtitle].filter(Boolean).join(" · ")}
-                </Dialog.Description>
+          <ModalLayer className="og-root og-session-capability-overlay" style={portalStyle}>
+            <Dialog.Content
+              className="og-root og-session-capability-dialog"
+              style={portalStyle}
+              onEscapeKeyDown={(event) => {
+                if (busy) event.preventDefault();
+              }}
+              onInteractOutside={(event) => {
+                if (busy) event.preventDefault();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                const target = buttonRef.current?.isConnected
+                  ? buttonRef.current
+                  : sectionRef.current;
+                // Keep the view where the conversation is; focus alone must not scroll.
+                if (target?.isConnected) target.focus({ preventScroll: true });
+              }}
+            >
+              <div className="og-session-capability-dialog-header">
+                <Mark src={logo} name={name} icon={icon} />
+                <div>
+                  <Dialog.Title>{name}</Dialog.Title>
+                  <Dialog.Description>
+                    {[typeLabel, shownSubtitle].filter(Boolean).join(" · ")}
+                  </Dialog.Description>
+                </div>
+                {!busy ? (
+                  <Dialog.Close aria-label={t("sessionCapabilityFrame.closeConnectionSetup")}>
+                    <XIcon size={18} />
+                  </Dialog.Close>
+                ) : null}
               </div>
-              {!busy ? (
-                <Dialog.Close aria-label={t("sessionCapabilityFrame.closeConnectionSetup")}>
-                  <XIcon size={18} />
-                </Dialog.Close>
-              ) : null}
-            </div>
-            <div className="og-session-capability-dialog-body">{children}</div>
-          </Dialog.Content>
+              <div className="og-session-capability-dialog-body">{children}</div>
+            </Dialog.Content>
+          </ModalLayer>
         </DialogContainedPortal>
       </Dialog.Root>
     </div>

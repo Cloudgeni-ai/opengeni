@@ -34,12 +34,25 @@ export const SubscriptionAccountSummary = /* @__PURE__ */ defineSchema(() =>
     active: primitives.boolean,
     expiresAt: z.string().datetime().nullable(),
     lastRefreshAt: z.string().datetime().nullable(),
+    /**
+     * When the account was last signed in (connected or reconnected). The
+     * provider stops accepting a sign-in some weeks after it, so the account
+     * then needs signing in again. Null when unknown; absent from older servers.
+     */
+    signedInAt: z.string().datetime().nullable().optional(),
     lastError: primitives.nullableString,
     allocatorEnabled: primitives.boolean,
     allocatorVersion: primitives.positiveInteger,
     allocatorUpdatedAt: z.string().datetime().nullable(),
     /** The organization's list only. */
     reach: SubscriptionAccountReach.optional(),
+    /**
+     * The workspace whose own account this is, or null for the organization's
+     * and personal accounts. In another workspace's list it was shared there
+     * by its owner, and that workspace can only remove it. Absent from older
+     * servers.
+     */
+    ownerWorkspaceId: primitives.nullableUuid.optional(),
   }),
 );
 export type SubscriptionAccountSummary = z.infer<typeof SubscriptionAccountSummary>;

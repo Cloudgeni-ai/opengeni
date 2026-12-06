@@ -10,6 +10,7 @@ import {
   type ChildTerminalWakeRepairCursor,
   repairMissingQuiescenceReceiptWakes,
   type QuiescenceReceiptWakeRepairCursor,
+  childFailedTurnDedupeKey,
   childRequiresActionDedupeKey,
   getSessionSystemUpdateOutboxByDedupeKey,
   getOrCreateSessionSystemUpdateOutbox,
@@ -25,6 +26,7 @@ import {
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import type { ActivityServices, WakeSessionWorkflowSignal } from "./types";
+import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type NotifyServices = {
@@ -41,6 +43,9 @@ export type ReconcileParentSystemUpdateOverrides = Partial<{
 
 export type ReconcileSessionWorkflowWakeOverrides = Partial<{
   claimPendingSessionWorkflowWakes: typeof claimPendingSessionWorkflowWakes;
+}>;
+
+export type RepairSessionWorkflowWakeOverrides = Partial<{
   repairPendingChildTerminalResultWakes: typeof repairPendingChildTerminalResultWakes;
   repairMissingQuiescenceReceiptWakes: typeof repairMissingQuiescenceReceiptWakes;
 }>;
@@ -157,7 +162,7 @@ export async function deliverFailedChildTurnToParent(
     svc,
     workspaceId,
     childSessionId,
-    `child-completion:${childSessionId}:turn:${turnId}`,
+    childFailedTurnDedupeKey(childSessionId, turnId),
   );
 }
 
@@ -348,17 +353,13 @@ export type WorkflowWakeReconciliationResult = {
  * pending child results on an idle parent, and recovering sessions still
  * owed a physical-quiescence receipt. Registration is idempotent and lock
  * fenced, writes only when it finds a real repair, and never delivers. The
- * dispatcher activity runs it before claiming, and the worker's maintenance
- * cadence runs it before checking for due wakes, so an idle tick needs no
- * workflow execution to keep this repair cadence.
+ * worker runs this on an independent maintenance cadence. Discovery must not
+ * stand between an already committed wake and its delivery.
  */
 export async function repairMissedSessionWorkflowWakes(
-  svc: Pick<NotifyServices, "db" | "observability">,
+  svc: Pick<NotifyServices, "db" | "observability" | "settings">,
   limit = 100,
-  overrides: Pick<
-    ReconcileSessionWorkflowWakeOverrides,
-    "repairPendingChildTerminalResultWakes" | "repairMissingQuiescenceReceiptWakes"
-  > = {},
+  overrides: RepairSessionWorkflowWakeOverrides = {},
 ): Promise<void> {
   const repairChildren =
     overrides.repairPendingChildTerminalResultWakes ?? repairPendingChildTerminalResultWakes;
@@ -384,6 +385,11 @@ export async function repairMissedSessionWorkflowWakes(
       svc.db,
       limit,
       quiescenceRepairCursors.get(svc.db) ?? null,
+      // The same deadline the reconciliation applies to a dead worker's requests.
+      {
+        workerProcessExitDeadlineMs: resolveWorkerShutdownTiming("turn", svc.settings)
+          .processExitDeadlineMs,
+      },
     );
     if (quiescenceInventory.cursor) {
       quiescenceRepairCursors.set(svc.db, quiescenceInventory.cursor);
@@ -396,6 +402,15 @@ export async function repairMissedSessionWorkflowWakes(
         registered: quiescenceInventory.registered,
         failed: quiescenceInventory.failed,
       });
+      // Content-free per row: class name and SQLSTATE only, never IDs or the
+      // error message, which can quote row values.
+      for (const failure of quiescenceInventory.failures) {
+        svc.observability.error("Missing quiescence-receipt wake repair row failed", {
+          errorName: failure.errorName,
+          sqlState: failure.sqlState,
+          sqlStateClass: failure.sqlStateClass,
+        });
+      }
     }
   } catch (error) {
     svc.observability.error("Missing quiescence-receipt wake repair failed", {
@@ -408,6 +423,7 @@ export async function reconcilePendingSessionWorkflowWakes(
   svc: NotifyServices,
   limit = 1_000,
   overrides: ReconcileSessionWorkflowWakeOverrides = {},
+  onProgress: (stage: "claim_wakes" | "deliver_wakes") => void = () => {},
 ): Promise<WorkflowWakeReconciliationResult> {
   const claimPendingSessionWorkflowWakesFn =
     overrides.claimPendingSessionWorkflowWakes ?? claimPendingSessionWorkflowWakes;
@@ -422,8 +438,9 @@ export async function reconcilePendingSessionWorkflowWakes(
       pendingAdmissionBlockers: {},
     };
   }
-  await repairMissedSessionWorkflowWakes(svc, Math.min(100, limit), overrides);
+  onProgress("claim_wakes");
   const repairs = await claimPendingSessionWorkflowWakesFn(svc.db, limit);
+  onProgress("deliver_wakes");
   let signaled = 0;
   let pendingAdmission = 0;
   let unconfirmed = 0;
@@ -433,6 +450,7 @@ export async function reconcilePendingSessionWorkflowWakes(
   const queue = [...repairs];
   const workers = Array.from({ length: Math.min(20, queue.length) }, async () => {
     for (;;) {
+      onProgress("deliver_wakes");
       const repair = queue.shift();
       if (!repair) return;
       let signalAccepted = false;
@@ -466,11 +484,13 @@ export async function reconcilePendingSessionWorkflowWakes(
           unconfirmed += 1;
         }
       } catch (error) {
+        onProgress("deliver_wakes");
         failed += 1;
         await markSessionWorkflowWakeFailed(svc.db, repair, errorMessage(error)).catch(
           () => undefined,
         );
       }
+      onProgress("deliver_wakes");
     }
   });
   await Promise.all(workers);

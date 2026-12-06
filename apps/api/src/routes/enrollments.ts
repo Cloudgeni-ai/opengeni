@@ -16,7 +16,7 @@
 //     the super-wildcard). Connecting or changing a machine then follows its
 //     scope (../sandbox/machine-authority.ts): a signed-in teammate connects
 //     their own Only me machine; workspace machines need enrollments:manage and
-//     organization machines also account:admin.
+//     organization machines also the organization's owner or an admin.
 //
 // The cross-workspace safety of an unauthenticated start: start binds the request
 // to a workspaceId the agent supplies, and ONLY a user holding a grant in THAT
@@ -41,6 +41,8 @@ import {
   MintEnrollTokenRequest,
   MintEnrollTokenResponse,
   RemoveEnrollmentRequest,
+  RemoveOwnEnrollmentRequest,
+  RemoveOwnEnrollmentResponse,
   RenewEnrollmentRequest,
   RevokeEnrollmentResponse,
   type EnrollmentArch,
@@ -61,8 +63,10 @@ import { isPersonalConnectionOwnerPrincipal } from "../connection-ownership";
 import { requireAccessGrant } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
+  defaultConnectCommandScope,
   requireMachineAccessGrant,
   requireMachineScopeAuthority,
+  requireOwnMachineConnectAllowed,
 } from "../sandbox/machine-authority";
 import {
   approveDeviceEnrollment,
@@ -74,6 +78,7 @@ import {
   startDeviceEnrollment,
   renewEnrollmentCredentials,
   toLookupResponse,
+  verifyOwnEnrollmentRemoval,
 } from "../sandbox/enrollment";
 import { parseRequestBody } from "../http/request-body";
 
@@ -183,6 +188,78 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
         401,
       );
     return c.json(EnrollTokenExchangeResponse.parse({ credentials }), 200);
+  });
+
+  // Machine authentication: `opengeni-agent uninstall --purge` removes the
+  // machine it runs on with the same signed install-key proof as renewal.
+  app.post("/v1/enrollments/remove", async (c) => {
+    assertSelfhostedEnabled();
+    rateLimit(c, exchangeLimiter);
+    const parsed = parseRequestBody(
+      RemoveOwnEnrollmentRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "invalid machine removal request" },
+    );
+    c.header("Cache-Control", "no-store");
+    const now = Math.floor(Date.now() / 1000);
+    if (Math.abs(now - parsed.signedAt) > 120)
+      return c.json(
+        {
+          code: "enrollment_clock_skew",
+          message: "Correct the machine clock, then retry.",
+        },
+        401,
+      );
+    if (!resolveEnrollmentSigningSecret(settings))
+      return c.json(
+        {
+          code: "enrollment_removal_unavailable",
+          message: "Machine removal is temporarily unavailable.",
+        },
+        503,
+      );
+    const enrollment = await verifyOwnEnrollmentRemoval({ db, settings }, parsed, now);
+    if (!enrollment)
+      return c.json(
+        {
+          code: "enrollment_not_recognized",
+          message: "This machine's connection was not recognized. Remove it in the app.",
+        },
+        401,
+      );
+    // An already-removed machine is answered without writing anything, so
+    // retries can't grow the operation or audit tables.
+    if (enrollment.status === "revoked")
+      return c.json(
+        RemoveOwnEnrollmentResponse.parse({
+          outcome: "already_removed",
+          code: null,
+          message: "This machine was already removed.",
+          action: "",
+        }),
+        200,
+      );
+    // A retry of the same signed request replays its result; a new request
+    // (for example after the machine's work stopped) is evaluated afresh.
+    const result = await removeEnrollment(db, {
+      accountId: enrollment.accountId,
+      workspaceId: enrollment.workspaceId,
+      enrollmentId: enrollment.id,
+      operationKey: `machine-self-removal:${enrollment.id}:${parsed.signedAt}`,
+      actor: "machine",
+    });
+    if (!result) {
+      throw new HTTPException(404, { message: "machine enrollment not found" });
+    }
+    return c.json(
+      RemoveOwnEnrollmentResponse.parse({
+        outcome: result.outcome,
+        code: result.code,
+        message: result.message,
+        action: result.action,
+      }),
+      200,
+    );
   });
 
   // ── POST /enrollments/device/start (agent-side, user-unauthenticated) ───────
@@ -367,6 +444,8 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
         : undefined;
     // No scope keeps the legacy workspace machine.
     requireMachineScopeAuthority(authorization, effectiveScope ?? "workspace", "connect");
+    // The organization may keep machines of one's own to its owners and admins.
+    await requireOwnMachineConnectAllowed(deps, authorization, effectiveScope ?? "workspace");
     const allowOrganization = effectiveScope === "organization";
     const approved = await approveDeviceEnrollment(
       { db, settings },
@@ -439,7 +518,9 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
   // verified person may ask for it: someone signed in, or a credential acting as
   // them (a personal API key, or an organization key or organization MCP client
   // acting as that person). A key, service or agent acting as itself gets 422.
-  // The owner is always the caller, never a request field.
+  // The owner is always the caller, never a request field. Omitted scope is
+  // Only me for a signed-in teammate without enrollments:manage, and the
+  // original workspace token for everyone else.
   app.post("/v1/workspaces/:workspaceId/enrollments/token", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     // The read permission is part of the authorization, so a request that lacks
@@ -453,7 +534,9 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
       status: 400,
       message: "invalid mint-enroll-token request",
     });
-    const personal = parsed.scope === "user";
+    // Omitted: a signed-in teammate gets Only me; machine managers, keys and
+    // services keep the original workspace token.
+    const personal = (parsed.scope ?? defaultConnectCommandScope(authorization)) === "user";
     requireMachineScopeAuthority(authorization, personal ? "user" : "workspace", "connect");
     if (personal && !isPersonalConnectionOwnerPrincipal(authorization)) {
       throw new HTTPException(422, {
@@ -461,6 +544,7 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
           "only a person, or a credential acting as that person, can connect a machine for themselves; keys, services and agents acting as themselves can connect workspace machines",
       });
     }
+    await requireOwnMachineConnectAllowed(deps, authorization, personal ? "user" : "workspace");
     const minted = await mintEnrollToken(
       { db, settings },
       {

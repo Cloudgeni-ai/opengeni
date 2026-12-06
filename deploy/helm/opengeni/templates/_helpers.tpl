@@ -36,6 +36,19 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{/*
+"true" when control workers convert document/presentation exports to PDF: an
+explicit config.OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED (read like the
+config's own booleans) wins, else it follows the materializer and the workers.
+*/}}
+{{- define "opengeni.artifactPdfConversionDeployed" -}}
+{{- if hasKey .Values.config "OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED" -}}
+{{- has (lower (trim (toString (index .Values.config "OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED")))) (list "true" "1" "yes" "y" "on") -}}
+{{- else -}}
+{{- and .Values.artifactMaterializer.enabled .Values.worker.enabled -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "opengeni.priorityClassName" -}}
 {{- $explicit := .explicit | default "" -}}
 {{- if $explicit -}}

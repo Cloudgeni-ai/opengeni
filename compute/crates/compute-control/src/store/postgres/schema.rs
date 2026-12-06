@@ -16,6 +16,11 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_5,
     MIGRATION_6,
     MIGRATION_7,
+    MIGRATION_8,
+    MIGRATION_9,
+    MIGRATION_10,
+    MIGRATION_11,
+    MIGRATION_12,
 ];
 
 /// Version 1: the tables, made if missing.
@@ -173,6 +178,66 @@ create index if not exists compute_images_image on compute_images (image);
 const MIGRATION_7: &str = "
 alter table compute_templates add column if not exists memory_request_mib bigint;
 alter table compute_templates add column if not exists cpu_request_millis bigint;
+";
+
+/// Version 8: the pointers to the fleet's stored copies (ADR 25), each
+/// with its owner stamp (both numbers `u64` kept bit for bit, as a
+/// tombstone's save is `u64::MAX`) and a version no other write is ever
+/// given, and,
+/// once they were moved in from the object store, when and from where.
+const MIGRATION_8: &str = "
+create sequence if not exists compute_pointer_versions;
+create table if not exists compute_pointers (
+    name text primary key,
+    owner_epoch bigint not null,
+    owner_save bigint not null,
+    pointer bytea not null,
+    version bigint not null
+);
+create table if not exists compute_pointers_imported (
+    one boolean primary key default true check (one),
+    imported_ms bigint not null,
+    from_store text not null
+);
+";
+
+/// Version 9: the loss a sandbox's row notes once its host's copy was
+/// given up for gone (`lost`, see `LostCopy`), and when each pointer last
+/// pointed at a new copy (`saved_ms`), which that note tells.
+const MIGRATION_9: &str = "
+alter table compute_sandboxes add column if not exists lost jsonb;
+alter table compute_pointers add column if not exists saved_ms bigint;
+";
+
+/// Version 10: every stored image gets the record the collector reads
+/// (`Store::record_built`): each image built from an OCI image, and each
+/// image a pointer the service keeps still names, which covers the ones
+/// whose build was never recorded. The ones nothing uses are then
+/// forgotten like any captured image.
+const MIGRATION_10: &str = "
+insert into compute_captured_images (image)
+    select image from compute_images
+    union
+    select substr(name, 8) from compute_pointers
+        where name ~ '^rootfs-[0-9a-f]{64}$' and octet_length(pointer) > 0
+    on conflict (image) do nothing;
+";
+
+/// Version 11: the latest run of each host's agent it told of, and how
+/// many later runs it told of than the one before (`HostRow::run`,
+/// `HostRow::restarts`).
+const MIGRATION_11: &str = "
+alter table compute_hosts add column if not exists run bigint;
+alter table compute_hosts add column if not exists restarts bigint not null default 0;
+";
+
+/// Version 12: who drained each draining host, `leader` for the leader's
+/// drain to remove it, and when (`Store::drain_to_remove`), so that a
+/// leader after it goes on with that drain. Nullable and read only by
+/// builds that write it, so a build from before keeps working beside it.
+const MIGRATION_12: &str = "
+alter table compute_hosts add column if not exists drained_by text;
+alter table compute_hosts add column if not exists drained_at bigint;
 ";
 
 /// The transaction-scoped advisory lock replicas starting together take

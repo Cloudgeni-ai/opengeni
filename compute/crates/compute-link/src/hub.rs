@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use compute_protocol::link::{AgentLink, Running, encode};
+use compute_protocol::link::{AgentLink, Busy, Running, encode};
 use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
@@ -218,6 +218,14 @@ impl Hub {
         });
     }
 
+    /// The sandbox's agent process is gone for good (its VM ended with no
+    /// memory kept): its session ends, and its next agent opens a new one.
+    pub fn gone(&self, sandbox: &str) {
+        let _ = self.commands.send(Command::Input(Input::Gone {
+            sandbox: sandbox.to_owned(),
+        }));
+    }
+
     /// Tells the sandbox's gateway whether it runs, when that changed, and
     /// every session that opens for it later. An attached sandbox's state
     /// is unknown until the first call.
@@ -225,6 +233,25 @@ impl Hub {
         let _ = self.commands.send(Command::Input(Input::Running {
             sandbox: sandbox.to_owned(),
             running,
+        }));
+    }
+
+    /// Tells the sandbox's gateway what its host is busy with that keeps
+    /// it from running for now, as a hand-off, when that changed, and every
+    /// session that opens for it later; `None` once nothing is.
+    pub fn busy(&self, sandbox: &str, busy: Option<Busy>) {
+        let _ = self.commands.send(Command::Input(Input::Busy {
+            sandbox: sandbox.to_owned(),
+            busy,
+        }));
+    }
+
+    /// Tells the hub that the host had no room to wake the sandbox: each
+    /// request waiting for it that asked to be told is answered at once,
+    /// and never reaches its agent.
+    pub fn full(&self, sandbox: &str) {
+        let _ = self.commands.send(Command::Input(Input::Full {
+            sandbox: sandbox.to_owned(),
         }));
     }
 

@@ -22,6 +22,8 @@ import {
   isRetryableDatabaseTransportFailure,
   nestedPostgresSqlState,
   replayAppliedSessionFork,
+  sessionAgentRequiresPrivateChat,
+  SessionAgentRequiresPrivateChatError,
   sessionHasLiveAttempts,
   SessionTenancyAccessError,
   SessionTenancyInvalidRequestError,
@@ -32,6 +34,8 @@ import {
   type ForkSessionContentResult,
   type TransitionSessionVisibilityResult,
 } from "@opengeni/db";
+import { sandboxBackendServed, unservedSandboxBackendMessage } from "@opengeni/config";
+import { HTTPException } from "hono/http-exception";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import {
   privacyDeploymentLimits,
@@ -104,6 +108,29 @@ export function requireVerifiedOwningUser(
   }
 }
 
+/**
+ * Who may own an Only me chat: a verified owning user, or the one built-in
+ * person of a local-access install (the in-process local bootstrap, never a
+ * delegated bearer or an agent). The database private-create capability
+ * admits exactly these two (migration 1869 for the local person).
+ */
+function requireSessionTenancyOwner(
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+): void {
+  if (!authorization.canonicalLocalHumanSession) {
+    requireVerifiedOwningUser(authorization, workspaceId);
+    return;
+  }
+  if (
+    !authorization.contextIntegrity ||
+    authorization.authenticatedSubjectId !== authorization.grant.subjectId ||
+    authorization.grant.workspaceId !== workspaceId
+  ) {
+    throw new SessionTenancyManagedHumanRequiredError();
+  }
+}
+
 export async function getManagedHumanSessionCreateCapabilities(
   deps: Pick<SessionTenancyDependencies, "db" | "settings">,
   authorization: AccessGrantAuthorization,
@@ -111,7 +138,7 @@ export async function getManagedHumanSessionCreateCapabilities(
 ): Promise<SessionTenancyCreateCapabilities> {
   requirePermission(authorization.grant, "sessions:create");
   try {
-    requireVerifiedOwningUser(authorization, workspaceId);
+    requireSessionTenancyOwner(authorization, workspaceId);
   } catch (error) {
     if (error instanceof SessionTenancyManagedHumanRequiredError) {
       return SessionTenancyCreateCapabilities.parse({
@@ -189,7 +216,7 @@ async function requireSessionTenancyMutationGate(
   // These checks are deliberately target-free. A rejected principal must not
   // cause a session lookup or embedding-host callback that distinguishes a
   // missing, shared, or another owner's private session.
-  requireVerifiedOwningUser(authorization, workspaceId);
+  requireSessionTenancyOwner(authorization, workspaceId);
   for (const permission of permissions) requirePermission(authorization.grant, permission);
 }
 
@@ -295,6 +322,12 @@ export async function updateManagedHumanSessionVisibility(
     operation: "session.visibility.write",
     surface: authorizationSurface,
   });
+  if (
+    request.visibility === "workspace" &&
+    (await sessionAgentRequiresPrivateChat(deps.db, { workspaceId, sessionId }))
+  ) {
+    throw new SessionAgentRequiresPrivateChatError();
+  }
   if (request.visibility === "private") {
     await requireDeploymentAllowsOnlyMe(deps, {
       workspaceId,
@@ -626,6 +659,20 @@ export async function forkManagedHumanSession(
     authorization.grant.subjectId,
   );
   if (source) assertSessionIsNotImported(source);
+  // A fork copies the source row, including its sandbox backend, into a new
+  // session with its own box. Apply the create-time backend gate so a row on a
+  // backend this deployment does not serve (for example `local` on a cloud
+  // deployment) cannot be copied into a fresh host box. Applied receipts were
+  // replayed above; Connected Machine homes are bound to their machine.
+  if (
+    source &&
+    source.sandboxBackend !== "selfhosted" &&
+    !sandboxBackendServed(deps.settings, source.sandboxBackend)
+  ) {
+    throw new HTTPException(422, {
+      message: `This session cannot be forked here: ${unservedSandboxBackendMessage(deps.settings, source.sandboxBackend)}`,
+    });
+  }
   const runtimeConfiguration = runtimeSetupRequested ? await resolveRuntimeConfiguration() : null;
   const result = await runTenancyMutation(
     async () =>

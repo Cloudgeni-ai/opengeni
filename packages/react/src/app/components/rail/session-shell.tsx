@@ -1,11 +1,11 @@
-import { requestSessionArchive, useArchiveConfirmation } from "../../lib/archive-session";
+import { requestSessionArchive } from "../../lib/archive-session";
 // The session shell every session surface renders: the left rail (fixed and
 // resizable on desktop, an overlay drawer on phones), the canvas top strip with
 // the session header on session routes, and the canvas itself. Surface-owned
 // sections (workspace switcher, navigation extras, footer, banners) come in as
 // slots, so the web app and embeds share one shell and differ only in what they
 // put in it.
-import type { SessionSummary } from "@opengeni/sdk";
+import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { MenuIcon, MessagesSquareIcon, Settings2Icon } from "lucide-react";
 import {
   useCallback,
@@ -27,7 +27,7 @@ import { findPickerRow } from "../../../model-policy";
 import { sessionDisplayTitle, withLineageAutomationFacts } from "../../../session-list-model";
 import { useLastStartedTurnPolicy } from "../../../hooks/use-last-started-turn-policy";
 import { useSessionLineage } from "../../../hooks/use-session-lineage";
-import { BrandMark, Wordmark } from "../brand-mark";
+import { Wordmark, WordmarkMark } from "../brand-mark";
 import { SessionHeader } from "./session-header";
 import { SessionStartupProvider } from "../../../lib/session-startup";
 import {
@@ -35,6 +35,7 @@ import {
   sessionUsageLimitCapability,
 } from "../../lib/session-usage-limit";
 import { RAIL_DEFAULT_WIDTH, RAIL_MAX_WIDTH, RAIL_MIN_WIDTH, useRail } from "./rail-context";
+import { RailSurface, ShellRail } from "./rail-surface";
 import { CollapsedSessionsButton, SessionList } from "./session-list";
 import {
   PrimaryNav,
@@ -54,20 +55,19 @@ import { SubscriptionAccountIndicator } from "../session/subscription-account-in
 import { subscriptionAccountProvider } from "../session/subscription-account";
 import { PrivateSessionIndicator } from "../session/private-session-indicator";
 import { Button } from "../../../ui/button";
+import { segmentedOptionClassName, segmentedTrackClassName } from "../../../ui/segmented-styles";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../../../ui/sheet";
 import { TooltipProvider } from "../../../ui/tooltip";
 import { Link, useNavigate, useRouterState } from "../../lib/navigation";
 import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { desktopPlatform } from "../../lib/desktop";
-import {
-  chatHeaderInWindowBar,
-  isSessionRoutePath,
-  useWindowBarRowLeft,
-} from "../../lib/window-bar-row";
+import { chatHeaderInWindowBar, isSessionRoutePath } from "../../lib/window-bar-row";
+import { useWindowBarRow, WindowBarPageTitle, windowBarRowActive } from "../window-bar";
 import { useAppContext } from "../../app-context";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { isIntelligenceEffort } from "../../lib/session-tools";
 import { useSessionRepliesMute } from "../../lib/inbox";
+import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionAdminAccess } from "../session/session-admin-access";
 import { applySessionArchiveProjection } from "../../lib/session-pagination";
 import { notifySessionListChanged } from "../../lib/session-list-invalidation";
@@ -75,7 +75,7 @@ import type { Session } from "../../types";
 import { cn } from "../../lib/utils";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { useUiEventTarget } from "../../lib/ui-events";
-import { errorMessage } from "@opengeni/contracts/values";
+import { userErrorText } from "../../../ui/api-error";
 
 const LazySessionTenancyRouteControl = lazy(() =>
   import("../session/session-tenancy-control").then(({ SessionTenancyRouteControl }) => ({
@@ -86,7 +86,8 @@ const LazySessionTenancyRouteControl = lazy(() =>
 /** The rail body — shared between the fixed desktop column and the mobile drawer. */
 export function RailBody() {
   const rail = useRail();
-  const { switcher, mobileWorkspacePanel, railFooter } = useContext(SessionShellSlotsContext);
+  const { switcher, mobileWorkspacePanel, railFooter, layout } =
+    useContext(SessionShellSlotsContext);
   const [mobileSection, setMobileSection] = useState<"sessions" | "workspace">("sessions");
   const sessionsTabRef = useRef<HTMLButtonElement>(null);
   const workspaceTabRef = useRef<HTMLButtonElement>(null);
@@ -102,10 +103,7 @@ export function RailBody() {
     );
   };
   return (
-    <div
-      data-rail
-      className="og-rail-glow isolate flex h-full min-h-0 flex-col overflow-hidden pt-[env(safe-area-inset-top)]"
-    >
+    <RailSurface data-rail>
       <div
         data-rail-scroll-viewport
         className="relative z-0 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
@@ -129,7 +127,7 @@ export function RailBody() {
                     moveMobileTab("workspace");
                   }
                 }}
-                className="mx-3 mt-3 grid shrink-0 grid-cols-2 rounded-lg bg-surface-2/70 p-1"
+                className={cn("mx-3 mt-3 grid shrink-0 grid-cols-2", segmentedTrackClassName)}
               >
                 <button
                   ref={sessionsTabRef}
@@ -141,10 +139,8 @@ export function RailBody() {
                   tabIndex={mobileSection === "sessions" ? 0 : -1}
                   onClick={() => setMobileSection("sessions")}
                   className={cn(
-                    "flex h-10 items-center justify-center gap-2 rounded-md text-sm font-normal transition-colors",
-                    mobileSection === "sessions"
-                      ? "bg-surface-3 text-fg shadow-sm"
-                      : "text-fg-label hover:text-fg",
+                    "flex h-10 items-center justify-center gap-2 text-sm",
+                    segmentedOptionClassName(mobileSection === "sessions"),
                   )}
                 >
                   <MessagesSquareIcon className="size-4" />
@@ -160,10 +156,8 @@ export function RailBody() {
                   tabIndex={mobileSection === "workspace" ? 0 : -1}
                   onClick={() => setMobileSection("workspace")}
                   className={cn(
-                    "flex h-10 items-center justify-center gap-2 rounded-md text-sm font-normal transition-colors",
-                    mobileSection === "workspace"
-                      ? "bg-surface-3 text-fg shadow-sm"
-                      : "text-fg-label hover:text-fg",
+                    "flex h-10 items-center justify-center gap-2 text-sm",
+                    segmentedOptionClassName(mobileSection === "workspace"),
                   )}
                 >
                   <Settings2Icon className="size-4" />
@@ -178,6 +172,7 @@ export function RailBody() {
                   className="mt-2 flex shrink-0 flex-col"
                 >
                   <PrimaryNav />
+                  {layout}
                   <SessionList />
                 </div>
               ) : (
@@ -196,6 +191,7 @@ export function RailBody() {
               {/* Sessions are the primary object. Workspace administration remains
               secondary on desktop and becomes its own screen on phones. */}
               <PrimaryNav />
+              {rail.collapsed ? null : layout}
               <div className="mt-2 flex shrink-0 flex-col">
                 {rail.collapsed ? <CollapsedSessionsButton /> : <SessionList />}
               </div>
@@ -212,7 +208,7 @@ export function RailBody() {
           {railFooter}
         </div>
       ) : null}
-    </div>
+    </RailSurface>
   );
 }
 
@@ -279,7 +275,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const rail = useRail();
   const chatList = useSessionUiFeature("chatList");
   const context = useAppContext();
-  const { canvasBanners } = useContext(SessionShellSlotsContext);
+  const { canvasBanners, windowBarSection } = useContext(SessionShellSlotsContext);
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -290,7 +286,11 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     pathname,
   });
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  useWindowBarRowLeft(canvasRef, headerInWindowBar);
+  // Every other page's title line is the bar's row instead, as on a chat.
+  const pageTitleInWindowBar =
+    windowBarRowActive({ platform: desktopPlatform, mobile: rail.isMobile }) &&
+    !isSessionRoutePath(pathname);
+  const windowBarRow = useWindowBarRow(canvasRef, headerInWindowBar || pageTitleInWindowBar);
   // Focus returns here when the mobile drawer closes (D9.1): the drawer is a
   // controlled Sheet with no in-tree trigger, so radix can't restore focus on
   // its own — we point it back at the hamburger that opened it.
@@ -362,13 +362,12 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
       >
         {/* Fixed desktop rail — user-resizable when expanded. */}
         {chatList && !rail.isMobile ? (
-          <nav
+          <ShellRail
+            as="nav"
             aria-label="Primary"
-            data-shell-rail
             data-collapsed={rail.collapsed}
             style={rail.collapsed ? undefined : { width: resizing ? liveWidth! : rail.width }}
             className={cn(
-              "relative shrink-0 border-r border-border",
               // Animate the collapse/expand toggle, but never while dragging — a
               // transition there would lag the handle behind the pointer.
               !resizing && "motion-safe:transition-[width] motion-safe:duration-150",
@@ -379,7 +378,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
             {/* The drag handle only exists on the expanded desktop rail; the
                 collapsed strip and the mobile drawer are fixed-width. */}
             {!rail.collapsed ? <RailResizeHandle onStart={startResize} active={resizing} /> : null}
-          </nav>
+          </ShellRail>
         ) : null}
 
         {/* Mobile overlay drawer. */}
@@ -410,14 +409,19 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
         <div
           ref={canvasRef}
           data-canvas
-          data-window-bar-row={headerInWindowBar ? "" : undefined}
+          {...windowBarRow}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
-          <SessionStartupProvider session={context.session}>
-            <CanvasTopStrip hamburgerRef={hamburgerRef} />
-            {canvasBanners}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
-          </SessionStartupProvider>
+          <WindowBarPageTitle
+            enabled={pageTitleInWindowBar}
+            section={pageTitleInWindowBar ? (windowBarSection?.(pathname) ?? null) : null}
+          >
+            <SessionStartupProvider session={context.session}>
+              <CanvasTopStrip hamburgerRef={hamburgerRef} />
+              {canvasBanners}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
+            </SessionStartupProvider>
+          </WindowBarPageTitle>
         </div>
       </div>
     </TooltipProvider>
@@ -450,6 +454,7 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   const lineage = useSessionLineage(context.session?.id ?? null, {
     events: sessionEvents,
     pollIntervalMs: 30_000,
+    viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
 
@@ -507,10 +512,12 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
           params={{ workspaceId: rail.workspaceId }}
           className="flex items-center gap-2 text-fg"
         >
-          <BrandMark className="w-5" />
+          <WordmarkMark className="w-5" tileClassName="size-6" />
           <Wordmark className="text-[17px]" />
         </Link>
       ) : null}
+      {/* A page's own controls at the strip's end (an app page's chat button). */}
+      <div data-canvas-strip-end="" className="ml-auto flex items-center empty:hidden" />
     </header>
   );
 }
@@ -552,16 +559,13 @@ function SessionRouteHeader({
   const catalog = useWorkspaceModelCatalog(session.workspaceId);
   const selectedRow = findPickerRow(catalog.rows, displayModelId);
   const policyLoading = lastStarted.loading || catalog.loading;
-  const accountProvider = subscriptionAccountProvider(
-    displayModelId,
-    selectedRow?.catalog.credentialSource,
-  );
+  const accountProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
   const repliesMute = useSessionRepliesMute(session);
   const sessionAdminAccess = useSessionAdminAccess(session);
   const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
   const dock = useSessionUiFeature("dock");
-  const confirmArchive = useArchiveConfirmation();
   const archiveInFlight = useRef(false);
+  const onArchiveRef = useRef<((target: Session, archived: boolean) => Promise<void>) | null>(null);
   const onArchive = useCallback(
     async (target: Session, archived: boolean) => {
       if (archiveInFlight.current) return;
@@ -573,8 +577,8 @@ function SessionRouteHeader({
           context,
           target,
           archived,
-          confirmArchive,
           sessionDisplayTitle(target),
+          (next) => void onArchiveRef.current?.(target, next),
         );
         if (!updated) return;
         if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
@@ -588,18 +592,18 @@ function SessionRouteHeader({
           sessionId: target.id,
           archived: updated.archived,
         });
-        toast.success(updated.archived ? "Chat archived." : "Chat restored.");
       } catch (error) {
         if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
-        toast.error(archived ? "Couldn't archive the chat." : "Couldn't restore the chat.", {
-          description: errorMessage(error),
+        toast.error(archived ? "Couldn't archive the chat." : "Couldn't undo the archive.", {
+          description: userErrorText(error),
         });
       } finally {
         archiveInFlight.current = false;
       }
     },
-    [context, confirmArchive],
+    [context],
   );
+  onArchiveRef.current = onArchive;
 
   return (
     <SessionHeader
@@ -622,6 +626,7 @@ function SessionRouteHeader({
       keyAuthRequired={context.keyAuthRequired}
       onForgetAccessKey={context.forgetAccessKey}
       inspectorOpen={context.inspectorOpen}
+      inspectorHint={context.inspectorHint === true}
       onToggleInspector={
         dock
           ? () => {
@@ -635,14 +640,18 @@ function SessionRouteHeader({
         context.updateSessionPin(target.workspaceId, target.id, pinned, target.pinVersion ?? 0)
       }
       onUpdateProfile={context.updateSessionProfile}
-      onSaveBotTemplate={(request) =>
-        context.client.createBotTemplate(session.workspaceId, request)
+      onMakeAgent={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/agents/new",
+          params: { workspaceId: session.workspaceId },
+          search: { sourceSessionId: session.id },
+        })
       }
       onArchive={onArchive}
       repliesMute={repliesMute}
       adminAccess={adminAccess}
       onOpenUsageLimit={
-        // The editor lives in the session panel's Agent tab.
+        // The editor lives in the session panel's Settings tab.
         sessionUsageLimitCapability(context.clientConfig) === "absent" || !dock
           ? null
           : () => requestSessionUsageLimitEditor(uiEvents)

@@ -18,6 +18,9 @@ them here: never send them to a settings page or ask for a screenshot of one.
   for this chat). Pick a sensible model for what they asked ("faster" means a
   faster model or lower reasoning effort), then say which model it now uses,
   that it applies from their next message, and how to switch back.
+- Privacy, retention, training on their data, or where their chat runs:
+  `privacy_facts`. Answer only from it, link the policies it lists, and say
+  what it leaves unknown.
 - Everything else (invite people, share this chat, their plan, credits and
   usage, workspace and organization defaults such as the default model):
   `admin_actions_search`, `admin_action_describe`, then `admin_action_call`.
@@ -70,6 +73,8 @@ pages are available by adding `.md`, for example:
 - Product integration: https://docs.opengeni.ai/embed-manually.md
 - Authentication: https://docs.opengeni.ai/reference/authentication.md
 - SDK: https://docs.opengeni.ai/reference/sdk.md
+- Microsoft sign-in and Entra ID single sign-on (connecting a tenant, Require
+  SSO, emergency owner): https://docs.opengeni.ai/guides/microsoft-entra-sso.md
 
 Docs describe supported behavior; they do not prove that a particular deployment
 or installed package includes a feature. Check `/v1/config/client`, installed
@@ -171,6 +176,11 @@ resets, workspace Codex options, or Context & compaction, read
 interface's words and how to change them for the person safely.
 
 ## Cost questions
+
+Connected AI subscriptions are for paid-plan app use, not API or embedded
+requests. Own provider API keys are different: their fee follows deployment
+configuration, currently 0% on the hosted service. Read
+`references/models-and-subscriptions.md` before explaining plans or fees.
 
 Read the installed SDK's reply types and formatter, then the relevant accounting
 contract. Model-picker labels show a billing category, not per-request cost.

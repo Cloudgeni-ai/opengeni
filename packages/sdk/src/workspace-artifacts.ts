@@ -35,6 +35,8 @@ export type UpdateSiteSidebarStateRequest = {
   pinned?: boolean;
   /** Hides the row (and the conversations under it) for this person only. */
   archived?: boolean;
+  /** Hides the app's sidebar badge for this person only. */
+  badgeMuted?: boolean;
 };
 
 /** This person's sidebar state for one Site row. */
@@ -44,6 +46,8 @@ export type SiteSidebarStateResponse = {
   pinnedAt: string | null;
   archived: boolean;
   archivedAt: string | null;
+  /** Absent from servers without app badges. */
+  badgeMuted?: boolean;
 };
 
 /** Move a Site's sidebar row from one project to another; null is Default. */
@@ -67,6 +71,16 @@ export type SiteOpenedResponse = {
   /** When the open was recorded (ISO 8601). */
   openedAt: string;
 };
+
+/**
+ * One app's sidebar badge for the signed-in person: how many records that
+ * need them match its badge rules (100 means 100 or more), whether someone
+ * else changed it since they last opened it, and whether they muted it.
+ */
+export type AppBadge = { appId: string; count: number; dot: boolean; muted: boolean };
+
+/** Every app with badge rules this person can see, including empty and muted ones. */
+export type AppBadgesResponse = { badges: AppBadge[] };
 
 /** Who can see a Site: everyone in the workspace, or only its owner ("Only me"). */
 export type WorkspaceArtifactVisibility = "private" | "workspace";
@@ -131,6 +145,17 @@ export type WorkspaceArtifactDetailResponse = {
 export type WorkspaceArtifactCurrentResponse = {
   artifact: WorkspaceArtifact;
 };
+/**
+ * A short-lived ticket for an open Site view's live connection: hints when a
+ * new version is live or the Site's data changed (never the data itself).
+ */
+export type WorkspaceArtifactLiveTicketResponse = {
+  /** wss:// address of the live connection, ticket included; open it within a minute. */
+  url: string;
+  expiresAt: string;
+  /** The Site's data change number when the ticket was issued. */
+  seq: number;
+};
 export type WorkspaceArtifactContentResponse = {
   artifactId: string;
   versionId: string;
@@ -139,6 +164,12 @@ export type WorkspaceArtifactContentResponse = {
   html: string;
   source: WorkspaceArtifactSourceBundle;
   requestedTools: ToolGatewayIdentity[];
+  /**
+   * A multi-file app version's asset folder: render `html` with this as its
+   * `<base href>` (`injectSiteAssetBase` in `@opengeni/contracts/app-assets`).
+   * Absent for a single-file app.
+   */
+  assetBaseUrl?: string;
 };
 export type WorkspaceArtifactMutationResponse = {
   artifact: WorkspaceArtifact;

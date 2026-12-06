@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { inflateRaw } from "node:zlib";
+
+const inflateRawAsync = promisify(inflateRaw);
 
 import {
   BoundedObjectReadError,
@@ -28,6 +32,8 @@ const SEMANTIC_VERIFIER_CHUNK_BYTES = 1024 * 1024;
 const ZIP_EOCD_SEARCH_BYTES = 65_557;
 const MAX_ZIP_ENTRY_NAME_BYTES = 4_096;
 const MAX_ZIP_TOTAL_NAME_BYTES = 16 * 1024 * 1024;
+const MAX_RELATIONSHIP_PART_BYTES = 8 * 1024 * 1024;
+const MAX_RELATIONSHIP_TOTAL_BYTES = 64 * 1024 * 1024;
 
 /** Provider-versioned, immutable range reader. No whole-object fallback. */
 export function createEditableArtifactObjectStorageReader(
@@ -207,12 +213,86 @@ async function verifyFormat(
   }
 }
 
+/**
+ * Checks a local DOCX/PPTX before another program opens it: a well-formed
+ * Office package with its main part whose relationships all stay inside the
+ * package. External targets (links, remote images) are refused, so a
+ * converter never fetches anything while rendering it. Throws on any failure.
+ */
+export async function assertSelfContainedOfficeFile(
+  path: string,
+  byteSize: number,
+  format: "docx" | "pptx",
+  signal?: AbortSignal,
+): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    const entries = await assertOfficePackage(
+      handle,
+      byteSize,
+      format === "docx" ? "word/document.xml" : "ppt/presentation.xml",
+      signal,
+    );
+    let totalRelationshipBytes = 0;
+    for (const entry of entries) {
+      // ZIP readers differ on name case, so any casing counts as a relationship part.
+      if (!/(^|\/)_rels\/[^/]*\.rels$/iu.test(entry.name)) continue;
+      throwIfAborted(signal);
+      totalRelationshipBytes += entry.uncompressedSize;
+      if (
+        entry.uncompressedSize > MAX_RELATIONSHIP_PART_BYTES ||
+        entry.compressedSize > MAX_RELATIONSHIP_PART_BYTES ||
+        totalRelationshipBytes > MAX_RELATIONSHIP_TOTAL_BYTES
+      ) {
+        throw new Error("Office relationship part exceeds its size cap");
+      }
+      const local = await readExact(handle, entry.localHeaderOffset, 30);
+      const localView = new DataView(local.buffer, local.byteOffset, local.byteLength);
+      if (localView.getUint32(0, true) !== 0x04034b50) throw new Error("invalid ZIP local header");
+      const dataOffset =
+        entry.localHeaderOffset +
+        30 +
+        localView.getUint16(26, true) +
+        localView.getUint16(28, true);
+      if (dataOffset + entry.compressedSize > byteSize) throw new Error("truncated ZIP entry data");
+      const data = await readExact(handle, dataOffset, entry.compressedSize);
+      let xml: Uint8Array;
+      if (entry.method === 0) xml = data;
+      else if (entry.method === 8) {
+        xml = await inflateRawAsync(data, { maxOutputLength: MAX_RELATIONSHIP_PART_BYTES });
+      } else throw new Error("unsupported ZIP compression method");
+      if (xml.byteLength !== entry.uncompressedSize) throw new Error("ZIP entry size mismatch");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(xml);
+      // Any TargetMode other than the literal Internal (including an
+      // entity-encoded or differently cased spelling) is refused.
+      for (const match of text.matchAll(/TargetMode\s*=\s*(["'])(.*?)\1/gsu)) {
+        if (match[2] !== "Internal") {
+          throw new Error("Office package has an external relationship");
+        }
+      }
+      if (/targetmode/iu.test(text.replaceAll(/TargetMode\s*=\s*(["'])Internal\1/gu, ""))) {
+        throw new Error("Office package has an unrecognized relationship target mode");
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+type OfficePackageEntry = Readonly<{
+  name: string;
+  method: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+}>;
+
 async function assertOfficePackage(
   handle: FileHandle,
   byteSize: number,
   requiredPart: string,
   signal: AbortSignal | undefined,
-): Promise<void> {
+): Promise<readonly OfficePackageEntry[]> {
   if (!equalPrefix(await readExact(handle, 0, 4), [0x50, 0x4b, 0x03, 0x04])) {
     throw new Error("invalid ZIP");
   }
@@ -242,6 +322,7 @@ async function assertOfficePackage(
     throw new Error("invalid ZIP central directory");
   }
   const names = new Set<string>();
+  const packageEntries: OfficePackageEntry[] = [];
   let offset = centralOffset;
   let totalNameBytes = 0;
   for (let index = 0; index < entries; index += 1) {
@@ -273,11 +354,19 @@ async function assertOfficePackage(
       throw new Error("unsafe ZIP entry name");
     }
     names.add(name);
+    packageEntries.push({
+      name,
+      method: headerView.getUint16(10, true),
+      compressedSize: headerView.getUint32(20, true),
+      uncompressedSize: headerView.getUint32(24, true),
+      localHeaderOffset: headerView.getUint32(42, true),
+    });
     offset = next;
   }
   if (offset !== eocd || !names.has("[Content_Types].xml") || !names.has(requiredPart)) {
     throw new Error("Office package is missing required parts");
   }
+  return packageEntries;
 }
 
 function isSafeZipEntryName(name: string): boolean {

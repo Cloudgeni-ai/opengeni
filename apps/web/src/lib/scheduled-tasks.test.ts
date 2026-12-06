@@ -5,15 +5,9 @@ import {
   scheduledTaskAwaitingHumanText,
   applyScheduledTaskCadence,
   formStateFromScheduledTask,
-  groupScheduledTasksForList,
-  knowledgeSyncSourceLabel,
   newScheduledTaskFormState,
-  nextScheduledRunAt,
-  nextScheduledRunLabel,
-  notableLastRunSummary,
   recurringSessionTaskFormState,
   scheduleFromFormState,
-  scheduleLabel,
   scheduledTaskCadence,
   loadSessionSchedules,
   namedList,
@@ -24,12 +18,10 @@ import {
   scheduledTaskPolicyDriftLines,
   scheduledTaskUnavailableAccountsText,
   visibleScheduledTaskPolicyDrift,
-  scheduledTaskRunLabel,
   scheduledTaskRunSessionAccess,
   scheduledTaskRunTriggerIsRedundant,
   scheduledTaskRunTriggerLabel,
   scheduledTaskStateLabel,
-  summarizeLastRun,
   taskMetadataFromFormState,
 } from "./scheduled-tasks";
 
@@ -116,63 +108,7 @@ describe("scheduled task form projection", () => {
     expect(saved.tools.map((tool) => tool.id)).toEqual(["linear"]);
   });
 
-  test("labels on-demand connector cadence and summarizes deterministic sync counts", () => {
-    expect(scheduleLabel({ type: "manual" })).toBe("On demand");
-    expect(
-      summarizeLastRun([
-        {
-          id: connectionId,
-          accountId: scheduledTask().accountId,
-          workspaceId: scheduledTask().workspaceId,
-          taskId: scheduledTask().id,
-          taskAuthorityRevision: null,
-          taskExecutionDigest: null,
-          status: "succeeded",
-          triggerType: "manual",
-          scheduledAt: null,
-          firedAt: new Date(0).toISOString(),
-          sessionId: null,
-          triggerEventId: null,
-          actionKind: "knowledge_source_sync",
-          knowledgeSyncRunId: null,
-          knowledgeSummary: {
-            phase: "completed",
-            scanned: 5,
-            imported: 2,
-            unchanged: 3,
-            skipped: 0,
-            failed: 0,
-            bytes: 10,
-            providerRequests: 2,
-            elapsedMs: 250,
-            indexed: 2,
-            aclPending: 2,
-            retryable: false,
-            limitReached: null,
-            checkpointed: false,
-            reconnectRequired: false,
-            failures: [],
-          },
-          completedAt: new Date(1).toISOString(),
-          error: null,
-          createdAt: new Date(0).toISOString(),
-          updatedAt: new Date(1).toISOString(),
-        },
-      ])?.label,
-    ).toContain("imported 2, unchanged 3, failed 0");
-  });
-
-  test("keeps successful run text out of collapsed-card summaries", () => {
-    expect(notableLastRunSummary([scheduledTaskRun({ status: "succeeded" })])).toBeNull();
-    expect(
-      notableLastRunSummary([scheduledTaskRun({ status: "failed", error: "Timed out" })]),
-    ).toMatchObject({ tone: "failed", label: "last run failed: Timed out" });
-    expect(notableLastRunSummary([scheduledTaskRun({ status: "queued" })])).toMatchObject({
-      tone: "pending",
-    });
-  });
-
-  test("keeps user pause, connection pause, and disabled sync distinct", () => {
+  test("keeps user pause distinct from active", () => {
     const task = scheduledTask();
     expect(scheduledTaskStateLabel(task)).toMatchObject({
       label: "Active",
@@ -181,49 +117,6 @@ describe("scheduled task form projection", () => {
     expect(scheduledTaskStateLabel({ ...task, status: "paused" })).toMatchObject({
       label: "Paused",
       reason: "user_paused",
-    });
-    expect(
-      scheduledTaskStateLabel({
-        ...task,
-        action: {
-          kind: "knowledge_source_sync",
-          sourceId: connectionId,
-          sourceGeneration: 0,
-          sourceLifecycleGeneration: 1,
-          sourceConfigGeneration: 1,
-          controlWorkspaceId: task.workspaceId,
-          providerCoordinationKey: "onedrive:consumer:my-drive",
-          connection: {
-            connectionId,
-            connectionVersion: 1,
-            providerDomain: "graph.microsoft.com",
-            kind: "oauth2",
-            ownerSubjectId: "subject-a",
-          },
-          destination: {
-            kind: "workspace",
-            workspaceId: task.workspaceId,
-            subjectId: null,
-          },
-          initiatingSubjectId: "subject-a",
-          allDescendants: true,
-          limits: {
-            maxItems: 500,
-            maxBytes: 500_000_000,
-            maxFileBytes: 100_000_000,
-            maxProviderRequests: 1_000,
-            maxElapsedSeconds: 300,
-            maxConcurrency: 4,
-            maxFailureDetails: 25,
-          },
-        },
-        metadata: {
-          knowledgeSourceSync: { sourceEnabled: true, connectionPaused: true },
-        },
-      }),
-    ).toMatchObject({
-      label: "Connection paused",
-      reason: "connection_paused",
     });
   });
 
@@ -260,6 +153,17 @@ describe("scheduled task form projection", () => {
       agentConfigFromFormState({ ...form, runMode: "existing_session" }, task),
     ).not.toHaveProperty("slackBotChannelId");
     expect(newScheduledTaskFormState(true).slackBotChannelId).toBe("");
+  });
+
+  test("keeps the automation's agent in every chat mode", () => {
+    const task = scheduledTask();
+    const agentId = "aaaaaaaa-0000-4000-8000-000000000009";
+    task.agentConfig.agentId = agentId;
+    const form = formStateFromScheduledTask(task);
+    expect(form.agentId).toBe(agentId);
+    expect(agentConfigFromFormState(form, task).agentId).toBe(agentId);
+    for (const runMode of ["existing_session", "reusable_session"] as const)
+      expect(agentConfigFromFormState({ ...form, runMode }, task).agentId).toBe(agentId);
   });
 
   test("keeps the human description separate from agent instructions", () => {
@@ -533,41 +437,6 @@ describe("scheduled task form projection", () => {
   });
 });
 
-function knowledgeSyncAction(
-  overrides: Partial<Extract<ScheduledTask["action"], { kind: "knowledge_source_sync" }>> = {},
-): Extract<ScheduledTask["action"], { kind: "knowledge_source_sync" }> {
-  const workspaceId = scheduledTask().workspaceId;
-  return {
-    kind: "knowledge_source_sync",
-    sourceId: connectionId,
-    sourceGeneration: 0,
-    sourceLifecycleGeneration: 1,
-    sourceConfigGeneration: 1,
-    controlWorkspaceId: workspaceId,
-    providerCoordinationKey: "google-drive:google-consumer:my-drive",
-    connection: {
-      connectionId,
-      connectionVersion: 1,
-      providerDomain: "googleapis.com",
-      kind: "oauth2",
-      ownerSubjectId: "subject-a",
-    },
-    destination: { kind: "workspace", workspaceId, subjectId: null },
-    initiatingSubjectId: "subject-a",
-    allDescendants: true,
-    limits: {
-      maxItems: 500,
-      maxBytes: 500_000_000,
-      maxFileBytes: 100_000_000,
-      maxProviderRequests: 1_000,
-      maxElapsedSeconds: 300,
-      maxConcurrency: 4,
-      maxFailureDetails: 25,
-    },
-    ...overrides,
-  };
-}
-
 function scheduledTaskRun(overrides: Partial<ScheduledTaskRun> = {}): ScheduledTaskRun {
   const task = scheduledTask();
   return {
@@ -594,187 +463,8 @@ function scheduledTaskRun(overrides: Partial<ScheduledTaskRun> = {}): ScheduledT
   };
 }
 
-describe("scheduleLabel", () => {
-  test("names every schedule variant", () => {
-    expect(scheduleLabel({ type: "manual" })).toBe("On demand");
-    expect(scheduleLabel({ type: "interval", everySeconds: 60 })).toBe("Every 1 minute");
-    expect(scheduleLabel({ type: "interval", everySeconds: 21_600 })).toBe("Every 6 hours");
-    expect(scheduleLabel({ type: "interval", everySeconds: 172_800 })).toBe("Every 2 days");
-    expect(
-      scheduleLabel({
-        type: "calendar",
-        timeZone: "Europe/Oslo",
-        hour: 9,
-        minute: 0,
-      }),
-    ).toBe("Daily 09:00 Europe/Oslo");
-  });
-
-  test("computes truthful next interval and zoned calendar boundaries", () => {
-    const now = new Date("2026-08-20T10:14:30.000Z");
-    expect(
-      nextScheduledRunAt({ type: "interval", everySeconds: 6 * 60 * 60 }, now)?.toISOString(),
-    ).toBe("2026-08-20T12:00:00.000Z");
-    expect(nextScheduledRunLabel({ type: "interval", everySeconds: 6 * 60 * 60 }, now)).toBe(
-      "Next in 2h",
-    );
-    expect(
-      nextScheduledRunAt(
-        {
-          type: "calendar",
-          timeZone: "Europe/Oslo",
-          hour: 9,
-          minute: 0,
-          daysOfWeek: ["FRIDAY"],
-        },
-        now,
-      )?.toISOString(),
-    ).toBe("2026-08-21T07:00:00.000Z");
-  });
-
-  test("states the actual days of a weekly calendar schedule", () => {
-    const base = {
-      type: "calendar",
-      timeZone: "Europe/Oslo",
-      hour: 9,
-      minute: 5,
-    } as const;
-
-    // The bug this covers: daysOfWeek was ignored outright, so a Monday-only
-    // schedule advertised itself as firing every day.
-    expect(scheduleLabel({ ...base, daysOfWeek: ["MONDAY"] })).toBe("Mon 09:05 Europe/Oslo");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["FRIDAY", "MONDAY", "WEDNESDAY"] })).toBe(
-      "Mon, Wed, Fri 09:05 Europe/Oslo",
-    );
-    expect(
-      scheduleLabel({
-        ...base,
-        daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
-      }),
-    ).toBe("Weekdays 09:05 Europe/Oslo");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["SATURDAY", "SUNDAY"] })).toBe(
-      "Weekends 09:05 Europe/Oslo",
-    );
-  });
-
-  test("reads a full or duplicated week as plain daily", () => {
-    const base = {
-      type: "calendar",
-      timeZone: "UTC",
-      hour: 0,
-      minute: 0,
-    } as const;
-    expect(
-      scheduleLabel({
-        ...base,
-        daysOfWeek: ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
-      }),
-    ).toBe("Daily 00:00 UTC");
-    expect(scheduleLabel({ ...base, daysOfWeek: ["MONDAY", "MONDAY"] })).toBe("Mon 00:00 UTC");
-  });
-
-  test("never claims the time zone a once schedule does not honor", () => {
-    // temporalScheduleSpec materializes `once` from the absolute instant into
-    // UTC calendar fields and pins the Temporal spec to UTC, so the spec's own
-    // timeZone is inert. The label must not promise it.
-    const label = scheduleLabel({
-      type: "once",
-      runAt: "2024-05-01T09:00:00.000Z",
-      timeZone: "Pacific/Kiritimati",
-    });
-    expect(label.startsWith("Once ")).toBe(true);
-    expect(label).not.toContain("Pacific/Kiritimati");
-  });
-});
-
-describe("groupScheduledTasksForList", () => {
-  test("orders active tasks by most recent run, then newest first", () => {
-    const ran = {
-      ...scheduledTask(),
-      id: "task-ran",
-      createdAt: "2024-01-01T00:00:00.000Z",
-    };
-    const ranLater = {
-      ...scheduledTask(),
-      id: "task-ran-later",
-      createdAt: "2024-03-01T00:00:00.000Z",
-    };
-    const neverRan = {
-      ...scheduledTask(),
-      id: "task-never-ran",
-      createdAt: "2024-02-01T00:00:00.000Z",
-    };
-    const runUnknown = {
-      ...scheduledTask(),
-      id: "task-run-unknown",
-      createdAt: "2024-04-01T00:00:00.000Z",
-    };
-
-    const groups = groupScheduledTasksForList([neverRan, ran, runUnknown, ranLater], {
-      [ran.id]: "2024-05-01T00:00:00.000Z",
-      [ranLater.id]: "2024-06-01T00:00:00.000Z",
-      [neverRan.id]: null,
-      // runUnknown is deliberately absent: a failed probe is not evidence that
-      // the task has never run, and it must still sort deterministically.
-    });
-
-    expect(groups.active.map((task) => task.id)).toEqual([
-      "task-ran-later",
-      "task-ran",
-      "task-run-unknown",
-      "task-never-ran",
-    ]);
-    expect(groups.paused).toEqual([]);
-  });
-
-  test("separates every schedule that will not fire, not only user pauses", () => {
-    const active = { ...scheduledTask(), id: "task-active" };
-    const userPaused = {
-      ...scheduledTask(),
-      id: "task-user-paused",
-      status: "paused" as const,
-    };
-    const connectionPaused = {
-      ...scheduledTask(),
-      id: "task-connection-paused",
-      action: knowledgeSyncAction(),
-      metadata: {
-        knowledgeSourceSync: { sourceEnabled: true, connectionPaused: true },
-      },
-    };
-    const sourceDisabled = {
-      ...scheduledTask(),
-      id: "task-source-disabled",
-      action: knowledgeSyncAction(),
-      metadata: {
-        knowledgeSourceSync: { sourceEnabled: false, connectionPaused: false },
-      },
-    };
-
-    const groups = groupScheduledTasksForList(
-      [userPaused, active, connectionPaused, sourceDisabled],
-      { [userPaused.id]: "2024-07-01T00:00:00.000Z" },
-    );
-
-    expect(groups.active.map((task) => task.id)).toEqual(["task-active"]);
-    // The user-paused row ran most recently, so it leads its own section.
-    expect(groups.paused.map((task) => task.id)).toEqual([
-      "task-user-paused",
-      "task-connection-paused",
-      "task-source-disabled",
-    ]);
-  });
-});
-
 describe("scheduled task run rows", () => {
-  test("identifies a run by outcome and fired-at, never by id", () => {
-    const run = scheduledTaskRun({
-      status: "failed",
-      firedAt: "2024-05-01T09:00:00.000Z",
-    });
-    const label = scheduledTaskRunLabel(run);
-    expect(label.startsWith("Failed · ")).toBe(true);
-    expect(label).not.toContain(run.id);
+  test("names what started a run, leaving out the usual schedule", () => {
     expect(scheduledTaskRunTriggerLabel("manual")).toBe("Run now");
     expect(scheduledTaskRunTriggerLabel("provider_event")).toBe("Provider event");
     expect(scheduledTaskRunTriggerIsRedundant("scheduled")).toBe(true);
@@ -800,46 +490,13 @@ describe("scheduled task run rows", () => {
     );
     expect(scheduledTaskRunSessionAccess(stripped, { canReadSessionIds: true })).toBe("none");
 
-    // A connector sync never has a session, and a run that never dispatched has
-    // nothing to link to either way.
-    const sync = scheduledTaskRun({
-      actionKind: "knowledge_source_sync",
-      sessionId: null,
-    });
-    expect(scheduledTaskRunSessionAccess(sync, { canReadSessionIds: false })).toBe("none");
+    // A run that never dispatched has nothing to link to either way.
     const skipped = scheduledTaskRun({ status: "skipped", sessionId: null });
     expect(scheduledTaskRunSessionAccess(skipped, { canReadSessionIds: false })).toBe("none");
   });
 });
 
 describe("malformed scheduled tasks degrade instead of throwing", () => {
-  test("describes a knowledge sync without printing its source uuid", () => {
-    const label = knowledgeSyncSourceLabel(knowledgeSyncAction());
-    expect(label).toBe("Workspace scope · googleapis.com · with descendants");
-    expect(label).not.toContain(connectionId.slice(0, 8));
-
-    expect(
-      knowledgeSyncSourceLabel(
-        knowledgeSyncAction({
-          destination: {
-            kind: "personal",
-            workspaceId: null,
-            subjectId: "subject-a",
-          },
-          allDescendants: false,
-        }),
-      ),
-    ).toBe("Personal scope · googleapis.com · selected only");
-  });
-
-  test("survives an action missing its destination and connection", () => {
-    const partial = {
-      kind: "knowledge_source_sync",
-      allDescendants: false,
-    } as unknown as Extract<ScheduledTask["action"], { kind: "knowledge_source_sync" }>;
-    expect(knowledgeSyncSourceLabel(partial)).toBe("Unknown scope · selected only");
-  });
-
   test("survives a task with no action or metadata at all", () => {
     const partial = {
       ...scheduledTask(),
@@ -850,9 +507,6 @@ describe("malformed scheduled tasks degrade instead of throwing", () => {
       label: "Active",
       active: true,
     });
-    expect(groupScheduledTasksForList([partial], {}).active.map((task) => task.id)).toEqual([
-      partial.id,
-    ]);
   });
 });
 
@@ -878,33 +532,6 @@ test("session schedule navigation includes matches beyond the first page", async
   );
   expect(offsets).toEqual([0, 100, 200]);
   expect(result).toEqual(tasks);
-});
-
-test("historical Drive task inspection preserves its source binding and private learning scope", () => {
-  const task = scheduledTask();
-  const source = knowledgeSyncAction({
-    destination: {
-      kind: "personal",
-      workspaceId: task.workspaceId,
-      subjectId: "user:owner",
-    },
-  });
-  task.agentConfig.knowledgeSource = source;
-  task.metadata.knowledgeSourceSync = {
-    sourceEnabled: true,
-    connectionPaused: true,
-  };
-  const form = formStateFromScheduledTask(task);
-  expect(form.knowledgeSource).toEqual(source);
-  expect(
-    agentConfigFromFormState({ ...form, prompt: "Read changes and retain useful decisions" }, task)
-      .knowledgeSource,
-  ).toEqual(source);
-  expect(scheduledTaskStateLabel(task)).toMatchObject({
-    active: false,
-    label: "Sync retired",
-    reason: "provider_retired",
-  });
 });
 
 describe("scheduled task access in plain words", () => {
@@ -1065,42 +692,6 @@ describe("scheduledTaskAwaitingHumanText", () => {
     ).toContain("the scheduler rejects it automatically");
   });
 });
-
-test.each([
-  ["Atlassian", "api.atlassian.com", "atlassian-mcp"],
-  ["Google Drive", "googleapis.com", "google-drive-mcp"],
-  ["Google Drive", "www.googleapis.com", "google-drive-mcp"],
-])(
-  "historical %s schedules are retired while hosted MCP tasks remain active",
-  (_name, providerDomain, serverId) => {
-    const task = scheduledTask();
-    const source = { connection: { providerDomain } };
-    const retired = {
-      ...task,
-      agentConfig: { ...task.agentConfig, knowledgeSource: source },
-    } as ScheduledTask;
-    for (const status of ["active", "paused"] as const) {
-      expect(scheduledTaskStateLabel({ ...retired, status })).toEqual({
-        label: "Sync retired",
-        active: false,
-        reason: "provider_retired",
-      });
-    }
-    expect(groupScheduledTasksForList([retired], {})).toMatchObject({
-      active: [],
-      paused: [retired],
-    });
-    expect(
-      scheduledTaskStateLabel({
-        ...task,
-        agentConfig: {
-          ...task.agentConfig,
-          tools: [{ kind: "mcp", id: serverId }],
-        },
-      }),
-    ).toMatchObject({ active: true });
-  },
-);
 
 test("workspace execution defaults round-trip without a stale pinned target", () => {
   const task = scheduledTask();

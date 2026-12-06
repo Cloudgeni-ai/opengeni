@@ -46,7 +46,7 @@ import {
 // Manifest (see the `state` field below); selfhosted exec routes over NATS and
 // does not use the manifest, but the SDK requires it present + well-formed.
 import { Manifest } from "@openai/agents/sandbox";
-import { formatExecResponse } from "@openai/agents-core/sandbox/internal";
+import { formatExecResponse, truncateOutput } from "@openai/agents-core/sandbox/internal";
 import type { ExposedPortEndpoint } from "../stream-port";
 import {
   BROWSER_CONTROL_HTTP_REPLY_GRACE_MS,
@@ -54,6 +54,9 @@ import {
   type BrowserControlHttpOutcome,
 } from "../browser-control-http";
 import {
+  AGENT_UNRESPONSIVE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
   agentErrorToControlError,
   commandOutcomeUnknownAfterReplacementAgentError,
   drainingExhaustedError,
@@ -63,6 +66,7 @@ import {
   subjectFor,
   timeoutAgentError,
   type ControlRpc,
+  type UnresponsiveAgentRecovery,
 } from "./control-rpc";
 import {
   decideSelfhostedRetry,
@@ -83,6 +87,7 @@ import {
 } from "../op-correlation";
 import {
   isOpTombstone,
+  isReleasedOpError,
   OpStreamExecClient,
   OpTombstonedError,
   runnerFailureToControlError,
@@ -221,7 +226,14 @@ const SELFHOSTED_EXEC_REPLY_GRACE_MS = 5_000;
  *  range while also fitting the reply grace. */
 const SELFHOSTED_MAX_EXEC_TIMEOUT_MS = 2_147_483_647 - SELFHOSTED_EXEC_REPLY_GRACE_MS;
 const SELFHOSTED_BACKGROUND_DEFAULT_YIELD_MS = 10_000;
-const SELFHOSTED_BACKGROUND_MAX_YIELD_MS = 30_000;
+/**
+ * The longest foreground wait before a command continues in the background:
+ * the command finish floor (COMMAND_FINISH_FLOOR_MS), so a command that ends
+ * within a minute returns its result in the same call, as on a managed
+ * sandbox. A Steer still takes effect at once: the turn ends the wait early
+ * through `yieldExecCommand`.
+ */
+export const SELFHOSTED_BACKGROUND_MAX_YIELD_MS = 60_000;
 
 function normalizeOperationResourcePolicy(
   policy: SelfhostedOperationResourcePolicy | undefined,
@@ -290,6 +302,9 @@ export interface SelfhostedOpStreamDeps {
   ackIntervalMs?: number;
   silenceTimeoutMs?: number;
   reconnectHoldMs?: number;
+  /** How long a command's start may go unanswered (op-stream.ts
+   *  `OP_START_UNANSWERED_MS`). */
+  startUnansweredMs?: number;
   /** The live runner serves `OpRelease` (Hello `capabilities.op_release`;
    * every compute agent does): stored output is released in one answered
    * exchange instead of a final ACK. */
@@ -419,8 +434,7 @@ export interface SelfhostedSessionDeps {
     input: SelfhostedBackgroundCommandAdoption,
   ) => Promise<{ commandId: string }>;
   /** Record, with a stop request bound to its exact connection, a command this
-   * caller already reported as failed because its machine stopped answering
-   * or its agent connection was replaced. The session's command ledger then stops or settles
+   * caller already reported as failed without terminal proof. The session's command ledger then stops or settles
    * it, and the caller does not wait for a machine that may never answer.
    * For callers without a turn (direct requests); without it, a turn records
    * the command through adoptBackgroundCommand. */
@@ -660,6 +674,11 @@ export class SelfhostedSession {
    * durability hook; never retarget an already-admitted operation on reconnect. */
   private readonly opStreamClients = new Map<string, OpStreamExecClient>();
   private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
+  /** Each command of this session from its op id's mint until it settles. A
+   *  cancel aborts its entry: admission (which may wait for a box's recovery)
+   *  ends at once, and no later admission of it, after a start that reached
+   *  no agent, is made. */
+  private readonly commandsStopping = new Map<string, AbortController>();
   private readonly inFlightOpStreamOutput = new Map<
     string,
     { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
@@ -959,6 +978,14 @@ export class SelfhostedSession {
     return "";
   }
 
+  /** What this session does about a machine whose agent left a command's
+   *  start unanswered for the op stream's bound. A Connected Machine is the
+   *  person's own, so nothing: they are told it is offline. A compute box may
+   *  be restarted (see `ComputeSandboxSession`). */
+  protected async recoverUnresponsiveAgent(): Promise<UnresponsiveAgentRecovery | null> {
+    return null;
+  }
+
   /** Whether the live runner honors per-request `runAs` right now. */
   protected async liveRunAsSupported(): Promise<boolean> {
     return (await this.admitOperation(false)).runAsSupported;
@@ -1050,6 +1077,9 @@ export class SelfhostedSession {
         ? { silenceTimeoutMs: stream.silenceTimeoutMs }
         : {}),
       ...(stream.reconnectHoldMs !== undefined ? { reconnectHoldMs: stream.reconnectHoldMs } : {}),
+      ...(stream.startUnansweredMs !== undefined
+        ? { startUnansweredMs: stream.startUnansweredMs }
+        : {}),
       ...(connectionCurrent ? { connectionCurrent } : {}),
       ...(stream.outputReleaseSupported === true ? { outputReleaseSupported: true } : {}),
       ...(stream.connectionGeneration !== undefined
@@ -1303,6 +1333,22 @@ export class SelfhostedSession {
     // Mint once before local preflight so a proven refusal can settle exactly
     // this command's turn registration, including SDK-rendered error paths.
     const opId = nextDurableOpId() ?? `anon_${crypto.randomUUID()}`;
+    const stopping = new AbortController();
+    this.commandsStopping.set(opId, stopping);
+    try {
+      return await this.execAdmitted(args, allowBackground, stdin, opId, stopping.signal);
+    } finally {
+      if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
+    }
+  }
+
+  private async execAdmitted(
+    args: SelfhostedExecArgs,
+    allowBackground: boolean,
+    stdin: Uint8Array,
+    opId: string,
+    stopped: AbortSignal,
+  ): Promise<SelfhostedExecResult> {
     let admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>;
     let execReq: ExecRequest;
     let opStreamClient: OpStreamExecClient | undefined;
@@ -1322,9 +1368,15 @@ export class SelfhostedSession {
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
       try {
+        // Stopped before this (re-)admission: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
         // Admission is the only mutable-policy read. Everything below retains
         // its exact connection/capability/policy snapshot through completion.
-        admission = await beforeExecDeadline(this.admitCommand(), deadlineAt, expired);
+        admission = await beforeExecDeadline(
+          untilStopped(this.admitCommand(), stopped),
+          deadlineAt,
+          expired,
+        );
         const requestedShell = args.shell?.trim();
         // Secret references (design §10.3, connected machines): splice in the
         // machine's dialect and deliver the values natively in ExecRequest.env.
@@ -1375,11 +1427,14 @@ export class SelfhostedSession {
         };
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
+        // Stopped while it was still being admitted: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
-        // This local fact, not the error's code/shape, proves non-dispatch.
+        // This local fact, not the error's code/shape, proves non-dispatch,
+        // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
-        throw error;
+        throw neverSentBeforeDispatch(error);
       }
       try {
         return await this.execViaOpStream(
@@ -1441,6 +1496,8 @@ export class SelfhostedSession {
     let adoptedCommandId: string | null = null;
     let ownershipTransferPending = false;
     let terminalProof = false;
+    let foregroundFinished = false;
+    let abandonment: Promise<void> | null = null;
     // The start reached no agent before its connection was replaced: it
     // never ran.
     let notDispatched = false;
@@ -1454,9 +1511,68 @@ export class SelfhostedSession {
     };
     this.inFlightOpStreamClients.set(opId, client);
     this.inFlightOpStreamOutput.set(opId, retainedOutput);
+    const yieldBackground = backgroundYieldMs > 0 && this.adoptBackgroundCommand !== undefined;
+    const earlyYield = new AbortController();
+    const abandon = async (): Promise<void> => {
+      if (adoptedCommandId) return;
+      if (!this.abandonCommand) throw new Error("No durable command custody is available");
+      abandonment ??= (async () => {
+        notifyDurableOpOwnershipTransferStarted(opId);
+        try {
+          const abandoned = await this.abandonCommand!({
+            controlWorkspaceId: admission.controlWorkspaceId,
+            enrollmentId: this.agentId,
+            connectionInstanceId: admission.connectionInstanceId,
+            opId,
+            command,
+          });
+          adoptedCommandId = abandoned.commandId;
+          notifyDurableOpOwnershipTransferred(opId);
+          if (this.inFlightOpStreamClients.get(opId) === client) {
+            this.inFlightOpStreamClients.delete(opId);
+            this.inFlightOpStreamOutput.delete(opId);
+          }
+        } catch (error) {
+          notifyDurableOpOwnershipTransferFailed(opId);
+          throw error;
+        }
+      })();
+      try {
+        await abandonment;
+      } finally {
+        abandonment = null;
+      }
+    };
     const remoteControl: RemoteOperationControl = {
+      abandonExecCommand: async (requestedOpId, options) => {
+        if (
+          requestedOpId !== opId ||
+          (!foregroundFinished && options?.consumerEnding !== true) ||
+          terminalProof ||
+          notDispatched ||
+          // A background yield is adopting this operation right now; its own
+          // commit releases the caller's fence.
+          ownershipTransferPending
+        )
+          return false;
+        if (!this.abandonCommand) return false;
+        // The command's original consumer has ended, or is ending with its
+        // worker. Reuse its exact launch identity even if the machine never
+        // answers again or an earlier adoption failed. No OpStart, route
+        // lookup, or output ACK is needed. A foreground wait still pending
+        // keeps running; if it completes, it settles the adopted command.
+        await abandon();
+        return true;
+      },
+      yieldExecCommand: (requestedOpId) => {
+        if (requestedOpId !== opId || !yieldBackground) return false;
+        earlyYield.abort();
+        return true;
+      },
       cancelExecCommand: async (requestedOpId) => {
         if (requestedOpId !== opId) return false;
+        // Never admitted again after this, should this start prove never sent.
+        this.commandsStopping.get(opId)?.abort();
         await client.cancel(opId);
         return true;
       },
@@ -1471,75 +1587,87 @@ export class SelfhostedSession {
     try {
       const wallMs =
         executionTimeoutMs > 0 ? executionTimeoutMs + SELFHOSTED_EXEC_REPLY_GRACE_MS : 0;
-      const result =
-        backgroundYieldMs > 0 && this.adoptBackgroundCommand
-          ? await client.execWithYield(opId, execReq, executionTimeoutMs, wallMs, {
-              yieldMs: backgroundYieldMs,
-              captureOutput: async (frames) => {
-                if (adoptedCommandId)
-                  await this.captureBackgroundCommandOutput?.(adoptedCommandId, frames);
-              },
-              onYield: async () => {
-                ownershipTransferPending = true;
-                notifyDurableOpOwnershipTransferStarted(opId);
-                const adopted = await this.adoptBackgroundCommand!({
-                  controlWorkspaceId: admission.controlWorkspaceId,
-                  enrollmentId: this.agentId,
-                  connectionInstanceId: admission.connectionInstanceId,
-                  opId,
-                  command,
-                });
-                adoptedCommandId = adopted.commandId;
-                this.ownedCommandReaders.set(adopted.commandId, async () => {
-                  const replay = await client.readExisting(opId, 250, async (frames) => {
+      const result = yieldBackground
+        ? await client.execWithYield(opId, execReq, executionTimeoutMs, wallMs, {
+            yieldMs: backgroundYieldMs,
+            yieldSignal: earlyYield.signal,
+            captureOutput: async (frames) => {
+              if (adoptedCommandId)
+                await this.captureBackgroundCommandOutput?.(adoptedCommandId, frames);
+            },
+            onYield: async () => {
+              // The ending attempt already handed this operation to the
+              // command ledger (abandonExecCommand): one record per operation.
+              if (abandonment) await abandonment.catch(() => undefined);
+              if (adoptedCommandId) return;
+              ownershipTransferPending = true;
+              notifyDurableOpOwnershipTransferStarted(opId);
+              const adopted = await this.adoptBackgroundCommand!({
+                controlWorkspaceId: admission.controlWorkspaceId,
+                enrollmentId: this.agentId,
+                connectionInstanceId: admission.connectionInstanceId,
+                opId,
+                command,
+              });
+              adoptedCommandId = adopted.commandId;
+              this.ownedCommandReaders.set(adopted.commandId, async () => {
+                let replay: Awaited<ReturnType<OpStreamExecClient["readExisting"]>>;
+                try {
+                  replay = await client.readExisting(opId, 250, async (frames) => {
                     await this.captureBackgroundCommandOutput?.(adopted.commandId, frames);
                   });
-                  const terminal = replay.status === "completed" ? replay : replay.terminal;
-                  const outputReceipt =
-                    replay.outputReceipt ??
-                    (replay.status === "running" ? replay.terminal?.outputReceipt : undefined);
-                  if (terminal) {
-                    await this.settleBackgroundCommand?.({
-                      commandId: adopted.commandId,
-                      controlWorkspaceId: admission.controlWorkspaceId,
-                      enrollmentId: this.agentId,
-                      connectionInstanceId: admission.connectionInstanceId,
-                      opId,
-                      outcome: "exited",
-                      ...(this.captureBackgroundCommandOutput && outputReceipt
-                        ? { outputReceipt }
-                        : {}),
-                      exitCode: terminal.outcome.response.exitCode,
-                      backgroundChildrenStopped:
-                        terminal.outcome.response.backgroundChildrenStopped,
-                      reason: terminal.outcome.failure
-                        ? `op_failure_${terminal.outcome.failure.failureCode.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128)}`
-                        : "op_exit",
-                      ...(terminal.outcome.failure
-                        ? {
-                            failure: {
-                              code: terminal.outcome.failure.failureCode
-                                .replace(/[^A-Za-z0-9_-]/g, "_")
-                                .slice(0, 128),
-                              detail: terminal.outcome.failure.failureDetail,
-                              retryable: false as const,
-                            },
-                          }
-                        : {}),
-                    });
-                    this.ownedCommandReaders.delete(adopted.commandId);
-                    if (terminal.outcome.failure)
-                      throw runnerFailureToControlError(terminal.outcome.failure);
-                  }
-                });
-                ownershipTransferPending = false;
-                notifyDurableOpOwnershipTransferred(opId);
-              },
-            })
-          : {
-              status: "completed" as const,
-              outcome: await client.exec(opId, execReq, executionTimeoutMs, wallMs),
-            };
+                } catch (error) {
+                  // Its collection already stored and released the result:
+                  // the command record answers the read, not the runner.
+                  if (!isReleasedOpError(error)) throw error;
+                  this.ownedCommandReaders.delete(adopted.commandId);
+                  return;
+                }
+                const terminal = replay.status === "completed" ? replay : replay.terminal;
+                const outputReceipt =
+                  replay.outputReceipt ??
+                  (replay.status === "running" ? replay.terminal?.outputReceipt : undefined);
+                if (terminal) {
+                  await this.settleBackgroundCommand?.({
+                    commandId: adopted.commandId,
+                    controlWorkspaceId: admission.controlWorkspaceId,
+                    enrollmentId: this.agentId,
+                    connectionInstanceId: admission.connectionInstanceId,
+                    opId,
+                    outcome: "exited",
+                    ...(this.captureBackgroundCommandOutput && outputReceipt
+                      ? { outputReceipt }
+                      : {}),
+                    exitCode: terminal.outcome.response.exitCode,
+                    backgroundChildrenStopped: terminal.outcome.response.backgroundChildrenStopped,
+                    reason: terminal.outcome.failure
+                      ? `op_failure_${terminal.outcome.failure.failureCode.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128)}`
+                      : "op_exit",
+                    ...(terminal.outcome.failure
+                      ? {
+                          failure: {
+                            code: terminal.outcome.failure.failureCode
+                              .replace(/[^A-Za-z0-9_-]/g, "_")
+                              .slice(0, 128),
+                            detail: terminal.outcome.failure.failureDetail,
+                            retryable: false as const,
+                          },
+                        }
+                      : {}),
+                  });
+                  this.ownedCommandReaders.delete(adopted.commandId);
+                  if (terminal.outcome.failure)
+                    throw runnerFailureToControlError(terminal.outcome.failure);
+                }
+              });
+              ownershipTransferPending = false;
+              notifyDurableOpOwnershipTransferred(opId);
+            },
+          })
+        : {
+            status: "completed" as const,
+            outcome: await client.exec(opId, execReq, executionTimeoutMs, wallMs),
+          };
       if (result.status === "running") {
         terminalProof = result.terminal !== undefined;
         if (result.terminal && adoptedCommandId) {
@@ -1702,19 +1830,10 @@ export class SelfhostedSession {
         // answers again, or settles it once its runner is retired. If recording
         // fails, cleanup keeps ownership.
         try {
-          notifyDurableOpOwnershipTransferStarted(opId);
-          const abandoned = await this.abandonCommand({
-            controlWorkspaceId: admission.controlWorkspaceId,
-            enrollmentId: this.agentId,
-            connectionInstanceId: admission.connectionInstanceId,
-            opId,
-            command,
-          });
-          adoptedCommandId = abandoned.commandId;
+          await abandon();
           stopRecorded = true;
-          notifyDurableOpOwnershipTransferred(opId);
         } catch {
-          notifyDurableOpOwnershipTransferFailed(opId);
+          // Retained exact control retries durable custody during finalization.
         }
       }
       const startConfirmed = controlError.detail[START_CONFIRMED_DETAIL_KEY];
@@ -1742,8 +1861,22 @@ export class SelfhostedSession {
       // The op stream marks a failure never-sent only when no OpStart
       // reached any agent: nothing of it ran, so nothing needs custody.
       if (controlError.neverSent) notDispatched = true;
+      if (controlError.detail[AGENT_UNRESPONSIVE_DETAIL_KEY] !== undefined) {
+        // The agent answered nothing for the bound: say what kind of machine
+        // stopped answering and what was done about it, after the command's
+        // custody is settled above.
+        const recovery = await this.recoverUnresponsiveAgent().catch(
+          () => "restart_failed" as const,
+        );
+        controlError = withDetail(controlError, {
+          [AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY]:
+            this.backendId === "compute" ? "compute" : "connected_machine",
+          [AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]: recovery ?? "none",
+        });
+      }
       throw controlError;
     } finally {
+      foregroundFinished = true;
       // An observer failure does not prove that the exact provider operation
       // stopped. Keep its launch client available for cancellation and
       // readExisting recovery; only terminal proof or durable adoption releases
@@ -1782,16 +1915,27 @@ export class SelfhostedSession {
    *  stdout/stderr). This path must match that contract: returning raw stdout
    *  made `ls` ENOENT and `npx --help` look like success with empty output.
    *  The structured `exec()` result stays split for Channel-A parsers; the
-   *  deadline hint already lands on stderr there and is included in this body. */
+   *  deadline hint already lands on stderr there and is included in this body.
+   *
+   *  `maxOutputTokens` bounds the body in both branches with the same head-and-
+   *  tail `truncateOutput` (and "Original token count" line) that the SDK local
+   *  shell, Modal and OpenSandbox use. The status header, the background handles
+   *  and the child-cleanup notice stay outside the bound so they are never cut. */
   async execCommand(args: SelfhostedExecArgs): Promise<string> {
     const startedAt = Date.now();
     const result = await this.execWithYield(this.withExecCommandDefaultShell(args));
+    const output = truncateOutput(
+      joinExecCommandOutput(result.stdout, result.stderr),
+      args.maxOutputTokens,
+    );
     if (result.backgroundCommandId && result.backgroundOpId) {
-      const output = joinExecCommandOutput(result.stdout, result.stderr);
       return [
         `Command running in background with command ID ${result.backgroundCommandId}.`,
         `Connected Machine operation ${result.backgroundOpId} remains pinned to its launch daemon.`,
-        ...(output ? ["", "Output:", output] : []),
+        ...(output.originalTokenCount !== undefined
+          ? [`Original token count: ${output.originalTokenCount}`]
+          : []),
+        ...(output.text ? ["", "Output:", output.text] : []),
       ].join("\n");
     }
     const exitCode =
@@ -1799,9 +1943,12 @@ export class SelfhostedSession {
         ? result.exitCode
         : 1;
     const formatted = formatExecResponse({
-      output: joinExecCommandOutput(result.stdout, result.stderr),
+      output: output.text,
       wallTimeSeconds: Math.max(0, Date.now() - startedAt) / 1000,
       exitCode,
+      ...(output.originalTokenCount !== undefined
+        ? { originalTokenCount: output.originalTokenCount }
+        : {}),
     });
     return result.backgroundChildrenStopped
       ? `${formatted}\n\n${CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE}`
@@ -1830,7 +1977,11 @@ export class SelfhostedSession {
    * deadline rather than claiming the machine is quiescent.
    */
   async cancelExecCommand(opId: string): Promise<boolean> {
-    const client = this.inFlightOpStreamClients.get(opId) ?? this.defaultOpStreamClient;
+    // A command still being admitted, or one whose start may yet reach no
+    // agent and be admitted again, is never started after this.
+    this.commandsStopping.get(opId)?.abort();
+    const inFlight = this.inFlightOpStreamClients.get(opId);
+    const client = inFlight ?? this.defaultOpStreamClient;
     if (!client) return false;
     await client.cancel(opId);
     return true;
@@ -1907,7 +2058,7 @@ export class SelfhostedSession {
     }
     return {
       type: "image",
-      image: { data: Uint8Array.from(bytes), mediaType },
+      image: { data: new Uint8Array(bytes), mediaType },
     };
   }
 
@@ -3150,6 +3301,38 @@ function execResultToChannelA(res: ExecResponse, execDeadlineMs: number): Selfho
   };
 }
 
+/** The same refusal the runner's tombstone gives (`OpTombstonedError`), for a
+ *  command cancelled before any agent was sent its start: the agent the
+ *  cancel reached may not be the one it would have started on. */
+function commandCancelledBeforeStart(): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message: "The command was cancelled before the machine admitted it.",
+    code: ErrorCode.ERROR_CODE_TIMEOUT,
+    reason: null,
+    retryable: false,
+    detail: { cancelled: "true" },
+  });
+}
+
+/** `work`, unless the command is stopped first. */
+async function untilStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<T> {
+  if (stopped.aborted) {
+    void work.catch(() => {});
+    throw commandCancelledBeforeStart();
+  }
+  let onAbort: (() => void) | undefined;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(commandCancelledBeforeStart());
+    stopped.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, abort]);
+  } finally {
+    if (onAbort) stopped.removeEventListener("abort", onAbort);
+    void work.catch(() => {});
+  }
+}
+
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {
   const runnerUpgrade = cause?.unavailableKind === "runner" || cause === undefined;
   return new SelfhostedControlError({
@@ -3214,6 +3397,57 @@ function mediaTypeFromPath(path: string): string | undefined {
   if (p.endsWith(".tif") || p.endsWith(".tiff")) return "image/tiff";
   if (p.endsWith(".svg") || p.endsWith(".svgz")) return "image/svg+xml";
   return undefined;
+}
+
+/** A command's failure before its start was sent anywhere (its admission
+ *  timed out waiting for the box's agent, its deadline passed): it says the
+ *  command never reached the machine. Stop keeps the runner's tombstone
+ *  shape, which does not. */
+function neverSentBeforeDispatch(error: unknown): unknown {
+  if (
+    !(error instanceof SelfhostedControlError) ||
+    error.neverSent ||
+    error.detail.cancelled === "true"
+  ) {
+    return error;
+  }
+  return new SelfhostedControlError({
+    message: error.message,
+    code: error.code,
+    reason: error.reason,
+    retryable: error.retryable,
+    fenced: error.fenced,
+    draining: error.draining,
+    agentOffline: error.agentOffline,
+    osNotFound: error.osNotFound,
+    payloadTooLarge: error.payloadTooLarge,
+    neverSent: true,
+    connectionReplaced: error.connectionReplaced,
+    controlRequestId: error.controlRequestId,
+    detail: error.detail,
+  });
+}
+
+/** The same error with `extra` added to its detail. */
+function withDetail(
+  error: SelfhostedControlError,
+  extra: Record<string, string>,
+): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message: error.message,
+    code: error.code,
+    reason: error.reason,
+    retryable: error.retryable,
+    fenced: error.fenced,
+    draining: error.draining,
+    agentOffline: error.agentOffline,
+    osNotFound: error.osNotFound,
+    payloadTooLarge: error.payloadTooLarge,
+    neverSent: error.neverSent,
+    connectionReplaced: error.connectionReplaced,
+    controlRequestId: error.controlRequestId,
+    detail: { ...error.detail, ...extra },
+  });
 }
 
 /** How many times an exec whose start reached no agent before its

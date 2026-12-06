@@ -900,7 +900,7 @@ e2e(
 );
 
 e2e(
-  "a tab opened after a viewport change has the size the agent set, and earlier tabs keep theirs",
+  "explicit viewport changes win over panel fits, and only fitted sizes carry to new tabs",
   async () => {
     const directory = await mkdtemp("/tmp/ogb-viewport-tab-");
     const runner = await ManagedBrowserRunner.create({
@@ -932,15 +932,50 @@ e2e(
         }),
         observationMode: "none",
       });
-      const opened = await driver.openTarget(page("Later"));
-      expect([opened.viewport?.width, opened.viewport?.height]).toEqual([1600, 1000]);
+      const dimensions = (observation: BrowserObservation) => [
+        observation.viewport?.width,
+        observation.viewport?.height,
+      ];
+      const fit = {
+        type: "viewport",
+        width: 440,
+        height: 680,
+        mobile: false,
+        mode: "fit",
+      } as const;
+      const explicit = await driver.observe(first.target.id);
+      await driver.dispatch({ ...command(explicit, fit), observationMode: "none" });
+      expect(dimensions(await driver.observe(first.target.id))).toEqual([1600, 1000]);
+
+      const native = await driver.openTarget(page("After explicit change"));
+      expect(dimensions(native)).toEqual(earlierSize);
+      await driver.dispatch({ ...command(native, fit), observationMode: "none" });
+      expect(dimensions(await driver.observe(native.target.id))).toEqual([440, 680]);
+      const opened = await driver.openTarget(page("After fit"));
+      expect(dimensions(opened)).toEqual([440, 680]);
       const shot = await driver.captureScreenshot(opened.target.id, {
         format: "jpeg",
         quality: 50,
       });
-      expect([shot.width, shot.height]).toEqual([1600, 1000]);
+      expect([shot.width, shot.height]).toEqual([440, 680]);
       const unchanged = await driver.observe(earlier.target.id);
-      expect([unchanged.viewport?.width, unchanged.viewport?.height]).toEqual(earlierSize);
+      expect(dimensions(unchanged)).toEqual(earlierSize);
+
+      // Even with the same frame fence, the explicit action takes priority
+      // over a later fit on this tab and does not replace the inherited size.
+      const current = await driver.observe(opened.target.id);
+      await Promise.all([
+        driver.dispatch({
+          ...command(current, { type: "viewport", width: 960, height: 640, mobile: false }),
+          observationMode: "none",
+        }),
+        driver.dispatch({
+          ...command(current, { ...fit, width: 500 }),
+          observationMode: "none",
+        }),
+      ]);
+      expect(dimensions(await driver.observe(opened.target.id))).toEqual([960, 640]);
+      expect(dimensions(await driver.openTarget(page("After both")))).toEqual([440, 680]);
     } finally {
       await driver.close();
       await rm(directory, { recursive: true, force: true });
@@ -1102,9 +1137,10 @@ e2e(
         ],
       });
       const receipt = await controller.run(operation);
-      expect(receipt.state).toBe("outcome_unknown");
-      expect(receipt.error).toMatchObject({ code: "outcome_unknown", retryable: false });
-      expect(receipt.error?.message).toContain("invalid_action");
+      // Only the driver's own scroll ran before the refusal. That scroll is
+      // not input, so the refusal is definite, though the page saw it scroll.
+      expect(receipt.state).toBe("failed");
+      expect(receipt.error?.code).toBe("invalid_action");
       await waitForScroll(0);
       expect(effects.pointer).toBe(0);
       expect(effects.later).toBe(0);
@@ -1530,10 +1566,10 @@ e2e(
         expectedDocumentGeneration: authState.documentGeneration!,
         expectedFrameId: authState.frameId!,
       });
+      // A container is read around what it protects, never through it.
       expect(privateContainer).toMatchObject({
-        text: null,
+        text: "Public intro",
         value: null,
-        attributes: {},
         redacted: "private",
       });
       expect(JSON.stringify(privateContainer)).not.toContain("fixture-private-secret");
@@ -1544,8 +1580,10 @@ e2e(
         expectedDocumentGeneration: authState.documentGeneration!,
         expectedFrameId: authState.frameId!,
       });
-      expect(paymentContainer).toMatchObject({ text: null, redacted: "payment" });
-      expect(JSON.stringify(paymentContainer)).not.toContain("fixture-card-text-secret");
+      // Only standard markup marks a field private: an element merely named
+      // like a card field (`id="card-number"`) is page text and is read.
+      expect(paymentContainer).toMatchObject({ redacted: null });
+      expect(paymentContainer.text).toContain("fixture-card-text-secret");
       const paymentChild = await driver.readDom(authPage.target.id, {
         kind: "element",
         locator: { kind: "css", selector: "#card-child" },
@@ -1553,8 +1591,7 @@ e2e(
         expectedDocumentGeneration: authState.documentGeneration!,
         expectedFrameId: authState.frameId!,
       });
-      expect(paymentChild).toMatchObject({ text: null, redacted: "payment" });
-      expect(JSON.stringify(paymentChild)).not.toContain("fixture-card-text-secret");
+      expect(paymentChild).toMatchObject({ text: "fixture-card-text-secret", redacted: null });
       const spoofedPage = await driver.openTarget(
         dataUrl(`<!doctype html><title>Spoofed DOM</title>
           <input id="spoofed-password" type="password" value="fixture-spoofed-password">
@@ -1584,7 +1621,7 @@ e2e(
         locator: { kind: "css", selector: "#spoofed-container" },
         ...spoofedFences,
       });
-      expect(spoofedContainer).toMatchObject({ text: null, redacted: "private" });
+      expect(spoofedContainer).toMatchObject({ text: "", redacted: "private" });
       expect(JSON.stringify(spoofedContainer)).not.toContain("fixture-spoofed-private");
       await driver.closeTarget(spoofedPage.target.id);
       await expect(
@@ -1830,8 +1867,23 @@ async function popupCloseTest(closeDuringFrameInspection: boolean) {
     closingInput = true;
     const receipt = await controller.run(close);
     if (closeDuringFrameInspection) expect(nativeInvalidSession).toBe(true);
-    expect(receipt.state).toBe("outcome_unknown");
-    expect(receipt.error).toMatchObject({ code: "outcome_unknown", retryable: false });
+    if (closeDuringFrameInspection) {
+      // The input was delivered and the page then closed its own tab: the
+      // click completed, and only the closed tab's outline is missing.
+      expect(receipt.state).toBe("completed");
+      expect(receipt.error).toBeNull();
+      expect(receipt.observation).toBeNull();
+      expect(receipt.notes).toEqual([
+        {
+          actionIndex: 0,
+          kind: "observation_unavailable",
+          message: expect.stringContaining("this tab closed"),
+        },
+      ]);
+    } else {
+      expect(receipt.state).toBe("outcome_unknown");
+      expect(receipt.error).toMatchObject({ code: "outcome_unknown", retryable: false });
+    }
     expect(await controller.run(close)).toEqual(receipt);
     expect((await driver.listTargets()).map((target) => target.id)).toEqual([parent.target.id]);
     const retained = await driver.observe(parent.target.id);
@@ -1921,7 +1973,7 @@ function authFixture(): string {
     </form>
     <input id="card" name="card-number" autocomplete="cc-number" value="fixture-card-secret">
     <section id="private-container">Public intro <span data-private>fixture-private-secret</span></section>
-    <section id="payment-container">Public intro <span id="card-number"><span id="card-child">fixture-card-text-secret</span></span></section>`;
+    <section id="payment-container">Public intro <span id="card-number" contenteditable><span id="card-child">fixture-card-text-secret</span></span></section>`;
 }
 
 function dataUrl(html: string): string {
@@ -2492,7 +2544,11 @@ chromiumE2e(
       const navigation = driver.dispatch(
         command(initial, { type: "navigate", url: `http://127.0.0.1:${silent.port}/` }),
       );
-      await expect(navigation).rejects.toMatchObject({ code: "outcome_unknown" });
+      // Operators can tell the website did not answer; callers see the same error.
+      await expect(navigation).rejects.toMatchObject({
+        code: "outcome_unknown",
+        failureReason: "destination_not_answered",
+      });
       await expect(navigation).rejects.toThrow(
         "timeout: browser could not load the requested URL: its server did not respond within 2 seconds",
       );
@@ -2501,7 +2557,7 @@ chromiumE2e(
       expect(names(await driver.observe(initial.target.id))).toContain("Static page content");
       await expect(
         driver.openTarget(`http://127.0.0.1:${silent.port}/opened`),
-      ).rejects.toMatchObject({ code: "timeout" });
+      ).rejects.toMatchObject({ code: "timeout", failureReason: "destination_not_answered" });
       expect(await driver.listTargets()).toHaveLength(1);
       // A page that can't load names Chromium's reason.
       await expect(
@@ -2509,6 +2565,17 @@ chromiumE2e(
       ).rejects.toMatchObject({
         code: "resource_unavailable",
         message: "browser could not navigate to the requested URL (net::ERR_CONNECTION_REFUSED)",
+        failureReason: "destination_connection_failed",
+      });
+      // So does a navigate action to it, behind its generic outcome_unknown.
+      const current = await driver.observe(initial.target.id);
+      await expect(
+        driver.dispatch(
+          command(current, { type: "navigate", url: `http://127.0.0.1:${refusedPort}/refused` }),
+        ),
+      ).rejects.toMatchObject({
+        code: "outcome_unknown",
+        failureReason: "destination_connection_failed",
       });
       // Chromium was still preparing the tabs that closed above; that
       // work must not hold the browser's shutdown.
@@ -2518,6 +2585,168 @@ chromiumE2e(
     } finally {
       silent.stop(true);
       await driver.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+chromiumE2e(
+  "pasting an empty browser clipboard after a page's own Copy button fails instead of typing nothing",
+  async () => {
+    const directory = await mkdtemp("/tmp/ogb-empty-paste-");
+    const runner = await ManagedBrowserRunner.create({
+      profileDirectory: join(directory, "profile"),
+      headed: process.env.OPENGENI_BROWSERD_HEADED_E2E === "1",
+      ...(process.env.OPENGENI_BROWSER_EXECUTABLE
+        ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
+        : {}),
+    });
+    const driver = new AgentBrowserDriver({
+      browserSessionId: randomUUID(),
+      controllerGeneration: randomUUID(),
+      runner,
+    });
+    try {
+      let page = await driver.start(
+        dataUrl(`<!doctype html><title>Code</title>
+          <p id="code">CODE-1234</p>
+          <button onclick="navigator.clipboard.writeText('CODE-1234').catch(() => {})">Copy code</button>
+          <label>Code field <input id="field"></label>`),
+      );
+      // A website's Copy button writes to the browser's own clipboard, which
+      // this BrowserSession's clipboard never reads.
+      page = await driver.dispatch(
+        command(page, {
+          type: "click",
+          locator: { kind: "role", role: "button", name: "Copy code", exact: true },
+        }),
+      );
+      expect(driver.readClipboard()).toMatchObject({ revision: 0, text: "" });
+      const paste = driver.dispatch(
+        command(page, {
+          type: "clipboard",
+          operation: "paste",
+          locator: { kind: "label", text: "Code field" },
+        }),
+      );
+      await expect(paste).rejects.toMatchObject({ code: "invalid_action" });
+      await expect(paste).rejects.toThrow("browser clipboard is empty, so nothing was pasted");
+      // The supported route: copy the page's text, then paste it.
+      page = await driver.observe(page.target.id);
+      page = await driver.dispatch(
+        command(page, {
+          type: "clipboard",
+          operation: "copy",
+          locator: { kind: "css", selector: "#code" },
+          content: "text",
+        }),
+      );
+      page = await driver.dispatch(
+        command(page, {
+          type: "clipboard",
+          operation: "paste",
+          locator: { kind: "label", text: "Code field" },
+        }),
+      );
+      // The field holds the pasted text, not only the clipboard.
+      page = await driver.dispatch(command(page, { type: "clipboard", operation: "clear" }));
+      const field = await driver.dispatch(
+        command(page, {
+          type: "clipboard",
+          operation: "copy",
+          locator: { kind: "label", text: "Code field" },
+          content: "value",
+        }),
+      );
+      expect(field.target.id).toBe(page.target.id);
+      expect(driver.readClipboard().text).toBe("CODE-1234");
+    } finally {
+      await driver.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+chromiumE2e(
+  "a link whose website never answers ends the click within the commit deadline and keeps the tab usable",
+  async () => {
+    const directory = await mkdtemp("/tmp/ogb-silent-link-");
+    const runner = await ManagedBrowserRunner.create({
+      profileDirectory: join(directory, "profile"),
+      headed: process.env.OPENGENI_BROWSERD_HEADED_E2E === "1",
+      ...(process.env.OPENGENI_BROWSER_EXECUTABLE
+        ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
+        : {}),
+    });
+    const driver = new AgentBrowserDriver({
+      browserSessionId: randomUUID(),
+      controllerGeneration: randomUUID(),
+      runner,
+      navigationCommitTimeoutMs: 2_000,
+    });
+    // Same site as the page, as a link to another part of one website is.
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/silent") {
+          await Bun.sleep(120_000);
+          return new Response("too late");
+        }
+        if (path === "/slow") {
+          await Bun.sleep(500);
+          return new Response("<!doctype html><title>Slow</title><h1>Slow page</h1>", {
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return new Response(
+          '<!doctype html><title>Start</title><h1>Start page</h1><a href="/silent">Silent link</a> <a href="/slow">Slow link</a>',
+          { headers: { "content-type": "text/html" } },
+        );
+      },
+    });
+    const origin = `http://127.0.0.1:${server.port}`;
+    try {
+      const initial = await driver.start(`${origin}/`);
+      const started = Date.now();
+      // Chromium holds every read of the page while the link's request waits
+      // for an answer; the click must not wait for its own read deadline.
+      const click = driver.dispatch(
+        command(initial, {
+          type: "click",
+          locator: { kind: "role", role: "link", name: "Silent link", exact: true },
+        }),
+      );
+      await expect(click).rejects.toMatchObject({
+        code: "outcome_unknown",
+        failureReason: "destination_not_answered",
+      });
+      await expect(click).rejects.toThrow(
+        `timeout: the page it opened (${origin}) did not load: its website did not answer within 2 seconds, so the browser stopped loading it and the tab still shows the previous page`,
+      );
+      expect(Date.now() - started).toBeLessThan(15_000);
+      // The tab answers at once and still shows the page the click ran on.
+      const reading = Date.now();
+      const after = await driver.observe(initial.target.id);
+      expect(Date.now() - reading).toBeLessThan(5_000);
+      expect(after.target.url).toBe(`${origin}/`);
+      expect(names(after)).toContain("Start page");
+      // A website that answers within the deadline loads as before.
+      const slow = await driver.dispatch(
+        command(after, {
+          type: "click",
+          locator: { kind: "role", role: "link", name: "Slow link", exact: true },
+        }),
+      );
+      expect(slow.target.url).toBe(`${origin}/slow`);
+      expect(names(slow)).toContain("Slow page");
+    } finally {
+      await driver.close();
+      server.stop(true);
       await rm(directory, { recursive: true, force: true });
     }
   },

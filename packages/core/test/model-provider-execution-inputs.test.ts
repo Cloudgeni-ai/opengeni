@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { startPgWireProxy, type PgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { testSettings } from "@opengeni/testing/settings";
 import { claudeProviderId, withDirectModelProviders } from "@opengeni/config";
 import { directModelConnectionSpec } from "@opengeni/contracts";
@@ -28,6 +29,8 @@ import {
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
+let proxy: PgWireProxy;
+let proxied: DbClient;
 const key = new Uint8Array(32).fill(7);
 const settings = testSettings({
   environmentsEncryptionKey: Buffer.from(key).toString("base64"),
@@ -46,8 +49,12 @@ beforeAll(async () => {
   shared = await acquireSharedTestDatabase("model-provider-execution-inputs");
   if (!shared) throw new Error("Execution input equivalence requires PostgreSQL");
   client = createDb(shared.appUrl);
+  proxy = await startPgWireProxy(shared.appUrl);
+  proxied = createDb(proxy.url, { max: 2 });
 }, 180_000);
 afterAll(async () => {
+  await proxied?.close();
+  await proxy?.close();
   await client?.close();
   await shared?.release();
 }, 180_000);
@@ -186,8 +193,9 @@ test("one scope replaces the serial provider reads without changing settings", a
   );
   expect(actual).toEqual(expected);
   // The serial reference reads each organization provider kind twice (catalog, then
-  // credential); #5359 added OpenAI and Azure OpenAI, so it grew from 18 to 22.
-  expect(before).toBe(22);
+  // credential); #5359 added OpenAI and Azure OpenAI, so it grew from 18 to 22,
+  // and the organization's OpenAI-compatible endpoints add one read.
+  expect(before).toBe(23);
   expect(after).toBe(1);
   for (const config of [
     { ...settings, environmentsEncryptionKey: undefined },
@@ -365,4 +373,120 @@ test("the shared listing preserves tie-breaks and the broker still checks revoca
       settings,
     ),
   );
+});
+
+test("MP-KEYS-12: an organization's several Anthropic API keys reach only its Anthropic API provider", async () => {
+  const scope = await world();
+  await connect(scope, "anthropic", true);
+  await models(scope, "anthropic", true);
+  await models(scope, "claude_subscription", true);
+  const members = ["second", "third"].map((name) => ({
+    id: crypto.randomUUID(),
+    label: name,
+    credentialEncrypted: encryptEnvironmentValue(key, `test-org-anthropic-${name}`),
+    credentialDigest: name.padEnd(64, "0"),
+    anthropicOrganizationId: null,
+    createdAt: new Date().toISOString(),
+    createdBySubjectId: actor,
+  }));
+  await shared!.admin`
+    update organization_model_provider_connections
+    set api_key_members = ${shared!.admin.json(members)},
+      api_key_credit_refusals = ${shared!.admin.json({ [members[1]!.id]: new Date().toISOString() })}
+    where account_id = ${scope.accountId} and provider_kind = 'anthropic'`;
+  const actual = await batched(scope);
+  expect(actual).toEqual(await serial(scope));
+  const providers = JSON.parse(actual.modelProvidersJson!) as {
+    id: string;
+    apiKey?: string;
+    anthropic?: { apiKeys?: { id: string; apiKey: string }[] };
+  }[];
+  const anthropic = providers.find((provider) => provider.id === "organization-anthropic");
+  // Its own key first; the key out of credits is left out.
+  expect(anthropic?.anthropic?.apiKeys).toEqual([
+    { id: "primary-v1", apiKey: "test-org-anthropic" },
+    { id: members[0]!.id, apiKey: "test-org-anthropic-second" },
+  ]);
+  expect(anthropic?.apiKey).toBe("test-org-anthropic");
+  for (const provider of providers)
+    if (provider.id !== "organization-anthropic")
+      expect(provider.anthropic?.apiKeys).toBeUndefined();
+});
+
+test("the provider reads share their round trips on the one connection", async () => {
+  const scope = await world();
+  await connect(scope, "openrouter", true);
+  await connect(scope, "anthropic", false);
+  const input = { ...scope, claudeSubscriptionEnabled: true, loadOrganizationCredentials: true };
+  // Warm the pool and prepared statements, then count the reads at a fixed
+  // one-way delay. One at a time, every read waits a full delay of its own;
+  // pipelined, the independent reads wait for one delay together.
+  await loadModelProviderExecutionInputs(proxied.db, input);
+  const delayMs = 50;
+  proxy.setDelayMs(delayMs);
+  proxy.reset();
+  const started = performance.now();
+  const loaded = await loadModelProviderExecutionInputs(proxied.db, input);
+  const elapsed = performance.now() - started;
+  const { roundTrips } = proxy.counts();
+  proxy.setDelayMs(0);
+  expect(loaded).toEqual(await loadModelProviderExecutionInputs(client.db, input));
+  expect(roundTrips).toBeGreaterThanOrEqual(12);
+  // Serial reads took at least one delay per round trip.
+  expect(elapsed).toBeLessThan((roundTrips * delayMs) / 2);
+});
+
+test("inputs read ahead are used only for the flags this overlay derives", async () => {
+  const scope = await world();
+  await connect(scope, "openrouter", true);
+  await models(scope, "openrouter", true);
+  const expected = await batched(scope);
+  const readAhead = (flags: {
+    claudeSubscriptionEnabled: boolean;
+    loadOrganizationCredentials: boolean;
+  }) => loadModelProviderExecutionInputs(client.db, { ...scope, ...flags });
+  const run = async (preparedInputs: ReturnType<typeof readAhead>) => {
+    let reads = 0;
+    const actual = await withDatabaseTimingObserver(
+      (e) => {
+        if (e.stage === "transaction_admission") reads++;
+      },
+      () =>
+        settingsWithModelProviderCredentials(client.db, {
+          ...scope,
+          settings,
+          productModelId: null,
+          codexSubscriptionActive: false,
+          preparedInputs,
+        }),
+    );
+    expect(actual).toEqual(expected);
+    return reads;
+  };
+  const matching = readAhead({
+    claudeSubscriptionEnabled: true,
+    loadOrganizationCredentials: true,
+  });
+  await matching;
+  expect(await run(matching)).toBe(0);
+  for (const flags of [
+    { claudeSubscriptionEnabled: false, loadOrganizationCredentials: true },
+    { claudeSubscriptionEnabled: true, loadOrganizationCredentials: false },
+  ]) {
+    const other = readAhead(flags);
+    await other;
+    expect(await run(other)).toBe(1);
+  }
+  // Inputs read for another workspace are never used here.
+  const other = await world();
+  const elsewhere = loadModelProviderExecutionInputs(client.db, {
+    ...other,
+    claudeSubscriptionEnabled: true,
+    loadOrganizationCredentials: true,
+  });
+  await elsewhere;
+  expect(await run(elsewhere)).toBe(1);
+  const failed = Promise.reject(new Error("read ahead failed")) as ReturnType<typeof readAhead>;
+  void failed.catch(() => undefined);
+  expect(await run(failed)).toBe(1);
 });

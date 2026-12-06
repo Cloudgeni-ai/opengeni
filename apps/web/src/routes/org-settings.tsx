@@ -1,5 +1,4 @@
-// Organization settings: General, People, Workspaces, Organization identity,
-// Models, Integrations, Insights, Billing, Developer and Security & data.
+// Organization settings: General, People, Workspaces, Models, Integrations, Insights, Billing, Developer and Security & data.
 // They render inside the settings shell's Organization section
 // (components/settings/workspace-settings-shell.tsx); pages this person can't
 // use are hidden from the rail (lib/organization-settings-access.ts).
@@ -13,16 +12,22 @@ import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import type { ModelsView } from "@opengeni/react/app/lib/models-route";
 import { OrganizationBillingPage } from "@/components/organization/billing-page";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
-import { OrganizationIdentityPage } from "@/components/organization/identity-page";
+import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import {
   OrganizationDirectoryProvider,
   useOptionalOrganizationDirectory,
 } from "@/components/organization/organization-directory";
 import { useOrganizationNavigation } from "@/components/organization/organization-nav";
-import { OrganizationPeoplePage } from "@/components/organization/people-page";
+import {
+  OrganizationPeoplePage,
+  type ConsoleRolesView,
+} from "@/components/organization/people-page";
 import { OrganizationSecurityPage } from "@/components/organization/security-page";
 import { OrganizationWorkspacesPage } from "@/components/organization/workspaces-page";
 import { OrganizationIntegrationsSection } from "@/components/organization-integrations-section";
+import { OrganizationConnectors } from "@/components/organization-connectors";
+import type { ConnectorLocation } from "@/lib/organization-route";
+import { SectionStack } from "@opengeni/react/ui/section";
 import {
   organizationSettingsDescription,
   organizationSettingsLabel,
@@ -33,6 +38,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import {
   canInviteOrganizationRole,
@@ -47,12 +53,16 @@ import {
 import type { OrganizationView } from "@/lib/organization-route";
 import { useOrganizationWorkspaces } from "@/components/models/connect-audience";
 import type { DeveloperLocation } from "@/lib/developer-route";
-import { hasAccountPermission } from "@opengeni/react/app/lib/permissions";
+import { openSettingsDestination } from "@/lib/open-settings-destination";
+import type { SharedPlace } from "@/components/settings/shared-overview-model";
+import { hiddenPersonalWorkspaceIds } from "@opengeni/react/app/lib/managed-self-context";
 import {
   completeWorkspaceDeletionFollowUp,
   deleteOrganizationWorkspaceWithReconciliation,
 } from "@opengeni/react/app/lib/workspace-deletion";
 import type { OrganizationMembershipRole } from "@opengeni/react/app/types";
+import { useConsoleMemberRoles } from "@/lib/console-access";
+import { useOrgAgentsFlag } from "@/lib/organization-agents";
 
 const CheckoutCreditsCelebration = lazy(async () => {
   const module =
@@ -91,6 +101,10 @@ const LazyOrganizationApiKeysSection = lazy(async () => {
   const module = await import("@/components/organization-api-keys-section");
   return { default: module.OrganizationApiKeysSection };
 });
+const LazySharedOverview = lazy(async () => {
+  const module = await import("@/components/settings/shared-overview");
+  return { default: module.SharedOverview };
+});
 
 // A Stripe return is a full page load, so one report per outcome per document
 // is one report per return, even when an effect runs twice.
@@ -115,6 +129,8 @@ export function OrgSettingsRoute({
   workspace,
   developer,
   connectedAgent,
+  autoConnectIssuer,
+  connectors,
   insights,
 }: {
   workspaceId: string;
@@ -129,6 +145,10 @@ export function OrgSettingsRoute({
   developer?: DeveloperLocation | undefined;
   /** Connected agents: the agent whose page is open. */
   connectedAgent?: string | undefined;
+  /** Connected agents: Set up auto-connect ("new"), or an auto-connect issuer's page. */
+  autoConnectIssuer?: string | undefined;
+  /** Integrations: Add connector, or an organization connector's page or form. */
+  connectors?: ConnectorLocation | undefined;
   checkout?: "success" | "cancelled";
   /** Stripe's session id on a same-tab return; its credits are celebrated once they land. */
   checkoutSession?: string | undefined;
@@ -153,6 +173,7 @@ export function OrgSettingsRoute({
   workspace?: string | undefined;
 }) {
   const context = useAppContext();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const navigate = useNavigate();
   const client = context.client;
   const activeWorkspace =
@@ -168,9 +189,11 @@ export function OrgSettingsRoute({
     organizationAdministratorSession,
     canReadBilling,
     canManageBilling,
-    canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
+    canManageAutomaticTopUp,
     canManageOrganizationApiKeys,
+    canManageOwnerLevelApiKeys,
+    canManageOrganizationIntegrations,
+    canMakeServiceAccountAdmin,
     administrator,
     modelsAdministrator,
     administeredWorkspaceIds,
@@ -208,7 +231,7 @@ export function OrgSettingsRoute({
   // funnel event. The Stripe return is a full page load, so the event waits for
   // the analytics module instead of the not-yet-installed observer shim.
   useEffect(() => {
-    if (!checkout) return;
+    if (!checkout || !showPurchasePrompts) return;
     if (takeCheckoutReturn(checkout)) {
       void import("@/lib/analytics")
         .then(({ captureAnalyticsEvent }) =>
@@ -234,9 +257,11 @@ export function OrgSettingsRoute({
       search: requestedSection ? { section: requestedSection } : {},
       replace: true,
     });
-  }, [checkout, checkoutSession, navigate, requestedSection, workspaceId]);
+  }, [checkout, checkoutSession, navigate, requestedSection, showPurchasePrompts, workspaceId]);
   // Kept past the URL cleanup above, which drops the session id right away.
-  const [celebratedCheckout] = useState(() => checkoutSession ?? null);
+  const [celebratedCheckout] = useState(() =>
+    showPurchasePrompts ? (checkoutSession ?? null) : null,
+  );
 
   const createWorkspace = useCallback(
     async (name: string, operationId: string): Promise<string | null> => {
@@ -301,10 +326,6 @@ export function OrgSettingsRoute({
     [accessibleWorkspaceIds, accountId, client, context, navigate, singleUser, workspaceId],
   );
 
-  const canManageOrganizationIntegrations =
-    organizationAdministratorSession &&
-    Boolean(accountId) &&
-    hasAccountPermission(context.accessContext, accountId, "account:admin");
   // A webhook or provider page, or a form, brings its own back link and title.
   // Create API key may name a service account to hold the key; that is the key
   // form, not the service account's page.
@@ -340,15 +361,56 @@ export function OrgSettingsRoute({
       params: { workspaceId },
       search: { section: "developer", ...next },
     });
-  const navigateConnectedAgents = (next: { agent?: string }) =>
+  const navigateConnectedAgents = (next: { agent?: string; issuer?: string }) =>
     void navigate({
       to: "/workspaces/$workspaceId/organization",
       params: { workspaceId },
-      search: { section: "agents", ...(next.agent ? { agent: next.agent } : {}) },
+      search: {
+        section: "agents",
+        ...(next.agent ? { agent: next.agent } : next.issuer ? { issuer: next.issuer } : {}),
+      },
     });
+  const navigateConnectors = (next: ConnectorLocation) =>
+    void navigate({
+      to: "/workspaces/$workspaceId/organization",
+      params: { workspaceId },
+      search: {
+        section: "integrations",
+        ...(next.kind === "new"
+          ? { view: "new-connector" as const }
+          : next.kind === "connector"
+            ? { connector: next.connectorId, ...(next.view === "page" ? {} : { view: next.view }) }
+            : {}),
+      },
+    });
+  // Organization connectors are administered by organization owners and admins,
+  // like the integration policy beside them.
+  const integrationsAdministrator =
+    organizationAdministratorSession &&
+    Boolean(accountId) &&
+    (actorRole === "owner" || actorRole === "admin");
+  const connectorPage =
+    integrationsAdministrator && connectors !== undefined && connectors.kind !== "list";
+  // People shows a small "Console: Viewer" label for members with a Console role.
+  // Console roles exist only where Console agents are on for the organization.
+  const peopleConsoleRoles = section === "people" && integrationsAdministrator;
+  const orgAgentsOn = useOrgAgentsFlag(client, peopleConsoleRoles ? accountId || null : null);
+  const memberRoles = useConsoleMemberRoles(
+    client,
+    accountId || null,
+    peopleConsoleRoles && orgAgentsOn === true,
+  );
+  const appConsoleRoles = useMemo<ConsoleRolesView | undefined>(
+    () =>
+      memberRoles.data && orgAgentsOn === true
+        ? { mode: "app", roles: memberRoles.data.roles }
+        : undefined,
+    [memberRoles.data, orgAgentsOn],
+  );
   // Models is for owners and admins, account administrators (a key or service
   // with account:admin) and signed-in members; anyone else gets a plain refusal.
   const modelsRefused = requestedSection === "models" && !visibleSections.has("models");
+  const showInsights = section === "insights" && !modelsRefused;
 
   const subPage =
     // A workspace picked in "Models for" is a scope of the same page, so it keeps the header.
@@ -356,7 +418,8 @@ export function OrgSettingsRoute({
     (section === "people" && Boolean(person || invitation || organizationView)) ||
     (section === "workspaces" && Boolean(workspace || organizationView)) ||
     (section === "developer" && (organizationView === "new-key" || developerSubPage)) ||
-    (section === "agents" && Boolean(connectedAgent)) ||
+    (section === "agents" && Boolean(connectedAgent || autoConnectIssuer)) ||
+    (section === "integrations" && connectorPage) ||
     // Opened from another scope (a workspace's Models): Billing brings its own back link.
     // A workspace's budget page brings its own back link and title too.
     (section === "billing" && Boolean(returnTo || workspace));
@@ -387,7 +450,7 @@ export function OrgSettingsRoute({
       onDeleteWorkspace={deleteWorkspace}
     >
       {checkoutCelebration}
-      {section === "insights" ? (
+      {showInsights ? (
         <Suspense fallback={null}>
           <OrganizationInsightsWithName
             organizationId={accountId}
@@ -399,7 +462,7 @@ export function OrgSettingsRoute({
           />
         </Suspense>
       ) : null}
-      {section === "insights" ? null : (
+      {showInsights ? null : (
         <OrganizationSettingsFrame
           workspaceId={workspaceId}
           fallbackLabel={fallbackLabel}
@@ -414,7 +477,16 @@ export function OrgSettingsRoute({
             </p>
           ) : null}
 
-          {!modelsRefused && section === "general" ? <OrganizationGeneralPage /> : null}
+          {/* Owners and admins rename the organization; a direct link says who can. */}
+          {!modelsRefused && section === "general" ? (
+            administrator ? (
+              <OrganizationGeneralPage />
+            ) : (
+              <p className="m-0 text-sm leading-5 text-fg-muted">
+                Only admins manage the organization.
+              </p>
+            )
+          ) : null}
 
           {!modelsRefused && section === "people" ? (
             <OrganizationPeoplePage
@@ -422,6 +494,8 @@ export function OrgSettingsRoute({
               person={person}
               invitation={invitation}
               view={organizationView === "invite" ? "invite" : undefined}
+              canManageBilling={canManageBilling}
+              consoleRoles={appConsoleRoles}
             />
           ) : null}
 
@@ -458,23 +532,42 @@ export function OrgSettingsRoute({
             </Suspense>
           ) : null}
 
-          {!modelsRefused && section === "identity" ? (
-            <OrganizationIdentityPage
-              workspaceId={workspaceId}
-              identityKey={identityKey}
-              canManage={canManageOrganizationKnowledge}
-              canManageAgentPolicy={canManageCompanyProfileAgentPolicy}
-            />
+          {!modelsRefused && section === "shared" ? (
+            <Suspense fallback={<Skeleton className="h-48 w-full rounded-lg" />}>
+              <SharedOverviewSection
+                key={`${identityKey}:shared`}
+                workspaceId={workspaceId}
+                fallbackLabel={fallbackLabel}
+                canOpenDeveloper={canManageOrganizationApiKeys}
+              />
+            </Suspense>
           ) : null}
 
           {!modelsRefused && section === "integrations" ? (
-            <OrganizationIntegrationsSection
-              key={`${identityKey}:integrations`}
-              client={client}
-              identity={adminIdentity}
-              actorRole={actorRole}
-              managedSession={organizationAdministratorSession}
-            />
+            // One position for the connectors, so moving between the list and a
+            // connector's page keeps what was loaded.
+            <SectionStack>
+              {integrationsAdministrator ? (
+                <OrganizationConnectors
+                  key={`${identityKey}:connectors`}
+                  client={client}
+                  organizationId={accountId}
+                  organizationName={fallbackLabel}
+                  workspaceId={workspaceId}
+                  location={connectorPage && connectors ? connectors : { kind: "list" }}
+                  onNavigate={navigateConnectors}
+                />
+              ) : null}
+              {connectorPage ? null : (
+                <OrganizationIntegrationsSection
+                  key={`${identityKey}:integrations`}
+                  client={client}
+                  identity={adminIdentity}
+                  actorRole={actorRole}
+                  managedSession={organizationAdministratorSession}
+                />
+              )}
+            </SectionStack>
           ) : null}
 
           {!modelsRefused && section === "agents" ? (
@@ -484,7 +577,13 @@ export function OrgSettingsRoute({
                 client={client}
                 organizationId={accountId}
                 organizationName={fallbackLabel}
-                location={connectedAgent ? { agent: connectedAgent } : {}}
+                location={
+                  connectedAgent
+                    ? { agent: connectedAgent }
+                    : autoConnectIssuer
+                      ? { issuer: autoConnectIssuer }
+                      : {}
+                }
                 onNavigate={navigateConnectedAgents}
                 {...(canManageOrganizationApiKeys
                   ? {
@@ -523,7 +622,8 @@ export function OrgSettingsRoute({
                 key={`${identityKey}:service-accounts`}
                 client={client}
                 organizationId={accountId}
-                canMakeAdmin={canManageOrganizationIntegrations}
+                canMakeAdmin={canMakeServiceAccountAdmin}
+                memberLevelOnly={!canManageOwnerLevelApiKeys}
                 location={serviceAccountsLocation}
                 onNavigate={navigateDeveloper}
                 onCreateKey={(serviceAccount) =>
@@ -566,7 +666,8 @@ export function OrgSettingsRoute({
                     key={`${identityKey}:service-accounts`}
                     client={client}
                     organizationId={accountId}
-                    canMakeAdmin={canManageOrganizationIntegrations}
+                    canMakeAdmin={canMakeServiceAccountAdmin}
+                    memberLevelOnly={!canManageOwnerLevelApiKeys}
                     location={{}}
                     onNavigate={navigateDeveloper}
                     onCreateKey={(serviceAccount) =>
@@ -584,6 +685,7 @@ export function OrgSettingsRoute({
                   key={`${identityKey}:organization-api-keys`}
                   organizationId={accountId}
                   canManage={canManageOrganizationApiKeys && Boolean(accountId)}
+                  memberLevelOnly={!canManageOwnerLevelApiKeys}
                   view={organizationView === "new-key" ? "new-key" : undefined}
                   onViewChange={(view) =>
                     void navigate({
@@ -626,6 +728,7 @@ export function OrgSettingsRoute({
                 identity={adminIdentity}
                 canReadBilling={canReadBilling}
                 canManageBilling={canManageBilling}
+                canManageAutomaticTopUp={canManageAutomaticTopUp}
                 budgetWorkspaceId={workspace}
               />
             </BillingSection>
@@ -662,8 +765,12 @@ function OrganizationSettingsFrame({
   children: ReactNode;
 }) {
   const directory = useOptionalOrganizationDirectory();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const nav = useOrganizationNavigation(workspaceId);
   const organizationLabel = directory?.overview.value?.organization.name ?? fallbackLabel;
+  const placeTabs = useSettingsPlaceTabs();
+  // A tab of a place (Billing › Usage) is headed by the place, like workspace pages.
+  const placeLabel = useSettingsPlaceLabel();
   let actions: ReactNode = null;
   if (section === "people" && canInviteOrganizationRole(actorRole, "member")) {
     actions = (
@@ -687,13 +794,20 @@ function OrganizationSettingsFrame({
     <>
       {hideHeader ? null : (
         <PageHeader
-          title={organizationSettingsLabel(section)}
+          title={placeLabel ?? organizationSettingsLabel(section)}
           description={
             hideDescription
               ? undefined
-              : organizationSettingsDescription(section, organizationLabel)
+              : section === "billing" && !showPurchasePrompts
+                ? "Your plan, credit balance and workspace budgets."
+                : organizationSettingsDescription(
+                    section,
+                    organizationLabel,
+                    directory?.canAdminister ?? true,
+                  )
           }
           actions={actions}
+          tabs={placeTabs}
         />
       )}
       <div className={hideHeader ? undefined : "mt-6"}>{body}</div>
@@ -763,6 +877,55 @@ function OrganizationModelsSectionWithName({
     <LazyOrganizationModelsSection
       {...props}
       organizationName={directory?.overview.value?.organization.name ?? fallbackLabel}
+    />
+  );
+}
+
+/**
+ * Shared, with the organization's workspaces named: where each vault works,
+ * and which of those workspaces the viewer can open it in.
+ */
+function SharedOverviewSection({
+  workspaceId,
+  fallbackLabel,
+  canOpenDeveloper,
+}: {
+  workspaceId: string;
+  fallbackLabel: string;
+  canOpenDeveloper: boolean;
+}) {
+  const context = useAppContext();
+  const navigate = useNavigate();
+  const directory = useOptionalOrganizationDirectory();
+  const overview = directory?.overview.value ?? null;
+  const place = useMemo<SharedPlace>(() => {
+    const anchor = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
+    const accountId = anchor?.accountId ?? "";
+    const inOrganization = context.workspaces.filter(
+      (candidate) => candidate.accountId === accountId,
+    );
+    // A Personal workspace the organization turned off is never opened.
+    const hidden = hiddenPersonalWorkspaceIds(context.managedSelfContext);
+    const personalWorkspace = inOrganization.find(
+      (candidate) => candidate.kind === "personal" && !hidden.has(candidate.id),
+    );
+    return {
+      workspaceId,
+      workspaceName: anchor?.name ?? "this workspace",
+      personal: anchor?.kind === "personal",
+      workspaces:
+        overview?.workspaces ?? inOrganization.filter((candidate) => candidate.kind !== "personal"),
+      accessibleWorkspaceIds: new Set(inOrganization.map((candidate) => candidate.id)),
+      personalWorkspaceId: personalWorkspace?.id ?? null,
+    };
+  }, [context.managedSelfContext, context.workspaces, overview, workspaceId]);
+  return (
+    <LazySharedOverview
+      client={context.client}
+      organizationName={overview?.organization.name ?? fallbackLabel}
+      place={place}
+      canOpenDeveloper={canOpenDeveloper}
+      onOpen={(destination) => openSettingsDestination(navigate, workspaceId, destination)}
     />
   );
 }

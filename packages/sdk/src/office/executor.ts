@@ -1,5 +1,6 @@
 // Runs an agent's Office.js code in this workbook: the body of an async
-// function (context, Excel, console) inside Excel.run.
+// function (context, Excel, console, files) inside Excel.run.
+import type { OfficeRunFile } from "./workbook-file";
 
 export type RunResult =
   | { ok: true; value: unknown; logs: string[]; durationMs: number }
@@ -18,6 +19,15 @@ export type RunResult =
 
 const MAX_LOGS = 200;
 const MAX_LOG_CHARS = 2_000;
+
+/**
+ * Script sources the pane's Content-Security-Policy must allow for
+ * `runOfficeCode`: it compiles the agent's code with the AsyncFunction
+ * constructor, which a policy without `'unsafe-eval'` blocks. The code must
+ * run in the pane's own realm, beside office.js, so it cannot move to a
+ * worker or another document.
+ */
+export const OFFICE_RUN_SCRIPT_SOURCES = ["'unsafe-eval'"] as const;
 
 type AsyncFunctionConstructor = new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as AsyncFunctionConstructor;
@@ -60,6 +70,8 @@ export async function runOfficeCode(
   excelRun: (batch: (context: unknown) => Promise<unknown>) => Promise<unknown>,
   excel: unknown,
   now: () => number = () => performance.now(),
+  /** Chat files the code asked for, as `files` in its scope. */
+  files: readonly OfficeRunFile[] = [],
 ): Promise<RunResult> {
   const logs: string[] = [];
   const log =
@@ -78,8 +90,8 @@ export async function runOfficeCode(
   };
   const started = now();
   try {
-    const body = new AsyncFunction("context", "Excel", "console", STRICT + code);
-    const value = await excelRun((context) => body(context, excel, agentConsole));
+    const body = new AsyncFunction("context", "Excel", "console", "files", STRICT + code);
+    const value = await excelRun((context) => body(context, excel, agentConsole, files));
     return { ok: true, value: jsonSafe(value), logs, durationMs: now() - started };
   } catch (caught) {
     const error = caught as {

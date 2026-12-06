@@ -3,7 +3,10 @@
 //!
 //! Every replica reports its own work: the public API's requests by route
 //! and outcome, with their latency; the hosts' metrics it passed on
-//! ([`crate::hostapi`], `--host-metrics-to`); and whether it leads. Only
+//! ([`crate::hostapi`], `--host-metrics-to`); whether it leads; and what
+//! it counted of each host it holds ([`crate::view::Tally`]): the host's
+//! fresh registrations, each a reboot or its lease lapsing, and
+//! the wakes and placements it refused as full. Only
 //! the replica that leads reports the fleet, so a Prometheus that scrapes
 //! every replica stores each fleet series once: each host as the
 //! replica's view last read it (its state, what it has for sandboxes and
@@ -15,7 +18,7 @@
 //! error codes, hosts the fleet's own names. Nothing names a sandbox or a
 //! team.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,6 +33,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use compute_fleet::{GroupView, HostId, HostState};
 
+use crate::shrink::{Back, ShrinkSeen};
 use crate::view::{Known, View};
 
 /// The text format's content type.
@@ -40,6 +44,11 @@ pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const BOUNDS: [f64; 12] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0, 60.0,
 ];
+
+/// Upper bounds of the renewal gap histogram's buckets, in seconds. Hosts
+/// renew every 3⅓ s, so a gap of 5 s or more is a renewal or more that
+/// went unanswered, and one near the lease's term froze the host's VMs.
+const GAP_BOUNDS: [f64; 9] = [5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 60.0];
 
 /// A response's outcome for [`Metrics`]: the public API's error code, set
 /// by the error's response. A response without one is `ok` when it
@@ -100,6 +109,13 @@ pub struct GroupSeen {
     pub size: u32,
     /// The most hosts it may have.
     pub max: u32,
+    /// How the leader's shrinking of it stands, if it shrinks it.
+    pub shrink: Option<ShrinkSeen>,
+    /// Its registered hosts, by name, whose instance it is deleting or
+    /// abandoning, or no longer lists: on their way out of the group.
+    pub leaving: BTreeSet<String>,
+    /// How often the leader looks at it.
+    pub every: Duration,
 }
 
 #[derive(Debug, Default)]
@@ -109,11 +125,34 @@ struct Latency {
     sum: f64,
 }
 
+/// How long one host's renewal count stood still each time before it
+/// moved again.
+#[derive(Debug, Default)]
+struct Gaps {
+    buckets: [u64; GAP_BOUNDS.len()],
+    count: u64,
+    sum: f64,
+}
+
+impl Gaps {
+    fn observe(&mut self, gap: Duration) {
+        let seconds = gap.as_secs_f64();
+        if let Some(bucket) = GAP_BOUNDS.iter().position(|bound| seconds <= *bound) {
+            self.buckets[bucket] += 1;
+        }
+        self.count += 1;
+        self.sum += seconds;
+    }
+}
+
 /// What only the leader knows, kept while it leads.
 #[derive(Debug, Default)]
 struct Led {
     still: BTreeMap<HostId, Duration>,
+    gaps: BTreeMap<HostId, Gaps>,
     group: Option<GroupSeen>,
+    /// When the leader last looked at the group and saw it.
+    looked: Option<Instant>,
 }
 
 /// A route: its method and template.
@@ -131,6 +170,10 @@ pub struct Metrics {
     given_up: [AtomicU64; 2],
     give_up_failures: AtomicU64,
     group_failures: AtomicU64,
+    /// Whether this replica found the fleet's pointers moved into the
+    /// service, and how many hosts of an earlier release the move waits
+    /// for; `None` until its import first looked, or without an archive.
+    pointers: Mutex<Option<(bool, usize)>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -174,9 +217,20 @@ impl Metrics {
         }
     }
 
-    /// Notes how long each host's renewal count has stood still.
+    /// Notes how long each host's renewal count has stood still. A count
+    /// that stands still for less than it did at the last note moved
+    /// meanwhile, which ends the gap the last note saw.
     pub fn still(&self, still: impl IntoIterator<Item = (HostId, Duration)>) {
-        locked(&self.led).still = still.into_iter().collect();
+        let still: BTreeMap<HostId, Duration> = still.into_iter().collect();
+        let mut led = locked(&self.led);
+        let led = &mut *led;
+        for (host, before) in &led.still {
+            if still.get(host).is_some_and(|now| now < before) {
+                led.gaps.entry(*host).or_default().observe(*before);
+            }
+        }
+        led.gaps.retain(|host, _| still.contains_key(host));
+        led.still = still;
     }
 
     /// Notes a host given up on, and why.
@@ -191,12 +245,25 @@ impl Metrics {
 
     /// Notes how the host group looked when it was last sized.
     pub fn group(&self, seen: GroupSeen) {
-        locked(&self.led).group = Some(seen);
+        let mut led = locked(&self.led);
+        led.group = Some(seen);
+        led.looked = Some(Instant::now());
     }
 
-    /// Notes a sizing of the host group that failed.
+    /// Notes a sizing of the host group that failed. Which hosts are
+    /// leaving the group is then no longer known, so each is reported
+    /// again until a look sees the group.
     pub fn group_failed(&self) {
         self.group_failures.fetch_add(1, Ordering::Relaxed);
+        if let Some(group) = &mut locked(&self.led).group {
+            group.leaving.clear();
+        }
+    }
+
+    /// Notes whether the fleet's pointers are in the service, and how many
+    /// hosts of an earlier release moving them waits for meanwhile.
+    pub fn pointers(&self, imported: bool, waiting: usize) {
+        *locked(&self.pointers) = Some((imported, waiting));
     }
 
     /// The metrics in the text format, with `hosts` as the view has them.
@@ -233,6 +300,29 @@ impl Metrics {
             "1 while this replica leads: it alone reports the compute_fleet_ series.",
         );
         out.sample("compute_control_leader", &[], u64::from(leading));
+        render_tallies(&mut out, hosts);
+        if let Some((imported, waiting)) = *locked(&self.pointers) {
+            out.family(
+                "compute_control_pointers_imported",
+                "gauge",
+                "1 once the fleet's pointers are in the service (ADR 25). Until then hosts of this release neither archive nor restore, while it waits for the hosts of an earlier release in compute_control_pointers_waiting_hosts to stop.",
+            );
+            out.sample(
+                "compute_control_pointers_imported",
+                &[],
+                u64::from(imported),
+            );
+            out.family(
+                "compute_control_pointers_waiting_hosts",
+                "gauge",
+                "Live or draining hosts of an earlier release, which keep their pointers in the object store, that moving the fleet's pointers into the service waits for.",
+            );
+            out.sample(
+                "compute_control_pointers_waiting_hosts",
+                &[],
+                u64::try_from(waiting).unwrap_or(u64::MAX),
+            );
+        }
         out.family(
             "compute_control_hosts_given_up_total",
             "counter",
@@ -324,7 +414,71 @@ fn state_label(state: HostState) -> &'static str {
     }
 }
 
+/// Whether `host` is leaving its group as planned: drained, owning no
+/// sandbox, and its instance being deleted or abandoned, or no longer
+/// listed by the group (`leaving`, from [`leaving_seen`]). Its renewals
+/// stop as its machine shuts down, which says nothing of a host cut off or
+/// stuck, and the leader gives it up as soon as its fence finds the
+/// instance gone ([`GaveUp::Removed`]); one that still owns a sandbox, or
+/// that its group keeps, is reported as any other.
+fn removed_as_planned(host: &Known, leaving: Option<&BTreeSet<String>>) -> bool {
+    host.state == HostState::Draining
+        && host.capacity.sandboxes == 0
+        && leaving.is_some_and(|leaving| leaving.contains(&host.target.name))
+}
+
+/// The least time what the leader last saw leaving the group stands
+/// without a new look.
+const LEAVING_FRESH_FOR: Duration = Duration::from_secs(60);
+
+/// The hosts the leader last saw leaving its group, if its last look saw
+/// the group and is recent: within six of its looks, and at least
+/// [`LEAVING_FRESH_FOR`]. A failed look clears them.
+fn leaving_seen(led: &Led) -> Option<&BTreeSet<String>> {
+    let group = led.group.as_ref()?;
+    let fresh_for = LEAVING_FRESH_FOR.max(group.every.saturating_mul(6));
+    if led.looked?.elapsed() <= fresh_for {
+        Some(&group.leaving)
+    } else {
+        None
+    }
+}
+
 const MIB: u64 = 1 << 20;
+
+/// What this replica counted of each host it holds, which every replica
+/// reports: each sees its own refusals, and reads every registration.
+fn render_tallies(out: &mut Text, hosts: &[Known]) {
+    out.family(
+        "compute_control_host_registrations_total",
+        "counter",
+        "Fresh registrations of a host this replica read while it held the host, each under a new epoch: the host rebooted, or it was given up on (its lease lapsed) and registered once more. An agent restarted in place keeps its registration (compute_fleet_host_agent_restarts counts those).",
+    );
+    for host in hosts {
+        out.sample(
+            "compute_control_host_registrations_total",
+            &[("host_name", &host.target.name)],
+            host.tally.registrations,
+        );
+    }
+    out.family(
+        "compute_control_host_refusals_total",
+        "counter",
+        "Requests from this replica a host refused as full, by host and kind: wake (of a sandbox it holds) or place (a sandbox created on it or given to it to adopt).",
+    );
+    for host in hosts {
+        for (kind, count) in [
+            ("wake", host.tally.refused_wakes),
+            ("place", host.tally.refused_places),
+        ] {
+            out.sample(
+                "compute_control_host_refusals_total",
+                &[("host_name", &host.target.name), ("kind", kind)],
+                count,
+            );
+        }
+    }
+}
 
 /// A gauge's value, written exactly.
 #[derive(Clone, Copy, Debug)]
@@ -342,8 +496,18 @@ fn bytes(mib: u64) -> Num {
 }
 
 /// The gauges each host the service counts on has.
-fn host_gauges() -> [HostGauge; 10] {
+fn host_gauges() -> [HostGauge; 14] {
     [
+        (
+            "compute_fleet_host_epoch",
+            "The registration a host holds: a number that rises each time it registers afresh (after a reboot, or once it was given up on). Its changes count fresh registrations whichever replica leads, across restarts of the service.",
+            |host| Num::Whole(host.target.epoch.0),
+        ),
+        (
+            "compute_fleet_host_agent_restarts",
+            "Times a host's agent started again without being asked to: each later run of its agent it told of that followed its watchdog stopping it, a crash, a stop that hung or losing its machine, counted once, as the fleet's store keeps it. A start after a stop it was asked for (an upgrade, a restart, a planned reboot) is not counted. Its changes count restarts whichever replica leads, across restarts of the service. Hosts of an earlier release tell no runs.",
+            |host| Num::Whole(host.restarts),
+        ),
         (
             "compute_fleet_host_memory_bytes",
             "Memory a host gives sandboxes in all.",
@@ -375,14 +539,24 @@ fn host_gauges() -> [HostGauge; 10] {
             |host| Num::Thousandths(host.capacity.cpu_free_millis),
         ),
         (
+            "compute_fleet_host_vcpus_awake",
+            "Processors the VMs of a host's sandboxes awake or waking have in all, which placement steers by, as it last reported.",
+            |host| Num::Whole(host.capacity.vcpus_awake),
+        ),
+        (
             "compute_fleet_host_disk_bytes",
-            "Disk a host gives sandboxes in all.",
+            "State filesystem size sampled at host-agent startup; restart the agent after a filesystem resize.",
             |host| bytes(host.info.disk_mib),
         ),
         (
-            "compute_fleet_host_disk_free_bytes",
-            "Disk free for sandboxes on a host, as it last reported.",
+            "compute_fleet_host_disk_booking_headroom_bytes",
+            "Unbooked disk headroom after worst-case sandbox growth and reserve, not filesystem free space; placement also counts reclaimable bytes.",
             |host| bytes(host.capacity.disk_free_mib),
+        ),
+        (
+            "compute_fleet_host_disk_reclaimable_bytes",
+            "Disk a host frees for a sandbox without losing anything, idle sandboxes' local copies that object storage holds and templates and cached images nothing uses, which placement counts as free, as it last reported.",
+            |host| bytes(host.capacity.disk_reclaimable_mib),
         ),
         (
             "compute_fleet_host_sandboxes",
@@ -428,11 +602,29 @@ fn render_fleet(out: &mut Text, hosts: &[Known], led: &Led) {
         }
     }
     out.family(
-        "compute_fleet_host_renewal_age_seconds",
+        "compute_fleet_host_disk_available_bytes",
         "gauge",
-        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed.",
+        "Filesystem space available on the host's state volume before bookings and reserve; absent when the host has no reading or predates this metric.",
     );
     for host in &counted {
+        if let Some(available) = host.capacity.disk_available_mib {
+            out.num(
+                "compute_fleet_host_disk_available_bytes",
+                &[("host_name", &host.target.name)],
+                bytes(available),
+            );
+        }
+    }
+    out.family(
+        "compute_fleet_host_renewal_age_seconds",
+        "gauge",
+        "How long a host's renewal count has stood still, as the leader watched it: about how long ago its lease was last renewed. Absent for a drained host owning no sandbox whose instance its group is deleting or abandoning, which stops renewing as planned.",
+    );
+    let leaving = leaving_seen(led);
+    for host in &counted {
+        if removed_as_planned(host, leaving) {
+            continue;
+        }
         if let Some(still) = led.still.get(&host.target.host) {
             out.float(
                 "compute_fleet_host_renewal_age_seconds",
@@ -440,6 +632,42 @@ fn render_fleet(out: &mut Text, hosts: &[Known], led: &Led) {
                 still.as_secs_f64(),
             );
         }
+    }
+    out.family(
+        "compute_fleet_host_renewal_gap_seconds",
+        "histogram",
+        "How long a host's renewal count stood still before it moved again, as the leader watched it. Hosts renew every 3.3 s: longer gaps are renewals that went unanswered, and a gap within the guard's lead of the lease's term froze the host's VMs.",
+    );
+    for host in &counted {
+        let Some(gaps) = led.gaps.get(&host.target.host) else {
+            continue;
+        };
+        let labels = [("host_name", host.target.name.as_str())];
+        let mut cumulative = 0;
+        for (bound, count) in GAP_BOUNDS.iter().zip(gaps.buckets) {
+            cumulative += count;
+            let le = bound.to_string();
+            out.sample(
+                "compute_fleet_host_renewal_gap_seconds_bucket",
+                &[labels[0], ("le", &le)],
+                cumulative,
+            );
+        }
+        out.sample(
+            "compute_fleet_host_renewal_gap_seconds_bucket",
+            &[labels[0], ("le", "+Inf")],
+            gaps.count,
+        );
+        out.float(
+            "compute_fleet_host_renewal_gap_seconds_sum",
+            &labels,
+            gaps.sum,
+        );
+        out.sample(
+            "compute_fleet_host_renewal_gap_seconds_count",
+            &labels,
+            gaps.count,
+        );
     }
     if let Some(group) = &led.group {
         render_group(out, group);
@@ -473,12 +701,90 @@ fn render_group(out: &mut Text, group: &GroupSeen) {
         ),
         (
             "compute_fleet_group_max_size",
-            "The most hosts the group may have (--scale-max).",
+            "The most hosts that take sandboxes the group may have (--scale-max); it may grow past it by one place per draining host it lists.",
             group.max,
         ),
     ] {
         out.family(name, "gauge", help);
         out.sample(name, &[], u64::from(value));
+    }
+    if let Some(shrink) = &group.shrink {
+        render_shrink(out, shrink);
+    }
+}
+
+/// The leader's shrinking of the host group, as it last sized it.
+fn render_shrink(out: &mut Text, shrink: &ShrinkSeen) {
+    let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+    out.family(
+        "compute_fleet_shrink_outgoing",
+        "gauge",
+        "1 for the host the leader is draining to remove it, by host; none while no host is on its way out.",
+    );
+    if let Some(host) = &shrink.outgoing {
+        out.sample("compute_fleet_shrink_outgoing", &[("host", host)], 1);
+    }
+    out.family(
+        "compute_fleet_shrink_draining_seconds",
+        "gauge",
+        "How long the host on its way out has been, since its drain began (whichever leader began it); 0 while none is.",
+    );
+    out.sample(
+        "compute_fleet_shrink_draining_seconds",
+        &[],
+        shrink.draining_for.as_secs(),
+    );
+    if let Some(left) = shrink.left {
+        out.family(
+            "compute_fleet_shrink_sandboxes_left",
+            "gauge",
+            "Sandboxes the host on its way out still owned at its last drain pass.",
+        );
+        out.sample("compute_fleet_shrink_sandboxes_left", &[], count(left));
+    }
+    out.family(
+        "compute_fleet_shrink_skipped_hosts",
+        "gauge",
+        "Hosts the leader will not drain for now, or leaves draining, as their sandboxes did not leave in time.",
+    );
+    out.sample(
+        "compute_fleet_shrink_skipped_hosts",
+        &[],
+        count(shrink.skipped),
+    );
+    out.family(
+        "compute_fleet_shrink_held_back",
+        "gauge",
+        "1 while the leader does not shrink the group because a host of it does not keep an idle sandbox's memory in a hand-off (an earlier release).",
+    );
+    out.sample(
+        "compute_fleet_shrink_held_back",
+        &[],
+        u64::from(shrink.held_back),
+    );
+    out.family(
+        "compute_fleet_shrink_removals_total",
+        "counter",
+        "Deletions of a drained host's instance the leader asked of the group in this leadership, by outcome: ok or failed (asked again).",
+    );
+    for (outcome, value) in [("ok", shrink.removals), ("failed", shrink.removal_failures)] {
+        out.sample(
+            "compute_fleet_shrink_removals_total",
+            &[("outcome", outcome)],
+            value,
+        );
+    }
+    out.family(
+        "compute_fleet_shrink_taken_back_total",
+        "counter",
+        "Hosts on their way out the leader took back in this leadership, by reason: grow (the group would grow) or slow (its sandboxes did not leave in time).",
+    );
+    for why in Back::ALL {
+        out.sample(
+            "compute_fleet_shrink_taken_back_total",
+            &[("reason", why.label())],
+            shrink.taken_back[why as usize],
+        );
     }
 }
 

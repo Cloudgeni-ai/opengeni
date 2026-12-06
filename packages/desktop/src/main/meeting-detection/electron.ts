@@ -5,7 +5,7 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { nativeImage } from "electron";
+import { nativeImage, Notification } from "electron";
 
 import { systemAudioUsable } from "../system-audio";
 import { MeetingPromptCard } from "./card";
@@ -14,6 +14,8 @@ import {
   MeetingDetectionStore,
   ownAppRoot,
   type MeetingDetectionOptions,
+  type MeetingNotice,
+  type ShownPrompt,
 } from "./index";
 import type { MeetingWords } from "./words";
 
@@ -43,6 +45,18 @@ export function meetingDetectionFileLog(dir: string): (message: string, error?: 
   };
 }
 
+/**
+ * A notification in the system's list, or null where the system has none.
+ * Kept until withdrawn, so its click still comes back to the app.
+ */
+export function postMeetingNotice(notice: MeetingNotice): ShownPrompt | null {
+  if (!Notification.isSupported()) return null;
+  const notification = new Notification({ title: notice.title, body: notice.body });
+  notification.on("click", () => notice.click());
+  notification.show();
+  return { close: () => notification.close() };
+}
+
 export interface CreateMeetingDetectionOptions {
   /**
    * The bundled audio helper (named by `systemAudioHelperName()`), the same
@@ -59,6 +73,11 @@ export interface CreateMeetingDetectionOptions {
   iconPath?: string;
   /** The card's words, in the app's language; read each time a card shows. English by default. */
   words?: () => MeetingWords;
+  /**
+   * System notifications beside the card when the meeting seems over, and
+   * when its recording stopped by itself. On by default.
+   */
+  notify?: boolean;
   /** The person chose to record or stop: bring the app's window up, opening it if it is closed. */
   reveal(): void;
   /**
@@ -66,16 +85,33 @@ export interface CreateMeetingDetectionOptions {
    * waits for another page. The newest by default.
    */
   chooseTarget?: MeetingDetectionOptions["chooseTarget"];
+  /**
+   * Reminders before the active account's calendar meetings, with one click
+   * to join and start recording. None by default.
+   */
+  calendar?: MeetingDetectionOptions["calendar"];
+  /** A recording didn't stop when the person chose Stop: show the account whose page records. */
+  revealPage?: MeetingDetectionOptions["revealPage"];
+  /** The account a recording page belongs to, for the stop card; null when there is only one. */
+  describePage?: MeetingDetectionOptions["describePage"];
+  /** A page started or stopped recording. */
+  recordingChanged?: MeetingDetectionOptions["recordingChanged"];
+  /** How long a recording page has to say it stopped. {@link STOP_CONFIRM_MS} by default. */
+  stopConfirmMs?: number;
   log?: (message: string, error?: unknown) => void;
 }
 
 /**
  * Meeting detection for an Electron app. Answer the page with
  * `handleMeetingDetectionIpc`, call `start()` once the app is ready and
- * `stop()` as it quits.
+ * `shutdown()` as it quits.
  */
 export function createMeetingDetection(options: CreateMeetingDetectionOptions): MeetingDetection {
   const file = options.logDir ? meetingDetectionFileLog(options.logDir) : null;
+  const log = (message: string, error?: unknown) => {
+    file?.(message, error);
+    options.log?.(message, error);
+  };
   let icon: string | null | undefined;
   const iconPath = options.iconPath;
   return new MeetingDetection({
@@ -88,8 +124,11 @@ export function createMeetingDetection(options: CreateMeetingDetectionOptions): 
       platform: process.platform,
     },
     store: new MeetingDetectionStore(options.dataDir),
+    ...(options.notify === false ? {} : { notify: postMeetingNotice }),
+    ...(options.words ? { words: options.words } : {}),
     view: new MeetingPromptCard({
       platform: process.platform,
+      log,
       ...(options.words ? { words: options.words } : {}),
       icon: () => {
         if (icon === undefined) {
@@ -101,9 +140,11 @@ export function createMeetingDetection(options: CreateMeetingDetectionOptions): 
     }),
     reveal: options.reveal,
     ...(options.chooseTarget ? { chooseTarget: options.chooseTarget } : {}),
-    log: (message, error) => {
-      file?.(message, error);
-      options.log?.(message, error);
-    },
+    ...(options.calendar ? { calendar: options.calendar } : {}),
+    ...(options.revealPage ? { revealPage: options.revealPage } : {}),
+    ...(options.describePage ? { describePage: options.describePage } : {}),
+    ...(options.recordingChanged ? { recordingChanged: options.recordingChanged } : {}),
+    ...(options.stopConfirmMs !== undefined ? { stopConfirmMs: options.stopConfirmMs } : {}),
+    log,
   });
 }

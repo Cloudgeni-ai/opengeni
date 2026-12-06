@@ -9,24 +9,22 @@ import { loadSiteSnapshot } from "../../sites";
 import { SiteConversations } from "../components/artifacts/site-conversations";
 import { SiteData } from "../components/artifacts/site-data";
 import { SitePublishButton, sitePublicationHeader } from "../components/artifacts/site-publishing";
-import {
-  SiteSettings,
-  hasSiteSettings,
-  useSiteManagement,
-} from "../components/artifacts/site-settings";
-import { Link, useNavigate, useSearch } from "../lib/navigation";
+import { SiteSettings, useSiteManagement } from "../components/artifacts/site-settings";
+import { Link, useNavigate, usePage, useRouterState, useSearch } from "../lib/navigation";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  LinkIcon,
   PanelsTopLeftIcon,
   PlusIcon,
   RotateCcwIcon,
   SparklesIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { toast } from "../lib/toast";
 
 import { ArtifactLibrary } from "../components/artifacts/artifact-library";
+import { useCopyArtifactLink } from "../components/artifacts/copy-artifact-link";
 import {
   ARTIFACT_DETAIL_FRAME,
   ArtifactKindTile,
@@ -34,10 +32,16 @@ import {
 } from "../components/artifacts/artifact-page-chrome";
 import { artifactKinds, type ArtifactKind } from "../lib/artifact-catalog";
 import { invalidateArtifactCatalog, useArtifactCatalog } from "../lib/use-artifact-catalog";
+import { listSearchKey, useListSearch } from "../lib/list-search";
 import { useArtifactCatalogMutationInvalidation } from "../lib/use-artifact-catalog-mutation-invalidation";
 import { Button } from "../../ui/button";
 import { ContentPage } from "../../ui/content-layout";
-import { DetailPage, DetailPageBody, DetailPageHeader } from "../../ui/detail-page";
+import {
+  DetailPage,
+  DetailPageBody,
+  DetailPageHeader,
+  type DetailBackLink,
+} from "../../ui/detail-page";
 import { DetailSection } from "../../ui/detail-sheet";
 import { LineTabs, LineTabsContent, LineTabsList, LineTabsTrigger } from "../../ui/line-tabs";
 import { ListRow, RowList } from "../../ui/list-row";
@@ -55,6 +59,7 @@ import { readyNewChat } from "../lib/ready-new-chat";
 import { userErrorText } from "../../ui/api-error";
 import { newArtifactPrompt } from "../lib/site-edit-prompt";
 import { hasWorkspacePermission, lacksWorkspacePermission } from "../lib/permissions";
+import { useSimplifiedInterface } from "../lib/simplified-interface";
 import {
   artifactLibraryFilters,
   artifactLibraryPositionKey,
@@ -64,7 +69,8 @@ import {
 } from "../lib/artifact-library-navigation";
 import type { ArtifactCatalogFilters } from "../lib/artifact-catalog";
 import type { ArtifactReturnSearch, SiteDetailTab } from "../lib/routes";
-import { errorMessage } from "@opengeni/contracts/values";
+
+const ARTIFACTS_LIST_PARAMS = ["q", "kind", "sort", "status"] as const;
 
 // The Site view opens the same publish form through this route's code,
 // loaded when needed, so the form stays with the Site's Settings tab.
@@ -86,7 +92,7 @@ function SiteLoadError({
   onRetry: () => void;
 }) {
   if (accessDenied)
-    return <Notice title="You can't open this Site">{ARTIFACT_ACCESS_REQUIRED}</Notice>;
+    return <Notice title="You can't open this app">{ARTIFACT_ACCESS_REQUIRED}</Notice>;
   const view = artifactLoadErrorView(t, error, "site");
   return (
     <Notice
@@ -134,11 +140,34 @@ export function ArtifactsRoute({
         fromSession={fromSession}
       />
     </ArtifactSessionPage>
+  ) : search.kind === "site" ? (
+    // Apps have their own page now; links to the old Apps tab land there.
+    <RedirectToApps workspaceId={workspaceId} search={search} />
   ) : (
     <ArtifactSessionPage workspaceId={workspaceId} fromSession={fromSession}>
       <ArtifactListRoute key={workspaceId} workspaceId={workspaceId} fromSession={fromSession} />
     </ArtifactSessionPage>
   );
+}
+
+function RedirectToApps({
+  workspaceId,
+  search,
+}: {
+  workspaceId: string;
+  search: ArtifactReturnSearch;
+}) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    const { kind: _kind, browse: _browse, view: _view, tab: _tab, ...rest } = search;
+    void navigate({
+      to: "/workspaces/$workspaceId/apps",
+      params: { workspaceId },
+      search: Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
+      replace: true,
+    });
+  }, [navigate, search, workspaceId]);
+  return null;
 }
 
 function ArtifactListRoute({
@@ -149,9 +178,13 @@ function ArtifactListRoute({
   fromSession?: string | undefined;
 }) {
   const context = useAppContext();
+  const { productName } = useSimplifiedInterface();
   const navigate = useNavigate();
   const search = useSearch({ strict: false });
   const filters = artifactLibraryFilters(search);
+  // The list's address is already its search; remembering it lets an
+  // artifact opened another way (the sidebar, a chat) go back to it.
+  useListSearch(listSearchKey("artifacts", workspaceId), ARTIFACTS_LIST_PARAMS);
   const setFilters = (next: ArtifactCatalogFilters) => {
     void navigate({
       to: "/workspaces/$workspaceId/artifacts",
@@ -242,15 +275,17 @@ function ArtifactListRoute({
         <PageHeader
           icon={<PanelsTopLeftIcon />}
           title="Artifacts"
-          description="Sites, images, documents and files made with Opengeni"
+          description={`Images, documents and files made with ${productName}`}
           actions={empty && filters.kind === "all" ? null : newArtifact}
           tabs={
             <LineTabsList aria-label="Artifact types">
-              {artifactKinds.map(([kind, label]) => (
-                <LineTabsTrigger key={kind} value={kind}>
-                  {label}
-                </LineTabsTrigger>
-              ))}
+              {artifactKinds
+                .filter(([kind]) => kind !== "site")
+                .map(([kind, label]) => (
+                  <LineTabsTrigger key={kind} value={kind}>
+                    {label}
+                  </LineTabsTrigger>
+                ))}
             </LineTabsList>
           }
         />
@@ -268,6 +303,10 @@ function ArtifactListRoute({
             nextCursor={catalog.nextCursor}
             onLoadMore={catalog.loadMore}
             emptyAction={newArtifact}
+            empty={{
+              title: "No artifacts yet",
+              description: `Images, documents, spreadsheets and presentations ${productName} makes show up here.`,
+            }}
             onEmptyChange={setEmpty}
             artifactKindsHidden={artifactKindsHidden}
             onPin={
@@ -276,6 +315,16 @@ function ArtifactListRoute({
                     await context.client.updateArtifactPin(workspaceId, item.kind, item.id, pinned);
                     invalidateAfterMutation();
                     await catalog.refresh();
+                  }
+                : undefined
+            }
+            onArchive={
+              canPin
+                ? async (item) => {
+                    await context.client.archiveEditableArtifact(workspaceId, item.id);
+                    invalidateAfterMutation();
+                    // The delete already succeeded; a failed refresh must not report it failed.
+                    void catalog.refresh().catch(() => undefined);
                   }
                 : undefined
             }
@@ -376,7 +425,7 @@ function EmbeddedSiteSettings({
             <Skeleton className="h-5 w-40" />
             <Skeleton className="h-48 w-full rounded-lg" />
             <span className="sr-only" role="status">
-              Loading Site settings
+              Loading app settings
             </span>
           </div>
         ) : (
@@ -422,7 +471,7 @@ function EmbeddedSiteDetail({
             onFullScreenChange: controls.onFullScreenChange,
           }
         : {})}
-      archivedMessage="This Site is archived. Restore it from its settings."
+      archivedMessage="This app is archived. Restore it from its settings."
     />
   );
 }
@@ -450,14 +499,14 @@ function OpenSiteView({ workspaceId, artifactId }: { workspaceId: string; artifa
   const navigate = useNavigate();
   useEffect(() => {
     void navigate({
-      to: "/workspaces/$workspaceId/sites/$siteId",
-      params: { workspaceId, siteId: artifactId },
+      to: "/workspaces/$workspaceId/apps/$appId/$",
+      params: { workspaceId, appId: artifactId, _splat: "" },
       replace: true,
     });
   }, [artifactId, navigate, workspaceId]);
   return (
     <span className="sr-only" role="status">
-      Opening Site
+      Opening app
     </span>
   );
 }
@@ -478,18 +527,55 @@ function ArtifactDetailPage({
     "artifacts:publish",
   );
   const navigate = useNavigate();
-  const back = useArtifactsBackLink(workspaceId, fromSession);
+  // An app's details go back to Apps, with the list's search and sort.
+  const listSearch = useSearch({ strict: false }) as ArtifactReturnSearch;
+  const artifactsBack = useArtifactsBackLink(workspaceId, fromSession, {
+    ...listSearch,
+    kind: "site",
+  });
+  // Opened from the app's own view (its "…" Settings): Back returns to the
+  // app as it was, through the browser's history, which the tabs replace.
+  const fromSite = useRouterState({
+    select: (state) => state.location.state.artifactDetailFromSite === artifactId,
+  });
+  // A host that opens pages beside the chat has no history to go back through.
+  const opensBeside = usePage().opensBeside;
+  const backToSite = fromSite && !opensBeside;
+  const back: DetailBackLink = backToSite
+    ? {
+        // Named after the app once it has loaded (below).
+        label: "Back",
+        href: `/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(artifactId)}`,
+        onClick: (event?: MouseEvent) => {
+          if (
+            event &&
+            (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+          )
+            return;
+          event?.preventDefault();
+          window.history.back();
+        },
+      }
+    : artifactsBack;
+  const copyLink = useCopyArtifactLink(workspaceId);
   const search = useSearch({ strict: false }) as ArtifactReturnSearch;
   // The tab is in the address, so Settings (from the workbench or the old
   // Publish link) and the other tabs can be linked to and survive a reload.
   // The Site itself is the Site view, with its chat beside it.
   const tab: SiteDetailTab = search.view === "publish" ? "settings" : (search.tab ?? "versions");
+  // A new conversation opens in the Site view, with its chat; the app
+  // itself opens on its own page.
   const openSiteView = (startNew = false) =>
-    void navigate({
-      to: "/workspaces/$workspaceId/sites/$siteId",
-      params: { workspaceId, siteId: artifactId },
-      ...(startNew ? { search: { new: true } } : {}),
-    });
+    startNew
+      ? void navigate({
+          to: "/workspaces/$workspaceId/sites/$siteId",
+          params: { workspaceId, siteId: artifactId },
+          search: { new: true },
+        })
+      : void navigate({
+          to: "/workspaces/$workspaceId/apps/$appId/$",
+          params: { workspaceId, appId: artifactId, _splat: "" },
+        });
   const setTab = (next: SiteTab) =>
     next === "site"
       ? openSiteView()
@@ -498,6 +584,8 @@ function ArtifactDetailPage({
           params: { workspaceId, artifactId },
           search: { ...search, view: undefined, tab: next },
           replace: true,
+          // Keeps where the page was opened from, for its Back.
+          state: true,
           resetScroll: false,
         });
   const [detail, setDetail] = useState<WorkspaceArtifactDetailResponse | null>(null);
@@ -563,7 +651,7 @@ function ArtifactDetailPage({
       await load();
     } catch (nextError) {
       toast.error("Couldn't restore version", {
-        description: errorMessage(nextError),
+        description: userErrorText(nextError),
       });
     } finally {
       setBusyVersion(null);
@@ -607,7 +695,7 @@ function ArtifactDetailPage({
           </div>
           <Skeleton className="mt-8 h-96 w-full rounded-[14px]" />
           <span className="sr-only" role="status">
-            Loading Site
+            Loading app
           </span>
         </DetailPage>
       </ContentPage>
@@ -617,12 +705,12 @@ function ArtifactDetailPage({
   const artifact = detail.artifact;
   const toolCount = content?.requestedTools.length ?? 0;
   const publicationHeader = sitePublicationHeader(publication.load);
-  const showSettings = hasSiteSettings(management);
-  const shownTab: SiteTab =
-    (tab === "settings" && !showSettings) || (tab === "data" && !manageData) ? "versions" : tab;
+  // Everyone who can open the app has Settings: its workspace access and
+  // their own allowed actions.
+  const shownTab: SiteTab = tab === "data" && !manageData ? "versions" : tab;
   return (
     <ContentPage width="standard" className={ARTIFACT_DETAIL_FRAME}>
-      <DetailPage back={back}>
+      <DetailPage back={backToSite ? { ...back, label: artifact.title } : back}>
         <LineTabs
           value={shownTab}
           onValueChange={(value) => setTab(value as SiteTab)}
@@ -651,47 +739,56 @@ function ArtifactDetailPage({
               <RelativeTime key="updated" date={artifact.updatedAt} prefix="Updated" inSentence />,
             ]}
             actions={
-              canPublish ? (
-                <>
-                  {audience.shareButton}
-                  {manageData && !archived ? (
-                    <SitePublishButton load={publication.load} onOpen={() => setTab("settings")} />
-                  ) : null}
-                  {archived ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => void setSiteStatus("active")}
-                      disabled={statusBusy}
-                      className="rounded-[10px] pointer-coarse:h-11"
-                    >
-                      <ArchiveRestoreIcon aria-hidden="true" />
-                      {statusBusy ? "Restoring…" : "Restore Site"}
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={startEditSession}
-                      disabled={context.busy}
-                      className="rounded-[10px] pointer-coarse:h-11"
-                    >
-                      <SparklesIcon aria-hidden="true" />
-                      Edit with Opengeni
-                    </Button>
-                  )}
-                </>
-              ) : null
+              <>
+                {canPublish ? audience.shareButton : null}
+                <RowButton onClick={() => void copyLink({ kind: "site", id: artifactId })}>
+                  <LinkIcon aria-hidden="true" />
+                  Copy link
+                </RowButton>
+                {canPublish ? (
+                  <>
+                    {manageData && !archived ? (
+                      <SitePublishButton
+                        load={publication.load}
+                        onOpen={() => setTab("settings")}
+                      />
+                    ) : null}
+                    {archived ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => void setSiteStatus("active")}
+                        disabled={statusBusy}
+                        className="rounded-[10px] pointer-coarse:h-11"
+                      >
+                        <ArchiveRestoreIcon aria-hidden="true" />
+                        {statusBusy ? "Restoring…" : "Restore app"}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={startEditSession}
+                        disabled={context.busy}
+                        className="rounded-[10px] pointer-coarse:h-11"
+                      >
+                        <SparklesIcon aria-hidden="true" />
+                        Edit with Opengeni
+                      </Button>
+                    )}
+                  </>
+                ) : null}
+              </>
             }
             tabs={
-              <LineTabsList aria-label="Site">
-                <LineTabsTrigger value="site">Site</LineTabsTrigger>
+              <LineTabsList aria-label="App">
+                <LineTabsTrigger value="site">App</LineTabsTrigger>
                 <LineTabsTrigger value="versions" count={detail.versions.length}>
                   Versions
                 </LineTabsTrigger>
                 <LineTabsTrigger value="conversations">Conversations</LineTabsTrigger>
                 {manageData ? <LineTabsTrigger value="data">Data</LineTabsTrigger> : null}
-                {showSettings ? <LineTabsTrigger value="settings">Settings</LineTabsTrigger> : null}
+                <LineTabsTrigger value="settings">Settings</LineTabsTrigger>
               </LineTabsList>
             }
           />
@@ -701,7 +798,7 @@ function ArtifactDetailPage({
                 <p className="text-sm leading-5 text-fg-muted">{artifact.description}</p>
               ) : null}
               {archived ? (
-                <Notice icon={<ArchiveIcon className="size-4" />} title="This Site is archived">
+                <Notice icon={<ArchiveIcon className="size-4" />} title="This app is archived">
                   It's unpublished. Its source and versions are kept: restore it to edit it or bring
                   back an earlier version.
                 </Notice>
@@ -780,11 +877,9 @@ function ArtifactDetailPage({
               />
             </LineTabsContent>
           ) : null}
-          {showSettings ? (
-            <LineTabsContent value="settings" className="pt-6">
-              <SiteSettings workspaceId={workspaceId} artifact={artifact} management={management} />
-            </LineTabsContent>
-          ) : null}
+          <LineTabsContent value="settings" className="pt-6">
+            <SiteSettings workspaceId={workspaceId} artifact={artifact} management={management} />
+          </LineTabsContent>
         </LineTabs>
       </DetailPage>
       {audience.dialog}

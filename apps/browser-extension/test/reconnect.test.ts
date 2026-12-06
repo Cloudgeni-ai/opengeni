@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 
-const build = await Bun.build({
-  entrypoints: [resolve(import.meta.dir, "../src/service-worker.ts")],
-  target: "browser",
-  format: "iife",
-});
-if (!build.success) throw new Error("Could not build extension worker");
-const worker = await build.outputs[0]!.text();
+async function compileWorker(branded: boolean) {
+  const build = await Bun.build({
+    entrypoints: [resolve(import.meta.dir, "../src/service-worker.ts")],
+    target: "browser",
+    format: "iife",
+    define: { __EXTENSION_BRANDED__: String(branded) },
+  });
+  if (!build.success) throw new Error("Could not build extension worker");
+  return build.outputs[0]!.text();
+}
+const worker = await compileWorker(false);
+const extensionId = "dddddddddddddddddddddddddddddddd";
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
@@ -22,15 +27,17 @@ function event() {
     },
   };
 }
-function harness() {
+function harness(workerSource = worker) {
   const timers = new Map<number, { fn: () => void; delay: number }>();
   let timerId = 0;
   const ports: any[] = [];
   const onMessage = event();
   const storage: Record<string, unknown> = {};
   let reloads = 0;
+  let updateChecks = 0;
   const chrome = {
     runtime: {
+      id: extensionId,
       getManifest: () => ({ version: "0.1.0" }),
       onMessage,
       getPlatformInfo: async () => ({ os: "mac", arch: "arm64" }),
@@ -40,9 +47,14 @@ function harness() {
       reload: () => {
         reloads += 1;
       },
+      requestUpdateCheck: async () => {
+        updateChecks += 1;
+        return { status: "no_update" };
+      },
       lastError: undefined,
-      connectNative: () => {
+      connectNative: (hostName: string) => {
         const port = {
+          hostName,
           onMessage: event(),
           onDisconnect: event(),
           messages: [] as any[],
@@ -107,7 +119,7 @@ function harness() {
     pinned: false,
     incognito: false,
   });
-  new Function("chrome", "navigator", "setTimeout", "clearTimeout", worker)(
+  new Function("chrome", "navigator", "setTimeout", "clearTimeout", workerSource)(
     chrome,
     { userAgent: "Chrome/153.0.0.0" },
     (fn: () => void, delay: number) => {
@@ -121,6 +133,7 @@ function harness() {
     chrome,
     ports,
     reloads: () => reloads,
+    updateChecks: () => updateChecks,
     status() {
       let result: any;
       onMessage.emit({ type: "status" }, {}, (r: unknown) => {
@@ -166,6 +179,24 @@ async function readyPort(h: ReturnType<typeof harness>) {
 }
 
 describe("extension updates", () => {
+  test("an extension-update refusal starts Chrome's update check and keeps the useful diagnosis", async () => {
+    const h = harness();
+    await flush();
+    const port = h.ports[0];
+    expect(port.messages[0].device.capabilities.paymentFieldPrivacy).toBe(true);
+    port.onMessage.emit({
+      type: "unavailable",
+      protocolVersion: 1,
+      reason: "extension_outdated",
+      agentVersion: "1.0.0",
+      detail: "browser extension update is required for protected page reads",
+    });
+    await flush();
+    expect(h.updateChecks()).toBe(1);
+    expect(port.disconnected).toBe(true);
+    expect(h.status().title).toBe("Update this extension");
+    expect(h.status().detail).toContain("Chrome is updating it now");
+  });
   test("a downloaded update is applied at once when no agent is driving a tab", async () => {
     const h = harness();
     await readyPort(h);
@@ -189,6 +220,13 @@ describe("extension updates", () => {
 });
 
 describe("native bridge reconnection", () => {
+  test("the standard and branded workers request different native host registrations", async () => {
+    const standard = harness();
+    const branded = harness(await compileWorker(true));
+    await flush();
+    expect(standard.ports[0]?.hostName).toBe("ai.opengeni.browser");
+    expect(branded.ports[0]?.hostName).toBe(`ai.opengeni.browser.${extensionId}`);
+  });
   test("a wake-up alarm reconnects a worker whose connection dropped", async () => {
     const h = harness();
     await flush();

@@ -83,6 +83,12 @@ export const SANDBOX_REQUIRED_ENV: Record<SandboxBackend, SandboxEnvBackendSpec>
       "OPENGENI_MODAL_IDLE_TIMEOUT_SECONDS",
       "OPENGENI_MODAL_SANDBOX_CPU",
       "OPENGENI_MODAL_SANDBOX_MEMORY_MIB",
+      "OPENGENI_MODAL_SANDBOX_CPU_LIMIT",
+      "OPENGENI_MODAL_SANDBOX_MEMORY_LIMIT_MIB",
+      "OPENGENI_MODAL_UNPAID_SANDBOX_CPU_LIMIT",
+      "OPENGENI_MODAL_UNPAID_SANDBOX_MEMORY_LIMIT_MIB",
+      "OPENGENI_MODAL_UNPAID_OUTBOUND_CIDR_ALLOWLIST",
+      "OPENGENI_MODAL_UNPAID_OUTBOUND_DOMAIN_ALLOWLIST",
       "OPENGENI_MODAL_REGIONS",
       "OPENGENI_MODAL_WORKSPACE_PERSISTENCE",
       "OPENGENI_SANDBOX_ROTATION_BATCH_SIZE",
@@ -157,6 +163,7 @@ export const SANDBOX_REQUIRED_ENV: Record<SandboxBackend, SandboxEnvBackendSpec>
       "OPENGENI_COMPUTE_MEMORY_MIB",
       "OPENGENI_COMPUTE_MEMORY_REQUEST_MIB",
       "OPENGENI_COMPUTE_CPU_REQUEST_MILLIS",
+      "OPENGENI_COMPUTE_DISK_MIB",
       "OPENGENI_COMPUTE_LINK_URL",
       "OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS",
     ],
@@ -191,12 +198,14 @@ export const SANDBOX_SURFACING_PASSTHROUGH_ENV: readonly string[] = [
 export const SANDBOX_LIFECYCLE_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SANDBOX_IDLE_GRACE_MS",
   "OPENGENI_SANDBOX_IDLE_COMMAND_CONTAINMENT_MS",
+  "OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS",
   "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS",
   "OPENGENI_SANDBOX_LEASE_TTL_MS",
   "OPENGENI_SANDBOX_LEASE_WARMING_TTL_MS",
   "OPENGENI_SANDBOX_SNAPSHOT_INTERVAL_MS",
   "OPENGENI_SANDBOX_SNAPSHOT_TIMEOUT_MS",
   "OPENGENI_SANDBOX_DRAIN_SNAPSHOT_TIMEOUT_MS",
+  "OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS",
   "OPENGENI_SANDBOX_VIEWER_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_INTERACTION_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_WARMING_TIMEOUT_MS",
@@ -257,17 +266,6 @@ export const SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED",
 ];
 
-/** Independent advisory-work rollout switches. These are optional valueEnv
- * passthroughs: config defaults keep read/mutation/human stages on and
- * automatic nudges off, while an operator can stop any stage without removing
- * durable evidence or rolling back migrations. */
-export const WORK_DISCOVERY_PASSTHROUGH_ENV: readonly string[] = [
-  "OPENGENI_WORK_DISCOVERY_ENABLED",
-  "OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED",
-  "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED",
-  "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED",
-];
-
 /** Optional remote-browser authorities and launch policy. These remain API
  * runtime secrets/settings; browserd receives only a per-session private
  * transport envelope over its placement-local control channel. */
@@ -287,7 +285,9 @@ export const JEV_CODE_SEARCH_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_DECISION_MODEL_ID",
   "OPENGENI_DECISION_MODEL_API_KEY",
   "OPENGENI_DECISION_MODEL_BASE_URL",
+  "OPENGENI_DECISION_MODEL_ENDPOINT",
   "OPENGENI_DECISION_MODEL_AUTH",
+  "OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD",
   "OPENGENI_JEV_API_KEY",
   "OPENGENI_JEV_BASE_URL",
   "OPENGENI_JEV_MODEL",
@@ -334,6 +334,44 @@ export const WEB_SEARCH_PROVIDER_PASSTHROUGH_ENV: readonly string[] = [
 export const CREDIT_MARGIN_BPS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE",
 ];
+
+/** Optional switch for credit billing of provider-hosted tools (default on). */
+export const PAID_HOSTED_TOOLS_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING",
+];
+
+/** Operator opt-in for API-origin use of connected subscriptions (default off). */
+export const API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED",
+];
+
+/** Amazon Bedrock (docs/amazon-bedrock.md). None is a secret: AWS credentials
+ * come from the pod's identity (IRSA, EKS Pod Identity), never from this env. */
+export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_BEDROCK_REGION",
+  "OPENGENI_BEDROCK_ENDPOINT_URL",
+  "OPENGENI_BEDROCK_MODELS",
+  "OPENGENI_BEDROCK_MODEL_DISCOVERY",
+  "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
+];
+
+/** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
+function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
+  if (env.OPENGENI_OPENAI_API_KEY || !env.OPENGENI_BEDROCK_REGION) return true;
+  // Unset, the allowed list is the built-in OpenAI models.
+  if (!env.OPENGENI_OPENAI_ALLOWED_MODELS) return true;
+  // A Bedrock-only deployment: its default and every allowed model are on Bedrock.
+  const models = [
+    env.OPENGENI_OPENAI_MODEL ?? "",
+    ...(env.OPENGENI_OPENAI_ALLOWED_MODELS ?? "").split(","),
+  ]
+    .map((model) => model.trim())
+    .filter(Boolean);
+  return !(
+    (env.OPENGENI_OPENAI_MODEL ?? "").startsWith("bedrock/") &&
+    models.every((model) => model.startsWith("bedrock/"))
+  );
+}
 
 /** Public workspace MCP OAuth rollout settings. The enable switch is
  * deployment-sensitive because OAuth needs a canonical managed/local human
@@ -1577,7 +1615,7 @@ export function requiredRuntimeEnvVars(
       vars.push("OPENGENI_AZURE_OPENAI_API_VERSION");
     }
   } else {
-    vars.push("OPENGENI_OPENAI_API_KEY");
+    if (openAiKeyRequired(env)) vars.push("OPENGENI_OPENAI_API_KEY");
   }
   if (env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY) {
     vars.push("OPENGENI_VERCEL_AI_GATEWAY_API_KEY");
@@ -1591,6 +1629,7 @@ export function requiredRuntimeEnvVars(
     "OPENGENI_CREDITS_DEFAULT_REASONING_EFFORT",
     "OPENGENI_OPENROUTER_API_KEY",
     "OPENGENI_OPPER_API_KEY",
+    "OPENGENI_SKILL_IMPORT_GITHUB_TOKEN",
   ] as const) {
     if (env[key]) vars.push(key);
   }
@@ -1663,12 +1702,20 @@ export function requiredRuntimeEnvVars(
         "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID",
         "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET",
       );
+      if (env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED !== undefined) {
+        vars.push("OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED");
+      }
+      if (env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES !== undefined) {
+        vars.push("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES");
+      }
     }
     for (const key of [
       "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID",
       "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
+      ...MANAGED_AUTH_APPLE_ENV,
+      ...MANAGED_AUTH_MICROSOFT_ENV,
     ] as const) {
       if (env[key]) vars.push(key);
     }
@@ -1958,14 +2005,18 @@ function helmApplicationDrainCommands(input: {
   env: Record<string, string | undefined>;
 }): string[] {
   const wait = helmApplicationDrainWaitCommand(input.namespace, input.release);
-  const needsBootstrapRevision =
-    input.contract.database.mode === "inCluster" ||
-    input.contract.temporal.mode === "inCluster" ||
-    input.contract.nats.mode === "inCluster" ||
-    input.contract.objectStorage.mode === "inCluster";
-  if (!needsBootstrapRevision) return [];
+  // Every first install gets a revision without the application. The schema
+  // Job is post-install (it needs the chart's ServiceAccount and, with
+  // in-cluster dependencies, a running Postgres), so a first `helm install
+  // --wait` of the full application waits for API/workers that cannot become
+  // ready before that Job runs. The second command is then an upgrade whose
+  // pre-upgrade Job migrates before the application starts. Later deploys skip
+  // this: the release already exists. Only a successful, empty release listing
+  // proves that; `helm status` also fails on timeouts and expired credentials,
+  // and draining a live release on such an error would be an outage. A failed
+  // listing stops the plan instead.
   return [
-    `if ! helm status ${input.release} --namespace ${input.namespace} >/dev/null 2>&1; then ${input.drainUpgradeCommand} && ${wait}; fi`,
+    `existing_release="$(helm list --namespace ${input.namespace} --all --short --filter '^${input.release}$')" && if [ -z "$existing_release" ]; then ${input.drainUpgradeCommand} && ${wait}; fi`,
   ];
 }
 
@@ -1985,9 +2036,16 @@ function deployCommands(
     const release = contract.runtime.releaseName;
     const values = helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml";
     const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
-    const sandboxSecretArgs = opensandbox
-      ? ' --from-literal=OPENGENI_OPENSANDBOX_API_KEY="$OPENGENI_OPENSANDBOX_API_KEY" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="$OPENGENI_OPENSANDBOX_IMAGE"'
-      : "";
+    // kubectl refuses to mix --from-env-file with --from-file or
+    // --from-literal, so the generated kustomization builds the Secrets and
+    // OpenSandbox's keys are merged into the runtime Secret afterwards
+    // (kubectl encodes them, so any character in a value is safe); an unset
+    // variable stops the command instead of saving an empty key.
+    const sandboxSecretCommands = opensandbox
+      ? [
+          `kubectl -n ${namespace} create secret generic opengeni-runtime --from-literal=OPENGENI_OPENSANDBOX_API_KEY="\${OPENGENI_OPENSANDBOX_API_KEY:?}" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="\${OPENGENI_OPENSANDBOX_IMAGE:?}" --dry-run=client -o yaml | kubectl -n ${namespace} patch secret opengeni-runtime --type merge --patch-file /dev/stdin`,
+        ]
+      : [];
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
@@ -1997,10 +2055,8 @@ function deployCommands(
     return [
       `kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
       "bun run deployment:single-node-secrets -- --out-dir .agent/generated/single-node/secrets",
-      `kubectl -n ${namespace} create secret generic opengeni-postgres --from-env-file=.agent/generated/single-node/secrets/postgres.env --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-garage --from-env-file=.agent/generated/single-node/secrets/garage.env --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-runtime --from-env-file=.agent/generated/single-node/secrets/runtime.env${sandboxSecretArgs} --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-migrations --from-env-file=.agent/generated/single-node/secrets/migrations.env --dry-run=client -o yaml | kubectl apply -f -`,
+      `kubectl -n ${namespace} apply -k .agent/generated/single-node/secrets`,
+      ...sandboxSecretCommands,
       ...platformDependencies.flatMap((dependency) => dependency.installCommands),
       ...helmApplicationDrainCommands({
         contract,
@@ -2567,6 +2623,8 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_LEGAL_PRIVACY_POLICY_URL", env.OPENGENI_LEGAL_PRIVACY_POLICY_URL),
     valueEnv("OPENGENI_LEGAL_TERMS_OF_SERVICE_URL", env.OPENGENI_LEGAL_TERMS_OF_SERVICE_URL),
     valueEnv("OPENGENI_SUPPORT_EMAIL", env.OPENGENI_SUPPORT_EMAIL),
+    valueEnv("OPENGENI_DATA_HOSTING_LOCATION", env.OPENGENI_DATA_HOSTING_LOCATION),
+    valueEnv("OPENGENI_LEGAL_SUBPROCESSORS_URL", env.OPENGENI_LEGAL_SUBPROCESSORS_URL),
     valueEnv("OPENGENI_INTEGRATIONS_ENABLED", env.OPENGENI_INTEGRATIONS_ENABLED),
     valueEnv("OPENGENI_INTEGRATIONS_STATE_SECRET", env.OPENGENI_INTEGRATIONS_STATE_SECRET),
     valueEnv("OPENGENI_MCP_OAUTH_ENABLED", env.OPENGENI_MCP_OAUTH_ENABLED),
@@ -2585,9 +2643,22 @@ function runtimeEnvValues(
       "OPENGENI_MICROSOFT_TEAMS_ALLOWED_WORKSPACE_IDS",
       env.OPENGENI_MICROSOFT_TEAMS_ALLOWED_WORKSPACE_IDS,
     ),
+    valueEnv("OPENGENI_MICROSOFT_DYNAMICS_CLIENT_ID", env.OPENGENI_MICROSOFT_DYNAMICS_CLIENT_ID),
+    valueEnv(
+      "OPENGENI_MICROSOFT_DYNAMICS_CLIENT_SECRET",
+      env.OPENGENI_MICROSOFT_DYNAMICS_CLIENT_SECRET,
+    ),
     valueEnv("OPENGENI_TEAMS_BOT_ENABLED", env.OPENGENI_TEAMS_BOT_ENABLED ?? "false"),
     valueEnv("OPENGENI_TEAMS_BOT_ALLOWED_TENANT_IDS", env.OPENGENI_TEAMS_BOT_ALLOWED_TENANT_IDS),
     valueEnv("OPENGENI_TEAMS_BOT_SETUP_ADMIN_IDS", env.OPENGENI_TEAMS_BOT_SETUP_ADMIN_IDS),
+    valueEnv(
+      "OPENGENI_TEAMS_BOT_SELF_SERVE_SETUP_ENABLED",
+      env.OPENGENI_TEAMS_BOT_SELF_SERVE_SETUP_ENABLED ?? "false",
+    ),
+    valueEnv(
+      "OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED",
+      env.OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED ?? "false",
+    ),
     valueEnv("OPENGENI_TEAMS_BOT_ALLOWED_CHANNEL_IDS", env.OPENGENI_TEAMS_BOT_ALLOWED_CHANNEL_IDS),
     valueEnv(
       "OPENGENI_TEAMS_BOT_ALLOWED_GROUP_CHAT_IDS",
@@ -2596,6 +2667,7 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_TEAMS_BOT_CLIENT_ID", env.OPENGENI_TEAMS_BOT_CLIENT_ID),
     valueEnv("OPENGENI_TEAMS_BOT_CLIENT_SECRET", env.OPENGENI_TEAMS_BOT_CLIENT_SECRET),
     valueEnv("OPENGENI_TEAMS_BOT_TENANT_ID", env.OPENGENI_TEAMS_BOT_TENANT_ID),
+    valueEnv("OPENGENI_TEAMS_APP_NAME", env.OPENGENI_TEAMS_APP_NAME),
     ...(mcpOauthEnabled
       ? [requiredEnv("OPENGENI_PUBLIC_BASE_URL", publicBaseUrl)]
       : publicBaseUrl
@@ -2614,6 +2686,10 @@ function runtimeEnvValues(
             "OPENGENI_SIGNUP_CHALLENGE_ENABLED",
             env.OPENGENI_SIGNUP_CHALLENGE_ENABLED ?? "false",
           ),
+          valueEnv(
+            "OPENGENI_SIGN_IN_CHALLENGE_ENABLED",
+            env.OPENGENI_SIGN_IN_CHALLENGE_ENABLED ?? "false",
+          ),
           ...[
             "OPENGENI_SIGNUP_CHALLENGE_SITE_KEY",
             "OPENGENI_SIGNUP_CHALLENGE_SECRET_KEY",
@@ -2623,12 +2699,23 @@ function runtimeEnvValues(
               ? requiredEnv(key, env[key])
               : valueEnv(key, env[key]),
           ),
+          // Heedeo signup scoring: optional; inert until the operator mode is
+          // not off and both keys are set. The secret key goes to the runtime
+          // env Secret like the signup challenge secret, never Helm values.
+          ...[
+            "OPENGENI_HEEDEO_PUBLISHABLE_KEY",
+            "OPENGENI_HEEDEO_SECRET_KEY",
+            "OPENGENI_HEEDEO_API_URL",
+            "OPENGENI_HEEDEO_SCRIPT_URL",
+            "OPENGENI_HEEDEO_TIMEOUT_MS",
+          ].map((key) => valueEnv(key, env[key])),
           valueEnv(
             "OPENGENI_BETTER_AUTH_TRUSTED_ORIGINS",
             env.OPENGENI_BETTER_AUTH_TRUSTED_ORIGINS ?? publicBaseUrl ?? "",
           ),
           valueEnv("OPENGENI_BETTER_AUTH_ALLOWED_HOSTS", env.OPENGENI_BETTER_AUTH_ALLOWED_HOSTS),
           valueEnv("OPENGENI_BETTER_AUTH_COOKIE_DOMAIN", env.OPENGENI_BETTER_AUTH_COOKIE_DOMAIN),
+          valueEnv("OPENGENI_BETTER_AUTH_COOKIE_PREFIX", env.OPENGENI_BETTER_AUTH_COOKIE_PREFIX),
           valueEnv(
             "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID",
             env.OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID,
@@ -2645,6 +2732,8 @@ function runtimeEnvValues(
             "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
             env.OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET,
           ),
+          ...MANAGED_AUTH_APPLE_ENV.map((key) => valueEnv(key, env[key])),
+          ...MANAGED_AUTH_MICROSOFT_ENV.map((key) => valueEnv(key, env[key])),
           requiredEnv(
             "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
             env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY,
@@ -2677,12 +2766,20 @@ function runtimeEnvValues(
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED,
           ),
           valueEnv(
+            "OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED",
+            env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED,
+          ),
+          valueEnv(
             "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID",
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID,
           ),
           valueEnv(
             "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET",
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES",
+            env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES,
           ),
         ]
       : []),
@@ -2746,14 +2843,14 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_OPENAI_PROVIDER", inferredOpenAiProvider(env)),
     valueEnv(
       "OPENGENI_OPENAI_MODEL",
-      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6-astra",
+      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra",
     ),
     valueEnv(
       "OPENGENI_OPENAI_ALLOWED_MODELS",
       env.OPENGENI_OPENAI_ALLOWED_MODELS ??
         env.OPENGENI_OPENAI_MODEL ??
         env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-        "gpt-6-astra,gpt-6-sol,gpt-6-luna",
+        "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna",
     ),
     valueEnv("OPENGENI_OPENAI_REASONING_EFFORT", env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low"),
     valueEnv(
@@ -2788,7 +2885,9 @@ function runtimeEnvValues(
             : []),
           requiredEnv("OPENGENI_AZURE_OPENAI_API_KEY", env.OPENGENI_AZURE_OPENAI_API_KEY),
         ]
-      : [requiredEnv("OPENGENI_OPENAI_API_KEY", env.OPENGENI_OPENAI_API_KEY)]),
+      : openAiKeyRequired(env)
+        ? [requiredEnv("OPENGENI_OPENAI_API_KEY", env.OPENGENI_OPENAI_API_KEY)]
+        : []),
     ...(env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY
       ? [requiredEnv("OPENGENI_VERCEL_AI_GATEWAY_API_KEY", env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY)]
       : []),
@@ -2797,6 +2896,9 @@ function runtimeEnvValues(
       : []),
     ...(env.OPENGENI_OPPER_API_KEY
       ? [requiredEnv("OPENGENI_OPPER_API_KEY", env.OPENGENI_OPPER_API_KEY)]
+      : []),
+    ...(env.OPENGENI_SKILL_IMPORT_GITHUB_TOKEN
+      ? [requiredEnv("OPENGENI_SKILL_IMPORT_GITHUB_TOKEN", env.OPENGENI_SKILL_IMPORT_GITHUB_TOKEN)]
       : []),
   ];
 
@@ -2952,9 +3054,6 @@ function runtimeEnvValues(
   for (const key of SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
-  for (const key of WORK_DISCOVERY_PASSTHROUGH_ENV) {
-    entries.push(valueEnv(key, env[key]));
-  }
   for (const key of EXTERNAL_BROWSER_PROVIDER_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
@@ -2965,6 +3064,15 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of CREDIT_MARGIN_BPS_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of PAID_HOSTED_TOOLS_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of BEDROCK_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
 
@@ -3001,6 +3109,21 @@ function platformRuntimeEnv(contract: DeploymentContract, key: string): string |
 function requiredEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: true };
 }
+
+const MANAGED_AUTH_APPLE_ENV = [
+  "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_KEY_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY",
+  "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
+] as const;
+
+const MANAGED_AUTH_MICROSOFT_ENV = [
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET",
+] as const;
 
 function valueEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: false };
@@ -3129,12 +3252,12 @@ function addRuntimeConfigHelmValues(
     env.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED ?? "false";
   values["config.OPENGENI_OPENAI_PROVIDER"] = inferredOpenAiProvider(env);
   values["config.OPENGENI_OPENAI_MODEL"] =
-    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6-astra";
+    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra";
   values["config.OPENGENI_OPENAI_ALLOWED_MODELS"] =
     env.OPENGENI_OPENAI_ALLOWED_MODELS ??
     env.OPENGENI_OPENAI_MODEL ??
     env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-    "gpt-6-astra,gpt-6-sol,gpt-6-luna";
+    "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
   values["config.OPENGENI_OPENAI_REASONING_EFFORT"] = env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low";
   values["config.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS"] =
     env.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS ?? "low,medium,high,xhigh,max";
@@ -3149,6 +3272,8 @@ function addRuntimeConfigHelmValues(
     "OPENGENI_LEGAL_PRIVACY_POLICY_URL",
     "OPENGENI_LEGAL_TERMS_OF_SERVICE_URL",
     "OPENGENI_SUPPORT_EMAIL",
+    "OPENGENI_DATA_HOSTING_LOCATION",
+    "OPENGENI_LEGAL_SUBPROCESSORS_URL",
     "OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS",
     "OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS",
     "OPENGENI_MCP_OAUTH_ENABLED",

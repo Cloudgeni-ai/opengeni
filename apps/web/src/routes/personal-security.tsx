@@ -1,13 +1,17 @@
 import { useBrowserAccounts } from "@opengeni/react/accounts";
 import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/managed-sign-in-methods";
+import type { ManagedSocialProvider } from "@/components/managed-social-auth-buttons";
 import { RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiBaseUrl } from "@/api";
 import {
   browserSupportsPasskeys,
   createPasskey,
+  openInBrowser,
   passkeyAlreadyRegistered,
   passkeyPromptDismissed,
+  passkeyPromptUnavailable,
+  passkeysNeedBrowser,
 } from "@/lib/passkeys";
 import {
   SIGN_IN_METHOD_ORIGIN_MESSAGE,
@@ -15,6 +19,7 @@ import {
 } from "@/lib/sign-in-method-origin";
 import { ProblemPanel } from "@opengeni/react/app/components/common";
 import { PersonalSettingsShell } from "@/components/settings/personal-settings-shell";
+import { AccountDeletionSection } from "@/components/settings/account-deletion";
 import {
   SecurityPageBody,
   SecurityPageHeader,
@@ -55,7 +60,7 @@ function changeDescription(command: PreparedSignInCommand): string {
     case "passkey/remove":
       return "Passkey removed. It can no longer sign in to your account.";
     default:
-      return `${providerLabel((command.body as { provider: "google" | "github" }).provider)} was disconnected from sign-in.`;
+      return `${providerLabel((command.body as { provider: ManagedSocialProvider }).provider)} was disconnected from sign-in.`;
   }
 }
 
@@ -184,7 +189,25 @@ export function SecurityController({
   const [revision, setRevision] = useState(0);
   const [committed, setCommitted] = useState(false);
   const [passkeysSupported] = useState(browserSupportsPasskeys);
+  const [passkeysInBrowser] = useState(() => passkeysNeedBrowser());
   const isCurrent = useCallback(() => live.current && owner.current === userId, [userId]);
+  // A passkey added in the browser shows here when the person comes back.
+  useEffect(() => {
+    if (!passkeysInBrowser) return;
+    const refresh = () => {
+      if (inFlight.current) return;
+      void api
+        .list()
+        .then((next) => {
+          if (isCurrent() && !inFlight.current) setInventory(next);
+        })
+        .catch(() => {
+          // The next focus, or Refresh, tries again.
+        });
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [api, isCurrent, passkeysInBrowser]);
   useEffect(() => {
     live.current = true;
     owner.current = userId;
@@ -304,7 +327,7 @@ export function SecurityController({
   async function mutate(
     path: PreparedSignInCommand["path"],
     fields:
-      | { provider: "google" | "github" }
+      | { provider: ManagedSocialProvider }
       | { newPassword: string; currentPassword?: string }
       | { passkeyId: string },
   ) {
@@ -370,7 +393,9 @@ export function SecurityController({
             ? "This device or password manager already has a passkey for your account."
             : passkeyPromptDismissed(caught)
               ? "No passkey was added. Try again when you're ready."
-              : "Couldn't create a passkey here. Try again, or use another device or security key.",
+              : passkeyPromptUnavailable(caught)
+                ? "Your browser didn't show a passkey prompt. Try again, or open Opengeni in another browser."
+                : "Couldn't create a passkey here. Try again, or use another device or security key.",
         );
         return;
       }
@@ -404,7 +429,12 @@ export function SecurityController({
       ? "The result of your last change is unknown. Retry the same request, or refresh to check your methods."
       : null);
   return (
-    <PersonalSettingsShell email={shownEmail(inventory?.email ?? email)}>
+    <PersonalSettingsShell
+      email={shownEmail(inventory?.email ?? email)}
+      afterPrivacy={
+        <AccountDeletionSection key={userId} mode={mode} emailAvailable={!passkeyOnly} />
+      }
+    >
       {committed ? (
         <div className="min-w-0">
           <SecurityPageHeader />
@@ -474,7 +504,7 @@ export function SecurityController({
           methods={inventory.methods
             .filter((method) => method.provider !== "credential" && !passkeyOnly)
             .map((method) => ({
-              provider: method.provider as "google" | "github",
+              provider: method.provider as ManagedSocialProvider,
               connected: method.connected,
               available: method.available,
               email: method.connected ? inventory.email : null,
@@ -492,12 +522,21 @@ export function SecurityController({
                   items: inventory.passkeys ?? [],
                   available: inventory.passkeysAvailable === true,
                   supported: passkeysSupported,
+                  inBrowser: passkeysInBrowser,
                   canRemove: inventory.canRemovePasskey === true,
                   onlyMethod: passkeyOnly,
                 }
               : null
           }
           onAddPasskey={() => {
+            if (passkeysInBrowser) {
+              openInBrowser(new URL("/settings/security", window.location.origin).toString());
+              setError(null);
+              setSuccess(
+                `Add your passkey in the browser window that opened${isPasskeyOnlyAccountEmail(email) ? "" : `, signed in as ${email}`}. It shows here when you come back.`,
+              );
+              return;
+            }
             void addPasskey();
           }}
           onRemovePasskey={(passkeyId) => mutate("passkey/remove", { passkeyId })}

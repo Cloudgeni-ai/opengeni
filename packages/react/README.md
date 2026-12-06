@@ -69,11 +69,18 @@ import "@opengeni/react/connect.css";
   controller={controller}
   returnUrl={hostSelectedReturnUrl}
   onAuthorize={hostAuthorizeFromClick}
+  finishInPopup // when onAuthorize opens the sign-in in a popup
 />;
 ```
 
 The host owns synchronous popup/full-redirect navigation and pending-attempt
 recovery. Backend state, not a popup message or URL query, proves completion.
+With `finishInPopup`, a popup sign-in returns to a small page that closes
+itself instead of loading `returnUrl` inside the popup; leave it unset for
+full-page redirects. When the provider ends a sign-in with an administrator
+approval link on the attempt (an organization that must approve the app), the
+panel keeps that help visible, including after a cancel, until the person
+tries again or goes back to the list.
 Operation installation uses explicit selection; OAuth success alone is not
 installation. Account disconnect requires an observed version and confirmation,
 revokes local Opengeni access only, and never silently retries an unknown outcome.
@@ -131,6 +138,9 @@ A message sent while the agent works is then read as soon as it can, usually
 within seconds. There is no Queue choice beside Send and no Queue or Steer
 words; a message sent while the workstream is paused waits and shows as a
 waiting message. Add `offerQueue: true` to offer Queue beside Send again.
+The server makes the steer-or-start choice when the message arrives
+(`delivery: "steer_or_send"`), so a message reaches the running turn even if
+the page's view of the session is a few seconds old.
 
 An open conversation marks itself read for the signed-in person while they can
 see it: its timeline is on screen, the page is visible, the window is focused,
@@ -219,6 +229,25 @@ someone else's product with zero styling:
   `modelPicker`, or report `modelSelection: true` from the proxy
   (`createSessionProxyHandler({ modelSelection: true })`); `modelSelection: false`
   also fixes the policy server-side.
+- **Agent signals can be hidden**: the goal pill (and any agents or commands
+  segments you pass in `chromeProps`) show how the agent works. For end users
+  to whom a paused goal or a helper-agent count means nothing, pass
+  `agentSignals={false}` (`conversationProps={{ agentSignals: false }}` on
+  `OpenGeniChat`). Queued messages, approvals and the agent's questions still
+  show, and the goal is not read at all. Turn rows then show only their status,
+  and an automation run shows as its one line and its answer.
+  To hide only some of it, pass an object of switches, each `true` unless set:
+  `agentSignals={{ goal: false }}` drops the goal pill and keeps queued
+  messages, helper agents and turn-row detail (your `turnSummary` facets and
+  the live step). The switches are `goal`, `agents`, `commands` and
+  `turnDetail`.
+- **The session row lines up with the composer**: queue, wait, goal and agents
+  chips sit in the composer's readable column in a wide panel; a
+  `chromeProps.className` is added to that row and isn't needed to center it.
+- **Automation runs read as what happened**: a run shows one line, the
+  automation's name and what the event that started it says, never its
+  instructions. A run whose answer is exactly `NO_REPLY` (nothing for the
+  person) is not drawn at all.
 
 Attachments appear when the deployment enables uploads (`attachments={false}`
 opts out), the microphone appears when it reports voice input available
@@ -866,17 +895,10 @@ workspace's value; a language the person picks in the voice menu overrides both.
 The reference consumer is `demo/realtime.html`. Run `bun run demo` from
 `packages/react`, then open `http://localhost:3100/realtime.html?mode=mock` for
 deterministic selection/start/mute/stop/reconnect/error testing. Use
-`?mode=live&workspaceId=…&sessionId=…` against the web server's same-origin
-`/demo-api` proxy for a real local Opengeni environment. Configure
-`OPENGENI_DEMO_API_URL` and, only on the server, optional demo API/access
-credentials; the browser receives neither credential. Prefer the deployment's
-normal browser authentication. If the proxy needs a server credential, create a
-dedicated tenant-scoped, least-privilege key for the reference demo and never
-reuse a deployment-wide runtime secret. Helm deployments can mount a Secret
-containing only `api-key` and/or `access-key` with
-`web.demoApiCredentialsSecret`; those values are mounted read-only rather than
-exposed as container environment variables. Local non-Kubernetes servers may
-instead use `OPENGENI_DEMO_API_KEY` and/or `OPENGENI_DEMO_ACCESS_KEY`.
+`?mode=live&workspaceId=…&sessionId=…` against the demo server's same-origin
+`/demo-api` proxy for a real local Opengeni environment. The demo's Vite dev
+server provides that proxy; point it at a non-default API with
+`OPENGENI_REACT_DEMO_API_TARGET`.
 
 The container-responsive reference is `demo/composer-responsive.html`. It keeps
 the browser viewport wide while resizing one child composer through 280, 320,
@@ -1019,6 +1041,15 @@ headless controller and compound primitives as a namespace. The controller is
 the one behavior path for keyboard routing, guarded queue/steer submission,
 attachments, commands, pause/resume, focus, confirmations, and feedback.
 
+Pass `imageTags` (on `ChatComposer`, `useChatComposerController`, or
+`SessionConversation`'s `composerProps`) to keep each image next to the words
+about it. Pasting, dropping or attaching an image puts a plain-text
+`[Image N]` tag in the text where the person was writing, and the image's chip
+shows the same number. Removing an image removes its tag and renumbers the
+later ones. Image N is the Nth image the message carries, which is the order
+the agent receives them, so the message and API stay the same. It is off by
+default.
+
 ```tsx
 import * as Composer from "@opengeni/react/composer";
 
@@ -1160,8 +1191,11 @@ state remains application-owned; durable draft and session state remain in
   visible queue order (including while paused); `steer()` puts the new direction
   directly in chat, and a running turn reads it as soon as it can, usually
   within seconds, without cutting off running tools. With `busySend: "steer"`,
-  `send()` steers while a turn is running or prompts wait (it still queues
-  while paused) and `sendToQueue()` always queues; the default `"queue"` keeps
+  `send()` submits `delivery: "steer_or_send"` and the server steers the
+  running (or starting) turn or else starts one (it still queues while
+  paused), so a stale local view never queues the message; against a server
+  that predates `steer_or_send` it falls back to its own choice.
+  `sendToQueue()` always queues; the default `"queue"` keeps
   Send queueing. `alternateSend` names the other choice while Send takes that
   busy path (`null` otherwise) and `sendAlternate()` performs it; hosts show it
   beside Send exactly when it is not `null`. Under `busySend: "steer"` there is
@@ -1238,7 +1272,7 @@ or scripted clients work unchanged.
 
 `buildTimeline(events)` is a pure, tested reducer from the raw event log to
 renderable items (user/agent messages with streaming flags, tool calls matched
-to outputs, `session_create`/`session_send_message` calls promoted to worker
+to outputs, `session_create`/`session_queue_message` calls promoted to worker
 items, sandbox operations with command output, goal markers, status changes,
 notices). User messages carry their attached `resources` and requested `tools`
 so consumers can render attachment chips. `groupTimeline` clusters consecutive
@@ -1326,6 +1360,22 @@ per-tool renderers, and the rendering primitives (`ActivityDisclosure`,
 `ScreenshotFigure`, `TermBlock`, `LightboxProvider`, …) compose custom rows with
 the same semantics.
 
+To keep tool-call rows from opening at all, pass `toolRows="static"` to
+`OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is; a failed custom row passed `expandable={false}` has no such body and
+stays a line. A row its renderer opens by default (`defaultOpen`) also stays as it
+is, because its body is the result: a generated image, or a published file and
+its download. Reasoning and other non-tool rows, and the turn's collapsed work
+summary, still open. The default, `"expandable"`, is unchanged.
+
+```tsx
+<OpenGeniProvider client={client} workspaceId={workspaceId} toolRows="static">
+  <SessionConversation sessionId={sessionId} />
+</OpenGeniProvider>
+```
+
 Collapsed turn summaries can also be customized per `MessageTimeline` instance.
 Omit `turnSummary` to keep the built-in facets unchanged, use `add`/`remove` for
 small modifications, or `replace` for a complete ordered summary:
@@ -1335,7 +1385,9 @@ import type { TurnSummaryFacet } from "@opengeni/react";
 
 const updatedRecordsFacet: TurnSummaryFacet = {
   id: "updated-records",
-  summarize: ({ toolCalls }) => {
+  summarize: ({ toolCalls, unloadedSteps }) => {
+    // Only part of the turn is loaded, so a count would be too low.
+    if (unloadedSteps) return null;
     const count = toolCalls.filter((call) => call.name === "records.update").length;
     return count > 0 ? { content: `${count} records updated` } : null;
   },
@@ -1358,6 +1410,15 @@ remaining built-ins in supplied order. Duplicate IDs keep their first
 definition; remove a built-in before adding a custom facet with the same ID.
 `replace` is type-exclusive with `add` and `remove`.
 
+The snapshot holds only the steps loaded in the browser. History loads a
+turn's steps when the turn is opened, and a long live turn whose row is
+collapsed keeps only its newest steps (older ones leave as new ones stream
+in). In those cases `unloadedSteps` is true and `items` and `toolCalls` are
+part of the turn: a count over them is too low and can go down while the turn
+runs. Omit the count while `unloadedSteps` is true, as above, or show it as a
+lower bound ("at least 86"). Opening the row and loading earlier steps makes
+the snapshot complete again; the number of unloaded steps is not known.
+
 `turnSummary={{ rolling: true }}` selects the readable per-turn presentation:
 startup shows the preparation orb outside any disclosure, then hands over to
 Working without resetting the startup-inclusive elapsed clock. While work is
@@ -1369,6 +1430,23 @@ earlier prose and activity in chronological order, not a fold of multiple turns.
 An already expanded or actively read view is preserved through settlement.
 Routine machine inputs get one compact reason per resumed turn. Normal tip-follow
 continues through long answers, and manual scrolling never auto-repins on new work.
+
+A failure is shown once. If your host shows a session failure itself together
+with what to do about it (for example a banner with Retry), pass that failure's
+event ids as `presentedFailureEventIds`: the turn's row then says only "Failed"
+and the timeline leaves the text to you. Without it, the turn's row carries the
+failure text. An attempt that Retry replaced is always one quiet
+"Attempt failed · retried" step with its text behind the disclosure.
+
+`turnSummary.renderLiveMark` leads the live Working, Waiting or Paused row with
+the host's own mark, such as a small animated mascot. It receives the row's
+state (`{ kind: "working" | "waiting" | "paused", waitingOn?: "you" }`, where
+`waitingOn: "you"` marks an approval or question), is no longer called once
+the turn settles, and renders nothing by default. Draw it about 20 px tall; it
+is `aria-hidden` because the row's words carry the meaning.
+`SessionConversation` takes it as
+`timelineProps={{ turnSummary: { rolling: true, renderLiveMark } }}`.
+
 Expanded outer work headers stay reachable at the top of the timeline until
 their own details end; nested headers never stick. The contextual navigation
 pill stays below the sticky-header strip and avoids interactive controls. If
@@ -1565,6 +1643,52 @@ The conversation's "usage limit reached" row is customized on
 replaced with `renderAllowanceExhausted`. See
 [usage allowances](../../docs/usage-allowances.md#react-components-and-the-console).
 
+## Skills page (`@opengeni/react/skills`)
+
+`SkillsPanel` is a workspace's whole Skills page: the list, one Skill's page
+with its folder editor (SKILL.md plus supporting text files), save and
+remove, version history and restore when the client can read them, and
+upload of a SKILL.md, a skill folder or a .zip (picked or dropped on the
+list). Uploading a skill whose name already exists opens that skill with the
+uploaded files as unsaved changes, so nothing is replaced until the person
+saves.
+
+The client only needs the four Skill calls (`listWorkspaceSkills`,
+`readWorkspaceSkill`, `saveWorkspaceSkill`, `removeWorkspaceSkill`); history
+and restore appear when it also has `getPreferenceRegistry` and
+`restoreWorkspaceSkill`. `scopes` limits what is listed and offered, and
+`canManage` decides who may change what: people who can't see the same
+page with read-only instructions.
+A relay that refuses some writes itself (a name the host's built-in Skills
+use, a scope it doesn't offer) can answer with an `error.details.code` and
+pass those codes as `refusalCodes`; the page then shows the relay's own
+sentence instead of generic advice.
+
+```tsx
+import { SkillsPanel } from "@opengeni/react/skills";
+import "@opengeni/react/connect.css";
+
+<SkillsPanel
+  client={client}
+  workspaceId={workspaceId}
+  scopes={["workspace"]}
+  canManage={() => isWorkspaceAdmin}
+  description="Instructions agents in this workspace load when a task needs them."
+/>;
+```
+
+The list and the skill page use the scoped `@opengeni/react/connect.css`
+styles, so import it once next to `@opengeni/react/styles.css`; without it
+the list rows lose their layout.
+
+`slot` and `controllerRef` let a host put the open Skill on its own route;
+`renderHeader`, `addMenuItems` and the `children` render prop add host
+headers, extra add options and dialogs. The upload readers
+(`readSkillUpload`, `unzipSkillArchive`, `filesFromDrop`) and `SkillPage` are
+exported for hosts that build their own layout. `demo/skills.html` runs the
+page against an in-memory client (`?role=member`, `?empty=1`,
+`?scopes=all`, `?theme=light`).
+
 ## Terminal startup input
 
 `SandboxTerminal` captures bounded early typing while attaching. Supported stock
@@ -1707,9 +1831,59 @@ or through `OpenGeniChat.conversationProps`:
 />
 ```
 
-`modelPickerProps` accepts only `groupPresentation` and `messages`; it does not
-enable a hidden picker or change policy, model availability or callbacks. Keep
+`modelPickerProps` accepts `groupPresentation`, `messages` and `levels`; it does
+not enable a hidden picker or change policy, model availability or callbacks. Keep
 model-picker visibility controlled by `modelPicker` and the client configuration.
+
+#### Model levels
+
+Hosts that want fewer choices can replace the full picker with two or three
+named levels. Each level is one catalog model at one reasoning effort, and may
+offer Ultrafast:
+
+```tsx
+const levels: ModelLevel[] = [
+  { id: "standard", label: "Standard", model: "example/everyday", effort: "high" },
+  { id: "thorough", label: "Thorough", model: "example/frontier", effort: "high", ultrafast: true },
+];
+
+<OpenGeniChat
+  client={client}
+  workspaceId={workspaceId}
+  conversationProps={{ modelPickerProps: { levels: showFullPicker ? undefined : levels } }}
+/>;
+```
+
+The composer then shows a small inline level control instead of the model
+menu. People tap or swipe it to change level, and the arrow keys step through
+levels. Ultrafast appears only on levels with `ultrafast: true` whose model the
+catalog says can run it, any number of them, and it always takes a deliberate
+gesture: press and hold the control (or hold Space) until the charge fills, then
+let go. On the last level, pushing past the end (or holding the arrow key there)
+works too. A tap never turns it on. The first time someone lands on such a level
+the control says "Hold for Ultrafast" once, and its usage cost shows when it
+turns on.
+
+`ultrafast: "always"` instead runs a level at Ultrafast whenever its model can,
+and at standard speed when it can't. Such a level looks like any plain level:
+no hold, hint, cost or Ultrafast mark. Picking it (and a new chat that starts on
+it) sets Ultrafast, and a chat on its model and effort shows as that level at
+either speed.
+
+Omit `levels`, or pass an empty list, to show the full picker; that is the
+switch for people who should keep every model. Levels whose model the workspace
+cannot run are left out, and with none left the full picker is shown. A new
+chat keeps the host's chosen default. Without one, it uses the first runnable
+level if the workspace default is outside the levels, so list the everyday
+level first. An existing chat on a model or effort outside the levels keeps
+it: the control shows that model's name until the person picks a level.
+Levels do not limit which models the API accepts.
+
+`ModelLevelPicker` is the control itself and takes the same props as
+`ModelPolicyPicker` plus `levels`; `ComposerModelPicker` picks between the two.
+Both are exported from `@opengeni/react` and `@opengeni/react/composer`, and
+`@opengeni/react/model-levels` exports the renderer-neutral `modelLevelsView`
+and `modelLevelChoice` used by both the web and the native control.
 
 For a rendered example, open the composer-responsive demo with `?branding=host`.
 
@@ -1737,7 +1911,36 @@ visible touch targets when styling actions.
 
 `ApprovalSurface` accepts `loadReview(approval)` and `onViewDetails(review, path)`;
 load the versioned facts with `client.getToolActionReview`. It shows one selected
-action, counts and bounded fields instead of raw argument JSON. Keep
+action, counts and bounded fields instead of raw argument JSON.
+A host may also return its own `ToolActionReview` (a plain title and consequence
+for a tool whose arguments are only identifiers), or `null` to keep the standard
+card for that approval. The React Native `ApprovalStrip` and
+`NativeSessionScreen` take the same `loadReview`.
+
+The card reads top to bottom: a quiet status line, the action as its heading
+(`title`), up to three named records it acts on (`samples`, with "and N more"
+from `selectionCount`), one calm consequence line (`consequence`), then the
+details as label over value (`fields`). Decline and Approve sit side by side,
+Approve on the trailing side; long text shows six lines with "Show all". The
+records sit together in one quiet box, each led by a small icon tile. A
+host's own review may name the records itself (`samples` with
+`provenance: "host"`) and say which warning icon the consequence takes
+(`consequenceKind: "irreversible"` or `"external"`; without it the line takes
+a plain note icon). Each sample's icon follows `selectionKind` (mail for
+`messages`, a conversation for `threads`, a record otherwise).
+
+Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager
+in the status line, two card edges peeking out above it, and Decline all /
+Approve all under it. Approve all is left out while any waiting action has a
+`consequenceKind` (it can't be undone or it reaches outside), so each such
+action is approved on its own card. Pass `allowApproveAll={false}` to leave
+Approve all out of a stack always; it can only hide it, never bring it back.
+Decline all stays.
+While a review loads, the card shows what the call itself says and holds
+Approve; approving shows a spinner in the button, and a send that fails says
+so on the card with Try again.
+
+Keep
 `selectedApprovalId` and `onSelectedApprovalChange` in the host if a full-page
 detail route unmounts the surface, so returning cannot silently select a different
 action. The native `onApprove` / `onReject` identity is unchanged and duplicate

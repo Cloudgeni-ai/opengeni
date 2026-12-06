@@ -1,0 +1,2 @@
+{{- /* Renders nothing; fails an upgrade that would delete core workloads. See _upgrade-guard.tpl. */ -}}
+{{- include "opengeni.upgradeGuard" . -}}

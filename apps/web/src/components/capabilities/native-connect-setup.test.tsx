@@ -1,9 +1,11 @@
 import { expect, mock, test } from "bun:test";
+import { useState } from "react";
 import type { ConnectAttempt, ConnectTransport } from "@opengeni/connect";
 import {
   registerDom,
   renderComponent,
   flush,
+  actRun,
 } from "../../../../../packages/react/test/render-hook";
 
 registerDom();
@@ -32,7 +34,13 @@ function transport(pending: ConnectAttempt[]) {
       async (_workspaceId: string, _input: Parameters<ConnectTransport["begin"]>[1]) => attempt,
     ),
     get: mock(async (_workspaceId: string, id: string) => ({ ...attempt, id })),
-    advance: mock(async () => attempt),
+    advance: mock(
+      async (
+        _workspaceId: string,
+        _id: string,
+        _input: Parameters<ConnectTransport["advance"]>[2],
+      ) => attempt,
+    ),
     cancel: mock(async () => ({ ...attempt, state: "cancelled" as const })),
     disconnect: mock(async () => {}),
   } satisfies ConnectTransport;
@@ -152,6 +160,54 @@ test("a pending setup for a different installation target does not replace the r
   }
 });
 
+test("a reconnect that asks for more access sends it and never resumes a plain reconnect", async () => {
+  const compose = "https://www.googleapis.com/auth/gmail.compose";
+  const account = {
+    id: "gmail-account",
+    version: 1,
+    providerId: "gmail",
+    ownership: "personal" as const,
+    label: "Gmail",
+    status: "auth_needed" as const,
+  };
+  // An older plain reconnect of the same account is still pending.
+  const api = transport([{ ...attempt, providerId: "gmail", ownership: "personal", account }]);
+  const request = {
+    scope: { workspaceId: "workspace", transport: api },
+    providerId: "gmail",
+    ownership: "personal" as const,
+    returnUrl: "http://localhost/session",
+    idempotencyKey: "more-access",
+    reconnectAccountId: account.id,
+    requestedScopes: [compose],
+  };
+  expect(nativeConnectApiInput(request)).toMatchObject({
+    reconnectAccountId: account.id,
+    requestedScopes: [compose],
+  });
+  // Additional access only ever travels with a reconnect.
+  expect(nativeConnectApiInput({ ...request, reconnectAccountId: undefined })).not.toHaveProperty(
+    "requestedScopes",
+  );
+  const view = await renderComponent(
+    <NativeConnectSetup
+      transport={api}
+      workspaceId="workspace"
+      request={request}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    expect(api.get).not.toHaveBeenCalled();
+    expect(api.begin).toHaveBeenCalledTimes(1);
+    expect(api.begin.mock.calls[0]).toContainEqual(nativeConnectApiInput(request));
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("resuming a single attempt retains the choice to start another account", async () => {
   const api = transport([attempt]);
   const request = {
@@ -182,6 +238,272 @@ test("resuming a single attempt retains the choice to start another account", as
     expect(api.begin).toHaveBeenCalledTimes(1);
     expect(api.advance).not.toHaveBeenCalled();
     expect(api.cancel).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a new connection never resumes the repair of a linked account, and a repair resumes only its own", async () => {
+  const account = {
+    id: "github-installation:81",
+    providerId: "github-app",
+    ownership: "workspace" as const,
+    label: "benyhh",
+    status: "auth_needed" as const,
+  };
+  // An unfinished repair of benyhh is still pending.
+  const repair = { ...attempt, id: "repair", providerId: "github-app", account };
+  const request = {
+    providerId: "github-app",
+    ownership: "workspace" as const,
+    returnUrl: "http://localhost/integrations/github",
+    idempotencyKey: "install-another",
+  };
+  const fresh = transport([repair]);
+  let view = await renderComponent(
+    <NativeConnectSetup
+      transport={fresh}
+      workspaceId="workspace"
+      request={{ ...request, scope: { workspaceId: "workspace", transport: fresh } }}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    expect(fresh.get).not.toHaveBeenCalled();
+    expect(fresh.begin).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+  }
+  const again = transport([repair]);
+  view = await renderComponent(
+    <NativeConnectSetup
+      transport={again}
+      workspaceId="workspace"
+      request={{
+        ...request,
+        scope: { workspaceId: "workspace", transport: again },
+        reconnectAccountId: account.id,
+      }}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    expect(again.get).toHaveBeenCalledTimes(1);
+    expect(again.begin).not.toHaveBeenCalled();
+    // Starting again repeats this repair; it is not another account.
+    expect(document.body.textContent).toContain("Start over");
+    expect(document.body.textContent).not.toContain("Connect a different account");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a repair GitHub can't be asked to start says so and checks the same repair again", async () => {
+  const api = transport([]);
+  const unreachable = Object.assign(new Error("GitHub couldn't be reached. Check again."), {
+    status: 503,
+    code: "upstream_unavailable",
+    details: { code: "provider_unreachable", provider: "github" },
+  });
+  api.begin.mockImplementationOnce(async () => {
+    throw unreachable;
+  });
+  const view = await renderComponent(
+    <NativeConnectSetup
+      transport={api}
+      workspaceId="workspace"
+      request={{
+        scope: { workspaceId: "workspace", transport: api },
+        providerId: "github-app",
+        ownership: "workspace",
+        returnUrl: "http://localhost/integrations/github",
+        idempotencyKey: "repair-octocat",
+        reconnectAccountId: "github-installation:81",
+        title: "Reinstall on octocat",
+        unreachableTitle: "GitHub couldn't be reached",
+        description: "The Opengeni app was removed on GitHub. Install it again.",
+        authorizeLabel: "Reinstall on GitHub",
+      }}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    const title = document.querySelector("[role=dialog] h2")!;
+    expect(title.textContent).toBe("GitHub couldn't be reached");
+    // One line and one action: no Reinstall, no generic chooser or failure.
+    const buttons = [...document.querySelectorAll("[role=dialog] button")]
+      .map((button) => button.textContent?.trim())
+      .filter((label) => label && label !== "Close");
+    expect(buttons).toEqual(["Check again"]);
+    expect(document.body.textContent).not.toContain("Could not start setup");
+    const check = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Check again",
+    )!;
+    await actRun(() => check.click());
+    await flush(20);
+    // The same repair, retried: same account and idempotency key.
+    expect(api.begin).toHaveBeenCalledTimes(2);
+    expect(api.begin.mock.calls[1]![1]).toMatchObject({
+      reconnectAccountId: "github-installation:81",
+      idempotencyKey: "repair-octocat",
+    });
+    expect(document.querySelector("[role=dialog] h2")!.textContent).toBe("Reinstall on octocat");
+    expect(document.body.textContent).not.toContain("Check again");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a setup that fails for another reason keeps the generic retry", async () => {
+  const api = transport([]);
+  api.begin.mockImplementationOnce(async () => {
+    throw Object.assign(new Error("Request failed."), { status: 500, code: "internal_error" });
+  });
+  const view = await renderComponent(
+    <NativeConnectSetup
+      transport={api}
+      workspaceId="workspace"
+      request={{
+        scope: { workspaceId: "workspace", transport: api },
+        providerId: "github-app",
+        ownership: "workspace",
+        returnUrl: "http://localhost/integrations/github",
+        idempotencyKey: "repair-octocat",
+        reconnectAccountId: "github-installation:81",
+        title: "Reinstall on octocat",
+        unreachableTitle: "GitHub couldn't be reached",
+      }}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    expect(document.querySelector("[role=dialog] h2")!.textContent).toBe("Reinstall on octocat");
+    expect(document.body.textContent).toContain("Could not start setup.");
+    expect(document.body.textContent).not.toContain("Check again");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("closing the dialog while a built-in integration finishes setup still completes it", async () => {
+  // The account is saved; the tools are still being added ("Finishing setup…").
+  const connected: ConnectAttempt = {
+    ...attempt,
+    providerId: "microsoft-sharepoint",
+    ownership: "personal",
+    revision: 2,
+    state: "connected_but_incomplete",
+    credentialsCommitted: true,
+    completionRequirement: "integration",
+    nextAction: { type: "none" },
+    installationTarget: { instanceKey: "account-sharepoint", displayName: "SharePoint" },
+    account: {
+      id: "account",
+      providerId: "microsoft-sharepoint",
+      ownership: "personal",
+      label: "Bendik Nyheim",
+      status: "connected",
+    },
+  };
+  const preview: ConnectAttempt = {
+    ...connected,
+    revision: 3,
+    state: "preview",
+    nextAction: {
+      type: "preview",
+      previewId: "preview",
+      contentHash: "hash",
+      operations: [{ id: "listSites", label: "List sites", kind: "read" }],
+    },
+  };
+  const complete: ConnectAttempt = {
+    ...connected,
+    revision: 4,
+    state: "complete",
+    integrationInstalled: true,
+  };
+  // A server: the dialog's in-flight step is applied even though the closed
+  // dialog never reads its answer; a stale revision is refused.
+  let server = connected;
+  let releaseFirst: () => void = () => {};
+  const api = transport([connected]);
+  api.get.mockImplementation(async () => server);
+  api.advance.mockImplementation(async (_workspaceId, _id, input) => {
+    if (input.expectedRevision !== server.revision) throw new Error("409 stale revision");
+    if (input.action.type === "retry") {
+      server = preview;
+      if (input.expectedRevision === 2 && api.advance.mock.calls.length === 1)
+        await new Promise<void>((resolve) => (releaseFirst = resolve));
+      return server;
+    }
+    if (input.action.type === "install") {
+      expect(input.action.operationIds).toEqual(["listSites"]);
+      server = complete;
+      return server;
+    }
+    throw new Error("unexpected step");
+  });
+  const onClose = mock(() => {});
+  const onComplete = mock((_attempt: ConnectAttempt) => {});
+  const request = {
+    scope: { workspaceId: "workspace", transport: api },
+    providerId: "microsoft-sharepoint",
+    ownership: "personal" as const,
+    returnUrl: "http://localhost/capabilities",
+    idempotencyKey: "sharepoint",
+    displayName: "SharePoint",
+    installationTarget: { instanceKey: "account-sharepoint", displayName: "SharePoint" },
+  };
+  // Like every host: closing removes the dialog (and its controller).
+  function Host() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <NativeConnectSetup
+        transport={api}
+        workspaceId="workspace"
+        request={request}
+        onClose={() => {
+          onClose();
+          setOpen(false);
+        }}
+        onComplete={onComplete}
+      />
+    ) : null;
+  }
+  const view = await renderComponent(<Host />);
+  try {
+    await flush(20);
+    expect(document.body.textContent).toContain("Finishing setup");
+    expect(api.advance).toHaveBeenCalledTimes(1);
+    // The person presses X mid-finish.
+    const close = Array.from(document.querySelectorAll("button")).find(
+      (node) => node.textContent?.trim() === "Close",
+    );
+    expect(close).toBeDefined();
+    close!.click();
+    await flush(20);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("Finishing setup");
+    releaseFirst();
+    for (let i = 0; i < 40 && onComplete.mock.calls.length === 0; i++) {
+      await flush(5);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onComplete.mock.calls[0]?.[0]).toMatchObject({
+      state: "complete",
+      integrationInstalled: true,
+    });
+    expect(server).toEqual(complete);
   } finally {
     await view.unmount();
   }

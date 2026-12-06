@@ -1,4 +1,5 @@
 import type { CallToolResultContent, MCPCallToolOptions, MCPServer } from "@openai/agents";
+import { ResponseBodyLimitError } from "@opengeni/network";
 import { load as parseYaml } from "js-yaml";
 
 import { applyCredentialPlacements } from "./auth";
@@ -12,7 +13,17 @@ import {
   readIntegrationResponse,
 } from "./http";
 import { canonicalJson, immutableRevisionId, sha256Hex, stableToolId } from "./revision";
-import { displayTitleMeta } from "./operation-titles";
+import { DISPLAY_TITLE_META_KEY, displayTitleMeta } from "./operation-titles";
+import type { GenericPathOperation } from "./integration-definitions";
+import {
+  GENERIC_PATH_OPERATION_KEYS,
+  findGenericPathOperations,
+  genericPathChangeMethod,
+  genericPathHeaders,
+  genericPathTools,
+  resolveGenericPath,
+  type GenericPathBinding,
+} from "./openapi-generic-path";
 import type {
   IntegrationCredentialResolver,
   IntegrationInvocationAuthority,
@@ -42,6 +53,8 @@ export interface OpenApiParameterBinding {
   readonly description?: string;
   readonly style?: string;
   readonly explode?: boolean;
+  /** A path parameter expanded as a path: `/` is kept and each segment encoded. */
+  readonly allowReserved?: true;
 }
 
 export interface OpenApiOperationBinding {
@@ -61,6 +74,8 @@ export interface OpenApiOperationBinding {
    * other request is rejected before credentials are resolved.
    */
   readonly searchEntityTypes?: readonly string[];
+  /** One of the generic tools for a definition's opted-in path scope. */
+  readonly genericPath?: GenericPathBinding;
 }
 
 export type OpenApiRevision = IntegrationRevision<OpenApiOperationBinding, "openapi">;
@@ -77,6 +92,11 @@ export interface CompileOpenApiOptions {
    * Supplied by reviewed definitions only.
    */
   readonly readOnlyOperations?: ReadonlyMap<string, OpenApiReadOnlyOperationRule>;
+  /**
+   * Operations a reviewed definition opted in to reach through the generic
+   * find and call tools. Supplied by reviewed definitions only.
+   */
+  readonly genericPathOperations?: readonly GenericPathOperation[];
 }
 
 export interface OpenApiReadOnlyOperationRule {
@@ -249,6 +269,37 @@ export function compileOpenApiRevision(
   if (tools.length === 0) {
     throw new IntegrationProtocolError("openapi_empty", "OpenAPI document exposes no operations");
   }
+  const genericPathOperations = options.genericPathOperations ?? [];
+  if (genericPathOperations.length > 0) {
+    const serverUrl = Object.values(bindings)[0]!.serverUrl;
+    const ids = {
+      find: stableToolId(GENERIC_PATH_OPERATION_KEYS.find, seen),
+      read: stableToolId(GENERIC_PATH_OPERATION_KEYS.read, seen),
+      change: stableToolId(GENERIC_PATH_OPERATION_KEYS.change, seen),
+    };
+    tools.push(...genericPathTools(ids));
+    bindings[ids.find] = {
+      method: "get",
+      pathTemplate: "/",
+      serverUrl,
+      parameters: [],
+      genericPath: { role: "find", operations: genericPathOperations },
+    };
+    bindings[ids.read] = {
+      method: "get",
+      pathTemplate: "/",
+      serverUrl,
+      parameters: [],
+      genericPath: { role: "read" },
+    };
+    bindings[ids.change] = {
+      method: "post",
+      pathTemplate: "/",
+      serverUrl,
+      parameters: [],
+      genericPath: { role: "change" },
+    };
+  }
   // A document alone does not identify its executable revision: an explicit
   // base URL or relative-server resolution can change destinations without
   // changing any document bytes. Hash the normalized, effective operation
@@ -264,7 +315,16 @@ export function compileOpenApiRevision(
       ...(Object.values(bindings).some((binding) => binding.parameters.some(isNonExplodedFormQuery))
         ? { queryArraySerializationVersion: 1 }
         : {}),
+      // Older compilers ignored allowReserved, so the same document compiled
+      // to different bindings.
+      ...(Object.values(bindings).some((binding) =>
+        binding.parameters.some((parameter) => parameter.allowReserved),
+      )
+        ? { reservedPathExpansionVersion: 1 }
+        : {}),
       ...(options.schemaMode ? { schemaMode: options.schemaMode } : {}),
+      // The generic tools' scope is executable identity; absent, digests are unchanged.
+      ...(genericPathOperations.length > 0 ? { genericPathOperations } : {}),
       // Reviewed read-only overrides change tool safety, so they are part of the
       // executable identity. Absent overrides keep existing digests unchanged.
       ...(options.readOnlyOperations && options.readOnlyOperations.size > 0
@@ -360,10 +420,13 @@ export class OpenApiMcpServer implements MCPServer {
           _meta: {
             "opengeni/approvalMode": tool.approvalMode,
             "opengeni/operationKey": tool.operationKey,
-            ...displayTitleMeta(tool.operationKey, {
-              method: this.options.revision.bindings[tool.id]?.method,
-              serverUrl: this.options.revision.bindings[tool.id]?.serverUrl,
-            }),
+            // The generic tools aren't provider operations; their own name is the title.
+            ...(this.options.revision.bindings[tool.id]?.genericPath
+              ? { [DISPLAY_TITLE_META_KEY]: tool.name }
+              : displayTitleMeta(tool.operationKey, {
+                  method: this.options.revision.bindings[tool.id]?.method,
+                  serverUrl: this.options.revision.bindings[tool.id]?.serverUrl,
+                })),
             "opengeni/revisionId": this.options.revision.id,
           },
         }) as LocalMcpTool,
@@ -401,11 +464,11 @@ export function createOpenApiMcpServer(options: OpenApiServerOptions): MCPServer
 export async function invokeOpenApiOperation(
   options: OpenApiServerOptions,
   toolId: string,
-  args: Record<string, unknown>,
+  toolArgs: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const binding = options.revision.bindings[toolId];
-  if (!binding) {
+  const toolBinding = options.revision.bindings[toolId];
+  if (!toolBinding) {
     throw new IntegrationInvocationError(
       "operation_not_found",
       "Integration operation is not present in the frozen revision",
@@ -413,13 +476,94 @@ export async function invokeOpenApiOperation(
       false,
     );
   }
+  if (toolBinding.genericPath?.role === "find") {
+    return {
+      ok: true,
+      status: 200,
+      contentType: "application/json",
+      data: findGenericPathOperations(
+        toolBinding.genericPath.operations ?? [],
+        toolArgs,
+        reviewedToolsByOperation(options.revision),
+      ),
+    };
+  }
+  const { binding, args } = toolBinding.genericPath
+    ? genericPathCall(options.revision, toolBinding, toolArgs)
+    : { binding: toolBinding, args: toolArgs };
   assertSearchEntityTypes(binding, args);
+  const searchRequests = separateSearchRequests(binding, args);
+  if (searchRequests) {
+    return invokeSearchRequestsInTurn(options, binding, toolId, args, searchRequests, signal);
+  }
+  return sendReviewedOperation(options, binding, toolId, args, signal);
+}
+
+/**
+ * The entries of a reviewed search body that has more than one. Microsoft
+ * Graph v1.0 refuses a body with several search requests ("Multiple entity
+ * search is not supported in v1.0"), although each entry is valid alone.
+ */
+function separateSearchRequests(
+  binding: OpenApiOperationBinding,
+  args: Record<string, unknown>,
+): readonly unknown[] | null {
+  if (!binding.searchEntityTypes) return null;
+  const body = args.body as { requests?: unknown } | undefined;
+  const requests = body?.requests;
+  return Array.isArray(requests) && requests.length > 1 ? requests : null;
+}
+
+/**
+ * Run each search request of a multi-request body as its own call and answer
+ * with their results in order, as one `value` list, the shape Graph returns
+ * for a body it accepts. The first failure is returned as is.
+ */
+async function invokeSearchRequestsInTurn(
+  options: OpenApiServerOptions,
+  binding: OpenApiOperationBinding,
+  toolId: string,
+  args: Record<string, unknown>,
+  requests: readonly unknown[],
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const value: unknown[] = [];
+  let contentType: unknown;
+  for (const request of requests) {
+    const result = await sendReviewedOperation(
+      options,
+      binding,
+      toolId,
+      { ...args, body: { requests: [request] } },
+      signal,
+    );
+    if (result.ok === false) return result;
+    contentType ??= result.contentType;
+    const data = result.data as { value?: unknown } | undefined;
+    if (Array.isArray(data?.value)) value.push(...data.value);
+    else if (data !== undefined) value.push(data);
+  }
+  return { ok: true, status: 200, contentType: contentType ?? "application/json", data: { value } };
+}
+
+async function sendReviewedOperation(
+  options: OpenApiServerOptions,
+  binding: OpenApiOperationBinding,
+  toolId: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
   const firstCredential = await resolveOpenApiCredential(options, binding, toolId, args, false);
+  let credential = firstCredential;
+  // Redirect hops share the deadline of the request that answered with them.
+  let startedAt = Date.now();
   let response = await sendOpenApiRequest(options, binding, args, firstCredential, signal);
   if (response.status === 401 && options.credentialResolver && options.authority.connectionRef) {
     const refreshed = await resolveOpenApiCredential(options, binding, toolId, args, true);
     if (isReplaySafeMethod(binding.method) && refreshed) {
       await response.body?.cancel().catch(() => undefined);
+      credential = refreshed;
+      startedAt = Date.now();
       response = await sendOpenApiRequest(options, binding, args, refreshed, signal);
     } else {
       await response.body?.cancel().catch(() => undefined);
@@ -432,27 +576,43 @@ export async function invokeOpenApiOperation(
       );
     }
   }
-  if (response.status >= 300 && response.status < 400) {
-    await response.body?.cancel().catch(() => undefined);
+  const redirected = response.status >= 300 && response.status < 400;
+  if (redirected) {
+    response = await followCredentialFreeRedirects(
+      options,
+      binding,
+      buildOperationUrl(binding, args),
+      response,
+      credential,
+      startedAt,
+      signal,
+    );
+  }
+  let payload: Awaited<ReturnType<typeof readIntegrationResponse>>;
+  try {
+    payload = await readIntegrationResponse(
+      response,
+      options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
+    );
+  } catch (error) {
+    if (!(error instanceof ResponseBodyLimitError)) throw error;
     throw new IntegrationInvocationError(
-      "redirect_rejected",
-      "Integration attempted to redirect a credential-bearing request",
+      "response_too_large",
+      `The provider's response is larger than the ${error.maxBytes}-byte limit; ask for less, for example a smaller page or fewer fields`,
       binding.method === "get" || binding.method === "head" ? "failed" : "unknown",
       false,
       response.status,
     );
   }
-  const payload = await readIntegrationResponse(
-    response,
-    options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
-  );
   const result = {
     ok: response.ok,
     status: response.status,
     contentType: payload.contentType,
     data: payload.data,
   };
-  if (!response.ok && (response.status === 401 || response.status === 403)) {
+  // A redirect target (a pre-signed URL) answers for itself, not for the
+  // connected account, so its refusal is the provider's result.
+  if (!redirected && !response.ok && (response.status === 401 || response.status === 403)) {
     throw new IntegrationInvocationError(
       "authorization_rejected",
       "The connected account is no longer authorized for this operation",
@@ -470,6 +630,79 @@ export async function invokeOpenApiOperation(
  * the approval their own tools require.
  */
 function assertSearchEntityTypes(
+  binding: OpenApiOperationBinding,
+  args: Record<string, unknown>,
+): void {
+  assertReviewedSearchEntityTypes(binding, args);
+}
+
+/** `"<method> <path template>"` of each reviewed tool, to point a find result at it. */
+function reviewedToolsByOperation(revision: OpenApiRevision): ReadonlyMap<string, string> {
+  return new Map(
+    Object.entries(revision.bindings)
+      .filter(([, binding]) => !binding.genericPath)
+      .map(([id, binding]) => [`${binding.method} ${binding.pathTemplate}`, id]),
+  );
+}
+
+/**
+ * A generic call as an ordinary operation: the concrete path must match an
+ * operation in the definition's scope, and its values are encoded into a
+ * fixed path, so the request takes the same credential, redirect and
+ * response handling as any reviewed tool.
+ */
+function genericPathCall(
+  revision: OpenApiRevision,
+  binding: OpenApiOperationBinding,
+  args: Record<string, unknown>,
+): { binding: OpenApiOperationBinding; args: Record<string, unknown> } {
+  const operations =
+    Object.values(revision.bindings).find((entry) => entry.genericPath?.role === "find")
+      ?.genericPath?.operations ?? [];
+  const method =
+    binding.genericPath?.role === "change" ? genericPathChangeMethod(args.method) : "get";
+  const resolved = resolveGenericPath(operations, method, args.path);
+  const header = genericPathHeaders(args.header);
+  const query = args.query;
+  if (
+    query !== undefined &&
+    query !== null &&
+    (typeof query !== "object" || Array.isArray(query))
+  ) {
+    throw new IntegrationInvocationError(
+      "parameter_invalid",
+      "query must be an object",
+      "not_started",
+      false,
+    );
+  }
+  const contentType =
+    typeof args.contentType === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(args.contentType)
+      ? args.contentType.toLowerCase()
+      : "application/json";
+  const hasBody = method !== "get" && args.body !== undefined;
+  return {
+    binding: {
+      method,
+      pathTemplate: resolved.path,
+      serverUrl: binding.serverUrl,
+      parameters: [],
+      ...(hasBody
+        ? { requestBody: { required: false, contentTypes: [contentType], schemas: {} } }
+        : {}),
+      ...(resolved.operation.scopes
+        ? { requiredScopeAlternatives: resolved.operation.scopes }
+        : {}),
+    },
+    args: {
+      ...(query ? { query } : {}),
+      header,
+      ...(hasBody ? { body: args.body, contentType } : {}),
+    },
+  };
+}
+
+function assertReviewedSearchEntityTypes(
   binding: OpenApiOperationBinding,
   args: Record<string, unknown>,
 ): void {
@@ -553,6 +786,97 @@ async function resolveOpenApiCredential(
     );
   }
   return credential;
+}
+
+/** Redirect hops a safe read may follow, e.g. Graph `/content` to its download URL. */
+export const MAX_INTEGRATION_REDIRECTS = 3;
+const FOLLOWED_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Follow a safe read's redirects without its credentials. Providers commonly
+ * answer a download with a redirect to a pre-signed URL (Microsoft Graph
+ * `/content`, file exports, archives); the URL itself authorizes the read.
+ * Each hop goes through the same pinned transport and deadline, carries no
+ * Authorization or other credential header, cookie or credential query
+ * parameter, and never downgrades from https. A mutation's redirect is still
+ * rejected: its side effect may already have happened.
+ */
+async function followCredentialFreeRedirects(
+  options: OpenApiServerOptions,
+  binding: OpenApiOperationBinding,
+  requestUrl: URL,
+  first: Response,
+  credential: Awaited<ReturnType<IntegrationCredentialResolver["resolve"]>>,
+  startedAt: number,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const safe = binding.method === "get" || binding.method === "head";
+  const credentialQueryNames = (credential?.placements ?? [])
+    .filter((placement) => placement.carrier === "query")
+    .map((placement) => placement.name);
+  // The hops share the original request's deadline rather than each getting a new one.
+  const deadline = startedAt + (options.timeoutMs ?? DEFAULT_INTEGRATION_TIMEOUT_MS);
+  let response = first;
+  let current = requestUrl;
+  for (let hop = 0; response.status >= 300 && response.status < 400; hop++) {
+    const location = response.headers.get("location");
+    await response.body?.cancel().catch(() => undefined);
+    const target = location && URL.canParse(location, current) ? new URL(location, current) : null;
+    const reason = !safe
+      ? "Integration attempted to redirect a credential-bearing request"
+      : !FOLLOWED_REDIRECT_STATUSES.has(response.status)
+        ? `Integration answered with HTTP ${response.status}, which is not a redirect it can follow`
+        : !target
+          ? "Integration answered with a redirect that has no usable Location"
+          : hop >= MAX_INTEGRATION_REDIRECTS
+            ? `Integration redirected more than ${MAX_INTEGRATION_REDIRECTS} times`
+            : (current.protocol === "https:" && target.protocol !== "https:") ||
+                target.username ||
+                target.password
+              ? "Integration redirected to an insecure destination"
+              : undefined;
+    if (reason || !target) {
+      throw new IntegrationInvocationError(
+        "redirect_rejected",
+        reason ?? "Integration answered with a redirect that has no usable Location",
+        safe ? "failed" : "unknown",
+        false,
+        response.status,
+      );
+    }
+    target.hash = "";
+    // Deleting re-serializes the whole query, which could break a signed
+    // URL, so only a query that names a credential parameter is touched.
+    for (const name of credentialQueryNames)
+      if (target.searchParams.has(name)) target.searchParams.delete(name);
+    try {
+      response = await fetchWithDeadline(
+        options.transport,
+        target,
+        {
+          method: binding.method.toUpperCase(),
+          headers: new Headers({ accept: "*/*" }),
+          ...(signal ? { signal } : {}),
+        },
+        Math.max(1, deadline - Date.now()),
+      );
+    } catch (error) {
+      if (!(error instanceof IntegrationInvocationError)) throw error;
+      const timedOut = error.code === "request_timeout";
+      throw new IntegrationInvocationError(
+        timedOut ? "request_timeout" : "redirect_failed",
+        timedOut
+          ? "Integration request timed out while following its redirect"
+          : "Following the integration's redirect failed; the destination may be unreachable or not allowed",
+        error.outcome,
+        // A destination the network policy refuses fails the same way again.
+        timedOut && error.retryable,
+        error.status,
+      );
+    }
+    current = target;
+  }
+  return response;
 }
 
 async function sendOpenApiRequest(
@@ -679,6 +1003,12 @@ function readParameters(
         (parameter.style ?? "form") === "form" &&
         parameter.explode === false
           ? { style: "form", explode: false }
+          : {}),
+        // Reserved expansion (OpenAPI allowReserved, RFC 6570 `{+name}`), as
+        // reviewed definitions mark it. Other bindings keep their old shape
+        // and immutable revision ID.
+        ...(location === "path" && parameter.allowReserved === true
+          ? { allowReserved: true as const }
           : {}),
         schema: dereferenceSchema(document, parameter.schema),
         ...(stringValue(parameter.description)
@@ -832,6 +1162,48 @@ function isReplaySafeMethod(method: OpenApiHttpMethod): boolean {
   return method === "get" || method === "head" || method === "options";
 }
 
+/**
+ * A path parameter's value as a path: each segment is encoded and `/` kept.
+ * Leading, trailing and repeated slashes are dropped, so `/sites/hr` and
+ * `sites/hr` mean the same. A segment that is already percent-encoded (a
+ * path copied from a browser) is decoded once first, so `R%26D%20Team` and
+ * `R&D Team` send the same bytes. A `.` or `..` segment, in either form,
+ * would be resolved away by URL parsing, so it is refused instead of
+ * silently reaching another path.
+ */
+function reservedPathValue(name: string, value: string): string {
+  return value
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => pathSegment(name, decodedOnce(segment)))
+    .join("/");
+}
+
+function decodedOnce(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/** One encoded path segment; `.` and `..` would move the request elsewhere. */
+function pathSegment(name: string, segment: string): string {
+  const invalid = (reason: string) =>
+    new IntegrationInvocationError(
+      "parameter_invalid",
+      `The path parameter ${JSON.stringify(name)} ${reason}`,
+      "not_started",
+      false,
+    );
+  if (segment === "." || segment === "..") throw invalid("cannot be or contain . or ..");
+  try {
+    return encodeURIComponent(segment);
+  } catch {
+    throw invalid("is not valid Unicode text");
+  }
+}
+
 function buildOperationUrl(binding: OpenApiOperationBinding, args: Record<string, unknown>): URL {
   const pathArgs = objectValue(args.path);
   const path = binding.pathTemplate.replace(/\{([^}]+)\}/g, (_match, name: string) => {
@@ -839,16 +1211,22 @@ function buildOperationUrl(binding: OpenApiOperationBinding, args: Record<string
     if (value === undefined || value === null) {
       throw new IntegrationInvocationError(
         "path_parameter_missing",
-        "A required integration path parameter is missing",
+        `The required path parameter ${JSON.stringify(name)} is missing`,
         "not_started",
         false,
       );
     }
-    return encodeURIComponent(scalarString(value));
+    const parameter = binding.parameters.find(
+      (entry) => entry.location === "path" && entry.name === name,
+    );
+    return parameter?.allowReserved
+      ? reservedPathValue(name, scalarString(value))
+      : pathSegment(name, scalarString(value));
   });
   const base = new URL(binding.serverUrl);
+  // `./` keeps a first segment with a colon (`{drive-id}:/…`) from reading as a scheme.
   const url = new URL(
-    path.replace(/^\//, ""),
+    `./${path.replace(/^\//, "")}`,
     base.toString().endsWith("/") ? base : new URL(`${base}/`),
   );
   const query = objectValue(args.query);

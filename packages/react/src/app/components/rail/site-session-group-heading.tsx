@@ -3,11 +3,23 @@ import { Link } from "../../lib/navigation";
 import {
   ArchiveIcon,
   ChevronRightIcon,
+  CopyIcon,
+  CopyPlusIcon,
   EllipsisIcon,
   FolderIcon,
+  InfoIcon,
+  LinkIcon,
   PanelsTopLeftIcon,
+  PanelLeftIcon,
   PinIcon,
+  BellOffIcon,
+  BellIcon,
 } from "lucide-react";
+import { useAppBadge } from "../../lib/app-badges";
+import { toast } from "../../lib/toast";
+import { userErrorText } from "../../../ui/api-error";
+import { CountBadge, countBadgeLabel } from "./count-badge";
+import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
 import { RailTrailingMetadata } from "./session-row-content";
 import {
   RAIL_ROW_OVERFLOW_TRIGGER_CLASS,
@@ -51,6 +63,8 @@ export type SiteRowActions = {
   move?:
     | ((origin: SessionSiteOrigin, fromChannelId: string | null, channelId: string | null) => void)
     | undefined;
+  /** Add the app to the person's sidebar; `has` leaves the item out once it's there. */
+  sidebar?: { has: (appId: string) => boolean; add: (appId: string) => void } | undefined;
 };
 export const SiteRowActionsContext = createContext<SiteRowActions | null>(null);
 
@@ -109,6 +123,9 @@ export function SiteSessionGroupHeading({
   channels?: readonly Channel[] | undefined;
 }) {
   const actions = useContext(SiteRowActionsContext);
+  // Held by the row, not its menu, so a duplicate still running when the
+  // menu closes stays busy the next time it opens.
+  const site = useSiteActions(workspaceId, origin);
   const move = actions?.move;
   // As for a chat row: listed only when there is a project to choose.
   const moveTargets =
@@ -120,6 +137,14 @@ export function SiteSessionGroupHeading({
   // A Site without conversations is a plain row: nothing to disclose.
   const disclosable = count > 0 || expanded;
   const pinLabel = pinned ? "Unpin" : "Pin";
+  const badge = useAppBadge(workspaceId, origin.siteId, { active });
+  const badgeLabel = badge
+    ? badge.count > 0
+      ? `, ${countBadgeLabel(badge.count)} waiting`
+      : badge.dot
+        ? ", new changes"
+        : ""
+    : "";
   const row = (
     <div
       data-site-row={origin.siteId}
@@ -156,7 +181,7 @@ export function SiteSessionGroupHeading({
         activeOptions={{ exact: true, includeSearch: true }}
         aria-current={active ? "page" : undefined}
         // Without conversations there is no status to announce.
-        aria-label={`Open ${origin.title}. Site${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
+        aria-label={`Open ${origin.title}${badgeLabel}. App${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
         // Drag onto a project to move the row there, like a chat row.
         draggable={canMove}
         onDragStart={(event) => {
@@ -188,6 +213,12 @@ export function SiteSessionGroupHeading({
         <RailTrailingMetadata
           summary={summary}
           relativeTime={relativeTime}
+          // In the row's reserved metadata slots, so the title keeps its width.
+          badge={
+            badge && (badge.count > 0 || badge.dot) ? (
+              <CountBadge count={badge.count} dot={badge.dot} className="ml-0" />
+            ) : undefined
+          }
           quickActionSlots={actions ? 2 : 0}
         />
       </Link>
@@ -195,7 +226,7 @@ export function SiteSessionGroupHeading({
         <>
           <div className={RAIL_ROW_QUICK_ACTIONS_CLASS} data-site-quick-actions={origin.siteId}>
             <RailRowQuickAction
-              label={`${pinLabel} Site`}
+              label={`${pinLabel} app`}
               tooltip={pinLabel}
               data-site-actions={origin.siteId}
               data-site-action="pin"
@@ -204,7 +235,7 @@ export function SiteSessionGroupHeading({
               <PinIcon className={pinned ? "size-3.5 fill-current" : "size-3.5"} />
             </RailRowQuickAction>
             <RailRowQuickAction
-              label="Archive Site"
+              label="Archive app"
               tooltip="Archive"
               data-site-actions={origin.siteId}
               data-site-action="archive"
@@ -229,36 +260,16 @@ export function SiteSessionGroupHeading({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-40" data-site-menu={origin.siteId}>
-              <DropdownMenuItem onSelect={() => actions.pin(origin, !pinned)}>
-                <PinIcon className={pinned ? "size-4 fill-current" : "size-4"} />
-                {pinLabel}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => actions.archive(origin)}>
-                <ArchiveIcon className="size-4" />
-                Archive
-              </DropdownMenuItem>
-              {canMove ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>Move to project</DropdownMenuLabel>
-                  {moveTargets.map((channel) => {
-                    const current = (channelId ?? null) === channel.id;
-                    return (
-                      <DropdownMenuItem
-                        key={channel.id ?? "default"}
-                        aria-current={current ? "true" : undefined}
-                        onSelect={() => {
-                          if (!current) move?.(origin, channelId ?? null, channel.id);
-                        }}
-                      >
-                        <FolderIcon aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{channel.name}</span>
-                        <DropdownMenuCheck checked={current} />
-                      </DropdownMenuItem>
-                    );
-                  })}
-                </>
-              ) : null}
+              <SiteRowMenuItems
+                menu="dropdown"
+                origin={origin}
+                site={site}
+                workspaceId={workspaceId}
+                pinned={pinned}
+                actions={actions}
+                moveTargets={moveTargets}
+                channelId={channelId}
+              />
             </DropdownMenuContent>
           </DropdownMenu>
         </>
@@ -270,37 +281,148 @@ export function SiteSessionGroupHeading({
     <ContextMenu>
       <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
       <ContextMenuContent className="min-w-40" data-site-menu={origin.siteId}>
-        <ContextMenuItem onSelect={() => actions.pin(origin, !pinned)}>
-          <PinIcon className={pinned ? "size-4 fill-current" : "size-4"} />
-          {pinLabel}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={() => actions.archive(origin)}>
-          <ArchiveIcon className="size-4" />
-          Archive
-        </ContextMenuItem>
-        {canMove ? (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuLabel>Move to project</ContextMenuLabel>
-            {moveTargets.map((channel) => {
-              const current = (channelId ?? null) === channel.id;
-              return (
-                <ContextMenuItem
-                  key={channel.id ?? "default"}
-                  aria-current={current ? "true" : undefined}
-                  onSelect={() => {
-                    if (!current) move?.(origin, channelId ?? null, channel.id);
-                  }}
-                >
-                  <FolderIcon aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{channel.name}</span>
-                  <DropdownMenuCheck checked={current} />
-                </ContextMenuItem>
-              );
-            })}
-          </>
-        ) : null}
+        <SiteRowMenuItems
+          menu="context"
+          origin={origin}
+          site={site}
+          workspaceId={workspaceId}
+          pinned={pinned}
+          actions={actions}
+          moveTargets={moveTargets}
+          channelId={channelId}
+        />
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+/**
+ * A Site row's menu, the same for right-click and "…": what a chat row
+ * offers that fits a Site (Copy link, Copy title, Pin, Archive, Move to
+ * project), plus the Site's own: Duplicate, Site details and, once known to
+ * be on the web, Open published Site (last, so nothing moves when it shows). Renaming has no place here: a Site is
+ * named by what it publishes.
+ */
+function SiteRowMenuItems({
+  menu,
+  origin,
+  site,
+  workspaceId,
+  pinned,
+  actions,
+  moveTargets,
+  channelId,
+}: {
+  menu: "context" | "dropdown";
+  origin: SessionSiteOrigin;
+  site: SiteActions;
+  workspaceId: string;
+  pinned: boolean;
+  actions: SiteRowActions;
+  moveTargets: readonly { id: string | null; name: string }[];
+  channelId: string | null | undefined;
+}) {
+  const Item = (menu === "context" ? ContextMenuItem : DropdownMenuItem) as typeof DropdownMenuItem;
+  const Separator = menu === "context" ? ContextMenuSeparator : DropdownMenuSeparator;
+  const Label = menu === "context" ? ContextMenuLabel : DropdownMenuLabel;
+  return (
+    <>
+      <Item data-site-action="copy-link" onSelect={site.copyLink}>
+        <LinkIcon className="size-4" />
+        Copy link
+      </Item>
+      <Item data-site-action="copy-title" onSelect={site.copyTitle}>
+        <CopyIcon className="size-4" />
+        Copy title
+      </Item>
+      <Item onSelect={() => actions.pin(origin, !pinned)}>
+        <PinIcon className={pinned ? "size-4 fill-current" : "size-4"} />
+        {pinned ? "Unpin" : "Pin"}
+      </Item>
+      {actions.sidebar && !actions.sidebar.has(origin.siteId) ? (
+        <Item
+          data-site-action="add-to-sidebar"
+          onSelect={() => actions.sidebar?.add(origin.siteId)}
+        >
+          <PanelLeftIcon className="size-4" />
+          Add to sidebar
+        </Item>
+      ) : null}
+      {site.duplicate ? (
+        <Item
+          data-site-action="duplicate"
+          disabled={site.duplicate.busy}
+          onSelect={site.duplicate.run}
+        >
+          <CopyPlusIcon className="size-4" />
+          {site.duplicate.busy ? "Duplicating…" : "Duplicate"}
+        </Item>
+      ) : null}
+      <Item asChild data-site-action="details">
+        <Link {...site.details}>
+          <InfoIcon className="size-4" />
+          App details
+        </Link>
+      </Item>
+      <Item onSelect={() => actions.archive(origin)}>
+        <ArchiveIcon className="size-4" />
+        Archive
+      </Item>
+      {/* Last, as these show once loaded: nothing above moves. */}
+      <AppBadgeMuteItem item={Item} workspaceId={workspaceId} origin={origin} />
+      <OpenPublishedSiteItem item={Item} workspaceId={workspaceId} siteId={origin.siteId} />
+      {moveTargets.length > 0 ? (
+        <>
+          <Separator />
+          <Label>Move to project</Label>
+          {moveTargets.map((channel) => {
+            const current = (channelId ?? null) === channel.id;
+            return (
+              <Item
+                key={channel.id ?? "default"}
+                aria-current={current ? "true" : undefined}
+                onSelect={() => {
+                  if (!current) actions.move?.(origin, channelId ?? null, channel.id);
+                }}
+              >
+                <FolderIcon aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                <DropdownMenuCheck checked={current} />
+              </Item>
+            );
+          })}
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** Mute or unmute the app's sidebar badge for this person; only for an app with badge rules. */
+function AppBadgeMuteItem({
+  item: Item,
+  workspaceId,
+  origin,
+}: {
+  item: typeof DropdownMenuItem;
+  workspaceId: string;
+  origin: SessionSiteOrigin;
+}) {
+  const badge = useAppBadge(workspaceId, origin.siteId);
+  if (!badge) return null;
+  const muted = badge.muted;
+  return (
+    <Item
+      data-site-action="badge-mute"
+      onSelect={() =>
+        void badge.setMuted(!muted).catch((error: unknown) =>
+          toast.error(muted ? "Couldn't unmute the badge." : "Couldn't mute the badge.", {
+            description: userErrorText(error),
+          }),
+        )
+      }
+    >
+      {muted ? <BellIcon className="size-4" /> : <BellOffIcon className="size-4" />}
+      {muted ? "Unmute badge" : "Mute badge"}
+    </Item>
   );
 }

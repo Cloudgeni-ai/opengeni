@@ -3,12 +3,9 @@ import {
   ActivityFailure,
   ApplicationFailure,
   proxyActivities,
+  type ActivityOptions,
 } from "@temporalio/workflow";
 import type * as activities from "../activities";
-import {
-  KNOWLEDGE_SOURCE_SYNC_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-  KNOWLEDGE_SOURCE_SYNC_ACTIVITY_MAXIMUM_ATTEMPTS,
-} from "../knowledge-source-sync-activity-policy";
 
 type WorkflowControlActivities = Pick<
   typeof activities,
@@ -19,7 +16,6 @@ type WorkflowControlActivities = Pick<
   | "failSessionAttempt"
   | "getCodexCapacityWait"
   | "markSessionIdle"
-  | "peekSessionWork"
   | "persistSessionAttemptQuiescence"
   | "reconcileSessionAttemptQuiescence"
   | "reconcileSettledSessionAttempt"
@@ -48,6 +44,31 @@ export const activity = proxyActivities<WorkflowControlActivities>({
   },
 });
 
+/**
+ * The session peek is the advisory read every session run makes before it
+ * dispatches a turn, so a queued prompt waits on it. It normally completes in
+ * milliseconds. Temporal records an activity attempt as started when it hands
+ * the task to a poller; if that attempt is lost (or wedges without a result),
+ * only its start-to-close timeout schedules the retry. Under the two-minute
+ * control bound a single lost attempt held a fresh prompt for two minutes on
+ * the control queue, where no turn-queue backlog shows it. The peek is
+ * idempotent, so a short bound plus the same unbounded retry turns that loss
+ * into seconds. An attempt that outlives the bound is abandoned, not cancelled;
+ * its result is discarded and the retry observes current state.
+ */
+export const SESSION_PEEK_ACTIVITY_OPTIONS = {
+  startToCloseTimeout: 15_000,
+  retry: {
+    initialInterval: 1_000,
+    backoffCoefficient: 2,
+    maximumInterval: 30_000,
+  },
+} as const satisfies ActivityOptions;
+
+export const sessionPeekActivity = proxyActivities<Pick<typeof activities, "peekSessionWork">>(
+  SESSION_PEEK_ACTIVITY_OPTIONS,
+);
+
 /** One schedule occurrence is bounded. Transient control-plane failures get a
  * short retry window, but a revoked binding or other permanent task error must
  * not leave a Temporal activity retrying forever; the next scheduled occurrence
@@ -62,6 +83,21 @@ export const scheduledTaskActivity = proxyActivities<
     maximumInterval: "30 seconds",
     maximumAttempts: 5,
   },
+});
+
+/** Keep retrying the idempotent receipt even if Postgres outlasts the dispatch
+ * retry window. This activity never re-dispatches the run. */
+export const scheduledTaskFailureActivity = proxyActivities<
+  Pick<typeof activities, "recordScheduledTaskDispatchFailure">
+>({ startToCloseTimeout: "2 minutes" });
+
+/** Start pacing is best effort: the activity itself never throws, and a
+ * timeout just starts the run now. */
+export const scheduledTaskPacingActivity = proxyActivities<
+  Pick<typeof activities, "reserveScheduledTaskStartSlot">
+>({
+  startToCloseTimeout: "10 seconds",
+  retry: { initialInterval: "1 second", maximumAttempts: 2 },
 });
 
 /** Goal continuation evaluates a durable Postgres obligation at an idle
@@ -120,23 +156,6 @@ export const documentActivity = proxyActivities<Pick<typeof activities, "indexDo
   retry: { maximumAttempts: 1 },
 });
 
-/** Connector inventory/download/index batches are provider-I/O activities. The
- * implementation heartbeats between bounded items and owns its resumable
- * checkpoint; Temporal retries therefore repeat only idempotent source/object
- * operations and never invoke the agent runtime. */
-export const knowledgeSourceSyncActivity = proxyActivities<
-  Pick<typeof activities, "runKnowledgeSourceSyncBatch">
->({
-  startToCloseTimeout: "1 hour",
-  heartbeatTimeout: KNOWLEDGE_SOURCE_SYNC_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-  retry: {
-    initialInterval: "2 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "1 minute",
-    maximumAttempts: KNOWLEDGE_SOURCE_SYNC_ACTIVITY_MAXIMUM_ATTEMPTS,
-  },
-});
-
 /**
  * Turn failures whose fixed, secret-free message tells the person what is
  * wrong. Any other cause stays behind the generic Temporal message, as it may
@@ -146,6 +165,9 @@ const DIAGNOSABLE_TURN_FAILURE_TYPES = new Set([
   "TurnExecutionPolicyDefinitionMismatchError",
   // The chat's model was retired or removed from the catalog after it was chosen.
   "TurnExecutionPolicyModelUnavailableError",
+  // A fixed admission refusal: a connected subscription used for API work, no
+  // credits, no paid plan, or a monthly limit reached.
+  "TurnAdmissionRefusedError",
 ]);
 
 export function workflowFailureMessage(error: unknown): string {

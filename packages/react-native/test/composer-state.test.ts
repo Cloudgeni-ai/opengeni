@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createOpenGeniText } from "@opengeni/react/messages";
 import {
   composerAlternateSend,
   composerTrailingMode,
   nativeLoadingPhrases,
+  textFieldSelectionColors,
 } from "../src/timeline/composer-state";
+import { webColorsDark, webColorsLight } from "../src/ui/web-tokens.gen";
 
 const t = createOpenGeniText();
 
@@ -69,5 +73,51 @@ describe("native loading phrases", () => {
     const own = ["Looking into it…", "One moment…"];
     expect(nativeLoadingPhrases(t, own, "preparing")).toBe(own);
     expect(nativeLoadingPhrases(t, own, "waiting")).toBe(own);
+  });
+});
+
+describe("textFieldSelectionColors", () => {
+  test("Android highlights with the translucent selection token, never the opaque accent", () => {
+    for (const colors of [webColorsDark, webColorsLight]) {
+      const props = textFieldSelectionColors(colors, "android");
+      expect(props.selectionColor).toBe(colors["text-selection"]);
+      expect(props.selectionColor).toMatch(/^rgba\(.*, 0\.\d+\)$/);
+      expect(props.cursorColor).toBe(colors.accent);
+      expect(props.selectionHandleColor).toBe(colors.accent);
+    }
+  });
+
+  test("iOS tints the field with the selection token's hue, opaque, so the caret stays solid", () => {
+    // UIKit draws the highlight as its own translucent wash of the tint.
+    expect(textFieldSelectionColors(webColorsDark, "ios")).toEqual({
+      selectionColor: "rgba(73, 139, 235, 1)",
+    });
+    expect(textFieldSelectionColors(webColorsLight, "ios")).toEqual({
+      selectionColor: "rgba(56, 131, 255, 1)",
+    });
+  });
+
+  test("a host's selection color reaches the iOS caret and highlight", () => {
+    const branded = { ...webColorsLight, "text-selection": "#e0601a52" };
+    expect(textFieldSelectionColors(branded, "ios").selectionColor).toBe("rgba(224, 96, 26, 1)");
+    expect(textFieldSelectionColors(branded, "android").selectionColor).toBe("#e0601a52");
+  });
+
+  test("every themed text field takes the theme's caret and selection colors", () => {
+    const root = join(import.meta.dir, "../src");
+    const files = ["timeline", "meetings"].flatMap((dir) =>
+      readdirSync(join(root, dir))
+        .filter((name) => name.endsWith(".tsx"))
+        .map((name) => join(root, dir, name)),
+    );
+    const fields = files.flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      return [...source.matchAll(/<TextInput\b[^>]*?>/gs)].map((match) => ({
+        file: file.slice(root.length + 1),
+        themed: match[0].includes("{...textFieldColors}"),
+      }));
+    });
+    expect(fields.length).toBeGreaterThan(10);
+    expect(fields.filter((field) => !field.themed)).toEqual([]);
   });
 });

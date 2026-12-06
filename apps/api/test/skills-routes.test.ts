@@ -13,7 +13,7 @@ import { registerSkillRoutes } from "../src/routes/skills";
 import { registerPreferenceRegistryRoutes } from "../src/routes/preference-registry";
 
 const delegationSecret = "portable-skill-route-secret";
-const skillMarkdown = `---
+let skillMarkdown = `---
 name: release-operator
 description: Prepare, verify, and publish a safe release.
 ---
@@ -323,6 +323,45 @@ describe("portable Skill routes", () => {
     }
     expect(await request("/skills/content").then((response) => response.json())).toEqual(before);
   });
+
+  test("the Skills list filters by scope, server-side", async () => {
+    if (!available) return;
+    const save = async (scope: "workspace" | "user") => {
+      const skillId = crypto.randomUUID();
+      const response = await request("/skills/content/save", {
+        method: "POST",
+        body: JSON.stringify({
+          skillId,
+          operationId: crypto.randomUUID(),
+          expectedRevisionId: null,
+          expectedScopeVersion: 1,
+          scope,
+          stableKey: `filter-${scope}-${skillId}`,
+          files: [{ path: "SKILL.md", content: skillMarkdown }],
+          reason: "Filter fixture",
+        }),
+      });
+      expect(response.status).toBe(200);
+      return skillId;
+    };
+    const team = await save("workspace");
+    const mine = await save("user");
+    const list = async (query: string) =>
+      (
+        (await (await request(`/skills/content?limit=250&${query}`)).json()) as {
+          skills: { id: string; scope: string; source: unknown }[];
+        }
+      ).skills;
+    const user = await list("scope=user");
+    expect(user.map((skill) => skill.id)).toContain(mine);
+    expect(user.map((skill) => skill.id)).not.toContain(team);
+    expect(user.every((skill) => skill.scope === "user")).toBe(true);
+    const workspace = await list("scope=workspace");
+    expect(workspace.map((skill) => skill.id)).toContain(team);
+    expect(workspace.every((skill) => skill.scope === "workspace")).toBe(true);
+    expect((await request("/skills/content?scope=everyone")).status).toBe(422);
+  });
+
   test("an invalid save names the fields it is missing", async () => {
     if (!available) return;
     const response = await request("/skills/content/save", {
@@ -686,5 +725,47 @@ describe("portable Skill routes", () => {
         },
       ],
     });
+  }, 60_000);
+
+  test("installs a Skill whose description is a YAML block scalar", async () => {
+    if (!available) return;
+    const original = skillMarkdown;
+    skillMarkdown = `---
+name: release-operator
+description: >
+  Prepare, verify, and publish
+  a safe release.
+---
+# Release operator
+`;
+    sourceCommit = "d".repeat(40);
+    try {
+      const sourceUrl = "https://skills.sh/acme/skills/release-operator";
+      const preview = await request("/skills/preview", {
+        method: "POST",
+        body: JSON.stringify({ url: sourceUrl }),
+      }).then(async (response) => await response.json());
+      const installedResponse = await request("/skills/install", {
+        method: "POST",
+        body: JSON.stringify({
+          url: sourceUrl,
+          expectedSourceCommit: preview.sourceCommit,
+          expectedContentSha256: preview.contentSha256,
+          ...(preview.installationVersion === null
+            ? {}
+            : { expectedInstallationVersion: preview.installationVersion }),
+        }),
+      });
+      expect(installedResponse.status).toBeLessThan(300);
+      const installed = await installedResponse.json();
+      const [facet] = await shared!.admin<Array<{ description: string }>>`
+        select description from capability_skill_facets
+        where capability_id = ${installed.capabilityId} and source_commit = ${"d".repeat(40)}
+      `;
+      expect(facet?.description).toBe("Prepare, verify, and publish a safe release.");
+    } finally {
+      skillMarkdown = original;
+      sourceCommit = "a".repeat(40);
+    }
   }, 60_000);
 });

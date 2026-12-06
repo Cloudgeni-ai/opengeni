@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use compute_core::{
-    Action, Admission, At, CpuCapacity, DiskSpace, Durability, HoldId, Host, HostPolicy, Input,
-    Level, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size, SleepPolicy, SleepRules,
-    State, Step,
+    Action, Admission, At, Claims, CpuCapacity, DiskSpace, Durability, HoldId, Host, HostPolicy,
+    Input, Level, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size, SleepPolicy,
+    SleepRules, State, Step,
 };
 
 const GIB: u64 = 1 << 30;
@@ -58,7 +58,7 @@ impl Rig {
         self.send(Input::Add {
             sandbox: SandboxId(id),
             state,
-            policy: SleepPolicy::new(SleepRules::RECOMMENDED).unwrap(),
+            policy: SleepPolicy::new(SleepRules::RECOMMENDED.keeping_memory()).unwrap(),
             size,
             last_activity: self.now,
         })
@@ -83,7 +83,8 @@ impl Rig {
     }
 
     fn spare_fits(&self, cpu: u64) -> bool {
-        self.host.spare_fits(GIB, DiskSpace::default(), cpu)
+        self.host
+            .spare_fits(GIB, DiskSpace::default(), cpu, Claims::default())
     }
 
     fn hold(&mut self, id: u128) -> Vec<Action> {
@@ -201,7 +202,8 @@ fn a_wake_beyond_the_processor_budget_is_refused_at_once_with_what_it_needs() {
         rig.cpu(),
         CpuCapacity {
             budget: 1000,
-            reserved: 800
+            reserved: 800,
+            vcpus: 0,
         }
     );
     let actions = rig.touch(3);
@@ -425,6 +427,16 @@ fn a_spare_vm_coming_up_books_its_processor_time_until_it_is_ready() {
     // Ready, so paused: it books none.
     rig.spare(false, 0);
     assert_eq!(rig.cpu().reserved, 0);
+    // A claim of it would book 600 again: a new spare leaves room for that.
+    let claim = Claims {
+        memory: 0,
+        cpu: 600,
+    };
+    assert!(rig.host.spare_fits(GIB, DiskSpace::default(), 400, claim));
+    assert!(
+        !rig.host.spare_fits(GIB, DiskSpace::default(), 401, claim),
+        "the claim's 600 are not free for a spare"
+    );
     let actions = rig.touch(1);
     assert!(matches!(started(&actions)[..], [(1, Step::Restore, _)]));
 }
@@ -491,7 +503,8 @@ fn a_smaller_budget_admits_no_wake_until_it_fits_and_a_larger_one_lets_held_wake
         rig.cpu(),
         CpuCapacity {
             budget: 500,
-            reserved: 600
+            reserved: 600,
+            vcpus: 0,
         }
     );
     assert_eq!(rig.level(1), Level::Running, "an awake sandbox stays awake");
@@ -518,4 +531,28 @@ fn a_smaller_budget_admits_no_wake_until_it_fits_and_a_larger_one_lets_held_wake
     let mut unbudgeted = Rig::with(&HostPolicy::default());
     unbudgeted.send(Input::CpuBudget { millis: 500 });
     assert_eq!(unbudgeted.host.cpu_capacity(), None);
+}
+
+/// The processors awake VMs have are counted, for placement to steer by,
+/// and never refused on: two VMs with more processors between them than
+/// the budget has both wake, and one asleep counts none.
+#[test]
+fn the_processors_of_awake_vms_are_counted_but_never_refused_on() {
+    let mut rig = Rig::new(1000);
+    let with = |vcpus| Size { vcpus, ..size(100) };
+    rig.add(1, saved(), with(12));
+    rig.add(2, saved(), with(12));
+    rig.add(3, saved(), with(4));
+    assert_eq!(rig.cpu().vcpus, 0);
+    rig.hold_awake(1);
+    rig.hold_awake(2);
+    assert_eq!(rig.level(3), Level::Saved);
+    assert_eq!(
+        rig.cpu(),
+        CpuCapacity {
+            budget: 1000,
+            reserved: 200,
+            vcpus: 24,
+        }
+    );
 }

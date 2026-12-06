@@ -29,6 +29,7 @@ import type { FirstPartyMcpToolName, SessionToolPolicy, ToolRef } from "./index"
 export const AGENT_CAPABILITY_IDS = [
   "webSearch",
   "humanInput",
+  "notifications",
   "skills",
   "goals",
   "subagents",
@@ -41,6 +42,7 @@ export const AGENT_CAPABILITY_IDS = [
   "workspaceFiles",
   "workspaceConnectors",
   "workspaceAdmin",
+  "privacyFacts",
 ] as const;
 export const AgentCapabilityId = /* @__PURE__ */ defineSchema(() => z.enum(AGENT_CAPABILITY_IDS));
 export type AgentCapabilityId = z.infer<typeof AgentCapabilityId>;
@@ -67,6 +69,7 @@ export const AgentCapabilityToggles = /* @__PURE__ */ defineSchema(() =>
     .object({
       webSearch: primitives.optionalBoolean,
       humanInput: primitives.optionalBoolean,
+      notifications: primitives.optionalBoolean,
       skills: AgentSkillsCapability.optional(),
       goals: primitives.optionalBoolean,
       subagents: primitives.optionalBoolean,
@@ -79,6 +82,7 @@ export const AgentCapabilityToggles = /* @__PURE__ */ defineSchema(() =>
       workspaceFiles: primitives.optionalBoolean,
       workspaceConnectors: primitives.optionalBoolean,
       workspaceAdmin: primitives.optionalBoolean,
+      privacyFacts: primitives.optionalBoolean,
     })
     .strict(),
 );
@@ -110,6 +114,15 @@ export const AgentIdentity = /* @__PURE__ */ defineSchema(() =>
   primitives.string.trim().min(1).max(AGENT_IDENTITY_MAX_CHARACTERS),
 );
 
+/**
+ * How the host wants this chat's automatic titles written, for example "If the
+ * messages have no clear language, write the title in Norwegian bokmål." The
+ * title request appends it after its fixed rules. Same bound as an identity.
+ */
+export const AgentTitleInstructions = /* @__PURE__ */ defineSchema(() =>
+  primitives.string.trim().min(1).max(AGENT_IDENTITY_MAX_CHARACTERS),
+);
+
 /** The request-side agent object. Every field is optional. */
 export const AgentConfigRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -124,6 +137,8 @@ export const AgentConfigRequest = /* @__PURE__ */ defineSchema(() =>
         .max(AGENT_INSTRUCTIONS_MAX_CHARACTERS)
         .optional(),
       renderer: AgentRenderer.optional(),
+      /** Added after the automatic title request's fixed rules; null clears it. */
+      titleInstructions: AgentTitleInstructions.nullable().optional(),
       /**
        * Vaults this session may use (input only, Q-08). Intersected with the
        * parent's policy and any session-level `vaultPolicy`.
@@ -139,6 +154,11 @@ export const WorkspaceAgentDefaults = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       capabilities: AgentCapabilities.optional(),
+      /**
+       * @deprecated Accepted but ignored: new chats no longer take a workspace
+       * agent identity. Standing guidance belongs in workspace instructions; a
+       * distinct agent gets its own identity through Agents or `agent.identity`.
+       */
       identity: AgentIdentity.nullable().optional(),
       renderer: AgentRenderer.optional(),
     })
@@ -151,6 +171,7 @@ export const ResolvedAgentCapabilities = /* @__PURE__ */ defineSchema(() =>
     .object({
       webSearch: primitives.boolean,
       humanInput: primitives.boolean,
+      notifications: primitives.boolean,
       skills: AgentSkillsCapability,
       goals: primitives.boolean,
       subagents: primitives.boolean,
@@ -163,6 +184,7 @@ export const ResolvedAgentCapabilities = /* @__PURE__ */ defineSchema(() =>
       workspaceFiles: primitives.boolean,
       workspaceConnectors: primitives.boolean,
       workspaceAdmin: primitives.boolean,
+      privacyFacts: primitives.boolean,
     })
     .strict(),
 );
@@ -180,27 +202,40 @@ export type ResolvedAgentConfigSource = z.infer<typeof ResolvedAgentConfigSource
  * later without a new resolution).
  */
 /**
- * Configurations frozen before the `secrets` capability existed lack it.
- * They read as `from === "all"` (Q-17); stored rows are never rewritten.
+ * Configurations frozen before a capability existed lack it; stored rows are
+ * never rewritten. `secrets` reads as `from === "all"` (Q-17). `notifications`
+ * was part of `humanInput` until it was split out, so it reads as the stored
+ * `humanInput` and those sessions keep exactly the tools they had.
+ * `privacyFacts` was always attached before it became a capability, so it
+ * reads as on.
  */
-function withStoredSecretsCapability(value: unknown): unknown {
+function withStoredLaterCapabilities(value: unknown): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   const config = value as { from?: unknown; capabilities?: unknown };
   const capabilities = config.capabilities;
-  if (
-    capabilities === null ||
-    typeof capabilities !== "object" ||
-    Array.isArray(capabilities) ||
-    Object.hasOwn(capabilities, "secrets")
-  ) {
+  if (capabilities === null || typeof capabilities !== "object" || Array.isArray(capabilities)) {
     return value;
   }
-  return { ...config, capabilities: { ...capabilities, secrets: config.from === "all" } };
+  const hasSecrets = Object.hasOwn(capabilities, "secrets");
+  const hasNotifications = Object.hasOwn(capabilities, "notifications");
+  const hasPrivacyFacts = Object.hasOwn(capabilities, "privacyFacts");
+  if (hasSecrets && hasNotifications && hasPrivacyFacts) return value;
+  return {
+    ...config,
+    capabilities: {
+      ...capabilities,
+      ...(hasSecrets ? {} : { secrets: config.from === "all" }),
+      ...(hasNotifications
+        ? {}
+        : { notifications: (capabilities as { humanInput?: unknown }).humanInput === true }),
+      ...(hasPrivacyFacts ? {} : { privacyFacts: true }),
+    },
+  };
 }
 
 export const ResolvedAgentConfig = /* @__PURE__ */ defineSchema(() =>
   z.preprocess(
-    withStoredSecretsCapability,
+    withStoredLaterCapabilities,
     z
       .object({
         version: z.literal(1),
@@ -215,6 +250,8 @@ export const ResolvedAgentConfig = /* @__PURE__ */ defineSchema(() =>
         identity: AgentIdentity.nullable(),
         renderer: AgentRenderer,
         source: ResolvedAgentConfigSource,
+        /** Absent when the host set none. */
+        titleInstructions: AgentTitleInstructions.optional(),
       })
       .strict(),
   ),
@@ -284,6 +321,13 @@ export function isDerivedAgentToolOwner(
  * `runtime` tools are mechanics every agent needs regardless of what it may do:
  * - `wait_for_input`: ends the turn and waits for the next input.
  * - `set_session_title`: session titling.
+ * - `capability_authorization_request`: posts a Connect card the person
+ *   finishes themselves. It is derived like `wait_for_input`: an agent gets
+ *   it whenever it has something the person may have to connect
+ *   (`workspaceConnectors` or `workspaceAdmin`; see `connectCards` in
+ *   `resolveAgentToolFamilies`). Posting a card is the person's own
+ *   connection, not workspace administration, and grants nothing: the card
+ *   offers only what the person's own access can finish.
  *
  * `sandbox` tools are derived from attached compute and never toggled:
  * - `command_read` / `command_wait`: read/await the session's own background
@@ -292,11 +336,20 @@ export function isDerivedAgentToolOwner(
  */
 export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   set_session_title: "runtime",
+  // Tracking multi-turn work: who the chat waits on and the things it works
+  // on (its Linked panel, with merge wakes). Not runtime mechanics, so a
+  // minimal "none" agent carries no extra tools.
+  set_waiting_on: "goals",
+  session_links_add: "goals",
+  session_links_remove: "goals",
   wait_for_input: "runtime",
+  capability_authorization_request: "runtime",
   // Reaching the person: a push to the phones of whoever started the session.
-  notify_user: "humanInput",
-  notification_withdraw: "humanInput",
-  inbox_tidy: "humanInput",
+  notify_user: "notifications",
+  notification_withdraw: "notifications",
+  inbox_tidy: "notifications",
+  // Ringing the person's phone for a live voice call.
+  call_user: "notifications",
   command_wait: "sandbox",
   command_read: "sandbox",
 
@@ -317,6 +370,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   meetings_search: "knowledge",
   meeting_read: "knowledge",
   meeting_notes_save: "knowledge",
+  meeting_update: "knowledge",
   knowledge_retain_message: "knowledge",
   knowledge_archive: "knowledge",
   instruction_policy_save: "knowledge",
@@ -359,6 +413,8 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   project_reorder: "workspaceAdmin",
   project_delete: "workspaceAdmin",
   session_set_project: "workspaceAdmin",
+  sidebar_layout_get: "workspaceAdmin",
+  sidebar_layout_update: "workspaceAdmin",
   // App actions: run as the person in a chat they started; changes ask first.
   admin_actions_search: "workspaceAdmin",
   admin_action_describe: "workspaceAdmin",
@@ -382,7 +438,6 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   variable_set_set_variable: "secrets",
   environment_set_variable: "secrets",
   capability_catalog_search: "workspaceAdmin",
-  capability_authorization_request: "workspaceAdmin",
   custom_mcp_setup_request: "workspaceAdmin",
 
   sessions_list: "subagents",
@@ -390,6 +445,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   session_events: "subagents",
   session_wait: "subagents",
   session_create: "subagents",
+  session_queue_message: "subagents",
   session_send_message: "subagents",
   session_message_status: "subagents",
   session_target_get: "subagents",
@@ -431,6 +487,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
 
   github_connect_link: "workspaceConnectors",
   github_repositories_list: "workspaceConnectors",
+  github_repository_attach: "workspaceConnectors",
   social_connections_list: "workspaceConnectors",
   social_posts_recent: "workspaceConnectors",
   social_daily_analysis_context: "workspaceConnectors",
@@ -464,6 +521,10 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   slack_bot_delete_message: "workspaceConnectors",
   slack_bot_prepare_message: "workspaceConnectors",
   slack_bot_send_prepared_message: "workspaceConnectors",
+  slack_agent_handoff: "workspaceConnectors",
+  slack_agent_suggest: "workspaceConnectors",
+  slack_agent_chats: "workspaceConnectors",
+  slack_agent_propose: "workspaceConnectors",
   fiken_companies_list: "workspaceConnectors",
   fiken_contacts_list: "workspaceConnectors",
   fiken_contact_create: "workspaceConnectors",
@@ -501,6 +562,31 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   artifacts_rollback: "artifacts",
   artifacts_archive: "artifacts",
   artifacts_restore: "artifacts",
+  app_data_describe: "artifacts",
+  app_data_define_collection: "artifacts",
+  app_data_query: "artifacts",
+  app_data_write: "artifacts",
+  app_data_import: "artifacts",
+  app_data_export: "artifacts",
+  app_data_reset: "artifacts",
+  app_files_list: "artifacts",
+  app_files_upload: "artifacts",
+  app_files_delete: "artifacts",
+  app_publication_get: "artifacts",
+  app_publication_update: "artifacts",
+  app_publication_apply_fix: "artifacts",
+  app_hostname_check: "artifacts",
+  app_sql_inspect: "artifacts",
+  app_sql_enable: "artifacts",
+  app_sql_migrate: "artifacts",
+  app_sql_define_query: "artifacts",
+  app_sql_query: "artifacts",
+  app_sql_run: "artifacts",
+  app_sql_execute: "artifacts",
+  app_sql_export: "artifacts",
+  app_sql_import: "artifacts",
+  app_sql_reset: "artifacts",
+  // Former names of the app_* tools (FIRST_PARTY_MCP_TOOL_ALIASES).
   site_data_describe: "artifacts",
   site_data_define_collection: "artifacts",
   site_data_query: "artifacts",
@@ -508,6 +594,16 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   site_data_import: "artifacts",
   site_data_export: "artifacts",
   site_data_reset: "artifacts",
+  app_sync_save: "artifacts",
+  app_sync_list: "artifacts",
+  app_sync_delete: "artifacts",
+  app_sync_run: "artifacts",
+  app_sync_opt_in: "artifacts",
+  app_webhook_save: "artifacts",
+  app_webhook_list: "artifacts",
+  app_webhook_delete: "artifacts",
+  app_server_runs: "artifacts",
+  app_server_run: "artifacts",
   site_files_list: "artifacts",
   site_files_upload: "artifacts",
   site_files_delete: "artifacts",
@@ -515,6 +611,9 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   site_publication_update: "artifacts",
   site_publication_apply_fix: "artifacts",
   site_hostname_check: "artifacts",
+  app_export: "artifacts",
+  app_install: "artifacts",
+  app_upgrade: "artifacts",
   site_sql_inspect: "artifacts",
   site_sql_enable: "artifacts",
   site_sql_migrate: "artifacts",
@@ -551,6 +650,7 @@ export const AGENT_FUNCTION_TOOL_CAPABILITIES = {
   // Runtime function tools.
   request_human_input: "humanInput",
   list_models: "subagents",
+  privacy_facts: "privacyFacts",
   generate_image: "media",
   generate_video: "media",
   get_video_generation_capabilities: "media",
@@ -568,17 +668,50 @@ export const AGENT_FUNCTION_TOOL_CAPABILITIES = {
   view_image: "sandbox",
   repository_skill_read: "sandbox",
   code_search: "sandbox",
-  // Derived runtime mechanics: search router, operation recovery, credential
-  // renewal, and a scheduled task's own bound knowledge source.
+  // Derived runtime mechanics: search router, operation recovery, stored
+  // tool-result reads and credential renewal.
   tool_search: "runtime",
   tool_list: "runtime",
   tool_invoke: "runtime",
   operation_read: "runtime",
+  tool_result_read: "runtime",
   refresh_credentials: "runtime",
-  knowledge_source_fetch: "runtime",
-  knowledge_source_read: "runtime",
 } as const satisfies Record<string, AgentFunctionToolClass>;
 export type AgentFunctionToolName = keyof typeof AGENT_FUNCTION_TOOL_CAPABILITIES;
+
+/**
+ * Which base runtime tools every request of a session carries, frozen per
+ * session (`sessions.first_request_tools_revision`, migration 1513) so a
+ * running session's tool block never changes. Revision 0, every session that
+ * existed before it, keeps `list_models` and `privacy_facts` in every request.
+ * From revision 1 those rarely used tools are found through tool search by
+ * name like any deferred tool, but only on a turn that has the search router
+ * for other tools anyway: they never bring the router on their own.
+ * From revision 2 `tool_result_read`, the reader of tool results too large to
+ * show whole, is in every request (when the agent allows it) instead of
+ * behind tool search, so the note on a cut result names a call the model can
+ * make at once. Sessions of revision 0 and 1 keep it deferred.
+ */
+export const CURRENT_FIRST_REQUEST_TOOLS_REVISION = 2;
+export const RARELY_USED_RUNTIME_TOOL_NAMES = [
+  "list_models",
+  "privacy_facts",
+] as const satisfies readonly AgentFunctionToolName[];
+
+/** True when a session of this revision finds the rarely used runtime tools through search. */
+export function rarelyUsedRuntimeToolsSearchable(firstRequestToolsRevision: number): boolean {
+  return firstRequestToolsRevision >= 1;
+}
+
+/** True when every request of a session of this revision carries `tool_result_read`. */
+export function toolResultReaderInEveryRequest(firstRequestToolsRevision: number): boolean {
+  return firstRequestToolsRevision >= 2;
+}
+
+/** True for a rarely used runtime tool (see RARELY_USED_RUNTIME_TOOL_NAMES). */
+export function isRarelyUsedRuntimeToolName(name: string): boolean {
+  return (RARELY_USED_RUNTIME_TOOL_NAMES as readonly string[]).includes(name);
+}
 
 /**
  * Value-free snapshot of the adapters actually selected for one runtime build.
@@ -653,9 +786,38 @@ export type AgentToolEnvironment = {
   sandboxAttached?: boolean;
 };
 
-/** Runtime mechanics every configured agent receives. */
+/**
+ * Runtime mechanics a configured agent receives whenever it has something to
+ * wait for (see `resolveAgentToolFamilies().waitForInput`).
+ */
 export const AGENT_RUNTIME_MECHANIC_TOOL_NAMES = [
   "wait_for_input",
+] as const satisfies readonly FirstPartyMcpToolName[];
+
+/**
+ * First-party tools the harness itself relies on: goal lifecycle, background
+ * command polling, and the session-level wait, plus sandbox_file_publish, the
+ * last step of every task that hands the person a file. Hiding any of them
+ * behind search spends a model round trip to rediscover the same schema (for
+ * a document or spreadsheet the person asked for, one of every six requests).
+ * Tools that only some chats can use stay behind search: excel_run, loaded up
+ * front in every chat, made agents in chats with no workbook read "here" as
+ * an open workbook and probe Excel; an add-in message names the tool, so the
+ * agent loads it by exact name when a workbook is there. This is an exact
+ * per-tool exception, never the whole `opengeni` catalog, and it never widens
+ * authority: only a tool the attempt's prepared server actually listed
+ * (selection and permissions already applied) can be visible.
+ */
+export const HARNESS_CONTROL_FIRST_PARTY_TOOLS = [
+  "goal_set",
+  "goal_update",
+  "goal_complete",
+  "goal_pause",
+  "goal_resume",
+  "command_read",
+  "command_wait",
+  "wait_for_input",
+  "sandbox_file_publish",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 /** First-party tools a configured agent receives whenever compute is attached. */
@@ -685,14 +847,44 @@ export function resolveAgentToolFamilies(
   const media = enabled("media") && environment.media !== false;
   const skills = !config ? "manage" : enabled("skills") ? config.capabilities.skills : false;
   const sandboxTools = environment.sandboxAttached !== false;
+  // Notifications reach the same person a question does, so a workspace or
+  // deployment without human input withholds them too.
+  const notifications = enabled("notifications") && humanInput;
+  // `wait_for_input` resumes the agent when something it started settles. With
+  // no compute, no children, no goal, no automations, no browser handoff, no
+  // media job and no `run_on` command on another machine (workspaceAdmin),
+  // nothing could resume it except its own timeout, so a configured agent does
+  // without it. A person needs no wait: an answer to
+  // `request_human_input` resumes the paused turn, and a new message starts one.
+  const waitForInput =
+    !config ||
+    sandboxTools ||
+    enabled("subagents") ||
+    enabled("goals") ||
+    enabled("schedules") ||
+    enabled("browser") ||
+    enabled("workspaceAdmin") ||
+    media;
+  // A Connect card is for something the agent could use once the person
+  // connects it: an integration (`workspaceConnectors`), or anything set up
+  // from the integration catalog or the machine list (`workspaceAdmin`). An
+  // agent with neither could not use what a card connects.
+  const connectCards = enabled("workspaceConnectors") || enabled("workspaceAdmin");
   const allowsFirstPartyTool = (name: FirstPartyMcpToolName): boolean => {
     const owner: AgentFirstPartyToolOwner = FIRST_PARTY_MCP_TOOL_CAPABILITIES[name];
     if (owner === "sandbox") return sandboxTools;
+    if (name === "wait_for_input") return waitForInput;
+    if (name === "capability_authorization_request") return connectCards;
+    if (owner === "notifications") return notifications;
     return owner === "runtime" || enabled(owner);
   };
   return {
     webSearch,
     humanInput,
+    notifications,
+    waitForInput,
+    /** `capability_authorization_request` and its guidance (configured agents only). */
+    connectCards,
     media,
     subagents: enabled("subagents"),
     /** Secret references resolve, the secret_* tools and the ask-card secret kind exist. */
@@ -709,7 +901,7 @@ export function resolveAgentToolFamilies(
         : [
             ...new Set([
               ...names.filter(allowsFirstPartyTool),
-              ...AGENT_RUNTIME_MECHANIC_TOOL_NAMES,
+              ...(waitForInput ? AGENT_RUNTIME_MECHANIC_TOOL_NAMES : []),
               ...(sandboxTools ? AGENT_SANDBOX_MECHANIC_TOOL_NAMES : []),
             ]),
           ];
@@ -760,13 +952,20 @@ export const AGENT_CAPABILITY_DESCRIPTIONS: Readonly<
   webSearch: { label: "Web search", description: "Search the public web for current information." },
   humanInput: {
     label: "Ask questions",
-    description: "Ask the person for a decision or missing detail, and notify their phone.",
+    description: "Ask the person for a decision or missing detail.",
+  },
+  notifications: {
+    label: "Notifications",
+    description: "Notify the person's phone, call them, and tidy their inbox.",
   },
   skills: {
     label: "Skills",
     description: "Read installed Skills; with manage, also save, install, and publish them.",
   },
-  goals: { label: "Goals", description: "Work toward a goal across many turns until it is done." },
+  goals: {
+    label: "Goals",
+    description: "Work toward a goal across many turns, and track linked work and who it waits on.",
+  },
   subagents: {
     label: "Subagents",
     description: "Start, message, and follow other sessions; see available models.",
@@ -777,8 +976,8 @@ export const AGENT_CAPABILITY_DESCRIPTIONS: Readonly<
   },
   schedules: { label: "Automations", description: "Create and manage automations." },
   artifacts: {
-    label: "Artifacts and Sites",
-    description: "Publish files, documents, and Sites people can open.",
+    label: "Artifacts and apps",
+    description: "Publish files, documents, and apps people can open.",
   },
   browser: { label: "Browser and computer", description: "Use a browser or desktop computer." },
   secrets: {
@@ -797,6 +996,10 @@ export const AGENT_CAPABILITY_DESCRIPTIONS: Readonly<
   workspaceAdmin: {
     label: "Workspace admin",
     description: "Manage projects, rigs, machines, and connector setup.",
+  },
+  privacyFacts: {
+    label: "Privacy facts",
+    description: "Answer privacy, data-handling, and model questions from this deployment's facts.",
   },
 };
 
@@ -831,6 +1034,7 @@ export const AGENT_PROMPT_MODULE_IDS = [
   "secrets",
   "admin",
   "attachments",
+  "unattended",
 ] as const;
 export const AgentPromptModuleId = /* @__PURE__ */ defineSchema(() =>
   z.enum(AGENT_PROMPT_MODULE_IDS),
@@ -855,6 +1059,7 @@ export const AGENT_PROMPT_MODULE_TITLES: Readonly<Record<AgentPromptModuleId, st
   secrets: "Secrets",
   admin: "Integration setup",
   attachments: "Attached files",
+  unattended: "Unattended session",
 };
 
 /** The prompt module each capability owns; capabilities absent here own none. */
@@ -906,6 +1111,7 @@ export function allAgentCapabilities(): ResolvedAgentCapabilities {
   return {
     webSearch: true,
     humanInput: true,
+    notifications: true,
     skills: "manage",
     goals: true,
     subagents: true,
@@ -918,6 +1124,7 @@ export function allAgentCapabilities(): ResolvedAgentCapabilities {
     workspaceFiles: true,
     workspaceConnectors: true,
     workspaceAdmin: true,
+    privacyFacts: true,
   };
 }
 
@@ -926,6 +1133,7 @@ export function noneAgentCapabilities(): ResolvedAgentCapabilities {
   return {
     webSearch: false,
     humanInput: true,
+    notifications: false,
     skills: "read",
     goals: false,
     subagents: false,
@@ -938,7 +1146,23 @@ export function noneAgentCapabilities(): ResolvedAgentCapabilities {
     workspaceFiles: false,
     workspaceConnectors: false,
     workspaceAdmin: false,
+    privacyFacts: false,
   };
+}
+
+/**
+ * The starting point of a saved request: a workspace default or a schedule's
+ * stored request. Saved requests keep the meaning they had before
+ * `notifications` and `privacyFacts` existed: under "none", notifications came
+ * with human input and privacy facts were always attached. A request sent with
+ * a session create starts from `noneAgentCapabilities()`.
+ */
+export function savedRequestBaseCapabilities(
+  from: AgentCapabilityStartingPoint,
+): ResolvedAgentCapabilities {
+  return from === "all"
+    ? allAgentCapabilities()
+    : { ...noneAgentCapabilities(), notifications: true, privacyFacts: true };
 }
 
 export function agentCapabilityEnabled(
@@ -996,6 +1220,11 @@ function applyToggles(
     if (value === undefined) continue;
     if (id === "skills") next.skills = value as AgentSkillsCapability;
     else next[id] = value as boolean;
+  }
+  // Notifications were part of human input; switching human input off still
+  // switches them off unless the toggles name them.
+  if (toggles.humanInput === false && toggles.notifications === undefined) {
+    next.notifications = false;
   }
   return next;
 }
@@ -1057,6 +1286,7 @@ function agentConfigFromCapabilities(input: {
   identity: string | null;
   renderer: AgentRenderer;
   source: ResolvedAgentConfigSource;
+  titleInstructions?: string | null | undefined;
   inheritedUnavailable?: readonly AgentCapabilityId[] | undefined;
   inheritedUnavailableReasons?: Partial<Record<AgentCapabilityId, string>> | undefined;
 }): ResolvedAgentConfig {
@@ -1094,6 +1324,7 @@ function agentConfigFromCapabilities(input: {
     identity: input.identity,
     renderer: input.renderer,
     source: input.source,
+    ...(input.titleInstructions ? { titleInstructions: input.titleInstructions } : {}),
   };
 }
 
@@ -1141,10 +1372,11 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
     (request.capabilities !== undefined ||
       request.identity !== undefined ||
       request.renderer !== undefined ||
-      request.instructions !== undefined);
+      request.instructions !== undefined ||
+      request.titleInstructions !== undefined);
 
   const parent = input.parent;
-  const workspaceDefaults = input.workspace.defaults;
+  const workspaceDefaults = withoutRetiredWorkspaceIdentity(input.workspace.defaults);
 
   // --- Omitted agent ---------------------------------------------------------
   if (!requestConfigFields) {
@@ -1173,14 +1405,11 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
   if (!parent) {
     const merged: WorkspaceAgentDefaults = {
       capabilities: request.capabilities ?? workspaceDefaults?.capabilities ?? "all",
-      ...(request.identity !== undefined
-        ? { identity: request.identity }
-        : workspaceDefaults?.identity !== undefined
-          ? { identity: workspaceDefaults.identity }
-          : {}),
+      ...(request.identity !== undefined ? { identity: request.identity } : {}),
       ...((request.renderer ?? workspaceDefaults?.renderer)
         ? { renderer: request.renderer ?? workspaceDefaults?.renderer }
         : {}),
+      ...(request.titleInstructions ? { titleInstructions: request.titleInstructions } : {}),
     };
     return {
       config: resolveTopLevel(input, merged, "request", request.capabilities === undefined),
@@ -1216,6 +1445,10 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
     identity: request.identity !== undefined ? request.identity : (parentConfig?.identity ?? null),
     renderer: request.renderer ?? parentConfig?.renderer ?? defaultRenderer(input.creator),
     source: "request",
+    titleInstructions:
+      request.titleInstructions !== undefined
+        ? request.titleInstructions
+        : parentConfig?.titleInstructions,
     inheritedUnavailable: parentConfig?.unavailable,
     inheritedUnavailableReasons: parentConfig?.unavailableReasons,
   });
@@ -1225,18 +1458,52 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
   };
 }
 
+/**
+ * The workspace default identity is retired: a stored value is ignored, so a
+ * new chat gets Opengeni's own identity unless its request names one. Workspace
+ * instructions carry standing guidance instead.
+ */
+function withoutRetiredWorkspaceIdentity(
+  defaults: WorkspaceAgentDefaults | null,
+): WorkspaceAgentDefaults | null {
+  if (!defaults) return null;
+  const { identity: _retired, ...rest } = defaults;
+  return rest;
+}
+
 function resolveTopLevel(
   input: ResolveAgentConfigInput,
-  source: WorkspaceAgentDefaults,
+  source: WorkspaceAgentDefaults & { titleInstructions?: string | null | undefined },
   sourceKind: ResolvedAgentConfigSource,
   capabilitiesFromWorkspace = false,
 ): ResolvedAgentConfig {
   const { from, toggles } = normalizeCapabilities(source.capabilities ?? "all");
-  const base = from === "all" ? allAgentCapabilities() : noneAgentCapabilities();
+  const saved =
+    sourceKind === "workspace_default" ||
+    capabilitiesFromWorkspace ||
+    input.creator === "scheduled";
+  const base = saved
+    ? savedRequestBaseCapabilities(from)
+    : from === "all"
+      ? allAgentCapabilities()
+      : noneAgentCapabilities();
   // "Everything this workspace offers": a workspace that turned structured
   // human input off keeps it off unless a toggle explicitly asks for it.
-  if (!input.workspace.humanInputEnabled) base.humanInput = false;
+  if (!input.workspace.humanInputEnabled) {
+    base.humanInput = false;
+    base.notifications = false;
+  }
   const wanted = applyToggles(base, toggles);
+  // Turning human input back on in a workspace that switched it off brings its
+  // notifications with it, as before they were split out (a saved "none"
+  // request starts with notifications on, so it gets them back too).
+  if (
+    (from === "all" || saved) &&
+    toggles.humanInput === true &&
+    toggles.notifications === undefined
+  ) {
+    wanted.notifications = true;
+  }
   const explicitGoalsOff = !capabilitiesFromWorkspace && toggles.goals === false;
   const config = agentConfigFromCapabilities({
     from,
@@ -1251,6 +1518,7 @@ function resolveTopLevel(
     identity: source.identity ?? null,
     renderer: source.renderer ?? defaultRenderer(input.creator),
     source: sourceKind,
+    titleInstructions: source.titleInstructions,
   });
   return withGoalImplication(config, input.goal, explicitGoalsOff, allAgentCapabilities());
 }
@@ -1347,6 +1615,10 @@ export function resolveAgentConfigUpdate(input: {
     identity: input.request.identity !== undefined ? input.request.identity : current.identity,
     renderer: input.request.renderer ?? current.renderer,
     source: input.current ? "request" : "legacy_conversion",
+    titleInstructions:
+      input.request.titleInstructions !== undefined
+        ? input.request.titleInstructions
+        : current.titleInstructions,
     // Capabilities a human re-enables are re-checked against the deployment.
     inheritedUnavailable: current.unavailable.filter(
       (id) => input.deployment.unavailable[id] !== undefined,
@@ -1523,6 +1795,7 @@ export function legacyEffectiveAgentCapabilities(input: {
   return {
     webSearch: true,
     humanInput: input.humanInputEnabled,
+    notifications: input.humanInputEnabled,
     skills: "manage",
     goals: selected.has("goals"),
     subagents: true,
@@ -1539,6 +1812,8 @@ export function legacyEffectiveAgentCapabilities(input: {
       defaultConnector ||
       [...ids].some((id) => id !== "opengeni" && id !== "files" && id !== "docs"),
     workspaceAdmin: selected.has("workspaceAdmin"),
+    // Legacy sessions always carried privacy_facts.
+    privacyFacts: true,
   };
 }
 
@@ -1702,6 +1977,7 @@ export function projectAgentEffectiveTools(input: {
       ...capabilities,
       webSearch: families.webSearch,
       humanInput: families.humanInput,
+      notifications: families.notifications,
       media: families.media,
     },
     mediaToolsKnown: media.toolsKnown,
@@ -1714,6 +1990,7 @@ export function projectAgentEffectiveTools(input: {
             (input.environment?.unavailable?.includes(id) ||
               (id === "webSearch" && !families.webSearch) ||
               (id === "humanInput" && !families.humanInput) ||
+              (id === "notifications" && !families.notifications) ||
               (id === "media" && !families.media)),
         ),
       ]),

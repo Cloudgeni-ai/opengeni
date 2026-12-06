@@ -38,6 +38,7 @@ import {
   GitHubActionPoliciesResponse as ContractGitHubActionPoliciesResponse,
   GitHubActionPolicyDecision as ContractGitHubActionPolicyDecision,
   GitHubActionPolicyGroup as ContractGitHubActionPolicyGroup,
+  PersonalGitHubActionPolicyGroup as ContractPersonalGitHubActionPolicyGroup,
   GitHubAppInfo as ContractGitHubAppInfo,
   GitHubBindingStatus as ContractGitHubBindingStatus,
   GitHubInstallationBinding as ContractGitHubInstallationBinding,
@@ -109,6 +110,7 @@ import type {
   GitHubActionPoliciesResponse,
   GitHubActionPolicyDecision,
   GitHubActionPolicyGroup,
+  PersonalGitHubActionPolicyGroup,
   GitHubAppInfo,
   GitHubBindingStatus,
   GitHubInstallationBinding,
@@ -177,6 +179,9 @@ describe("SDK / contracts parity (full coverage)", () => {
     const groups: readonly GitHubActionPolicyGroup[] = ContractGitHubActionPolicyGroup.options;
     expect(decisions).toEqual(ContractGitHubActionPolicyDecision.options);
     expect(groups).toEqual(ContractGitHubActionPolicyGroup.options);
+    const personalGroups: readonly PersonalGitHubActionPolicyGroup[] =
+      ContractPersonalGitHubActionPolicyGroup.options;
+    expect(personalGroups).toEqual(ContractPersonalGitHubActionPolicyGroup.options);
     const acceptResponse = (
       value: z.infer<typeof ContractGitHubActionPoliciesResponse>,
     ): GitHubActionPoliciesResponse => value;
@@ -287,6 +292,18 @@ describe("SDK / contracts parity (full coverage)", () => {
     const acceptRepository = (value: z.infer<typeof ContractGitHubRepository>): GitHubRepository =>
       value;
     const acceptBalance = (value: z.infer<typeof ContractBillingBalance>): BillingBalance => value;
+    // The reverse direction too: every billing split field the contract has.
+    const splitFields = {
+      creditsMicros: 0,
+      apiDebtMicros: 0,
+      paidPlanCreditMicros: 0,
+      paidCreditsMicros: 0,
+      byokPlatformFeeMonthMicros: 0,
+      byokFeeDebtMicros: 0,
+    } satisfies Partial<
+      Record<keyof BillingBalance & keyof z.infer<typeof ContractBillingBalance>, number>
+    >;
+    void splitFields;
     const acceptUsageEvent = (value: z.infer<typeof ContractUsageEvent>): UsageEvent => value;
     const acceptCheckout = (
       value: z.infer<typeof ContractCreateCheckoutResponse>,

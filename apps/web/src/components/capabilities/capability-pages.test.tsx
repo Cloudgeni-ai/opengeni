@@ -1,3 +1,4 @@
+import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
@@ -14,7 +15,11 @@ import { nativeCatalogItemNotice } from "@opengeni/react/app/components/capabili
 import { IntegrationPage } from "./integration-page";
 import type { IntegrationViewModel } from "@opengeni/react/app/components/capabilities/integration-view-model";
 import { ProviderPage } from "./provider-page";
-import type { CapabilityCatalogItem, SocialConnection } from "@opengeni/react/app/types";
+import type {
+  CapabilityCatalogItem,
+  ConnectionMetadata,
+  SocialConnection,
+} from "@opengeni/react/app/types";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -172,6 +177,218 @@ describe("IntegrationPage", () => {
   });
 });
 
+describe("IntegrationPage sections", () => {
+  test("GitHub's two identities each show what they mean, their state, and one action", async () => {
+    const connect = mock(() => {});
+    const view = await render(
+      <IntegrationPage
+        model={model({
+          id: "github",
+          name: "GitHub",
+          description: "Work on repositories, issues, and pull requests.",
+          footer: { kind: "actions" },
+          sections: [
+            {
+              id: "github-personal",
+              title: "Your GitHub",
+              description:
+                "Work appears under your name. Only in chats you start, on repos you choose.",
+              action: { label: "Connect", onClick: connect, primary: true },
+            },
+            {
+              id: "github-app",
+              title: "Opengeni app",
+              description: "Work appears as the Opengeni bot, shared with the workspace.",
+              status: "Installed on Cloudgeni-ai",
+              note: "A workspace admin manages the Opengeni app.",
+            },
+          ],
+        })}
+        onBack={() => {}}
+      />,
+    );
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Your GitHub");
+    expect(text).toContain("Work appears under your name.");
+    expect(text).toContain("Opengeni app");
+    expect(text).toContain("Installed on Cloudgeni-ai");
+    expect(text).toContain("A workspace admin manages the Opengeni app.");
+    expect(text.indexOf("Your GitHub")).toBeLessThan(text.indexOf("Opengeni app"));
+    const actions = view.container.querySelectorAll("[data-integration-section-action]");
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.getAttribute("data-integration-section-action")).toBe("github-personal");
+    await act(async () => (actions[0] as HTMLButtonElement).click());
+    expect(connect).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  });
+
+  test("an installation that needs attention names the problem and its one fix", async () => {
+    const reinstall = mock(() => {});
+    const view = await render(
+      <IntegrationPage
+        model={model({
+          id: "github",
+          name: "GitHub",
+          footer: { kind: "actions" },
+          sections: [
+            {
+              id: "github-app",
+              title: "Opengeni app",
+              description: "Work appears as the Opengeni bot, shared with the workspace.",
+              rows: [
+                {
+                  id: "acme",
+                  title: "acme",
+                  meta: "Organization · 60 repositories",
+                  action: { label: "Change repositories", onClick: () => {} },
+                  menu: [{ label: "Remove", onClick: () => {}, destructive: true }],
+                },
+                {
+                  id: "octocat",
+                  title: "octocat",
+                  meta: "Personal account · 3 repositories",
+                  attention: {
+                    label: "Uninstalled on GitHub",
+                    detail: "The Opengeni app was removed from octocat on GitHub.",
+                  },
+                  action: {
+                    label: "Reinstall",
+                    ariaLabel: "Reinstall: octocat",
+                    onClick: reinstall,
+                    primary: true,
+                  },
+                  menu: [{ label: "Remove", onClick: () => {}, destructive: true }],
+                },
+              ],
+            },
+          ],
+        })}
+        onBack={() => {}}
+      />,
+    );
+    const healthy = view.container.querySelector('[data-integration-row="acme"]')!;
+    expect(healthy.hasAttribute("data-attention")).toBe(false);
+    expect(healthy.textContent).toContain("Organization · 60 repositories");
+    const broken = view.container.querySelector('[data-integration-row="octocat"]')!;
+    expect(broken.hasAttribute("data-attention")).toBe(true);
+    expect(broken.textContent).toContain("Uninstalled on GitHub");
+    // The problem replaces the meta line.
+    expect(broken.textContent).toContain("The Opengeni app was removed from octocat on GitHub.");
+    expect(broken.textContent).not.toContain("3 repositories");
+    expect(broken.querySelector('[aria-label="More actions for octocat"]')).not.toBeNull();
+    await act(async () =>
+      broken.querySelector<HTMLButtonElement>('[aria-label="Reinstall: octocat"]')!.click(),
+    );
+    expect(reinstall).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  });
+
+  test("approvals sit before a long repository list, which folds behind its count", async () => {
+    const change = mock((_row: string, _column: string, _value: string) => {});
+    const all = mock((_column: string, _value: string) => {});
+    const repositories = Array.from({ length: 62 }, (_, index) => ({
+      name: index === 61 ? "acme/billing-web" : `acme/repo-${index}`,
+      meta: "private",
+    }));
+    const view = await render(
+      <IntegrationPage
+        model={model({
+          id: "github",
+          name: "GitHub",
+          footer: { kind: "actions" },
+          policies: {
+            title: "Approvals",
+            columns: [
+              { id: "app", label: "Opengeni app" },
+              { id: "personal", label: "Your GitHub" },
+            ],
+            rows: [
+              { id: "routine", label: "Create and update work" },
+              { id: "merge", label: "Merge pull requests" },
+            ],
+            choices: [
+              { value: "allow", label: "Allow" },
+              { value: "ask", label: "Ask first" },
+            ],
+            otherValueLabels: { mixed: "Mixed" },
+            cell: (row, column) =>
+              row === "merge" && column === "personal" ? undefined : { value: "allow" },
+            onChange: change,
+            all: { label: "All actions", cell: () => ({ value: "mixed" }), onChange: all },
+            footnote: "Changes apply to new actions.",
+          },
+          access: {
+            title: "Opengeni app repositories",
+            items: repositories,
+            collapsed: { summary: "62 repositories", searchLabel: "Search repositories" },
+          },
+        })}
+        onBack={() => {}}
+      />,
+    );
+    const text = visibleText(view.container);
+    expect(text.indexOf("Approvals")).toBeLessThan(text.indexOf("Opengeni app repositories"));
+    expect(text).toContain("Changes apply to new actions.");
+    // Folded: the count and the first few names, not every repository.
+    expect(view.container.textContent).toContain("62 repositories");
+    expect(view.container.textContent).toContain(
+      "acme/repo-0, acme/repo-1, acme/repo-2 and 59 more",
+    );
+    const folded = view.container.querySelector('[data-integration-access-item="acme/repo-40"]');
+    expect(folded?.closest('[data-state="closed"]') ? "folded" : "shown").toBe("folded");
+
+    const select = (label: string) =>
+      view.container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+    // A missing cell renders nothing; a value outside the choices shows as a disabled option.
+    expect(select("Merge pull requests: Your GitHub")).toBeNull();
+    const allApp = select("All actions: Opengeni app")!;
+    expect(allApp.value).toBe("mixed");
+    expect(allApp.querySelector<HTMLOptionElement>('option[value="mixed"]')!.disabled).toBe(true);
+    expect(allApp.querySelector('option[value="mixed"]')!.textContent).toBe("Mixed");
+    await act(async () => {
+      allApp.value = "ask";
+      allApp.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(all).toHaveBeenCalledWith("app", "ask");
+    const routine = select("Create and update work: Your GitHub")!;
+    await act(async () => {
+      routine.value = "ask";
+      routine.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(change).toHaveBeenCalledWith("routine", "personal", "ask");
+
+    // Opened, the list searches by name.
+    const trigger = [...view.container.querySelectorAll("[aria-expanded]")].find((node) =>
+      node.textContent?.includes("62 repositories"),
+    ) as HTMLElement;
+    await act(async () => trigger.click());
+    const search = view.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search repositories"]',
+    )!;
+    expect(view.container.querySelectorAll("[data-integration-access-item]").length).toBe(62);
+    await act(async () => {
+      // happy-dom's input event does not reach React's change tracking.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        search,
+        "billing",
+      );
+      const propsKey = Object.keys(search).find((key) => key.startsWith("__reactProps$"))!;
+      (
+        search as unknown as Record<
+          string,
+          { onChange: (event: { target: HTMLInputElement }) => void }
+        >
+      )[propsKey]!.onChange({ target: search });
+    });
+    expect(
+      [...view.container.querySelectorAll("[data-integration-access-item]")].map((node) =>
+        node.getAttribute("data-integration-access-item"),
+      ),
+    ).toEqual(["acme/billing-web"]);
+    await view.unmount();
+  });
+});
+
 describe("CatalogItemPage", () => {
   const common = {
     workspaceId: "ws",
@@ -182,6 +399,7 @@ describe("CatalogItemPage", () => {
     socialConnections: [],
     canManageSocial: true,
     canManageSkills: true,
+    canTurnOnOrOff: true,
     onBack: () => {},
   };
 
@@ -405,7 +623,7 @@ describe("CatalogItemPage", () => {
     await view.unmount();
   });
 
-  test("a member asks an admin to turn on a custom server before anything is signed in", async () => {
+  test("a member gets the admin setup page for a custom server that is not on yet", async () => {
     const custom = item({
       id: "mcp:team-tools",
       source: "manual",
@@ -434,10 +652,9 @@ describe("CatalogItemPage", () => {
       />,
     );
     const text = visibleText(view.container);
-    expect(text).toContain("Ask an admin to turn on Team tools");
-    expect(text).not.toContain("You choose when you connect");
-    expect(buttons(view.container, "Connect Team tools")).toHaveLength(0);
-    expect(onConnectAccount).not.toHaveBeenCalled();
+    expect(text).not.toContain("Ask an admin to turn on Team tools");
+    // The same page an admin gets: the member chooses who can use it when connecting.
+    expect(text).toContain("You choose when you connect");
     await view.unmount();
   });
 
@@ -491,7 +708,7 @@ describe("CatalogItemPage", () => {
     const view = await render(
       <CatalogItemPage
         {...common}
-        health={{ state: "attention", connection: null }}
+        health={{ state: "attention", connection: null, reason: "not_connected" }}
         item={item({
           id: "mcp:slack",
           name: "Slack",
@@ -520,6 +737,99 @@ describe("CatalogItemPage", () => {
       expect(view.container.textContent).not.toContain("Needs attention");
     } finally {
       await view.unmount();
+    }
+  });
+
+  test("a blocked connector explains the address problem instead of asking to sign in again", async () => {
+    const blocked = {
+      id: "blocked-account",
+      workspaceId: "integration-tests",
+      subjectId: "me",
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      status: "error",
+      lastError: MCP_DESTINATION_CONNECTION_ERRORS.blocked,
+    } as ConnectionMetadata;
+    const view = await render(
+      <CatalogItemPage
+        {...common}
+        workspaceId=""
+        item={item({ enabled: true })}
+        health={{ state: "attention", reason: "failed", connection: blocked }}
+        onAction={() => {}}
+      />,
+    );
+    try {
+      expect(view.container.textContent).toContain("Connector address unavailable");
+      expect(view.container.textContent).toContain(MCP_DESTINATION_CONNECTION_ERRORS.blocked);
+      expect(view.container.textContent).not.toContain("Sign in again to keep using");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a needing-attention page names its reason and offers exactly one repair", async () => {
+    const gmailRef = {
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      subjectScope: "subject" as const,
+    };
+    const account = {
+      id: "own-gmail",
+      accountId: "a",
+      workspaceId: "integration-tests",
+      subjectId: "me",
+      authorityId: "authority-1",
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      status: "active",
+      turnedOnHere: false,
+    } as unknown as ConnectionMetadata;
+    const actions: unknown[] = [];
+    const offHere = await render(
+      <CatalogItemPage
+        {...common}
+        workspaceId=""
+        health={{ state: "attention", connection: account, reason: "off_here" }}
+        item={item({ enabled: true, connectionRef: gmailRef })}
+        onAction={(action) => actions.push(action)}
+      />,
+    );
+    try {
+      expect(offHere.container.textContent).toContain("Off in this workspace");
+      expect(buttons(offHere.container, "Turn on here")).toHaveLength(1);
+      expect(buttons(offHere.container, "Reconnect")).toHaveLength(0);
+      await act(async () => buttons(offHere.container, "Turn on here")[0]!.click());
+      expect(actions).toMatchObject([{ type: "turn_on_here", connection: account }]);
+    } finally {
+      await offHere.unmount();
+    }
+    const signedOut = {
+      ...account,
+      status: "needs_reauth",
+      turnedOnHere: true,
+    } as ConnectionMetadata;
+    const lapsed = await render(
+      <CatalogItemPage
+        {...common}
+        workspaceId=""
+        health={{ state: "attention", connection: signedOut, reason: "signed_out" }}
+        item={item({ enabled: true, connectionRef: gmailRef })}
+        onAction={(action) => actions.push(action)}
+      />,
+    );
+    try {
+      expect(lapsed.container.textContent).toContain("Signed out");
+      expect(buttons(lapsed.container, "Reconnect")).toHaveLength(1);
+      expect(buttons(lapsed.container, "Turn on here")).toHaveLength(0);
+      await act(async () => buttons(lapsed.container, "Reconnect")[0]!.click());
+      expect(actions[1]).toMatchObject({
+        type: "reconnect_oauth",
+        connectionId: "own-gmail",
+        connectionWorkspaceId: "integration-tests",
+      });
+    } finally {
+      await lapsed.unmount();
     }
   });
 });

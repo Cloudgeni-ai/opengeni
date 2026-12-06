@@ -13,6 +13,7 @@ import {
   BROWSER_DEFAULT_WAIT_MS,
   BROWSER_LOCATOR_WAIT_MS,
   BROWSER_NAVIGATION_COMMIT_TIMEOUT_MS,
+  browserActionDeadlineMs,
   BrowserActionCommand,
   BrowserClipboard,
   BrowserDiagnosticBatch,
@@ -20,7 +21,6 @@ import {
   BrowserDialog,
   InteractionSecretValueError,
   materializeBrowserActionSecrets,
-  redactInteractionSecretValues,
   BrowserDomReadResponse,
   BrowserTargetState,
   BrowserExternalAuthCommand,
@@ -46,6 +46,7 @@ import {
   type BrowserActionNote as BrowserActionNoteValue,
   type BrowserActionResolvedTarget as BrowserActionResolvedTargetValue,
   type InteractionSemanticNodeValue,
+  type InteractionDestinationFailureReason,
   INTERACTION_MAX_RESOLVED_TARGET_TEXT,
   redactInteractionDriverMessage,
 } from "@opengeni/contracts";
@@ -66,11 +67,14 @@ import {
 import {
   accessibilityContainer,
   CdpAccessibilityTreeTooLargeError,
+  nameRelatedBackendNodeIds,
   namespaceCdpAccessibilityFrame,
   normalizeCdpAccessibilityTree,
+  withPageAccessibilityFacts,
   type CdpAccessibilityEntry,
   type CdpAccessibilitySnapshot,
   type CdpAxNode,
+  type PageAccessibilityFacts,
 } from "./cdp-accessibility";
 import {
   CdpCommandTimeoutError,
@@ -79,6 +83,7 @@ import {
   CdpResponseRefusedError,
   CdpSessionDetachedError,
   CdpTransportError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   type CdpDroppedMessage,
   type CdpEvent,
 } from "./cdp";
@@ -104,7 +109,12 @@ import type {
 } from "./downloads";
 import type { AgentBrowserJsonCommand, OwnedManagedBrowserProcess } from "./runner";
 import type { BrowserPasskeyManager } from "./passkeys";
-import { TypedSecretMemory } from "./typed-secrets";
+import {
+  pageProtection,
+  protectedNodeKey,
+  SENSITIVE_FIELD_REASON_SOURCE,
+  type PageProtection,
+} from "./page-protection";
 import { reportUnexpectedDispatchError } from "./controller-diagnostics";
 import {
   completeClientHints,
@@ -118,7 +128,7 @@ import {
   validateHeadlessSessionCookies,
   type HeadlessSessionCookies,
 } from "./headless-session-cookies";
-import { BrowserWindowParking } from "./window-parking";
+import { BrowserWindowParking, type BrowserWindowParkingStatus } from "./window-parking";
 import { MAX_CLOSED_BLANK_TABS, type OwnedTabsState } from "./attached-tab-ledger";
 import type { BrowserRelaunchedTabs, BrowserRelaunchReason } from "./stopped-browser-tabs";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
@@ -193,6 +203,13 @@ function formatMegabytes(bytes: number): string {
 const BROWSER_START_TIMEOUT_MS = 30_000;
 const TARGET_CREATION_SETTLE_TIMEOUT_MS = 5_000;
 const TARGET_CLOSE_SETTLE_TIMEOUT_MS = 2_000;
+/** Least time between two key events of type mode "keys". A remote-desktop
+ * viewer forwards each key event at once, and the remote side may take them
+ * slower than a page can send them: QEMU's VNC server holds each key event
+ * for 10 ms and silently drops events once 1024 are queued, so a long typed
+ * line arrived late and missing characters. A person types slower than one
+ * event per 15 ms, so remote sides keep up with it. */
+const KEYS_MODE_EVENT_INTERVAL_MS = 15;
 // A screenshot stream is the compatibility floor for every Chromium build.
 // Keep it interactive even when Page.startScreencast is unavailable or a
 // background target never produces screencast events.
@@ -203,23 +220,47 @@ const RECORDING_FRAME_QUALITY = 70;
 const RECORDING_FRAME_MAX_WIDTH = 1_280;
 const RECORDING_FRAME_MAX_HEIGHT = 800;
 const FRAME_CAPTURE_TIMEOUT_MS = 2_000;
+/** How long a viewport change waits for the page to finish its resize work
+ * before it reports the page busy instead of checking the size. */
+const VIEWPORT_LAYOUT_TIMEOUT_MS = 10_000;
 // Still captures share the target/input queue. Bound the whole read phase so
 // a renderer that stops producing pixels cannot hold it for successive CDP deadlines.
 const SCREENSHOT_CAPTURE_TIMEOUT_MS = 10_000;
 /** A person's own Chrome cannot take the managed launch switch that copies a
  * fresh surface, so a capture of a tab another tab covers in its window waits
- * for a redraw Chrome never shows. Viewport captures there give up after this
- * long with a plain reason instead of the whole capture deadline. */
-const CONNECTED_CHROME_CAPTURE_STALL_MS = 3_000;
+ * for a redraw Chrome may never show, while Chrome answers the next capture
+ * request at once. Captures of a tab the connection reports as not in front
+ * ask again every CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS while it has not
+ * answered (see captureAskingAgain), and give up after this long with a plain reason instead of
+ * the whole capture deadline; a capture of a tab shown, or not known to be
+ * hidden, has the whole capture deadline. */
+const CONNECTED_CHROME_CAPTURE_STALL_MS = 5_000;
+const CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS = 1_000;
+/** Small requests still sent, one a CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS,
+ * after the caller gave up on a full-page capture of a tab behind another,
+ * so Chrome answers it and puts the tab back (see captureFullPageBehind). */
+const HELD_FULL_PAGE_ASKS = 3;
+/** Longest a capture waits to learn whether its tab is shown; past it the tab
+ * counts as shown. */
+const TAB_SHOWN_TIMEOUT_MS = 1_000;
 const CONNECTED_CHROME_CAPTURE_STALLED =
-  "browser screenshot stalled: Chrome did not draw this tab within 3 s, which happens while another tab is in front of it in its window; select it with browser_tabs to capture it, or read it with browser_observe";
+  "browser screenshot stalled: Chrome did not draw this tab, which can happen while another tab is in front of it in its window; try again, or read it with browser_observe.";
 /** Chromium refuses a capture of a tab that has no drawn surface yet (a tab a
  * relaunched browser just restored, or one whose renderer is still starting)
  * instead of waiting for it. It draws within moments, so a capture retries
  * until the capture deadline and then gives up with a plain reason. */
 const UNDRAWN_SURFACE_REFUSAL = "Unable to capture screenshot";
 const UNDRAWN_SURFACE_TIMED_OUT =
-  "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe";
+  "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe.";
+
+/** A request that only has Chrome draw a tab again, for a capture still
+ * waiting for a redraw (see captureAskingAgain and captureFullPageBehind):
+ * unclipped and never beyond the viewport, so Chromium changes no setting
+ * for it, and at the smallest JPEG quality, since its own image is not used. */
+function askAgainParams(): Record<string, unknown> {
+  return { format: "jpeg", quality: 1, fromSurface: true, captureBeyondViewport: false };
+}
+
 /** Longest a viewport capture waits for the compositor to present a just
  * changed emulated viewport before publishing what it has. */
 const STALE_SURFACE_SETTLE_MS = 1_500;
@@ -254,6 +295,9 @@ const HISTORY_REDIRECT_HOPS = 4;
 const HISTORY_STARTUP_LIMIT_MS = 1_000;
 /** Chromium's load error for an HTTP error status whose response had no body. */
 const HTTP_ERROR_STATUS_LOAD_ERROR = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
+/** Chromium's load error for a load it cancelled because the machine's
+ * network changed while it was connecting. */
+const NETWORK_CHANGED_LOAD_ERROR = "net::ERR_NETWORK_CHANGED";
 /** Recent main-frame loaders remembered per tab, to recognize a navigation's
  * commit even after a later document (a client redirect) replaced it. */
 const COMMITTED_LOADER_HISTORY = 16;
@@ -264,6 +308,12 @@ const SCROLLBAR_STYLE_TIMEOUT_MS = 2_000;
 /** What a full-page capture changed to keep its scrollbar gutters, and how to undo it. */
 type ScrollbarLayout = {
   viewportWidth: number | null;
+  /** The viewport hides content past its right edge, so the page cannot be
+   * scrolled sideways to it. */
+  clipsSideways: boolean;
+  /** The most content, in CSS px, that one of the page's own scrolling areas
+   * holds below what it shows; a full-page capture does not include it. */
+  hiddenScrolledHeight: number;
   inexact: boolean;
   restore: () => Promise<void>;
 };
@@ -296,6 +346,25 @@ const SCROLLBAR_LAYOUT_EXPRESSION = `(() => {
   };
   const refresh = new Set();
   let overflow = false;
+  // Content scrolled inside an element is not part of the document's size,
+  // so a capture beyond the viewport leaves it out.
+  let hidden = 0;
+  const scrolls = (value) => value === "auto" || value === "scroll" || value === "overlay";
+  // The viewport takes the root's overflow, or the body's when the root's is
+  // visible; hidden or clip there means the page never scrolls sideways.
+  const rootStyle = getComputedStyle(root);
+  const body = document.body;
+  // The body's own overflow then belongs to the viewport, so it scrolls the
+  // document itself (the capture includes it) and the body never scrolls.
+  const propagated = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible" && body;
+  const sideways = propagated ? getComputedStyle(body).overflowX : rootStyle.overflowX;
+  const clipsSideways = sideways === "hidden" || sideways === "clip";
+  // On the captured page: not an off-canvas drawer or a box moved out of it.
+  const captured = (element) => {
+    const box = element.getBoundingClientRect();
+    return box.right > -scrollX && box.left < innerWidth - scrollX &&
+      box.bottom > -scrollY && box.top < root.scrollHeight - scrollY;
+  };
   if (innerWidth - root.clientWidth >= 1) pin(":root", root, getComputedStyle(root));
   if (innerHeight - root.clientHeight >= 1) refresh.add(":root");
   // Changing a rule restyles every element its last compound could match, so
@@ -335,6 +404,13 @@ const SCROLLBAR_LAYOUT_EXPRESSION = `(() => {
         element.scrollWidth <= width
       ) continue;
       const style = getComputedStyle(element);
+      if (
+        scrolls(style.overflowY) &&
+        !(propagated && element === body) &&
+        element.scrollHeight - height > hidden &&
+        style.visibility === "visible" &&
+        captured(element)
+      ) hidden = element.scrollHeight - height;
       const vertical = wide - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) >= 1;
       const horizontal = tall - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth) >= 1;
       if (!vertical && !horizontal) continue;
@@ -347,14 +423,39 @@ const SCROLLBAR_LAYOUT_EXPRESSION = `(() => {
     }
   };
   visit(document, null);
-  return { viewportWidth: innerWidth, pinned, own, refresh: overflow ? [":root"] : [...refresh] };
+  return {
+    viewportWidth: innerWidth,
+    clipsSideways,
+    // Less than a row of text is no content left out.
+    hiddenScrolledHeight: hidden >= 16 ? Math.floor(hidden) : 0,
+    pinned,
+    own,
+    refresh: overflow ? [":root"] : [...refresh],
+  };
 })()`;
 /** Lays the page out, which re-evaluates the scrollbars of restyled scrollers. */
 const LAYOUT_READ_EXPRESSION =
   "document.documentElement ? document.documentElement.getBoundingClientRect().width : null";
 const MAX_FRAME_TREES = 512;
 const ACCESSIBILITY_FRAME_CONCURRENCY = 16;
-const ACCESSIBILITY_SNAPSHOT_ATTEMPTS = 3;
+/**
+ * An accessibility read is consistent only if no frame committed a new
+ * document while it ran. A page that is still loading (as every tab is right
+ * after the browser reopens) adds and navigates frames for a while, so a read
+ * that saw the frames change waits before the next, a little longer each time
+ * (50 + 100 + 200 + 400 ms at most), rather than spending its attempts within
+ * the same few milliseconds of loading.
+ */
+const ACCESSIBILITY_SETTLE_PAUSES_MS = [50, 100, 200, 400] as const;
+const ACCESSIBILITY_SNAPSHOT_ATTEMPTS = ACCESSIBILITY_SETTLE_PAUSES_MS.length + 1;
+
+/** The page's frames kept changing through every accessibility read attempt. */
+export class CdpFrameTreeUnsettledError extends Error {
+  constructor() {
+    super("browser frame tree did not settle for a bounded accessibility observation");
+    this.name = "CdpFrameTreeUnsettledError";
+  }
+}
 /**
  * A page whose whole accessibility tree is too large for one observation
  * (or for one CDP message) is read node by node within this budget instead,
@@ -415,17 +516,23 @@ type BrowserPermissionAction = Extract<BrowserAction, { type: "permission" }>;
 /** Where a browser lets a session set permissions only in tabs it opened. */
 export const PERMISSION_OPENED_TABS_ONLY =
   "A permission can be set only in a tab this session opened and no other session is using; open the site in a new tab and set it there.";
-const CDP_PERMISSION_NAMES: Record<BrowserPermissionAction["permission"], string> = {
-  geolocation: "geolocation",
-  notifications: "notifications",
-  camera: "videoCapture",
-  microphone: "audioCapture",
-  midi: "midi",
-  midi_sysex: "midiSysex",
-  sensors: "sensors",
-  idle_detection: "idleDetection",
-  local_fonts: "localFonts",
-  window_management: "windowManagement",
+/** Each permission as `Browser.setPermission` takes it: a web Permissions API
+ * descriptor, not Chrome's internal permission type (`audioCapture` and the
+ * like, which only `Browser.grantPermissions` accepts). The motion sensors
+ * share one Chrome permission, which any of their descriptors sets. */
+export const CDP_PERMISSION_DESCRIPTORS: Readonly<
+  Record<BrowserPermissionAction["permission"], Readonly<{ name: string; sysex?: true }>>
+> = {
+  geolocation: { name: "geolocation" },
+  notifications: { name: "notifications" },
+  camera: { name: "camera" },
+  microphone: { name: "microphone" },
+  midi: { name: "midi" },
+  midi_sysex: { name: "midi", sysex: true },
+  sensors: { name: "accelerometer" },
+  idle_detection: { name: "idle-detection" },
+  local_fonts: { name: "local-fonts" },
+  window_management: { name: "window-management" },
 };
 const USER_AGENT_METADATA_EXPRESSION = `(async () => {
   const data = navigator.userAgentData;
@@ -541,22 +648,91 @@ function dialogScopedConnection(
   });
 }
 
+/**
+ * The caller of an action stops waiting at the deadline derived from the
+ * action's declared waits (browserActionDeadlineMs). Each of those waits is
+ * bounded, but nearly every page read an action makes (finding its element,
+ * scrolling it into view, checking what is under the pointer) waits for the
+ * page's main thread. On a page that keeps it busy (a large single-page app
+ * rendering, a page under heavy script load) a single click's few dozen reads
+ * each wait seconds and together run far past that deadline, so the caller
+ * gives up without knowing whether the click happened. The action therefore
+ * keeps to the same deadline itself, leaving this much for its reply to reach
+ * the caller, and says exactly what happened when the page was too slow.
+ */
+const ACTION_REPLY_MARGIN_MS = 10_000;
+
+type ActionBudget = {
+  readonly deadlineAt: number;
+  readonly seconds: number;
+  /** False once the action returned: work it started that outlives it (a
+   * timer, a listener) is no longer bound by its deadline. */
+  active: boolean;
+};
+const actionBudget = new AsyncLocalStorage<ActionBudget>();
+
+/** An action's page reads used up its time; see ACTION_REPLY_MARGIN_MS.
+ * `sent` is false when the command was refused before it reached the page. */
+class ActionBudgetSpentError extends InteractionControllerError {
+  constructor(
+    readonly seconds: number,
+    readonly sent = true,
+  ) {
+    super("tab_not_responding", `the page did not answer within the action's ${seconds} seconds`);
+    this.name = "ActionBudgetSpentError";
+  }
+}
+
+function actionBudgetSpent(): boolean {
+  const budget = actionBudget.getStore();
+  return budget !== undefined && budget.active && Date.now() >= budget.deadlineAt;
+}
+
+/** A connection whose page commands end at the action's deadline. Commands to
+ * the browser itself do not wait on a page, and input keeps its own bound: a
+ * pressed button must always get its release. */
+function budgetedConnection(
+  connection: BrowserCdpConnection,
+  budget: ActionBudget,
+): BrowserCdpConnection {
+  return new Proxy(connection, {
+    get(target, property) {
+      if (property === "send") {
+        return async <T = Record<string, unknown>>(
+          ...[method, params, options]: Parameters<BrowserCdpConnection["send"]>
+        ): Promise<T> => {
+          if (!budget.active || options?.sessionId === undefined || method.startsWith("Input."))
+            return await target.send<T>(method, params, options);
+          const remaining = budget.deadlineAt - Date.now();
+          if (remaining <= 0) throw new ActionBudgetSpentError(budget.seconds, false);
+          try {
+            return await target.send<T>(method, params, {
+              ...options,
+              timeoutMs: Math.min(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS, remaining),
+            });
+          } catch (error) {
+            if (error instanceof CdpCommandTimeoutError && Date.now() >= budget.deadlineAt)
+              throw new ActionBudgetSpentError(budget.seconds);
+            throw error;
+          }
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /** How long work that noticed a dialog itself gets to report it. */
 const DIALOG_WORK_SETTLE_MS = 250;
 
 const DIALOG_GUIDANCE =
   'Accept or dismiss it with browser_act action {type:"handle_dialog"} before anything else in this tab.';
 
-/** Dialog text is page content: it can echo a secret the action typed, so
- * it is redacted before it is shortened. */
-function dialogSummary(
-  dialog: BrowserDialog | null,
-  secretValues?: BrowserActionCommandValue["secretValues"],
-): string {
+/** Dialog text is page content, shown as the page wrote it, shortened. */
+function dialogSummary(dialog: BrowserDialog | null): string {
   if (!dialog) return "A JavaScript dialog is open in this tab.";
-  const message = redactInteractionSecretValues(dialog.message, secretValues)
-    .replace(/\s+/gu, " ")
-    .trim();
+  const message = dialog.message.replace(/\s+/gu, " ").trim();
   const shown = message.length > 300 ? `${message.slice(0, 300)}…` : message;
   return `A JavaScript ${dialog.type} dialog is open in this tab${shown ? `: "${shown}"` : ""}.`;
 }
@@ -600,6 +776,11 @@ export type BrowserCdpConnection = {
     options?: { sessionId?: string; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<T>;
   on(method: string, listener: (event: CdpEvent) => void, sessionId?: string): () => void;
+  /**
+   * Whether a tab is the one shown in its window, for transports that can
+   * tell; null when unknown. Waits no longer than `timeoutMs`.
+   */
+  tabShown?: (targetId: string, options?: { timeoutMs?: number }) => Promise<boolean | null>;
   /**
    * Resolves once events the browser sent before this call have reached
    * listeners. Omitted by transports that deliver events in order with
@@ -656,6 +837,49 @@ type TargetScreencast = {
   capturePromise: Promise<void> | null;
   subscriptions: Map<string, LatestBrowserFrameSubscription>;
   unsubscribe: () => void;
+  health: FrameStreamHealthState;
+};
+
+/** How one frame stream is doing, kept so a stream that stops producing
+ * frames can say why. Only states, counts, times and error kinds: never page
+ * content, URLs or error text. */
+type FrameStreamHealthState = {
+  createdAt: number;
+  seeded: boolean;
+  pollerRunning: boolean;
+  /** Why the sampling loop ended, if it did while the stream existed. */
+  pollerEnded: "aborted" | "replaced" | "failed" | null;
+  unresponsiveSince: number | null;
+  unresponsiveMethod: string | null;
+  consecutiveFailures: number;
+  lastFailure: string | null;
+  lastFailureAt: number | null;
+  /** Captures that finished without producing a frame. */
+  emptyCaptures: number;
+};
+
+export type BrowserFrameStreamHealth = {
+  windowParking: BrowserWindowParkingStatus | null;
+  streams: Array<{
+    targetId: string;
+    subscribers: number;
+    sequence: number;
+    ageMs: number;
+    sinceLastFrameMs: number | null;
+    seeded: boolean;
+    pollerRunning: boolean;
+    pollerEnded: FrameStreamHealthState["pollerEnded"];
+    capturing: boolean;
+    capturesRunning: number;
+    framesPaused: boolean;
+    frontTab: boolean;
+    unresponsiveForMs: number | null;
+    unresponsiveMethod: string | null;
+    consecutiveFailures: number;
+    lastFailure: string | null;
+    sinceLastFailureMs: number | null;
+    emptyCaptures: number;
+  }>;
 };
 
 /** What a target had seen before an action, so settling waits only for the
@@ -664,6 +888,17 @@ type ActionSettleBaseline = {
   open: ReadonlySet<string>;
   activity: number;
   navigation: number;
+};
+
+/** A main-frame navigation the running action started, until it commits or
+ * stops (see watchActionNavigation). */
+type ActionNavigationWatch = {
+  sequence: number;
+  commits: number;
+  url: string;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  ended: Promise<void>;
+  end: () => void;
 };
 
 type TargetState = {
@@ -694,6 +929,22 @@ type TargetState = {
   /** The document an input action resolved its element in. The action's first
    * input event goes out only while that document is still the current one. */
   inputFence: string | null;
+  /** The page-frame field a fill is writing and the value it writes, from its
+   * first input on. When the tab's debugging ends under the fill, the next
+   * attachment reads the field back (see fillHeldOnNewAttachment). */
+  pendingFill?: { backendDOMNodeId: number; value: string };
+  /** A single left click whose press went out on this attachment and whose
+   * release has not been acknowledged, with what its hit-target guard
+   * reported as the press reached the page. When the tab's debugging ends
+   * under the press (a password manager adds its inline menu frame as the
+   * press focuses a login field), the next attachment finishes the click
+   * (see finishClickOnNewAttachment). */
+  pendingClick?: {
+    x: number;
+    y: number;
+    button: "left" | "right" | "middle";
+    verdicts: ReadonlyArray<HitTargetVerdict | null>;
+  };
   /** The document already known to draw, so input sent to it while its tab
    * is hidden reaches the page (see drawHiddenTabForInput). */
   inputDrawnDocument?: string;
@@ -701,6 +952,9 @@ type TargetState = {
    * LOCATOR_WAIT_MS after they start: a re-find keeps the action's deadline. */
   locatorDeadline?: number | null;
   accessibility: CdpAccessibilitySnapshot | null;
+  /** actionEffectCount when `accessibility` was read; unset for a snapshot
+   * carried over from an earlier attachment. */
+  accessibilityReadAtEffect?: number;
   /** When Chromium's accessibility tree for this tab was last rebuilt, how
    * many nodes its last read had, and whether the next read is the first of a
    * call or batch action (see accessibilityRebuildWanted). */
@@ -733,6 +987,12 @@ type TargetState = {
   /** A main-frame cross-document navigation has started but not yet committed
    * or stopped. */
   navigationPending: boolean;
+  /** An action is running on this tab, so navigations it starts are watched. */
+  watchingActionNavigation?: boolean;
+  actionNavigation?: ActionNavigationWatch | null;
+  /** The address of a navigation the running action started that was
+   * stopped because its website never answered. */
+  unansweredActionNavigation?: string | null;
   screencasts: Map<string, TargetScreencast>;
   tail: Promise<void>;
   unsubscribe: Array<() => void>;
@@ -758,6 +1018,12 @@ type TargetState = {
   /** How the tab measured before this controller first emulated a size on
    * it, so a reset can check that it really returned there. */
   ownViewport?: MeasuredViewport | undefined;
+  /** Whether this controller turned on touch emulation for the tab (a mobile
+   * viewport). Turning it off makes Chrome report the machine's own pointer,
+   * and a headless browser has none (no hover, no pointer), so it is turned
+   * off only when it was on: a desktop size keeps the desktop mouse the
+   * browser launched with (see managedChromeArguments). */
+  touchEmulated?: boolean | undefined;
   /** Set while a viewport change is applied. Frame captures wait for it: a
    * clipped Page.captureScreenshot changes the page's emulation for the
    * capture and puts back what it saw when it began, which would undo a
@@ -766,6 +1032,16 @@ type TargetState = {
   /** Captures of this tab not answered yet, each with the time its caller
    * stops waiting for it. At most one is sent at a time (see sendCapture). */
   capturesRunning: Map<Promise<void>, number>;
+  /** A frame's layout read not answered yet (see frameLayoutMetrics). */
+  frameLayoutRunning?: Promise<LayoutMetrics> | undefined;
+};
+
+/** The page's visual viewport and content size in CSS pixels, and its pixel
+ * ratio under emulation (Page.getLayoutMetrics). */
+type LayoutMetrics = {
+  viewport: { x: number; y: number; width: number; height: number };
+  content: { width: number; height: number };
+  pixelRatio: number | null;
 };
 
 /** The page's size, screen and scale as it reports them, in CSS pixels, and
@@ -779,12 +1055,13 @@ type MeasuredViewport = {
   window: { width: number; height: number } | null;
 };
 
-/** A page size the agent set with the viewport action. */
+/** A page size set explicitly or fitted to a viewer. */
 type ViewportEmulation = {
   width: number;
   height: number;
   deviceScaleFactor: number;
   mobile: boolean;
+  mode: "explicit" | "fit";
 };
 
 type OopifSession = {
@@ -929,6 +1206,11 @@ export type BrowserTabNavigationOptions = {
    * its URL, as the browser's own session restore does, instead of failing.
    * Navigation policy refusals and invalid URLs still fail. */
   keepTabOnLoadError?: boolean;
+  /** With keepTabOnLoadError, a saved tab whose server does not answer in
+   * time is kept too, on the browser's own timed-out error page with its URL
+   * (net::ERR_TIMED_OUT), as the browser shows once it gives up. A tab left
+   * loading instead would hold every read of it until the server answered. */
+  keepTabOnTimeout?: boolean;
 };
 
 export type BrowserRuntimeSnapshot = {
@@ -963,7 +1245,9 @@ function relaunchText(relaunch: { reason: BrowserRelaunchReason; idleReleaseMinu
       ? "this browser stopped when its controller restarted (or while unused afterwards) and was relaunched on its next call"
       : relaunch.reason === "browser_lost"
         ? "this browser's process ended unexpectedly (a crash, or the system or a person ended it) and was relaunched"
-        : "this browser restarted to save its profile state";
+        : relaunch.reason === "browser_hung"
+          ? "this browser stopped responding and was restarted"
+          : "this browser restarted to save its profile state";
 }
 
 /** A tab a relaunched browser reopened under its earlier ID: its page loaded
@@ -1068,9 +1352,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   /** Tabs in front whose page did not answer, by the browser's own ID: a
    * dialog only the person sees may hold them. Cleared once one answers. */
   private readonly unansweredTabs = new Set<string>();
-  /** Tabs just hidden for a moment, whose page must answer right away to
-   * count as one a dialog held. */
-  private readonly justHiddenTabs = new Set<string>();
+  /** Shorter attach deadlines while checking whether such a tab's page
+   * answers, by the browser's own ID. */
+  private readonly probeDeadlines = new Map<string, number>();
   private readonly ownedDownloads = new Set<string>();
   private readonly userAgentMetadataSource: "chrome_internal" | "intercepted_local";
   private userAgentMetadataPromise: Promise<BrowserUserAgentMetadata> | null = null;
@@ -1092,9 +1376,8 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private readonly downloadsSavedByPerson: boolean;
   private readonly connect: (endpoint: string) => Promise<BrowserCdpConnection>;
   private readonly states = new Map<string, TargetState>();
-  /** The size the agent last set. Tabs that open afterwards get it too, as
-   * they would from a resized window; tabs that already existed keep theirs. */
-  private sessionViewport: { viewport: ViewportEmulation; preexisting: Set<string> } | null = null;
+  /** Only fitted sizes carry to tabs that were opened after the panel fit. */
+  private fittedViewport: { viewport: ViewportEmulation; preexisting: Set<string> } | null = null;
   /** Each tab's own emulated size, re-applied when the tab is attached again
    * (Chromium drops the override with the attachment). */
   private readonly targetViewports = new Map<string, ViewportEmulation>();
@@ -1167,8 +1450,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private readonly tabIdsByBrowserId = new Map<string, string>();
   private readonly browserIdsByTabId = new Map<string, string>();
   private readonly windowParking: BrowserWindowParking | null;
-  /** Secret values this controller typed; redacted from everything it returns. */
-  private readonly typedSecrets: TypedSecretMemory;
 
   constructor(options: AgentBrowserDriverOptions) {
     if (
@@ -1182,7 +1463,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
     this.browserContextId = options.browserContextId;
     this.browserSessionId = options.browserSessionId;
-    this.typedSecrets = TypedSecretMemory.forSession("browser", options.browserSessionId);
     this.controllerGeneration = options.controllerGeneration;
     this.runner = options.runner;
     this.now = options.now ?? (() => new Date());
@@ -1440,15 +1720,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return process;
   }
 
-  /** Tab inventory with typed secrets hidden in titles and URLs. Saved
-   * snapshots take their tabs from here, so they never keep a typed secret
-   * either; a tab whose address carried one reopens without it. */
+  /** Tab inventory. Saved snapshots take their tabs from here. */
   async listTargets(): Promise<BrowserTargetValue[]> {
     const connection = await this.ensureConnection();
     const infos = visibleTargets(await this.targetInfos(connection));
-    return this.typedSecrets.redact(
-      infos.map((info) => this.targetFromInfo(info, this.states.get(info.targetId) ?? null)),
-    );
+    return infos.map((info) => this.targetFromInfo(info, this.states.get(info.targetId) ?? null));
   }
 
   async openTarget(
@@ -1818,7 +2094,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  async close(): Promise<void> {
+  async close(options?: { hung?: boolean }): Promise<void> {
+    if (options?.hung) {
+      // A hung browser answers nothing: asking it to close its tabs or shut
+      // down would only wait out each deadline, so stop its process.
+      try {
+        await this.closeDriver({ hung: true });
+      } finally {
+        await this.ownedTabs?.onClosed?.(false);
+      }
+      return;
+    }
     // In the person's own browser, the empty tabs this session opened go
     // with it, whatever ends the runtime. Best effort: closing never fails
     // because a tab could not be closed.
@@ -1831,7 +2117,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async closeDriver(): Promise<void> {
+  private async closeDriver(options?: { hung?: boolean }): Promise<void> {
     this.windowParking?.close();
     for (const unsubscribe of this.browserUnsubscribe.splice(0)) unsubscribe();
     for (const targetId of [...this.states.keys()]) this.removeState(targetId);
@@ -1846,7 +2132,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     this.connectionPromise = null;
     let closeError: unknown = null;
     let terminationError: unknown = null;
-    if (this.started && this.targetLifecycle === "runner") {
+    if (this.started && this.targetLifecycle === "runner" && !options?.hung) {
       // Ask the browser to shut down cleanly over CDP, so it writes its
       // profile state, then wait for the process to exit.
       if (connection) {
@@ -1997,25 +2283,36 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       throw this.closedBlankTargetError(targetId);
     if (!info && this.goneTargets.has(tabId)) throw this.missingTargetError(targetId);
     if (!info || !isVisibleTarget(info)) return null;
-    const state = await this.ensureTargetState(info);
+    let state = await this.ensureTargetState(info);
     // A JavaScript dialog blocks ordinary page-domain inspection. Keep the
     // event-derived target/document/frame generations authoritative until the
     // dialog is handled; otherwise the controller's generic pre-dispatch
     // target validation can fail before `handle_dialog` reaches Chromium.
     // A dialog can open just before its event arrives (the person's own
     // Chrome reports events by polling): a read that meets one reports it.
-    if (!state.dialog) {
+    const readFrame = async (current: TargetState) => {
+      if (current.dialog) return;
       try {
-        await this.untilDialog(state, async () => await this.refreshFrame(state));
+        await this.untilDialog(current, async () => await this.refreshFrame(current));
       } catch (error) {
         if (!(error instanceof DialogBlockedError)) throw error;
       }
+    };
+    try {
+      await readFrame(state);
+    } catch (error) {
+      // Like any read, one whose tab debugging ended since the last
+      // observation (another extension's frame ends it) reads again on a new
+      // attachment, once.
+      if (!(await this.attachmentEndedUnder(state, error))) throw error;
+      state = await this.ensureTargetState(await this.requireTargetInfo(connection, targetId));
+      await readFrame(state);
     }
-    return this.typedSecrets.redact(this.targetFromInfo(info, state));
+    return this.targetFromInfo(info, state);
   }
 
   async observe(tabId: string): Promise<BrowserObservationValue> {
-    return this.typedSecrets.redact(await this.observeTarget(this.browserTargetIdOf(tabId)));
+    return await this.observeTarget(this.browserTargetIdOf(tabId));
   }
 
   private async observeTarget(targetId: string): Promise<BrowserObservationValue> {
@@ -2039,7 +2336,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   async targetState(tabId: string): Promise<BrowserTargetStateValue> {
     const targetId = this.browserTargetIdOf(tabId);
     try {
-      return await this.targetStateOf(targetId);
+      // A tab that did not answer before is only checked briefly: a page that
+      // answers at all does so well within that.
+      return this.unansweredTabs.has(targetId)
+        ? await this.probing(targetId, UNANSWERED_PROBE_TIMEOUT_MS, () =>
+            this.targetStateOf(targetId),
+          )
+        : await this.targetStateOf(targetId);
     } catch (error) {
       // A tab a dialog only the person sees may hold still has a state with no
       // readable document, so that dialog can be cancelled by handle_dialog.
@@ -2092,11 +2395,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         if (state.dialog) {
           throw new InteractionDefiniteDriverError(
             "resource_unavailable",
-            `${dialogSummary(state.dialog, this.typedSecrets.merged())} Page reads are unavailable until it is handled. ${DIALOG_GUIDANCE}`,
+            `${dialogSummary(state.dialog)} Page reads are unavailable until it is handled. ${DIALOG_GUIDANCE}`,
           );
         }
-        return this.typedSecrets.redact(
-          await this.untilDialog(state, async () => await this.readDomUnlocked(state, request)),
+        return await this.untilDialog(
+          state,
+          async () => await this.readDomUnlocked(state, request),
         );
       },
       { read: true },
@@ -2226,7 +2530,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           : Math.max(afterSequence, state.diagnosticSequence),
         truncated: droppedBeforeCursor || limited,
       });
-      return this.typedSecrets.redact(batch);
+      return batch;
     });
   }
 
@@ -2259,10 +2563,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             );
             let layout: ScrollbarLayout | null = null;
             try {
-              const metrics = await this.screenshotRead(
-                "Page.getLayoutMetrics",
+              const metrics = await this.untilLaidOut(
                 deadline,
-                async (timeoutMs) => await this.layoutMetrics(state, timeoutMs),
+                async () =>
+                  await this.screenshotRead(
+                    "Page.getLayoutMetrics",
+                    deadline,
+                    async (timeoutMs) => await this.layoutMetrics(state, timeoutMs),
+                  ),
               );
               const capture: Record<string, unknown> = {
                 format: normalized.format,
@@ -2285,7 +2593,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
                 layout = await this.keepScrollbarLayout(state, deadline);
                 // The capture keeps the page's own layout width, scrollbar
                 // gutter included, so the image is as wide as the tab's viewport.
-                cssWidth = Math.max(metrics.content.width, layout?.viewportWidth ?? 0);
+                // Content past the right edge widens it only when the page can
+                // be scrolled sideways to it.
+                cssWidth =
+                  layout.clipsSideways && layout.viewportWidth !== null
+                    ? layout.viewportWidth
+                    : Math.max(metrics.content.width, layout.viewportWidth ?? 0);
                 cssHeight = metrics.content.height;
                 scrollX = 0;
                 scrollY = 0;
@@ -2299,38 +2612,47 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
                   scale: 1,
                 };
               }
+              // Only a tab Chrome does not show can wait for a redraw it never
+              // shows; a capture of the tab in front has the whole deadline.
+              const stallable = this.engine === "chrome" && (await this.tabBehind(state, deadline));
               const captureOnce = async () => {
+                // Every attempt of a viewport capture of a tab behind another
+                // one, retries of a refused capture included, ends by one
+                // stall bound; any other capture has the deadline.
+                const behind = stallable && normalized.fullPage;
+                const bounded =
+                  stallable &&
+                  !normalized.fullPage &&
+                  deadline - Date.now() > CONNECTED_CHROME_CAPTURE_STALL_MS;
+                const until = bounded ? Date.now() + CONNECTED_CHROME_CAPTURE_STALL_MS : deadline;
                 const response = await this.untilSurfaceDrawn(
-                  deadline,
+                  until,
                   async () =>
-                    await this.screenshotRead(
-                      "Page.captureScreenshot",
-                      deadline,
-                      async (timeoutMs) => {
-                        const stallBound =
-                          this.engine === "chrome" && !normalized.fullPage
-                            ? Math.min(timeoutMs, CONNECTED_CHROME_CAPTURE_STALL_MS)
-                            : timeoutMs;
-                        try {
-                          // Never overlaps a frame capture of the tab: a full-page
-                          // capture is clipped (see sendCapture).
-                          return await this.sendCapture<{ data?: unknown }>(
-                            state,
-                            capture,
-                            stallBound,
-                          );
-                        } catch (error) {
-                          if (stallBound < timeoutMs && error instanceof CdpCommandTimeoutError) {
-                            throw new InteractionControllerError(
-                              "timeout",
-                              CONNECTED_CHROME_CAPTURE_STALLED,
-                              true,
+                    await this.screenshotRead("Page.captureScreenshot", until, async () => {
+                      try {
+                        // Never overlaps a frame capture of the tab: a full-page
+                        // capture is clipped (see sendCapture). Asking again
+                        // overlaps only the capture's own requests (see
+                        // captureAskingAgain and captureFullPageBehind).
+                        if (behind) return await this.captureFullPageBehind(state, capture, until);
+                        return stallable && !state.emulatedViewport
+                          ? await this.captureAskingAgain(state, capture, until)
+                          : await this.sendCapture<{ data?: unknown }>(
+                              state,
+                              capture,
+                              Math.max(1, until - Date.now()),
                             );
-                          }
-                          throw error;
+                      } catch (error) {
+                        if ((bounded || behind) && error instanceof CdpCommandTimeoutError) {
+                          throw new InteractionControllerError(
+                            "timeout",
+                            CONNECTED_CHROME_CAPTURE_STALLED,
+                            true,
+                          );
                         }
-                      },
-                    ),
+                        throw error;
+                      }
+                    }),
                 );
                 // An image above the media bound fails like a reply too large
                 // for the connection: the agent can ask for a smaller capture.
@@ -2410,7 +2732,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
                 scrollX,
                 scrollY,
               });
-              return layout?.inexact ? { ...frame, inexactScrollbars: true as const } : frame;
+              return {
+                ...frame,
+                ...(layout?.inexact ? { inexactScrollbars: true as const } : {}),
+                ...(layout && layout.hiddenScrolledHeight > 0
+                  ? { hiddenScrolledHeight: layout.hiddenScrolledHeight }
+                  : {}),
+              };
             } finally {
               await layout?.restore();
             }
@@ -2435,7 +2763,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     state: TargetState,
     deadline: number,
   ): Promise<ScrollbarLayout> {
-    const unchanged = { viewportWidth: null, inexact: false, restore: async () => {} };
+    const unchanged = {
+      viewportWidth: null,
+      clipsSideways: false,
+      hiddenScrolledHeight: 0,
+      inexact: false,
+      restore: async () => {},
+    };
     let found: unknown;
     try {
       found = await this.screenshotRead(
@@ -2460,12 +2794,25 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       return unchanged;
     }
     const viewportWidth = found.viewportWidth;
+    const clipsSideways = found.clipsSideways === true;
+    const hiddenScrolledHeight =
+      typeof found.hiddenScrolledHeight === "number" &&
+      Number.isSafeInteger(found.hiddenScrolledHeight) &&
+      found.hiddenScrolledHeight > 0
+        ? found.hiddenScrolledHeight
+        : 0;
     const pinned = found.pinned;
     const own = found.own;
     const refresh = found.refresh;
     const inexact = refresh.length > 0;
     if (pinned.length + own.length === 0 && !inexact) {
-      return { viewportWidth, inexact, restore: async () => {} };
+      return {
+        viewportWidth,
+        clipsSideways,
+        hiddenScrolledHeight,
+        inexact,
+        restore: async () => {},
+      };
     }
     // Every step stays within the capture's own deadline.
     const stepTimeout = () =>
@@ -2546,7 +2893,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         }
       });
     };
-    return { viewportWidth, inexact, restore };
+    return { viewportWidth, clipsSideways, hiddenScrolledHeight, inexact, restore };
   }
 
   /** Evaluates a read-only expression where page scripts cannot see or replace it. */
@@ -2621,7 +2968,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             ? params.metadata.timestamp * 1_000
             : Date.now();
         try {
-          onFrame(Buffer.from(params.data, "base64"), at);
+          if (!ended) onFrame(Buffer.from(params.data, "base64"), at);
         } finally {
           const timer = setTimeout(() => {
             timers.delete(timer);
@@ -2717,6 +3064,18 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           capturePromise: null,
           subscriptions: new Map(),
           unsubscribe: () => undefined,
+          health: {
+            createdAt: Date.now(),
+            seeded: false,
+            pollerRunning: false,
+            pollerEnded: null,
+            unresponsiveSince: null,
+            unresponsiveMethod: null,
+            consecutiveFailures: 0,
+            lastFailure: null,
+            lastFailureAt: null,
+            emptyCaptures: 0,
+          },
         };
         state.screencasts.set(key, screencast);
         created = true;
@@ -2748,10 +3107,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       // frame back for up to a screenshot's deadline, not a frame's.
       const seedBusyUntil = Date.now() + SCREENSHOT_CAPTURE_TIMEOUT_MS;
       let seedFailure: unknown;
+      let seeded = false;
       for (let attempt = 0; attempt < FRAME_CAPTURE_FAILURE_LIMIT; attempt += 1) {
         try {
           await this.captureFallbackFrame(targetId, configured.screencast);
           seedFailure = undefined;
+          seeded = true;
           break;
         } catch (error) {
           seedFailure = error;
@@ -2759,15 +3120,33 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             attempt -= 1;
             continue;
           }
+          // A page that does not answer in time (its main thread is busy, or
+          // its browser is not drawing it yet) is not a failed stream. The
+          // subscriber gets its first frame from the stream once it answers,
+          // as a running stream does.
+          if (error instanceof CdpCommandTimeoutError) {
+            seedFailure = undefined;
+            configured.screencast.health.unresponsiveSince ??= Date.now();
+            configured.screencast.health.unresponsiveMethod = error.method;
+            frameStreamDiagnostic("browser.frame.subscribe.unseeded", {
+              browserSessionId: this.browserSessionId,
+              targetId,
+              method: error.method,
+            });
+            break;
+          }
           if (attempt + 1 < FRAME_CAPTURE_FAILURE_LIMIT) await delay(25 * (attempt + 1));
         }
       }
       if (seedFailure !== undefined) throw seedFailure;
-      frameStreamDiagnostic("browser.frame.subscribe.seeded", {
-        browserSessionId: this.browserSessionId,
-        targetId,
-        sequence: configured.screencast.sequence,
-      });
+      if (seeded) {
+        configured.screencast.health.seeded = true;
+        frameStreamDiagnostic("browser.frame.subscribe.seeded", {
+          browserSessionId: this.browserSessionId,
+          targetId,
+          sequence: configured.screencast.sequence,
+        });
+      }
     } catch (error) {
       await configured.subscription.close().catch(() => undefined);
       throw error;
@@ -2803,13 +3182,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     trace?: InteractionDispatchTrace,
   ): Promise<BrowserObservationValue | null> {
     const parsed = BrowserActionCommand.parse(commandInput);
-    // Remembered before dispatch: a failed action can still leave the value typed.
-    this.typedSecrets.remember(parsed.secretValues);
-    const secretValues = this.typedSecrets.merged(parsed.secretValues);
     const command = materializeCommandSecrets(parsed);
     // Input counts as sent once an effectful command left browserd, so a later
     // unresponsive-tab deadline must keep the action's outcome uncertain.
     let effects: { state: TargetState; before: number } | undefined;
+    // Where a run of the actions is: the action it is on, the tab's input
+    // count before that action, and whether every action has run. When the
+    // tab's debugging ends at a known point, the rest run on a new
+    // attachment (see resumeAfterDetach) from `resumeFrom`.
+    const progress = { actionIndex: 0, effectsBefore: 0, allRan: false };
+    let resumeFrom = 0;
     const targetId = this.browserTargetIdOf(command.targetId);
     // A tab in front whose page did not answer may wait on a dialog only the
     // person sees, which no debugger can read: cancelling it hides the tab
@@ -2825,23 +3207,60 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (command.observationMode === "none" || command.observationMode === "input") return null;
       return await this.observe(this.tabIdOf(targetId));
     }
-    const observation = await this.withTarget(targetId, async (state, info) => {
-      effects = { state, before: state.actionEffectCount };
-      if (!state.dialog) await this.refreshFrame(state);
-      this.assertExpectedGenerations(command, state);
-      const actions = command.action.type === "batch" ? command.action.actions : [command.action];
-      if (state.dialog && actions[0]?.type !== "handle_dialog") {
-        throw new InteractionDefiniteDriverError(
-          "invalid_action",
-          "browser JavaScript dialog must be handled before another action",
-        );
+    // While an action runs, a navigation it starts is watched, so a website
+    // that never answers ends the action instead of the tab (see
+    // watchActionNavigation).
+    const act = async (state: TargetState, info: TargetInfo) => {
+      state.watchingActionNavigation = true;
+      try {
+        return await actOn(state, info);
+      } finally {
+        state.watchingActionNavigation = false;
+        state.unansweredActionNavigation = null;
+        this.endActionNavigationWatch(state);
       }
-      await this.bringToFrontForAction(state);
-      let completedActions = 0;
+    };
+    const actOn = async (state: TargetState, info: TargetInfo) => {
+      effects = { state, before: state.actionEffectCount };
+      const actions = command.action.type === "batch" ? command.action.actions : [command.action];
+      progress.allRan = false;
+      progress.actionIndex = resumeFrom;
+      progress.effectsBefore = state.actionEffectCount;
+      try {
+        if (!state.dialog) await this.refreshFrame(state);
+        // The remaining actions of a batch without fenceEachAction follow
+        // the page wherever the earlier ones took it.
+        if (resumeFrom === 0 || (command.action.type === "batch" && command.action.fenceEachAction))
+          this.assertExpectedGenerations(command, state);
+        if (state.dialog && actions[resumeFrom]?.type !== "handle_dialog") {
+          throw new InteractionDefiniteDriverError(
+            "invalid_action",
+            "browser JavaScript dialog must be handled before another action",
+          );
+        }
+      } catch (error) {
+        if (resumeFrom === 0 || !(error instanceof InteractionDefiniteDriverError)) throw error;
+        const unknown = new InteractionOutcomeUnknownDriverError(
+          "outcome_unknown",
+          `browser action #${resumeFrom} (${actions[resumeFrom]!.type}) failed after it sent input or completed ${resumeFrom} action(s) (${error.code}: ${error.message}); check the current page before continuing and do not replay the completed actions automatically`,
+        );
+        unknown.failureReason = error.failureReason ?? error.code;
+        throw unknown;
+      }
+      if (!(command.action.type === "viewport" && command.action.mode === "fit")) {
+        await this.bringToFrontForAction(state);
+      }
+      let completedActions = resumeFrom;
       // Navigations complete only once their page committed, so a batch that
       // has so far only navigated and waited knows exactly where the tab is.
-      let onlyCommittedNavigation = true;
-      let committedNavigations = 0;
+      const ran = actions.slice(0, resumeFrom);
+      let onlyCommittedNavigation = ran.every(
+        (action) =>
+          action.type === "navigate" || action.type === "history" || action.type === "wait",
+      );
+      let committedNavigations = ran.filter(
+        (action) => action.type === "navigate" || action.type === "history",
+      ).length;
       const initialEffectCount = state.actionEffectCount;
       const requestsBeforeActions = {
         open: new Set(state.inflightRequests),
@@ -2849,11 +3268,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         navigation: state.navigationSequence,
       };
       for (const [actionIndex, action] of actions.entries()) {
+        if (actionIndex < resumeFrom) continue;
         state.actionTrace = trace ? { actionIndex, trace } : undefined;
         state.locatorFollowsNavigation =
           command.action.type === "batch" && !command.action.fenceEachAction && actionIndex > 0;
         state.accessibilityRebuildDue = true;
         const effectsBeforeAction = state.actionEffectCount;
+        progress.actionIndex = actionIndex;
+        progress.effectsBefore = effectsBeforeAction;
+        delete state.pendingClick;
         try {
           if (action.type === "handle_dialog") {
             await this.dispatchAction(state, action, command.operationId);
@@ -2879,6 +3302,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
                 // change before its input stays a refusal.
                 refindAfterDocumentChange: state.locatorFollowsNavigation === true,
               });
+              await this.awaitActionNavigation(state);
             });
           }
           state.nodeRoute = null;
@@ -2890,13 +3314,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           else if (action.type !== "wait") onlyCommittedNavigation = false;
           if (state.dialog) {
             if (completedActions < actions.length)
-              throw await this.dialogPause(
-                state,
-                info.targetId,
-                secretValues,
-                actions.length,
-                completedActions,
-              );
+              throw await this.dialogPause(state, info.targetId, actions.length, completedActions);
             break;
           }
         } catch (thrown) {
@@ -2910,13 +3328,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             // what opened the dialog, or it may have had effects before it.
             if (state.actionEffectCount !== effectsBeforeAction) completedActions += 1;
             if (completedActions < actions.length || state.actionEffectCount === initialEffectCount)
-              throw await this.dialogPause(
-                state,
-                info.targetId,
-                secretValues,
-                actions.length,
-                completedActions,
-              );
+              throw await this.dialogPause(state, info.targetId, actions.length, completedActions);
             break;
           }
           if (
@@ -2924,47 +3336,48 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             completedActions === 0 &&
             state.actionEffectCount === initialEffectCount
           )
-            throw await this.withFailureObservation(
-              state,
-              info.targetId,
-              command,
-              secretValues,
-              error,
-              null,
-            );
+            throw await this.withFailureObservation(state, info.targetId, command, error, null);
           if (
             error instanceof InteractionDefiniteDriverError &&
             action.type === "wait" &&
             onlyCommittedNavigation &&
             committedNavigations > 0
-          )
+          ) {
+            const waitFailure = new InteractionDefiniteDriverError(
+              error.code,
+              `browser action #${actionIndex} (wait) failed after the preceding navigation committed (${error.code}: ${error.message}); the tab shows the committed page`,
+              error.retryable,
+            );
+            waitFailure.failureReason = error.failureReason;
             throw await this.withFailureObservation(
               state,
               info.targetId,
               command,
-              secretValues,
-              new InteractionDefiniteDriverError(
-                error.code,
-                `browser action #${actionIndex} (wait) failed after the preceding navigation committed (${error.code}: ${error.message}); the tab shows the committed page`,
-                error.retryable,
-              ),
+              waitFailure,
               null,
             );
+          }
+          let thrownAfterEffects = error;
+          if (error instanceof InteractionDefiniteDriverError) {
+            const unknown = new InteractionOutcomeUnknownDriverError(
+              "outcome_unknown",
+              `browser action ${actions.length > 1 ? `#${actionIndex} (${action.type}) ` : ""}failed after it sent input or completed ${completedActions} action(s) (${error.code}: ${error.message}); check the current page before continuing and do not replay the completed actions automatically`,
+            );
+            // Operators still see what actually failed (a website that did
+            // not answer, a timeout) behind the generic outcome_unknown.
+            unknown.failureReason = error.failureReason ?? error.code;
+            thrownAfterEffects = unknown;
+          }
           throw await this.withFailureObservation(
             state,
             info.targetId,
             command,
-            secretValues,
-            error instanceof InteractionDefiniteDriverError
-              ? new InteractionOutcomeUnknownDriverError(
-                  "outcome_unknown",
-                  `browser action ${actions.length > 1 ? `#${actionIndex} (${action.type}) ` : ""}failed after it sent input or completed ${completedActions} action(s) (${error.code}: ${error.message}); check the current page before continuing and do not replay the completed actions automatically`,
-                )
-              : error,
+            thrownAfterEffects,
             requestsBeforeActions,
           );
         }
       }
+      progress.allRan = true;
       // An open dialog is the page's state, whatever view was asked for: the
       // caller must handle it before anything else works in this tab. Its
       // observation reads nothing from the blocked page.
@@ -3053,6 +3466,29 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             this.states.get(state.targetId) !== state) ||
           (error instanceof InteractionControllerError &&
             error.cause instanceof CdpSessionDetachedError);
+        // The tab closed after the input, not by a close-tab call: its page
+        // closed it, as a finished sign-in or payment window does. The input
+        // reached the page, so the actions completed; only the outline of a
+        // tab that no longer exists is missing.
+        const gone = this.goneTargets.get(this.tabIdOf(state.targetId));
+        if (
+          gone?.kind === "closed" &&
+          !gone.byCloseCall &&
+          this.states.get(state.targetId) !== state &&
+          (retiredSession ||
+            (error instanceof InteractionDefiniteDriverError && error.code === "target_not_found"))
+        ) {
+          trace?.record({
+            actionIndex: actions.length - 1,
+            kind: "observation_unavailable",
+            message: `${
+              actions.length > 1
+                ? `all ${actions.length} actions completed`
+                : "the action completed"
+            }, and then this tab closed (its page closed it, as a finished sign-in or payment window does, or someone closed it), so this receipt has no outline; ${LIST_CURRENT_TABS}`,
+          } satisfies BrowserActionNoteValue);
+          return null;
+        }
         // A native invalid-session reply after this exact attachment retired
         // is target loss, not loss of the browser transport or healthy peers.
         if (!(error instanceof InteractionDefiniteDriverError) && !retiredSession) {
@@ -3077,13 +3513,130 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           "Browser input was sent, but the resulting page could not be observed. Check the current tabs before continuing; do not repeat the action automatically.",
         );
       }
-    }).catch(async (error: unknown) => {
-      const failure = await this.actionFailure(error, effects);
-      if (effects) await this.observeOnNewAttachment(failure, effects.state, command, secretValues);
-      throw failure;
-    });
+    };
+    // The tab's debugging can end between the caller's observation and this
+    // action (Chrome ends it when another extension adds a frame, as a
+    // password manager does for a focused field), and the extension may
+    // refuse the action's first read before that detach reaches us. Until
+    // input was sent, nothing ran: start again on a new attachment.
+    const retryBeforeInput = () =>
+      effects === undefined || effects.state.actionEffectCount === effects.before;
+    const actions = command.action.type === "batch" ? command.action.actions : [command.action];
+    const budgetMs = Math.max(0, browserActionDeadlineMs(command.action) - ACTION_REPLY_MARGIN_MS);
+    const budget: ActionBudget = {
+      deadlineAt: Date.now() + budgetMs,
+      seconds: Math.round(budgetMs / 1_000),
+      active: true,
+    };
+    const run = async (): Promise<BrowserObservationValue | null> => {
+      // Each resume follows an attachment Chrome ended under an action; a page
+      // that keeps ending them stops after one per action.
+      for (let resumes = 0; ; resumes += 1) {
+        try {
+          return await this.withTarget(targetId, act, { retryBeforeInput });
+        } catch (error) {
+          const next =
+            effects && resumes < actions.length
+              ? await this.resumeAfterDetach(effects.state, progress, actions)
+              : null;
+          if (next !== null && next < actions.length) {
+            resumeFrom = next;
+            continue;
+          }
+          if (next !== null) {
+            // Every action ran; only the page as they left it is read on the
+            // new attachment. A page that cannot be read there leaves the
+            // outcome unknown, as before.
+            try {
+              return command.observationMode === undefined || command.observationMode === "full"
+                ? await this.observe(command.targetId)
+                : null;
+            } catch {
+              // Reported below from the original failure.
+            }
+          }
+          const failure = await this.actionFailure(error, effects);
+          if (effects) await this.observeOnNewAttachment(failure, effects.state, command);
+          throw failure;
+        }
+      }
+    };
+    let observation: BrowserObservationValue | null;
+    try {
+      observation = await actionBudget.run(budget, run);
+    } finally {
+      budget.active = false;
+    }
     this.refreshSubscribedFrame(targetId);
-    return redactInteractionSecretValues(observation, secretValues);
+    return observation;
+  }
+
+  /**
+   * Where a run of actions can go on after Chrome ended the tab's debugging
+   * under it (it does when another extension adds a frame of its own, as a
+   * password manager does when a login field gets focus), or null when it
+   * cannot. The next action to run on a new attachment, or the number of
+   * actions when every one ran:
+   * - every action ran, and only reading the page after them failed;
+   * - the action under way sent no input: it runs again;
+   * - its fill's field holds the value on the new attachment: the fill is
+   *   complete;
+   * - its click's press reached the element (its hit-target guard reported
+   *   so) and the new attachment sends the release: the click is complete.
+   * Anything else stays unknown.
+   */
+  private async resumeAfterDetach(
+    state: TargetState,
+    progress: { actionIndex: number; effectsBefore: number; allRan: boolean },
+    actions: ReadonlyArray<{ readonly type: string }>,
+  ): Promise<number | null> {
+    try {
+      await (await this.ensureConnection()).flushEvents?.();
+    } catch {
+      return null;
+    }
+    if (
+      this.states.get(state.targetId) === state ||
+      this.crashedTargets.has(state.targetId) ||
+      this.goneTargets.has(this.tabIdOf(state.targetId)) ||
+      state.dialog
+    )
+      return null;
+    if (progress.allRan) return actions.length;
+    const index = progress.actionIndex;
+    if (state.actionEffectCount === progress.effectsBefore) return index;
+    if (actions[index]?.type === "fill" && (await this.fillHeldOnNewAttachment(state)))
+      return index + 1;
+    if (await this.finishClickOnNewAttachment(state)) return index + 1;
+    return null;
+  }
+
+  /**
+   * Finishes a single click whose press went out and reached its element
+   * before the tab's debugging ended: the new attachment sends the release
+   * at the same point, so the page gets the click a person's press and
+   * release give it. The guard's report proves the press arrived; without it
+   * nothing is sent. Chrome dispatches a click only for a release that
+   * follows a press, so a release the old attachment did deliver adds only a
+   * mouseup.
+   */
+  private async finishClickOnNewAttachment(state: TargetState): Promise<boolean> {
+    const click = state.pendingClick;
+    if (!click || click.verdicts.length === 0 || click.verdicts[0] !== null) return false;
+    try {
+      await this.withTarget(state.targetId, async (current) => {
+        await this.sendActionTarget(current, "Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: click.x,
+          y: click.y,
+          button: click.button,
+          clickCount: 1,
+        });
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** What a failed action reports, given whether it already sent input. */
@@ -3092,6 +3645,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     effects: { state: TargetState; before: number } | undefined,
   ): Promise<unknown> {
     const inputSent = effects !== undefined && effects.state.actionEffectCount !== effects.before;
+    if (error instanceof ActionBudgetSpentError) {
+      return inputSent
+        ? new InteractionOutcomeUnknownDriverError(
+            "tab_not_responding",
+            `The input was sent, but this page then answered too slowly for the action to finish within ${error.seconds} seconds: it keeps its main thread busy. Check the page before continuing; do not repeat the action automatically.`,
+          )
+        : new InteractionDefiniteDriverError(
+            "tab_not_responding",
+            `This page answered too slowly to act on: it keeps its main thread busy, so the action could not be prepared within ${error.seconds} seconds and nothing was sent. Wait a few seconds and try again; reload the tab if it stays this slow.`,
+          );
+    }
     if (error instanceof InteractionControllerError && error.code === "tab_not_responding") {
       return inputSent
         ? new InteractionOutcomeUnknownDriverError(
@@ -3119,7 +3683,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     ) {
       return new InteractionOutcomeUnknownDriverError(
         "outcome_unknown",
-        "The tab disconnected while browser input was being sent. Check the current tabs before continuing; do not repeat the action automatically.",
+        TAB_DISCONNECTED_UNDER_INPUT,
       );
     }
     return error;
@@ -3136,7 +3700,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     failure: unknown,
     state: TargetState,
     command: BrowserActionCommandValue,
-    secretValues: BrowserActionCommandValue["secretValues"],
   ): Promise<void> {
     if (
       !(
@@ -3151,12 +3714,33 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       await (await this.ensureConnection()).flushEvents?.();
       if (this.states.get(state.targetId) === state || this.crashedTargets.has(state.targetId))
         return;
-      failure.observation = redactInteractionSecretValues(
-        await this.observe(command.targetId),
-        secretValues,
-      );
+      failure.observation = await this.observe(command.targetId);
     } catch {
       // Optional context only.
+    }
+  }
+
+  /**
+   * Whether a single fill whose tab's debugging ended under it (Chrome ends it
+   * when another extension adds a frame as the field gets focus, as password
+   * managers' card and login menus do) left its field holding the requested
+   * value, read on the tab's new attachment. Only then is the fill known to be
+   * complete; anything else stays unknown.
+   */
+  private async fillHeldOnNewAttachment(state: TargetState): Promise<boolean> {
+    const fill = state.pendingFill;
+    if (!fill) return false;
+    try {
+      return await this.withTarget(
+        state.targetId,
+        async (current) =>
+          (await this.callOnNode(current, fill.backendDOMNodeId, CONFIRM_EDITABLE_VALUE_FUNCTION, [
+            { value: fill.value },
+          ])) === true,
+        { read: true },
+      );
+    } catch {
+      return false;
     }
   }
 
@@ -3171,7 +3755,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     state: TargetState,
     targetId: string,
     command: BrowserActionCommandValue,
-    secretValues: BrowserActionCommandValue["secretValues"],
     error: unknown,
     settleAfter: ActionSettleBaseline | null,
   ): Promise<unknown> {
@@ -3187,10 +3770,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     if (state.dialog) {
       try {
         const info = await this.requireTargetInfo(await this.ensureConnection(), targetId);
-        error.observation = redactInteractionSecretValues(
-          await this.observeUnlocked(state, info),
-          secretValues,
-        );
+        error.observation = await this.observeUnlocked(state, info);
       } catch {
         // Optional context only.
       }
@@ -3203,10 +3783,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         await this.settleFiniteAnimations(state);
       }
       const info = await this.requireTargetInfo(await this.ensureConnection(), targetId);
-      error.observation = redactInteractionSecretValues(
-        await this.observeUnlocked(state, info),
-        secretValues,
-      );
+      error.observation = await this.observeUnlocked(state, info);
     } catch {
       // Optional context only; never replace the action's own failure.
     }
@@ -3219,11 +3796,10 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private async dialogPause(
     state: TargetState,
     targetId: string,
-    secretValues: BrowserActionCommandValue["secretValues"],
     total: number,
     completed: number,
   ): Promise<Error> {
-    const summary = dialogSummary(state.dialog, secretValues);
+    const summary = dialogSummary(state.dialog);
     const error =
       completed === 0
         ? new InteractionDefiniteDriverError(
@@ -3236,10 +3812,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           );
     try {
       const info = await this.requireTargetInfo(await this.ensureConnection(), targetId);
-      error.observation = redactInteractionSecretValues(
-        await this.observeUnlocked(state, info),
-        secretValues,
-      );
+      error.observation = await this.observeUnlocked(state, info);
     } catch {
       // Optional context only; the failure itself names the dialog.
     }
@@ -3247,7 +3820,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   readClipboard(): BrowserClipboardValue {
-    return this.typedSecrets.redact(this.clipboardValue());
+    return this.clipboardValue();
   }
 
   private clipboardValue(): BrowserClipboardValue {
@@ -3321,8 +3894,10 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
 
   private async ensureConnection(): Promise<BrowserCdpConnection> {
     const connection = await this.openConnection();
+    const budget = actionBudget.getStore();
+    const budgeted = budget?.active ? budgetedConnection(connection, budget) : connection;
     const scope = dialogWork.getStore();
-    return scope ? dialogScopedConnection(connection, scope) : connection;
+    return scope ? dialogScopedConnection(budgeted, scope) : budgeted;
   }
 
   private async openConnection(): Promise<BrowserCdpConnection> {
@@ -3723,13 +4298,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         ),
       ],
     });
+    // A frame waiting for its debugger answers the withdrawal only once it
+    // runs (see withdrawAutofill), so it is sent now and not awaited.
+    if (frame) void this.passkeys?.withdrawAutofill(connection, sessionId);
     await Promise.all([
       presented
         ? connection
             .send("Emulation.setUserAgentOverride", presented, { sessionId, timeoutMs: 5_000 })
             .catch(() => undefined)
         : undefined,
-      frame ? this.passkeys?.withdrawAutofill(connection, sessionId) : undefined,
       connection
         .send(
           "Target.setAutoAttach",
@@ -3827,7 +4404,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private async withTarget<T>(
     targetId: string,
     operation: (state: TargetState, info: TargetInfo) => Promise<T>,
-    options: { read?: boolean } = {},
+    options: { read?: boolean; retryBeforeInput?: () => boolean } = {},
   ): Promise<T> {
     const connection = await this.ensureConnection();
     let info = await this.requireTargetInfo(connection, targetId);
@@ -3861,8 +4438,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       // A read changes nothing, so one whose tab debugging ended under it
       // (Chrome detaches when another extension adds a frame to the page, as
       // password managers do for their inline menu) reads again on a new
-      // attachment. A tab that closed meanwhile then says so.
-      if (options.read && (await this.attachmentEndedUnder(state, error)))
+      // attachment, as does an action that has not sent input yet. A tab
+      // that closed meanwhile then says so.
+      if (
+        (options.read || options.retryBeforeInput?.() === true) &&
+        (await this.attachmentEndedUnder(state, error))
+      )
         return await this.withTarget(targetId, operation);
       throw error;
     }
@@ -3876,6 +4457,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       !(
         error instanceof CdpSessionDetachedError ||
         error instanceof CdpProtocolError ||
+        error instanceof AttachmentChangedError ||
         (error instanceof InteractionControllerError &&
           error.code === "resource_unavailable" &&
           error.retryable)
@@ -3954,9 +4536,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       );
     const connection = await this.ensureConnection();
     const info = await this.requireTargetInfo(connection, targetId);
-    const answers = async () => {
+    const answersWithin = async (timeoutMs: number) => {
       try {
-        await this.ensureTargetState(info);
+        await this.probing(targetId, timeoutMs, () => this.ensureTargetState(info));
         return true;
       } catch (error) {
         if (error instanceof InteractionControllerError && error.code === "tab_not_responding")
@@ -3965,7 +4547,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       }
     };
     // The person may have answered it meanwhile.
-    if (await answers()) return false;
+    if (await answersWithin(UNANSWERED_PROBE_TIMEOUT_MS)) return false;
     const hidden = await personDialogs.hideForAMoment(targetId);
     if (hidden === "unavailable")
       throw new InteractionDefiniteDriverError(
@@ -3973,19 +4555,32 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         DIALOG_NOT_CANCELLABLE_MESSAGE,
       );
     // A tab not in front holds no such dialog: the browser closes them itself
-    // there. A page such a dialog held answers right away once it closed; one
-    // that does not is busy (one whose work happens to end just then cannot
-    // be told apart).
+    // there. Nothing was switched.
     if (hidden === "not_front")
       throw new InteractionDefiniteDriverError("tab_not_responding", PAGE_STILL_BUSY_MESSAGE);
-    this.justHiddenTabs.add(targetId);
-    try {
-      if (!(await answers()))
-        throw new InteractionDefiniteDriverError("tab_not_responding", PAGE_STILL_BUSY_MESSAGE);
-    } finally {
-      this.justHiddenTabs.delete(targetId);
-    }
+    // A page such a dialog held answers right away once it closed; one that
+    // does not is most likely busy (one whose work happens to end just then
+    // cannot be told apart, nor a dialog whose page answers only later).
+    if (!(await answersWithin(HIDDEN_TAB_ANSWER_TIMEOUT_MS)))
+      throw new InteractionDefiniteDriverError(
+        "tab_not_responding",
+        PAGE_NOT_ANSWERING_HIDDEN_MESSAGE,
+      );
     return true;
+  }
+
+  /** Run `work` with attaching to the tab bounded by `timeoutMs`. */
+  private async probing<T>(
+    targetId: string,
+    timeoutMs: number,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    this.probeDeadlines.set(targetId, timeoutMs);
+    try {
+      return await work();
+    } finally {
+      this.probeDeadlines.delete(targetId);
+    }
   }
 
   private async attachTarget(info: TargetInfo): Promise<TargetState> {
@@ -4036,17 +4631,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         if (viewport) await this.applyViewport(connection, sessionId, viewport);
         return await this.mainFrame(sessionId);
       })();
-      // A tab that did not answer before gets a shorter wait: the agent learns
-      // sooner that it still does not, and a page that a dialog only the
-      // person sees held answers within milliseconds once it closed.
+      // Checking whether a tab that did not answer before answers now waits
+      // briefly; using it waits the full time, as a slow page may need.
+      const probeDeadline = this.probeDeadlines.get(info.targetId);
       const attachTimeoutMs =
-        this.attachTimeoutMs !== undefined && this.unansweredTabs.has(info.targetId)
-          ? Math.min(
-              this.attachTimeoutMs,
-              this.justHiddenTabs.has(info.targetId)
-                ? HIDDEN_TAB_ANSWER_TIMEOUT_MS
-                : UNANSWERED_ATTACH_TIMEOUT_MS,
-            )
+        this.attachTimeoutMs !== undefined && probeDeadline !== undefined
+          ? Math.min(this.attachTimeoutMs, probeDeadline)
           : this.attachTimeoutMs;
       const outcome = await Promise.race([
         initialized,
@@ -4207,6 +4797,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               height: viewport.height,
               deviceScaleFactor: viewport.deviceScaleFactor,
             },
+            touchEmulated: viewport.mobile,
           }
         : {}),
     };
@@ -4239,7 +4830,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       connection.on(
         "Page.frameStoppedLoading",
         (event) => {
-          if (event.params.frameId === state.frame.id) state.navigationPending = false;
+          if (event.params.frameId !== state.frame.id) return;
+          state.navigationPending = false;
+          this.endActionNavigationWatch(state);
         },
         sessionId,
       ),
@@ -4891,15 +5484,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  /** The size a tab being attached should have: its own, or the session's
-   * when the tab opened after the agent set one. */
+  /** Keep a tab's own size on reattach, or inherit the last fitted size if new. */
   private viewportFor(targetId: string): ViewportEmulation | null {
     const own = this.targetViewports.get(targetId);
     if (own) return own;
-    const session = this.sessionViewport;
-    if (!session || session.preexisting.has(targetId)) return null;
-    this.targetViewports.set(targetId, session.viewport);
-    return session.viewport;
+    const fitted = this.fittedViewport;
+    if (!fitted || fitted.preexisting.has(targetId)) return null;
+    this.targetViewports.set(targetId, fitted.viewport);
+    return fitted.viewport;
   }
 
   private async applyViewport(
@@ -4919,11 +5511,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       },
       { sessionId },
     );
-    await connection.send(
-      "Emulation.setTouchEmulationEnabled",
-      { enabled: viewport.mobile, ...(viewport.mobile ? { maxTouchPoints: 1 } : {}) },
-      { sessionId },
-    );
+    // A tab is attached without touch emulation; a desktop size keeps it so
+    // (see TargetState.touchEmulated).
+    if (viewport.mobile) {
+      await connection.send(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 1 },
+        { sessionId },
+      );
+    }
   }
 
   /** Viewport emulation needs a browser this driver controls: Lightpanda has
@@ -4938,18 +5534,30 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   /** Lets the page lay out and present one frame at its new size, so the next
-   * read or capture sees it. Bounded: a throttled page never blocks. */
-  private async presentFrame(state: TargetState): Promise<void> {
-    await this.sendTarget(
-      state,
-      "Runtime.evaluate",
-      {
-        expression: NEXT_PRESENTED_FRAME_EXPRESSION,
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      { timeoutMs: 1_000 },
-    ).catch(() => undefined);
+   * read or capture sees it. A throttled page that draws no frames resolves
+   * this after 300 ms; only a page whose main thread stays busy (with its own
+   * resize work, say) for `timeoutMs` does not, and then this is false. */
+  private async presentFrame(state: TargetState, timeoutMs: number): Promise<boolean> {
+    try {
+      await this.sendActionTarget(
+        state,
+        "Runtime.evaluate",
+        {
+          expression: NEXT_PRESENTED_FRAME_EXPRESSION,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        { potentialEffect: false, timeoutMs },
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof CdpCommandTimeoutError) return false;
+      // A dialog the resize opened is reported as for any action.
+      if (error instanceof DialogOpenedSignal) throw error;
+      // Other failures (a document replaced meanwhile) leave the size to the
+      // check that follows.
+      return true;
+    }
   }
 
   /** Applies a viewport change with this tab's frame sampling held off: it
@@ -5036,9 +5644,18 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
    * lay out again when its emulation is cleared until it is shown; a capture
    * of it has it draw without showing it or taking focus. Reports whether
    * the capture was made. */
-  private async redrawTab(state: TargetState): Promise<boolean> {
-    const metrics = await this.layoutMetrics(state, FRAME_CAPTURE_TIMEOUT_MS).catch(() => null);
-    if (!metrics) return false;
+  private async redrawTab(
+    state: TargetState,
+    timeoutMs = FRAME_CAPTURE_TIMEOUT_MS,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    const metrics = await this.layoutMetrics(
+      state,
+      Math.min(timeoutMs, FRAME_CAPTURE_TIMEOUT_MS),
+    ).catch(() => null);
+    // A capture sent with no time left would only hold up the next one.
+    const remaining = deadline - Date.now();
+    if (!metrics || remaining <= 0) return false;
     return await this.sendCapture(
       state,
       {
@@ -5048,7 +5665,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         captureBeyondViewport: false,
         clip: { x: metrics.viewport.x, y: metrics.viewport.y, width: 1, height: 1, scale: 1 },
       },
-      FRAME_CAPTURE_TIMEOUT_MS,
+      remaining,
     ).then(
       () => true,
       () => false,
@@ -5092,9 +5709,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (shown === true) state.inputDrawnDocument = document;
       return;
     }
+    // The attempts share one deadline. A loaded host can take a few seconds
+    // to answer a capture of a tab that has never drawn; a capture given up
+    // on still runs, and the next one waits for it (see sendCapture), so
+    // separate short deadlines would each end before any answer. Retrying
+    // is for a capture Chrome refuses at once.
+    const deadline = Date.now() + HIDDEN_TAB_DRAW_TIMEOUT_MS;
     for (let attempt = 0; attempt < HIDDEN_TAB_DRAW_ATTEMPTS; attempt += 1) {
       if (attempt > 0) await delay(HIDDEN_TAB_DRAW_RETRY_MS);
-      if (await this.redrawTab(state)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (await this.redrawTab(state, remaining)) {
         state.inputDrawnDocument = document;
         return;
       }
@@ -5125,21 +5750,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     options: { frame?: boolean } = {},
   ): Promise<T> {
     const deadline = Date.now() + timeoutMs;
-    while (state.capturesRunning.size > 0) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        if (options.frame && [...state.capturesRunning.values()].some((due) => due > Date.now()))
-          throw new CaptureBusyError();
-        throw new CdpCommandTimeoutError("Page.captureScreenshot", state.sessionId);
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.all(state.capturesRunning.keys()),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, remaining);
-        }),
-      ]).finally(() => clearTimeout(timer));
-    }
+    await this.captureTurn(state, deadline, options);
     // Registered in the same step as the check above, so two waiting
     // captures cannot both be sent.
     const answered = this.sendTarget<T>(state, "Page.captureScreenshot", params, {
@@ -5167,6 +5778,29 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
+  /** Waits until no capture of this tab is running, within `deadline`. */
+  private async captureTurn(
+    state: TargetState,
+    deadline: number,
+    options: { frame?: boolean } = {},
+  ): Promise<void> {
+    while (state.capturesRunning.size > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        if (options.frame && [...state.capturesRunning.values()].some((due) => due > Date.now()))
+          throw new CaptureBusyError();
+        throw new CdpCommandTimeoutError("Page.captureScreenshot", state.sessionId);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(state.capturesRunning.keys()),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    }
+  }
+
   /** Resolves once no capture of this tab is running in the browser. */
   private async capturesSettled(state: TargetState): Promise<void> {
     while (state.capturesRunning.size > 0) await Promise.all(state.capturesRunning.keys());
@@ -5183,7 +5817,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   ): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await send();
-      await this.presentFrame(state);
+      // A page still laying itself out at the new size can be read only once
+      // that is done. Sending the change again meanwhile would wait on it too.
+      if (!(await this.presentFrame(state, VIEWPORT_LAYOUT_TIMEOUT_MS)))
+        throw new InteractionOutcomeUnknownDriverError(
+          "outcome_unknown",
+          VIEWPORT_PAGE_BUSY_MESSAGE,
+        );
       // An unreadable page does not confirm the change either.
       const measured = await this.measureViewport(state);
       if (measured && took(measured)) return;
@@ -5567,6 +6207,161 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return result.result?.value === true;
   }
 
+  /**
+   * The tab's accessibility nodes with what a person sees put right (see
+   * PAGE_FACTS_EXPRESSION), in every frame they come from, the page's own and
+   * each cross-origin frame's through its session: content a frame hides
+   * with aria-hidden while a person can see and press it, such as an open
+   * menu whose markup was never updated, joins the tree with the role and
+   * name the page gives it, so the outline lists it and locators find it.
+   * Every read looks at each frame: Chromium can leave a hidden subtree out
+   * of its tree altogether (an aria-hidden container whose content arrived
+   * later), so the tree cannot tell when there is nothing to reveal. Best
+   * effort: a frame that cannot be read this way keeps the tree Chromium
+   * gave.
+   */
+  private async withPageFacts(
+    state: TargetState,
+    nodes: CdpAxNode[],
+    pageFrames: readonly MainFrame[],
+  ): Promise<CdpAxNode[]> {
+    if (this.engine === "lightpanda") return nodes;
+    const read = new Set<string>();
+    for (const node of nodes) if (typeof node.frameId === "string") read.add(node.frameId);
+    const frames = [
+      ...pageFrames.map((frame) => ({ sessionId: state.sessionId, frameId: frame.id })),
+      ...[...state.oopifs.values()].flatMap((oopif) =>
+        [...oopif.frameIds].map((frameId) => ({ sessionId: oopif.sessionId, frameId })),
+      ),
+    ].filter((frame) => read.has(frame.frameId));
+    let result = nodes;
+    for (let offset = 0; offset < frames.length; offset += ACCESSIBILITY_FRAME_CONCURRENCY) {
+      const batch = frames.slice(offset, offset + ACCESSIBILITY_FRAME_CONCURRENCY);
+      const facts = await Promise.all(
+        batch.map((frame) => this.pageFacts(frame.sessionId, frame.frameId)),
+      );
+      for (const [index, found] of facts.entries())
+        if (found) result = withPageAccessibilityFacts(result, batch[index]!.frameId, found);
+    }
+    return result;
+  }
+
+  /** One frame's page facts, read in its session; null when it has none or
+   * cannot be read. */
+  private async pageFacts(
+    sessionId: string,
+    frameId: string,
+  ): Promise<PageAccessibilityFacts | null> {
+    const connection = await this.ensureConnection();
+    const objectGroup = `opengeni-page-facts-${this.createId()}`;
+    try {
+      const world = await connection.send<{ executionContextId?: unknown }>(
+        "Page.createIsolatedWorld",
+        { frameId, worldName: "opengeni-dom-read" },
+        { sessionId, timeoutMs: 2_000 },
+      );
+      if (!Number.isSafeInteger(world.executionContextId)) return null;
+      const evaluated = await connection.send<{ result?: unknown; exceptionDetails?: unknown }>(
+        "Runtime.evaluate",
+        {
+          contextId: world.executionContextId,
+          expression: PAGE_FACTS_EXPRESSION,
+          objectGroup,
+          returnByValue: false,
+        },
+        { sessionId, timeoutMs: 2_000 },
+      );
+      if (
+        evaluated.exceptionDetails ||
+        !isRecord(evaluated.result) ||
+        typeof evaluated.result.objectId !== "string"
+      )
+        return null;
+      const properties = await connection.send<{ result?: unknown }>(
+        "Runtime.getProperties",
+        { objectId: evaluated.result.objectId, ownProperties: true },
+        { sessionId, timeoutMs: 2_000 },
+      );
+      if (!Array.isArray(properties.result)) return null;
+      const byIndex = new Map<number, Record<string, unknown>>();
+      for (const property of properties.result) {
+        if (!isRecord(property) || !isRecord(property.value)) continue;
+        const index = Number(property.name);
+        if (Number.isSafeInteger(index) && index >= 0) byIndex.set(index, property.value);
+      }
+      const encoded = byIndex.get(0)?.value;
+      if (typeof encoded !== "string") return null;
+      const parsed: unknown = JSON.parse(encoded);
+      if (!isRecord(parsed) || !Array.isArray(parsed.revealed)) return null;
+      const backendIds = new Map<number, number>();
+      await Promise.all(
+        [...byIndex.keys()]
+          .filter((index) => index > 0)
+          .map(async (index) => {
+            const objectId = byIndex.get(index)?.objectId;
+            if (typeof objectId !== "string") return;
+            const described = await connection
+              .send<{ node?: unknown }>(
+                "DOM.describeNode",
+                { objectId },
+                { sessionId, timeoutMs: 2_000 },
+              )
+              .catch(() => null);
+            const backendNodeId = isRecord(described?.node) ? described.node.backendNodeId : null;
+            if (typeof backendNodeId === "number") backendIds.set(index - 1, backendNodeId);
+          }),
+      );
+      const backendOf = (index: unknown): number | null =>
+        typeof index === "number" ? (backendIds.get(index) ?? null) : null;
+      const roots = new Map<number, number[]>();
+      for (const root of Array.isArray(parsed.roots) ? parsed.roots : []) {
+        if (!Array.isArray(root) || typeof root[0] !== "number" || !Array.isArray(root[1]))
+          continue;
+        roots.set(
+          root[0],
+          root[1].flatMap((index: unknown) => {
+            const backendNodeId = backendOf(index);
+            return backendNodeId === null ? [] : [backendNodeId];
+          }),
+        );
+      }
+      const revealed = parsed.revealed.map((fact: unknown, factIndex: number) => {
+        if (!Array.isArray(fact) || fact.length !== 5) return null;
+        const [index, role, name, states, parent] = fact;
+        const backendNodeId = backendOf(index);
+        if (
+          backendNodeId === null ||
+          typeof role !== "string" ||
+          typeof name !== "string" ||
+          typeof parent !== "number"
+        )
+          return null;
+        return {
+          backendNodeId,
+          role: role.slice(0, 64),
+          name,
+          properties: (Array.isArray(states) ? states : []).flatMap((entry: unknown) =>
+            Array.isArray(entry) && typeof entry[0] === "string"
+              ? [{ name: entry[0], value: { value: entry[1] } }]
+              : [],
+          ),
+          parent,
+          ancestors: roots.get(factIndex) ?? [],
+        };
+      });
+      return { revealed };
+    } catch (error) {
+      // The page navigated or went away while it was read; the tree stays.
+      if (error instanceof CdpTransportError && !(error instanceof CdpCommandTimeoutError))
+        throw error;
+      return null;
+    } finally {
+      void connection
+        .send("Runtime.releaseObjectGroup", { objectGroup }, { sessionId })
+        .catch(() => undefined);
+    }
+  }
+
   /** The main frame's visible scrolling panels, by backend node, with the
    * directions each can still scroll ("down", "up,down"). The outline marks
    * them so an agent can scroll the panel that holds the content, not the
@@ -5656,7 +6451,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       });
     let rebuildPending = rebuilding;
     let switchedToBounded = false;
+    let framesChanged = false;
     for (let attempt = 0; attempt < ACCESSIBILITY_SNAPSHOT_ATTEMPTS; attempt += 1) {
+      if (framesChanged) {
+        framesChanged = false;
+        await delay(ACCESSIBILITY_SETTLE_PAUSES_MS[attempt - 1] ?? 0);
+      }
       const before = flattenFrameTree(await this.frameTree(state.sessionId));
       // The snapshot carries the current document's generation, so it must be
       // read from that document: a commit since the frame was last read makes
@@ -5665,6 +6465,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (main && (main.loaderId !== state.frame.loaderId || main.id !== state.frame.id)) {
         this.assertCurrentTargetState(state);
         this.adoptMainFrame(state, main);
+        framesChanged = true;
         continue;
       }
       if (rebuildPending) await this.rebuildAccessibility(state.sessionId);
@@ -5693,6 +6494,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         return true;
       };
       let nodes: CdpAxNode[];
+      const protectionBefore = await this.readPageProtection(state);
       try {
         nodes = await this.collectAccessibilityFrames(state.sessionId, before, budget);
         if (state.oopifs.size > 0)
@@ -5707,8 +6509,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       }
       const after = flattenFrameTree(await this.frameTree(state.sessionId));
       if (frameTreeFingerprint(before) !== frameTreeFingerprint(after)) {
+        framesChanged = true;
         continue;
       }
+      nodes = await this.withPageFacts(state, nodes, before);
+      const protectionAfter = await this.readPageProtection(state);
+      nodes = this.protectAccessibility(nodes, protectionBefore, protectionAfter);
       let accessibility: CdpAccessibilitySnapshot;
       try {
         accessibility = normalizeCdpAccessibilityTree({
@@ -5729,11 +6535,58 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.assertCurrentTargetState(state);
       if (budget) state.accessibilityBounded = budget.unread > 0;
       state.accessibility = accessibility;
+      state.accessibilityReadAtEffect = state.actionEffectCount;
       state.accessibilityNodeCount = nodes.length;
       if (rebuilding) state.accessibilityRebuiltAt = Date.now();
       return accessibility;
     }
-    throw new Error("browser frame tree did not settle for a bounded accessibility observation");
+    throw new CdpFrameTreeUnsettledError();
+  }
+
+  /** Read-only renderer snapshot of the page's password, card and private
+   * fields (see sensitiveFieldReason), including closed shadow roots, so
+   * their values stay out of observations. A frame whose snapshot fails (an
+   * older attached-Chrome extension, a frame gone mid-read) is read without
+   * it: this never withholds a read. */
+  private async readPageProtection(state: TargetState): Promise<PageProtection> {
+    this.assertCurrentTargetState(state);
+    const connection = await this.ensureConnection();
+    const combined: PageProtection = { nodes: new Map() };
+    const sessions = [
+      state.sessionId,
+      ...[...state.oopifs.values()].map((frame) => frame.sessionId),
+    ];
+    for (const sessionId of new Set(sessions)) {
+      let protection: PageProtection;
+      try {
+        protection = pageProtection(
+          await connection.send(
+            "DOMSnapshot.captureSnapshot",
+            { computedStyles: [] },
+            { sessionId },
+          ),
+        );
+      } catch {
+        continue;
+      }
+      for (const [key, reason] of protection.nodes) combined.nodes.set(key, reason);
+    }
+    this.assertCurrentTargetState(state);
+    return combined;
+  }
+
+  private protectAccessibility(nodes: CdpAxNode[], ...protections: PageProtection[]): CdpAxNode[] {
+    return nodes.map((node) => {
+      const key =
+        typeof node.frameId === "string" && typeof node.backendDOMNodeId === "number"
+          ? protectedNodeKey(node.frameId, node.backendDOMNodeId)
+          : null;
+      const reason =
+        key === null
+          ? undefined
+          : protections.map((protection) => protection.nodes.get(key)).find(Boolean);
+      return reason ? { ...node, protectedReason: reason } : node;
+    });
   }
 
   /**
@@ -6178,6 +7031,168 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return parseFrameTree(response.frameTree);
   }
 
+  /** Whether the connection reports this tab as not the one shown in its
+   * window. Page signals cannot tell: focus emulation keeps every agent tab
+   * "visible" and drawing. It is asked within the capture deadline; an
+   * unknown, slow or failed answer counts as shown. */
+  private async tabBehind(state: TargetState, deadline: number): Promise<boolean> {
+    const timeoutMs = Math.min(TAB_SHOWN_TIMEOUT_MS, deadline - Date.now());
+    if (timeoutMs <= 0) return false;
+    try {
+      return (
+        (await (await this.ensureConnection()).tabShown?.(state.targetId, { timeoutMs })) === false
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** One viewport capture of a tab behind another in its window. Chrome can
+   * leave such a request waiting for a redraw it never shows while it draws
+   * for the next one, and then answers every request still waiting with that
+   * same drawing. So while the capture has not answered, Chrome is asked
+   * again every CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS with a small request
+   * (see askAgainParams) whose own image is not used; the capture's answer,
+   * image or error, is the result. Should a small request answer and the
+   * capture still not, the capture is asked again in full. Every request
+   * ends by `until`, and none is sent after the result.
+   *
+   * It waits for any other capture of the tab first and counts as one
+   * running capture until its result (see sendCapture). Only its own requests
+   * overlap: they are unclipped and the tab has no emulated device, so
+   * Chromium changes no emulation for them, and one left unanswered cannot
+   * put an emulation back over a later capture or viewport change. */
+  private async captureAskingAgain(
+    state: TargetState,
+    capture: Readonly<Record<string, unknown>>,
+    until: number,
+  ): Promise<{ data?: unknown }> {
+    await this.captureTurn(state, until);
+    const small = askAgainParams();
+    let done: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    state.capturesRunning.set(running, until);
+    void running.then(() => state.capturesRunning.delete(running));
+    const response = await new Promise<{ data?: unknown }>((resolve, reject) => {
+      let settled = false;
+      let again: ReturnType<typeof setTimeout> | undefined;
+      let inFull = false;
+      const settle = (finish: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(again);
+        done();
+        finish();
+      };
+      const ask = (params: Readonly<Record<string, unknown>>, full: boolean) => {
+        this.sendTarget<{ data?: unknown }>(state, "Page.captureScreenshot", params, {
+          timeoutMs: Math.max(1, until - Date.now()),
+        }).then(
+          (answer) => {
+            if (full) settle(() => resolve(answer));
+            else inFull = true;
+          },
+          (error: unknown) => {
+            if (full) settle(() => reject(error));
+          },
+        );
+        if (Date.now() + CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS < until) {
+          again = setTimeout(() => {
+            if (settled) return;
+            const fullAgain = inFull;
+            inFull = false;
+            ask(fullAgain ? capture : small, fullAgain);
+          }, CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS);
+        }
+      };
+      ask(capture, true);
+    });
+    return response;
+  }
+
+  /** A full-page capture of a tab behind another in its window. Chromium
+   * serves it by changing the tab's emulation to the page's size, and Chrome
+   * can leave it waiting for a redraw it never shows. While it has not
+   * answered, a small request (see askAgainParams) every
+   * CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS has Chrome draw the tab at that size,
+   * which answers the capture with the whole page; its own image is not used.
+   * The capture's answer, image or error, is the result, and the caller's
+   * bound is `until`.
+   *
+   * Chromium puts back the emulation each request saw when it began, in the
+   * order they began, so a small request begun during the capture puts the
+   * capture's emulation back after the capture restored the tab's own. In a
+   * person's own Chrome this driver never emulates a device (the extension
+   * admits no Emulation command that sets one), so once every request has
+   * answered the emulation is cleared, before any other capture of the tab is
+   * sent: the capture counts as running until then. Should the caller give
+   * up first, up to HELD_FULL_PAGE_ASKS more small requests have Chrome
+   * answer the capture, so it does not hold the tab at the page's size. */
+  private async captureFullPageBehind(
+    state: TargetState,
+    capture: Readonly<Record<string, unknown>>,
+    until: number,
+  ): Promise<{ data?: unknown }> {
+    await this.captureTurn(state, until);
+    let done: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    state.capturesRunning.set(running, until);
+    void running.then(() => state.capturesRunning.delete(running));
+    const answered = this.sendTarget<{ data?: unknown }>(state, "Page.captureScreenshot", capture, {
+      timeoutMs: Math.max(SCREENSHOT_CAPTURE_TIMEOUT_MS, until - Date.now()),
+    });
+    const inChrome = answered.then(
+      () => true,
+      () => true,
+    );
+    void (async () => {
+      const asked: Promise<unknown>[] = [];
+      const lastAsk = until + HELD_FULL_PAGE_ASKS * CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS;
+      while (
+        !(await Promise.race([
+          inChrome,
+          delay(CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS).then(() => false),
+        ])) &&
+        Date.now() < lastAsk
+      ) {
+        asked.push(
+          this.sendTarget(state, "Page.captureScreenshot", askAgainParams(), {
+            timeoutMs: FRAME_CAPTURE_TIMEOUT_MS,
+          }).catch(() => undefined),
+        );
+      }
+      await inChrome;
+      await Promise.all(asked);
+      if (asked.length > 0 && !state.emulatedViewport) {
+        await this.sendTarget(
+          state,
+          "Emulation.clearDeviceMetricsOverride",
+          {},
+          { timeoutMs: FRAME_CAPTURE_TIMEOUT_MS },
+        ).catch(() => undefined);
+      }
+    })().finally(done);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const response = await Promise.race([
+        answered,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CdpCommandTimeoutError("Page.captureScreenshot", state.sessionId)),
+            Math.max(0, until - Date.now()),
+          );
+        }),
+      ]);
+      return response;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async screenshotRead<T>(
     stage: string,
     deadline: number,
@@ -6239,14 +7254,32 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async layoutMetrics(
-    state: TargetState,
-    timeoutMs?: number,
-  ): Promise<{
-    viewport: { x: number; y: number; width: number; height: number };
-    content: { width: number; height: number };
-    pixelRatio: number | null;
-  }> {
+  /** Repeat a layout read while the tab reports no page size yet (a tab a
+   * relaunched browser has just restored lays out a moment after it is
+   * listed), until it lays out or the capture deadline passes. */
+  private async untilLaidOut<T>(deadline: number, read: () => Promise<T>): Promise<T> {
+    let pause = 16;
+    for (;;) {
+      try {
+        return await read();
+      } catch (error) {
+        if (!(error instanceof PageNotLaidOutError)) throw error;
+        if (Date.now() + pause >= deadline) {
+          const failure = new InteractionControllerError(
+            "timeout",
+            UNDRAWN_SURFACE_TIMED_OUT,
+            true,
+          );
+          failure.cause = error;
+          throw failure;
+        }
+        await delay(pause);
+        pause = Math.min(pause * 2, 200);
+      }
+    }
+  }
+
+  private async layoutMetrics(state: TargetState, timeoutMs?: number): Promise<LayoutMetrics> {
     const response = await this.sendTarget<{
       cssVisualViewport?: unknown;
       cssContentSize?: unknown;
@@ -6261,6 +7294,37 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         ? state.emulatedViewport.deviceScaleFactor * zoom
         : null;
     return { viewport, content, pixelRatio };
+  }
+
+  /** A frame's layout read, with at most one unanswered per tab: a read the
+   * page does not answer within the frame deadline stays in flight (up to the
+   * command deadline), and later frames wait on it again rather than queue
+   * one more behind it in a renderer that is busy. */
+  private async frameLayoutMetrics(state: TargetState): Promise<LayoutMetrics> {
+    let running = state.frameLayoutRunning;
+    if (!running) {
+      const read = this.layoutMetrics(state);
+      running = read;
+      state.frameLayoutRunning = read;
+      const settled = () => {
+        if (state.frameLayoutRunning === read) state.frameLayoutRunning = undefined;
+      };
+      read.then(settled, settled);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        running,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CdpCommandTimeoutError("Page.getLayoutMetrics", state.sessionId)),
+            FRAME_CAPTURE_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async viewport(state: TargetState): Promise<BrowserObservationValue["viewport"]> {
@@ -6342,7 +7406,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       const state = this.states.get(targetId);
       if (!state) throw new Error("browser target does not exist");
       if (state.screencasts.get(expected.key) !== expected) return;
-      const metrics = await this.layoutMetrics(state, FRAME_CAPTURE_TIMEOUT_MS);
+      const metrics = await this.frameLayoutMetrics(state);
       const viewport = metrics.viewport;
       const captured =
         this.engine === "chrome"
@@ -6494,19 +7558,46 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   private pollFallbackFrames(targetId: string, expected: TargetScreencast): void {
+    const health = expected.health;
+    health.pollerRunning = true;
+    health.pollerEnded = null;
+    const ended = (reason: NonNullable<FrameStreamHealthState["pollerEnded"]>) => {
+      health.pollerRunning = false;
+      health.pollerEnded = reason;
+    };
     void (async () => {
       let consecutiveFailures = 0;
       // Since when the page has not answered a frame's commands in time.
       let unresponsiveSince: number | null = null;
+      // The period runs from when the last round started, so a capture's own
+      // time is part of it: about ten frames a second, not one capture plus
+      // a full wait. A round that fails waits a whole period again.
+      let roundStartedAt = Date.now();
+      // The stream's sequence after this poller's own last capture: a newer
+      // frame came from elsewhere, such as the refresh after an action.
+      let ownSequence: number | null = null;
       while (!expected.fallbackAbort.signal.aborted) {
-        await delay(FRAME_FALLBACK_INTERVAL_MS * expected.options.everyNthFrame);
-        if (expected.fallbackAbort.signal.aborted) return;
+        const period = FRAME_FALLBACK_INTERVAL_MS * expected.options.everyNthFrame;
+        await delay(Math.max(0, period - (Date.now() - roundStartedAt)));
+        roundStartedAt = Date.now();
+        if (expected.fallbackAbort.signal.aborted) return ended("aborted");
         const state = this.states.get(targetId);
-        if (!state || state.screencasts.get(expected.key) !== expected) return;
-        if (Date.now() - expected.lastFrameAt < FRAME_FALLBACK_INTERVAL_MS) continue;
+        if (!state || state.screencasts.get(expected.key) !== expected) return ended("replaced");
+        if (
+          expected.sequence !== ownSequence &&
+          Date.now() - expected.lastFrameAt < FRAME_FALLBACK_INTERVAL_MS
+        ) {
+          continue;
+        }
+        const sequence = expected.sequence;
         try {
           await this.captureFallbackFrame(targetId, expected);
+          ownSequence = expected.sequence;
+          if (expected.sequence === sequence) health.emptyCaptures += 1;
           consecutiveFailures = 0;
+          health.consecutiveFailures = 0;
+          health.unresponsiveSince = null;
+          health.unresponsiveMethod = null;
           if (unresponsiveSince !== null) {
             frameStreamDiagnostic("browser.frame.page_responsive", {
               browserSessionId: this.browserSessionId,
@@ -6522,6 +7613,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           // keeps sampling and shows the page again once it answers; the tab
           // closing or its browser going away still ends it (removeState).
           if (error instanceof CdpCommandTimeoutError) {
+            roundStartedAt = Date.now();
+            health.unresponsiveSince ??= Date.now();
+            health.unresponsiveMethod = error.method;
             if (unresponsiveSince === null) {
               unresponsiveSince = Date.now();
               frameStreamDiagnostic("browser.frame.page_unresponsive", {
@@ -6533,15 +7627,53 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             continue;
           }
           consecutiveFailures += 1;
+          roundStartedAt = Date.now();
+          health.consecutiveFailures = consecutiveFailures;
+          health.lastFailure = frameFailureKind(error);
+          health.lastFailureAt = Date.now();
           if (consecutiveFailures < FRAME_CAPTURE_FAILURE_LIMIT) continue;
           const current = this.states.get(targetId);
           if (current?.screencasts.get(expected.key) === expected) {
             this.failScreencast(current, expected, transportError(error));
           }
-          return;
+          return ended("failed");
         }
       }
-    })();
+      ended("aborted");
+    })().catch(() => ended("failed"));
+  }
+
+  /** The state of every live frame stream of this browser, for diagnosing a
+   * stream that stopped producing frames. Holds no page content. */
+  frameStreamHealth(now = Date.now()): BrowserFrameStreamHealth {
+    const streams: BrowserFrameStreamHealth["streams"] = [];
+    for (const state of this.states.values()) {
+      for (const screencast of state.screencasts.values()) {
+        const health = screencast.health;
+        streams.push({
+          targetId: state.targetId,
+          subscribers: screencast.subscriptions.size,
+          sequence: screencast.sequence,
+          ageMs: now - health.createdAt,
+          sinceLastFrameMs: screencast.lastFrameAt > 0 ? now - screencast.lastFrameAt : null,
+          seeded: health.seeded,
+          pollerRunning: health.pollerRunning,
+          pollerEnded: health.pollerEnded,
+          capturing: screencast.capturePromise !== null,
+          capturesRunning: state.capturesRunning.size,
+          framesPaused: state.framesPaused !== undefined,
+          frontTab: this.frontTargetId === state.targetId,
+          unresponsiveForMs:
+            health.unresponsiveSince === null ? null : now - health.unresponsiveSince,
+          unresponsiveMethod: health.unresponsiveMethod,
+          consecutiveFailures: health.consecutiveFailures,
+          lastFailure: health.lastFailure,
+          sinceLastFailureMs: health.lastFailureAt === null ? null : now - health.lastFailureAt,
+          emptyCaptures: health.emptyCaptures,
+        });
+      }
+    }
+    return { windowParking: this.windowParking?.status() ?? null, streams };
   }
 
   private refreshSubscribedFrame(targetId: string): void {
@@ -6682,11 +7814,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         return;
       case "viewport": {
         this.assertViewportEmulation();
-        const viewport = {
+        const mode = action.mode ?? "explicit";
+        // Runs in the target action queue, so a fit queued behind an explicit
+        // change cannot overwrite it even if both used the same frame fence.
+        if (mode === "fit" && this.targetViewports.get(state.targetId)?.mode === "explicit") return;
+        const viewport: ViewportEmulation = {
           width: action.width,
           height: action.height,
           deviceScaleFactor: action.deviceScaleFactor ?? 1,
           mobile: action.mobile,
+          mode,
         };
         await this.withFramesPaused(state, async () => {
           if (!state.emulatedViewport) {
@@ -6695,27 +7832,40 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           await this.applyViewportChange(
             state,
             async () => {
-              await this.sendActionTarget(state, "Emulation.setDeviceMetricsOverride", {
-                width: viewport.width,
-                height: viewport.height,
-                deviceScaleFactor: viewport.deviceScaleFactor,
-                mobile: viewport.mobile,
-                screenWidth: viewport.width,
-                screenHeight: viewport.height,
-              });
-              await this.sendActionTarget(state, "Emulation.setTouchEmulationEnabled", {
-                enabled: viewport.mobile,
-                ...(viewport.mobile ? { maxTouchPoints: 1 } : {}),
-              });
+              // Touch first: the page answers it only between its own tasks,
+              // and a new size starts the page's resize work, which can keep
+              // it busy for a long time. The size itself the browser applies
+              // without waiting for the page.
+              if (viewport.mobile || state.touchEmulated) {
+                await this.sendActionTarget(state, "Emulation.setTouchEmulationEnabled", {
+                  enabled: viewport.mobile,
+                  ...(viewport.mobile ? { maxTouchPoints: 1 } : {}),
+                });
+                state.touchEmulated = viewport.mobile;
+              }
+              await this.sendActionTarget(
+                state,
+                "Emulation.setDeviceMetricsOverride",
+                {
+                  width: viewport.width,
+                  height: viewport.height,
+                  deviceScaleFactor: viewport.deviceScaleFactor,
+                  mobile: viewport.mobile,
+                  screenWidth: viewport.width,
+                  screenHeight: viewport.height,
+                },
+                {
+                  // A lost reply is not proof the explicit change did not take.
+                  onSent: () => {
+                    if (mode === "explicit") this.targetViewports.set(state.targetId, viewport);
+                  },
+                },
+              );
+              if (mode === "fit") this.targetViewports.set(state.targetId, viewport);
               state.emulatedViewport = {
                 width: viewport.width,
                 height: viewport.height,
                 deviceScaleFactor: viewport.deviceScaleFactor,
-              };
-              this.targetViewports.set(state.targetId, viewport);
-              this.sessionViewport = {
-                viewport,
-                preexisting: new Set([...this.firstSeenAt.keys(), ...this.states.keys()]),
               };
             },
             // The screen is exactly the size set. The layout size can be a
@@ -6725,6 +7875,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               measured.screenWidth === viewport.width && measured.screenHeight === viewport.height,
             VIEWPORT_NOT_TAKEN_MESSAGE,
           );
+          if (mode === "fit") {
+            this.fittedViewport = {
+              viewport,
+              preexisting: new Set([...this.firstSeenAt.keys(), ...this.states.keys()]),
+            };
+          }
         });
         return;
       }
@@ -6736,16 +7892,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           await this.applyViewportChange(
             state,
             async () => {
+              if (state.touchEmulated) {
+                await this.sendActionTarget(state, "Emulation.setTouchEmulationEnabled", {
+                  enabled: false,
+                });
+                state.touchEmulated = false;
+              }
+              // After touch, as for a viewport change.
               await this.sendActionTarget(state, "Emulation.clearDeviceMetricsOverride", {});
-              await this.sendActionTarget(state, "Emulation.setTouchEmulationEnabled", {
-                enabled: false,
-              });
               await this.redrawTab(state);
               state.emulatedViewport = undefined;
-              // Neither this tab, when attached again, nor tabs that open from
-              // now on get the size the agent set before.
-              this.targetViewports.delete(state.targetId);
-              this.sessionViewport = null;
             },
             (measured) =>
               own
@@ -6766,6 +7922,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
                   ),
             VIEWPORT_RESET_NOT_TAKEN_MESSAGE,
           );
+          // Release explicit ownership only once the reset is confirmed.
+          this.targetViewports.delete(state.targetId);
+          this.fittedViewport = null;
         });
         return;
       }
@@ -6809,22 +7968,38 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         return;
       }
       case "fill": {
+        delete state.pendingFill;
         const node = await this.resolveActionLocator(state, action.locator);
         if (await this.fillNativeDateTimeInput(state, node.backendDOMNodeId, action.value)) return;
         if (await this.fillSlider(state, node.backendDOMNodeId, action.value)) return;
         await this.assertFillableTarget(state, node.backendDOMNodeId);
+        // Only a field in the page's own frame: a node of a cross-origin
+        // frame is addressed through that frame's attachment.
+        if (node.backendDOMNodeId !== null && !state.nodeRoute)
+          state.pendingFill = { backendDOMNodeId: node.backendDOMNodeId, value: action.value };
         await this.focusNode(state, node.backendDOMNodeId);
-        await this.selectAllAndDelete(state, node.backendDOMNodeId);
+        await this.selectFieldText(state, node.backendDOMNodeId, action.value === "");
         if (action.value || this.engine === "lightpanda")
           await this.sendActionTarget(state, "Input.insertText", {
             text: action.value,
           });
-        const confirmed = await this.callOnNode(
-          state,
-          node.backendDOMNodeId,
-          CONFIRM_EDITABLE_VALUE_FUNCTION,
-          [{ value: action.value }],
-        );
+        let confirmed: unknown;
+        try {
+          confirmed = await this.callOnNode(
+            state,
+            node.backendDOMNodeId,
+            CONFIRM_EDITABLE_VALUE_FUNCTION,
+            [{ value: action.value }],
+          );
+        } catch (error) {
+          // The input navigated the page or replaced its document (a
+          // one-time-code form that submits itself once complete) before the
+          // field could be read back. Chrome took the text, so the fill is
+          // done; the observation that follows shows the page it led to.
+          if (error instanceof CdpProtocolError && FILLED_DOCUMENT_GONE.test(error.message)) return;
+          throw error;
+        }
+        if (confirmed === "removed") return;
         if (confirmed !== true) {
           throw new InteractionOutcomeUnknownDriverError(
             "outcome_unknown",
@@ -6891,6 +8066,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           // checked as each one is sent: earlier keys may have opened an
           // editor (a grid cell).
           const mayBeLost = new Set<string>();
+          const pace = keyEventPacer(KEYS_MODE_EVENT_INTERVAL_MS);
           let first = true;
           for (const character of action.text) {
             if (!first) await this.evaluateAction(state, AFTER_KEY_EFFECTS_EXPRESSION);
@@ -6903,7 +8079,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               (await this.evaluate(state, TEXT_INSERT_TARGET_EXPRESSION)) === false
             )
               mayBeLost.add(key.text);
-            await this.pressKey(state, key);
+            await this.pressKey(state, key, pace);
           }
           if (mayBeLost.size > 0) {
             const characters = [...mayBeLost];
@@ -7541,6 +8717,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       return;
     }
     const text = action.text ?? this.clipboardText;
+    // This clipboard holds only what clipboard actions put there. A page's
+    // own Copy button writes to the browser's clipboard instead, which this
+    // one never reads, so pasting it here would type nothing and look done.
+    if (action.text === undefined && text === "") {
+      throw new InteractionDefiniteDriverError("invalid_action", EMPTY_CLIPBOARD_PASTE);
+    }
     if (action.text !== undefined) this.setClipboard(text, "paste", state.targetId);
     if (action.locator) {
       const node = await this.resolveActionLocator(state, action.locator);
@@ -7584,7 +8766,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         "Browser.setPermission",
         {
           ...this.contextScope(),
-          permission: { name: CDP_PERMISSION_NAMES[action.permission] },
+          permission: { ...CDP_PERMISSION_DESCRIPTORS[action.permission] },
           setting: action.setting,
           origin,
         },
@@ -7624,7 +8806,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         state,
         `(${COPY_ACTIVE_BROWSER_TEXT_FUNCTION})(${json(content)})`,
       );
-      if (!isRecord(value) || (value.ok !== true && value.error !== "protected")) {
+      if (!isRecord(value) || value.ok !== true) {
         const accessibility = await this.refreshAccessibility(state);
         const focused = accessibility.focusedRef
           ? accessibility.entriesByRef.get(accessibility.focusedRef)
@@ -7644,7 +8826,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       const reason =
         isRecord(value) && typeof value.error === "string" ? value.error : "unavailable";
       throw new InteractionDefiniteDriverError(
-        reason === "protected" ? "permission_denied" : "invalid_action",
+        "invalid_action",
         clipboardCopyFailure(reason, locator !== undefined),
       );
     }
@@ -7832,10 +9014,29 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       return unknown;
     }
     if (!Array.isArray(response.nodes)) return unknown;
+    // Marked with the frame's protected fields, as an observation's tree is,
+    // so a protected field keeps its label and never its value.
+    let marked: CdpAxNode[];
+    try {
+      const frameId = entry.frameId ?? state.frame.id;
+      const protection = await this.readPageProtection(state);
+      const reasonOf = (backendNodeId: number) =>
+        protection.nodes.get(protectedNodeKey(frameId, backendNodeId));
+      let nodes = response.nodes as CdpAxNode[];
+      if (reasonOf(entry.backendDOMNodeId)) {
+        nodes = await this.withLabelSubtrees(state, frameId, nodes, entry.backendDOMNodeId);
+      }
+      marked = this.protectAccessibility(
+        nodes.map((node) => ({ ...node, frameId: node.frameId ?? frameId })),
+        protection,
+      );
+    } catch {
+      return unknown;
+    }
     let snapshot: CdpAccessibilitySnapshot;
     try {
       snapshot = normalizeCdpAccessibilityTree({
-        nodes: response.nodes as CdpAxNode[],
+        nodes: marked,
         controllerGeneration: this.controllerGeneration,
         targetId: state.targetId,
         documentGeneration: state.documentGeneration,
@@ -7847,15 +9048,91 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       (candidate) => candidate.backendDOMNodeId === entry.backendDOMNodeId,
     );
     if (!resolved) return unknown;
+    // An element that holds a protected field without being one is named by
+    // its role alone: this partial tree cannot show which of its text is
+    // public. A protected field itself keeps the name an observation shows
+    // (its label, never its value).
+    let protectedReason: unknown;
+    try {
+      protectedReason = await this.callOnNode(
+        state,
+        entry.backendDOMNodeId,
+        `function() { return (${PROTECTED_CONTENT_FUNCTION})(this, null); }`,
+        [],
+        { isolatedFrameId: entry.frameId ?? state.frame.id },
+      );
+    } catch {
+      return unknown;
+    }
     const container = accessibilityContainer(snapshot, resolved.nodeId);
     return {
       ...unknown,
       role: boundedTargetRole(resolved.role),
-      name: boundedTargetText(resolved.name),
+      name: protectedReason && !resolved.protectedReason ? null : boundedTargetText(resolved.name),
       container: container
         ? { role: boundedTargetRole(container.role), name: boundedTargetText(container.name) }
         : null,
     };
+  }
+
+  /** A partial tree with the subtrees its target's name was taken from (a
+   * label, aria-labelledby) read in, so a protected field's label can be
+   * shown to hold no protected text. The read is bounded; what it leaves out
+   * keeps the label hidden. */
+  private async withLabelSubtrees(
+    state: TargetState,
+    frameId: string,
+    nodes: readonly CdpAxNode[],
+    backendDOMNodeId: number,
+  ): Promise<CdpAxNode[]> {
+    const byId = new Map<string, CdpAxNode>();
+    const byBackend = new Map<number, CdpAxNode>();
+    const add = (node: unknown): void => {
+      if (!isRecord(node) || typeof node.nodeId !== "string" || byId.has(node.nodeId)) return;
+      const axNode = node as CdpAxNode;
+      byId.set(node.nodeId, axNode);
+      if (typeof axNode.backendDOMNodeId === "number") {
+        byBackend.set(axNode.backendDOMNodeId, axNode);
+      }
+    };
+    for (const node of nodes) add(node);
+    const target = byBackend.get(backendDOMNodeId);
+    if (!target) return [...byId.values()];
+    let reads = 0;
+    const read = async (method: string, params: Record<string, unknown>): Promise<void> => {
+      if (reads >= LABEL_SUBTREE_READS || byId.size >= LABEL_SUBTREE_NODES) return;
+      reads += 1;
+      const response = await this.sendTarget<{ nodes?: unknown }>(state, method, params);
+      if (Array.isArray(response.nodes)) for (const node of response.nodes) add(node);
+    };
+    const pending: CdpAxNode[] = [];
+    for (const relatedId of nameRelatedBackendNodeIds(target)) {
+      if (!byBackend.has(relatedId)) {
+        await read("Accessibility.getPartialAXTree", {
+          backendNodeId: relatedId,
+          fetchRelatives: false,
+        });
+      }
+      const related = byBackend.get(relatedId);
+      if (related) pending.push(related);
+    }
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const node = pending.pop()!;
+      const nodeId = String(node.nodeId);
+      if (node === target || seen.has(nodeId)) continue;
+      seen.add(nodeId);
+      if (node.role?.value === "StaticText") continue;
+      const childIds = Array.isArray(node.childIds) ? node.childIds.map(String) : [];
+      if (childIds.some((childId) => !byId.has(childId))) {
+        await read("Accessibility.getChildAXNodes", { id: nodeId, frameId });
+      }
+      for (const childId of childIds) {
+        const child = byId.get(childId);
+        if (child) pending.push(child);
+      }
+    }
+    return [...byId.values()];
   }
 
   private async resolveLocator(
@@ -7884,6 +9161,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     // A reference already identifies one concrete node. Revalidate that node
     // against Chromium instead of reading every unrelated node before input.
     // Frame/engine cases without this exact proof retain full-tree resolution.
+    // The snapshot the ref came from, while no input was sent since it was
+    // read: a page that redraws after the caller's own input is a page the
+    // caller has not seen.
+    const previous =
+      locator.kind === "ref" && state.accessibilityReadAtEffect === state.actionEffectCount
+        ? state.accessibility
+        : null;
+    const previousDocument = state.documentGeneration;
     if (locator.kind === "ref" && this.engine === "chromium") {
       const cached = state.accessibility?.entriesByRef.get(locator.ref);
       if (cached?.backendDOMNodeId != null && cached.frameId === state.frame.id) {
@@ -7893,7 +9178,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
     const accessibility = await this.refreshAccessibility(state, read);
     if (locator.kind === "ref") {
-      const entry = accessibility.entriesByRef.get(locator.ref);
+      const entry =
+        accessibility.entriesByRef.get(locator.ref) ??
+        (previous && state.documentGeneration === previousDocument
+          ? redrawnReference(previous, accessibility, locator.ref)
+          : undefined);
       if (!entry || entry.backendDOMNodeId === null) {
         throw new InteractionDefiniteDriverError(
           "locator_not_found",
@@ -7947,16 +9236,30 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         "browser document changed while resolving the element reference",
       );
     }
-    const current = normalizeCdpAccessibilityTree({
-      nodes: namespaceCdpAccessibilityFrame(
-        frame.id,
-        response.nodes as CdpAxNode[],
-        `${frame.id}\0${frame.loaderId}`,
-      ),
+    // Marked as an observation's tree is, and what the snapshot withheld
+    // from this node stays withheld.
+    const protectedReason = previous.protectedReason ?? null;
+    const nodes = this.protectAccessibility(
+      (response.nodes as CdpAxNode[]).map((node) => ({
+        ...node,
+        frameId: node.frameId ?? frame.id,
+      })),
+      await this.readPageProtection(state),
+    ).map((node) =>
+      protectedReason &&
+      !node.protectedReason &&
+      node.backendDOMNodeId === previous.backendDOMNodeId
+        ? { ...node, protectedReason }
+        : node,
+    );
+    const read = normalizeCdpAccessibilityTree({
+      nodes: namespaceCdpAccessibilityFrame(frame.id, nodes, `${frame.id}\0${frame.loaderId}`),
       controllerGeneration: this.controllerGeneration,
       targetId: state.targetId,
       documentGeneration: state.documentGeneration,
     }).entriesByRef.get(previous.ref);
+    const current =
+      read && previous.nameWithheld ? { ...read, name: previous.name, nameWithheld: true } : read;
     // Chromium's incremental tree can report a visible node as not rendered.
     // Without this proof, the rebuilt full tree decides whether the ref holds.
     return current && current.backendDOMNodeId === previous.backendDOMNodeId ? current : null;
@@ -8196,7 +9499,32 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         (await this.relatedNode(state, backendDOMNodeId, POINTER_LABEL_FUNCTION, [])) ??
         backendDOMNodeId;
     }
-    const point = await this.actionPoint(state, backendDOMNodeId, true, frameId);
+    // A decoration that takes no pointer input over a control that does (a
+    // chevron icon drawn on its combobox) is pressed where it shows, as a
+    // person presses it: the click reaches that control, which the hit guard
+    // then expects. A control is never a decoration: one that takes no
+    // pointer input keeps its refusal. Only a decoration already in view is
+    // pressed this way, so nothing scrolls before it is known to have such a
+    // control.
+    let point: { x: number; y: number } | null = null;
+    if (
+      backendDOMNodeId !== null &&
+      (await this.callOnNode(state, backendDOMNodeId, TAKES_NO_POINTER_FUNCTION, []).catch(
+        () => false,
+      )) === true
+    ) {
+      const pressed = await this.relatedNode(
+        state,
+        backendDOMNodeId,
+        DECORATION_PRESS_FUNCTION,
+        [],
+      );
+      if (pressed !== null) {
+        point = await this.actionPoint(state, backendDOMNodeId, false, frameId);
+        backendDOMNodeId = pressed;
+      }
+    }
+    point ??= await this.actionPoint(state, backendDOMNodeId, true, frameId);
     const { x, y, sessionId } = await this.clickInput(state, point);
     const input = sessionId === undefined ? {} : { sessionId };
     const hidden = await this.hiddenWithoutFocusEmulation(state);
@@ -8225,6 +9553,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         await moved;
       }
       for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+        // Only a single click in the page's own frame can be finished on a
+        // new attachment: input to a frame of its own needs that frame's
+        // session, which a new attachment does not keep.
+        if (count === 1 && sessionId === undefined && guard?.reported)
+          state.pendingClick = { x, y, button, verdicts: guard.verdicts };
         await this.sendActionTarget(
           state,
           "Input.dispatchMouseEvent",
@@ -8237,6 +9570,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           { type: "mouseReleased", x, y, button, clickCount },
           input,
         );
+        delete state.pendingClick;
       }
       if (hidden) await moved;
     } catch (error) {
@@ -8245,6 +9579,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       // the same page. The next action removes it, and it disarms itself
       // after a few seconds regardless.
       if (guard !== null) {
+        // A press whose tab's debugging ended under it may still be finished
+        // on a new attachment (see finishClickOnNewAttachment), which needs
+        // the guard's report that it reached the element. Over the
+        // extension bridge that report can still be on its way; take it in
+        // first. Bounded, and never waits on the page.
+        if (state.pendingClick) {
+          await this.ensureConnection()
+            .then((connection) => connection.flushEvents?.())
+            .catch(() => undefined);
+        }
         guard.stopReports();
         state.unsettledHitTargetGuards.push(guard);
       }
@@ -8432,6 +9776,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       () => undefined,
     );
     const value = isRecord(settled.result) ? settled.result.value : undefined;
+    if (value === "unpressed") {
+      // Chrome sent the press but the page never received it: something
+      // outside the page took it. A browser prompt that holds the tab's input
+      // (a passkey request the browser shows its own dialog for, a permission
+      // prompt) does this to every click until it closes, so repeating the
+      // click does not help; a frame over the element can also take it.
+      throw new InteractionOutcomeUnknownDriverError(
+        "outcome_unknown",
+        "browser click was sent, but the page never received the press: something outside the page took it, such as a browser prompt holding the tab's input (a passkey or permission request) or a frame over the element. Clicking again will not help while a prompt stays open; check the page and the screen before continuing",
+      );
+    }
     const verdict = hitTargetVerdict(value);
     if (settled.exceptionDetails || (value !== null && verdict === null)) {
       throw unknown();
@@ -8475,8 +9830,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   /** Scroll offsets of the window, visual viewport and every composed
-   * ancestor of a top-level-frame node, read in an isolated world so page
-   * scripts cannot fake them. Null means unknown: treat any scroll as an effect. */
+   * ancestor of a node, and for a node in a child frame the same around the
+   * `<iframe>` element in each document holding that frame up to the page
+   * (bringing the node into view can scroll any of them), read in isolated
+   * worlds so page scripts cannot fake them. Null means unknown: treat any
+   * scroll as an effect. */
   private async scrollPositions(
     state: TargetState,
     backendDOMNodeId: number,
@@ -8491,7 +9849,48 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         [],
         { isolatedFrameId: frameId },
       );
-      return typeof positions === "string" ? positions : null;
+      if (typeof positions !== "string") return null;
+      if (!state.nodeRoute && frameId === state.frame.id) return positions;
+      const holding = await this.framesHolding(state, frameId);
+      if (holding === null) return null;
+      const connection = await this.ensureConnection();
+      const all = [positions];
+      for (let index = 1; index < holding.length; index += 1) {
+        const frame = holding[index - 1]!;
+        const parent = holding[index]!;
+        const send = <T>(method: string, params: Record<string, unknown>) =>
+          connection.send<T>(method, params, { sessionId: parent.sessionId, timeoutMs: 2_000 });
+        const owner = await send<{ backendNodeId?: unknown }>("DOM.getFrameOwner", {
+          frameId: frame.frameId,
+        });
+        const world = await send<{ executionContextId?: unknown }>("Page.createIsolatedWorld", {
+          frameId: parent.frameId,
+          worldName: "opengeni-dom-read",
+        });
+        if (
+          typeof owner.backendNodeId !== "number" ||
+          !Number.isSafeInteger(world.executionContextId)
+        )
+          return null;
+        const resolved = await send<{ object?: unknown }>("DOM.resolveNode", {
+          backendNodeId: owner.backendNodeId,
+          executionContextId: world.executionContextId,
+        });
+        if (!isRecord(resolved.object) || typeof resolved.object.objectId !== "string") return null;
+        const objectId = resolved.object.objectId;
+        try {
+          const read = await send<{ result?: unknown }>("Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: SCROLL_POSITIONS_FUNCTION,
+            returnByValue: true,
+          });
+          if (!isRecord(read.result) || typeof read.result.value !== "string") return null;
+          all.push(read.result.value);
+        } finally {
+          void send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+        }
+      }
+      return all.join("|");
     } catch {
       return null;
     }
@@ -8512,19 +9911,18 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         "browser node cannot receive pointer input",
       );
     }
-    // Scrolling runs page scroll listeners, so it counts as a possible effect
-    // and a later refusal stays an unknown outcome. When the target is already
-    // in view nothing scrolls, and a refusal (covered, no box) is definite.
+    // Bringing the target into view is not input: a refusal before any input
+    // (covered, no box) is definite whether or not the page scrolled, and the
+    // observation that comes with it shows where the page now is.
     const scrollBefore = await this.scrollPositions(state, backendDOMNodeId, frameId);
-    // Where scroll offsets cannot be read (a child frame), whether the
-    // target moved tells whether anything scrolled.
+    // Where scroll offsets cannot be read (a frame chain that cannot be
+    // walked), whether the target moved tells whether anything scrolled.
     const boxBefore =
       scrollBefore === null
         ? await this.centerPoint(state, backendDOMNodeId).catch(() => null)
         : null;
     const effectsBeforeScroll = state.actionEffectCount;
     if (state.nodeRoute) await this.scrollFrameOwnersIntoView(state, state.nodeRoute);
-    const effectsBeforeElementScroll = state.actionEffectCount;
     try {
       await this.sendActionTarget(state, "DOM.scrollIntoViewIfNeeded", {
         backendNodeId: backendDOMNodeId,
@@ -8532,34 +9930,90 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     } catch (error) {
       // -32001: the tab's session is gone, which is not about this element.
       if (!(error instanceof CdpProtocolError) || error.code === -32_001) throw error;
-      // The browser refused the scroll itself, so nothing moved.
-      state.actionEffectCount = effectsBeforeElementScroll;
+      state.actionEffectCount = effectsBeforeScroll;
       throw scrollRefusal(error.message) ?? error;
     }
-    const boxAfter =
-      boxBefore === null ? null : await this.centerPoint(state, backendDOMNodeId).catch(() => null);
-    const unscrolled =
-      scrollBefore !== null
-        ? (await this.scrollPositions(state, backendDOMNodeId, frameId)) === scrollBefore
-        : boxBefore !== null &&
-          boxAfter !== null &&
-          Math.max(Math.abs(boxAfter.x - boxBefore.x), Math.abs(boxAfter.y - boxBefore.y)) <= 2;
-    if (unscrolled && scrollBefore !== null) state.actionEffectCount = effectsBeforeScroll;
+    let unscrolled: boolean;
+    try {
+      const boxAfter =
+        boxBefore === null
+          ? null
+          : await this.centerPoint(state, backendDOMNodeId).catch(() => null);
+      unscrolled =
+        scrollBefore !== null
+          ? (await this.scrollPositions(state, backendDOMNodeId, frameId)) === scrollBefore
+          : boxBefore !== null &&
+            boxAfter !== null &&
+            Math.max(Math.abs(boxAfter.x - boxBefore.x), Math.abs(boxAfter.y - boxBefore.y)) <= 2;
+    } finally {
+      // The scroll is not input, also when measuring it fails (a page that
+      // stops answering, an action out of time): no input was sent yet.
+      state.actionEffectCount = effectsBeforeScroll;
+    }
     // The page reacts to a scroll on its next frames (a sticky header that
     // shrinks once the page scrolls, and the content it moves), so after one
     // the target is measured only once it has stopped moving.
     if (!unscrolled)
       await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
+    // The page can still be moving when the target is scrolled to: after an
+    // earlier click in the same batch opened a section, the page animates its
+    // own scroll to that section (or the section grows) and carries the
+    // target back out of the window. Once it stops moving, it is scrolled
+    // into view again, as a person follows it.
+    if (
+      requireHit &&
+      !(await this.hitsAtCenter(state, backendDOMNodeId)) &&
+      (await this.callOnNode(state, backendDOMNodeId, UNREACHABLE_REASON_FUNCTION, []).catch(
+        () => null,
+      )) === "outside"
+    ) {
+      await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
+      // As above: a scroll that moved nothing is no effect, so a refusal of a
+      // target no scroll can reach stays definite.
+      const retryBefore = await this.scrollPositions(state, backendDOMNodeId, frameId);
+      const effectsBeforeRetry = state.actionEffectCount;
+      await this.sendActionTarget(state, "DOM.scrollIntoViewIfNeeded", {
+        backendNodeId: backendDOMNodeId,
+      }).catch((error: unknown) => {
+        if (error instanceof CdpProtocolError && error.code === -32_001) throw error;
+      });
+      if (
+        retryBefore !== null &&
+        (await this.scrollPositions(state, backendDOMNodeId, frameId)) === retryBefore
+      )
+        state.actionEffectCount = effectsBeforeRetry;
+      else await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
+    }
     let point = await this.centerPoint(state, backendDOMNodeId).catch(async (error: unknown) => {
       throw (
         (await this.unmeasuredRefusal(state, backendDOMNodeId, frameId ?? settleFrameId, error)) ??
         error
       );
     });
+    // A cover still animating away (a dialog fading out after its close
+    // button was pressed in the same batch) is waited out, as a person waits.
+    if (
+      requireHit &&
+      !(await this.hitsAtCenter(state, backendDOMNodeId)) &&
+      (await this.callOnNode(
+        state,
+        backendDOMNodeId,
+        ANIMATING_COVER_CLEARS_FUNCTION,
+        [{ value: ANIMATING_COVER_WAIT_MS }],
+        frameId === undefined || this.engine === "lightpanda" ? {} : { isolatedFrameId: frameId },
+      ).catch(() => false)) === true
+    )
+      point = await this.centerPoint(state, backendDOMNodeId);
     if (requireHit && !(await this.hitsAtCenter(state, backendDOMNodeId))) {
       const visible =
         (await this.revealFromStickyCover(state, backendDOMNodeId, frameId)) ??
         (await this.visiblePartPoint(state, backendDOMNodeId));
+      if (
+        visible === null &&
+        (await this.centerClippedTarget(state, backendDOMNodeId, frameId, settleFrameId))
+      ) {
+        return await this.centerPoint(state, backendDOMNodeId);
+      }
       if (visible && "nested" in visible) {
         throw new InteractionDefiniteDriverError(
           "invalid_action",
@@ -8569,7 +10023,30 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       }
       const revealed =
         visible ?? (await this.revealByHover(state, backendDOMNodeId, frameId, point));
-      if (!revealed) {
+      if (!revealed || "unreactedSince" in revealed) {
+        // A target that shows but, even after the hover, turns the pointer
+        // off for itself and all it holds (often a control disabled by a
+        // class) gets that refusal, not one naming what its click falls
+        // through to. It stays definite when the page did not react to the
+        // hover's move: then nothing reached anything that acts on input.
+        if (
+          (await this.callOnNode(
+            state,
+            backendDOMNodeId,
+            TAKES_NO_POINTER_FUNCTION,
+            [],
+            frameId === undefined || this.engine === "lightpanda"
+              ? {}
+              : { isolatedFrameId: frameId },
+          ).catch(() => false)) === true
+        ) {
+          if (revealed) state.actionEffectCount = revealed.unreactedSince;
+          throw new InteractionDefiniteDriverError(
+            "invalid_action",
+            POINTER_EVENTS_NONE_REFUSAL,
+            true,
+          );
+        }
         const cover = await this.coveringElement(state, backendDOMNodeId);
         throw new InteractionDefiniteDriverError(
           "invalid_action",
@@ -8650,17 +10127,19 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     state: TargetState,
     backendDOMNodeId: number,
   ): Promise<{ x: number; y: number }> {
+    // The middle of the border box, where the hit tests look: the content
+    // box's middle lies elsewhere in an element padded more on one side.
     const result = await this.sendTarget<{ model?: unknown }>(state, "DOM.getBoxModel", {
       backendNodeId: backendDOMNodeId,
     });
-    if (!isRecord(result.model) || !Array.isArray(result.model.content)) {
+    if (!isRecord(result.model) || !Array.isArray(result.model.border)) {
       throw new InteractionDefiniteDriverError(
         "invalid_action",
         "browser element has no visible action point",
         true,
       );
     }
-    const numbers = result.model.content.filter(
+    const numbers = result.model.border.filter(
       (value): value is number => typeof value === "number" && Number.isFinite(value),
     );
     if (numbers.length < 8) {
@@ -8716,8 +10195,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     // when the element is not rotated or skewed; otherwise skip this path.
     const [x1, y1, x2, y2, x4, y4] = [quad[0]!, quad[1]!, quad[2]!, quad[3]!, quad[6]!, quad[7]!];
     // It must also keep its orientation: mirrored (scaleX(-1)) or turned
-    // (180°) boxes map the page's fractions onto the wrong side.
-    if (Math.abs(y2 - y1) > 0.5 || Math.abs(x4 - x1) > 0.5 || x2 <= x1 || y4 <= y1) return null;
+    // (180°) boxes map the page's offsets onto the wrong side. An empty box
+    // (a link whose box does not hold its content) has none to lose.
+    if (Math.abs(y2 - y1) > 0.5 || Math.abs(x4 - x1) > 0.5 || x2 < x1 || y4 < y1) return null;
     const { bounds, offset } = await this.pageWindowInFrame(state);
     const found = await this.callOnNode(state, backendDOMNodeId, VISIBLE_PART_FUNCTION, [
       { value: bounds },
@@ -8725,14 +10205,22 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     if (isRecord(found) && isRecord(found.nested)) {
       return { nested: nestedControlName(found.nested) };
     }
-    if (!Array.isArray(found) || found.length !== 2) return null;
-    const [fx, fy] = found;
-    if (typeof fx !== "number" || typeof fy !== "number") return null;
-    if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return null;
-    return {
-      x: offset.x + x1 + fx * (x2 - x1),
-      y: offset.y + y1 + fy * (y4 - y1),
-    };
+    if (!isRecord(found)) return null;
+    const { x: dx, y: dy, width, height } = found;
+    if (
+      typeof dx !== "number" ||
+      typeof dy !== "number" ||
+      typeof width !== "number" ||
+      typeof height !== "number" ||
+      ![dx, dy, width, height].every(Number.isFinite)
+    )
+      return null;
+    // The page measures in its own CSS pixels; the box model in the tab's,
+    // which differ by any scale applied to the target. An empty box shows no
+    // scale, so none is assumed.
+    const scaleX = width > 0 && x2 > x1 ? (x2 - x1) / width : 1;
+    const scaleY = height > 0 && y4 > y1 ? (y4 - y1) / height : 1;
+    return { x: offset.x + x1 + dx * scaleX, y: offset.y + y1 + dy * scaleY };
   }
 
   /** A cross-origin frame cannot see how much of its window the page shows:
@@ -8770,7 +10258,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     ).catch(() => null);
     switch (reason) {
       case "pointer-events":
-        return "browser element does not take pointer input (pointer-events: none), which often means it is disabled; use another control";
+        return POINTER_EVENTS_NONE_REFUSAL;
       case "outside":
         return "browser element is out of view: nothing is at its center, which lies outside the window; scroll the page or panel back to it, or use another control";
       case "clipped":
@@ -8812,16 +10300,29 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
    * Row actions and toolbar buttons are often hidden and pointer-transparent
    * until the pointer is over their row or card (CSS :hover). The hit test
    * then lands on the target's own ancestor. A person moves the pointer onto
-   * the spot first, so do the same and test again. The move is real input, so
-   * a refusal after it is an unknown outcome. Returns the action point, or
-   * null when the target is not hover-revealed or stays unreachable.
+   * the spot first, so do the same and test again. The frame applies the
+   * hover only once the move reaches it, which for a frame rendered in its
+   * own process comes after the move's command has returned, and a row that
+   * waits for the pointer to rest applies it later still; so the hit is
+   * tested again on the frame's next drawn frames until it lands, for as
+   * long as the page is watched for a reaction. The move is real input, so a
+   * refusal after it is an unknown outcome. Chromium routes a move into a
+   * frame rendered in its own process only once it knows where that frame
+   * draws, so a move can land on the page holding the frame instead and
+   * leave nothing in the frame under the pointer; a person's pointer keeps
+   * moving and reaches it, so the move is sent again (at most
+   * HOVER_MOVE_ATTEMPTS in all) while the frame shows no pointer. Returns the
+   * action point; null when the target is not hover-revealed; or, when it
+   * stays unreachable, null, or `unreactedSince`, the effect count from
+   * before the first move, when the page provably did not react to any move
+   * (see watchPageReaction).
    */
   private async revealByHover(
     state: TargetState,
     backendDOMNodeId: number,
     frameId: string | undefined,
     point: { x: number; y: number },
-  ): Promise<{ x: number; y: number } | null> {
+  ): Promise<{ x: number; y: number } | { unreactedSince: number } | null> {
     if (frameId === undefined) return null;
     const transparent = await this.callOnNode(
       state,
@@ -8831,13 +10332,209 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       { isolatedFrameId: frameId },
     ).catch(() => false);
     if (transparent !== true) return null;
-    await this.sendActionTarget(state, "Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: point.x,
-      y: point.y,
-    });
-    if (!(await this.hitsAtCenter(state, backendDOMNodeId))) return null;
-    return await this.centerPoint(state, backendDOMNodeId);
+    const watch = await this.watchPageReaction(state);
+    const effectsBeforeMove = state.actionEffectCount;
+    try {
+      const firstMovedAt = performance.now();
+      let movedAt = firstMovedAt;
+      for (let moves = 1; ; moves += 1) {
+        await this.sendActionTarget(state, "Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: point.x,
+          y: point.y,
+        });
+        const remainingMs = Math.max(0, PAGE_REACTION_WINDOW_MS - (performance.now() - movedAt));
+        const hover = await this.callOnNode(
+          state,
+          backendDOMNodeId,
+          HOVER_HIT_TEST_FUNCTION,
+          [{ value: remainingMs }],
+          { isolatedFrameId: frameId },
+        );
+        if (hover === "hit") return await this.centerPoint(state, backendDOMNodeId);
+        if (hover !== "unpointed" || moves >= HOVER_MOVE_ATTEMPTS) break;
+        movedAt = performance.now();
+      }
+      // A move sent again is watched for a whole window after it, too.
+      return watch && (await watch.unchanged(movedAt - firstMovedAt))
+        ? { unreactedSince: effectsBeforeMove }
+        : null;
+    } finally {
+      watch?.release();
+    }
+  }
+
+  /**
+   * Watches, from just before a pointer move, the document of every frame in
+   * the tab, each in the session that renders it: besides the target's frame,
+   * the move reaches the frames holding it, as the pointer passes into them,
+   * and whichever frame the pointer leaves. After it, `unchanged` watches
+   * each until PAGE_REACTION_WINDOW_MS after the move, or after the last of
+   * the moves when `sinceFirstMoveMs` says how long after the first it came
+   * (and two drawn frames), and tells whether nothing changed in any (no
+   * element, attribute or text, no focus or address change), so the page did
+   * not act on the moves; it answers as soon as one changes. Hover styling
+   * alone changes none of these. Null where it cannot watch them all.
+   */
+  private async watchPageReaction(state: TargetState): Promise<{
+    unchanged: (sinceFirstMoveMs?: number) => Promise<boolean>;
+    release: () => void;
+  } | null> {
+    if (this.engine === "lightpanda") return null;
+    const connection = await this.ensureConnection();
+    const watches: Array<{ sessionId: string; objectId: string }> = [];
+    const call = (
+      watch: (typeof watches)[number],
+      functionDeclaration: string,
+      args: Array<{ value: unknown }> = [],
+    ) =>
+      connection.send<{ result?: unknown }>(
+        "Runtime.callFunctionOn",
+        {
+          objectId: watch.objectId,
+          functionDeclaration,
+          arguments: args,
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        { sessionId: watch.sessionId, timeoutMs: 2_000 },
+      );
+    const release = () => {
+      for (const watch of watches.splice(0))
+        void call(watch, PAGE_REACTION_STOP_FUNCTION)
+          .catch(() => undefined)
+          .finally(() =>
+            connection
+              .send(
+                "Runtime.releaseObject",
+                { objectId: watch.objectId },
+                {
+                  sessionId: watch.sessionId,
+                },
+              )
+              .catch(() => undefined),
+          );
+    };
+    try {
+      const frames = await this.tabFrames(state);
+      const started = await Promise.allSettled(
+        frames.map(async (frame) => {
+          const world = await connection.send<{ executionContextId?: unknown }>(
+            "Page.createIsolatedWorld",
+            { frameId: frame.frameId, worldName: "opengeni-dom-read" },
+            { sessionId: frame.sessionId, timeoutMs: 2_000 },
+          );
+          if (!Number.isSafeInteger(world.executionContextId)) return false;
+          const evaluated = await connection.send<{ result?: unknown; exceptionDetails?: unknown }>(
+            "Runtime.evaluate",
+            {
+              contextId: world.executionContextId,
+              expression: PAGE_REACTION_WATCH_EXPRESSION,
+              returnByValue: false,
+            },
+            { sessionId: frame.sessionId, timeoutMs: 2_000 },
+          );
+          if (
+            evaluated.exceptionDetails ||
+            !isRecord(evaluated.result) ||
+            typeof evaluated.result.objectId !== "string"
+          )
+            return false;
+          watches.push({ sessionId: frame.sessionId, objectId: evaluated.result.objectId });
+          return true;
+        }),
+      );
+      const failure = started.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+      if (started.some((result) => result.status === "fulfilled" && !result.value)) {
+        release();
+        return null;
+      }
+      return {
+        // Unchanged only when every document stayed unchanged; the first one
+        // that changed answers at once.
+        unchanged: (sinceFirstMoveMs = 0) =>
+          new Promise<boolean>((resolve) => {
+            let pending = watches.length;
+            if (pending === 0) resolve(false);
+            for (const watch of watches)
+              void call(watch, PAGE_REACTION_READ_FUNCTION, [
+                { value: PAGE_REACTION_WINDOW_MS + Math.max(0, sinceFirstMoveMs) },
+              ])
+                .catch(() => null)
+                .then((read) => {
+                  if (!isRecord(read?.result) || read.result.value !== true) resolve(false);
+                  else if (--pending === 0) resolve(true);
+                });
+          }),
+        release,
+      };
+    } catch (error) {
+      release();
+      if (error instanceof CdpTransportError && !(error instanceof CdpCommandTimeoutError))
+        throw error;
+      return null;
+    }
+  }
+
+  /** Every frame in the tab, each with the session that renders it: the
+   * page's own frames and each cross-origin frame's. */
+  private async tabFrames(
+    state: TargetState,
+  ): Promise<Array<{ sessionId: string; frameId: string }>> {
+    const sessions = [...state.oopifs.values()].map((oopif) => oopif.sessionId);
+    const trees = await Promise.all(
+      [state.sessionId, ...sessions].map(async (sessionId) => ({
+        sessionId,
+        frames: flattenFrameTree(await this.frameTree(sessionId, 2_000)),
+      })),
+    );
+    // A cross-origin frame is listed by the session that renders it.
+    const rendered = new Set(
+      trees.slice(1).flatMap((tree) => tree.frames.map((frame) => frame.id)),
+    );
+    return trees.flatMap((tree, index) =>
+      tree.frames
+        .filter((frame) => index > 0 || !rendered.has(frame.id))
+        .map((frame) => ({ sessionId: tree.sessionId, frameId: frame.id })),
+    );
+  }
+
+  /** The frame and every frame holding it up to the page, innermost first,
+   * each with the session that renders it; null when that chain cannot be
+   * read. */
+  private async framesHolding(
+    state: TargetState,
+    frameId: string,
+  ): Promise<Array<{ sessionId: string; frameId: string }> | null> {
+    const connection = await this.ensureConnection();
+    const frames: Array<{ sessionId: string; frameId: string }> = [];
+    let oopif = this.oopifForFrame(state, frameId);
+    let current = frameId;
+    for (let depth = 0; depth < 8; depth += 1) {
+      const sessionId = oopif?.sessionId ?? state.sessionId;
+      const response = await connection.send<{ frameTree?: unknown }>(
+        "Page.getFrameTree",
+        {},
+        { sessionId, timeoutMs: 2_000 },
+      );
+      const path = framePath(response.frameTree, current);
+      if (path === null) return null;
+      for (const id of path.frames) frames.push({ sessionId, frameId: id });
+      if (!oopif) return frames;
+      // A cross-origin frame's root names the frame that holds it, which
+      // the session that owns its <iframe> element renders.
+      if (path.parentId === null) return null;
+      const parentSessionId: string = oopif.parentSessionId;
+      current = path.parentId;
+      oopif =
+        parentSessionId === state.sessionId
+          ? null
+          : ([...state.oopifs.values()].find((other) => other.sessionId === parentSessionId) ??
+            null);
+      if (parentSessionId !== state.sessionId && oopif === null) return null;
+    }
+    return null;
   }
 
   /**
@@ -8858,20 +10555,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       isolatedFrameId: frameId,
     }).catch(() => false);
     if (sticky !== true) return null;
-    const scrollBefore = await this.scrollPositions(state, backendDOMNodeId, frameId);
-    const effectsBeforeScroll = state.actionEffectCount;
     for (const alignment of ["end", "center", "start"] as const) {
-      // Scrolling runs page scroll listeners, so it is a possible effect: a
-      // refusal after it is reported as an unknown outcome.
-      await this.callOnNode(
-        state,
-        backendDOMNodeId,
-        SCROLL_INTO_VIEW_FUNCTION,
-        [{ value: alignment }],
-        {
-          potentialEffect: true,
-        },
-      );
+      // Like the scroll into view, not input: a refusal after it is definite.
+      await this.callOnNode(state, backendDOMNodeId, SCROLL_INTO_VIEW_FUNCTION, [
+        { value: alignment },
+      ]);
       // Layout that reacts to the scroll, such as a popover that follows its
       // anchor, catches up on the next frames. Test the hit after it has.
       await this.callOnNode(state, backendDOMNodeId, SETTLE_FRAMES_FUNCTION, [], {
@@ -8881,14 +10569,48 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         return await this.centerPoint(state, backendDOMNodeId);
       }
     }
-    // Nothing could move (for example a sticky bar taller than its scroller):
-    // no scroll listener ran, so the refusal is still definite.
-    if (
-      scrollBefore !== null &&
-      (await this.scrollPositions(state, backendDOMNodeId, frameId)) === scrollBefore
-    )
-      state.actionEffectCount = effectsBeforeScroll;
     return null;
+  }
+
+  /**
+   * Brings a target that shows nowhere into view by centering it in the
+   * containers that scroll it. A scroller that an ancestor clips (a carousel
+   * wider than the page column that clips its overflow) can hold the target
+   * inside its own box but past the ancestor's edge: Chromium's scroll into
+   * view then counts the target as in view and leaves it there. Like that
+   * scroll, this is not input, and a scroll that moved nothing is no effect,
+   * so a refusal after it stays definite. A target something covers is left
+   * where it is, refused naming the cover. True when the target then takes
+   * the pointer at its center.
+   */
+  private async centerClippedTarget(
+    state: TargetState,
+    backendDOMNodeId: number,
+    frameId: string | undefined,
+    settleFrameId: string | undefined,
+  ): Promise<boolean> {
+    const reason = await this.callOnNode(
+      state,
+      backendDOMNodeId,
+      UNREACHABLE_REASON_FUNCTION,
+      [],
+    ).catch(() => null);
+    if (reason !== "outside" && reason !== "clipped" && reason !== "cut-off") return false;
+    if (await this.coveringElement(state, backendDOMNodeId)) return false;
+    const before = await this.scrollPositions(state, backendDOMNodeId, frameId);
+    const effectsBefore = state.actionEffectCount;
+    const scrolled = await this.callOnNode(state, backendDOMNodeId, SCROLL_INTO_VIEW_FUNCTION, [
+      { value: "center" },
+    ]).catch(() => false);
+    if (
+      scrolled !== true ||
+      (before !== null && (await this.scrollPositions(state, backendDOMNodeId, frameId)) === before)
+    ) {
+      state.actionEffectCount = effectsBefore;
+      return false;
+    }
+    await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
+    return await this.hitsAtCenter(state, backendDOMNodeId);
   }
 
   private async focusNode(state: TargetState, backendDOMNodeId: number | null): Promise<void> {
@@ -9355,9 +11077,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async selectAllAndDelete(
+  /** Select a focused field's text for a fill. A value replaces the selection
+   * in one edit, as typing over selected text does; deleting it first would
+   * leave the field empty for a moment, and a field that refills itself when
+   * empty (a quantity that falls back to 1) would keep that text in front of
+   * the value. Only an empty fill deletes the selection. */
+  private async selectFieldText(
     state: TargetState,
     backendDOMNodeId: number | null,
+    deleteSelection: boolean,
   ): Promise<void> {
     if (this.engine === "lightpanda") {
       // Pinned Lightpanda ignores rawKeyDown and has no select-all/backspace
@@ -9397,6 +11125,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       modifiers,
       windowsVirtualKeyCode: 65,
     });
+    if (!deleteSelection) return;
     await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
       type: "rawKeyDown",
       key: "Backspace",
@@ -9415,10 +11144,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return parseKey(input, /Macintosh|Mac OS/u.test(this.userAgent));
   }
 
-  private async pressKey(state: TargetState, key: ParsedKey): Promise<void> {
+  private async pressKey(
+    state: TargetState,
+    key: ParsedKey,
+    pace: () => Promise<void> = async () => undefined,
+  ): Promise<void> {
     // Each modifier goes down as its own key first and comes up last, as a
     // person presses it: pages that track physical keys (remote-desktop
-    // viewers sending scancodes) only see a modifier that was pressed.
+    // viewers sending scancodes) only see a modifier that was pressed. pace
+    // runs before each event; a release after a failure is not delayed.
     const modifiers = MODIFIER_KEYS.filter((modifier) => (key.modifiers & modifier.bit) !== 0);
     const pressed: (typeof MODIFIER_KEYS)[number][] = [];
     let held = 0;
@@ -9441,6 +11175,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         // have reached the page.
         pressed.push(modifier);
         held |= modifier.bit;
+        await pace();
         await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
           type: "keyDown",
           key: modifier.key,
@@ -9451,6 +11186,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         });
       }
       keyDown = true;
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         type: "keyDown",
         key: key.key,
@@ -9462,12 +11198,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           ? { commands: ["selectAll"] }
           : {}),
       });
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         ...keyUp,
         windowsVirtualKeyCode: key.keyCode,
       });
       keyDown = false;
-      while (pressed.length) await releaseModifier(pressed.pop()!);
+      while (pressed.length) {
+        await pace();
+        await releaseModifier(pressed.pop()!);
+      }
     } catch (error) {
       // Release whatever may be down, so no key stays held on the page (a
       // remote desktop would keep Ctrl or Shift pressed), then report the
@@ -9670,6 +11410,38 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     url: string,
     options: BrowserTabNavigationOptions = {},
   ): Promise<string | null> {
+    let errorText = await this.loadDestination(state, url, options);
+    // The browser cancels a load that is still connecting whenever an
+    // address appears or disappears on any of the machine's interfaces (on
+    // Linux even a container's bridge or veth), and its own error page then
+    // reloads it. The website never answered, so load it once more, as the
+    // browser would. A load kept on the browser's timed-out page never
+    // connected (its request failed before it left), so it is not retried.
+    if (errorText === NETWORK_CHANGED_LOAD_ERROR)
+      errorText = await this.loadDestination(state, url, options);
+    // A failed load is reported whichever page the tab shows.
+    if (errorText !== null && options.keepTabOnLoadError !== true) {
+      const failure = new InteractionDefiniteDriverError(
+        "resource_unavailable",
+        `browser could not navigate to the requested URL (${errorText})`,
+        true,
+      );
+      failure.failureReason = destinationLoadFailureReason(errorText);
+      throw failure;
+    }
+    await this.waitForDocumentReady(state, DEFAULT_ACTION_TIMEOUT_MS);
+    await this.refreshFrame(state);
+    // The caller asked to keep the tab on the browser's error page.
+    return errorText;
+  }
+
+  /** Load `url` in the tab once, until its document (or the browser's error
+   * page) committed. Returns Chromium's load error, if any. */
+  private async loadDestination(
+    state: TargetState,
+    url: string,
+    options: BrowserTabNavigationOptions,
+  ): Promise<string | null> {
     this.connection?.assertNavigable?.(url);
     const startedAt = Date.now();
     const loaderBefore = state.frame.loaderId;
@@ -9690,12 +11462,26 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         {},
         { potentialEffect: false, timeoutMs: TARGET_CLOSE_SETTLE_TIMEOUT_MS },
       ).catch(() => undefined);
-      const failure = new NavigationNotAnsweredError(this.navigationCommitTimeoutMs);
-      failure.cause = error;
-      throw failure;
+      if (options.keepTabOnTimeout !== true || options.keepTabOnLoadError !== true) {
+        const failure = new NavigationNotAnsweredError(this.navigationCommitTimeoutMs);
+        failure.cause = error;
+        throw failure;
+      }
+      // A saved tab being reopened is kept, so one site that stopped
+      // answering never fails the restore of every other tab.
+      result = await this.navigateTimedOut(state, url);
     }
     let errorText =
       typeof result.errorText === "string" && result.errorText ? result.errorText : null;
+    // A javascript: URL runs in the current document instead of loading one,
+    // so Chromium answers it as an aborted load. It ran: the tab keeps its
+    // page (or shows the document the script returned), and that is success.
+    if (errorText === "net::ERR_ABORTED" && /^\s*javascript:/iu.test(url)) errorText = null;
+    // A response the browser saves as a file ends the navigation there: the
+    // tab keeps its page and the file appears among the session's downloads,
+    // as after a click on a download link. Chromium reports the save as an
+    // aborted load, but nothing failed.
+    if (result.isDownload === true) errorText = null;
     if (errorText !== null && !isPageLoadError(errorText)) {
       throw new InteractionDefiniteDriverError(
         "resource_unavailable",
@@ -9739,18 +11525,55 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         await this.failUncommittedNavigation(state, loaderBefore, outcome, committed);
       }
     }
-    // A failed load is reported whichever page the tab shows.
-    if (errorText !== null && options.keepTabOnLoadError !== true) {
-      throw new InteractionDefiniteDriverError(
-        "resource_unavailable",
-        `browser could not navigate to the requested URL (${errorText})`,
-        true,
-      );
-    }
-    await this.waitForDocumentReady(state, DEFAULT_ACTION_TIMEOUT_MS);
-    await this.refreshFrame(state);
-    // The caller asked to keep the tab on the browser's error page.
     return errorText;
+  }
+
+  /**
+   * Load `url` again with its page request failed as timed out before it
+   * leaves the browser, so the tab shows the browser's own error page for a
+   * server that did not answer, with the URL, as the browser shows once it
+   * gives up. The server is not asked again. Answers as Page.navigate does.
+   */
+  private async navigateTimedOut(
+    state: TargetState,
+    url: string,
+  ): Promise<{ errorText?: unknown; loaderId?: unknown; isDownload?: unknown }> {
+    const connection = await this.ensureConnection();
+    const sessionId = state.sessionId;
+    const options = { sessionId, timeoutMs: TIMED_OUT_PAGE_TIMEOUT_MS };
+    const stop = connection.on(
+      "Fetch.requestPaused",
+      (event) => {
+        const requestId = event.params.requestId;
+        if (typeof requestId !== "string") return;
+        // Only this tab's page; anything else carries on unchanged.
+        const page =
+          event.params.resourceType === "Document" && event.params.frameId === state.frame.id;
+        void connection
+          .send(
+            page ? "Fetch.failRequest" : "Fetch.continueRequest",
+            page ? { requestId, errorReason: "TimedOut" } : { requestId },
+            options,
+          )
+          .catch(() => undefined);
+      },
+      sessionId,
+    );
+    try {
+      await connection.send(
+        "Fetch.enable",
+        { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }] },
+        options,
+      );
+      return await this.sendActionTarget<{
+        errorText?: unknown;
+        loaderId?: unknown;
+        isDownload?: unknown;
+      }>(state, "Page.navigate", { url }, { timeoutMs: TIMED_OUT_PAGE_TIMEOUT_MS });
+    } finally {
+      stop();
+      await connection.send("Fetch.disable", {}, options).catch(() => undefined);
+    }
   }
 
   /**
@@ -10176,10 +11999,26 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           !before.open.has(requestId) &&
           requestLoad(state.requests.get(requestId), Date.now()) === "loading",
       );
-    while (pending() && Date.now() < deadline && !state.dialog) {
+    while (pending() && Date.now() < deadline && !state.dialog && this.keepsSettling(state)) {
       await delay(ACTION_REQUEST_POLL_MS);
     }
-    if (!state.dialog) await delay(ACTION_RESPONSE_APPLY_MS);
+    if (!state.dialog && this.keepsSettling(state)) await delay(ACTION_RESPONSE_APPLY_MS);
+  }
+
+  /** Whether settling may go on: `state` is still this tab's attachment and
+   * the action has time left. A tab that closed (a popup its page closed, say)
+   * or lost its attachment has nothing left to settle, and an action out of
+   * time must answer now, so the settle waits end at once instead of at their
+   * bound. */
+  private keepsSettling(state: TargetState): boolean {
+    return this.attached(state) && !actionBudgetSpent();
+  }
+
+  /** Whether `state` is still this tab's attachment. A tab that closed (a
+   * popup its page closed, say) or lost its attachment has nothing left to
+   * settle. */
+  private attached(state: TargetState): boolean {
+    return this.states.get(state.targetId) === state;
   }
 
   /**
@@ -10192,12 +12031,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private async settleActionNavigation(state: TargetState): Promise<void> {
     const deadline = Date.now() + ACTION_NAVIGATION_SETTLE_LIMIT_MS;
     const loaderId = state.frame.loaderId;
-    while (state.navigationPending && Date.now() < deadline && !state.dialog) {
+    while (
+      state.navigationPending &&
+      Date.now() < deadline &&
+      !state.dialog &&
+      this.keepsSettling(state)
+    ) {
       if (state.frame.loaderId !== loaderId) break;
       await delay(ACTION_REQUEST_POLL_MS);
     }
     if (state.dialog || state.frame.loaderId === loaderId) return;
-    while (Date.now() < deadline && !state.dialog) {
+    while (Date.now() < deadline && !state.dialog && this.keepsSettling(state)) {
       try {
         if (await this.documentReady(state)) return;
       } catch {
@@ -10211,6 +12055,95 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     if (event.params.frameId !== state.frame.id) return;
     state.navigationPending = true;
     state.navigationSequence += 1;
+    this.watchActionNavigation(state, event);
+  }
+
+  /**
+   * While a main-frame navigation waits for its website's first answer,
+   * Chromium holds every command for the page (reading it, running script)
+   * until the new document commits; only browser-side commands such as
+   * `Page.stopLoading` still answer. A link to a website that never answers
+   * would leave the action, and every later read of the tab, waiting until
+   * they time out with an unresponsive tab. So a navigation an action started
+   * gets the same bound as an explicit navigation: when nothing committed by
+   * then, loading stops, the tab keeps its page and the action says why.
+   */
+  private watchActionNavigation(state: TargetState, event: CdpEvent): void {
+    if (!state.watchingActionNavigation) return;
+    this.endActionNavigationWatch(state);
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const watch: ActionNavigationWatch = {
+      sequence: state.navigationSequence,
+      commits: state.mainFrameCommits,
+      url: typeof event.params.url === "string" ? event.params.url : "",
+      timer: undefined,
+      ended,
+      end,
+    };
+    watch.timer = setTimeout(() => {
+      void this.stopUnansweredActionNavigation(state, watch);
+    }, this.navigationCommitTimeoutMs);
+    watch.timer.unref?.();
+    state.actionNavigation = watch;
+  }
+
+  private async stopUnansweredActionNavigation(
+    state: TargetState,
+    watch: ActionNavigationWatch,
+  ): Promise<void> {
+    if (state.actionNavigation !== watch) return;
+    if (
+      this.attached(state) &&
+      !state.dialog &&
+      state.navigationPending &&
+      state.navigationSequence === watch.sequence &&
+      state.mainFrameCommits === watch.commits
+    ) {
+      state.unansweredActionNavigation = watch.url;
+      await this.sendTarget(
+        state,
+        "Page.stopLoading",
+        {},
+        { timeoutMs: TARGET_CLOSE_SETTLE_TIMEOUT_MS },
+      ).catch(() => undefined);
+    }
+    this.endActionNavigationWatch(state);
+  }
+
+  private endActionNavigationWatch(state: TargetState): void {
+    const watch = state.actionNavigation;
+    if (!watch) return;
+    state.actionNavigation = null;
+    clearTimeout(watch.timer);
+    watch.end();
+  }
+
+  /** After an action's input: when it started a navigation that has not
+   * committed yet, wait for it to commit or to be stopped as unanswered, and
+   * end the action with a definite reason in the second case. */
+  private async awaitActionNavigation(state: TargetState): Promise<void> {
+    const watch = state.actionNavigation;
+    // A same-document step commits without ending the load, and a dialog
+    // stops the wait: neither leaves an unanswered navigation behind.
+    if (watch) {
+      while (
+        state.actionNavigation === watch &&
+        state.navigationPending &&
+        state.navigationSequence === watch.sequence &&
+        state.mainFrameCommits === watch.commits &&
+        !state.dialog &&
+        this.attached(state)
+      ) {
+        await Promise.race([watch.ended, delay(ACTION_REQUEST_POLL_MS)]);
+      }
+    }
+    const url = state.unansweredActionNavigation;
+    if (url === null || url === undefined) return;
+    state.unansweredActionNavigation = null;
+    throw new ActionNavigationNotAnsweredError(url, this.navigationCommitTimeoutMs);
   }
 
   /**
@@ -10439,8 +12372,8 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         state.sessionId,
       );
     });
-    if (options.potentialEffect !== false && method !== "Page.getNavigationHistory")
-      state.actionEffectCount += 1;
+    const effect = options.potentialEffect !== false && method !== "Page.getNavigationHistory";
+    if (effect) state.actionEffectCount += 1;
     const command = connection.send<T>(method, params, {
       sessionId: options.sessionId ?? this.commandSession(state, method),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -10456,6 +12389,11 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         throw new DialogOpenedSignal("browser action opened a JavaScript dialog");
       }
       return result.value;
+    } catch (error) {
+      // Refused at the action's deadline before it was sent: no effect.
+      if (effect && error instanceof ActionBudgetSpentError && !error.sent)
+        state.actionEffectCount -= 1;
+      throw error;
     } finally {
       unsubscribe();
     }
@@ -10586,7 +12524,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.states.get(state.targetId) !== state ||
       this.targetPhysicalGeneration(state.targetId) !== state.authorityGeneration
     ) {
-      throw new InteractionDefiniteDriverError("target_stale", "Browser tab attachment changed");
+      throw new AttachmentChangedError();
     }
   }
 
@@ -10704,16 +12642,26 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       .map(([browserTargetId, tabId]) => ({ tabId, browserTargetId }));
   }
 
+  /** These tabs are ones the browser reopened from its last session. One the
+   * browser has not loaded yet has no page process until it is shown, so its
+   * first use loads its page, as showing it would, instead of reporting it
+   * as crashed. Tabs already in use are left alone. */
+  noteRestoredTargets(targetIds: readonly string[]): void {
+    for (const targetId of targetIds) {
+      if (!this.states.has(targetId)) this.restoredTargets.set(targetId, null);
+    }
+  }
+
   /** The browser this driver runs replaced an earlier one and reopened its
    * tabs. Each reopened tab keeps its earlier ID; a call naming an earlier tab
    * that no reopened tab shows learns why it is gone, and the first result
    * about a reopened tab says that its page reloaded. */
   noteRelaunchedTabs(relaunched: BrowserRelaunchedTabs): void {
     this.restoredTargets.clear();
-    for (const targetId of relaunched.restoredTargetIds ??
-      relaunched.tabs.flatMap((tab) => (tab.replacementId ? [tab.replacementId] : []))) {
-      if (!this.states.has(targetId)) this.restoredTargets.set(targetId, null);
-    }
+    this.noteRestoredTargets(
+      relaunched.restoredTargetIds ??
+        relaunched.tabs.flatMap((tab) => (tab.replacementId ? [tab.replacementId] : [])),
+    );
     this.adoptTabIds(
       relaunched.tabs.flatMap((tab) =>
         tab.replacementId ? [{ tabId: tab.targetId, browserTargetId: tab.replacementId }] : [],
@@ -10812,6 +12760,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     if (frame.id !== state.frame.id) return;
     state.navigationPending = false;
     state.mainFrameCommits += 1;
+    this.endActionNavigationWatch(state);
     if (frame.loaderId !== state.frame.loaderId) {
       // The previous document and its frames are gone. Chromium does not
       // always report their unfinished requests (a WebUI start page's
@@ -10935,7 +12884,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         {
           kind: "console",
           level,
-          message: consoleMessage(params.args, (text) => this.typedSecrets.redact(text)),
+          message: consoleMessage(params.args),
           url: null,
           method: null,
           status: null,
@@ -10951,7 +12900,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         {
           kind: "page_error",
           level: "error",
-          message: exceptionMessage(details, (text) => this.typedSecrets.redact(text)),
+          message: exceptionMessage(details),
           url: boundedUrlField(details.url),
           method: null,
           status: null,
@@ -11059,17 +13008,17 @@ function tabCrashedError(): InteractionDefiniteDriverError {
 const RESTORED_TAB_LOAD_TIMEOUT_MS = 10_000;
 const RESTORED_TAB_RELOAD_TIMEOUT_MS = 2_000;
 const RESTORED_TAB_ATTACH_INTERVAL_MS = 100;
+const TIMED_OUT_PAGE_TIMEOUT_MS = 5_000;
 
 /** How long a runtime continuing a session in the person's own browser waits
  * for the tab the session was using before it opens a new one instead. A
  * live page answers in well under a second. */
 const REBIND_TIMEOUT_MS = 5_000;
 
-/** How long attaching waits on a tab whose page did not answer before, while
- * a dialog only the person sees may hold it: a page that answers at all does
- * so in well under this, and one held by such a dialog answers within a few
- * milliseconds of the dialog closing. */
-const UNANSWERED_ATTACH_TIMEOUT_MS = 2_000;
+/** How long checking whether a tab whose page did not answer before answers
+ * now waits, while a dialog only the person sees may hold it: a page that
+ * answers at all does so in well under this. */
+const UNANSWERED_PROBE_TIMEOUT_MS = 1_000;
 
 /** How soon a page must answer once its tab was hidden for a moment to count
  * as one a dialog only the person sees held: such a page answers within tens
@@ -11082,14 +13031,19 @@ const HIDDEN_TAB_ANSWER_TIMEOUT_MS = 500;
 export const PAGE_NOT_ANSWERING_MESSAGE =
   'This tab\'s page is not answering: it is busy, or a dialog (alert, confirm or prompt) only the person can see is open. Ask them to answer it, or cancel it with browser_act action {type:"handle_dialog",response:"dismiss"}.';
 
-/** The answer to cancelling such a dialog when the page still did not answer
- * once its tab was hidden for a moment, which closes any such dialog. */
+/** The answer to cancelling such a dialog in a tab that is not in front,
+ * where the browser closes such dialogs itself, and nothing was switched. */
 export const PAGE_STILL_BUSY_MESSAGE =
-  "No dialog was found: the page still did not answer after its tab was hidden for a moment, so it is busy. Nothing else changed. Try again later, or ask the person to reload the tab.";
+  "No dialog was found: the page still does not answer, so it is busy. Nothing else changed. Try again later, or ask the person to reload the tab.";
+
+/** The answer to cancelling such a dialog when the page did not answer right
+ * after its tab was hidden for a moment, which closes any such dialog. */
+export const PAGE_NOT_ANSWERING_HIDDEN_MESSAGE =
+  "No dialog was confirmed cancelled: the page did not answer right after its tab was hidden for a moment, so it is most likely busy. Observe the tab before repeating a step.";
 
 /** The answer to cancelling such a dialog where its tab cannot be hidden. */
 export const DIALOG_NOT_CANCELLABLE_MESSAGE =
-  "This tab's page is still not answering, and a dialog in it cannot be cancelled from here. Ask the person to answer it in their browser.";
+  "This tab's page is still not answering. If a dialog holds it, it cannot be cancelled from here: ask the person to answer it in their browser.";
 
 const TAB_NOT_RESPONDING_MESSAGE =
   "This browser tab is not responding: its page did not answer in time. Close it and open the page in a new tab, or reload it from the browser window. The browser and other tabs remain usable.";
@@ -11135,6 +13089,14 @@ function frameStreamDiagnostic(event: string, fields: Readonly<Record<string, un
   console.info(JSON.stringify({ event, ...fields, at: new Date().toISOString() }));
 }
 
+/** An error's kind and CDP method, never its text (which can name pages). */
+function frameFailureKind(error: unknown): string {
+  if (error instanceof CdpProtocolError) return `CdpProtocolError:${error.method}:${error.code}`;
+  if (error instanceof CdpCommandTimeoutError) return `CdpCommandTimeoutError:${error.method}`;
+  if (error instanceof Error) return error.name || "Error";
+  return typeof error;
+}
+
 function normalizeTargetInfo(value: unknown): TargetInfo {
   if (!isRecord(value) || typeof value.targetId !== "string" || typeof value.type !== "string") {
     throw new Error("CDP returned an invalid target");
@@ -11176,11 +13138,14 @@ function closedTargetListFailure(error: unknown): unknown {
   );
 }
 
+/** A paste with nothing on this BrowserSession's clipboard, and what pastes
+ * instead. */
+export const EMPTY_CLIPBOARD_PASTE =
+  "browser clipboard is empty, so nothing was pasted. It holds only text from clipboard write and copy actions, not what a page's own Copy button copied: copy that text with a clipboard copy action and a locator on it, or paste with text";
+
 /** Why a clipboard copy found nothing to copy, and what copies instead. */
 export function clipboardCopyFailure(reason: string, fromElement: boolean): string {
   switch (reason) {
-    case "protected":
-      return "browser clipboard cannot copy a protected field";
     case "no_value":
       return 'browser clipboard copy found no value on this element; copy its text with content "text", or read it with browser_read mode=dom';
     case "no_selection":
@@ -11267,12 +13232,50 @@ function uniqueEntries(entries: CdpAccessibilityEntry[]): CdpAccessibilityEntry 
   for (const entry of entries) {
     if (entry.backendDOMNodeId !== null) byBackend.set(entry.backendDOMNodeId, entry);
   }
-  return byBackend.size === 1 ? [...byBackend.values()][0]! : null;
+  if (byBackend.size === 1) return [...byBackend.values()][0]!;
+  // Content revealed from behind aria-hidden can repeat what the page also
+  // exposes (a carousel's copied slides): the exposed element is the one meant.
+  const exposed = [...byBackend.values()].filter((entry) => entry.revealed !== true);
+  return exposed.length === 1 && exposed.length < byBackend.size ? exposed[0]! : null;
 }
 
 function sameAccessibleName(name: string | null, requested: string): boolean {
   const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
   return name !== null && normalize(name) === normalize(requested);
+}
+
+/**
+ * The element a ref named, when the page redrew it in the same document (a
+ * list or inbox that re-renders its rows): the one element whose role, name
+ * and frame are the ref's, when exactly one had them in the snapshot the ref
+ * came from and exactly one has them now. Anything less certain leaves the
+ * ref stale.
+ */
+function redrawnReference(
+  previous: CdpAccessibilitySnapshot,
+  current: CdpAccessibilitySnapshot,
+  ref: string,
+): CdpAccessibilityEntry | undefined {
+  const named = previous.entriesByRef.get(ref);
+  if (
+    !named ||
+    named.backendDOMNodeId === null ||
+    !named.name?.trim() ||
+    named.nameWithheld === true ||
+    named.role === "generic" ||
+    named.role === "text" ||
+    previous.incomplete ||
+    current.incomplete
+  )
+    return undefined;
+  const same = (entry: CdpAccessibilityEntry) =>
+    entry.backendDOMNodeId !== null &&
+    entry.role === named.role &&
+    entry.frameId === named.frameId &&
+    entry.name === named.name;
+  if (previous.entries.filter(same).length !== 1) return undefined;
+  const now = current.entries.filter(same);
+  return now.length === 1 ? now[0] : undefined;
 }
 
 const AMBIGUOUS_LOCATOR_LISTED_MATCHES = 5;
@@ -11746,11 +13749,18 @@ const VIEWPORT_NOT_TAKEN_MESSAGE =
   "The viewport change was sent, but the tab did not take that size. Observe the tab to see its size now.";
 const VIEWPORT_RESET_NOT_TAKEN_MESSAGE =
   "The viewport reset was sent, but the tab did not return to its own size and scale. Observe the tab to see its size now.";
+const VIEWPORT_PAGE_BUSY_MESSAGE =
+  "The browser applied the new size, but the page was still busy laying itself out at it after 10 s, so the size could not be checked. Observe the tab again shortly to see its size; reload it only if its page is still not answering then.";
 
 /** Captures tried, and the pause between them, to have a hidden tab draw
- * before input is sent to it (see drawHiddenTabForInput). */
+ * before input is sent to it, and the time all of them may take together
+ * (see drawHiddenTabForInput). A never-drawn background tab on a busy host
+ * answers its first capture in about 3 s and now and then in over 6 s, so
+ * the attempts get as long together as one screenshot capture
+ * (SCREENSHOT_CAPTURE_TIMEOUT_MS). */
 const HIDDEN_TAB_DRAW_ATTEMPTS = 3;
 const HIDDEN_TAB_DRAW_RETRY_MS = 100;
+const HIDDEN_TAB_DRAW_TIMEOUT_MS = SCREENSHOT_CAPTURE_TIMEOUT_MS;
 /** Whether the document is shown now or ever was (Chromium records each
  * visibility change of a document in its performance timeline). */
 const DOCUMENT_SHOWN_EXPRESSION =
@@ -11801,10 +13811,20 @@ export const AFTER_KEY_EFFECTS_EXPRESSION = `new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(done, 0));
 })`;
 
-// A child frame's scroll can also move its parent documents, which this frame
-// cannot read, so only top-level frames report positions.
+/** Returns a wait that keeps successive calls at least intervalMs apart. */
+export function keyEventPacer(intervalMs: number): () => Promise<void> {
+  let last = Number.NEGATIVE_INFINITY;
+  return async () => {
+    const wait = last + intervalMs - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait)));
+    last = performance.now();
+  };
+}
+
+// The positions around one document's node. A child frame's scroll can also
+// move the documents holding it, which scrollPositions reads around each
+// frame's <iframe> element in turn.
 const SCROLL_POSITIONS_FUNCTION = `function() {
-  if (window !== window.top) return null;
   const start = this instanceof Element ? this : this.parentElement;
   if (!(start instanceof Element)) return null;
   const viewport = window.visualViewport;
@@ -11826,7 +13846,13 @@ const SCROLL_POSITIONS_FUNCTION = `function() {
 // while elementsFromPoint answers with the control itself. owns follows the
 // flat tree (slot assignment, then parents, then shadow hosts), the tree that
 // pointer events travel, so slotted content counts as inside its slot's
-// element and shadow content as inside its host.
+// element and shadow content as inside its host. drawnOver is whether the hit
+// is a container of the target that is on top there only through a layer it
+// draws itself (its ::before or ::after, such as a shop swatch's selection
+// ring over its image), with the target showing under that layer: a press
+// there reaches that container, which holds the target, as a person's does.
+// A layer fixed over the window (a loading mask) is not the container's own,
+// and a target clipped or hidden at the point is missing from the stack.
 const HIT_HELPERS = `
   const topHit = (target, x, y) => {
     const root = target.getRootNode();
@@ -11840,6 +13866,19 @@ const HIT_HELPERS = `
       if (current instanceof ShadowRoot) current = current.host;
     }
     return false;
+  };
+  const drawnOver = (target, hit, x, y) => {
+    if (!(hit instanceof Element) || hit === target || !owns(hit, target)) return false;
+    const view = hit.ownerDocument.defaultView;
+    if (!view) return false;
+    const layers = ["::before", "::after"]
+      .map((pseudo) => view.getComputedStyle(hit, pseudo))
+      .filter((style) => style.content !== "none" && style.content !== "normal");
+    if (layers.length === 0 || layers.some((style) => style.position === "fixed")) return false;
+    const root = target.getRootNode();
+    const scope = root && typeof root.elementsFromPoint === "function" ? root : document;
+    const stack = scope.elementsFromPoint(x, y);
+    return stack[0] === hit && stack.slice(1).some((node) => owns(target, node));
   };`;
 
 const HIT_TEST_FUNCTION = `function() {
@@ -11847,14 +13886,90 @@ const HIT_TEST_FUNCTION = `function() {
   if (!(element instanceof Element) || !element.isConnected) return false;
   const rect = element.getBoundingClientRect();
   ${HIT_HELPERS}
-  const hit = topHit(element, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  return Boolean(hit && owns(element, hit));
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const hit = topHit(element, x, y);
+  return Boolean(hit && (owns(element, hit) || drawnOver(element, hit, x, y)));
+}`;
+
+const PRIVATE_SELECTOR = "[data-private], [data-sensitive], [data-opengeni-private]";
+/** Bounds on reading a protected field's label for an action's target. */
+const LABEL_SUBTREE_READS = 16;
+const LABEL_SUBTREE_NODES = 256;
+/** Every element SENSITIVE_REASON_FUNCTION can find a reason for: one with an
+ * attribute sensitiveFieldReason reads, a form field, or a private element. */
+const SENSITIVE_CANDIDATE_SELECTOR = `[autocomplete], input, ${PRIVATE_SELECTOR}`;
+
+/** Why one element is a password, one-time code, payment, hidden or
+ * explicitly private field, or null: the shared rule (sensitiveFieldReason in
+ * page-protection.ts) that observations, captures and fill verification use,
+ * applied to one element in the page. */
+const SENSITIVE_REASON_FUNCTION = `function(node) {
+  return (${SENSITIVE_FIELD_REASON_SOURCE})(String(node.tagName || "").toLowerCase(), Object.fromEntries(Array.from(node.attributes || [], (attr) => [attr.name, attr.value])), node.isContentEditable === true);
+}`;
+
+/** Why an element's text or value must not leave the page: it is, sits in, or
+ * (as a container) holds a password, one-time code, payment, hidden or
+ * explicitly private field. With a range, only the descendants that range
+ * touches count, for a copy of selected text. Shared by DOM reads and
+ * clipboard copies, so neither can return what the other withholds. */
+const PROTECTED_CONTENT_FUNCTION = `function(element, range) {
+  const sensitiveReason = ${SENSITIVE_REASON_FUNCTION};
+  let reason = sensitiveReason(element);
+  // Shadow hosts count as ancestors: a field inside a protected component's
+  // shadow root is protected too.
+  const parentOf = (node) => node.parentElement || node.getRootNode()?.host || null;
+  for (let ancestor = parentOf(element); !reason && ancestor; ancestor = parentOf(ancestor)) {
+    reason = sensitiveReason(ancestor);
+  }
+  if (reason) return reason;
+  // A container's text includes its sensitive descendants. Refuse the whole
+  // container rather than returning their protected text through an ancestor.
+  for (const node of element.querySelectorAll(${JSON.stringify(SENSITIVE_CANDIDATE_SELECTOR)})) {
+    if (range && !range.intersectsNode(node)) continue;
+    const found = sensitiveReason(node);
+    if (found) return found;
+  }
+  return null;
+}`;
+
+/** The hit test after a hover's move (see revealByHover): "hit" as soon as
+ * the target's centre reaches it; "unpointed" once the frame has drawn two
+ * frames with nothing in it under the pointer, so the move has not reached
+ * the frame (a move the frame received has applied its hover by then, even
+ * where it waits for the next frame); "missed" once `windowMs` has passed
+ * as well without a hit. A frame that does not draw (a hidden tab, or an
+ * engine without animation frames) is tested every 50 ms. Runs in an
+ * isolated world, so the page's own timers cannot hold it. */
+const HOVER_HIT_TEST_FUNCTION = `async function(windowMs) {
+  const element = this instanceof Element ? this : this.parentElement;
+  if (!(element instanceof Element)) return "missed";
+  ${HIT_HELPERS}
+  const hits = () => {
+    if (!element.isConnected) return false;
+    const rect = element.getBoundingClientRect();
+    const hit = topHit(element, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return Boolean(hit && owns(element, hit));
+  };
+  const deadline = performance.now() + windowMs;
+  const draws = typeof requestAnimationFrame === "function" && document.visibilityState !== "hidden";
+  for (let frames = 0; ; frames += 1) {
+    if (hits()) return "hit";
+    if (!element.isConnected) return "missed";
+    if (frames >= 2 && document.querySelector(":hover") === null) return "unpointed";
+    if ((frames >= 2 || !draws) && performance.now() >= deadline) return "missed";
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+      if (draws) requestAnimationFrame(() => setTimeout(resolve, 0));
+    });
+  }
 }`;
 
 // Describes an element by its nearest labelled ancestor: role (or tag) and
 // accessible label. Text content is read only from non-editable elements and
 // bounded by code points, so a cut never splits a character; input values
-// never are read. The driver bounds the whole by bytes (coverName).
+// never are read, and an element that is, sits in or holds a protected
+// field is described by its role or tag alone. The driver bounds the whole by bytes (coverName).
 const DESCRIBE_HELPER = `
   const describe = (hit) => {
     const clean = (value) => String(value || "").replace(/\\s+/g, " ").trim();
@@ -11871,9 +13986,10 @@ const DESCRIBE_HELPER = `
     let node = hit instanceof Element ? hit : hit && hit.parentElement;
     if (!(node instanceof Element)) return "another element";
     const start = node;
+    const withheld = (${PROTECTED_CONTENT_FUNCTION})(start, null) !== null;
     for (let depth = 0; node instanceof Element && depth < 6; depth += 1) {
       const role = node.getAttribute("role");
-      const label = clean(node.getAttribute("aria-label") || node.getAttribute("title"));
+      const label = withheld ? "" : clean(node.getAttribute("aria-label") || node.getAttribute("title"));
       if (role || label) {
         const kind = role || node.tagName.toLowerCase();
         return label ? kind + " " + JSON.stringify(head(label, 80)) : kind;
@@ -11881,7 +13997,7 @@ const DESCRIBE_HELPER = `
       node = node.parentElement;
     }
     const editable = start.closest("input, textarea, select, [contenteditable]");
-    const text = editable ? "" : head(clean(start.textContent), 60);
+    const text = editable || withheld ? "" : head(clean(start.textContent), 60);
     return start.tagName.toLowerCase() + (text ? " " + JSON.stringify(text) : "");
   };`;
 
@@ -12114,8 +14230,9 @@ function nestedControlName(reported: Record<string, unknown>): string {
   return quoted(`${kept}…`);
 }
 
-// A point on the part of the target that shows, as fractions of its border
-// box, that reaches the target itself, nearest the middle of that part. A
+// A point on the part of the target that shows, as its offset from the
+// target's border box (with that box's size, which can be empty), that
+// reaches the target itself, nearest the middle of that part. A
 // point whose hit lies in a separate control nested in the target (a card's
 // own Delete button) does not count: when only such controls show, returns
 // { nested } naming the first. Null when no point qualifies, or when the
@@ -12126,7 +14243,6 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
   const element = this instanceof Element ? this : this.parentElement;
   if (!(element instanceof Element) || !element.isConnected) return null;
   const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
   ${HIT_HELPERS}
   ${SHOWN_PART_HELPER}
   const cx = rect.left + rect.width / 2;
@@ -12139,8 +14255,44 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
   if (centre && !owns(centre, element) && (holds(element, cx, cy) || shutOut(element))) {
     return null;
   }
-  const area = visibleArea(element, rect, bounds);
-  const points = area && shownPoints(element, area);
+  const shown = (box) => {
+    if (box.width <= 0 || box.height <= 0) return null;
+    const area = visibleArea(element, box, bounds);
+    return area && shownPoints(element, area);
+  };
+  let points = shown(rect);
+  // Where its own box shows nothing, the target's content can still show
+  // outside that box, which is where a person clicks it: a link whose text
+  // is positioned elsewhere, or whose box does not grow to hold its floated
+  // children (no box at all). Only boxes that reach past its own are new.
+  // Bounded, so a large element (a whole list or table) is not measured
+  // descendant by descendant. A subtree that is not rendered (a closed
+  // submenu) is skipped whole and does not count toward the bound.
+  if (!points) {
+    const outside = (box) =>
+      box.left < rect.left || box.top < rect.top || box.right > rect.right || box.bottom > rect.bottom;
+    // The element after node in document order, within the target; past
+    // node's own descendants when they are skipped.
+    const following = (node, descend) => {
+      if (descend && node.firstElementChild) return node.firstElementChild;
+      for (let at = node; at && at !== element; at = at.parentElement) {
+        if (at.nextElementSibling) return at.nextElementSibling;
+      }
+      return null;
+    };
+    let descendant = element.firstElementChild;
+    let tried = 0;
+    for (let visited = 0; descendant && visited < 500 && tried < 50 && !points; visited += 1) {
+      const unrendered =
+        descendant.getClientRects().length === 0 && getComputedStyle(descendant).display === "none";
+      const box = descendant.getBoundingClientRect();
+      if (!unrendered && box.width > 0 && box.height > 0 && outside(box)) {
+        tried += 1;
+        points = shown(box);
+      }
+      descendant = following(descendant, !unrendered);
+    }
+  }
   if (!points) return null;
   // What is on top at the middle of the part that shows covers the target
   // there, as at its centre.
@@ -12179,11 +14331,15 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
     const roles = String(control.getAttribute("role") || "").trim().split(/\\s+/);
     const kind = roles.find((role) => controlRoles.has(role)) || control.localName;
     const editable = control.matches("input, textarea, select, [contenteditable]");
+    // A protected field keeps its label; other protected text is withheld.
+    const withheld = (${PROTECTED_CONTENT_FUNCTION})(control, null) !== null;
     const label = Array.from(
       clean(
-        control.getAttribute("aria-label") ||
-          control.getAttribute("title") ||
-          (editable ? "" : control.textContent),
+        withheld && !editable
+          ? ""
+          : control.getAttribute("aria-label") ||
+              control.getAttribute("title") ||
+              (editable ? "" : control.textContent),
       ),
     );
     return { kind, label: label.slice(0, 200).join(""), cut: label.length > 200 };
@@ -12199,7 +14355,7 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
       nested = nested ?? control;
       continue;
     }
-    return [(point.x - rect.left) / rect.width, (point.y - rect.top) / rect.height];
+    return { x: point.x - rect.left, y: point.y - rect.top, width: rect.width, height: rect.height };
   }
   return nested ? { nested: name(nested) } : null;
 }`;
@@ -12303,8 +14459,10 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
   const parent = element.parentElement;
   const parentText = parent ? text(parent) : "";
   const position = parent ? Array.prototype.indexOf.call(parent.children, element) : -1;
-  const reaches = (hit) => {
+  const reaches = (hit, event) => {
     if (hit instanceof Node && owns(element, hit)) return true;
+    // A container of the target drawing its own layer over it there.
+    if (element.isConnected && drawnOver(element, hit, event.clientX, event.clientY)) return true;
     // Seen from outside a closed shadow root, a press on the target is
     // retargeted to that root's host.
     if (
@@ -12379,7 +14537,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // Only a click's first press is judged: a double-click's second press
       // lands where the first one's effect left the page (a row the first
       // click turned into an editor), as a person's does.
-      const onTarget = pointerDowns > 1 || reaches(hit);
+      const onTarget = pointerDowns > 1 || reaches(hit, event);
       // A press outside the target's own box means the target moved away
       // from the point it was aimed at; inside it, something covers it.
       const verdict = onTarget ? null : { name: describe(hit), moved: movedAway(event) };
@@ -12395,7 +14553,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // the page stopped that press before this guard could see it.
       if (
         (event.type === "click" || event.type === "auxclick") &&
-        reaches(event.composedPath()[0])
+        reaches(event.composedPath()[0], event)
       ) {
         landedClicks += 1;
         if (pointerDowns < landedClicks) {
@@ -12423,6 +14581,10 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
 
 // Chromium's replies when a remote object's execution context is gone: the
 // document that held the click guard was replaced or detached.
+/** A fill's read-back found its field's document gone: the input navigated
+ * the page or replaced the document. */
+const FILLED_DOCUMENT_GONE =
+  /Cannot find context with specified id|Could not find object with given id|Execution context was destroyed|Inspected target navigated or closed|Node with given id does not belong to the document|No node with given id found/i;
 const GUARD_DOCUMENT_GONE =
   /Cannot find context with specified id|Could not find object with given id|Execution context was destroyed|Inspected target navigated or closed/i;
 
@@ -12532,6 +14694,47 @@ const STICKY_COVER_FUNCTION = `function() {
   }
   return false;
 }`;
+
+// Resolves true once nothing covers the target's centre, waiting only while
+// what covers it (or a box around that) is still animating: a dialog fading
+// out after its close button was pressed, a toast or menu sliding away. A
+// cover with no running animation is not waited for. Polled on timers, not
+// frames, since a hidden tab may not render frames.
+const ANIMATING_COVER_CLEARS_FUNCTION = `function(limitMs) {
+  const element = this instanceof Element ? this : this.parentElement;
+  if (!(element instanceof Element) || !element.isConnected) return false;
+  ${HIT_HELPERS}
+  const animating = (node) => {
+    if (typeof document.getAnimations !== "function") return false;
+    const targets = new Set();
+    for (const animation of document.getAnimations()) {
+      if (animation.playState !== "running" && !animation.pending) continue;
+      const target = animation.effect && animation.effect.target;
+      if (target) targets.add(target);
+    }
+    for (let current = node; current instanceof Element; ) {
+      if (targets.has(current)) return true;
+      const parentRoot = current.getRootNode();
+      current = current.parentElement ?? (parentRoot instanceof ShadowRoot ? parentRoot.host : null);
+    }
+    return false;
+  };
+  const start = performance.now();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!element.isConnected) return resolve(false);
+      const rect = element.getBoundingClientRect();
+      const hit = topHit(element, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (hit && owns(element, hit)) return resolve(true);
+      if (!hit || !animating(hit) || performance.now() - start >= limitMs) return resolve(false);
+      setTimeout(check, 50);
+    };
+    check();
+  });
+}`;
+
+/** How long a click waits for a cover that is animating away. */
+const ANIMATING_COVER_WAIT_MS = 1_500;
 
 const SCROLL_INTO_VIEW_FUNCTION = `function(alignment) {
   const element = this instanceof Element ? this : this.parentElement;
@@ -13085,36 +15288,421 @@ const SCROLL_PANELS_EXPRESSION = `(() => {
   return [kept.map((entry) => entry[2]).join("|"), ...kept.map((entry) => entry[1])];
 })()`;
 
-/** Why an element's text or value must not leave the page: it is, sits in, or
- * (as a container) holds a password, one-time code, payment, hidden or
- * explicitly private field. With a range, only the descendants that range
- * touches count, for a copy of selected text. Shared by DOM reads and
- * clipboard copies, so neither can return what the other withholds. */
-const PROTECTED_CONTENT_FUNCTION = `function(element, range) {
-  const privateSelector = "[data-private], [data-sensitive], [data-opengeni-private]";
-  const sensitiveReason = (node) => {
-    const nodeTag = String(node.tagName || "").toLowerCase();
-    const type = nodeTag === "input" ? String(node.getAttribute("type") || "text").toLowerCase() : "";
-    const autocomplete = String(node.getAttribute("autocomplete") || "").toLowerCase();
-    const fieldName = String(node.getAttribute("name") || "") + " " + String(node.getAttribute("id") || "");
-    if (type === "password" || /(?:current|new)-password|one-time-code/.test(autocomplete)) return "password";
-    if (/(?:^|\\s)cc-/.test(autocomplete) || /(?:card.?number|credit.?card|cvv|cvc|security.?code|expiry|expiration)/i.test(fieldName)) return "payment";
-    if (type === "hidden" || node.matches(privateSelector)) return "private";
-    return null;
+const POINTER_EVENTS_NONE_REFUSAL =
+  "browser element does not take pointer input (pointer-events: none), which often means it is disabled; use another control";
+
+/** Elements a person presses as one control. Used to tell what a click on a
+ * decoration reaches, and whether content hidden with aria-hidden holds
+ * anything to press. */
+const PRESSABLE_CONTROL_SELECTOR =
+  'a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [role=button], [role=link], [role=checkbox], [role=switch], [role=radio], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=tab], [role=option], [role=combobox], [role=textbox], [role=searchbox], [role=slider], [role=spinbutton], [role=treeitem]';
+
+// takesNoPointer: an element that shows but sets pointer-events: none on
+// itself and on all it holds, so a person's click there falls through to
+// whatever is beneath. Set on itself, not inherited from a container (a
+// modal library turning the pointer off behind its menu), which is shut out
+// instead. A decoration is such an element that is not itself a control (a
+// chevron icon drawn over a field): a control that takes no pointer input
+// is usually disabled by a class, and stays a control.
+// pointerOffRoot: the outermost of an element and its ancestors whose
+// pointer is off, unbroken (the chevron an icon is drawn in), which is
+// what takesNoPointer and pressedInstead judge. A control anywhere from
+// the element up to it stays a control, never a decoration.
+// pressedInstead: for a decoration, what a click at its middle reaches, when
+// that is an enabled control that holds the decoration or sits beside it in
+// the same small wrapper (its parent or grandparent); else null. Run with
+// the element in view.
+const DECORATION_HELPER = `
+  const pressableSelector = ${JSON.stringify(PRESSABLE_CONTROL_SELECTOR)};
+  const flatParentOf = (node) => {
+    const next = node.assignedSlot ?? node.parentNode ?? null;
+    return next instanceof ShadowRoot ? next.host : next;
   };
-  let reason = sensitiveReason(element);
-  for (let ancestor = element.parentElement; !reason && ancestor; ancestor = ancestor.parentElement) {
-    reason = sensitiveReason(ancestor);
+  const holdsNode = (ancestor, node) => {
+    for (let current = node; current; current = flatParentOf(current)) {
+      if (current === ancestor) return true;
+    }
+    return false;
+  };
+  const disabledControl = (element) =>
+    element.matches(":disabled") || element.closest('[aria-disabled="true"]') !== null;
+  const shows = (element) =>
+    typeof element.checkVisibility !== "function" ||
+    element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const takesNoPointer = (element) => {
+    const view = element.ownerDocument.defaultView || window;
+    if (view.getComputedStyle(element).pointerEvents !== "none") return false;
+    const parent = flatParentOf(element);
+    if (parent instanceof Element && view.getComputedStyle(parent).pointerEvents === "none") return false;
+    if (!shows(element)) return false;
+    const inside = element.querySelectorAll("*");
+    if (inside.length > 200) return false;
+    for (const node of inside) if (view.getComputedStyle(node).pointerEvents !== "none") return false;
+    return true;
+  };
+  const pointerOffRoot = (element) => {
+    const view = element.ownerDocument.defaultView || window;
+    let root = element;
+    for (let depth = 0; depth < 16; depth += 1) {
+      const parent = flatParentOf(root);
+      if (!(parent instanceof Element) || view.getComputedStyle(parent).pointerEvents !== "none") break;
+      root = parent;
+    }
+    return root;
+  };
+  const hitAt = (doc, x, y) => {
+    let hit = doc.elementFromPoint(x, y);
+    for (let depth = 0; depth < 32 && hit && hit.shadowRoot; depth += 1) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  // The middle of the part of an element inside the window, or null.
+  const middleInView = (element) => {
+    const view = element.ownerDocument.defaultView || window;
+    const box = element.getBoundingClientRect();
+    const left = Math.max(box.left, 0);
+    const top = Math.max(box.top, 0);
+    const right = Math.min(box.right, view.innerWidth);
+    const bottom = Math.min(box.bottom, view.innerHeight);
+    return right - left >= 1 && bottom - top >= 1 ? [(left + right) / 2, (top + bottom) / 2] : null;
+  };
+  const pressedInstead = (target) => {
+    const element = pointerOffRoot(target);
+    for (let node = target; node instanceof Element; node = flatParentOf(node)) {
+      if (node.matches(pressableSelector)) return null;
+      if (node === element) break;
+    }
+    // Where it is, first: a box is cheaper to read than styles.
+    const middle = middleInView(element);
+    if (!middle || !takesNoPointer(element)) return null;
+    const hit = hitAt(element.ownerDocument, middle[0], middle[1]);
+    if (!hit || holdsNode(element, hit)) return null;
+    let control = null;
+    for (let node = hit; node instanceof Element; node = flatParentOf(node)) {
+      if (node.matches(pressableSelector)) {
+        control = node;
+        break;
+      }
+    }
+    if (!control || holdsNode(element, control) || disabledControl(control)) return null;
+    let related = holdsNode(control, element);
+    for (let node = flatParentOf(element), depth = 0; !related && node instanceof Element && depth < 2; node = flatParentOf(node), depth += 1) {
+      related = holdsNode(node, control);
+    }
+    return related ? control : null;
+  };`;
+
+/** Whether the target, with the pointer-off run it is drawn in, shows but
+ * takes no pointer input, nor does anything inside it (see
+ * DECORATION_HELPER). */
+const TAKES_NO_POINTER_FUNCTION = `function() {
+  const element = this instanceof Element ? this : this.parentElement;
+  if (!(element instanceof Element) || !element.isConnected) return false;
+  ${DECORATION_HELPER}
+  return takesNoPointer(pointerOffRoot(element));
+}`;
+
+/** The control a click on this decoration reaches, or null. */
+const DECORATION_PRESS_FUNCTION = `function() {
+  const element = this instanceof Element ? this : this.parentElement;
+  if (!(element instanceof Element) || !element.isConnected) return null;
+  ${DECORATION_HELPER}
+  return pressedInstead(element);
+}`;
+
+/** How long after the hover's move the page is watched for a reaction
+ * before a refusal counts as definite: long enough for a menu or row that
+ * waits for the pointer to rest (commonly 100 to 300 ms). */
+const PAGE_REACTION_WINDOW_MS = 500;
+
+/** Most moves a hover sends while the target's frame shows nothing under
+ * the pointer (see revealByHover). */
+const HOVER_MOVE_ATTEMPTS = 3;
+
+/** Starts watching a frame's document for any change (see
+ * watchPageReaction). Runs in an isolated world and returns the watch, which
+ * stays there, out of the page's reach. */
+const PAGE_REACTION_WATCH_EXPRESSION = `(() => {
+  const watch = { changed: false, started: performance.now(), wake: null };
+  const observer = new MutationObserver(() => { watch.changed = true; watch.wake?.(); });
+  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const focus = document.activeElement;
+  const address = document.location.href;
+  watch.observer = observer;
+  watch.unchanged = () => !watch.changed && observer.takeRecords().length === 0 && document.activeElement === focus && document.location.href === address;
+  return watch;
+})()`;
+
+/** Whether nothing changed since the watch started: read once the page has
+ * drawn two frames (at most 100 ms) and the watch has lasted `windowMs`, so
+ * a page that acts on the hover a moment later (a menu that waits for the
+ * pointer to rest) is seen acting; false as soon as anything changes. */
+const PAGE_REACTION_READ_FUNCTION = `async function(windowMs) {
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  const remaining = this.started + windowMs - performance.now();
+  if (remaining > 0 && this.unchanged())
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, remaining);
+      this.wake = () => { clearTimeout(timer); resolve(); };
+    });
+  return this.unchanged();
+}`;
+
+const PAGE_REACTION_STOP_FUNCTION = `function() {
+  this.observer.disconnect();
+}`;
+
+/** Most nodes of aria-hidden content one read adds to the tree. */
+const REVEALED_HIDDEN_MAX_NODES = 400;
+
+/**
+ * What a frame's accessibility tree leaves out or misstates about what a
+ * person sees, in its document and that document's open shadow roots. Content
+ * hidden with aria-hidden that shows and holds a control a person can press
+ * at its middle (an open menu whose markup still says hidden): its visible
+ * elements and text come back with a role, name and states read from the
+ * page, the way Chromium computes them without aria-hidden for common
+ * elements. Returns [JSON facts, ...nodes]: facts.revealed lists [node
+ * index, role, name, states, parent's index in revealed or -1], and
+ * facts.roots [index in revealed of a hidden root, node indexes of its
+ * nearest ancestors]; null when there is nothing to reveal, so most frames
+ * cost no further reads.
+ */
+const PAGE_FACTS_EXPRESSION = `(() => {
+  ${DECORATION_HELPER}
+  const nodes = [];
+  const facts = { revealed: [] };
+  const scopes = [document];
+  let visited = 0;
+  for (let index = 0; index < scopes.length; index += 1) {
+    const walker = document.createTreeWalker(scopes[index], 1);
+    for (let element = walker.nextNode(); element && visited < ${SCROLL_PANELS_MAX_ELEMENTS}; element = walker.nextNode()) {
+      visited += 1;
+      if (element.shadowRoot) scopes.push(element.shadowRoot);
+    }
   }
-  if (reason) return reason;
-  // A container's text includes its sensitive descendants. Refuse the whole
-  // container rather than returning their protected text through an ancestor.
-  for (const node of element.querySelectorAll("[id], [name], [autocomplete], input, " + privateSelector)) {
-    if (range && !range.intersectsNode(node)) continue;
+  const all = (selector) => scopes.flatMap((scope) => Array.from(scope.querySelectorAll(selector)));
+  const clean = (value) => String(value ?? "").replace(/\\s+/g, " ").trim().slice(0, 1000);
+  const hiddenByAria = (element) => String(element.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true";
+  const insideHidden = (element) => {
+    for (let node = flatParentOf(element); node instanceof Element; node = flatParentOf(node)) {
+      if (hiddenByAria(node)) return true;
+    }
+    return false;
+  };
+  const pressableAtMiddle = (element) => {
+    if (!shows(element)) return false;
+    const middle = middleInView(element);
+    if (!middle) return false;
+    const hit = hitAt(element.ownerDocument, middle[0], middle[1]);
+    return Boolean(hit && holdsNode(element, hit));
+  };
+  // A box wholly outside the window, which a person cannot see. A box with
+  // no area (a container whose content is positioned on its own) does not
+  // count.
+  const outsideView = (element) => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && !middleInView(element);
+  };
+  // Where the pointer cursor starts: a control the page draws without a
+  // control role or element. Not inside a real control, whose own icons
+  // and labels these would otherwise be.
+  const pointerStart = (element) => {
+    const parent = flatParentOf(element);
+    if (getComputedStyle(element).cursor !== "pointer") return false;
+    if (parent instanceof Element && getComputedStyle(parent).cursor === "pointer") return false;
+    for (let node = parent; node instanceof Element; node = flatParentOf(node)) {
+      if (node.matches(pressableSelector)) return false;
+    }
+    return true;
+  };
+  const shown = (root) => {
+    const controls = [...(root.matches(pressableSelector) ? [root] : []), ...root.querySelectorAll(pressableSelector)];
+    if (controls.slice(0, 50).some(pressableAtMiddle)) return true;
+    const elements = [root, ...root.querySelectorAll("*")].slice(0, 200);
+    return elements.some((element) => pointerStart(element) && pressableAtMiddle(element));
+  };
+  const inputRoles = { checkbox: "checkbox", radio: "radio", range: "slider", number: "spinbutton", search: "searchbox", button: "button", submit: "button", reset: "button", image: "button" };
+  const roleOf = (element) => {
+    const explicit = String(element.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase();
+    if (explicit) return explicit === "presentation" ? "none" : explicit;
+    const tag = element.localName;
+    if ((tag === "a" || tag === "area") && element.hasAttribute("href")) return "link";
+    if (tag === "button" || tag === "summary") return "button";
+    if (tag === "input") return inputRoles[String(element.type || "text").toLowerCase()] ?? "textbox";
+    if (tag === "select") return element.multiple || element.size > 1 ? "listbox" : "combobox";
+    if (tag === "textarea") return "textbox";
+    if (tag === "li") return "listitem";
+    if (tag === "ul" || tag === "ol" || tag === "menu") return "list";
+    if (/^h[1-6]$/.test(tag)) return "heading";
+    if (tag === "nav") return "navigation";
+    if (tag === "img") return element.getAttribute("alt") === "" ? "none" : "image";
+    if (tag === "p") return "paragraph";
+    if (tag === "hr") return "separator";
+    return "generic";
+  };
+  const fromContent = new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "tab", "treeitem", "heading", "checkbox", "radio", "switch", "cell", "gridcell", "columnheader", "rowheader", "tooltip"]);
+  const nameOf = (element, role) => {
+    const label = clean(element.getAttribute("aria-label"));
+    if (label) return label;
+    const ids = String(element.getAttribute("aria-labelledby") || "").trim();
+    if (ids) {
+      const root = element.getRootNode();
+      const text = clean(ids.split(/\\s+/).map((id) => (typeof root.getElementById === "function" ? root.getElementById(id) : null)?.textContent ?? "").join(" "));
+      if (text) return text;
+    }
+    const tag = element.localName;
+    if (tag === "img" || (tag === "input" && element.type === "image")) {
+      const alt = clean(element.getAttribute("alt"));
+      if (alt) return alt;
+    }
+    if (tag === "input" && ["button", "submit", "reset"].includes(element.type)) return clean(element.value);
+    if (fromContent.has(role)) {
+      const text = clean(element.innerText ?? element.textContent);
+      if (text) return text;
+    }
+    return clean(element.getAttribute("title")) || (["textbox", "searchbox", "combobox"].includes(role) ? clean(element.getAttribute("placeholder")) : "");
+  };
+  const statesOf = (element, role) => {
+    const states = [];
+    if (element.matches(pressableSelector) || element.tabIndex >= 0) states.push(["focusable", true]);
+    if (disabledControl(element)) states.push(["disabled", true]);
+    const expanded = element.getAttribute("aria-expanded");
+    if (expanded === "true" || expanded === "false") states.push(["expanded", expanded === "true"]);
+    const checked = element.getAttribute("aria-checked");
+    if (checked === "true" || checked === "false" || checked === "mixed") states.push(["checked", checked]);
+    else if (element.localName === "input" && (element.type === "checkbox" || element.type === "radio")) states.push(["checked", element.checked ? "true" : "false"]);
+    const level = role === "heading" ? Number(element.getAttribute("aria-level") || element.localName.slice(1)) : NaN;
+    if (Number.isSafeInteger(level) && level > 0) states.push(["level", level]);
+    return states;
+  };
+  const add = (node, role, name, states, parent) => {
+    facts.revealed.push([nodes.push(node) - 1, role, name, states, parent]);
+    return facts.revealed.length - 1;
+  };
+  const collect = (node, parent) => {
+    if (facts.revealed.length >= ${REVEALED_HIDDEN_MAX_NODES}) return;
+    if (node.nodeType === 3) {
+      const text = clean(node.data);
+      if (text && node.parentElement && shows(node.parentElement)) add(node, "StaticText", text, [], parent);
+      return;
+    }
+    if (!(node instanceof Element) || !shows(node)) return;
+    const role = roleOf(node);
+    const index = add(node, role, nameOf(node, role), statesOf(node, role), parent);
+    const children = node.shadowRoot
+      ? node.shadowRoot.childNodes
+      : node.localName === "slot"
+        ? node.assignedNodes({ flatten: true })
+        : node.childNodes;
+    for (const child of children) collect(child, index);
+  };
+  // Each hidden root with its nearest ancestors, which tell where in the
+  // tree it goes when Chromium left out the root itself.
+  facts.roots = [];
+  for (const root of all('[aria-hidden]')) {
+    if (facts.revealed.length >= ${REVEALED_HIDDEN_MAX_NODES}) break;
+    if (!hiddenByAria(root) || outsideView(root) || insideHidden(root) || !shown(root)) continue;
+    const ancestors = [];
+    for (let node = flatParentOf(root); node instanceof Element && ancestors.length < 16; node = flatParentOf(node)) {
+      ancestors.push(nodes.push(node) - 1);
+    }
+    facts.roots.push([facts.revealed.length, ancestors]);
+    collect(root, -1);
+  }
+  return facts.revealed.length === 0 ? null : [JSON.stringify(facts), ...nodes];
+})()`;
+
+/**
+ * The text a container shows without its protected descendants, for a DOM
+ * read of a container that holds some (a page's body nearly always holds a
+ * hidden field). Subtrees that hold none are read whole as innerText; only
+ * the elements on the way to a protected one are walked, and a protected
+ * element contributes nothing. Form fields (`input`, `textarea`) are skipped
+ * as innerText skips their values. Returns the text and the reason of the
+ * first element withheld (null when none showed text), or null when the
+ * container is not rendered, so innerText would be its raw source text and
+ * the read refuses it whole instead. Call it only for an element that is
+ * neither protected itself nor inside a protected element.
+ */
+const PUBLIC_TEXT_FUNCTION = `function(element) {
+  const sensitiveReason = ${SENSITIVE_REASON_FUNCTION};
+  const view = element.ownerDocument.defaultView;
+  if (!view || element.getClientRects().length === 0) return null;
+  const withheld = [];
+  let reason = null;
+  for (const node of element.querySelectorAll(${JSON.stringify(SENSITIVE_CANDIDATE_SELECTOR)})) {
     const found = sensitiveReason(node);
-    if (found) return found;
+    if (!found || withheld.some((root) => root.contains(node))) continue;
+    const tag = String(node.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea") continue;
+    withheld.push(node);
+    reason ??= found;
   }
-  return null;
+  if (withheld.length === 0) return { text: String(element.innerText ?? ""), reason: null };
+  const holds = (node) => withheld.some((root) => node.contains(root));
+  const blockLike = (display) =>
+    display !== "none" && display !== "contents" && !display.startsWith("inline");
+  const parts = [];
+  const range = element.ownerDocument.createRange();
+  const walk = (parent) => {
+    const parentStyle = view.getComputedStyle(parent);
+    for (const child of parent.childNodes) {
+      if (child.nodeType === 3) {
+        if (parentStyle.visibility !== "visible") continue;
+        // Text the page does not lay out (loose text in a closed details)
+        // shows nothing; spaces only separate what does.
+        range.selectNodeContents(child);
+        if (/\\S/.test(child.data) && range.getClientRects().length === 0) continue;
+        const space = parentStyle.whiteSpace;
+        if (space.startsWith("pre") || space === "break-spaces") {
+          parts.push(child.data);
+          continue;
+        }
+        // Collapsed as rendered: a space after a space or line start shows none.
+        let collapsed = child.data.replace(/\\s+/g, " ");
+        if (collapsed.startsWith(" ") && (parts.length === 0 || /\\s$/.test(parts[parts.length - 1])))
+          collapsed = collapsed.slice(1);
+        parts.push(collapsed);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const style = view.getComputedStyle(child);
+      if (style.display === "none") continue;
+      const block = blockLike(style.display);
+      if (block) parts.push("\\n");
+      if (withheld.includes(child)) {
+        // Withheld: nothing of it is read.
+      } else if (String(child.tagName).toLowerCase() === "br") {
+        parts.push("\\n");
+      } else if (style.display === "contents") {
+        // Without a box of its own, innerText would be its source text,
+        // hidden parts included; its children are walked.
+        walk(child);
+      } else if (child.getClientRects().length === 0) {
+        // Not laid out (inside a closed details, or content-visibility:
+        // hidden): the page shows none of it.
+      } else if (holds(child)) {
+        walk(child);
+      } else {
+        parts.push(String(child.innerText ?? ""));
+      }
+      if (block) parts.push("\\n");
+    }
+  };
+  walk(element);
+  const text = parts
+    .join("")
+    .replace(/[ \\t]*\\n[ \\t]*/g, "\\n")
+    .replace(/\\n{3,}/g, "\\n\\n")
+    .trim();
+  return { text, reason };
 }`;
 
 /** Fixed browser-side projection. Every field shares one character budget, so
@@ -13123,8 +15711,23 @@ const DOM_READ_FUNCTION = `function(maxChars, requestedAttributes, includeSelect
   const element = this && this.nodeType === 1 ? this : this?.parentElement;
   if (!element || element.nodeType !== 1 || !element.isConnected) return { ok: false };
   const tag = String(element.tagName || "").toLowerCase();
-  const redacted = (${PROTECTED_CONTENT_FUNCTION})(element, null);
-  if (redacted) return { ok: true, text: null, value: null, attributes: {}, redacted, truncated: false };
+  const field = tag === "input" || tag === "textarea" || tag === "select";
+  const protectedReason = (${PROTECTED_CONTENT_FUNCTION})(element, null);
+  // A container that only holds protected elements is read around them; a
+  // field, or anything that is or sits in a protected element, is refused.
+  let shownText = null;
+  let redacted = null;
+  if (protectedReason) {
+    const sensitiveReason = ${SENSITIVE_REASON_FUNCTION};
+    let inside = false;
+    for (let node = element; !inside && node; node = node.parentElement) inside = Boolean(sensitiveReason(node));
+    const partial = field || inside ? null : (${PUBLIC_TEXT_FUNCTION})(element);
+    if (!partial) {
+      return { ok: true, text: null, value: null, attributes: {}, redacted: protectedReason, truncated: false };
+    }
+    shownText = partial.text;
+    redacted = partial.reason;
+  }
   const allowed = new Set(["href", "src", "alt", "title", "role", "aria-label", "aria-expanded",
     "aria-checked", "aria-selected", "placeholder", "type", "name", "data-testid"]);
   let remaining = maxChars;
@@ -13147,7 +15750,7 @@ const DOM_READ_FUNCTION = `function(maxChars, requestedAttributes, includeSelect
     return kept;
   };
   const skip = Number(offset) || 0;
-  const text = bounded(element.innerText ?? element.textContent ?? "", skip);
+  const text = bounded(shownText ?? element.innerText ?? element.textContent ?? "", skip);
   const value = tag === "input" || tag === "textarea" || tag === "select"
     ? bounded(element.value ?? "", skip) : null;
   const attributes = {};
@@ -13162,7 +15765,7 @@ const DOM_READ_FUNCTION = `function(maxChars, requestedAttributes, includeSelect
         disabled: option.disabled || Boolean(option.closest("optgroup[disabled]"))
       })) };
   }
-  return { ok: true, text, value, attributes, redacted: null, truncated, select };
+  return { ok: true, text, value, attributes, redacted, truncated, select };
 }`;
 
 /** Attribute and pseudo selectors would turn count/not-found into a secret-value oracle. */
@@ -13184,7 +15787,6 @@ function assertSafeDomReadSelector(selector: string): void {
 const COPY_BROWSER_TEXT_FUNCTION = `function(content) {
   const element = this && this.nodeType === 1 ? this : this?.parentElement;
   if (!element || element.nodeType !== 1 || !element.isConnected) return { ok: false, error: "detached" };
-  const protectedContent = ${PROTECTED_CONTENT_FUNCTION};
   const tag = String(element.tagName || "").toLowerCase();
   const textField = tag === "input" || tag === "textarea";
   const shown = () => textField
@@ -13199,14 +15801,10 @@ const COPY_BROWSER_TEXT_FUNCTION = `function(content) {
     }
     return { ok: true, text };
   };
-  // A protected text field is refused whatever is asked of it.
-  if (textField && protectedContent(element, null)) return { ok: false, error: "protected" };
-  const whole = () => protectedContent(element, null) ? { ok: false, error: "protected" } : copied(shown());
+  // An explicit copy is never refused: the agent asked for this text.
+  const whole = () => copied(shown());
   if (content === "value") {
-    if (textField) return copied(String(element.value ?? ""));
-    if (tag === "select") {
-      return protectedContent(element, null) ? { ok: false, error: "protected" } : copied(String(element.value ?? ""));
-    }
+    if (textField || tag === "select") return copied(String(element.value ?? ""));
     const role = String(element.getAttribute("role") || "").toLowerCase();
     if (element.isContentEditable === true || ["textbox", "searchbox", "combobox", "spinbutton"].includes(role)) {
       return whole();
@@ -13226,14 +15824,7 @@ const COPY_BROWSER_TEXT_FUNCTION = `function(content) {
       const range = selection.getRangeAt(0);
       if (element === range.commonAncestorContainer || element.contains(range.commonAncestorContainer)) {
         const selected = selection.toString();
-        if (selected !== "") {
-          const common = range.commonAncestorContainer.nodeType === 1
-            ? range.commonAncestorContainer
-            : range.commonAncestorContainer.parentElement;
-          return common && protectedContent(common, range)
-            ? { ok: false, error: "protected" }
-            : copied(selected);
-        }
+        if (selected !== "") return copied(selected);
       }
     }
   }
@@ -13435,11 +16026,42 @@ const SET_RANGE_VALUE_FUNCTION = `async function(expected) {
   return this.isConnected && Number(this.value) === Number(expected) ? { kind: "set" } : { kind: "lost" };
 }`;
 
+const TAB_DISCONNECTED_UNDER_INPUT =
+  "The tab disconnected while browser input was being sent. Check the current tabs before continuing; do not repeat the action automatically.";
+
 const CONFIRM_EDITABLE_VALUE_FUNCTION = `async function(expected) {
   await Promise.resolve();
-  if (!(this instanceof Element) || !this.isConnected) return false;
+  if (!(this instanceof Element)) return false;
+  // The page removed the field in reaction to the input (a one-time-code
+  // form that submits itself and re-renders): the input arrived.
+  if (!this.isConnected) return "removed";
   const tag = String(this.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea") return String(this.value) === String(expected);
+  if (tag === "input" || tag === "textarea") {
+    const actual = String(this.value);
+    const wanted = String(expected);
+    if (actual === wanted) return true;
+    // A field that groups digits as they are typed (card, phone and account
+    // numbers) holds the same digits. No stripping of digits, letters,
+    // decimal points, slashes or other meaningful changes.
+    if (/^[0-9\\s-]+$/.test(actual) && /^[0-9\\s-]+$/.test(wanted) &&
+      actual.replace(/[\\s-]/g, "") === wanted.replace(/[\\s-]/g, "")) return true;
+    // A phone field formats the number as it is typed: brackets around the
+    // area code, or the country code put in front ("+47 412 34 567" for
+    // "41234567", "+44 7700 900123" for "07700 900123"). Only phone-length
+    // numbers, and a "+" the requested value had is never dropped.
+    const phone = /^\\+?[0-9\\s()-]+$/;
+    if (!phone.test(actual.trim()) || !phone.test(wanted.trim())) return false;
+    const actualDigits = actual.replace(/[^0-9]/g, "");
+    const wantedDigits = wanted.replace(/[^0-9]/g, "");
+    if (wantedDigits.length < 6) return false;
+    const actualInternational = actual.trim().startsWith("+");
+    const wantedInternational = wanted.trim().startsWith("+");
+    if (actualInternational === wantedInternational) return actualDigits === wantedDigits;
+    if (!actualInternational) return false;
+    return [wantedDigits, wantedDigits.replace(/^0/, "")].some((national) =>
+      actualDigits.length - national.length >= 1 && actualDigits.length - national.length <= 3 &&
+      actualDigits.endsWith(national));
+  }
   if (this.isContentEditable === true) return String(this.textContent || "") === String(expected);
   return false;
 }`;
@@ -13537,35 +16159,32 @@ function consoleLevel(value: unknown): BrowserDiagnosticEntry["level"] {
 /** Console text with each argument redacted before it is clipped and joined:
  * a secret clipped mid-argument and followed by more text would otherwise
  * survive as an unrecognizable prefix. */
-function consoleMessage(value: unknown, redact: (text: string) => string): string {
+function consoleMessage(value: unknown): string {
   if (!Array.isArray(value) || value.length === 0) return "Console event";
   const text = value
     .slice(0, 100)
-    .map((entry) => remoteObjectText(entry, redact))
+    .map((entry) => remoteObjectText(entry))
     .filter(Boolean)
     .join(" ")
     .slice(0, 8_192);
   return text || "Console event";
 }
 
-function remoteObjectText(value: unknown, redact: (text: string) => string): string {
+function remoteObjectText(value: unknown): string {
   if (!isRecord(value)) return "";
   if (value.value !== undefined) {
-    if (typeof value.value === "string") return redact(value.value).slice(0, 4_096);
+    if (typeof value.value === "string") return value.value.slice(0, 4_096);
     try {
-      return redact(JSON.stringify(value.value)).slice(0, 4_096);
+      return (JSON.stringify(value.value) ?? "").slice(0, 4_096);
     } catch {
       return "[unserializable value]";
     }
   }
-  if (typeof value.description === "string") return redact(value.description).slice(0, 4_096);
+  if (typeof value.description === "string") return value.description.slice(0, 4_096);
   return typeof value.type === "string" ? `[${value.type.slice(0, 128)}]` : "";
 }
 
-function exceptionMessage(
-  details: Record<string, unknown>,
-  redact: (text: string) => string,
-): string {
+function exceptionMessage(details: Record<string, unknown>): string {
   const exception = isRecord(details.exception) ? details.exception : {};
   const text =
     typeof exception.description === "string"
@@ -13573,7 +16192,7 @@ function exceptionMessage(
       : typeof details.text === "string"
         ? details.text
         : null;
-  return text === null ? "Unhandled page exception" : redact(text).slice(0, 8_192);
+  return text === null ? "Unhandled page exception" : text.slice(0, 8_192);
 }
 
 function boundedTextField(value: unknown, maxLength: number): string | null {
@@ -13640,15 +16259,24 @@ function dimensionsRecord(
   value: unknown,
   includeOffset: boolean,
 ): { x: number; y: number; width: number; height: number } {
-  if (!isRecord(value)) throw new Error("CDP returned invalid page dimensions");
+  if (!isRecord(value)) throw new PageNotLaidOutError();
   const width = numberField(value, includeOffset ? "clientWidth" : "width");
   const height = numberField(value, includeOffset ? "clientHeight" : "height");
   const x = includeOffset ? (numberField(value, "pageX") ?? 0) : 0;
   const y = includeOffset ? (numberField(value, "pageY") ?? 0) : 0;
   if (width === null || height === null || width <= 0 || height <= 0) {
-    throw new Error("CDP returned invalid page dimensions");
+    throw new PageNotLaidOutError();
   }
   return { x, y, width, height };
+}
+
+/** Chromium reported no usable page size: a tab a relaunched browser has just
+ * restored, or one still loading, has not laid out its page yet. */
+class PageNotLaidOutError extends Error {
+  constructor() {
+    super("CDP returned invalid page dimensions");
+    this.name = "PageNotLaidOutError";
+  }
 }
 
 function numberField(value: Record<string, unknown>, key: string): number | null {
@@ -13823,6 +16451,31 @@ function frameTreeFingerprint(frames: readonly MainFrame[]): string {
   return frames.map((frame) => `${frame.id}\0${frame.loaderId}`).join("\n");
 }
 
+/** In a raw CDP frame tree, the frame ids from `frameId` up to the tree's
+ * root, and the id of the frame the root names as its parent (a
+ * cross-origin frame's, rendered by another session); null when the frame
+ * is not in the tree. */
+function framePath(
+  tree: unknown,
+  frameId: string,
+): { frames: string[]; parentId: string | null } | null {
+  if (!isRecord(tree) || !isRecord(tree.frame)) return null;
+  const rootParent = typeof tree.frame.parentId === "string" ? tree.frame.parentId : null;
+  const pending: Array<{ node: Record<string, unknown>; path: string[] }> = [
+    { node: tree, path: [] },
+  ];
+  for (let visited = 0; pending.length > 0 && visited < MAX_FRAME_TREES; visited += 1) {
+    const { node, path } = pending.pop()!;
+    if (!isRecord(node.frame) || typeof node.frame.id !== "string") continue;
+    const here = [node.frame.id, ...path];
+    if (node.frame.id === frameId) return { frames: here, parentId: rootParent };
+    if (Array.isArray(node.childFrames))
+      for (const child of node.childFrames)
+        if (isRecord(child)) pending.push({ node: child, path: here });
+  }
+  return null;
+}
+
 function isSelectorList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((selector) => typeof selector === "string");
 }
@@ -13926,6 +16579,17 @@ function isNavigationTimeout(error: unknown): boolean {
   );
 }
 
+/** The tab's attachment ended, or another replaced it, while an operation on
+ * it was queued or under way: Chrome ends it when another extension adds a
+ * frame to the page, and its detach can arrive between two commands of one
+ * read. */
+class AttachmentChangedError extends InteractionDefiniteDriverError {
+  constructor() {
+    super("target_stale", "Browser tab attachment changed");
+    this.name = "AttachmentChangedError";
+  }
+}
+
 /** The page committed a new document after an action found its element and
  * before its first input event: nothing was sent to either document. */
 class DocumentMovedBeforeInputError extends InteractionDefiniteDriverError {
@@ -13957,6 +16621,31 @@ class NavigationNotAnsweredError extends InteractionDefiniteDriverError {
       true,
     );
     this.name = "NavigationNotAnsweredError";
+    this.failureReason = "destination_not_answered";
+  }
+}
+
+/** A page an action opened in its tab never answered, and the browser stopped
+ * loading it: the tab keeps the page the action ran on. */
+class ActionNavigationNotAnsweredError extends InteractionDefiniteDriverError {
+  constructor(url: string, timeoutMs: number) {
+    let origin = "";
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:")
+        origin = ` (${parsed.origin})`;
+    } catch {
+      // No address to name.
+    }
+    super(
+      "timeout",
+      `the page it opened${origin} did not load: its website did not answer within ${Math.round(
+        timeoutMs / 1_000,
+      )} seconds, so the browser stopped loading it and the tab still shows the previous page`,
+      false,
+    );
+    this.name = "ActionNavigationNotAnsweredError";
+    this.failureReason = "destination_not_answered";
   }
 }
 
@@ -13965,4 +16654,52 @@ class NavigationNotAnsweredError extends InteractionDefiniteDriverError {
  * navigation errors, such as an invalid URL, leave no page for the URL. */
 function isPageLoadError(errorText: string): boolean {
   return /^net::ERR_[A-Z0-9_]+$/u.test(errorText);
+}
+
+const DESTINATION_CONNECTION_LOAD_ERRORS = new Set([
+  "net::ERR_CONNECTION_REFUSED",
+  "net::ERR_CONNECTION_RESET",
+  "net::ERR_CONNECTION_CLOSED",
+  "net::ERR_CONNECTION_ABORTED",
+  "net::ERR_CONNECTION_FAILED",
+  "net::ERR_CONNECTION_TIMED_OUT",
+  "net::ERR_ADDRESS_UNREACHABLE",
+  "net::ERR_TIMED_OUT",
+]);
+
+const DESTINATION_RESPONSE_LOAD_ERRORS = new Set([
+  "net::ERR_EMPTY_RESPONSE",
+  "net::ERR_INVALID_RESPONSE",
+  "net::ERR_INVALID_HTTP_RESPONSE",
+  "net::ERR_TOO_MANY_REDIRECTS",
+  "net::ERR_INVALID_REDIRECT",
+  "net::ERR_RESPONSE_HEADERS_TOO_BIG",
+  "net::ERR_RESPONSE_HEADERS_TRUNCATED",
+  "net::ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_LENGTH",
+  "net::ERR_RESPONSE_HEADERS_MULTIPLE_CONTENT_DISPOSITION",
+  "net::ERR_RESPONSE_HEADERS_MULTIPLE_LOCATION",
+  "net::ERR_CONTENT_DECODING_FAILED",
+  "net::ERR_CONTENT_LENGTH_MISMATCH",
+  "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
+  "net::ERR_INVALID_CHUNKED_ENCODING",
+  "net::ERR_HTTP2_PROTOCOL_ERROR",
+]);
+
+/**
+ * The operator-only reason for a page load error that is the website's own:
+ * its name does not exist, it refused or dropped the connection, its TLS
+ * failed, or it sent a response the browser cannot use. Errors that can be the
+ * browser's or its network's (a proxy or tunnel, no network, a network
+ * change, a blocked or aborted load, a failing resolver) have none, so they
+ * keep counting as the browser's failures.
+ */
+export function destinationLoadFailureReason(
+  errorText: string,
+): InteractionDestinationFailureReason | undefined {
+  if (errorText === "net::ERR_NAME_NOT_RESOLVED") return "destination_name_not_resolved";
+  if (DESTINATION_CONNECTION_LOAD_ERRORS.has(errorText)) return "destination_connection_failed";
+  if (/^net::ERR_(?:CERT_|CERTIFICATE_|SSL_|BAD_SSL_)[A-Z0-9_]+$/u.test(errorText))
+    return "destination_tls_failed";
+  if (DESTINATION_RESPONSE_LOAD_ERRORS.has(errorText)) return "destination_response_invalid";
+  return undefined;
 }

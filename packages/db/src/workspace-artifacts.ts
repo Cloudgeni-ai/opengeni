@@ -1,5 +1,8 @@
 import {
   WorkspaceArtifactRequestedTools,
+  type McpConnectionAccountBinding,
+  type AppServerManifest,
+  type SiteAssetManifest,
   type ToolGatewayIdentity,
   type WorkspaceArtifact,
   type WorkspaceArtifactDetailResponse,
@@ -14,7 +17,9 @@ import type { Database } from "./database";
 import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
+import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
 import { sameSitePublicationRequest, sitePublicationRequest } from "./site-publication-request";
+import { notifyAppBadgesChanged } from "./session-list-notifications";
 
 type ArtifactRow = typeof schema.workspaceArtifacts.$inferSelect;
 
@@ -98,7 +103,7 @@ export async function getWorkspaceSiteSessionOrigin(
         ),
       )
       .limit(1);
-    if (!origin) throw new WorkspaceArtifactNotFoundError("Site origin not found");
+    if (!origin) throw new WorkspaceArtifactNotFoundError("App origin not found");
     return origin;
   });
 }
@@ -156,7 +161,7 @@ async function retainArtifactUpload(tx: Database, input: PublishMetadata) {
       ),
     )
     .returning();
-  if (!row) throw new WorkspaceArtifactOperationError("Site upload expired or unavailable");
+  if (!row) throw new WorkspaceArtifactOperationError("App upload expired or unavailable");
 }
 
 /** Claim expired uploads before deleting blobs; publication takes the same row lock. */
@@ -183,7 +188,9 @@ type ArtifactMutationToolName =
   | "artifacts_publish"
   | "artifacts_rollback"
   | "artifacts_archive"
-  | "artifacts_restore";
+  | "artifacts_restore"
+  | "app_install"
+  | "app_upgrade";
 
 export class WorkspaceArtifactNotFoundError extends Error {
   readonly name = "WorkspaceArtifactNotFoundError";
@@ -215,7 +222,15 @@ export async function recordSiteOpened(
         ),
       )
       .limit(1);
-    if (!site) throw new WorkspaceArtifactNotFoundError("Site not found");
+    if (!site) throw new WorkspaceArtifactNotFoundError("App not found");
+    // Wait for a write to this app in flight (it holds the usage row for
+    // update) and stamp the open after it, so the open never acknowledges a
+    // change before it commits, and any later change is newer than the open.
+    await scoped.execute(
+      sql`select 1 from site_data_usage
+        where workspace_id = ${input.workspaceId} and site_id = ${input.siteId}
+        for share`,
+    );
     const [row] = await scoped
       .insert(schema.siteOpens)
       .values({
@@ -223,10 +238,11 @@ export async function recordSiteOpened(
         workspaceId: input.workspaceId,
         subjectId: input.subjectId,
         siteId: input.siteId,
+        openedAt: sql`clock_timestamp()`,
       })
       .onConflictDoUpdate({
         target: [schema.siteOpens.workspaceId, schema.siteOpens.subjectId, schema.siteOpens.siteId],
-        set: { openedAt: sql`greatest(${schema.siteOpens.openedAt}, now())` },
+        set: { openedAt: sql`greatest(${schema.siteOpens.openedAt}, clock_timestamp())` },
       })
       .returning({ openedAt: schema.siteOpens.openedAt });
     // Opening a Site again brings an archived Site row back to the sidebar.
@@ -241,6 +257,12 @@ export async function recordSiteOpened(
           sql`${schema.siteSidebarStates.archivedAt} is not null`,
         ),
       );
+    // The person's other devices clear the app's badge dot.
+    await notifyAppBadgesChanged(scoped, {
+      workspaceId: input.workspaceId,
+      siteId: input.siteId,
+      subjectId: input.subjectId,
+    });
     return { openedAt: row!.openedAt.toISOString() };
   });
 }
@@ -252,15 +274,17 @@ export type SiteSidebarState = {
   pinnedAt: string | null;
   archived: boolean;
   archivedAt: string | null;
+  /** This person muted the app's sidebar badge. */
+  badgeMuted: boolean;
 };
 
 /**
- * Pins or archives a Site row in one person's sidebar. Personal like session
- * pins: it never changes the Site, its publication or its audience, and only
- * a Site this viewer can see is recorded. Archiving hides the row (and the
- * conversations listed under it) until it is restored or the Site is opened
- * again; a pin survives archive and returns with the row. Repeating a state
- * keeps its original time.
+ * Pins, archives or mutes the badge of a Site row in one person's sidebar.
+ * Personal like session pins: it never changes the Site, its publication or
+ * its audience, and only a Site this viewer can see is recorded. Archiving
+ * hides the row (and the conversations listed under it) until it is restored
+ * or the Site is opened again; a pin survives archive and returns with the
+ * row. Repeating a state keeps its original time.
  */
 export async function setSiteSidebarState(
   db: Database,
@@ -271,6 +295,7 @@ export async function setSiteSidebarState(
     siteId: string;
     pinned?: boolean | undefined;
     archived?: boolean | undefined;
+    badgeMuted?: boolean | undefined;
   },
 ): Promise<SiteSidebarState> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (scoped) => {
@@ -285,8 +310,11 @@ export async function setSiteSidebarState(
         ),
       )
       .limit(1);
-    if (!site) throw new WorkspaceArtifactNotFoundError("Site not found");
-    const stamp = (next: boolean | undefined, column: "pinned_at" | "archived_at") =>
+    if (!site) throw new WorkspaceArtifactNotFoundError("App not found");
+    const stamp = (
+      next: boolean | undefined,
+      column: "pinned_at" | "archived_at" | "badge_muted_at",
+    ) =>
       next === undefined
         ? sql.raw(`site_sidebar_states.${column}`)
         : next
@@ -301,6 +329,7 @@ export async function setSiteSidebarState(
         siteId: input.siteId,
         pinnedAt: input.pinned ? sql`now()` : null,
         archivedAt: input.archived ? sql`now()` : null,
+        badgeMutedAt: input.badgeMuted ? sql`now()` : null,
       })
       .onConflictDoUpdate({
         target: [
@@ -311,12 +340,20 @@ export async function setSiteSidebarState(
         set: {
           pinnedAt: stamp(input.pinned, "pinned_at"),
           archivedAt: stamp(input.archived, "archived_at"),
+          badgeMutedAt: stamp(input.badgeMuted, "badge_muted_at"),
           updatedAt: sql`now()`,
         },
       })
       .returning({
         pinnedAt: schema.siteSidebarStates.pinnedAt,
         archivedAt: schema.siteSidebarStates.archivedAt,
+        badgeMutedAt: schema.siteSidebarStates.badgeMutedAt,
+      });
+    if (input.badgeMuted !== undefined)
+      await notifyAppBadgesChanged(scoped, {
+        workspaceId: input.workspaceId,
+        siteId: input.siteId,
+        subjectId: input.subjectId,
       });
     return {
       siteId: input.siteId,
@@ -324,6 +361,7 @@ export async function setSiteSidebarState(
       pinnedAt: row!.pinnedAt?.toISOString() ?? null,
       archived: row!.archivedAt !== null,
       archivedAt: row!.archivedAt?.toISOString() ?? null,
+      badgeMuted: row!.badgeMutedAt !== null,
     };
   });
 }
@@ -633,6 +671,7 @@ export async function getWorkspaceArtifactContentRef(
   version: WorkspaceArtifactVersion;
   contentKey: string;
   sourceKey: string | null;
+  assetManifest: SiteAssetManifest | null;
 }> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const artifact = await artifactRow(scopedDb, workspaceId, artifactId, viewer);
@@ -657,7 +696,35 @@ export async function getWorkspaceArtifactContentRef(
       version: versionFromRow(version),
       contentKey: version.contentKey,
       sourceKey: version.sourceKey,
+      assetManifest: version.assetManifest ?? null,
     };
+  });
+}
+
+/**
+ * The asset manifest of one version, for the console's asset route. That
+ * route has no signed-in caller (app frames send no credentials): the
+ * version's unguessable token in the URL is the capability, checked by the
+ * caller against this manifest. Null for an unknown version or a
+ * single-file app.
+ */
+export async function getSiteVersionAssetManifest(
+  db: Database,
+  workspaceId: string,
+  versionId: string,
+): Promise<SiteAssetManifest | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ assetManifest: schema.workspaceArtifactVersions.assetManifest })
+      .from(schema.workspaceArtifactVersions)
+      .where(
+        and(
+          eq(schema.workspaceArtifactVersions.workspaceId, workspaceId),
+          eq(schema.workspaceArtifactVersions.id, versionId),
+        ),
+      )
+      .limit(1);
+    return row?.assetManifest ?? null;
   });
 }
 
@@ -672,6 +739,15 @@ type PublishMetadata = {
   sourceSha256: string | null;
   sourceSizeBytes: number | null;
   requestedTools?: ToolGatewayIdentity[];
+  /** Asset files of a multi-file build; omitted or null for a single-file app. */
+  assetManifest?: SiteAssetManifest | null;
+  /**
+   * App server code (docs/app-server-code.md): a new version's code, null to
+   * remove it, or omitted to keep the current version's code (publish).
+   */
+  serverManifest?: AppServerManifest | null;
+  /** `requestedTools` as the caller declared them, before the server paired connector identities. */
+  declaredRequestedTools?: ToolGatewayIdentity[];
   operationKey: string;
   actorSubjectId: string;
   sourceSessionId: string | null;
@@ -792,12 +868,12 @@ async function assertAttemptAuthority(
         )
       FOR NO KEY UPDATE OF session
     ), locked_turn AS MATERIALIZED (
+      -- The exact live attempt and the session's selected tool and permission
+      -- are the authority. A run without a person (an owner-less scheduled
+      -- task) writes the workspace's artifacts like any other run; the
+      -- audience layer gives it no Only me owner.
       SELECT turn.id, turn.account_id, turn.workspace_id, turn.session_id,
-        turn.active_attempt_id, turn.execution_generation,
-        coalesce(
-          turn.initiating_human_subject_id,
-          case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end
-        ) as initiating_human_subject_id
+        turn.active_attempt_id, turn.execution_generation
       FROM session_turns turn
       JOIN locked_session session
         ON session.id = turn.session_id
@@ -807,10 +883,6 @@ async function assertAttemptAuthority(
         AND turn.active_attempt_id = ${input.sourceAttemptId}::uuid
         AND turn.execution_generation = ${input.sourceExecutionGeneration}
         AND turn.status IN ('running', 'requires_action', 'recovering', 'waiting_capacity')
-        AND length(btrim(coalesce(
-          turn.initiating_human_subject_id,
-          case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end
-        ))) BETWEEN 1 AND 1024
       FOR UPDATE OF turn
     ), locked_attempt AS MATERIALIZED (
       SELECT attempt.id, attempt.account_id, attempt.workspace_id,
@@ -844,20 +916,54 @@ async function assertAttemptAuthority(
   }
 }
 
+type AttemptToolCatalogScope = Pick<
+  PublishMetadata,
+  | "accountId"
+  | "workspaceId"
+  | "sourceSessionId"
+  | "sourceTurnId"
+  | "sourceAttemptId"
+  | "sourceExecutionGeneration"
+>;
+
 async function assertArtifactRequestedToolsInAttemptCatalog(
   scopedDb: any,
-  input: Pick<
-    PublishMetadata,
-    | "accountId"
-    | "workspaceId"
-    | "sourceSessionId"
-    | "sourceTurnId"
-    | "sourceAttemptId"
-    | "sourceExecutionGeneration"
-  >,
+  input: AttemptToolCatalogScope,
   requestedTools: readonly ToolGatewayIdentity[],
 ): Promise<void> {
-  if (input.sourceAttemptId === null || requestedTools.length === 0) return;
+  const missing = await requestedToolsMissingFromAttemptCatalog(scopedDb, input, requestedTools);
+  if (missing.length > 0)
+    throw new WorkspaceArtifactOperationError(
+      "Artifact requested tools must be present in the exact attempt tool catalog",
+    );
+}
+
+/**
+ * The requested tools an agent attempt may not declare: neither in its exact
+ * tool catalog nor a connector identity paired with one of its own account
+ * routes. Empty for a caller that is not an attempt. Throws when the
+ * attempt's catalog can't be read.
+ */
+export async function artifactRequestedToolsMissingFromAttemptCatalog(
+  db: Database,
+  input: AttemptToolCatalogScope,
+  requestedTools: readonly ToolGatewayIdentity[],
+): Promise<ToolGatewayIdentity[]> {
+  if (input.sourceAttemptId === null || requestedTools.length === 0) return [];
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await requestedToolsMissingFromAttemptCatalog(scopedDb, input, requestedTools),
+  );
+}
+
+async function requestedToolsMissingFromAttemptCatalog(
+  scopedDb: any,
+  input: AttemptToolCatalogScope,
+  requestedTools: readonly ToolGatewayIdentity[],
+): Promise<ToolGatewayIdentity[]> {
+  if (input.sourceAttemptId === null || requestedTools.length === 0) return [];
   if (
     input.sourceSessionId === null ||
     input.sourceTurnId === null ||
@@ -893,11 +999,35 @@ async function assertArtifactRequestedToolsInAttemptCatalog(
       "Artifact requested tool authority is unavailable for the exact attempt",
     );
   }
-  if (requestedTools.some((identity) => !allowed.has(toolIdentityKey(identity)))) {
-    throw new WorkspaceArtifactOperationError(
-      "Artifact requested tools must be present in the exact attempt tool catalog",
-    );
+  const missing = requestedTools.filter((identity) => !allowed.has(toolIdentityKey(identity)));
+  if (missing.length === 0) return [];
+  // A connector identity paired with one of the attempt's own account routes
+  // (`account-<hash>`, which is all an agent sees) is the same tool: the
+  // turn's frozen account bindings name the connector behind each route.
+  const [turn] = await scopedDb
+    .select({ bindings: schema.sessionTurns.mcpAccountBindings })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, input.workspaceId),
+        eq(schema.sessionTurns.sessionId, input.sourceSessionId),
+        eq(schema.sessionTurns.id, input.sourceTurnId),
+      ),
+    )
+    .limit(1);
+  let bindings: McpConnectionAccountBinding[];
+  try {
+    bindings = parseAcceptedMcpAccountBindings(turn?.bindings) ?? [];
+  } catch {
+    bindings = [];
   }
+  const paired = (identity: ToolGatewayIdentity) =>
+    bindings.some(
+      (binding) =>
+        binding.canonicalServerId === identity.serverId &&
+        allowed.has(toolIdentityKey({ serverId: binding.serverId, toolName: identity.toolName })),
+    );
+  return missing.filter((identity) => !paired(identity));
 }
 
 function toolIdentityKey(identity: ToolGatewayIdentity): string {
@@ -1159,6 +1289,8 @@ export async function createWorkspaceArtifact(
               sourceSha256: input.sourceSha256,
               sourceSizeBytes: input.sourceSizeBytes,
               requestedTools: input.requestedTools ?? [],
+              assetManifest: input.assetManifest ?? null,
+              serverManifest: input.serverManifest ?? null,
               operationKey: input.operationKey,
               sourceSessionId: input.sourceSessionId,
               sourceTurnId: input.sourceTurnId,
@@ -1318,6 +1450,10 @@ export async function duplicateWorkspaceArtifact(
             sourceSha256: source.sourceSha256,
             sourceSizeBytes: source.sourceSizeBytes,
             requestedTools,
+            // The copy serves the same immutable files under its own version.
+            assetManifest: source.assetManifest,
+            // And the same server code (its files are content-addressed per workspace).
+            serverManifest: source.serverManifest,
             operationKey: input.operationKey,
             sourceSessionId: input.sourceSessionId,
             sourceTurnId: input.sourceTurnId,
@@ -1439,6 +1575,12 @@ export async function publishWorkspaceArtifactVersion(
               sourceSha256: input.sourceSha256,
               sourceSizeBytes: input.sourceSizeBytes,
               requestedTools: input.requestedTools ?? current.requestedTools,
+              assetManifest: input.assetManifest ?? null,
+              // Server code carries over unless this publish brings its own (or removes it).
+              serverManifest:
+                input.serverManifest === undefined
+                  ? (current.serverManifest ?? null)
+                  : input.serverManifest,
               operationKey: input.operationKey,
               sourceSessionId: input.sourceSessionId,
               sourceTurnId: input.sourceTurnId,
@@ -1722,7 +1864,7 @@ export async function updateWorkspaceArtifactVisibility(
     if (!artifact) throw new WorkspaceArtifactNotFoundError("Artifact not found");
     if (input.viewer.subjectId === null || artifact.ownerSubjectId !== input.viewer.subjectId)
       throw new WorkspaceArtifactOwnerRequiredError(
-        "Only the person who owns this Site can change who can see it",
+        "Only the person who owns this app can change who can see it",
       );
     const [updated] =
       artifact.visibility === input.visibility

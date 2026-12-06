@@ -37,6 +37,18 @@ import {
 // Namespace access for the owner-routine lists, which other open PRs import
 // by name in the list above: a merge must not duplicate an imported binding.
 import * as runtimePosture from "../src/runtime-posture";
+import {
+  postureBeforeMigration,
+  privateRoutinesCreatedAfter,
+  targetRoutinesCreatedAfter,
+  privateTablesCreatedAfter,
+  publicTablesCreatedAfter,
+} from "./predecessor-runtime-posture";
+import {
+  migrationTableCount,
+  migrationTableTotal,
+  type RuntimePostureTableClass,
+} from "./runtime-posture-migrations";
 
 /** Write-allowed probes pin a fixed search path without the target schema. */
 const FIXED_SEARCH_PATH_PRIVATE_ROUTINES: ReadonlySet<string> = new Set([
@@ -107,32 +119,25 @@ function mcpOperationAuthorityTables(includeWorkspaceMembership = false): Runtim
 }
 
 function googleDriveAuthorityTables(): RuntimeTablePosture[] {
-  return [
-    "connections",
-    "files",
-    "google_drive_object_acl_evidence",
-    "google_drive_object_acl_principals",
-    "knowledge_document_versions",
-    "knowledge_providers",
-    "knowledge_source_sync_index_obligations",
-    "knowledge_source_sync_states",
-  ].map((name) => ({
-    name,
-    owner: "opengeni_migrator",
-    rlsEnabled: false,
-    rlsForced: false,
-    rlsActive: false,
-    policyCount: 0,
-    artifactOutboxDispatcherPolicy: false,
-    artifactMaterializerPolicy: false,
-    select: false,
-    insert: false,
-    update: false,
-    delete: false,
-    truncate: false,
-    references: false,
-    trigger: false,
-  }));
+  return ["connections", "files", "knowledge_document_versions", "knowledge_providers"].map(
+    (name) => ({
+      name,
+      owner: "opengeni_migrator",
+      rlsEnabled: false,
+      rlsForced: false,
+      rlsActive: false,
+      policyCount: 0,
+      artifactOutboxDispatcherPolicy: false,
+      artifactMaterializerPolicy: false,
+      select: false,
+      insert: false,
+      update: false,
+      delete: false,
+      truncate: false,
+      references: false,
+      trigger: false,
+    }),
+  );
 }
 
 function canonicalHumanIdentityAuthorityTables(): RuntimeTablePosture[] {
@@ -362,6 +367,27 @@ function organizationPrivateSessionAuthorityTables(): RuntimeTablePosture[] {
   }));
 }
 
+/** Tables the turn hold summary (0988, 1485) reads as their owner. */
+function turnHoldSummaryTables(): RuntimeTablePosture[] {
+  return ["session_goals", "subscription_capacity_waiters"].map((name) => ({
+    name,
+    owner: "opengeni_migrator",
+    rlsEnabled: false,
+    rlsForced: false,
+    rlsActive: false,
+    policyCount: 0,
+    artifactOutboxDispatcherPolicy: false,
+    artifactMaterializerPolicy: false,
+    select: false,
+    insert: false,
+    update: false,
+    delete: false,
+    truncate: false,
+    references: false,
+    trigger: false,
+  }));
+}
+
 function xaiAuthorityTables(): RuntimeTablePosture[] {
   return ["workspace_memberships", "xai_subscription_credentials"].map((name) => ({
     name,
@@ -450,6 +476,7 @@ function safePosture(): RuntimeDatabasePosture {
       ...organizationMembershipLifecycleAuthorityTables(),
       ...organizationPrivateSessionAuthorityTables(),
       ...xaiAuthorityTables(),
+      ...turnHoldSummaryTables(),
       ...[
         "usage_allowance_attribution_receipts",
         "workspace_usage_allowances",
@@ -582,21 +609,54 @@ function safePosture(): RuntimeDatabasePosture {
       },
       {
         // 0988 reads only session tables present in every current posture;
-        // its runtime grant stays deferred for previous-release compatibility.
+        // 0988 withheld its runtime grant and 1274 granted it.
         name: "summarize_queued_turns_by_hold()",
         owner: "opengeni_migrator",
-        execute: false,
+        execute: true,
         publicExecute: false,
         securityDefiner: true,
         triggerCallable: false,
         hasDependents: false,
         configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
       },
-      // 1103: created without runtime EXECUTE until its follow-up release.
+      // 1103 created it without runtime EXECUTE; 1149 granted it.
       {
         name: "grant_subscription_account_administrator(jsonb)",
         owner: "opengeni_migrator",
-        execute: false,
+        execute: true,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, pg_temp"],
+      },
+      // 1343 activates the read-only identity lookup introduced by 1172.
+      {
+        name: "read_external_identity_v1(uuid, text, text)",
+        owner: "opengeni_migrator",
+        execute: true,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, pg_temp"],
+      },
+      // 1482 and 1487 read only connections, present in every current posture;
+      // 1499 grants them to the runtime.
+      {
+        name: "nango_connections_in_use_v1(text[])",
+        owner: "opengeni_migrator",
+        execute: true,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, pg_temp"],
+      },
+      {
+        name: "nango_live_connection_owners_v1(text, text, text, integer)",
+        owner: "opengeni_migrator",
+        execute: true,
         publicExecute: false,
         securityDefiner: true,
         triggerCallable: false,
@@ -900,6 +960,199 @@ describe("runtime database posture evaluator", () => {
     expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
       "database is missing the 0689 Codex subscription-core cutover receipt; run the drained migration first",
     );
+  });
+
+  test("removed-feature tables may be absent, without making live tables optional", () => {
+    const posture = safePosture();
+    const retiring = Object.values(runtimePosture.RETIRING_FEATURE_TABLES).flat();
+    const missing = evaluateRuntimeDatabasePosture(posture, {
+      ...options,
+      protectedTables: [...options.protectedTables!, ...retiring, "still_used"],
+      tablePrivileges: {
+        ...options.tablePrivileges,
+        ...Object.fromEntries(retiring.map((name) => [name, ["SELECT"] as const])),
+        still_used: ["SELECT"],
+      },
+      protectedNoDirectDmlTables: [],
+    });
+    expect(missing.filter((violation) => violation.includes("tables are missing"))).toEqual([
+      "runtime privilege tables are missing: still_used",
+      "protected tables are missing: still_used",
+    ]);
+  });
+
+  test("a predecessor check excuses only absent tables that later migrations create", () => {
+    const posture = safePosture();
+    const present = posture.tables[0]!;
+    const contract = {
+      ...options,
+      protectedTables: [...options.protectedTables!, "created_later", "still_used"],
+      tablePrivileges: {
+        ...options.tablePrivileges,
+        created_later: ["SELECT"] as const,
+        still_used: ["SELECT"] as const,
+      },
+      protectedNoDirectDmlTables: [],
+      tablesCreatedByLaterMigrations: ["created_later", present.name],
+    };
+    const missing = evaluateRuntimeDatabasePosture(posture, contract);
+    expect(missing.filter((violation) => violation.includes("tables are missing"))).toEqual([
+      "runtime privilege tables are missing: still_used",
+      "protected tables are missing: still_used",
+    ]);
+    // A named table that is present is still held to the full contract.
+    Object.assign(present, { owner: "opengeni_app", rlsForced: false });
+    const violations = evaluateRuntimeDatabasePosture(posture, contract);
+    expect(violations).toContain(`runtime role owns table ${present.name}`);
+    expect(violations).toContain(`table ${present.name} does not FORCE RLS`);
+  });
+
+  test("predecessor table lists come from the tables later migration files create", () => {
+    const holds = "1295_model_call_credit_holds.sql";
+    const before = publicTablesCreatedAfter(holds, true);
+    expect(before).toContain("model_call_credit_holds");
+    expect(publicTablesCreatedAfter(holds, false)).not.toContain("model_call_credit_holds");
+    // Tables that existed before the boundary, and private-schema tables, are never excused.
+    expect(publicTablesCreatedAfter("0977_baseline_04.sql", true)).toContain("workspaces");
+    expect(before).not.toContain("workspaces");
+    expect(before).not.toContain("tenant_rows");
+    expect(before.every((name) => !name.includes("."))).toBe(true);
+    const automation = "1273_drop_retired_automation_and_pr_review.sql";
+    expect(postureBeforeMigration(automation)).toEqual({
+      rlsStrategy: "force",
+      tablesCreatedByLaterMigrations: [
+        ...publicTablesCreatedAfter(automation, true),
+        ...privateTablesCreatedAfter(automation, true),
+      ],
+      routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(automation, true),
+      targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(automation, true),
+    });
+    // Private tables a later file creates are named with their schema.
+    const grants = "1800_maintenance_claim_grants.sql";
+    expect(privateTablesCreatedAfter(grants, true)).toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(grants, false)).not.toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(automation, true)).not.toContain(
+      "opengeni_private.maintenance_claim_capabilities",
+    );
+    // Owner-internal target-schema helpers a later file creates are excused too.
+    const nango = "1406_nango_integrations.sql";
+    expect(targetRoutinesCreatedAfter(nango, true)).toContain("set_integration_backend");
+    expect(targetRoutinesCreatedAfter(nango, false)).not.toContain("set_integration_backend");
+    expect(targetRoutinesCreatedAfter(automation, true)).not.toContain(
+      "set_credit_promotion_policy",
+    );
+    expect(targetRoutinesCreatedAfter(automation, true)).not.toContain("opengeni_private");
+    expect(() => postureBeforeMigration("9999_missing.sql")).toThrow("unknown migration");
+  });
+
+  test("a predecessor database may lack an owner-internal helper a later file creates", () => {
+    const posture = safePosture();
+    posture.targetRoutines = posture.targetRoutines.filter(
+      (routine) => !routine.name.startsWith("set_integration_backend("),
+    );
+    const missing =
+      "owner-internal target-schema helper set_integration_backend(text, text, text, boolean, jsonb, text, text) is missing or ambiguous";
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(missing);
+    expect(
+      evaluateRuntimeDatabasePosture(posture, {
+        ...options,
+        targetRoutinesCreatedByLaterMigrations: ["set_integration_backend"],
+      }),
+    ).not.toContain(missing);
+  });
+
+  test("predecessor definer lists come from the private functions later migration files create", () => {
+    const ringEnd = "1344_agent_call_ring_end.sql";
+    expect(privateRoutinesCreatedAfter(ringEnd, true)).toContain("end_agent_call_rings_v1");
+    expect(privateRoutinesCreatedAfter(ringEnd, false)).not.toContain("end_agent_call_rings_v1");
+    // A function an earlier file created is never excused, even if a later file replaces it.
+    expect(privateRoutinesCreatedAfter(ringEnd, true)).not.toContain("ring_agent_call_v1");
+  });
+
+  test("retiring tables retain their exact privileges, ownership and RLS while present", () => {
+    for (const name of Object.values(runtimePosture.RETIRING_FEATURE_TABLES).flat()) {
+      const posture = safePosture();
+      posture.tables = posture.tables.filter((table) => table.name !== name);
+      const table = {
+        ...posture.tables[0]!,
+        name,
+        select: true,
+        insert: false,
+        update: false,
+        delete: false,
+      };
+      posture.tables.push(table);
+      const retiringOptions = {
+        ...options,
+        protectedTables: [...options.protectedTables!, name],
+        tablePrivileges: { ...options.tablePrivileges, [name]: ["SELECT"] as const },
+      };
+      expect(
+        evaluateRuntimeDatabasePosture(posture, retiringOptions).filter((v) => v.includes(name)),
+      ).toEqual([]);
+      Object.assign(table, { owner: "opengeni_app", rlsForced: false, update: true });
+      const violations = evaluateRuntimeDatabasePosture(posture, retiringOptions);
+      expect(violations).toContain(`runtime role owns table ${name}`);
+      expect(violations).toContain(`table ${name} does not FORCE RLS`);
+      expect(violations).toContain(`table ${name} grants excess runtime privileges: UPDATE`);
+    }
+  });
+
+  test("retired receipts may disappear only after all of their feature tables", () => {
+    const posture = safePosture();
+    posture.retiringFeatureTablesPresent = { subscription: false, variableSets: false };
+    const retiring = new Set<string>(Object.values(runtimePosture.RETIRING_FEATURE_TABLES).flat());
+    posture.tables = posture.tables.filter((table) => !retiring.has(table.name));
+    posture.subscriptionCodexCutoverActivationPresent = false;
+    posture.subscriptionProviderCutoverReceipts = [];
+    posture.sessionVariableSetAttachmentsCutoverPresent = false;
+    const receipts = () =>
+      evaluateRuntimeDatabasePosture(posture, options).filter(
+        (v) =>
+          v.includes("cutover receipt") || v.includes("Variable Set attachment runtime receipt"),
+      );
+    expect(receipts()).toEqual([]);
+    // Inconsistent metadata cannot hide even one remaining legacy table.
+    posture.tables.push({ ...posture.tables[0]!, name: "xai_subscription_credentials" });
+    expect(receipts()).toContain(
+      "database is missing the xai subscription-core cutover receipt (0747_subscription_core_xai_cutover.sql); apply the pending migrations first",
+    );
+    posture.tables.push({ ...posture.tables[0]!, name: "workspace_variable_sets" });
+    expect(receipts()).toContain(
+      "database is missing the 0352 session Variable Set attachment runtime receipt",
+    );
+    // Inspectors without the new catalog witness still fail closed.
+    delete posture.retiringFeatureTablesPresent;
+    expect(receipts()).toContain(
+      "database is missing the 0689 Codex subscription-core cutover receipt; run the drained migration first",
+    );
+  });
+
+  test("old Codex source entry points may disappear only after every subscription table", () => {
+    const posture = safePosture();
+    const signatures = [
+      "resolve_workspace_codex_subscription_source(uuid, uuid)",
+      "capture_legacy_codex_turn_sources(uuid, uuid)",
+    ];
+    posture.targetRoutines = posture.targetRoutines.filter(
+      (routine) => !signatures.includes(routine.name),
+    );
+    const missing = () =>
+      evaluateRuntimeDatabasePosture(posture, {
+        ...options,
+        targetSchemaCapabilityRoutines: signatures,
+      }).filter((violation) => signatures.some((signature) => violation.includes(signature)));
+    expect(missing()).toHaveLength(2);
+    const retired = new Set<string>(runtimePosture.RETIRING_FEATURE_TABLES.subscription);
+    posture.tables = posture.tables.filter((table) => !retired.has(table.name));
+    posture.retiringFeatureTablesPresent = { subscription: false, variableSets: true };
+    expect(missing()).toEqual([]);
+    posture.tables.push({ ...posture.tables[0]!, name: "codex_turn_source_bindings" });
+    expect(missing()).toHaveLength(2);
   });
 
   test("a provider's legacy tables are read-only once its receipt exists", () => {
@@ -1572,15 +1825,15 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 339],
+            [FORCE_RLS_TABLES, 340],
             [NON_RLS_RUNTIME_TABLES, 19],
-            [RUNTIME_FULL_DML_TABLES, 179],
+            [RUNTIME_FULL_DML_TABLES, 180],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
             [RUNTIME_READ_INSERT_TABLES, 47],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 286],
+            [RUNTIME_DML_TABLES, 287],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -1593,6 +1846,22 @@ describe("runtime database posture evaluator", () => {
             [PROTECTED_NO_DIRECT_DML_TABLES, 30],
             [RUNTIME_DML_TABLES, 205],
           ] as const);
+      const tableClasses = new Map<readonly string[], RuntimePostureTableClass>([
+        [FORCE_RLS_TABLES, "forceRls"],
+        [NON_RLS_RUNTIME_TABLES, "nonRls"],
+        [RUNTIME_FULL_DML_TABLES, "fullDml"],
+        [RUNTIME_READ_ONLY_TABLES, "readOnly"],
+        [readUpdateTables, "readUpdate"],
+        [RUNTIME_READ_INSERT_TABLES, "readInsert"],
+        [RUNTIME_READ_INSERT_UPDATE_TABLES, "readInsertUpdate"],
+        [PROTECTED_NO_DIRECT_DML_TABLES, "protectedNoDml"],
+        [RUNTIME_DML_TABLES, "dml"],
+      ]);
+      const tableClass = (tables: readonly string[]): RuntimePostureTableClass => {
+        const name = tableClasses.get(tables);
+        if (!name) throw new Error("unclassified table list");
+        return name;
+      };
       for (const [tables, length] of contracts) {
         // Nine additive embedding tables: three full-DML, four append-only,
         // one link lifecycle journal and one protected identity table.
@@ -1611,6 +1880,15 @@ describe("runtime database posture evaluator", () => {
                       ? 8
                       : 0;
         const expectedLength =
+          // 1430 drops the seven retired Knowledge sync tables: five with full
+          // runtime DML and two append-only ACL evidence tables.
+          -(tables === FORCE_RLS_TABLES || tables === RUNTIME_DML_TABLES
+            ? 7
+            : tables === RUNTIME_FULL_DML_TABLES
+              ? 5
+              : tables === RUNTIME_READ_INSERT_TABLES
+                ? 2
+                : 0) +
           // 1106 adds the workspace-isolated external member revocation
           // markers: runtime read, insert and update, no delete.
           (tables === FORCE_RLS_TABLES ||
@@ -1847,6 +2125,12 @@ describe("runtime database posture evaluator", () => {
           tables === RUNTIME_DML_TABLES
             ? 1
             : 0) +
+          // 1131 hourly live transcript time per person: full DML and FORCE RLS.
+          (tables === FORCE_RLS_TABLES ||
+          tables === RUNTIME_FULL_DML_TABLES ||
+          tables === RUNTIME_DML_TABLES
+            ? 1
+            : 0) +
           // 0909 session message search texts: read and insert, FORCE RLS; an
           // invoker-rights trigger mirrors message events into them.
           (tables === FORCE_RLS_TABLES ||
@@ -1926,17 +2210,13 @@ describe("runtime database posture evaluator", () => {
           // 1032 Knowledge collection activity: FORCE RLS, reached only
           // through the Knowledge owner's routines; no runtime DML.
           (tables === FORCE_RLS_TABLES || tables === PROTECTED_NO_DIRECT_DML_TABLES ? 2 : 0) +
-          // 1061 credential profiles: one full-DML FORCE-RLS table.
+          // Migrations with an entry in runtime-posture-migrations/, one file each.
+          migrationTableCount(tableClass(tables)) +
+          // 1445 and 1446 drop slack_agents and bot_templates: two full-DML FORCE-RLS tables.
           (tables === FORCE_RLS_TABLES ||
           tables === RUNTIME_FULL_DML_TABLES ||
           tables === RUNTIME_DML_TABLES
-            ? 1
-            : 0) +
-          // 1071 shared Site project placements: one full-DML FORCE-RLS table.
-          (tables === FORCE_RLS_TABLES ||
-          tables === RUNTIME_FULL_DML_TABLES ||
-          tables === RUNTIME_DML_TABLES
-            ? 1
+            ? -2
             : 0) +
           (tables === FORCE_RLS_TABLES || tables === PROTECTED_NO_DIRECT_DML_TABLES
             ? length +
@@ -1954,7 +2234,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 341 : 218) +
+        (hasCurrentMainActivityLedger ? 342 : 218) +
         9 +
         12 +
         2 +
@@ -2001,15 +2281,17 @@ describe("runtime database posture evaluator", () => {
         1 + // 0998 managed-auth passkeys: full-DML auth table without RLS.
         1 + // 1008 bot templates: full-DML, FORCE-RLS.
         1 + // 1031 personal Site tool allowances: full-DML, FORCE-RLS.
-        1 + // 1061 credential profiles: full-DML, FORCE-RLS.
-        1 + // 1071 shared Site project placements: full-DML, FORCE-RLS.
         1 + // 1090 personal default machines: full-DML, FORCE-RLS.
-        1; // 1105 workspace activity facts: read and insert, FORCE-RLS.
+        1 + // 1105 workspace activity facts: read and insert, FORCE-RLS.
+        1 + // 1131 hourly live transcript time per person: full-DML, FORCE-RLS.
+        migrationTableTotal(); // Migrations with an entry in runtime-posture-migrations/.
       expect(FORCE_RLS_TABLES).toContain("scheduled_task_event_inbox");
       expect(FORCE_RLS_TABLES).toContain("mcp_event_subscriptions");
       expect(FORCE_RLS_TABLES).toContain("event_source_feeds");
       expect(NON_RLS_RUNTIME_TABLES).toContain("event_ingress_routes");
       expect(RUNTIME_FULL_DML_TABLES).toContain("event_ingress_routes");
+      expect(FORCE_RLS_TABLES).toContain("github_installation_repository_removals");
+      expect(RUNTIME_FULL_DML_TABLES).toContain("github_installation_repository_removals");
       expect(FORCE_RLS_TABLES).toContain("site_opens");
       expect(RUNTIME_FULL_DML_TABLES).toContain("site_opens");
       expect(FORCE_RLS_TABLES).toContain("site_sidebar_states");
@@ -2020,12 +2302,17 @@ describe("runtime database posture evaluator", () => {
       expect(RUNTIME_FULL_DML_TABLES).toContain("site_project_placements");
       expect(FORCE_RLS_TABLES).toContain("workspace_member_execution_defaults");
       expect(RUNTIME_FULL_DML_TABLES).toContain("workspace_member_execution_defaults");
+      expect(FORCE_RLS_TABLES).toContain("recording_live_unbacked_hours");
+      expect(RUNTIME_FULL_DML_TABLES).toContain("recording_live_unbacked_hours");
       expect(FORCE_RLS_TABLES).toContain("secret_approval_rules");
       expect(RUNTIME_FULL_DML_TABLES).toContain("secret_approval_rules");
       expect(FORCE_RLS_TABLES).toContain("automation_templates");
       expect(RUNTIME_FULL_DML_TABLES).toContain("automation_templates");
-      expect(FORCE_RLS_TABLES).toContain("bot_templates");
-      expect(RUNTIME_FULL_DML_TABLES).toContain("bot_templates");
+      // 1445 and 1446 dropped the legacy Slack agents and bot templates tables.
+      expect(FORCE_RLS_TABLES).not.toContain("bot_templates" as never);
+      expect(RUNTIME_FULL_DML_TABLES).not.toContain("bot_templates" as never);
+      expect(FORCE_RLS_TABLES).not.toContain("slack_agents" as never);
+      expect(RUNTIME_FULL_DML_TABLES).not.toContain("slack_agents" as never);
       expect(FORCE_RLS_TABLES).toContain("secret_use_approvals");
       expect(RUNTIME_FULL_DML_TABLES).toContain("secret_use_approvals");
       expect(FORCE_RLS_TABLES).toContain("session_title_operations");
@@ -2090,6 +2377,7 @@ describe("runtime database posture evaluator", () => {
       ]);
       expect(new Set([...RUNTIME_DML_TABLES, ...PROTECTED_NO_DIRECT_DML_TABLES]).size).toBe(
         tableCount +
+          -7 + // 1430 drops the retired Knowledge sync tables.
           1 + // 1106 external member revocation markers.
           1 + // 1092 chat share links.
           3 + // 0981-0982 promotional funding and signed machine evidence.
@@ -2103,10 +2391,12 @@ describe("runtime database posture evaluator", () => {
           personalResourceProtectedTableCount +
           managedAuthSessionSetProtectedTableCount +
           organizationRecoveryProtectedTableCount -
-          8,
+          8 -
+          2, // 1445 and 1446 dropped slack_agents and bot_templates.
       );
       expect(new Set([...FORCE_RLS_TABLES, ...NON_RLS_RUNTIME_TABLES]).size).toBe(
         tableCount +
+          -7 + // 1430 drops the retired Knowledge sync tables.
           1 + // 1106 external member revocation markers.
           1 + // 1092 chat share links.
           3 + // 0981-0982 promotional funding and signed machine evidence.
@@ -2120,7 +2410,8 @@ describe("runtime database posture evaluator", () => {
           personalResourceProtectedTableCount +
           managedAuthSessionSetProtectedTableCount +
           organizationRecoveryProtectedTableCount -
-          8,
+          8 -
+          2, // 1445 and 1446 dropped slack_agents and bot_templates.
       );
       expect(RUNTIME_TABLE_PRIVILEGES.feedback_submissions).toEqual(["SELECT", "INSERT"]);
       expect(RUNTIME_TABLE_PRIVILEGES.memory_slack_publication_configurations).toEqual([
@@ -3530,6 +3821,7 @@ describe("runtime database posture evaluator", () => {
       ...organizationRecoveryAuthorityTables(),
       ...companyBrainPreferenceAuthorityTables(),
       ...companyProfileAgentAdminAuthorityTables(),
+      ...turnHoldSummaryTables(),
     ];
     const inertOptions: RuntimeDatabasePostureOptions = {
       ...options,
@@ -3723,9 +4015,11 @@ describe("runtime database posture evaluator", () => {
       ...companyBrainPreferenceAuthorityTables(),
       ...companyProfileAgentAdminAuthorityTables(),
       ...organizationMembershipLifecycleAuthorityTables(),
+      ...turnHoldSummaryTables(),
     ];
     for (const name of [
       "claim_editable_artifact_materializations(text, integer, integer, name)",
+      "claim_editable_artifact_conversions(text, integer, integer, name)",
       "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
       "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
       "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -3746,9 +4040,29 @@ describe("runtime database posture evaluator", () => {
     };
     expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([]);
 
+    // A database migrated only up to a point before the conversion claim existed: the claim
+    // may be absent when a later migration creates it, and is still required otherwise.
+    const withConversionClaim = posture.privateRoutines;
+    posture.privateRoutines = withConversionClaim.filter(
+      (routine) => !routine.name.startsWith("claim_editable_artifact_conversions("),
+    );
+    expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([
+      "artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name) is missing or ambiguous",
+    ]);
+    expect(
+      evaluateRuntimeDatabasePosture(posture, {
+        ...artifactOptions,
+        routinesCreatedByLaterMigrations: ["claim_editable_artifact_conversions"],
+      }),
+    ).toEqual([]);
+    posture.privateRoutines = withConversionClaim;
+
     posture.tables[0]!.artifactMaterializerPolicy = false;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("claim_editable_artifact_materializations("),
+    )!.execute = true;
+    posture.privateRoutines.find((routine) =>
+      routine.name.startsWith("claim_editable_artifact_conversions("),
     )!.execute = true;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("renew_editable_artifact_materialization("),
@@ -3757,6 +4071,7 @@ describe("runtime database posture evaluator", () => {
       expect.arrayContaining([
         "table editable_artifact_materialization_jobs lacks its owner materializer RLS policy",
         expect.stringContaining("forbidden global artifact materializer capability"),
+        "generic runtime role has forbidden global artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name)",
         expect.stringContaining("does not match table owner"),
       ]),
     );
@@ -3921,7 +4236,9 @@ test("Teams wake is non-callable and uses invoker rights with a fixed search pat
   }
 });
 
-describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 0978's, 0984's, 0988's, 1002's, 1060's and 1091's stay deferred", () => {
+// The title used to list every migration that grants or defers a definer, so
+// each such PR rewrote it; DEFERRED_RUNTIME_PRIVATE_ROUTINES records which.
+describe("runtime definers: granted ones require runtime EXECUTE, deferred ones stay withheld", () => {
   const eventTable = (name: string, granted: boolean, rls = true): RuntimeTablePosture => ({
     name,
     hasInheritance: false,
@@ -3956,10 +4273,13 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
     "inbound_events",
     "recording_transcript_versions",
     "recordings",
+    "recording_tracks",
+    "recording_chunks",
     "mcp_event_subscriptions",
     "event_source_feeds",
     "sandboxes",
     "enrollments",
+    "rigs",
     "session_background_commands",
     "browser_sessions",
     "browser_session_associations",
@@ -3977,10 +4297,55 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
     "session_attempt_tool_catalogs",
     "session_system_updates",
     "task_note_write_capabilities",
+    "auth_sessions",
+    "auth_users",
+    "agent_calls",
+    "vaults",
+    "vault_items",
+    "slack_agent_update_settings",
+    "sandbox_leases",
+    "sandbox_lease_holders",
+    "usage_events",
+    "session_turns",
+    "session_create_idempotency_guard",
+    "subscription_connections",
+    "organization_memberships",
+    "workspace_memberships",
+    "app_notifications",
+    "event_sources",
+    "connections",
+    "scheduled_tasks",
+    "scheduled_task_blocker_reviews",
+    "account_deletion_requests",
+    "slack_interactions",
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "scheduled_task_schedule_outbox",
+  ];
+  // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
+  const definerPrivateTables = [
+    "native_push_devices",
+    "native_push_deliveries",
+    "session_content_collections",
+    "modal_inventory_read_capabilities",
+    "inbox_items",
+    "organization_tenancy_inventory_capabilities",
+    "usage_maintenance_due",
+    "maintenance_claim_capabilities",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
-    posture.tables.push(...deferredTables.map((name) => eventTable(name, true)));
+    // The event fixture's version of a table replaces the safe posture's.
+    posture.tables = posture.tables.filter((table) => !deferredTables.includes(table.name));
+    posture.tables.push(
+      ...deferredTables.map((name) => eventTable(name, name !== "account_deletion_requests")),
+    );
+    posture.privateTables.push(
+      ...definerPrivateTables.map((name) => ({ ...eventTable(name, false), policyCount: 0 })),
+    );
     posture.privateRoutines = posture.privateRoutines.filter(
       (entry) =>
         !(runtimePosture.RUNTIME_DEFINER_ROUTINES as readonly string[]).includes(entry.name),
@@ -3988,15 +4353,24 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
     posture.privateRoutines.push(
       ...runtimePosture.RUNTIME_DEFINER_ROUTINES.map((name) => routine(name, execute)),
     );
+    // The Modal inventory capability (a definer's table) is checked with its
+    // own granted inventory definer.
+    posture.privateRoutines.push({
+      ...routine("list_live_modal_sandbox_leases()", true),
+      configuration: ["search_path=pg_catalog"],
+    });
     return posture;
   }
   const eventOptions: RuntimeDatabasePostureOptions = {
     ...options,
     protectedTables: [...(options.protectedTables ?? []), ...deferredTables],
+    protectedNoDirectDmlTables: ["account_deletion_requests"],
     tablePrivileges: {
       ...options.tablePrivileges,
       ...Object.fromEntries(
-        deferredTables.map((name) => [name, ["SELECT", "INSERT", "UPDATE", "DELETE"] as const]),
+        deferredTables
+          .filter((name) => name !== "account_deletion_requests")
+          .map((name) => [name, ["SELECT", "INSERT", "UPDATE", "DELETE"] as const]),
       ),
     },
   };
@@ -4032,16 +4406,72 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
       "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
       "redact_session_secret_cells_v1(uuid, text, jsonb)",
       "grant_subscription_account_administrator(jsonb)",
+      "native_push_device_v2(text)",
+      "register_native_push_device_v2(text, text, text, text, text, text[], text)",
+      "claim_native_push_deliveries_v2(uuid, integer, integer)",
+      "agent_call_device_count_v1(text, boolean)",
+      "agent_call_ringing_v1(text)",
+      "ring_agent_call_v1(uuid, boolean)",
+      "read_external_identity_v1(uuid, text, text)",
+      "list_organization_vaults_v1(uuid, jsonb)",
+      "list_organization_member_names_v1(uuid)",
+      "list_due_slack_agent_update_installations_v1(integer)",
+      "list_organization_compute_v1(uuid, uuid, text)",
+      "list_uncompacted_recording_tracks_v1(integer, text)",
+      "end_agent_call_rings_v1(uuid)",
+      "session_content_garbage_candidates_v1(integer)",
+      "collect_session_content_garbage_v1(uuid, uuid, integer)",
+      "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)",
+      "organization_warm_sandbox_counts_v1(uuid, text, uuid)",
+      "nango_connections_in_use_v1(text[])",
+      "nango_live_connection_owners_v1(text, text, text, integer)",
+      "sandbox_unpaid_fleet_v1(uuid, boolean)",
+      "sandbox_fleet_warm_boxes_v1()",
+      "discard_refused_session_create_v1(uuid, uuid)",
+      "sync_subscription_relogin_notice_v1(uuid)",
+      "deliver_app_notification_v1(uuid)",
+      "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+      "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
+      "account_deletion_user_v1(text, jsonb)",
+      "account_deletion_work_v1(text, jsonb)",
+      "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
+      "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
+      "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+      "slack_interaction_delivery_open_v1()",
+      "queue_earliest_due_v1(text)",
+      "summarize_automation_inventory_v1()",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
-      "summarize_queued_turns_by_hold()",
-      "update_organization_inference_residency_v1(uuid, text, text, boolean, bigint, uuid)",
       "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
       "redact_session_secret_cells_v1(uuid, text, jsonb)",
-      "grant_subscription_account_administrator(jsonb)",
+      "list_organization_member_names_v1(uuid)",
+      "list_due_slack_agent_update_installations_v1(integer)",
+      "end_agent_call_rings_v1(uuid)",
+      "discard_refused_session_create_v1(uuid, uuid)",
+      "sync_subscription_relogin_notice_v1(uuid)",
+      "deliver_app_notification_v1(uuid)",
+      "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+      "summarize_automation_inventory_v1()",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
+    expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
+      "runtime role lacks EXECUTE on private routine update_organization_inference_residency_v1(uuid, text, text, boolean, bigint, uuid)",
+    );
+    for (const granted of [
+      "list_organization_vaults_v1(uuid, jsonb)",
+      "list_organization_compute_v1(uuid, uuid, text)",
+    ]) {
+      expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
+        `runtime role lacks EXECUTE on private routine ${granted}`,
+      );
+    }
+    expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
+      "runtime role lacks EXECUTE on private routine grant_subscription_account_administrator(jsonb)",
+    );
+    expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
+      "runtime role lacks EXECUTE on private routine summarize_queued_turns_by_hold()",
+    );
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toEqual(
       runtimePosture.RUNTIME_DEFINER_ROUTINES.filter(
         (name) =>
@@ -4095,11 +4525,40 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
       "update_organization_inference_residency_v1(uuid, text, text, boolean, bigint, uuid)",
       "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
       "redact_session_secret_cells_v1(uuid, text, jsonb)",
+      "claim_native_push_deliveries_v2(uuid, integer, integer)",
+      "ring_agent_call_v1(uuid, boolean)",
+      "read_external_identity_v1(uuid, text, text)",
+      "list_organization_vaults_v1(uuid, jsonb)",
+      "list_organization_member_names_v1(uuid)",
+      "list_due_slack_agent_update_installations_v1(integer)",
+      "list_organization_compute_v1(uuid, uuid, text)",
+      "list_uncompacted_recording_tracks_v1(integer, text)",
+      "end_agent_call_rings_v1(uuid)",
+      "session_content_garbage_candidates_v1(integer)",
+      "collect_session_content_garbage_v1(uuid, uuid, integer)",
+      "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)",
+      "organization_warm_sandbox_counts_v1(uuid, text, uuid)",
+      "nango_connections_in_use_v1(text[])",
+      "nango_live_connection_owners_v1(text, text, text, integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
       expect(eventViolations(posture)).toEqual([`runtime definer ${name} is missing or ambiguous`]);
     }
+    // A definer named after private tables is required only once they exist.
+    const beforeOutbox = eventPosture(false);
+    beforeOutbox.privateTables = beforeOutbox.privateTables.filter(
+      (table) => table.name !== "native_push_deliveries",
+    );
+    beforeOutbox.privateRoutines = beforeOutbox.privateRoutines.filter(
+      (entry) =>
+        entry.name !== "claim_native_push_deliveries_v2(uuid, integer, integer)" &&
+        entry.name !== "ring_agent_call_v1(uuid, boolean)" &&
+        entry.name !== "end_agent_call_rings_v1(uuid)" &&
+        entry.name !== "sync_subscription_relogin_notice_v1(uuid)" &&
+        entry.name !== "deliver_app_notification_v1(uuid)",
+    );
+    expect(eventViolations(beforeOutbox)).toEqual([]);
     const beforeRecordings = eventPosture(false);
     beforeRecordings.tables = beforeRecordings.tables.filter(
       (table) => table.name !== "recordings",
@@ -4107,8 +4566,307 @@ describe("runtime definers: 0947 and 0950 grant what 0937 and 0946 withheld, 097
     beforeRecordings.privateRoutines = beforeRecordings.privateRoutines.filter(
       (entry) =>
         entry.name !== "list_stalled_recording_work_v1(integer)" &&
-        entry.name !== "list_due_recording_retention_v1(integer)",
+        entry.name !== "list_due_recording_retention_v1(integer)" &&
+        entry.name !== "list_uncompacted_recording_tracks_v1(integer, text)",
     );
     expect(eventViolations(beforeRecordings)).toEqual([]);
+    // A predecessor check excuses an absent definer that a later migration
+    // creates over tables that already exist; a present one is still checked.
+    const beforeRingEnd = eventPosture(false);
+    beforeRingEnd.privateRoutines = beforeRingEnd.privateRoutines.filter(
+      (entry) => entry.name !== "end_agent_call_rings_v1(uuid)",
+    );
+    const laterRingEnd = {
+      ...eventOptions,
+      routinesCreatedByLaterMigrations: ["end_agent_call_rings_v1"],
+    };
+    expect(eventViolations(beforeRingEnd, laterRingEnd)).toEqual([]);
+    const presentRingEnd = eventPosture(false);
+    const ringEnd = presentRingEnd.privateRoutines.find(
+      (entry) => entry.name === "end_agent_call_rings_v1(uuid)",
+    )!;
+    Object.assign(ringEnd, { securityDefiner: false });
+    expect(eventViolations(presentRingEnd, laterRingEnd)).toContain(
+      "runtime definer end_agent_call_rings_v1(uuid) is not SECURITY DEFINER",
+    );
   });
+});
+
+describe("runtime readiness: a missing required EXECUTE grant degrades a feature, unsafe posture stays fatal", () => {
+  const missing = "runtime role lacks EXECUTE on private routine current_account_id()";
+  function revoked(): RuntimeDatabasePosture {
+    const posture = safePosture();
+    // A declared, non-deferred private routine whose runtime EXECUTE was revoked.
+    posture.privateRoutines.push({
+      name: "current_account_id()",
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+    });
+    return posture;
+  }
+
+  test("the strict evaluation keeps the finding; readiness reports it as degraded", () => {
+    const posture = revoked();
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([missing]);
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, options)).toEqual({
+      fatal: [],
+      degraded: [missing],
+    });
+    expect(runtimePosture.classifyRuntimeDatabasePosture(safePosture(), options)).toEqual({
+      fatal: [],
+      degraded: [],
+    });
+  });
+
+  test("a revoked target-schema capability is degraded too", () => {
+    const posture = safePosture();
+    const capability = posture.targetRoutines.find(
+      (routine) => routine.name === RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES[0],
+    )!;
+    capability.execute = false;
+    const strict = evaluateRuntimeDatabasePosture(posture, options);
+    expect(strict).toContain(`runtime role lacks target-schema capability ${capability.name}`);
+    const classified = runtimePosture.classifyRuntimeDatabasePosture(posture, options);
+    expect(classified.fatal).toEqual([]);
+    expect(classified.degraded).toEqual(strict);
+  });
+
+  test("excess, PUBLIC and forbidden EXECUTE stay fatal next to a degraded finding", () => {
+    const forbidden = revoked();
+    forbidden.privateRoutines.push({
+      name: "read_sender_connection(uuid, uuid, uuid, text)",
+      owner: "opengeni_migrator",
+      execute: true,
+      publicExecute: false,
+      securityDefiner: true,
+    });
+    expect(runtimePosture.classifyRuntimeDatabasePosture(forbidden, options)).toEqual({
+      fatal: ["runtime or PUBLIC can call the internal sender connection reader"],
+      degraded: [missing],
+    });
+
+    const unknownDefiner = revoked();
+    unknownDefiner.privateRoutines.push({
+      name: "future_definer()",
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: true,
+      securityDefiner: true,
+      triggerCallable: false,
+      hasDependents: false,
+    });
+    expect(runtimePosture.classifyRuntimeDatabasePosture(unknownDefiner, options)).toEqual({
+      fatal: [
+        "unknown routine opengeni_private.future_definer() exposes SECURITY DEFINER execution",
+      ],
+      degraded: [missing],
+    });
+
+    // PUBLIC EXECUTE on a declared runtime definer whose runtime grant is
+    // missing: the PUBLIC grant is fatal, only the missing grant is degraded.
+    // (PostgreSQL itself reports runtime EXECUTE once PUBLIC has it; this
+    // pins the evaluator, the real-PostgreSQL test covers the catalog shape.)
+    const publicDefiner = safePosture();
+    publicDefiner.privateRoutines.push({
+      name: "list_due_event_trigger_tasks_v1(integer)",
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: true,
+      securityDefiner: true,
+      triggerCallable: false,
+      hasDependents: false,
+      configuration: ["search_path=pg_catalog"],
+    });
+    const classified = runtimePosture.classifyRuntimeDatabasePosture(publicDefiner, options);
+    expect(classified.fatal).toContain(
+      "PUBLIC can execute runtime definer list_due_event_trigger_tasks_v1(integer)",
+    );
+    expect(classified.degraded).toEqual([
+      "runtime role lacks EXECUTE on private routine list_due_event_trigger_tasks_v1(integer)",
+    ]);
+  });
+
+  test("a combined check that also finds unsafe posture stays fatal", () => {
+    const posture = safePosture();
+    const capability = posture.targetRoutines.find(
+      (routine) => routine.name === RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES[0],
+    )!;
+    // Missing runtime EXECUTE and PUBLIC EXECUTE on the same capability.
+    Object.assign(capability, { execute: false, publicExecute: true });
+    const strict = evaluateRuntimeDatabasePosture(posture, options);
+    const classified = runtimePosture.classifyRuntimeDatabasePosture(posture, options);
+    expect(classified.fatal.length).toBeGreaterThan(0);
+    expect(classified.fatal.every((finding) => strict.includes(finding))).toBe(true);
+    expect(classified.degraded).toEqual([
+      `runtime role lacks target-schema capability ${capability.name}`,
+    ]);
+  });
+
+  test("a missing grant whose grant would raise another finding stays fatal", () => {
+    // A contract that both requires and forbids runtime EXECUTE on one
+    // routine: granting it would raise a finding the catalog lacks, so the
+    // missing grant cannot be shown to be harmless and nothing is degraded.
+    const forbidden = RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES[0]!;
+    const contradictory: RuntimeDatabasePostureOptions = {
+      ...options,
+      targetSchemaCapabilityRoutines: [...RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES, forbidden],
+    };
+    const posture = safePosture();
+    const strict = evaluateRuntimeDatabasePosture(posture, contradictory);
+    expect(strict).toContain(`runtime role lacks target-schema capability ${forbidden}`);
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, contradictory)).toEqual({
+      fatal: strict,
+      degraded: [],
+    });
+  });
+
+  test("revoking any single granted routine is degraded only; unsafe changes next to it never are", () => {
+    const base = safePosture();
+    const revocable = [
+      ...base.privateRoutines
+        .filter((routine) => routine.execute)
+        .map((routine) => ({ schema: "privateRoutines" as const, name: routine.name })),
+      ...base.targetRoutines
+        .filter((routine) => routine.execute)
+        .map((routine) => ({ schema: "targetRoutines" as const, name: routine.name })),
+    ];
+    expect(revocable.length).toBeGreaterThan(100);
+    // Unsafe changes to the same routine. Whatever the strict evaluator finds
+    // for them must stay fatal: the degraded findings stay within those of the
+    // revocation alone. This catches a check gated on `execute`.
+    const unsafeChanges: Record<
+      string,
+      Partial<RuntimeDatabasePosture["privateRoutines"][number]>
+    > = {
+      "runtime owner": { owner: "opengeni_app" },
+      "another owner": { owner: "someone_else" },
+      "PUBLIC EXECUTE": { publicExecute: true },
+      "flipped SECURITY DEFINER": {},
+      "no search_path": { configuration: null },
+      "trigger-callable": { triggerCallable: true },
+      "catalog dependents": { hasDependents: true },
+    };
+    for (const { schema, name } of revocable) {
+      const revoke = () => {
+        const posture = safePosture();
+        const routine = posture[schema].find((entry) => entry.name === name)!;
+        routine.execute = false;
+        return { posture, routine };
+      };
+      const { posture } = revoke();
+      const revocation = runtimePosture.classifyRuntimeDatabasePosture(posture, options);
+      expect(revocation.fatal, name).toEqual([]);
+      expect(revocation.degraded, name).toEqual(evaluateRuntimeDatabasePosture(posture, options));
+      for (const [label, change] of Object.entries(unsafeChanges)) {
+        const unsafe = revoke();
+        Object.assign(unsafe.routine, change);
+        if (label === "flipped SECURITY DEFINER") {
+          unsafe.routine.securityDefiner = !unsafe.routine.securityDefiner;
+        }
+        const classified = runtimePosture.classifyRuntimeDatabasePosture(unsafe.posture, options);
+        // A combined finding may move to fatal; nothing may become degraded.
+        expect(
+          classified.degraded.filter((finding) => !revocation.degraded.includes(finding)),
+          `${name}: ${label}`,
+        ).toEqual([]);
+      }
+    }
+    const owned = safePosture();
+    const ownedRoutine = owned.privateRoutines.find((entry) => entry.execute)!;
+    Object.assign(ownedRoutine, { execute: false, owner: "opengeni_app" });
+    expect(runtimePosture.classifyRuntimeDatabasePosture(owned, options).fatal).toContain(
+      `runtime role owns private routine ${ownedRoutine.name}`,
+    );
+  }, 180_000);
+
+  test("a missing object stays fatal", () => {
+    const posture = safePosture();
+    const capability = RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES[0];
+    posture.targetRoutines = posture.targetRoutines.filter(
+      (routine) => routine.name !== capability,
+    );
+    const strict = evaluateRuntimeDatabasePosture(posture, options);
+    expect(strict).toContain(
+      `target-schema runtime capability ${capability} is missing or ambiguous`,
+    );
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, options)).toEqual({
+      fatal: strict,
+      degraded: [],
+    });
+  });
+
+  test("CONNECT, schema USAGE and identity findings stay fatal", () => {
+    const noConnect = revoked();
+    noConnect.identity.canConnectDatabase = false;
+    expect(runtimePosture.classifyRuntimeDatabasePosture(noConnect, options)).toEqual({
+      fatal: ["runtime role lacks CONNECT on the current database"],
+      degraded: [missing],
+    });
+
+    const noUsage = revoked();
+    noUsage.schemas.find((schema) => schema.name === "opengeni_private")!.usage = false;
+    const usage = runtimePosture.classifyRuntimeDatabasePosture(noUsage, options);
+    expect(usage.fatal).toContain("runtime role lacks USAGE on schema opengeni_private");
+    expect(usage.degraded).toEqual([missing]);
+
+    const bypass = revoked();
+    bypass.identity.bypassRls = true;
+    expect(runtimePosture.classifyRuntimeDatabasePosture(bypass, options)).toEqual({
+      fatal: ["runtime role has BYPASSRLS"],
+      degraded: [missing],
+    });
+  });
+
+  test("the degraded reporter sets the gauge, warns on change and records recovery", () => {
+    const gauges: number[] = [];
+    const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
+    let clock = 0;
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: (input) => gauges.push(input.value),
+        warn: (message, attributes) => logs.push({ level: "warn", message, attributes }),
+        info: (message, attributes) => logs.push({ level: "info", message, attributes }),
+      },
+      "test",
+      { logIntervalMs: 1_000, now: () => clock },
+    );
+    report([]);
+    report([missing]);
+    report([missing]);
+    clock = 1_000;
+    report([missing]);
+    report([]);
+    report([]);
+    expect(gauges).toEqual([0, 1, 1, 1, 0, 0]);
+    expect(logs.map((log) => log.level)).toEqual(["warn", "warn", "info"]);
+    expect(logs[0]!.attributes).toEqual({ source: "test", findingCount: 1, findings: missing });
+    expect(logs[2]!.attributes).toEqual({ source: "test", previousFindingCount: 1 });
+
+    // A blanket revoke names a bounded number of findings and keeps the count.
+    const many = Array.from(
+      { length: 25 },
+      (_, index) => `finding ${String(index).padStart(2, "0")}`,
+    );
+    report(many);
+    expect(gauges.at(-1)).toBe(25);
+    expect(logs.at(-1)!.attributes).toEqual({
+      source: "test",
+      findingCount: 25,
+      findings: `${many.slice(0, 20).join("; ")}; and 5 more`,
+    });
+  });
+});
+
+test("catalog-only search paths are accepted with or without pg_temp last, and nothing else", () => {
+  const pins = runtimePosture.pinsCatalogSearchPath;
+  expect(pins(["search_path=pg_catalog"])).toBe(true);
+  expect(pins(["search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["lock_timeout=1s", "search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["search_path=pg_temp, pg_catalog"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public, pg_temp"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public"])).toBe(false);
+  expect(pins([])).toBe(false);
+  expect(pins(null)).toBe(false);
 });

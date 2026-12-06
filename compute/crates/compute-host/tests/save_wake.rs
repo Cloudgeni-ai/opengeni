@@ -39,6 +39,8 @@ use tokio::time::Instant;
 mod required;
 #[path = "support/state.rs"]
 mod state;
+#[path = "support/vms.rs"]
+mod vms;
 use required::skip;
 use state::private_dir;
 
@@ -81,11 +83,18 @@ struct Agent {
     client: Client,
     root: PathBuf,
     task: tokio::task::JoinHandle<()>,
+    /// The cgroup that holds its VMs.
+    cgroup: PathBuf,
 }
 
 impl Drop for Agent {
+    /// Ends the agent as a crash would: its VMs run on, for a later agent
+    /// to adopt. A test that fails part way ends them too.
     fn drop(&mut self) {
         self.task.abort();
+        if std::thread::panicking() {
+            vms::end_vms(&self.cgroup);
+        }
     }
 }
 
@@ -136,6 +145,7 @@ async fn restart_with<S: Store>(
         .with_test_writer()
         .try_init();
     let root = lab.join("ht").join(name);
+    let cgroup = setup.cgroup.clone();
     let engine = Firecracker::new(FirecrackerConfig {
         firecracker: lab.join("bin/firecracker"),
         retained: Vec::new(),
@@ -152,8 +162,10 @@ async fn restart_with<S: Store>(
         base_image: lab.join("base.ext4"),
         policy: HostPolicy::default(),
         sample_every: Duration::from_secs(1),
+        first_wake_within: HostConfig::FIRST_WAKE_WITHIN,
         disk_reading: None,
         stream_idle: HostConfig::STREAM_IDLE,
+        hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
         guest_ports: Vec::new(),
         restore_notice_port: None,
         guest_checks: compute_host::GuestChecks::DEFAULT,
@@ -172,6 +184,7 @@ async fn restart_with<S: Store>(
         guard_freezes: None,
         observer: setup.observer,
         summary_every: HostConfig::SUMMARY_EVERY,
+        recovery_retry: HostConfig::RECOVERY_RETRY,
         agent_link: None,
         processor_share: None,
         prepare: None,
@@ -196,8 +209,12 @@ async fn restart_with<S: Store>(
         client: Client::new(&socket),
         root,
         task,
+        cgroup,
     }
 }
+
+/// The cgroup that holds the VMs of an agent run as its own process.
+const PROCESS_CGROUP: &str = "/sys/fs/cgroup/compute-host-test";
 
 /// An agent running as its own process, as in production: killing it runs
 /// no destructor, so whatever it was doing stops wherever it was.
@@ -208,9 +225,14 @@ struct Process {
 }
 
 impl Drop for Process {
+    /// Kills the agent; its VMs run on, as after a crash. A test that
+    /// fails part way ends them too.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if std::thread::panicking() {
+            vms::end_vms(Path::new(PROCESS_CGROUP));
+        }
     }
 }
 
@@ -249,7 +271,7 @@ impl Process {
             .arg("--base-image")
             .arg(lab.join("base.ext4"))
             .arg("--cgroup")
-            .arg("/sys/fs/cgroup/compute-host-test")
+            .arg(PROCESS_CGROUP)
             .arg("--memory-profile")
             .arg(profile().to_string())
             .arg("--busy-cpu-percent")
@@ -324,6 +346,7 @@ fn ladder(deepest: LevelName) -> SleepConfig {
     let mut config = SleepConfig {
         pause_after_ms: Some(500),
         save_after_ms: Some(1_000),
+        keep_memory: true,
         drop_after_ms: Some(1_000),
         ..SleepConfig::default()
     };
@@ -477,6 +500,98 @@ async fn guest_processes_survive_waking_from_object_storage() {
     }
 }
 
+/// A guest whose memory is not kept is ended with nothing of it saved once
+/// its rules call for it, and its next wake boots it: its files are as it
+/// left them, and its programs and what it held in memory are gone. No
+/// memory image is ever made for it.
+///
+/// The lab's hosts send guests no notice, so nothing asks this guest to
+/// write its disk out as it pauses: it syncs its own write, as a guest on
+/// a host with a notice port is asked to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_whose_memory_is_not_kept_boots_afresh_with_its_files() {
+    const UID: u32 = (1 << 30) + 6000;
+    let Some(lab) = lab() else { return };
+    let agent = start(&lab, &format!("e{}", short()), UID, NoStore).await;
+    let id: Id = "00000000-0000-4000-8000-0000000000b9".parse().unwrap();
+    let config = SandboxConfig {
+        disk_mib: None,
+        reach: Vec::new(),
+        image: None,
+        vcpus: 2,
+        memory_mib: 512,
+        memory_request_mib: None,
+        cpu_request_millis: None,
+        sleep: SleepConfig {
+            keep_memory: false,
+            ..ladder(LevelName::Saved)
+        },
+        link: None,
+    };
+    let created = agent
+        .client
+        .call(&Request::Create { id, config })
+        .await
+        .unwrap();
+    assert!(matches!(created, Reply::Done), "{created:?}");
+    exec(&agent.client, id, SETUP).await;
+    exec(&agent.client, id, "echo kept > /kept; sync").await;
+
+    let started = Instant::now();
+    let launches = loop {
+        let status = status(&agent.client).await;
+        let sandbox = status.sandboxes.iter().find(|s| s.id == id).unwrap();
+        if sandbox.level == LevelName::Saved && sandbox.step.is_none() {
+            assert!(!sandbox.memory_saved, "{sandbox:?}");
+            break sandbox.launches;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "its VM never ended: {sandbox:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let images = agent
+        .root
+        .join("s/vm/firecracker")
+        .join(id.to_string())
+        .join("images");
+    let generations = std::fs::read_dir(&images).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().len() == 16)
+            .count()
+    });
+    assert_eq!(generations, 0, "a memory image in {}", images.display());
+
+    let woke = Instant::now();
+    let output = exec(
+        &agent.client,
+        id,
+        "echo kept=$(cat /kept)\n\
+         test -e /dev/shm/count && echo counting=yes || echo counting=no\n\
+         test -e /dev/shm/blob && echo blob=yes || echo blob=no",
+    )
+    .await;
+    eprintln!("booted afresh and checked in {:?}", woke.elapsed());
+    assert_eq!(field(&output, "kept"), "kept", "{output}");
+    assert_eq!(field(&output, "counting"), "no", "{output}");
+    assert_eq!(field(&output, "blob"), "no", "{output}");
+    let status = status(&agent.client).await;
+    let sandbox = status.sandboxes.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(sandbox.launches, launches + 1, "{sandbox:?}");
+
+    let removed = agent
+        .client
+        .call(&Request::Remove {
+            id,
+            generation: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(removed, Reply::Done), "{removed:?}");
+}
+
 /// Wakes the sandbox through a pager, then kills the agent process while
 /// the guest is about to read memory it has not touched since the wake.
 /// The pager is a process of its own and stays: the guest must read its
@@ -620,6 +735,123 @@ async fn a_paged_guest_survives_its_agent_restarting() {
     if let Some((deepest, store)) = paged_wake("restart") {
         survive_restart(&lab, &name, deepest, store.as_deref()).await;
     }
+}
+
+/// A paged guest whose VMM does not answer when a new agent starts, as
+/// one the guard holds frozen does, is blocked while its pager is served
+/// in the background, then taken back by a later try once the VMM answers
+/// again: the guest reads its memory exactly as saved, and the pager is
+/// served by one connection at a time until it leaves.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::too_many_lines, reason = "one scenario, step by step")]
+async fn a_paged_guest_frozen_at_restart_is_taken_back_later() {
+    const UID: u32 = (1 << 30) + 3000;
+    let Some(lab) = lab() else { return };
+    let Some((deepest, store)) = paged_wake("frozen") else {
+        return;
+    };
+    let store = store.as_deref();
+    let name = format!("f{}", short());
+    let id: Id = "00000000-0000-4000-8000-0000000000b4".parse().unwrap();
+    let _ = std::fs::remove_dir_all(lab.join("ht").join(&name));
+    let agent = Process::start(&lab, &name, UID, store, RECORD_FOR).await;
+    let config = SandboxConfig {
+        disk_mib: None,
+        reach: Vec::new(),
+        image: None,
+        vcpus: 2,
+        memory_mib: 512,
+        memory_request_mib: None,
+        cpu_request_millis: None,
+        sleep: ladder(deepest),
+        link: None,
+    };
+    let created = agent
+        .client
+        .call(&Request::Create { id, config })
+        .await
+        .unwrap();
+    assert!(matches!(created, Reply::Done), "{created:?}");
+    let setup = exec(&agent.client, id, SETUP).await;
+    let pid = field(&setup, "pid").to_owned();
+    let sum = field(&setup, "sum").to_owned();
+    wait_for(&agent.client, id, deepest).await;
+    let later = format!(
+        "\
+kill -0 {pid} && echo alive=yes
+setsid sh -c 'sleep 2; md5sum < /dev/shm/blob | cut -d\" \" -f1 > /dev/shm/later' \
+  </dev/null >/dev/null 2>&1 &
+echo started=yes"
+    );
+    let output = exec(&agent.client, id, &later).await;
+    assert_eq!(field(&output, "alive"), "yes", "{output}");
+    agent.kill();
+
+    let vmm = group_processes(id)
+        .into_iter()
+        .find(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .is_ok_and(|comm| comm.trim() == "firecracker")
+        })
+        .expect("the VMM runs on");
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .arg(format!("-{name}"))
+            .arg(vmm.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -{name} {vmm}");
+    };
+    signal("STOP");
+    let agent = Process::start(&lab, &name, UID, store, RECORD_FOR).await;
+    let blocked = loop {
+        let status = status(&agent.client).await;
+        if !status.blocked.is_empty() || status.sandboxes.iter().any(|s| s.id == id) {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    signal("CONT");
+    assert_eq!(blocked.blocked.len(), 1, "{blocked:?}");
+    assert!(pagers(id).len() <= 1, "one pager at most: {:?}", pagers(id));
+
+    let started = Instant::now();
+    loop {
+        let status = status(&agent.client).await;
+        if status.blocked.is_empty() && status.sandboxes.iter().any(|s| s.id == id) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(240),
+            "never taken back: {status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let read = "\
+for _ in $(seq 100); do [ -s /dev/shm/later ] && break; sleep 0.1; done
+echo later=$(cat /dev/shm/later)";
+    let output = exec(&agent.client, id, read).await;
+    assert_eq!(
+        field(&output, "later"),
+        sum,
+        "memory read while the VMM was frozen differs"
+    );
+    let output = exec(
+        &agent.client,
+        id,
+        &format!("kill -0 {pid} && echo alive=yes"),
+    )
+    .await;
+    assert_eq!(field(&output, "alive"), "yes", "{output}");
+    let removed = agent
+        .client
+        .call(&Request::Remove {
+            id,
+            generation: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(removed, Reply::Done), "{removed:?}");
 }
 
 /// The deepest level whose wake goes through a pager on this host, and the
@@ -779,8 +1011,7 @@ async fn a_guest_whose_pager_died_boots_afresh() {
     assert!(matches!(removed, Reply::Done), "{removed:?}");
 }
 
-/// The next event of a checkpoint of `id` that ended done, and the
-/// microseconds it kept the guest paused.
+/// The next event of a checkpoint of `id` that ended done.
 async fn checkpoint_done(
     events: &mut tokio::sync::mpsc::Receiver<compute_host::observe::Event>,
     id: Id,
@@ -830,24 +1061,19 @@ async fn status(client: &Client) -> compute_host::protocol::HostStatus {
 /// starts a thousand higher.
 const CHECKPOINT_UID: u32 = (1 << 30) + 4000;
 
-/// A sandbox in use is checkpointed while it runs, its guest paused only
-/// while its memory and disk are captured: a whole image the first time, a
-/// diff merged into it after. Losing its host then costs only what it did
-/// since. Another host adopts it under a later owner epoch and wakes it
-/// from the checkpoint with its programs, memory and files as they were,
-/// and the first host's next checkpoint finds itself fenced off and drops
-/// its copy.
-///
-/// The fleet takes a lost host's sandboxes up from their files alone (see
-/// [`Request::Adopt`]), since their programs ran on past the copy; this
-/// adopt takes the checkpoint whole, as a hand-off's copy is taken, to
-/// check the image it carries, which is also the base of the next save.
+/// A sandbox in use is checkpointed while it runs: its disk alone is
+/// copied, and its guest is never paused. Losing its host then costs its
+/// running programs, as it always would, and what it wrote since. Another
+/// host adopts it under a later owner epoch, even whole as a hand-off's
+/// copy is taken, and boots it from the checkpoint's disk with its files as
+/// they were, and the first host's next checkpoint finds itself fenced off
+/// and drops its copy.
 ///
 /// Both hosts keep sandboxes in one store that stamps each with its owner,
 /// as a fleet's does: the bucket `COMPUTE_TEST_STORE` names, or else one
 /// in memory.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_checkpoint_of_a_running_guest_brings_it_back_on_another_host() {
+async fn a_checkpoint_of_a_running_guest_boots_it_on_another_host_with_its_files() {
     let Some(lab) = lab() else { return };
     let store = std::env::var("COMPUTE_TEST_STORE")
         .ok()
@@ -900,7 +1126,7 @@ async fn a_checkpoint_of_a_running_guest_brings_it_back_on_another_host() {
     assert!(matches!(created, Reply::Done), "{created:?}");
     let setup = exec(&one.client, id, SETUP).await;
     let pid = field(&setup, "pid").to_owned();
-    let (sum, count) = checkpoint_twice(&one, &mut events, id, &pid).await;
+    checkpoint_twice(&one, &mut events, id, &pid).await;
     // What it does from now on is in no copy.
     exec(
         &one.client,
@@ -910,7 +1136,7 @@ async fn a_checkpoint_of_a_running_guest_brings_it_back_on_another_host() {
     .await;
     // Its host is cut off, and the fleet gives it to another under a later
     // owner epoch.
-    adopt_checkpointed(&two, id, config, &pid, (&sum, count)).await;
+    adopt_checkpointed(&two, id, config).await;
     // The first host's next checkpoint finds a later owner and drops its
     // copy, ending its VM.
     let fenced = Instant::now();
@@ -972,57 +1198,74 @@ async fn checkpointing(
     Some((agent, events))
 }
 
-/// Waits out `id`'s first checkpoint (a whole image) and, once its memory
-/// and disk changed, its second (a diff), and prints how long each kept
-/// the guest paused. Returns its data's checksum and its counter as the
-/// second captured them.
+/// Waits out `id`'s first checkpoint and, once its disk and memory
+/// changed, one whose clone was taken after the change, and prints how
+/// long each took. None pauses the guest: process `pid` runs throughout.
+///
+/// A checkpoint that takes longer than the time between two is followed
+/// at once by the next, whose clone may then be taken before the change
+/// is written: that one does not hold it, and the one after is awaited.
+///
+/// The guest writes its change out itself. A checkpoint copies the disk
+/// and no memory, so it holds what has reached the disk; these hosts set
+/// no restore notice port, so nothing here asks the guest to write its
+/// disks out before the clone, as a deployed host does.
 async fn checkpoint_twice(
     agent: &Agent,
     events: &mut tokio::sync::mpsc::Receiver<compute_host::observe::Event>,
     id: Id,
     pid: &str,
-) -> (String, u64) {
+) {
     let first = checkpoint_done(events, id).await;
     let output = exec(
         &agent.client,
         id,
-        &format!("{}\necho kept > /kept", check(pid)),
+        &format!("{}\necho kept > /kept; sync", check(pid)),
     )
     .await;
     assert_eq!(field(&output, "alive"), "yes", "{output}");
-    let sum = field(&output, "sum").to_owned();
-    let count = field(&output, "count").parse().unwrap();
-    let second = checkpoint_done(events, id).await;
+    let written = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let mut later = Vec::new();
+    let checkpointed = loop {
+        later.push(checkpoint_done(events, id).await);
+        let checkpointed = status(&agent.client)
+            .await
+            .sandboxes
+            .into_iter()
+            .find(|sandbox| sandbox.id == id)
+            .unwrap();
+        if checkpointed
+            .backed_up_ms
+            .is_some_and(|cloned| u128::from(cloned) >= written)
+        {
+            break checkpointed;
+        }
+        assert!(later.len() < 4, "no checkpoint cloned after the change");
+    };
+    for event in std::iter::once(&first).chain(&later) {
+        assert!(
+            event.get("compute.paused_us").is_none(),
+            "a checkpoint paused its guest: {event:?}"
+        );
+    }
     eprintln!(
-        "checkpoint pauses: first (whole image) {} us, then (diff) {} us; \
-         steps took {} us and {} us",
-        micros(&first, "compute.paused_us"),
-        micros(&second, "compute.paused_us"),
+        "checkpoints took {} us and then {:?} us",
         micros(&first, "compute.duration_us"),
-        micros(&second, "compute.duration_us"),
+        later
+            .iter()
+            .map(|event| micros(event, "compute.duration_us"))
+            .collect::<Vec<_>>(),
     );
-    let checkpointed = status(&agent.client)
-        .await
-        .sandboxes
-        .into_iter()
-        .find(|sandbox| sandbox.id == id)
-        .unwrap();
     assert_eq!(checkpointed.level, LevelName::Running);
-    assert!(checkpointed.backed_up_ms.is_some());
-    (sum, count)
 }
 
-/// Adopts `id` on `agent` under owner epoch 2 and checks that its guest
-/// woke as its last checkpoint left it: process `pid` still counting from
-/// at least `count`, its data reading `sum`, its disk holding what it wrote
-/// before, and nothing it did after.
-async fn adopt_checkpointed(
-    agent: &Agent,
-    id: Id,
-    config: SandboxConfig,
-    pid: &str,
-    (sum, count): (&str, u64),
-) {
+/// Adopts `id` on `agent` under owner epoch 2, whole, and checks that its
+/// guest booted from its last checkpoint's disk: its programs and memory
+/// gone, its disk holding what it wrote before, and nothing it did after.
+async fn adopt_checkpointed(agent: &Agent, id: Id, config: SandboxConfig) {
     let adopted = agent
         .client
         .call(&Request::Adopt {
@@ -1038,23 +1281,201 @@ async fn adopt_checkpointed(
     let output = exec(
         &agent.client,
         id,
-        &format!(
-            "{}\necho disk=$(cat /kept)\necho lost=$(cat /lost /dev/shm/lost 2>/dev/null | wc -l)",
-            check(pid)
-        ),
+        "test -e /dev/shm/count || echo booted=yes\necho disk=$(cat /kept)\necho lost=$(cat /lost /dev/shm/lost 2>/dev/null | wc -l)",
     )
     .await;
     eprintln!(
-        "woke on the second host from the checkpoint in {:?}",
+        "booted on the second host from the checkpoint in {:?}",
         started.elapsed()
     );
-    assert_eq!(field(&output, "alive"), "yes", "{output}");
-    assert_eq!(field(&output, "was"), sum, "memory as at the checkpoint");
-    assert!(field(&output, "count").parse::<u64>().unwrap() >= count);
+    assert_eq!(
+        field(&output, "booted"),
+        "yes",
+        "no memory came back: {output}"
+    );
     assert_eq!(field(&output, "disk"), "kept", "{output}");
     assert_eq!(
         field(&output, "lost"),
         "0",
         "nothing done after it: {output}"
     );
+}
+
+/// Hands `id`, held under `owner_epoch`, off from `agent` once it is
+/// saved, as the fleet does for a move or a resize.
+async fn saved_and_handed_off(agent: &Agent, id: Id, owner_epoch: u64) {
+    let slept = agent
+        .client
+        .call(&Request::Sleep {
+            id,
+            generation: None,
+            level: LevelName::Saved,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(slept, Reply::Done), "{slept:?}");
+    wait_for(&agent.client, id, LevelName::Saved).await;
+    let handed_off = agent
+        .client
+        .call(&Request::HandOff {
+            id,
+            owner_epoch,
+            awake: false,
+            keep_memory: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(handed_off, Reply::Done), "{handed_off:?}");
+}
+
+/// Has `agent` take `id` up under `owner_epoch` at the shape `config`
+/// gives, as after a resize: `whole` as the service sends it, only while
+/// the machine stays the same.
+async fn adopt_resized(
+    agent: &Agent,
+    id: Id,
+    owner_epoch: u64,
+    config: SandboxConfig,
+    whole: bool,
+) {
+    let adopted = agent
+        .client
+        .call(&Request::Adopt {
+            id,
+            config,
+            owner_epoch,
+            whole,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(adopted, Reply::Done), "{adopted:?}");
+}
+
+/// How long, in MiB, the guest sees the drive its root file system is on.
+/// This lab's guests take no restore notices, so they do not grow their
+/// file system when their drive grows: the guest tests check that.
+async fn root_drive_mib(agent: &Agent, id: Id) -> u64 {
+    let output = exec(
+        &agent.client,
+        id,
+        "echo sectors=$(cat /sys/dev/block/$(awk '$5 == \"/\" {print $3}' /proc/self/mountinfo | tail -1)/size)",
+    )
+    .await;
+    let sectors: u64 = field(&output, "sectors")
+        .parse()
+        .unwrap_or_else(|_| panic!("{output}"));
+    (sectors * 512) >> 20
+}
+
+/// A sandbox resized as the fleet resizes one (ADR 27): handed off, then
+/// adopted at its new shape. Given a longer disk and a new request, it is
+/// restored with its programs and its VM told its drive grew; given more
+/// processors and memory, it boots from its disk at that machine, its
+/// programs gone and its files and disk kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resized_sandbox_keeps_its_files_and_its_programs_only_on_the_same_machine() {
+    const UID: u32 = (1 << 30) + 5000;
+    let Some(lab) = lab() else { return };
+    let store = Chunked::new(ChunkStore::new(Arc::new(InMemory::new()), "resize".into()));
+    let id: Id = "00000000-0000-4000-8000-0000000000b8".parse().unwrap();
+    let one = start(&lab, &format!("z{}", short()), UID, store.clone()).await;
+    let two = start_with(
+        &lab,
+        &format!("y{}", short()),
+        UID + 1000,
+        store,
+        Setup {
+            cgroup: "/sys/fs/cgroup/compute-host-test-2".into(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let mut config = SandboxConfig {
+        disk_mib: None,
+        reach: Vec::new(),
+        vcpus: 1,
+        memory_mib: 512,
+        memory_request_mib: None,
+        cpu_request_millis: None,
+        sleep: SleepConfig::default(),
+        image: None,
+        link: None,
+    };
+    let created = one
+        .client
+        .call(&Request::Create {
+            id,
+            config: config.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(created, Reply::Done), "{created:?}");
+    let setup = exec(
+        &one.client,
+        id,
+        &format!("{SETUP}\necho kept > /kept; sync"),
+    )
+    .await;
+    let sum = field(&setup, "sum").to_owned();
+    let before = root_drive_mib(&one, id).await;
+
+    // A longer disk and a new request: the same machine.
+    saved_and_handed_off(&one, id, 1).await;
+    let base = std::fs::metadata(lab.join("base.ext4")).unwrap().len() >> 20;
+    let longer = before.max(base) + 512;
+    config.disk_mib = Some(u32::try_from(longer).unwrap());
+    config.memory_request_mib = Some(256);
+    adopt_resized(&two, id, 2, config.clone(), true).await;
+    let output = exec(
+        &two.client,
+        id,
+        "echo count=$(cat /dev/shm/count)\n\
+         echo was=$(md5sum < /dev/shm/blob | cut -d' ' -f1)\n\
+         echo disk=$(cat /kept)",
+    )
+    .await;
+    assert!(
+        field(&output, "count").parse::<u64>().is_ok(),
+        "its programs carried on: {output}"
+    );
+    assert_eq!(field(&output, "was"), sum, "{output}");
+    assert_eq!(field(&output, "disk"), "kept", "{output}");
+    assert_eq!(
+        root_drive_mib(&two, id).await,
+        longer,
+        "its drive grew from {before} MiB before it ran on"
+    );
+
+    // More processors and memory: another machine, booted from its disk.
+    // This lab's agents have no notice port to ask the guest to write its
+    // disks out before a save, as hosts do, so the test asks.
+    exec(&two.client, id, "sync").await;
+    saved_and_handed_off(&two, id, 2).await;
+    config.vcpus = 2;
+    config.memory_mib = 1024;
+    adopt_resized(&one, id, 3, config, false).await;
+    let output = exec(
+        &one.client,
+        id,
+        "echo count=$(cat /dev/shm/count 2>/dev/null)\n\
+         echo cpus=$(nproc)\n\
+         echo memory=$(awk '/MemTotal/ {print $2}' /proc/meminfo)\n\
+         echo disk=$(cat /kept)",
+    )
+    .await;
+    assert_eq!(field(&output, "count"), "", "its programs ended: {output}");
+    assert_eq!(field(&output, "cpus"), "2", "{output}");
+    let memory_kib: u64 = field(&output, "memory").parse().unwrap();
+    assert!(memory_kib > 768 * 1024, "{output}");
+    assert_eq!(field(&output, "disk"), "kept", "{output}");
+    assert_eq!(root_drive_mib(&one, id).await, longer, "it kept its disk");
+    let removed = one
+        .client
+        .call(&Request::Remove {
+            id,
+            generation: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(removed, Reply::Done), "{removed:?}");
 }

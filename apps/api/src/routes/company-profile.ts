@@ -1,3 +1,6 @@
+// Deprecated: the organization profile (company profile) is retired. It no
+// longer reaches agents and the Opengeni app no longer reads or edits it. These
+// routes stay so existing callers keep working (docs/company-profile.md).
 import { randomUUID } from "node:crypto";
 import {
   ActivateCompanyProfileRevisionRequest,
@@ -15,6 +18,7 @@ import {
   UpdateCompanyProfileAgentPolicyRequest,
 } from "@opengeni/contracts";
 import {
+  authorizationHoldsOrganizationAdministration,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   type AccessGrantAuthorization,
@@ -65,7 +69,8 @@ export function requireDirectAccountAdmin(access: AccessGrantAuthorization): voi
       message: "Company-profile administration requires a direct human-authorized request",
     });
   }
-  if (!access.accountGrant?.permissions.includes("account:admin")) {
+  // The organization's owner or admins administer its identity.
+  if (!authorizationHoldsOrganizationAdministration(access)) {
     throw new MissingPermissionRefusal("account:admin");
   }
 }
@@ -95,7 +100,7 @@ function profileError(context: Context, error: unknown): Response {
   }
   if (error instanceof CompanyProfileAgentPolicyError) {
     if (error.code === "authority_unavailable") {
-      throw new HTTPException(403, { message: error.message });
+      throw new HTTPException(403, { message: error.message, cause: error });
     }
     if (error.code === "policy_conflict" || error.code === "operation_reused") {
       throw new HTTPException(409, { message: error.message });

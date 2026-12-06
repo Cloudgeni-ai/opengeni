@@ -56,8 +56,23 @@ describe("session-only entry", () => {
     // Refusal copy and the controller's model labels/order are explicit pure
     // SDK leaves, not permission to import contracts/server/workbench barrels.
     expect([...thirdParty].sort()).toEqual([
+      // Source links shown without hosted-search tracking: a dependency-free leaf.
+      "@opengeni/contracts/citation-urls",
+      // Claude citation tags shown as their text: a dependency-free contracts leaf.
+      "@opengeni/contracts/claude-cite-tags",
+      "@opengeni/contracts/claude-subscription-model-ids",
+      // The shared "Machine access needed" sentence for a refused machine move:
+      // a dependency-free contracts leaf shared with the worker and server.
+      "@opengeni/contracts/machine-access",
       // The MCP server question on a pending approval: a zod-free model leaf.
       "@opengeni/contracts/mcp-elicitation-model",
+      // A quiet automation run's NO_REPLY answer stays out of the chat: a dependency-free leaf.
+      "@opengeni/contracts/no-reply",
+      // Web-search citation handles that name no page stay out of the chat: a dependency-free leaf.
+      "@opengeni/contracts/provider-citation-handles",
+      // The archive's stop reason, so an archive never reads as cancelled: a
+      // dependency-free contracts leaf shared with the server.
+      "@opengeni/contracts/session-history",
       // isRecord and errorMessage: a dependency-free contracts leaf, not a barrel.
       "@opengeni/contracts/values",
       "@opengeni/sdk",
@@ -208,7 +223,32 @@ describe("session-only entry", () => {
     // Pure send-destination and run-control rules shared with the console and
     // native screens (a turn parked on a usage limit does not hold a Send).
     expect(reactSources.some((id) => id.endsWith("/src/session-status-model.ts"))).toBe(true);
-    expect(reactSources.length).toBe(63);
+    // Pause spans for a custom timeline, from its events and live control:
+    // paused time is not work and a paused turn reads "Paused".
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/use-timeline-pauses.ts"))).toBe(
+      true,
+    );
+    // The one way every surface shows an attached image from its stored file
+    // (a restored draft, a queued message, another device).
+    expect(reactSources.some((id) => id.endsWith("/src/stored-file-preview.ts"))).toBe(true);
+    // Pure host wording for tool actions: history names a decided action the host's way.
+    expect(reactSources.some((id) => id.endsWith("/src/tool-action-wording.ts"))).toBe(true);
+    // Plain copy for a refused machine move, shared with the native machine card.
+    expect(reactSources.some((id) => id.endsWith("/src/machine-swap-copy.ts"))).toBe(true);
+    // The new-chat controller resolves its model-level fallback without a renderer.
+    expect(reactSources.some((id) => id.endsWith("/src/model-levels.ts"))).toBe(true);
+    // The event projection reads the host's flag from a leaf React context, not the workbench.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/purchase-presentation.tsx"))).toBe(true);
+    expect(reactSources.some((id) => id.includes("/src/app/"))).toBe(false);
+    // One reuse window for reads mounting moments apart (a constant, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/mount-read-reuse.ts"))).toBe(true);
+    // The one relative-time rule the compact timeline stamps share (pure, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/ui/time-format.ts"))).toBe(true);
+    // Pure host wording for subscription and capacity failures, from their codes.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
+      true,
+    );
+    expect(reactSources.length).toBe(72);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

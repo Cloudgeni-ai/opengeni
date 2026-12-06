@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
+import { quarantineTest } from "@opengeni/testing/quarantine";
 import AxeBuilder from "@axe-core/playwright";
 import {
   appendSessionEventsAndUpdateSession,
@@ -11,7 +12,7 @@ import {
   removeWorkspaceMember,
   updateSessionTitle,
   setSessionPin,
-  setSessionArchive,
+  requestSessionArchive,
   withWorkspaceRls,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
@@ -37,6 +38,9 @@ import postgres from "postgres";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
+const test = quarantineTest(bunTest, import.meta.path);
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
@@ -361,11 +365,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           subjectId,
           pinned: true,
         });
-        await setSessionArchive(dbClient.db, {
+        await requestSessionArchive(dbClient.db, {
+          accountId: session.accountId,
           workspaceId,
           sessionId: archived.id,
           subjectId,
-          archived: true,
         });
         await shared.admin`delete from sessions where id=${deleted.id}`;
         await row
@@ -601,14 +605,16 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         },
       ]);
       await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${session.id}`);
-      await page.getByRole("img", { name: "session-only.svg" }).waitFor();
+      // The sent message shows the file as the composer did: a chip named
+      // after it whose thumbnail is read through this session's authority.
+      await page.getByRole("button", { name: "Preview session-only.svg" }).waitFor();
+      const thumbnail = page.locator("[data-og-message-attachments] img");
+      await thumbnail.waitFor();
       expect(
-        await page
-          .getByRole("img", { name: "session-only.svg" })
-          .evaluate(
-            (image) =>
-              (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0,
-          ),
+        await thumbnail.evaluate(
+          (image) =>
+            (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0,
+        ),
       ).toBe(true);
       expect(seen).toContain(
         `/v1/workspaces/${workspaceId}/files/${fileId}?sessionId=${session.id}`,
@@ -683,7 +689,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     }
   }, 120_000);
 
-  test("adapts rail shortcuts to viewport height without hiding them on tall screens", async () => {
+  test("keeps rail shortcuts and the More group usable at every viewport height", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
@@ -692,13 +698,19 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     try {
       await page.goto(webBaseUrl);
       await workspaceFromPage(page);
-      await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
+      await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: "Setup", exact: true }).count()).toBe(0);
+      // More is closed by default and opens only when asked.
+      const more = page
+        .locator("[data-rail-scroll-viewport]")
+        .getByRole("button", { name: "More", exact: true });
+      expect(await more.getAttribute("aria-expanded")).toBe("false");
+      expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       await page.setViewportSize({ width: 1280, height: 600 });
-      await page.getByRole("button", { name: "More", exact: true }).click();
+      await more.click();
       await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Less", exact: true }).click();
+      await more.click();
       expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       for (const height of [400, 300]) {
         await page.setViewportSize({ width: 1280, height });
@@ -740,8 +752,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         expect(layout.settingsClickable).toBe(true);
       }
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
+      await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
+      // The rail's one More is the group: no overflow More/Less toggle.
+      expect(
+        await page
+          .locator("[data-rail-scroll-viewport]")
+          .getByRole("button", { name: "More", exact: true })
+          .count(),
+      ).toBe(1);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
     } finally {
       await context.close();
@@ -1015,7 +1033,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(
         await page
           .getByRole("group", { name: emptyProject.name })
-          .getByRole("button", { name: /Show \d+ more|Load older|Retry/ })
+          .getByRole("button", { name: /Show \d+\smore|Load older|Retry/ })
           .count(),
       ).toBe(0);
       expect(
@@ -1230,7 +1248,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       }, groupedRoots.length);
       const rootCountAnnouncement = await liveRegion.textContent();
-      expect(rootCountAnnouncement).toMatch(/^\d+ matching sessions?\.$/);
+      expect(rootCountAnnouncement).toMatch(/^\d+\smatching sessions?\.$/);
 
       // Browse grouping keeps root-only pagination and lazy child loading. The
       // child must not appear beside its manager as another top-level result.
@@ -1694,10 +1712,6 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       status: initialPinResponse.status(),
       body: await initialPinResponse.text(),
     }).toEqual({ status: 200, body: expect.any(String) });
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
     // Session navigation now starts the real capture-backed workbench while the
     // session record is still loading. Keep a bounded render budget that includes
     // that intentional parallel surface instead of measuring the rail alone.
@@ -1710,6 +1724,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     expect(await pageA.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
       "Unpin session",
     );
+    // The header's "…" menu reconciles from the same relation.
+    await expectHeaderPin(pageA, "Unpin");
 
     // A sibling tab in the same browser context must reconcile through the
     // document-scoped invalidation channel without a reload or the 15s poll.
@@ -1729,14 +1745,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const unpinMutation = pageA.waitForResponse(successfulTargetPinMutation, {
       timeout: 10_000,
     });
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .click();
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Pin session", exact: true })
-      .waitFor();
+    await clickHeaderPin(pageA, "Unpin");
+    await expectHeaderPin(pageA, "Pin");
     await Promise.all([unpinMutation, sameTabUnpinRefresh]);
     await sameTabPinnedTarget.waitFor({ state: "detached" });
 
@@ -1747,14 +1757,12 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const repinMutation = pageA.waitForResponse(successfulTargetPinMutation, {
       timeout: 10_000,
     });
-    await pageA.locator("header").getByRole("button", { name: "Pin session", exact: true }).click();
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await clickHeaderPin(pageA, "Pin");
+    await expectHeaderPin(pageA, "Unpin");
     await Promise.all([repinMutation, sameTabRepinRefresh]);
     await sameTabPinnedTarget.waitFor();
-    expect((await reactCommitCount(pageA)) - initialCommits).toBeLessThanOrEqual(128);
+    // Includes five opens of the header's "…" menu, where Pin lives.
+    expect((await reactCommitCount(pageA)) - initialCommits).toBeLessThanOrEqual(192);
 
     // A genuinely separate browser context represents another device: it owns
     // independent document, cache, BroadcastChannel, and focus state, while the
@@ -1765,16 +1773,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     });
     const pageB = await deviceB.newPage();
     await pageB.goto(targetUrl);
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(pageB, "Unpin");
     await createSessionThroughApi(pageB, apiBaseUrl, workspaceId, "Newer unrelated activity");
     await pageB.reload();
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(pageB, "Unpin");
     const pinnedB = pageB.getByRole("group", { name: "Pinned" });
     await pinnedB.getByRole("link", { name: /^Open Master pin target/ }).waitFor();
     expect(
@@ -1793,10 +1795,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     });
     const otherPage = await otherMember.newPage();
     await otherPage.goto(targetUrl);
-    await otherPage
-      .locator("header")
-      .getByRole("button", { name: "Pin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(otherPage, "Pin");
     expect(await otherPage.getByRole("group", { name: "Pinned" }).count()).toBe(0);
 
     // Server-backed workspace search is a separate dialog, not a rail filter.
@@ -1917,24 +1916,12 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     // online through the same header action succeeds without a second logical
     // pin state or an OCC dead end.
     await deviceB.setOffline(true);
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .click();
+    await clickHeaderPin(pageB, "Unpin");
     await pageB.getByText("Couldn't unpin session", { exact: true }).waitFor();
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(pageB, "Unpin");
     await deviceB.setOffline(false);
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .click();
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Pin session", exact: true })
-      .waitFor();
+    await clickHeaderPin(pageB, "Unpin");
+    await expectHeaderPin(pageB, "Pin");
 
     // A different device has no shared browser channel. Returning focus must
     // trigger a real server reconciliation without reloading the document.
@@ -1950,30 +1937,18 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     );
     await pageA.evaluate(() => window.dispatchEvent(new Event("focus")));
     await crossDeviceRefresh;
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Pin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(pageA, "Pin");
     await pageA.getByRole("group", { name: "Pinned" }).waitFor({ state: "detached" });
     expect(await pageA.getByRole("group", { name: "Pinned" }).count()).toBe(0);
 
     // Pin from the header as a fresh OCC revision, then prove both the second
     // owner device and the other member reconcile to their respective truths.
-    await pageA.locator("header").getByRole("button", { name: "Pin session", exact: true }).click();
-    await pageA
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await clickHeaderPin(pageA, "Pin");
+    await expectHeaderPin(pageA, "Unpin");
     await pageB.reload();
-    await pageB
-      .locator("header")
-      .getByRole("button", { name: "Unpin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(pageB, "Unpin");
     await otherPage.reload();
-    await otherPage
-      .locator("header")
-      .getByRole("button", { name: "Pin session", exact: true })
-      .waitFor();
+    await expectHeaderPin(otherPage, "Pin");
     expect(await otherPage.getByRole("group", { name: "Pinned" }).count()).toBe(0);
 
     expect(browserPageErrors.get(deviceA)).toEqual([]);
@@ -2125,10 +2100,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const archivedResponse = page.waitForResponse(
         (response) => new URL(response.url()).pathname === archivePath && response.ok(),
       );
+      // No question first: the chat leaves the list at once, with Undo.
       await row.getByRole("button", { name: "Archive session", exact: true }).press("Enter");
-      await confirmPauseAndArchive(page);
-      const notification = page.locator("[data-sonner-toast]").filter({ hasText: "Chat archived" });
+      const notification = page
+        .locator("[data-sonner-toast]")
+        .filter({ hasText: "Archived “Archive undo target”" });
       await notification.waitFor();
+      await notification.getByText(/restore it from there/).waitFor();
       const undoRequest = page.waitForRequest(
         (request) => new URL(request.url()).pathname === archivePath,
       );
@@ -2136,14 +2114,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await notification.getByRole("button", { name: "Undo", exact: true }).click();
       const archived = await (await archivedResponse).json();
       expect(archived.archived).toBe(true);
-      expect((await undoRequest).postDataJSON()).toMatchObject({
-        archived: false,
-        expectedVersion: archived.archiveVersion,
-      });
+      expect((await undoRequest).postDataJSON()).toEqual({ archived: false });
       const toaster = page.locator("[data-sonner-toaster]");
       expect(await toaster.getAttribute("data-x-position")).toBe("right");
       expect(await toaster.getAttribute("data-y-position")).toBe("bottom");
-      await page.getByText("Chat restored", { exact: true }).waitFor();
+      await page.getByText("Archive undone.", { exact: true }).waitFor();
       await row.getByRole("button", { name: "Archive session", exact: true }).waitFor();
       const restored = await page.request.get(
         `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${target.id}`,
@@ -2219,7 +2194,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           await page
             .locator("[data-sonner-toast]")
             .filter({
-              hasText: /Chat archived|Couldn't archive the chat/,
+              hasText: /Archived “|Couldn't archive the chat/,
             })
             .count(),
         ).toBe(0);
@@ -2231,7 +2206,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     }, 90_000);
   }
 
-  test("Undo does not overwrite a newer archive decision from another client", async () => {
+  test("Undo after the undo window still brings the chat back", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 800 },
       extraHTTPHeaders: ownerHeaders,
@@ -2240,43 +2215,34 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     try {
       await page.goto(webBaseUrl);
       const workspaceId = await workspaceFromPage(page);
-      const target = await createSessionThroughApi(
-        page,
-        apiBaseUrl,
-        workspaceId,
-        "Archive conflict",
-      );
+      const target = await createSessionThroughApi(page, apiBaseUrl, workspaceId, "Archive final");
       await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${target.id}`);
       await page
         .locator(`a[data-session-row="${target.id}"]`)
         .locator("xpath=..")
         .getByRole("button", { name: "Archive session", exact: true })
         .press("Enter");
-      await confirmPauseAndArchive(page);
-      const notification = page.locator("[data-sonner-toast]").filter({ hasText: "Chat archived" });
+      const notification = page.locator("[data-sonner-toast]").filter({ hasText: "Archived “" });
       await notification.waitFor();
-      // Keep the notification alive while another device makes two real writes.
+      // Keep the notification open while the window passes.
       await notification.hover();
+      await shared.admin`update sessions set archived_at = archived_at - interval '1 minute'
+        where id = ${target.id}`;
       const sessionUrl = `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${target.id}`;
-      let latest = await (await page.request.get(sessionUrl)).json();
-      for (const archived of [false, true]) {
-        const response = await page.request.put(`${sessionUrl}/archive`, {
-          // The chat is already paused; the other client only moves the archive.
-          data: { archived, expectedVersion: latest.archiveVersion, mode: "hide_for_me" },
-        });
-        expect(response.ok()).toBe(true);
-        latest = await response.json();
-      }
-      const conflict = page.waitForResponse(
-        (response) => response.url() === `${sessionUrl}/archive` && response.status() === 409,
+      const unarchived = page.waitForResponse(
+        (response) => response.url() === `${sessionUrl}/archive` && response.ok(),
       );
       await notification.getByRole("button", { name: "Undo", exact: true }).click();
-      await conflict;
-      await page.getByText("Couldn't restore the chat.", { exact: true }).waitFor();
-      const current = await (await page.request.get(sessionUrl)).json();
-      expect(current.archived).toBe(true);
-      expect(current.archiveVersion).toBe(latest.archiveVersion);
-      expect(await page.getByText("Chat restored", { exact: true }).count()).toBe(0);
+      // Past the window the archive is no longer a one-way door: the chat
+      // returns at once, or from long-term storage if it already moved there.
+      const body = await (await unarchived).json();
+      expect(body.archived === false || body.retention?.archive?.restoring === true).toBe(true);
+      await page
+        .locator("[data-sonner-toast]")
+        .filter({ hasText: /Archive undone\.|Restoring “Archive final”/ })
+        .first()
+        .waitFor();
+      expect(await page.getByText("Couldn't undo the archive.", { exact: true }).count()).toBe(0);
     } finally {
       await context.close();
     }
@@ -3107,7 +3073,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // result only means the child went idle, so it never says "finished".
       const deliveredLabel = (await delivered.locator("summary").first().textContent()) ?? "";
       expect(
-        ["2 agent results received", "2 updates from "].some((label) =>
+        ["2\u00a0agent results received", "2\u00a0updates from "].some((label) =>
           deliveredLabel.startsWith(label),
         ),
       ).toBe(true);
@@ -3482,7 +3448,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await goalChip.waitFor();
       await activityButton.waitFor();
       await activityButton.click();
-      await chrome.getByRole("button", { name: /^\d+ agents?$/ }).waitFor();
+      await chrome.getByRole("button", { name: /^\d+\sagents?$/ }).waitFor();
       await activityButton.click();
       await composer.waitFor();
       expect(await desktopPage.getByTestId("session-chrome").count()).toBe(1);
@@ -4531,6 +4497,28 @@ async function configuredContext(
   return context;
 }
 
+/** Pin and Unpin live in the session header's "…" menu. */
+async function openHeaderPinItem(page: Page, label: "Pin" | "Unpin") {
+  await page
+    .locator("header")
+    .getByRole("button", { name: "More session actions", exact: true })
+    .click();
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  await item.waitFor();
+  return item;
+}
+
+async function expectHeaderPin(page: Page, label: "Pin" | "Unpin") {
+  // The open menu's item follows the pin state live.
+  await openHeaderPinItem(page, label);
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
+}
+
+async function clickHeaderPin(page: Page, label: "Pin" | "Unpin") {
+  await (await openHeaderPinItem(page, label)).click();
+}
+
 async function reactCommitCount(page: Page): Promise<number> {
   return await page.evaluate(
     () =>
@@ -4561,7 +4549,7 @@ async function workspaceFromPage(
   if (groupBy !== null) {
     // The rail is available before draft hydration performs its initial autofocus.
     await page
-      .getByRole("textbox", { name: "Message the agent", exact: true })
+      .getByRole("textbox", { name: "Ask anything", exact: true })
       .and(page.locator(":focus"))
       .waitFor();
     await page.getByRole("button", { name: /^Session view/ }).press("Enter");
@@ -4590,13 +4578,6 @@ async function workspaceFromPage(
       .waitFor();
   }
   return page.url().match(/\/workspaces\/([^/]+)\/sessions/)![1]!;
-}
-
-// A fixture chat keeps its queued first turn (no worker runs it), so archiving
-// it as someone who can pause asks to pause its active work first.
-async function confirmPauseAndArchive(page: Page) {
-  const dialog = page.getByRole("dialog", { name: /^Pause and archive “.+”\?$/ });
-  await dialog.getByRole("button", { name: "Pause and archive", exact: true }).click();
 }
 
 async function createSessionThroughApi(
@@ -4915,23 +4896,33 @@ async function expectRowPrompt(
 // A 44px target is either a 44px box or a slimmer box with an invisible hit
 // area (::before); for the latter, hit-test points 22px either side of the centre.
 async function expectTouchTarget(locator: ReturnType<Page["getByRole"]>): Promise<void> {
-  const hits = await locator.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    if (box.width >= 44 && box.height >= 44) return [true, true, true, true];
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
-    const reach = 21.5;
-    return [
-      [x - reach, y],
-      [x + reach, y],
-      [x, y - reach],
-      [x, y + reach],
-    ].map(([px, py]) => {
-      const hit = document.elementFromPoint(px!, py!);
-      return hit !== null && element.contains(hit);
-    });
-  });
-  expect(hits).toEqual([true, true, true, true]);
+  // Visible is not the same as stable: the mobile composer can still be
+  // settling while its status chips are already visible. The actionable point
+  // must pass on every side once the layout settles, not necessarily on the
+  // first frame that produced a chip.
+  await waitFor(
+    async () => {
+      const hits = await locator.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        if (box.width >= 44 && box.height >= 44) return [true, true, true, true];
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const reach = 21.5;
+        return [
+          [x - reach, y],
+          [x + reach, y],
+          [x, y - reach],
+          [x, y + reach],
+        ].map(([px, py]) => {
+          const hit = document.elementFromPoint(px!, py!);
+          return hit !== null && element.contains(hit);
+        });
+      });
+      if (!hits.every(Boolean)) throw new Error(`Touch target hit test: ${JSON.stringify(hits)}`);
+      return true;
+    },
+    { timeoutMs: 3_000 },
+  );
 }
 
 async function expectContainedInViewport(

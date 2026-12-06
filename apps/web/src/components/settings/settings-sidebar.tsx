@@ -1,5 +1,5 @@
-import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, MenuIcon, type LucideIcon } from "lucide-react";
+import { Link, useNavigate, type NavigateOptions } from "@tanstack/react-router";
+import { ArrowLeftIcon, ChevronDownIcon, MenuIcon, type LucideIcon } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -7,12 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
 
-import { BrandMark, Wordmark } from "@opengeni/react/app/components/brand-mark";
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { PageHeader, PageHeaderStyleProvider } from "@opengeni/react/ui/page-header";
@@ -26,10 +26,32 @@ import {
   SheetTrigger,
 } from "@opengeni/react/ui/sheet";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
+import { TooltipProvider } from "@opengeni/react/ui/tooltip";
+import {
+  RAIL_DEFAULT_WIDTH,
+  useOptionalRail,
+} from "@opengeni/react/app/components/rail/rail-context";
+import {
+  RAIL_BRAND_LINK_CLASS,
+  RailBrandMark,
+  RailBrandRow,
+  RailSurface,
+  ShellRail,
+} from "@opengeni/react/app/components/rail/rail-surface";
+import {
+  SIDEBAR_TOGGLE_IN_WINDOW_BAR,
+  SidebarToggleButton,
+  useWindowBarRow,
+  WindowBarControls,
+  WindowBarPageTitle,
+  windowBarRowActive,
+} from "@opengeni/react/app/components/window-bar";
 import { desktopPlatform } from "@opengeni/react/app/lib/desktop";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { SettingsActionsSlotContext } from "./settings-header-actions";
 import { searchSettings, settingsSearchEntries, type SettingsSearchEntry } from "./settings-search";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 
 /**
  * The settings shell for workspace, organization and personal settings.
@@ -44,15 +66,22 @@ import { searchSettings, settingsSearchEntries, type SettingsSearchEntry } from 
  * link, the current page and a Menu button that opens the rail in a drawer.
  *
  * Pages inside the shell drop their header icon; the settings rail gives context.
+ *
+ * The rail is the same sidebar as the main rail: its column, surface (the rail
+ * glow; in the macOS app the window's sidebar glass), brand row and width come
+ * from the shared rail (`rail-surface`, the main rail's width), and the settings
+ * navigation draws no background of its own over it.
  */
 
 /**
- * Rail 240px beside the content; one column with a header row below 1024px. In
- * the desktop app the rail stays down to 640px and matches the main rail's
- * width, so moving between sessions and settings keeps the page edge still.
+ * The rail beside the content, as wide as the main rail
+ * (`--og-settings-rail-width`, set by `SettingsShell`; the old fixed widths
+ * without it), so moving between sessions and settings keeps the page edge
+ * still; one column with a header row below 1024px. In the desktop app the
+ * rail stays down to 640px.
  */
 export const SETTINGS_SHELL_CLASS =
-  "grid h-full min-h-0 w-full min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-bg text-fg lg:grid-cols-[15rem_minmax(0,1fr)] lg:grid-rows-1 desktop-wide:grid-cols-[18rem_minmax(0,1fr)] desktop-wide:grid-rows-1";
+  "grid h-full min-h-0 w-full min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-bg text-fg lg:grid-cols-[var(--og-settings-rail-width,15rem)_minmax(0,1fr)] lg:grid-rows-1 desktop-wide:grid-cols-[var(--og-settings-rail-width,18rem)_minmax(0,1fr)] desktop-wide:grid-rows-1";
 
 const NARROW_QUERY = desktopPlatform ? "(max-width: 639px)" : "(max-width: 1023px)";
 
@@ -84,11 +113,26 @@ export interface SettingsRailSection {
   /** Which one: "Design preview", "Acme Robotics", the account's email. */
   meta?: string;
   groups: SettingsRailGroup[];
+  /**
+   * Pages outside settings that settings search also finds ("Sidebar"), with
+   * the words people type for them. The rail doesn't list them.
+   */
+  searchOnly?: (SettingsRailItem & {
+    keywords?: readonly string[];
+    /** Where search says it lives, when not the section itself: "Workspace · Usage". */
+    location?: string;
+  })[];
+  /** Folded under its label until opened (the Advanced section); open while it holds the current page. */
+  collapsible?: boolean;
+  /** Every page went under Advanced: kept for search only, not shown in the rail. */
+  searchOnlySection?: boolean;
 }
 
 export interface SettingsShellPage {
   title: string;
   description?: ReactNode;
+  /** The tabs of the place the page belongs to (`settings-places.tsx`). */
+  tabs?: ReactNode;
   /** The page's one primary action. Pages can also portal it in with SettingsHeaderActions. */
   actions?: ReactNode;
 }
@@ -110,6 +154,12 @@ export interface SettingsShellProps {
   currentPage: string;
   /** The current page's scope for the narrow header: "Organization · Acme Robotics". */
   currentScope?: string;
+  /**
+   * Which settings the page belongs to, first in the macOS window bar's
+   * trail: "Workspace settings", "Organization settings" or "Account
+   * settings". Defaults to `label`.
+   */
+  windowBarSection?: string;
   /**
    * The page header of a settings page. `null` when the page brings its own: a
    * sub-page (an account, a key, a form) or a full page (Agents, Secrets).
@@ -165,6 +215,16 @@ function LinkShell({
   );
 }
 
+/** A rail row. */
+function SettingsRailItemView({ item, active }: { item: SettingsRailItem; active: boolean }) {
+  const Icon = item.icon;
+  return (
+    <NavItem asChild label={item.label} icon={<Icon />} active={active} attention={item.attention}>
+      {item.link}
+    </NavItem>
+  );
+}
+
 function SettingsRailSectionView({
   section,
   activeId,
@@ -174,6 +234,11 @@ function SettingsRailSectionView({
   activeId: string | null;
   first: boolean;
 }) {
+  const holdsActive = section.groups.some((group) =>
+    group.items.some((item) => item.id === activeId),
+  );
+  const [opened, setOpened] = useState(false);
+  const open = !section.collapsible || opened || holdsActive;
   return (
     <div
       role="group"
@@ -181,33 +246,41 @@ function SettingsRailSectionView({
       data-settings-section={section.id}
       className={cn("flex min-w-0 flex-col gap-3", !first && "border-t border-border pt-4")}
     >
-      <div className="min-w-0 px-2.5">
-        <p className="text-sm leading-5 font-medium text-fg">{section.label}</p>
-        {section.meta ? (
-          <p className="truncate text-xs leading-4.5 text-fg-muted" title={section.meta}>
-            {section.meta}
-          </p>
-        ) : null}
-      </div>
-      {section.groups.map((group, index) => (
-        <NavGroup key={group.label ?? `group-${index}`} label={group.label}>
-          {group.items.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavItem
-                key={item.id}
-                asChild
-                label={item.label}
-                icon={<Icon />}
-                active={activeId === item.id}
-                attention={item.attention}
-              >
-                {item.link}
-              </NavItem>
-            );
-          })}
-        </NavGroup>
-      ))}
+      {section.collapsible ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpened(!open)}
+          className="flex min-w-0 items-center gap-1.5 rounded-md px-2.5 text-left text-sm leading-5 font-medium text-fg hover:text-fg-label"
+        >
+          <span className="min-w-0 flex-1 truncate">{section.label}</span>
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 text-fg-subtle transition-transform",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      ) : (
+        <div className="min-w-0 px-2.5">
+          <p className="text-sm leading-5 font-medium text-fg">{section.label}</p>
+          {section.meta ? (
+            <p className="truncate text-xs leading-4.5 text-fg-muted" title={section.meta}>
+              {section.meta}
+            </p>
+          ) : null}
+        </div>
+      )}
+      {open
+        ? section.groups.map((group, index) => (
+            <NavGroup key={group.label ?? `group-${index}`} label={group.label}>
+              {group.items.map((item) => (
+                <SettingsRailItemView key={item.id} item={item} active={activeId === item.id} />
+              ))}
+            </NavGroup>
+          ))
+        : null}
     </div>
   );
 }
@@ -226,8 +299,13 @@ function SettingsRail({
   onNavigate?: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const { productName } = useSimplifiedInterface();
   const [query, setQuery] = useState("");
-  const entries = useMemo(() => settingsSearchEntries(sections), [sections]);
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const entries = useMemo(
+    () => settingsSearchEntries(sections, showPurchasePrompts),
+    [sections, showPurchasePrompts],
+  );
   const results = useMemo(() => searchSettings(entries, query), [entries, query]);
   const searching = query.trim().length > 0;
   const resultsId = useId();
@@ -277,70 +355,74 @@ function SettingsRail({
   };
 
   return (
-    <SettingsNav
-      ref={ref}
-      variant="rail"
-      aria-label={label}
-      data-settings-rail
-      className={cn(
-        "og-rail-glow h-full w-full overflow-x-hidden overflow-y-auto overscroll-y-contain px-2",
-        className,
-      )}
-      onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest("a[href]")) {
-          if (event.target.closest("[data-settings-search-result]")) setQuery("");
-          onNavigate?.();
+    <RailSurface className={className}>
+      <SettingsNav
+        ref={ref}
+        variant="rail"
+        aria-label={label}
+        data-settings-rail
+        // On the rail surface, in the shared column (which draws the hairline).
+        className="min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain border-r-0 px-2"
+        onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest("a[href]")) {
+            if (event.target.closest("[data-settings-search-result]")) setQuery("");
+            onNavigate?.();
+          }
+        }}
+        header={
+          <div className="flex min-w-0 flex-col gap-3">
+            {/* The nav's own 8px inset stands in for the row's. */}
+            <RailBrandRow className="px-0">
+              <LinkShell
+                link={home}
+                aria-label={`${productName} home`}
+                className={RAIL_BRAND_LINK_CLASS}
+              >
+                <RailBrandMark />
+              </LinkShell>
+            </RailBrandRow>
+            <NavItem asChild label={back.label} icon={<ArrowLeftIcon />}>
+              {back.link}
+            </NavItem>
+            {scope ? <div className="min-w-0">{scope}</div> : null}
+            <Toolbar data-settings-search>
+              <ToolbarSearch
+                value={query}
+                onValueChange={setQuery}
+                onKeyDown={onSearchKeyDown}
+                placeholder="Search settings"
+                aria-controls={searching ? resultsId : undefined}
+              />
+            </Toolbar>
+          </div>
         }
-      }}
-      header={
-        <div className="flex min-w-0 flex-col gap-3">
-          <LinkShell
-            link={home}
-            aria-label="Opengeni home"
-            className="flex h-8 w-fit shrink-0 items-center gap-2 rounded-md px-1.5 text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand/55"
-          >
-            <BrandMark className="w-5" />
-            <Wordmark className="text-[18px]" />
-          </LinkShell>
-          <NavItem asChild label={back.label} icon={<ArrowLeftIcon />}>
-            {back.link}
-          </NavItem>
-          {scope ? <div className="min-w-0">{scope}</div> : null}
-          <Toolbar data-settings-search>
-            <ToolbarSearch
-              value={query}
-              onValueChange={setQuery}
-              onKeyDown={onSearchKeyDown}
-              placeholder="Search settings"
-              aria-controls={searching ? resultsId : undefined}
-            />
-          </Toolbar>
-        </div>
-      }
-    >
-      {searching ? (
-        <SettingsSearchResults
-          id={resultsId}
-          query={query}
-          results={results}
-          activeId={activeId}
-          onKeyDown={onResultsKeyDown}
-          onClear={() => {
-            setQuery("");
-            ref.current?.querySelector<HTMLInputElement>("[data-settings-search] input")?.focus();
-          }}
-        />
-      ) : (
-        sections.map((section, index) => (
-          <SettingsRailSectionView
-            key={section.id}
-            section={section}
+      >
+        {searching ? (
+          <SettingsSearchResults
+            id={resultsId}
+            query={query}
+            results={results}
             activeId={activeId}
-            first={index === 0}
+            onKeyDown={onResultsKeyDown}
+            onClear={() => {
+              setQuery("");
+              ref.current?.querySelector<HTMLInputElement>("[data-settings-search] input")?.focus();
+            }}
           />
-        ))
-      )}
-    </SettingsNav>
+        ) : (
+          sections
+            .filter((section) => !section.searchOnlySection)
+            .map((section, index) => (
+              <SettingsRailSectionView
+                key={section.id}
+                section={section}
+                activeId={activeId}
+                first={index === 0}
+              />
+            ))
+        )}
+      </SettingsNav>
+    </RailSurface>
   );
 }
 
@@ -423,6 +505,7 @@ export function SettingsShell({
   activeId,
   currentPage,
   currentScope,
+  windowBarSection,
   page,
   layout = "settings",
   notice,
@@ -437,6 +520,43 @@ export function SettingsShell({
   useEffect(() => setMenuOpen(false), [activeId, currentPage]);
 
   const railProps = { label, back, home, scope, sections, activeId };
+  // In the macOS app the window bar is the same as on every other page: the
+  // sidebar toggle beside the traffic lights (it hides the settings rail, with
+  // the app's one sidebar state, or its own where settings has no app rail,
+  // as personal settings doesn't) and the page's title as the bar's row.
+  const rail = useOptionalRail();
+  const [ownCollapsed, setOwnCollapsed] = useState(false);
+  const collapsed = rail ? rail.collapsed : ownCollapsed;
+  const toggleCollapsed = rail ? rail.toggleCollapsed : () => setOwnCollapsed((value) => !value);
+  const toggleInWindowBar = SIDEBAR_TOGGLE_IN_WINDOW_BAR && !narrow;
+  const railHidden = toggleInWindowBar && collapsed;
+  const canvasRef = useRef<HTMLElement | null>(null);
+  const titleInWindowBar = windowBarRowActive({ platform: desktopPlatform, mobile: narrow });
+  const windowBarRow = useWindowBarRow(canvasRef, titleInWindowBar);
+  // "Organization settings › People": which settings the page belongs to, by
+  // the scope's kind (its name is in the rail's picker).
+  // The crumb opens that settings' first page.
+  const navigate = useNavigate();
+  const sectionHome = settingsSectionHome(sections, activeId);
+  const sectionHomeRef = useRef(sectionHome);
+  useLayoutEffect(() => {
+    sectionHomeRef.current = sectionHome;
+  });
+  const hasSectionHome = sectionHome !== null;
+  const barSection = useMemo(
+    () => ({
+      label: windowBarSection ?? label,
+      ...(hasSectionHome
+        ? {
+            onClick: () => {
+              const target = sectionHomeRef.current;
+              if (target) void navigate(target.link.props as NavigateOptions);
+            },
+          }
+        : {}),
+    }),
+    [label, windowBarSection, hasSectionHome, navigate],
+  );
 
   const navigation = narrow ? (
     <header className="flex min-w-0 items-center gap-2 border-b border-border bg-bg px-2 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
@@ -474,18 +594,31 @@ export function SettingsShell({
         </SheetContent>
       </Sheet>
     </header>
-  ) : (
-    <div data-shell-rail className="min-h-0 min-w-0 border-r border-border">
-      <SettingsRail {...railProps} className="border-r-0" />
-    </div>
+  ) : railHidden ? null : (
+    <ShellRail className="min-h-0 min-w-0">
+      <SettingsRail {...railProps} />
+    </ShellRail>
   );
 
+  // With the title in the window bar, a page with nothing else in its header
+  // starts with its content; actions a page sends to the header's slot still
+  // get a row.
+  const titleOnly =
+    titleInWindowBar && page != null && !page.description && !page.actions && !page.tabs;
   const body = (
     <>
-      {page ? (
+      {page && titleOnly ? (
+        <>
+          <h1 className="sr-only">{page.title}</h1>
+          <div className="mb-4 hidden flex-wrap items-center justify-end gap-2 has-[>span>*]:flex">
+            <span ref={setActionsSlot} className="contents" />
+          </div>
+        </>
+      ) : page ? (
         <PageHeader
           title={page.title}
           description={page.description}
+          tabs={page.tabs}
           actions={
             <>
               {page.actions}
@@ -494,46 +627,89 @@ export function SettingsShell({
           }
         />
       ) : null}
-      <div className={page ? "mt-8" : undefined}>{children}</div>
+      <div className={page && !titleOnly ? "mt-8" : undefined}>{children}</div>
     </>
   );
 
   return (
-    <div data-window-frame className={SETTINGS_SHELL_CLASS}>
+    <div
+      data-window-frame
+      data-rail-collapsed={railHidden ? "true" : undefined}
+      // As wide as the main rail, including a width the person dragged it to.
+      style={
+        { "--og-settings-rail-width": `${rail?.width ?? RAIL_DEFAULT_WIDTH}px` } as CSSProperties
+      }
+      className={cn(
+        SETTINGS_SHELL_CLASS,
+        railHidden && "lg:grid-cols-[minmax(0,1fr)] desktop-wide:grid-cols-[minmax(0,1fr)]",
+      )}
+    >
+      {toggleInWindowBar ? (
+        <WindowBarControls>
+          <TooltipProvider>
+            <SidebarToggleButton
+              collapsed={collapsed}
+              onToggle={toggleCollapsed}
+              inWindowBar
+              shortcut={rail != null}
+            />
+          </TooltipProvider>
+        </WindowBarControls>
+      ) : null}
       {navigation}
       {/* A labelled region: the app shell already provides the one <main>. */}
       <section
+        ref={canvasRef}
         aria-label={page?.title ?? currentPage}
         data-canvas
+        {...windowBarRow}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
-        {notice}
-        <SettingsActionsSlotContext.Provider value={actionsSlot}>
-          <PageHeaderStyleProvider icon="hide">
-            {/* Settings sections are grouped cards: heading above, rows in one card. */}
-            <SectionVariantProvider variant="group">
-              {layout === "page" ? (
-                // A full page keeps its own scroller but starts its title at the
-                // same height as every other settings page.
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:[&>[data-slot=content-page]>[data-slot=content-page-inner]]:pt-8 desktop-wide:[&>[data-slot=content-page]>[data-slot=content-page-inner]]:pt-8">
-                  {children}
-                </div>
-              ) : (
-                <ContentPage
-                  width="standard"
-                  // Pages that bring their own ContentPage (a detail page) join this
-                  // scroller instead of nesting a second scroller and gutter.
-                  className="pb-16 lg:pt-8 desktop-wide:pt-8 [&_[data-slot=content-page]]:overflow-visible [&_[data-slot=content-page-inner]]:max-w-none [&_[data-slot=content-page-inner]]:p-0"
-                >
-                  {body}
-                </ContentPage>
-              )}
-            </SectionVariantProvider>
-          </PageHeaderStyleProvider>
-        </SettingsActionsSlotContext.Provider>
+        <WindowBarPageTitle
+          enabled={titleInWindowBar}
+          fallbackTitle={page?.title ?? currentPage}
+          section={barSection}
+        >
+          {notice}
+          <SettingsActionsSlotContext.Provider value={actionsSlot}>
+            <PageHeaderStyleProvider icon="hide">
+              {/* Settings sections are grouped cards: heading above, rows in one card. */}
+              <SectionVariantProvider variant="group">
+                {layout === "page" ? (
+                  // A full page keeps its own scroller but starts its title at the
+                  // same height as every other settings page.
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:[&>[data-slot=content-page]>[data-slot=content-page-inner]]:pt-8 desktop-wide:[&>[data-slot=content-page]>[data-slot=content-page-inner]]:pt-8">
+                    {children}
+                  </div>
+                ) : (
+                  <ContentPage
+                    width="standard"
+                    // Pages that bring their own ContentPage (a detail page) join this
+                    // scroller instead of nesting a second scroller and gutter.
+                    className="pb-16 lg:pt-8 desktop-wide:pt-8 [&_[data-slot=content-page]]:overflow-visible [&_[data-slot=content-page-inner]]:max-w-none [&_[data-slot=content-page-inner]]:p-0"
+                  >
+                    {body}
+                  </ContentPage>
+                )}
+              </SectionVariantProvider>
+            </PageHeaderStyleProvider>
+          </SettingsActionsSlotContext.Provider>
+        </WindowBarPageTitle>
       </section>
     </div>
   );
+}
+
+/** The first page of the settings the active page belongs to, which its window-bar crumb opens. */
+export function settingsSectionHome(
+  sections: SettingsRailSection[],
+  activeId: string | null,
+): SettingsRailItem | null {
+  if (!activeId) return null;
+  const section = sections.find((candidate) =>
+    candidate.groups.some((group) => group.items.some((item) => item.id === activeId)),
+  );
+  return section?.groups.find((group) => group.items.length > 0)?.items[0] ?? null;
 }
 
 /** Home link for a settings rail: sessions of a workspace, or the app root. */

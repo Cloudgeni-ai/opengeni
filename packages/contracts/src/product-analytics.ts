@@ -177,6 +177,7 @@ export const TOOL_FAMILY_INTEGRATION_DOMAINS = [
   "mcp.otter.ai",
   "mcp.notion.com",
   "mcp.hubspot.com",
+  "mcp.superoffice.com",
   "mcp.atlassian.com",
   "mcp.intercom.com",
 ] as const;
@@ -221,6 +222,7 @@ export const FIRST_PARTY_FUNCTION_TOOL_FAMILY_NAMES = [
   "repository_skill_read",
   "request_human_input",
   "list_models",
+  "privacy_facts",
   "code_search",
   "tool_search",
   "tool_list",
@@ -251,8 +253,7 @@ export const FIRST_PARTY_ATTEMPT_TOOL_FAMILY_NAMES = [
   "skill_save",
   "skill_search",
   "operation_read",
-  "knowledge_source_fetch",
-  "knowledge_source_read",
+  "tool_result_read",
   "files_get_download_url",
 ] as const;
 

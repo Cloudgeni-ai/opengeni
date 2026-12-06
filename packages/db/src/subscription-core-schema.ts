@@ -31,6 +31,11 @@ export const subscriptionConnections = pgTable(
     credentialFormat: text("credential_format").notNull().default("v1"),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     lastRefreshAt: timestamp("last_refresh_at", { withTimezone: true }),
+    /**
+     * When the account was last signed in (connected or reconnected); a
+     * credential refresh leaves it (1503). Null when unknown.
+     */
+    signedInAt: timestamp("signed_in_at", { withTimezone: true }),
     refreshGeneration: bigint("refresh_generation", { mode: "number" }).notNull().default(1),
     version: integer("version").notNull().default(1),
     status: text("status").notNull().default("active"),
@@ -496,20 +501,5 @@ export const subscriptionAppsDesignations = pgTable(
       table.accountId,
       table.connectionId,
     ),
-  }),
-);
-
-export const subscriptionProviderCutovers = pgTable(
-  "subscription_provider_cutovers",
-  {
-    accountId: uuid("account_id").notNull(),
-    provider: text("provider").notNull(),
-    enabled: boolean("enabled").notNull().default(false),
-    version: bigint("version", { mode: "number" }).notNull().default(1),
-    updatedBySubjectId: text("updated_by_subject_id"),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    identity: primaryKey({ columns: [table.accountId, table.provider] }),
   }),
 );

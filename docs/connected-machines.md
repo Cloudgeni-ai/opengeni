@@ -14,7 +14,7 @@ agent" in the context of a session means the AI agent driving it.
 Human device-flow approval defaults to user ownership. A user-owned machine follows
 its owner across same-organization workspaces they can currently access; workspace
 ownership limits it to the approving workspace, and organization ownership requires
-account-admin approval. Only the owner may attach a user machine. Moving a running
+approval by the organization's owner or an admin. Only the owner may attach a user machine. Moving a running
 chat is explicit owner consent for that logical turn, even when another person,
 a schedule, or an agent started it. The route changes immediately; the next tool
 operation uses the new machine. Already dispatched work is not moved or replayed.
@@ -40,11 +40,33 @@ generation and invalidates existing grants.
 
 ### Control transport recovery
 
+An accepted command's output reattaches from its contiguous received sequence
+when the same runner announces its ready connection, or the controller's shared
+NATS transport reconnects. The existing silence probe remains the fallback, not
+the first opportunity to recover. Reattachment never restarts the command or
+extends its execution deadline. A successor runner has a different subject and
+cannot recover work by impersonating the original process.
+
 The API/worker uses its shared NATS connection for control RPC, operation frames,
-and acknowledgements. The native supervisor treats either control- or bulk-lane
-loss, including scheduled five-minute user-JWT expiry, as a transport-generation
-change: it reconnects, authenticates again, resubscribes, and detaches rather than
-restarts accepted commands. The WebSocket/QUIC relay is a separate stream plane;
+and acknowledgements. The broker's five-minute credential bounds established
+access after enrollment revocation; fresh admission checks enrollment authority.
+The agent uses each socket's broker-reported remaining lifetime to authenticate
+and subscribe a replacement pair before the earlier expiry. NATS authenticates
+at connect, so it cannot renew the JWT in place. The brief subscription overlap
+shares an RPC queue; a request goes to only one socket. The serving loop hands
+over to the ready pair under the same runner identity.
+Ordinary enrollment-token renewal updates the next-dial bearer and the
+relay's future registrations in place, leaving accepted operations and healthy
+sockets untouched. Authority, consent, endpoint or authentication-state changes
+can replace the link, but a settings change that keeps the same runner scope
+does not announce its retirement.
+
+The native supervisor treats either control- or bulk-lane loss as a
+transport-generation change: it reconnects, authenticates again, resubscribes, and
+detaches rather than restarts accepted commands. Each generation owns both NATS
+connection tasks and closes them on every exit, including partial setup and
+cancelled dials. Retained RPC client clones cannot keep an old socket reconnecting
+alongside its replacement. The WebSocket/QUIC relay is a separate stream plane;
 it does not carry these NATS control requests. Codemode's NATS dispatch is only
 a wake-up for its PostgreSQL operation journal; clients re-notify the same
 operation, and the worker claims that row before execution.
@@ -156,7 +178,15 @@ once the ledger has recorded that stop. A turn records it through its own
 adoption; a direct terminal or file request records it in the same ledger
 without a turn. If recording fails, the caller keeps custody and goes on
 stopping it, as for a machine that stopped answering, and the text claims no
-stop. A direct terminal exec whose own deadline passes meanwhile ends with that
+stop. For an attempt-owned command whose foreground consumer has ended without
+terminal proof, finalization retries this exact-operation ledger handoff,
+including after protocol failures not classified as offline. Its cancellation
+and observation requests do not block the independent ledger commit. A pending
+live foreground adoption still owns the command; cleanup cannot take it over
+until that consumer ends. Failed ledger writes retain the physical writer,
+while a committed stop request transfers it to the existing reconciler without
+replaying the command or acknowledging output.
+A direct terminal exec whose own deadline passes meanwhile ends with that
 same answer, not exit 124: it reports 124 only when its deadline provably ended
 the command. The reconciler alone decides the outcome: it delivers the stop if the old
 runner answers again, and settles the command as lost once the enrollment
@@ -187,13 +217,13 @@ connection:
   unavailable, and a lost one is ended. Output Opengeni has not stored is never
   ended: the API keeps it and collects it while the agent is talking, and
   collecting releases it in the same exchange.
-- An operation without a command (foreground work, or a command deleted with
-  its chat) is ended when it started under an earlier generation than the
-  current one, because its requester can no longer address it. Otherwise it is
-  kept, running or completed, however long ago it completed: no durable record
-  shows that a foreground requester finished with its output, and age never
-  shows it either, so the agent's own retention bound limits what it keeps. One
-  an older Opengeni started carries generation 0 and is kept.
+- A Connected Machine operation without a command record can still have a
+  foreground requester. Even if the generation advanced while the exact runner
+  was away, that requester can reattach when the runner reclaims its own address.
+  Neither generation nor age proves it gave up, so existing runner retention
+  applies. Compute keeps its generation fence for operations without a command
+  record: an operation from an earlier generation is ended, except one with
+  generation 0 (unknown).
 
 The agent cancels what it runs and drops what it retains; none of it runs again
 or writes into a settled record. So a process that comes back after another
@@ -204,7 +234,8 @@ does not report keeps the earlier behaviour.
 
 Requests Opengeni sends on its own behalf rather than for a call (the release
 of stored output, the collection of output an inventory answer kept, and the
-reconciler's recovery query for a running command, to any runner) carry the
+reconciler's recovery query for a running command, to any runner, and its
+delivery of a stop requested more than 15 minutes earlier) carry the
 `Opengeni-No-Wake` header. A compute host delivers such a request only while
 the sandbox runs and its agent holds the link, and otherwise answers it itself
 with `Opengeni-Agent-Unanswered` (`asleep`, `away` or `busy`) without waking
@@ -359,6 +390,17 @@ redirect large output to a file and read only needed ranges.
 It reaches the same journal/executor as model MCP; the machine
 still owns every ordinary credential and ambient environment.
 
+A process keeps the bearer it was started with, so one that outlives its turn
+(a script that calls the client in a loop) gets 403
+`agent_attempt_caller_stale`, and 401 once the bearer expires. Neither can
+clear for that bearer. The native client and `ogtool` therefore remember such
+a refusal across processes and fail later calls with the same bearer locally,
+with the same error, without contacting the API; a renewed bearer is sent
+normally. The memory is a private (0700) per-user directory
+`opengeni-codemode-refused-<uid>` in the temporary directory, holding only the
+refusal's status, code and message under a hash of the API base and bearer.
+Markers expire after 24 hours, the longest a bearer can live.
+
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.
 Use stdin or a file for large arguments so the operating system's argv limit
@@ -459,7 +501,8 @@ that host-side restriction. Store uploads omit the development-only manifest
 
 A product built on Opengeni can ship its own branded build of the extension
 (see `apps/browser-extension/README.md`) as its own Chrome Web Store item. The
-agent then also accepts that item's origin: the desktop kit's
+agent registers a separate `ai.opengeni.browser.<extension-id>` host that only
+accepts that item's origin. Configure the ID with the desktop kit's
 `browserExtensionIds`, or `OPENGENI_AGENT_BROWSER_EXTENSION_IDS` (comma-separated
 IDs) when running `opengeni-agent service install`. On the server,
 `OPENGENI_BROWSER_EXTENSION_NAME` and `OPENGENI_BROWSER_EXTENSION_INSTALL_URL`
@@ -467,14 +510,19 @@ make agents, the chat's machine card and `/v1/config/client` name and link that
 extension instead of Opengeni Browser.
 
 Where the browser finds the native host depends on the platform. On macOS and
-Linux the agent writes `ai.opengeni.browser.json` into each Chromium-family
-browser's per-user `NativeMessagingHosts` directory. On Windows, browsers look
-the host up in the per-user registry instead: the agent writes the one manifest
-to `%LOCALAPPDATA%\Opengeni\NativeMessagingHosts\ai.opengeni.browser.json` and
-sets the default value of
-`HKCU\Software\Google\Chrome\NativeMessagingHosts\ai.opengeni.browser` (and the
-matching keys for Chromium, Edge and Brave when those browsers are present) to
-that path. Removal deletes only keys that still name this agent's manifest.
+Linux the agent writes `<host-name>.json` into each Chromium-family browser's
+per-user `NativeMessagingHosts` directory. On Windows, browsers look the host up
+in the per-user registry instead: the agent writes the manifest to
+`%LOCALAPPDATA%\Opengeni\NativeMessagingHosts\<host-name>.json` and sets the default
+value of `HKCU\Software\Google\Chrome\NativeMessagingHosts\<host-name>` (and the
+matching keys for Chromium, Edge and Brave when present) to that path. Removal
+leaves registrations that belong to another executable alone.
+For an app-hosted agent, installation also records its config directory for
+the executable named in the manifest. The native host uses that directory even
+though Chrome does not inherit the desktop app's environment. Standalone service
+installs keep their normal config discovery. If an older branded app overwrote
+the standalone registration, run `opengeni-agent service install` using the
+standalone executable to restore it after updating the branded app.
 When the extension cannot reach the agent, its popup says why: no agent is set
 up on this computer, the agent is too old for the extension, or it is not
 running.
@@ -501,6 +549,15 @@ exit; otherwise ScreenCaptureKit leaves `replayd` and multiple
 ComputerSession displaces the previous helper. Open a replacement through
 **Browser → New browser → Connected Chrome**; generic New desktop does not
 infer the Chrome device.
+
+A profile id is announced by the machine and stored per workspace, so the same
+id can be visible from more than one enrollment. Copies collapse into one
+profile only when their enrollments share the machine's key (one computer
+enrolled in two workspaces), and then your own Only me enrollment's copy is the
+one addressed. Copies announced by different machines are each listed; a
+device id without a pinned profile workspace resolves to the copy on your own
+Only me machine, and otherwise is not found until a session pins the copy's
+workspace.
 
 The extension's hello carries two generations. `connectionGeneration` is new
 for every native port and fences that transport: commands, results and
@@ -592,6 +649,23 @@ index is built through the sandbox before the first model call: a typed
 offline/timeout control error during that discovery degrades to a short
 "repository skills unavailable" instruction for that run instead of failing the
 turn, and the next run discovers again.
+
+### Bundled rg and jq
+
+Release agents embed SHA-256-pinned builds of ripgrep and jq for their own
+platform (Linux x86_64 and aarch64, macOS x86_64 and arm64, Windows x64 and
+arm64): the official release builds, except on Linux, where jq is a static musl
+build of the official jq source, so it runs on any Linux distribution. At start
+the agent writes them to `/var/lib/opengeni/shell-tools/<generation>` when it runs as root on Linux
+(so `run_as` users can use them), otherwise to `<config dir>/shell-tools/<generation>`,
+and appends that directory to the end of every command's PATH, including the
+PATH a request sets. A machine's own `rg` or `jq` therefore always wins.
+Nothing is downloaded. A tool file that was changed is replaced with the
+agent's own copy. Generations no agent has started with for 14 days are
+removed by the agent holding the instance lock. Exceptions: a command that starts a login shell may have
+PATH reset by the machine's profile, other architectures get no tools, and
+an agent built without them (development builds, or older releases until
+they update) leaves PATH unchanged.
 
 ## Create a session on a machine
 
@@ -749,23 +823,25 @@ as the new session row. If the target is invalid, removed, revoked, or otherwise
 no longer attachable, the create fails without leaving a queued session shell.
 
 Workspace- and organization-scoped machines run any schedule. A user-scoped
-(personal) machine runs only an **Only me** schedule owned by the machine's
-owner:
+(personal) machine runs only schedules owned by the machine's owner, **Only
+me** or **Workspace** alike, because a schedule runs as its owner:
 
-- Saving is the consent. Create and update accept a personal machine only when
-  the final audience is Only me; widening such a schedule to Workspace, or
-  saving it for Workspace, returns 422. The scoped sandbox lookup returns a
-  personal machine to its owner alone, so nobody else can select it.
+- Picking the machine on the schedule is the consent. The scoped sandbox
+  lookup returns a personal machine to its owner alone, so nobody else can
+  select it, and only a schedule's owner changes or runs it. A schedule never
+  uses a personal machine by following the workspace default (422).
 - Each run attaches the machine through the owner's scoped authorization and
   then issues a `session`-mode `connected_machine.use` grant (context
-  `user_private`) for exactly that run's chat. No standing `always` grant is
-  created, so the owner's other chats keep asking.
+  `user_private` or `workspace_shared`, like the run's chat) for exactly that
+  run's chat. No standing `always` grant is created.
 - Every attempt goes through the same database admission as an interactive
   turn (`admit_session_attempt_personal_machine`): the run's causal human must
   be the machine's owner and still an active member with access to the
   workspace, the machine's authority must be current, and the run's grant must
   be active. Removing the person, revoking the machine or revoking the grant
   stops the next attempt.
+- Other people can see a Workspace schedule's runs and write in its chats.
+  Their messages wait for the owner, as in any chat on a personal machine.
 
 In a chat on a personal machine, only the owner's own messages start work. A
 message somebody else sends there (through the API, an agent acting for them,
@@ -776,7 +852,7 @@ becoming the chat's next turn:
   cannot interrupt the owner's running turn) and does not count as pending
   work, so the chat stays idle or keeps running the owner's turn. The send
   result reports `waitsForMachineOwner: true`, and the operator
-  `session_send_message` tool returns a warning saying so.
+  `session_queue_message` tool returns a warning saying so.
 - The owner's next own turn takes the waiting messages in, oldest first, as
   history ahead of the owner's prompt, each with a short note that it waited
   for the owner. The agent sees what the other person wrote, and the owner's
@@ -977,10 +1053,86 @@ the monitored ancestor and candidate cgroup have the same owner, so host policy
 must preserve that ownership relationship. Cgroup placement alone does not change
 host-wide kernel OOM victim selection: the generated service requests a negative
 supervisor `OOMScoreAdjust`, startup reports the effective `/proc` value because an
-unprivileged user manager may clamp it. A pre-exec hook gives commands the smallest
-valid higher OOM-score bias over the live supervisor: neutral `0` when the
-supervisor is negative, otherwise supervisor + 1. If the supervisor is already at
+unprivileged user manager may clamp it. A pre-exec hook gives commands a higher
+OOM-score bias than the live supervisor: neutral `0` when the supervisor is
+negative, otherwise the kernel maximum `1000`. Raising a score needs no
+privilege, while lowering one needs `CAP_SYS_RESOURCE`, which containers lack by
+default; the supervisor then stays at `0`, and only the maximum bias (the whole
+memory limit added to every command process's score) keeps a small command
+process ahead of the supervisor's mostly file-backed resident memory. A bias of
+`+1` was worth about a thousandth of the limit, less than the supervisor itself.
+A human terminal's shell gets the same bias. If the supervisor is already at
 the kernel maximum, no relative preference is representable and both remain 1000.
+On a machine where a user service manager clamps the supervisor to `0`, this
+also makes the agent's commands the first victims of a machine-wide OOM, ahead
+of the person's other processes; that is deliberate, since a killed command
+fails visibly while a killed supervisor takes the machine offline.
+
+A foreground `opengeni-agent run` on Linux (a container, a CI job, a terminal)
+has no service manager to start it again, so it runs as a small keeper process
+whose child is the real agent. When the agent is killed (`SIGKILL`, as from the
+out-of-memory killer) or crashes, the keeper starts it again after a back-off of
+1 s doubling to 30 s, reset after a minute of healthy running; the new agent
+reconnects with a new connection instance, and the commands of the agent that
+died ended with it. Stop signals (`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`) are
+passed on and stop it for good, `SIGUSR1` and `SIGUSR2` are passed on, an agent
+that exits by itself is not started again and the keeper exits with its status,
+and a killed keeper takes the agent with it. A signal ignored at start (`nohup`)
+stays ignored. The agent that starts again logs why in `agent.log`. The generated
+services, the desktop app and compute sandboxes already start the agent again and
+run it without a keeper; an in-place update keeps the agent's process, and so its
+keeper. A process started with `SIGCHLD` ignored, or without a readable `/proc`,
+runs the agent itself without a keeper, as before.
+
+The generated services start a stopped agent again however often it stops, for
+example when a command kills it. The systemd unit has no start limit
+(`StartLimitIntervalSec=0`); units from agent 0.1.150 and older allowed five
+starts a minute and then left the agent stopped until someone started it by hand.
+On systemd 254 and newer it restarts after 2 s, backing off to 30 s over five
+restarts (`RestartSteps=`, `RestartMaxDelaySec=`); systemd resets that count only
+when the service is started by hand, `systemctl reset-failed` runs or the machine
+boots, so after several stops the agent comes back within 30 s. Older systemd
+restarts after a fixed 5 s. The macOS LaunchAgent (`KeepAlive`) has no start limit
+either; launchd waits its `ThrottleInterval` of 5 s between starts. The Windows
+task's one-minute repetition starts an exited agent within a minute, with no limit;
+a process that keeps the agent's hidden console host open after the agent exits
+delays that start until it ends, because the task skips a tick while its previous
+run is still going. Commands run on hidden consoles of their own, so they do not
+hold it open.
+
+A command cannot stop the agent by signalling a process group. Each command runs
+in a process group of its own (on Windows a job object and a hidden console of its
+own), so `kill 0`, `kill -TERM -<its group>` or a console control event to its own
+console reach only that command and what it started, never the agent or other
+commands. `kill -1` in a command signals every process of the user, the agent
+included. On Linux the agent therefore keeps running when one of its own
+commands sends it `SIGTERM` or `SIGINT`. It tells a command from other senders
+by the sending process: a descendant of the agent, or a process in the process
+group, session or operation cgroup of one of its commands. A short-lived sender
+(`/bin/kill`, `sh -c 'kill …'`) has often exited before the agent can look it
+up; while a command runs (an open Opengeni terminal or a background command
+counts as running), or within 5 seconds after one ended, such a sender counts as
+that command. Nothing is blocked: the command still receives every
+signal, and a stop signal from anywhere else (the service manager, the desktop
+app, Ctrl-C, `opengeni-agent stop`, the `kill` of a shell outside the agent's
+commands) stops the agent as before. Because of that rule, a `/bin/kill` or
+`pkill` from outside, sent while a command runs, may be ignored; the ways just
+listed always work. A foreground agent's keeper also starts the agent again
+after such a sender's `SIGHUP`, `SIGQUIT` or `SIGUSR2`. Everything started in
+an Opengeni terminal counts as a command, including a `kill` typed there by a
+person.
+
+Other signals still end the agent, and it is started again. A foreground
+agent's keeper ignores stop signals from the agent's commands, passes on one
+whose sender already exited (under that sender's name, so the agent decides),
+and starts again an agent such a signal ended (`SIGHUP`, `SIGQUIT`, `SIGUSR2`).
+A `--system` service, the macOS LaunchAgent and a compute sandbox's guest init
+restart the agent after any signal, `SIGKILL` (`kill -9 -1`) included; a
+foreground agent's keeper dies with it then. Some cases still leave the agent
+offline after `kill -1`: under a systemd user service it also stops the user's
+own service manager, which stops its services until the user logs in again, and
+an agent hosted by the desktop app ends with the app.
+
 Work delegated over a socket to an
 external privileged daemon (for example, a container build) is not a descendant
 of the command: the daemon chooses that workload's cgroup and OOM score. Operators
@@ -988,9 +1140,13 @@ must configure such delegated workloads so they are not more protected from
 global OOM selection than the supervisor. The generated fragment requests an
 unlimited service aggregate, but admin drop-ins and ancestor limits still win; the
 installer never resets them with runtime `set-property`. The agent never rewrites
-a unit on its own: at startup it only warns when the live unit is custom or systemd
-did not place it in the `supervisor` subgroup, and `service install --restart`
-adopts the generated unit. The default operation leaf has no
+a custom unit: at startup it warns when the live unit is custom or systemd did not
+place it in the `supervisor` subgroup, and `service install --restart` adopts the
+generated unit. The one rewrite it makes on its own is of an unchanged unit an
+earlier release generated (agent 0.1.150 and older, marker `v3` or
+`v3-compatible`): it replaces it with the current unit of the same cgroup shape and
+reloads systemd, which applies the new restart policy without restarting the
+agent. The default operation leaf has no
 memory maximum or throttle. Each leaf sets `memory.oom.group=1`, so a memcg OOM terminates
 the complete operation instead of leaving sibling descendants with partial state.
 Before user code executes, the agent creates the operation leaf, applies any
@@ -1091,10 +1247,29 @@ move adopted commands to `stopping`, after which the global reconciler issues
 `DELETE .../background-commands/:commandId` also sends that `OpCancel` from
 the API at once, best effort, so the process ends without waiting for the next
 maintenance pass; the reconciler still delivers it when that attempt fails,
-and the pushed exit settles the command. Switching the session's selected machine
+and the pushed exit settles the command. On a compute sandbox the reconciler
+wakes the sandbox for a stop only during the first 15 minutes after it was
+requested, sends it without waking after that, and delivers it again as soon
+as the sandbox wakes (see
+[compute-backend.md](compute-backend.md)); a Connected Machine's agent gets
+it either way. Switching the session's selected machine
 affects future operations only. A connection blip detaches the stream without
 killing the command; replay or exact-instance reconciliation collects its
 terminal result after reconnect.
+
+**Background commands survive machine switches.** A command the session has
+adopted keeps running on the machine that started it when the session switches
+to another machine, switches back, or starts a later turn; only Stop, Pause and
+terminal Cancel end it. Its output stays readable from the session throughout:
+`command_read` and `command_wait` in any later attempt read it from the machine
+the command's ledger names (its frozen enrollment, connection instance and op
+ID), never from the session's current machine, and the reconciler's looks at a
+running command do the same. Each look follows its attachment until it holds
+everything the runner had retained when it attached, so it stores the output
+produced since the previous one, and it never wakes a sleeping sandbox. Its
+terminal status is always reconciled the same way: the pushed exit, or the
+reconciler's query, settles it `exited` with its exit code once its output is
+stored, or `lost` when the runner no longer has it.
 
 The runner pushes an `OperationCompleted` event after exit and pipe drain,
 independently of the output consumer and its credit. API ingestion uses the
@@ -1102,10 +1277,12 @@ authenticated control-workspace/enrollment/connection subject and operation ID
 to claim the original adopted command, even after its session changes routes.
 The collector durably captures retained output through the verified exit frontier
 before settlement, so a terminal read cannot race ahead of the final output.
-Duplicate events cannot steal an active collector's claim. The runner republishes
-unacknowledged terminal records on connection establishment and at its existing
-heartbeat cadence over the independent bulk connection, healing a full send queue
-or reconnect without waiting for reaper backoff. A delivery-only acknowledgement
+Duplicate events cannot steal an active collector's claim. The event and the
+runner's operation inventory go on the control connection, never the bulk
+connection that carries output frames: behind a slow uplink's queued output a
+few-byte notice would otherwise wait minutes. The runner republishes
+unacknowledged terminal records on connection establishment and with every
+heartbeat, healing a lost notice or reconnect without waiting for reaper backoff. A delivery-only acknowledgement
 stops these notifications after the server durably owns reconciliation; it never
 releases retained output. Only the first notification bypasses polling backoff.
 Failed collections reuse reconciliation's exponential backoff, and pending
@@ -1113,8 +1290,18 @@ duplicates coalesce per operation. Older agents and lost connections remain cove
 reconciliation. Terminal publication
 does not discard retained output; release remains separately retryable after custody.
 Completion collectors have independent ingestion capacity, so even a saturated
-collection queue cannot delay machine heartbeats. A collector yields to reconciliation
-before its existing claim lease expires; this never cancels or time-limits the command.
+collection queue cannot delay machine heartbeats. A collector follows one output attachment
+until the exit frame arrives, however slowly the link delivers it, and yields to
+reconciliation before its existing claim lease expires; attaching again would
+only queue the same frames once more behind those in flight. The runner's output
+lane never drops a frame for want of room: when it is full, the operation holds
+its next frame and sends it once the lane drains, so a replay of a large retained
+backlog arrives whole and at the lane's speed. A collector stores the replayed
+frames a batch per transaction, and frames an earlier collector already stored
+cost only an existence check, so each retry gets further than the one before.
+This never cancels or time-limits the command. A failed collection logs a closed `reason` code
+(`claim_deadline`, `exit_frontier_not_reached`, `control_<code>`,
+`database_<sqlstate>`, …), since telemetry does not export error text.
 
 The session shell capability also preserves an explicit `exec_command.shell`
 selection: Opengeni sends that shell as direct argv, with the requested login or
@@ -1188,11 +1375,33 @@ to a whole-file write after an uncertain result. Older agents keep their legacy
 small-write behavior and report oversized requests without marking the machine
 offline. See [Transactional file edits](#transactional-file-edits).
 
+### Machines whose shell or working directory was removed
+
+The agent starts every shell command, and each exec's containment anchor,
+through `/bin/sh`. When `/bin/sh` is missing or not executable (a command ran
+`mv /bin/sh …`), agent 0.1.153 and later start the first of `/bin/dash`,
+`/usr/bin/dash`, `/bin/bash` or `/usr/bin/bash` instead, and, running as root
+on Linux, point `/bin/sh` back at it with a symlink (only an empty path or a
+symlink is replaced, never a file or directory). With no shell at all, the start
+fails with the note "the shell /bin/sh is missing and no dash or bash was found",
+which Opengeni reports as a machine that cannot start programs. A missing
+workspace root or home directory used as a command's working directory is
+created again and the command runs. The workspace root gets mode 0755 and stays
+owned by the agent; a home gets mode 0700 inside an existing parent and belongs
+to its user. On Linux and macOS the folder is made under a private name in the
+same parent, given its owner and mode, and only then moved into place, so no
+command starts in a half-made folder; when a home cannot be given to its user,
+it is removed again and that command fails as not found. Placeholder homes such
+as `/nonexistent` and `/var/empty` are never created, and any other missing
+working directory is still a not-found error.
+When the agent uses a fallback shell, it passes the shell's path to commands as
+`OPENGENI_SYSTEM_SHELL`, and Opengeni's own command wrappers start it instead of
+`/bin/sh`.
+
 ### Streaming exec (op-stream)
 
 Connected Machine exec requires a runner that advertises the `op_stream`
-capability and serves the op-stream protocol with
-`OPENGENI_AGENT_OP_STREAM_ENABLED=true` (default on). Opengeni refuses before
+capability and serves the op-stream protocol. Opengeni refuses before
 starting a command when op-stream is unavailable or unsupported; it never
 downgrades exec to request/reply. Output streams as sequenced, credit-flowed
 frames the runner retains
@@ -1209,8 +1418,11 @@ counters, never silently truncated.
 Foreground output can be released within a long turn once the exact tool's
 call/result receipt and structural output event are durable. The receipt preserves
 recovery while a parallel SDK call batch is still incomplete. Only completed
-operations owned by that tool are eligible: parallel results and unscoped setup
-work remain retained until their own durability boundary. Each final
+operations owned by that tool are eligible: parallel results remain retained
+until their own durability boundary. An operation no tool call owns (platform
+setup, workspace capture, Git and file reads) carries a random id that nothing
+can resume, so it is released as soon as its result returns to its caller,
+without waiting for any boundary and without a journal entry. Each final
 acknowledgement still follows journal persistence; failed persistence or publish
 keeps the frontier available for retry. Turn completion finalizes remaining
 accepted output. Durably adopted background commands keep their separate output
@@ -1301,6 +1513,47 @@ and re-attaches to the runner's authoritative retention log; it never limits or
 truncates command output. Completed stdout/stderr are assembled once for the
 tool result, and source frame references are then released.
 
+### Git review fanout and command-backlog recovery
+
+A large Git review can exceed the combined capture size or require per-file
+fallback when patch sections and metadata do not match. The fallback must read
+all selected files under the existing per-file content contract, with bounded
+physical concurrency. `SandboxChannelAService` admits four file reads per
+fallback, preserves result order, and stops admitting queued reads on failure
+or cancellation while joining those already dispatched. Turn-end capture passes
+its owner/deadline AbortSignal into Git read admission: superseding the capture
+stops queued files even when the provider itself keeps answering successfully.
+Already-started file reads retain their chunk collection and exact spool cleanup. This is scheduling,
+not a limit on the agent's work or the number of files reviewed. Eagerly
+constructing one command promise per changed file can flood the runner and
+command ledger before cancellation takes effect. This inherited bug can be
+activated by a large diff; a shared command preview is not evidence of a retry
+loop. Inspect full command contents and exact operation identities.
+
+Terminal command settlement uses the lightweight write-admission control
+projection under the canonical workspace/session locks. It must not compute
+UI settlement summaries or recount the stopping backlog there: doing that once
+per command makes recovery quadratic and extends the locks that other requests
+need. Pause, ancestor pause and workspace pause still govern completion wakes.
+
+When investigating congestion, correlate stopping-command count and oldest age,
+settlement throughput, PostgreSQL lock waits and API readiness. Group commands
+by their exact session, launch attempt and provider connection; distinguish a
+large set of distinct Git reads from replay of one operation. A growing backlog
+with falling settlement throughput needs investigation even when node CPU and
+memory have spare capacity.
+
+Contain the source with the normal session Pause action before draining its
+backlog. Reconcile against the recorded provider/enrollment, connection and op
+identity through the normal command lifecycle. Settle only with exact terminal
+exit or typed loss proof; preserve output-custody requirements and audit events.
+A temporary disconnect, timeout or expired claim is not process-death proof.
+Do not bulk-edit commands to `exited`/`lost`, fabricate exit codes, query a
+replacement connection as proof for its predecessor, or delete the ledger.
+Confirm that the backlog and lock waits fall and normal API reads recover before
+resuming the workload. Restarting API replicas alone does not remove either the
+queued commands or their settlement cost.
+
 ## Swap the active sandbox
 
 A session points at one active sandbox at a time. `swapActiveSandbox` re-points
@@ -1357,12 +1610,34 @@ every enrollment and per-machine write):
   keeps needing `enrollments:manage`, so a read-only delegation never connects
   a machine; keys, services and agents acting as themselves are refused.
 - **This workspace**: `enrollments:manage`.
-- **Organization**: `enrollments:manage` and `account:admin`.
+- **Organization**: `enrollments:manage`, and the caller is the organization's
+  owner or an admin signed in as themselves (or a credential holding
+  `account:admin`). Being an admin of one organization grants nothing in another.
 
 The same rule covers declining a pairing code and, for an existing machine,
 removal, command policy, screen control, macOS privacy panes and agent updates.
 `list_scoped_enrollments` returns an Only me machine only to its owner, so a
 teammate reaches only their own. Refusals are plain sentences.
+
+An organization's owners and admins can also turn off **Members connect their
+own machines** (Organization settings > Security & data > Machines;
+`membersConnectOwnMachines` on `/v1/organizations/:organizationId/privacy-settings`,
+column `organization_privacy_preferences.members_connect_own_machines`,
+migration 1148; on by default). Off, only the organization's owners and admins
+connect a new machine of their own: an Only me machine anywhere, or any machine
+in a Personal workspace, whose This workspace is still only its owner.
+Workspace permissions don't lift it, since a Personal workspace's owner manages
+machines there and an Only me machine follows its owner into every workspace.
+Approving a pairing code and minting a connect command check it before anything
+is created (`requireOwnMachineConnectAllowed`); declining a code never does.
+Shared-workspace and organization machines keep the rule above. It is
+acquisition policy only: machines already connected keep working and stay
+their owners' to change or remove, and a command minted before the change
+works until it expires (an hour). Connecting such a machine again is a new
+connection. `GET /v1/workspaces/:workspaceId/machines` reports
+`canConnectOwnMachine` for a person, so the connect dialog disables Only me
+(and This workspace in a Personal workspace), skips the desktop app's
+this-computer path, and mints nothing when nothing is left.
 
 The universal Machines-page one-liner securely installs or updates the runner
 installation, including a generated background-service definition when the
@@ -1377,6 +1652,20 @@ authoritative Hello settles the replaced process's unfinished request as
 version remains authoritative for current/ahead status; an old version still
 shows the failed attempt and can retry. A reconnect by the same process does not
 terminate its own active update, and superseded processes cannot settle it.
+
+An update outlives the connection its request arrived on: each connection
+lasts only as long as its five-minute broker credential and is closed when it
+ends. The agent reports update progress through its current connection. An
+unfinished update the server has not heard about for 30 minutes (an unanswered
+request after 10) counts as lost: a waiting agent repeats its wait every
+minute and only the download is quieter. Agents before 0.1.161 reported
+through the connection the request arrived on, so progress sent after it ended
+could be lost, and a failed or still-waiting update could read as
+`waiting_for_idle` with no blockers for good. The next heartbeat, or
+**Update now**, replaces a lost update with a
+request for the release promoted now. An agent still carrying the old one
+refuses it as `update_busy_updating` and is asked again after the busy backoff;
+its successor's Hello settles the machine either way.
 
 The running agent captures its executable install path before admitting managed
 updates. Unix apply, rollback/retry, and successor exec use that stable path: a
@@ -1452,7 +1741,7 @@ on menu changes the machine, not the folder. Historical attachments are not
 restaged automatically; retrieve them explicitly through Files or attach them
 to a new message when needed.
 
-While a machine still reports `/` (an older agent without a usable home), staging an attachment, spilled tool result or generated
+While a machine still reports `/` (an older agent without a usable home), staging an attachment, stored tool result copy or generated
 image into it usually still fails. When the turn's effective backend is a
 Connected Machine and its working directory is `/`, any failed staging command
 gets a reason that says the filesystem root is often not writable (read-only on
@@ -1513,10 +1802,13 @@ renewal itself cannot change ownership, scope or screen-control consent. Who can
 use a machine changes in place through **Who can use it?** (see
 [Change who can use a machine](#change-who-can-use-a-machine)), and screen
 control through its own request below; neither needs a reconnect. Updated
-credentials load into the existing process, preserving host operations.
-The signed `/v1/enrollments/renew` machine protocol is outside the browser API
-contract-revision fence, like device polling and token exchange. Its install-key,
-enrollment-generation and revocation checks still apply in production.
+credentials load into the existing process. Renewal of the same credential family
+updates login/relay tokens without replacing its live NATS connections; changes
+to authority or other connection settings still reconcile through link replacement.
+The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
+is outside the browser API contract-revision fence, like device polling and token
+exchange. Its install-key, enrollment-generation and revocation checks still apply
+in production.
 
 A NATS authentication refusal suspends dialing for that exact saved connection;
 it is not treated as an ordinary network outage. The existing renewal loop checks
@@ -1634,6 +1926,12 @@ Two refusals are registered today:
   attempt get no card. Only these API tools emit it today; the worker poster
   passes no requested machine, so an interaction tool that emitted it would get
   a machine card that names no machine.
+  `machine_access_required` is also a plain refusal: the move or `run_on` got
+  past admission, but the check right before the machine is used found this
+  turn's approval used up, revoked or expired. Its reason starts with the same
+  "Machine access needed" sentence a failed turn shows
+  (`machineAccessNeededMessage`, `packages/contracts`), and the chat stays
+  where it was.
 - `attached_browser_unavailable`: `browser_open` with
   `placement: {kind: "attached_device"}` found no connected Chrome profile. The
   **Chrome setup card**, the machine card with `purpose: "chrome"`
@@ -1731,7 +2029,7 @@ machine holds (its own dispatch gate checks them). Turning it on never needs a
 reconnect, a token or a human click:
 `POST /v1/workspaces/:ws/machines/:enrollmentId/screen-control`
 (the scope rule above: the owner for an Only me machine, `enrollments:manage`
-for a workspace machine, also `account:admin` for organization machines; no body)
+for a workspace machine, also the organization's owner or an admin for organization machines; no body)
 sets `allow_screen_control` on the enrollment in place, with the same id,
 scope, owner and credential generation, so the machine's current credentials
 stay valid. The API then sends the live agent a `credential_renew` control
@@ -1790,14 +2088,20 @@ place. The machine keeps its enrollment id, sandbox id, credentials and live
 connection, so its chats, schedules and the installed agent are not registered
 again, and the agent keeps running (with its running commands) without a
 restart or an upgrade. On the Machines page, open the machine and choose
-**Who can use it?**. Organization machines are shared with the whole
-organization and cannot be changed here.
+**Who can use it?**. Organization machines belong to the organization and
+cannot be changed here. The organization's owner or an admin chooses which
+workspaces they work in instead (see
+[Choose where an organization machine works](#choose-where-an-organization-machine-works)).
 
 - Narrowing to **Only me** is done by the person who will own the machine, or by
   a workspace admin who picks that owner. The owner must be an active member who
   can use the workspace.
 - Widening to **This workspace** needs `workspace:admin`, and is done by the
-  machine's owner, so nobody exposes another person's Only me machine.
+  machine's owner, so nobody exposes another person's Only me machine. In a
+  Personal workspace, where This workspace is still only its owner, the verified
+  owner acting as themselves may widen it without `workspace:admin` (the same
+  check as the workspace's other settings). Making a machine Only me for
+  someone else still needs `workspace:admin`.
 - Both need `enrollments:manage`. An agent cannot change it.
 
 The dialog shows what one confirmation will do, as counts in plain sentences
@@ -1818,9 +2122,9 @@ Nothing has to be resolved by hand first. Narrowing to **Only me** does this:
   cancelled (`authority_changed`): turns in chats that move off, and turns
   someone other than the owner started in the owner's shared chats. The agent's
   commands still running in chats that move off are stopped too.
-- **Schedules** that target the machine: the owner's Workspace schedules become
-  Only me schedules when the owner may have Only me schedules, and pause
-  otherwise. Everyone else's pause. The owner's Only me schedules keep running.
+- **Schedules** that target the machine: the new owner's schedules keep running
+  with no change, Only me or Workspace, because a schedule runs as its owner.
+  Everyone else's pause.
 - **Notices**: each affected person other than the one switching gets one
   inbox notification saying what moved, paused or stopped, and that they can
   choose another machine to continue.
@@ -1849,8 +2153,9 @@ The API is the same flow:
 - `POST /v1/workspaces/:ws/machines/:enrollmentId/audience/preview` with
   `{ audience: "only_me" | "workspace", ownerSubjectId? }` returns the plan:
   `summary` counts, `items` (each with its `action`: `move_off`, `keep`,
-  `make_only_me`, `pause` or `remove_first`), whether it is `ready`, and the
-  machine's `generation`.
+  `pause` or `remove_first`; `make_only_me` and `summary.schedulesMadeOnlyMe`
+  are no longer produced), whether it is `ready`, and the machine's
+  `generation`.
 - `PUT /v1/workspaces/:ws/machines/:enrollmentId/audience` with the same body
   plus `expectedGeneration` applies it and returns the counts and the chats it
   moved off. It answers `409` with `details.reason: "stale"` when the machine
@@ -1863,6 +2168,76 @@ they gave their full access: a session with admin access or a connected agent
 with full access calls the same two routes as them (the `previewMachineAudience`
 and `changeMachineAudience` admin actions). An agent acting as itself, or one
 with less than the person's full access, is refused.
+
+### Choose where an organization machine works
+
+An organization machine works in the organization's workspaces that an
+organization owner or admin picks, like the organization's model keys and connectors:
+every shared workspace, or chosen ones, plus a separate switch for members'
+Personal workspaces. The workspace it was connected from always has it,
+because its rows live there. A machine connected before this keeps working
+everywhere it did: every shared workspace and every Personal workspace.
+
+On the Machines page, an organization machine shows **Available in** with a
+short summary. Organization owners and admins see **Change** next to it, which
+opens the shared **Available in** picker. Taking workspaces away warns that chats and
+schedules there stop using the machine from their next turn. Nothing is moved
+or rebuilt: the machine list, the fleet
+tools, attempt resolution and direct attaches all check where the machine works
+on every call, so a workspace it no longer works in simply stops seeing it.
+
+`PUT /v1/workspaces/:ws/machines/:enrollmentId/reach` with
+`{ allowedWorkspaceIds: string[] | null, allowPersonalWorkspaces: boolean, allowManagedWorkspaces?: boolean }`
+sets it (`null` means every shared workspace) and answers `{ reach }`, the same
+shape the machine list reports as `reach` for organization machines
+(`homeWorkspaceId`, `allowedWorkspaceIds`, `allowPersonalWorkspaces`,
+`allowManagedWorkspaces`). `allowManagedWorkspaces` (**All product-managed
+workspaces** in the picker, migration 1512) adds every workspace the
+organization's product manages (`organization_managed_workspaces`), including
+ones it creates later, without listing them; omitted keeps the current value.
+So a client that predates the setting (an older SDK or UI) leaves it on when
+it narrows the list: switch it off explicitly to take those workspaces away.
+Every chat in a managed workspace can use the machine, including your end
+customers' chats, not only organization agent chats. Only the managed option
+reaches the Console test workspace, where Console Editors run test chats on it;
+every shared workspace or a list never does. Only an account-level context can mark or
+unmark a managed workspace (Console, or a workspace an organization API key
+creates); runtime code acting inside a workspace can't.
+[Console agents](agents.md#runs-on) that run on an organization machine need
+it, because their chats run in those workspaces.
+It needs
+`enrollments:manage`, and the caller is the organization's owner or an admin
+signed in as themselves (or a credential holding `account:admin`), the same
+rule as changing the machine. The connecting workspace is dropped
+from the list, since it always has the machine, and any id that is not a shared
+workspace of the organization answers `400` with `details.workspaceIds`. A
+workspace machine or an Only me machine answers `409`: those already work only
+in their workspace, or wherever their owner uses them. As with who can use a
+machine, a person makes this change, directly or through an agent they gave
+their full access. Each change records a `connected_machine.reach.changed`
+audit event with the previous and new reach.
+
+`GET /v1/workspaces/:ws/organization-machines` lists every organization
+machine wherever it works, as `{ machines: [{ id, name, sandboxId, reach }],
+complete }` (`id` is the enrollment), for Organization settings › Shared. It
+needs `enrollments:read` and an organization owner or admin, from a person or
+an agent acting as them; an agent acting as itself gets `403` and sees only
+what works in its workspace. `complete` is always `true`; servers before
+migration 1272 could list only the organization machines that work in this
+workspace and sent `false`.
+
+### Where your own machine works
+
+An **Only me** machine runs its owner's own messages, and only in the
+workspaces where it is on. It starts on in the owner's Personal workspace and
+in the workspace it was connected from. Opening the machine on the Machines
+page shows **Where it works** under **Who can use it?**: every workspace the
+owner belongs to in the organization, with a switch for each. Turning it on
+in a workspace is the owner's standing `always` `connected_machine.use` grant
+there, for private and shared chats; turning it off revokes it, including in
+the Personal workspace. Other people's messages never run on it. The list and
+switches use the same own-resources reach routes as personal logins (see
+`docs/remote-mcp-credentials.md`).
 
 ### Zero-click token (fleet / headless)
 
@@ -1892,8 +2267,12 @@ fleet. Tokens minted before 0696 carry no `jti` and stay multi-use until they
 expire an hour later. Expired redemptions are pruned per workspace during later
 exchanges.
 
-`scope` chooses who can use the machine: `"workspace"` (the default, shared with
-the workspace) or `"user"` (only the person who minted the token). A personal
+`scope` chooses who can use the machine: `"workspace"` (shared with the
+workspace) or `"user"` (only the person who minted the token). Omitted, it is
+`"workspace"` for callers that may connect workspace machines
+(`enrollments:manage`), keys and services, and `"user"` for a signed-in
+teammate without `enrollments:manage`, who can only connect their own machine.
+A personal
 token can be minted only for a verified person: a signed-in human session, or a
 credential acting as that person (a personal API key, or an organization key or
 organization MCP client acting as them), the same canonical-actor rule as
@@ -1922,7 +2301,7 @@ is **secret**: anyone holding it can connect one machine until it expires.
 const { token, expiresAt, expiresInSeconds } = await client.mintEnrollToken(
   workspaceId,
   {
-    scope: "user", // only me; "workspace" (the default) shares it
+    scope: "user", // only me; "workspace" shares it with the workspace
     allowScreenControl: false, // bake screen-control consent into the token
   },
 );
@@ -2117,6 +2496,51 @@ agent's privileges.
 - **Permanently un-enroll** a machine (so it can never be attached again) is a
   workspace administration action; it is not wrapped as a typed method on the
   `@opengeni/sdk` client as of 0.5.0.
+- **From the machine itself**, `opengeni-agent uninstall --purge` (or
+  `uninstall.sh --purge`) stops a running agent, removes the machine from every
+  deployment it is connected to, then deletes its credentials. An agent run by
+  systemd or launchd is stopped and removed through the service manager; one
+  started by hand gets `SIGTERM`. A system service is removed only when it runs
+  the agent of the folder purged; any other installed system service is named
+  with the command that removes it. When the Opengeni app runs the agent, purge
+  changes nothing and exits non-zero, asking to quit the app first. Each
+  connection is removed only at the server it was connected with, so its
+  credentials are never sent elsewhere; a `--api-url` typed on the command line
+  limits removal to that server (others print `skipped <server>`), and
+  `$OPENGENI_API_URL` changes nothing. The
+  agent signs `POST /v1/enrollments/remove` with its install key (proof
+  `opengeni:enrollment-remove:v1\n<signedAt>\n<bearer>`, the same key and clock
+  window as renewal). The API revokes the enrollment like the Machines page
+  does, records `actor: "machine"` in the audit metadata and keeps the history.
+  The machine gets back only `outcome`, `code`, `message` and `action`. An
+  already-removed machine gets `already_removed` and nothing is written. When
+  active work blocks removal, the agent prints the server's message and asks to
+  stop or detach the work, then remove the machine on the Machines page.
+  If a deployment can't be reached or refuses, the local uninstall still
+  finishes and prints that the machine must be removed on the Machines page.
+
+### Re-install restarts a running agent
+
+Re-running `install.sh` without a token or workspace id replaces the binary
+and, when the new binary differs, runs `opengeni-agent restart` so a running
+agent moves onto it. The agent is found through the instance lock in its config
+directory. On Linux it is read from the kernel's lock table without taking the
+lock, matched by inode (btrfs reports another device there than `stat` does)
+and confirmed by the process having that lock file open; when the table can't
+confirm it, a shared-lock probe finds it, as on macOS.
+Before anything is sent to it, the process must be a live `opengeni-agent` of
+the same user; run as root, the lock file must be root's. When systemd (user or
+system scope) or launchd runs it, `systemctl restart` or `launchctl kickstart -k`
+restarts the service. A hand-started agent (`opengeni-agent run`) advertises
+`restart=SIGUSR2` and its `version=` in its lock file; on that signal it goes
+offline cleanly and re-execs the installed binary in the same process, as a
+verified self-update does. A stop that arrives before the agent hands its
+running commands over wins over a restart; a verified self-update is never
+turned into a stop, and a stop that arrives after the handover is logged as
+ignored. An agent run by the Opengeni app is left to the app. An
+agent that isn't running is not started, `restart` exits with status 3 and
+prints nothing through `install.sh`, and a fresh install prints the usual next
+steps.
 
 ## React components
 

@@ -34,6 +34,12 @@ export type WorkspaceCodexSubscriptionSource = {
 export type CodexAccountStatus = {
   allowedModelIds?: string[] | null;
   /**
+   * The workspace whose own account this is, or null for the organization's
+   * and personal accounts. In another workspace's list it was shared there
+   * by its owner (D-52), and that workspace can only remove it.
+   */
+  ownerWorkspaceId?: string | null;
+  /**
    * Organization list only: shared workspaces that list the account among
    * their own (it was connected there).
    */
@@ -71,6 +77,8 @@ export type CodexAccountStatus = {
   isActive: boolean;
   expiresAt: Date | null;
   lastRefreshAt: Date | null;
+  /** When the account was last signed in (connected or reconnected); null when unknown. */
+  signedInAt: Date | null;
   lastError: string | null;
   // P2 cached usage (plaintext metadata; rides along on this metadata-only read
   // with ZERO provider calls and ZERO decrypts). null until the first refresh.

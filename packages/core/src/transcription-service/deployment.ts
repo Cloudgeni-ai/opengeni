@@ -1,8 +1,10 @@
 import {
   deploymentAzureEntraCredential,
+  isLegacyBillingAccount,
   resolveVoiceInputProviderRegistry,
   sideFeatureProcessingResidency,
   sideFeatureRouteAllowed,
+  voiceInputCreditBillingActive,
   type Settings,
   type SideFeatureProcessingResidency,
   type SideFeatureTarget,
@@ -43,6 +45,8 @@ import { createAzureOpenAiTranscriptionProvider } from "./providers/azure-openai
 import { createCodexSubscriptionTranscriptionProvider } from "./providers/codex-subscription";
 import { createOpenAiTranscriptionProvider } from "./providers/openai";
 import { createXaiSubscriptionTranscriptionProvider } from "./providers/xai-subscription";
+import { assertSubscriptionTranscriptionAllowed } from "./providers/subscription-core";
+import { TranscriptionServiceError } from "../transcription";
 
 /** What a transcription is for. Each use has its own default model. */
 export type SpeechToTextUse = "meeting" | "dictation";
@@ -55,6 +59,11 @@ export type SpeechToTextModelRef = { providerId: string; model: string };
  * comes from. The API and the worker both build it from settings.
  */
 export type SpeechToTextDeployment = {
+  /** Admission preserves subscription policy denials; readiness probes remain boolean. */
+  assertEligible?(
+    providerId: string,
+    scope: { accountId?: string; workspaceId: string },
+  ): Promise<void>;
   registry: RecordingTranscriptionProviderRegistry;
   /**
    * The provider ids in the deployment's order, which dictation tries in
@@ -125,6 +134,12 @@ export type SpeechToTextDeployment = {
     scope: { accountId?: string; workspaceId: string },
     feature: SpeechToTextRegionFeature,
   ): Promise<void>;
+  /**
+   * A model the deployment pays for that has no credit price while credits
+   * are billed: it would run free, so it isn't served to this account.
+   * Accounts on legacy billing (CloudGeni) keep it, as before credits.
+   */
+  unpriced(providerId: string, model: string, accountId: string | undefined): boolean;
 };
 
 export type SpeechToTextRegionFeature = Extract<
@@ -369,13 +384,30 @@ export function createSpeechToTextDeployment(
       sideFeatureRouteAllowed({ ...settings, requiredModelGeography: "eu" }, route)
     );
   };
+  const assertEligible = async (
+    providerId: string,
+    scope: { accountId?: string; workspaceId: string },
+  ) => {
+    if (registry.get(providerId)?.funding !== "workspace_subscription" || !db) return;
+    const accountId = scope.accountId ?? (await getWorkspace(db, scope.workspaceId))?.accountId;
+    if (accountId) await assertSubscriptionTranscriptionAllowed({ db, settings, accountId });
+  };
   return {
     registry,
+    assertEligible,
     order,
     pinned,
     meetingDefault,
     liveDefault,
     wordAlignment: settings.recordingWordAlignment,
+    unpriced(providerId, model, accountId) {
+      const provider = registry.get(providerId);
+      if (provider?.funding !== "deployment" || !voiceInputCreditBillingActive(settings)) {
+        return false;
+      }
+      if (accountId !== undefined && isLegacyBillingAccount(settings, accountId)) return false;
+      return !provider.models.find((spec) => spec.model === model)?.creditPricing;
+    },
     async credentials(providerId, scope) {
       const provider = registry.get(providerId);
       if (!provider) return "missing";
@@ -396,6 +428,13 @@ export function createSpeechToTextDeployment(
       if (!provider) return false;
       try {
         if (scope && !(await regionAllowed(providerId, scope, feature))) return false;
+        let providerScope = scope;
+        if (provider.funding === "workspace_subscription" && scope && !scope.accountId && db) {
+          const accountId = (await getWorkspace(db, scope.workspaceId))?.accountId;
+          if (!accountId) return false;
+          providerScope = { ...scope, accountId };
+        }
+        if (providerScope) await assertEligible(providerId, providerScope);
         if (provider.funding === "workspace_key") {
           if (!scope) return true;
           const kind = KEY_PROVIDER_CONNECTIONS[providerId];
@@ -423,7 +462,7 @@ export function createSpeechToTextDeployment(
           ]);
           return own !== null || organization;
         }
-        return provider.available ? await provider.available(scope) : true;
+        return provider.available ? await provider.available(providerScope) : true;
       } catch {
         // A failing readiness probe means the provider is not ready; it
         // never fails the caller.
@@ -450,7 +489,9 @@ function azureSpeechAccount(
     if (token) credentials = async () => ({ accessToken: await token() });
   }
   if (!credentials) return null;
-  // A voice input MAI price, where set, prices this account's calls in credits.
+  // A voice input MAI price, where set, prices this account's calls in
+  // credits. Without one, meetings on it aren't admitted while credits are
+  // billed (recording routes), except for legacy billing accounts.
   const voiceMai = resolveVoiceInputProviderRegistry(settings).find(
     (config) => config.kind === "azure-mai",
   );
@@ -536,16 +577,41 @@ export function speechToTextModelFor(
  * this workspace can use it, else the first model in the deployment's order
  * that serves meetings and that this workspace can use. A workspace signed in
  * to a subscription, or holding its own key, transcribes with it without
- * picking it first. When none is usable it is still the default, so the
- * failure names the provider to connect.
+ * picking it first. A deployment-paid model with no credit price isn't usable
+ * while credits are billed (`unpriced`), so the choice moves on to one that
+ * can run, priced deployment models included. Past the default, a usable model
+ * that places its own words in time comes before one that returns only text,
+ * when both are paid the same way (by the deployment, or by the workspace
+ * through its subscription or key), so the payer never moves onto credits for
+ * speed: placing a text-only model's words runs on the worker's CPU at about
+ * half the audio's length, so an hour-long meeting took over half an hour
+ * where a timed model takes minutes. When none is usable it is still the
+ * default, so the failure names the provider to connect.
  */
 export async function meetingModelFor(
   deployment: SpeechToTextDeployment,
   named: SpeechToTextModelRef | null | undefined,
   scope: { accountId?: string; workspaceId: string; subjectId?: string },
+  namedIsSavedDefault = false,
 ): Promise<SpeechToTextModelRef> {
-  if (deployment.pinned) return deployment.pinned;
-  if (named) return named;
+  if (deployment.pinned) {
+    await deployment.assertEligible?.(deployment.pinned.providerId, scope);
+    return deployment.pinned;
+  }
+  if (named) {
+    try {
+      await deployment.assertEligible?.(named.providerId, scope);
+      return named;
+    } catch (error) {
+      if (
+        !namedIsSavedDefault ||
+        !(error instanceof TranscriptionServiceError) ||
+        !error.subscriptionCode
+      )
+        throw error;
+      // A saved subscription preference is not an explicit request to use it.
+    }
+  }
   const fallback = deployment.meetingDefault;
   const candidates: SpeechToTextModelRef[] = [fallback];
   for (const providerId of deployment.order) {
@@ -557,19 +623,43 @@ export async function meetingModelFor(
     if (spec) candidates.push({ providerId, model: spec.model });
   }
   const checked = new Map<string, Promise<boolean>>();
-  for (const candidate of candidates) {
-    if (
-      !findRecordingTranscriptionModel(deployment.registry, candidate.providerId, candidate.model)
-    ) {
-      continue;
-    }
+  const usable = async (candidate: SpeechToTextModelRef) => {
+    const found = findRecordingTranscriptionModel(
+      deployment.registry,
+      candidate.providerId,
+      candidate.model,
+    );
+    if (!found) return null;
+    if (deployment.unpriced(candidate.providerId, candidate.model, scope.accountId)) return null;
     let available = checked.get(candidate.providerId);
     if (!available) {
       available = deployment.available(candidate.providerId, scope).catch(() => false);
       checked.set(candidate.providerId, available);
     }
-    if (await available) return candidate;
+    return (await available) ? found : null;
+  };
+  // The deployment's default first, as its operator set it.
+  if (await usable(fallback)) return fallback;
+  // Then the first usable one in order, unless it returns only text and a
+  // model paid the same way (by the deployment, or not) times its words.
+  const rest = candidates.slice(1);
+  for (const [index, candidate] of rest.entries()) {
+    const found = await usable(candidate);
+    if (!found) continue;
+    if (found.spec.capabilities.wordTimestamps) return candidate;
+    const deploymentPaid = found.provider.funding === "deployment";
+    for (const other of rest.slice(index + 1)) {
+      const timed = await usable(other);
+      if (
+        timed?.spec.capabilities.wordTimestamps &&
+        (timed.provider.funding === "deployment") === deploymentPaid
+      ) {
+        return other;
+      }
+    }
+    return candidate;
   }
+  await deployment.assertEligible?.(fallback.providerId, scope);
   return fallback;
 }
 
@@ -586,25 +676,33 @@ export function speechToTextProcessingResidency(
 /**
  * The first meeting model this workspace can use that the deployment doesn't
  * pay for (a connected subscription or the workspace's own key), in provider
- * order. A meeting whose automatic model is refused for credits runs this one
- * instead, since it costs the payer nothing. Null on a pinned deployment,
- * which sends audio to no other model, and when none is usable.
+ * order, one that places its own words in time first (meetingModelFor). A
+ * meeting whose automatic model is refused for credits runs this one instead,
+ * since it costs the payer nothing. Null on a pinned deployment, which sends
+ * audio to no other model, and when none is usable.
  */
 export async function meetingModelWithoutCreditsFor(
   deployment: SpeechToTextDeployment,
   scope: { accountId?: string; workspaceId: string; subjectId?: string },
 ): Promise<SpeechToTextModelRef | null> {
   if (deployment.pinned) return null;
-  for (const providerId of deployment.order) {
-    const provider = deployment.registry.get(providerId);
-    if (!provider || provider.funding === "deployment") continue;
-    const spec = provider.models.find(
-      (candidate) =>
-        candidate.capabilities.batch && speechToTextServesMeetings(deployment, candidate),
-    );
-    if (!spec) continue;
-    const available = await deployment.available(providerId, scope).catch(() => false);
-    if (available) return { providerId, model: spec.model };
+  const checked = new Map<string, Promise<boolean>>();
+  for (const timedOnly of [true, false]) {
+    for (const providerId of deployment.order) {
+      const provider = deployment.registry.get(providerId);
+      if (!provider || provider.funding === "deployment") continue;
+      const spec = provider.models.find(
+        (candidate) =>
+          candidate.capabilities.batch && speechToTextServesMeetings(deployment, candidate),
+      );
+      if (!spec || (timedOnly && !spec.capabilities.wordTimestamps)) continue;
+      let available = checked.get(providerId);
+      if (!available) {
+        available = deployment.available(providerId, scope).catch(() => false);
+        checked.set(providerId, available);
+      }
+      if (await available) return { providerId, model: spec.model };
+    }
   }
   return null;
 }

@@ -7,17 +7,20 @@ import {
   temporalConnectionOptions,
   type Settings,
 } from "@opengeni/config";
+import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
 import {
-  assertRuntimeDatabasePosture,
+  assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
   createDb,
   databasePasswordFileOptions,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
+  reportRuntimeDatabaseDegraded,
   getContextCompactionPendingSummary,
   markSessionWorkflowWakeDelivered,
   summarizeSessionRecoveryBacklog,
   type Database,
+  type RuntimeDatabaseDegradedListener,
   type RuntimeDatabasePostureOptions,
 } from "@opengeni/db";
 import {
@@ -39,7 +42,12 @@ import {
   Client as TemporalClient,
   WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
-import { NativeConnection, Worker, type WorkflowBundleOption } from "@temporalio/worker";
+import {
+  NativeConnection,
+  Worker,
+  type WorkerInterceptors,
+  type WorkflowBundleOption,
+} from "@temporalio/worker";
 import { existsSync } from "node:fs";
 import { prepareObjectStorageProvider } from "@opengeni/storage";
 import { fileURLToPath } from "node:url";
@@ -47,6 +55,7 @@ import type { createControlActivities } from "./activities-control";
 import type { createTurnActivities } from "./activities-turn";
 import type { ActivityDependencies } from "./activities/types";
 import { closeNativeExternalVaultProviders } from "./external-vault-providers";
+import { observeDatabasePool, workerDatabaseWarmConnections } from "./database-pool";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -54,10 +63,12 @@ import type {
   StartSandboxReaperWorkflow,
   StartVideoGenerationWorkflow,
   StartRecordingWorkflow,
+  StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
+import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
 import { createTurnTaskQueueStatsClient } from "./turn-task-queue-reader";
 import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
 import {
@@ -84,6 +95,7 @@ import {
   type TurnTaskQueueIdentity,
 } from "./observability-metrics";
 import {
+  configureBillingLegacyAccounts,
   resolveCatalogSettings,
   TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
 } from "@opengeni/core";
@@ -117,6 +129,15 @@ import {
   type TurnWorkerMemoryPressureGuard,
 } from "./memory-pressure-guard";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
+import { createActivityMemoryTelemetry } from "./activity-memory-telemetry";
+import {
+  type SpeakerModelsProvisioner,
+  startSpeakerModelsProvisioner,
+} from "./speaker-models/provision";
+import {
+  startEditableArtifactPdfConverter,
+  type EditableArtifactPdfConverterHandle,
+} from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -221,6 +242,8 @@ export async function createDefaultWorkerActivities(
   if (dependencies.objectStorage == null) {
     prepareObjectStorageProvider(dependencies.settings ?? getSettings());
   }
+  // Accounts on the billing terms from before the app/API split (CloudGeni).
+  configureBillingLegacyAccounts((dependencies.settings ?? getSettings()).billingLegacyAccountIds);
   return role === "control"
     ? (await import("./activities-control")).createControlActivities(dependencies)
     : (await import("./activities-turn")).createTurnActivities(dependencies);
@@ -276,6 +299,13 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
   const observability =
     options.activityDependencies?.observability ??
     createObservability(settings, { component: `worker-${options.role}` });
+  // Amazon Bedrock: the same model list the API offers (docs/amazon-bedrock.md).
+  await startBedrockModelDiscovery(settings, {
+    onError: (error) =>
+      observability.warn("Amazon Bedrock model discovery failed", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  });
   const shutdownTiming = resolveWorkerShutdownTiming(options.role, settings);
   if (shutdownTiming.configuredGraceMs !== undefined) {
     observability.warn("turn worker shutdown grace shortened to keep the checkpoint window", {
@@ -340,6 +370,12 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         options.role === "turn"
           ? createTurnWorkerConcurrencyPlan(settings, { observability })
           : null;
+      // Names the activity behind a memory spike: each activity's peak process
+      // memory growth, logged by name past a threshold. One sampler for every
+      // worker in this process.
+      const interceptors: WorkerInterceptors = {
+        activity: [createActivityMemoryTelemetry({ observability }).interceptor],
+      };
       const workflowDefinition =
         options.role === "control"
           ? options.workflowBundle
@@ -350,6 +386,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         connection,
         namespace: settings.temporalNamespace,
         activities,
+        interceptors,
         // Cancellation is delivered through an activity heartbeat. Keep the SDK
         // throttle aligned with runAgentTurn's local heartbeat cadence so the
         // four-second control contract still has time for physical writer drain
@@ -465,6 +502,7 @@ export async function createWorkerWorkflowSignaler(
   startVideoGenerationWorkflow: StartVideoGenerationWorkflow;
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
+  startRigProviderImageRefresh: StartRigProviderImageRefresh;
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -677,6 +715,23 @@ export async function createWorkerWorkflowSignaler(
         throw error;
       }
     },
+    startRigProviderImageRefresh: async ({ workspaceId, versionId, contentHash }) => {
+      try {
+        await temporal.workflow.start("rigVerificationWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: rigProviderImageRefreshWorkflowId({ versionId, contentHash }),
+          // One automatic attempt per version, content and day. A failed
+          // rebuild is not retried by every following turn; the next day or
+          // an explicit verify tries again.
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          args: [{ workspaceId, versionId }],
+        });
+        return "started";
+      } catch (error) {
+        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
+        throw error;
+      }
+    },
     check: async () => {
       await connection.workflowService.getSystemInfo({});
     },
@@ -780,13 +835,21 @@ export type OpenGeniWorkerServiceOptions = Omit<WorkerOptions, "activityDependen
   onDrainStarted?: () => void;
   activityDependencies: ActivityDependencies & { db: Database; bus: EventBus };
   /** Host-owned final containment after a stalled cleanup has drained peers.
-   * The standalone process exits; embedded hosts own their termination policy. */
+   * The standalone process exits; embedded hosts own their termination policy.
+   * Supplying it also lets `run()` resolve once only contained finalizers
+   * remain in flight, so the host must exit its process after `run()` settles. */
   terminateWorker?: () => void;
   /**
    * Exact catalog posture required by the standalone runtime. Embedded hosts
    * may omit this when they own an equivalent database isolation contract.
    */
   databasePosture?: RuntimeDatabasePostureOptions;
+  /**
+   * Receives the degraded findings (missing required EXECUTE grants) of each
+   * `databasePosture` readiness inspection. Defaults to a reporter that logs
+   * them and sets `opengeni_runtime_database_degraded_findings`.
+   */
+  onDegradedDatabasePosture?: RuntimeDatabaseDegradedListener;
   /**
    * `role-default` registers Opengeni's internal maintenance schedules on a
    * control worker only. These are engine maintenance schedules, not a host's
@@ -851,6 +914,8 @@ export async function createOpenGeniWorkerService(
   const schedules: Array<{ close: () => Promise<void> }> = [];
   let httpServer: ReturnType<typeof startWorkerHttpServer> | undefined;
   let memoryPressureGuard: TurnWorkerMemoryPressureGuard | undefined;
+  let speakerModels: SpeakerModelsProvisioner | null = null;
+  let pdfConverter: EditableArtifactPdfConverterHandle | null = null;
 
   try {
     const resolvedCatalog = await retryStartupDependency(
@@ -901,6 +966,11 @@ export async function createOpenGeniWorkerService(
       options.activityDependencies.startSessionTitleWorkflow ?? signaler?.startSessionTitleWorkflow;
     const startRecordingWorkflow =
       options.activityDependencies.startRecordingWorkflow ?? signaler?.startRecordingWorkflow;
+    // Optional: hosts without a Temporal client simply skip automatic rebuilds.
+    const startRigProviderImageRefresh =
+      options.activityDependencies.startRigProviderImageRefresh ??
+      signaler?.startRigProviderImageRefresh ??
+      null;
     if (
       !wakeSessionWorkflow ||
       !signalSessionAttemptQuiesced ||
@@ -930,9 +1000,10 @@ export async function createOpenGeniWorkerService(
         startVideoGenerationWorkflow,
         startSessionTitleWorkflow,
         startRecordingWorkflow,
+        startRigProviderImageRefresh,
         requestWorkerDrain: () => {
           if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
-          cleanupContainment.request();
+          return cleanupContainment.request();
         },
       },
     });
@@ -951,6 +1022,16 @@ export async function createOpenGeniWorkerService(
         identity,
       });
     } else {
+      // Without a baked copy, fetch the speaker models in the background;
+      // recordings run without them until the copy is ready.
+      speakerModels = startSpeakerModelsProvisioner({
+        role: options.role,
+        settings,
+        observability,
+      });
+      // PDF export: converts the materializer's DOCX/PPTX with this image's
+      // LibreOffice. Off unless the deployment offers PDF export.
+      pdfConverter = startEditableArtifactPdfConverter({ settings, observability });
       sessionRecoveryMonitor = startSessionRecoveryMonitor({
         observability,
         read: async () => await summarizeSessionRecoveryBacklog(options.activityDependencies.db),
@@ -995,9 +1076,14 @@ export async function createOpenGeniWorkerService(
 
     if (options.http !== false) {
       const readinessDb = options.http?.readinessDb ?? options.activityDependencies.db;
-      const databaseReady = dbReadyCheck(readinessDb, options.databasePosture, async () => {
-        await resolveCatalogSettings(readinessDb, settings);
-      });
+      const databaseReady = dbReadyCheck(
+        readinessDb,
+        options.databasePosture,
+        async () => {
+          await resolveCatalogSettings(readinessDb, settings);
+        },
+        options.onDegradedDatabasePosture ?? reportRuntimeDatabaseDegraded(observability, "worker"),
+      );
       httpServer = startWorkerHttpServer({
         settings,
         observability,
@@ -1011,6 +1097,8 @@ export async function createOpenGeniWorkerService(
       });
     }
   } catch (error) {
+    await speakerModels?.close();
+    await pdfConverter?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1033,6 +1121,9 @@ export async function createOpenGeniWorkerService(
   cleanupContainment = createWorkerCleanupContainment({
     drain: () => lifecycle?.drain("stalled turn finalization") ?? false,
     ...(options.terminateWorker ? { terminate: options.terminateWorker } : {}),
+    ...(activeWorkerBundle.worker.inFlightActivities
+      ? { inFlightActivities: () => activeWorkerBundle.worker.inFlightActivities?.() }
+      : {}),
     observability,
     // A stalled cleanup drains peers through the ordinary turn sequence:
     // natural grace, WORKER_SHUTDOWN checkpoint, SDK force stop. Terminate
@@ -1045,6 +1136,9 @@ export async function createOpenGeniWorkerService(
   const activeCleanupContainment = cleanupContainment;
   lifecycle = createWorkerServiceLifecycle({
     cleanupContainmentRequested: activeCleanupContainment.requested,
+    // Only a host that exits the process may stop with a stalled finalizer
+    // still executing; the exit is what ends that JavaScript.
+    ...(options.terminateWorker ? { contained: activeCleanupContainment.contained } : {}),
     ...(options.onDrainStarted ? { onDrainStarted: options.onDrainStarted } : {}),
     role: options.role,
     worker: {
@@ -1057,6 +1151,9 @@ export async function createOpenGeniWorkerService(
     observability,
     closeOwnedResources: async () => {
       memoryPressureGuard?.close();
+      // Let an interrupted download remove its staging directory first.
+      await speakerModels?.close();
+      await pdfConverter?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );
@@ -1231,6 +1328,10 @@ export async function startWorker() {
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
+    poolObserver: observeDatabasePool(observability, "worker"),
+    // Turns arrive less often than the idle timeout, so without warm
+    // connections each claim's parallel reads open new, cold backends.
+    warmConnections: workerDatabaseWarmConnections(role, settings),
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when
@@ -1249,12 +1350,14 @@ export async function startWorker() {
     expectedRole: settings.runtimeDatabaseRole,
     targetSchema: settings.dbSchema.trim() || "public",
   } as const;
+  // One reporter for startup and readiness, so a degraded posture logs once.
+  const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "worker");
   const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   try {
     await retryStartupDependency(
       "PostgreSQL runtime posture",
-      () => assertRuntimeDatabasePosture(dbClient.db, databasePosture),
+      () => assertRuntimeDatabaseReadiness(dbClient.db, databasePosture, reportDegradedPosture),
       { ...retryOptions, onRetry, shouldRetry: isRetryableRuntimeDatabaseStartupError },
     );
     bus = await retryStartupDependency(
@@ -1275,6 +1378,7 @@ export async function startWorker() {
       onDrainStarted: armExitDeadline,
       settings,
       databasePosture,
+      onDegradedDatabasePosture: reportDegradedPosture,
       http: { readinessDb: readinessDbClient.db },
       activityDependencies: {
         observability,

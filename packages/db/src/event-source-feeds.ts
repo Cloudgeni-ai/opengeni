@@ -1,6 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
-import { automationsListenTo } from "./event-trigger-listening";
+import { automationsListenTo, triggerHearsSource } from "./event-trigger-listening";
 import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
@@ -81,11 +81,12 @@ export async function claimEventSourceFeed(
 ): Promise<ClaimedEventSourceFeed | null> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
+      // The next read moves to the lease's end, so a crashed read is retried
+      // then; a wake during the read moves it earlier (see finish).
+      const leaseEnd = sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
       const [row] = await tx
         .update(schema.eventSourceFeeds)
-        .set({
-          leaseUntil: sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`,
-        })
+        .set({ leaseUntil: leaseEnd, nextActionAt: leaseEnd })
         .where(
           and(
             feedIs(workspaceId, sourceId),
@@ -102,6 +103,47 @@ export async function claimEventSourceFeed(
       return { feed: mapFeed(row), wanted: wanted?.wanted === true };
     }),
   );
+}
+
+/**
+ * The event types and conditions of the runnable triggers listening to a
+ * source (see automationsListenTo), for a feed that reads only what its
+ * triggers name: "GitHub (your connection)" polls just the pull requests and
+ * repositories they ask about.
+ */
+export async function listListeningEventTriggers(
+  db: Database,
+  workspaceId: string,
+  sourceId: string,
+): Promise<Array<{ eventTypes: string[]; conditions: unknown[]; createdAt: Date }>> {
+  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
+    const rows = await rawRows<{
+      event_types: string[];
+      conditions: unknown[];
+      created_at: Date | string;
+    }>(
+      scoped,
+      sql`select trigger.event_types, trigger.conditions, trigger.created_at
+        from event_triggers trigger
+        join scheduled_tasks task
+          on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
+        join scheduled_task_event_settings settings
+          on settings.task_id = trigger.task_id and settings.workspace_id = trigger.workspace_id
+        join event_sources source
+          on source.id = trigger.source_id and source.workspace_id = trigger.workspace_id
+        where trigger.workspace_id = ${workspaceId}
+          and trigger.status in ('active', 'blocked')
+          and task.status = 'active' and task.deleted_at is null and settings.completed_at is null
+          and ${triggerHearsSource(sql`${sourceId}::uuid`, { activeOnly: true })}
+        order by trigger.created_at
+        limit 500`,
+    );
+    return rows.map((row) => ({
+      eventTypes: Array.isArray(row.event_types) ? row.event_types : [],
+      conditions: Array.isArray(row.conditions) ? row.conditions : [],
+      createdAt: new Date(row.created_at),
+    }));
+  });
 }
 
 export type EventSourceFeedStepResult = {
@@ -126,7 +168,15 @@ export async function finishEventSourceFeedStep(
       .set({
         ...(result.cursor !== undefined ? { cursor: result.cursor } : {}),
         ...(result.gapPending !== undefined ? { gapPending: result.gapPending } : {}),
-        nextActionAt: result.nextActionAt,
+        // The claim set the next read to the lease's end; a wake since then
+        // set it earlier. After a good read, a woken feed stays due, so a
+        // fact written during the read is read at once.
+        nextActionAt: success
+          ? sql`case when ${schema.eventSourceFeeds.leaseUntil} is not null
+              and ${schema.eventSourceFeeds.nextActionAt} < ${schema.eventSourceFeeds.leaseUntil}
+              then least(${result.nextActionAt.toISOString()}::timestamptz, now())
+              else ${result.nextActionAt.toISOString()}::timestamptz end`
+          : result.nextActionAt,
         leaseUntil: null,
         ...(success
           ? { failures: 0, failingSince: null, lastError: null, lastSuccessAt: sql`now()` }
@@ -143,6 +193,31 @@ export async function finishEventSourceFeedStep(
       .where(feedIs(workspaceId, sourceId))
       .returning();
     return row ? mapFeed(row) : null;
+  });
+}
+
+/**
+ * A workspace's facts were committed: make its "This workspace" feeds that an
+ * automation listens to due now; one being read is read again when it
+ * finishes. A failing feed keeps its retry wait. Returns the sources to read.
+ */
+export async function wakeWorkspaceEventSourceFeeds(
+  db: Database,
+  workspaceId: string,
+): Promise<string[]> {
+  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
+    const rows = await rawRows<{ source_id: string }>(
+      scoped,
+      sql`update event_source_feeds feed set next_action_at = now(), updated_at = now()
+        from event_sources source
+        where feed.workspace_id = ${workspaceId}
+          and source.workspace_id = feed.workspace_id and source.id = feed.source_id
+          and source.kind = 'workspace' and source.status = 'active'
+          and feed.failures = 0
+          and ${automationsListenTo(workspaceId, sql`feed.source_id`)}
+        returning feed.source_id`,
+    );
+    return rows.map((row) => row.source_id);
   });
 }
 
@@ -224,6 +299,12 @@ export type WorkspaceRecordingEvent = {
   /** The recording's title and purpose; null once the recording is deleted. */
   title: string | null;
   purpose: string | null;
+  /**
+   * Everyone in the workspace may see the recording: shared with the
+   * workspace when the event happened and still (or since deleted). Anything
+   * else only its owner sees, and a run it causes is an Only me chat.
+   */
+  sharedWithWorkspace: boolean;
 };
 
 export type WorkspaceRecordingEventsRead = {
@@ -259,10 +340,13 @@ export async function listWorkspaceRecordingEventsForSource(
       occurred_at: Date | string;
       title: string | null;
       purpose: string | null;
+      shared: boolean;
     }>(
       tx,
       sql`select event.id, event.recording_id, event.type, event.data, event.occurred_at,
-          recording.title, recording.purpose
+          recording.title, recording.purpose,
+          (event.visibility = 'workspace_shared'
+            and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared
         from recording_events event
         left join recordings recording
           on recording.workspace_id = event.workspace_id and recording.id = event.recording_id
@@ -286,6 +370,7 @@ export async function listWorkspaceRecordingEventsForSource(
         occurredAt: asDate(row.occurred_at),
         title: row.title,
         purpose: row.purpose,
+        sharedWithWorkspace: row.shared === true,
       })),
       readAt: asDate(clock!.now),
     };
@@ -311,6 +396,17 @@ export type WorkspaceActivityEvent = {
   automationName: string | null;
   /** How the workspace names the person the turn ran for. */
   subjectLabel: string | null;
+  /** The App an app.* fact is about (migration 1519), and its title. */
+  appId: string | null;
+  appTitle: string | null;
+  /**
+   * Everyone in the workspace may see what the fact is about: a chat shared
+   * with the workspace, or a record of an App shared with it that every
+   * member may read. Usage facts are a member's own or for administrators,
+   * so never. Anything else only the reader may see, and a run it causes is
+   * an Only me chat.
+   */
+  sharedWithWorkspace: boolean;
 };
 
 export type WorkspaceActivityEventsRead = {
@@ -321,7 +417,7 @@ export type WorkspaceActivityEventsRead = {
 
 /**
  * Migration 1105. The activity facts (chats finishing, failing, waiting;
- * usage thresholds) a person may see that a source has not stored yet,
+ * usage thresholds; App data changes since 1519) a person may see that a source has not stored yet,
  * oldest first, written after `since`. It reads as that person, so row
  * security keeps out other people's private chats and usage, exactly as
  * chat history does. Like recording events, facts are stamped when written,
@@ -353,12 +449,28 @@ export async function listWorkspaceActivityEventsForSource(
       chat_title: string | null;
       automation_name: string | null;
       subject_label: string | null;
+      site_id: string | null;
+      app_title: string | null;
+      shared: boolean;
     }>(
       tx,
       sql`select fact.id, fact.type, fact.occurred_at, fact.created_at, fact.session_id,
           fact.turn_id, fact.subject_id, fact.automation_id, fact.automation_run_id,
           fact.chain_depth, fact.data, chat.title as chat_title, task.name as automation_name,
-          member.subject_label
+          member.subject_label, fact.site_id, app.title as app_title,
+          (case
+            when fact.site_id is not null then coalesce(app.visibility = 'workspace_shared', false)
+              and fact.reader_subject_id is null
+            -- A chat of a private Slack thread is its owner's alone, even
+            -- when its row is shared (as getSessionForSubject).
+            when fact.session_id is not null then coalesce(chat.visibility = 'workspace_shared', false)
+              and not exists (
+                select 1 from slack_interactions private_slack
+                where private_slack.workspace_id = chat.workspace_id
+                  and private_slack.session_reservation_id = chat.root_session_id
+                  and private_slack.visibility = 'private')
+            else false
+          end) as shared
         from workspace_activity_events fact
         left join sessions chat
           on chat.workspace_id = fact.workspace_id and chat.id = fact.session_id
@@ -366,12 +478,21 @@ export async function listWorkspaceActivityEventsForSource(
           on task.workspace_id = fact.workspace_id and task.id = fact.automation_id
         left join workspace_memberships member
           on member.workspace_id = fact.workspace_id and member.subject_id = fact.subject_id
+        left join workspace_artifacts app
+          on app.workspace_id = fact.workspace_id and app.id = fact.site_id
         where fact.workspace_id = ${input.workspaceId}
           and fact.created_at > ${input.since.toISOString()}::timestamptz
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
               and stored.external_id = fact.id::text)
+          -- Someone else's private Slack thread is theirs alone, as in chat history.
+          and not exists (
+            select 1 from slack_interactions private_slack
+            where private_slack.workspace_id = chat.workspace_id
+              and private_slack.session_reservation_id = chat.root_session_id
+              and private_slack.visibility = 'private'
+              and private_slack.owning_subject_id <> ${input.subjectId})
         order by fact.created_at, fact.id
         limit ${Math.max(1, Math.min(input.limit, 500))}`,
     );
@@ -393,6 +514,9 @@ export async function listWorkspaceActivityEventsForSource(
         chatTitle: row.chat_title,
         automationName: row.automation_name,
         subjectLabel: row.subject_label,
+        appId: row.site_id,
+        appTitle: row.app_title,
+        sharedWithWorkspace: row.shared === true,
       })),
       readAt: asDate(clock!.now),
     };

@@ -1,3 +1,5 @@
+import { directModelProviderOfProviderId } from "@opengeni/contracts";
+import type { ChatClient } from "@opengeni/sdk";
 import { t } from "./console-text";
 import { checkoutPageReturnUrl } from "./credit-checkout";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
@@ -41,14 +43,20 @@ export type ConnectedModelFamily =
   | "opper"
   | "credits"
   | "openai"
-  | "azure_openai";
+  | "azure_openai"
+  | "openai_compatible";
 
 function rowMatchesFamily(row: PickerModelRow, family: ConnectedModelFamily): boolean {
   switch (family) {
     case "openai":
-      return row.provider.startsWith("workspace-openai-");
     case "azure_openai":
-      return row.provider.startsWith("workspace-azure-openai-");
+      return directModelProviderOfProviderId(row.provider) === family;
+    case "openai_compatible":
+      // A workspace's own endpoint, or one of the organization's.
+      return (
+        directModelProviderOfProviderId(row.provider) === family ||
+        row.provider.startsWith("organization-compatible-")
+      );
     case "codex":
       return row.billingClass === "codex_subscription";
     case "supergrok":
@@ -128,7 +136,7 @@ export function composerFallbackModel(input: {
 
 /** Select the connected model in the actor-private draft without workspace administration. */
 export async function applyConnectedModelToNewSessionDraft(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspaceId: string,
   family?: ConnectedModelFamily,
   preferredModelId?: string,
@@ -210,7 +218,7 @@ export function creditCheckoutSuccessUrl(
 
 /** Resolve the credits model for a checkout return; a catalog failure never blocks checkout. */
 export async function creditsModelForCheckout(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspaceId: string,
 ): Promise<{ id: string; effort: string } | null> {
   try {

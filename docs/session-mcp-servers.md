@@ -375,6 +375,13 @@ or `block`. Attempt claim copies a bounded, ordered policy snapshot into
 new attempt only, except that an already-created Ask request keeps its original
 decision across the approval-resume attempt.
 
+The snapshot holds the session workspace's rows, then the rows of each
+personal login the turn routes to from another workspace, read from that
+login's own workspace (`connectorActionPolicySnapshotForTurn`). A personal
+login's choices are kept there once and follow it; a row for it in the session
+workspace is ignored. A login whose rows don't fit the 2048-row bound is left
+out whole, so its recommendations apply.
+
 Resolution is most-specific-first. Two matching policies with equal specificity
 fail closed as Block. No matching row preserves the historical unmanaged
 behavior. `requireApproval` and a tool's `opengeni/recommendedPermission` `_meta`
@@ -449,7 +456,13 @@ Generic deferred invocation then renames a valid `tool_invoke` to the exact
 authorized tool and binds it through `resolveMissingFunctionTool` in the same
 model response; leftover historical registration items stay absent from provider
 history and user-visible events. This is never a second authority registry or a
-weaker authorization path. Duplicate refs
+weaker authorization path. A tool bound outside the agent's tool list (a native
+`tool_search` result or a remembered deferred name) is the agent's own view of
+it (`agentToolView` in `packages/runtime/src/agent-tool-view.ts`): the same
+object the tool list would carry, with the repeat guard, oversized-result store,
+finished-command and setup-notice wrappers. A call and a search for one tool in
+the same model response therefore bind one object, which the SDK requires.
+Duplicate refs
 merge conservatively: strict wins for failure semantics and eager wins for the
 startup choice (`true` wins over a list; two lists unite). Approval/human-input resumes and editable-artifact turns remain
 fully prepared because continuation requires their exact prior execution/catalog

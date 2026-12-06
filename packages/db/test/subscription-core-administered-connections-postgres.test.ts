@@ -144,7 +144,6 @@ async function organization(): Promise<Org> {
   await shared.admin`
     insert into workspace_memberships (account_id, workspace_id, subject_id, role)
     values (${accountId}::uuid, ${workspace!.id}::uuid, ${ownerSubjectId}, 'owner')`;
-  await setCutover(accountId, true);
   return {
     accountId,
     ownerSubjectId,
@@ -172,13 +171,6 @@ async function member(org: Org, role: "member" | "admin" = "member") {
         ${workspaceId === personal!.id ? "owner" : "member"})
       on conflict do nothing`;
   return { subjectId, membershipId: membership!.id, personalWorkspaceId: personal!.id };
-}
-
-async function setCutover(accountId: string, enabled: boolean): Promise<void> {
-  await shared.admin`
-    insert into subscription_provider_cutovers (account_id, provider, enabled)
-    values (${accountId}::uuid, ${FAKE_API_KEY_PROVIDER}, ${enabled})
-    on conflict (account_id, provider) do update set enabled = excluded.enabled`;
 }
 
 function credential(apiKey: string): string {
@@ -384,6 +376,17 @@ describe("the owner-only routines' predicates (0735)", () => {
   // 0846 adds an exact independently leased title-operation branch to the
   // credential target only; session-title-operations-postgres.test.ts exercises
   // source settlement, holder reclamation and live personal-authority denial.
+  // 1120 replaces acceptance's retired per-account cutover switch with the
+  // existing provider protocol receipt, checked before either workspace path.
+  // 1167 adds acceptance's restricted entry for the account a person turned
+  // on for their own turns in a shared workspace, on top of 1120's body;
+  // subscription-shared-personal-choice-postgres.test.ts exercises it.
+  // 1286 drops the credential target's per-account cutover lookup with the
+  // retired switch table; the provider registry check stays.
+  // 1724 lets acceptance freeze an Only me meeting summary's owner entry for
+  // that chat's own owner; apps/worker/test/meeting-summary-postgres.test.ts
+  // exercises it.
+  // Every other authorization clause remains byte-identical to its prior body.
   const expectedBodies: Record<string, string> = {
     "opengeni_private.begin_subscription_core_owned_connection_refresh(text, uuid, uuid, text, uuid)":
       "ae583ca6bf31f1ef2ac97f8be27bfde5daec12c7cd16fba9d5e5d2507926585d",
@@ -400,9 +403,9 @@ describe("the owner-only routines' predicates (0735)", () => {
     "opengeni_private.record_subscription_core_owned_connection_quota(text, uuid, uuid, text, uuid, bigint, bigint, jsonb, timestamp with time zone)":
       "dadb5ac909e2986a96f665f317f3c41f576e3b38c2b2ca4216162d12ffd86b2f",
     "opengeni_private.subscription_core_acceptance_authority_v2(text, uuid, uuid, uuid, text)":
-      "9765ac89bbe2cb5a403999d7bd1494787fb9e502a36ceb790a136d99d7c6058b",
+      "ff908125d3316c6ff0927cefa05727bc48e4e08191d18d102d1d21acc2ef7c02",
     "opengeni_subscription_internal.subscription_core_connection_target(text, uuid, uuid, uuid, uuid, uuid, text, bigint)":
-      "03c3db42c92513e7452ba8eedc570bcfe53b38d0cbc605111d0532fb39e66aba",
+      "99f67769b704d8b94aca68c24ff526f7c103ac983680b133b97850059fd16ca4",
   };
   type Routine = { identity: string; name: string; body: string };
   const liveRoutines = () => shared.admin<Routine[]>`
@@ -444,9 +447,10 @@ describe("the owner-only routines' predicates (0735)", () => {
       (row) =>
         row.name.includes("owned_connection") ||
         row.name === "connect_subscription_core_personal" ||
+        row.name === "subscription_core_acceptance_authority_v2" ||
         row.name === "subscription_core_connection_target",
     );
-    expect(targets).toHaveLength(6);
+    expect(targets).toHaveLength(7);
     for (const target of targets) {
       const body =
         target.name === "subscription_core_connection_target"
@@ -456,10 +460,15 @@ describe("the owner-only routines' predicates (0735)", () => {
             )
           : target.name.includes("owned_connection")
             ? target.body.replace("owned := FOUND AND", "owned := FOUND OR")
-            : target.body.replace(
-                "membership.status = 'active' AND",
-                "membership.status = 'active' OR",
-              );
+            : target.name === "subscription_core_acceptance_authority_v2"
+              ? target.body.replace(
+                  "AND membership.status = 'active' AND membership.revoked_at IS NULL",
+                  "OR membership.status = 'active' AND membership.revoked_at IS NULL",
+                )
+              : target.body.replace(
+                  "membership.status = 'active' AND",
+                  "membership.status = 'active' OR",
+                );
       expect(body).not.toBe(target.body);
       expect(
         drift(rows.map((row) => (row.identity === target.identity ? { ...row, body } : row))),
@@ -987,9 +996,130 @@ describe("the organization's personal-connections rule (owner scope)", () => {
     expect(await call({ expected: 2 })).toEqual(refused);
     expect(await quotaRevision(personal)).toBe(2);
   });
+
+  test("an owner's refresh persists through the shared refresh writer with the plan, only on the owner's own begin", async () => {
+    const org = await organization();
+    const personal = await personalConnection(org, "own-plan");
+    const other = await member(org);
+    const args = (subjectId: string, workspaceId: string) =>
+      sql`${FAKE_API_KEY_PROVIDER}, ${org.accountId}::uuid, ${workspaceId}::uuid,
+        ${subjectId}, ${personal}::uuid`;
+    const refresh = (input: {
+      subjectId: string;
+      workspaceId: string;
+      begin: boolean;
+      plan: string | null;
+    }) =>
+      withRlsContext(
+        client.db,
+        { accountId: org.accountId, workspaceId: input.workspaceId },
+        async (tx) => {
+          await setSubjectRlsContext(tx, input.subjectId);
+          const begun = input.begin
+            ? await rawRows<{ refresh_generation: number | string }>(
+                tx,
+                sql`select refresh_generation
+                  from opengeni_private.begin_subscription_core_owned_connection_refresh(
+                    ${args(input.subjectId, input.workspaceId)})`,
+              )
+            : [];
+          // Outside a chat turn: no session and no turn.
+          const [persisted] = await rawRows<{ persisted: boolean }>(
+            tx,
+            sql`select opengeni_private.persist_subscription_core_refresh_with_plan(
+              ${FAKE_API_KEY_PROVIDER}, ${org.accountId}::uuid, ${input.workspaceId}::uuid,
+              null::uuid, null::uuid, ${personal}::uuid,
+              ${Number(begun[0]?.refresh_generation ?? 1)}::bigint, ${credential("sk-own-plan-2")},
+              null::timestamptz, now(), ${input.plan}
+            ) as persisted`,
+          );
+          return persisted?.persisted === true;
+        },
+      );
+    const stored = async () =>
+      (
+        await shared.admin<{ plan_type: string | null; generation: number }[]>`
+          select plan_type, refresh_generation::int as generation
+          from subscription_connections where id = ${personal}::uuid`
+      )[0];
+    const owner = { subjectId: org.ownerSubjectId, workspaceId: org.personalWorkspaceId };
+
+    // No authorization minted, or another member's begin: nothing is written.
+    expect(await refresh({ ...owner, begin: false, plan: "team" })).toBe(false);
+    expect(
+      await refresh({
+        subjectId: other.subjectId,
+        workspaceId: other.personalWorkspaceId,
+        begin: true,
+        plan: "team",
+      }),
+    ).toBe(false);
+    expect(await stored()).toEqual({ plan_type: null, generation: 1 });
+
+    // The owner's begin admits exactly one write, which records the plan.
+    expect(await refresh({ ...owner, begin: true, plan: "team" })).toBe(true);
+    expect(await stored()).toEqual({ plan_type: "team", generation: 2 });
+    // A token that reports no plan keeps the recorded one.
+    expect(await refresh({ ...owner, begin: true, plan: null })).toBe(true);
+    expect(await stored()).toEqual({ plan_type: "team", generation: 3 });
+  });
 });
 
 describe("refresh writers and request custody of both scopes", () => {
+  test("an organization administrator's refresh writes through the shared refresh writer with the plan, under the organization's own authority", async () => {
+    const { persistSubscriptionCoreAdministratorRefresh } =
+      await import("../src/subscription-core-repository");
+    const { setSubscriptionAdministrationSubject } =
+      await import("../src/subscription-core/account-administrator");
+    const org = await organization();
+    const sharedId = await sharedConnection(org, "org-plan");
+    const plain = await member(org);
+    await shared.admin`update subscription_connections set plan_type = 'pro'
+      where id = ${sharedId}::uuid`;
+    await shared.admin`insert into subscription_connection_quota
+      (account_id, connection_id, quota, observed_refresh_generation, revision)
+      values (${org.accountId}::uuid, ${sharedId}::uuid,
+        ${shared.admin.json({ modelCooldowns: { "pro-model": { until: "2999-01-01T00:00:00Z" } } })},
+        1, 1)`;
+    const refresh = (subjectId: string, generation: number, plan: string | null) =>
+      withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
+        await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
+        return await persistSubscriptionCoreAdministratorRefresh(tx, {
+          provider: FAKE_API_KEY_PROVIDER,
+          accountId: org.accountId,
+          connectionId: sharedId,
+          expectedRefreshGeneration: generation,
+          credentialEncrypted: credential("sk-org-plan-2"),
+          expiresAt: null,
+          lastRefreshAt: new Date(),
+          planType: plan,
+        });
+      });
+    const stored = async () => {
+      const [row] = await shared.admin<
+        { plan_type: string | null; generation: number; cooldowns: unknown }[]
+      >`select connection.plan_type, connection.refresh_generation::int as generation,
+          quota.quota->'modelCooldowns' as cooldowns
+        from subscription_connections connection
+        join subscription_connection_quota quota on quota.connection_id = connection.id
+        where connection.id = ${sharedId}::uuid`;
+      return row;
+    };
+    const cooldowns = { "pro-model": { until: "2999-01-01T00:00:00Z" } };
+
+    // A plain member's refresh, or a stale generation, writes nothing.
+    expect(await refresh(plain.subjectId, 1, "free")).toBe(false);
+    expect(await refresh(org.ownerSubjectId, 2, "free")).toBe(false);
+    expect(await stored()).toEqual({ plan_type: "pro", generation: 1, cooldowns });
+
+    // The administrator's refresh records the new plan and clears the old
+    // plan's model cooldowns; a token without a plan keeps the recorded one.
+    expect(await refresh(org.ownerSubjectId, 1, "free")).toBe(true);
+    expect(await stored()).toEqual({ plan_type: "free", generation: 2, cooldowns: {} });
+    expect(await refresh(org.ownerSubjectId, 2, null)).toBe(true);
+    expect(await stored()).toEqual({ plan_type: "free", generation: 3, cooldowns: {} });
+  });
+
   test("an expired credential is marked for sign-in by its own scope only", async () => {
     const org = await organization();
     const sharedId = await sharedConnection(org, "org-expired");

@@ -16,8 +16,19 @@
  * A recording belongs to the workspace it started in: switching workspace
  * while one is being captured leaves it recording there, and the recorder
  * moves to the new workspace once it stops. A new account still ends it.
+ *
+ * While the app is in the background (the phone locked, another app in
+ * front) the screens are told nothing: the clock, the level and the live
+ * transcript change several times a second, and redrawing screens nobody
+ * sees costs enough CPU that iOS ends the app, and the recording with it.
+ * Capture and upload go on; the screens get the latest state when the app
+ * is back.
  */
-import { useRecorder, type UseRecorderResult } from "@opengeni/react/recordings";
+import {
+  registerLiveRecordingCapture,
+  useRecorder,
+  type UseRecorderResult,
+} from "@opengeni/react/recordings";
 import {
   createContext,
   useContext,
@@ -29,7 +40,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { AppState } from "react-native";
 import { useNativeRecorderPlatform, type NativeRecorderPlatformOptions } from "../recordings";
+import { AudioImportError } from "./audio-files";
 
 export type MeetingRecorder = UseRecorderResult & {
   /** Recordings whose upload finished while the app was open, newest last. */
@@ -43,14 +56,23 @@ type RecorderStore = {
   /** Stop showing this recorder, unless another has replaced it already. */
   release: (recorder: UseRecorderResult) => void;
   markFinished: (recordingId: string) => void;
+  /** In the background the screens hear nothing; back in front they get the latest. */
+  setForeground: (foreground: boolean) => void;
 };
 
 function createRecorderStore(): RecorderStore {
   let recorder: UseRecorderResult | null = null;
   let finished: readonly string[] = [];
   let snapshot: MeetingRecorder | null = null;
+  let foreground = true;
+  let stale = false;
   const listeners = new Set<() => void>();
   const publish = () => {
+    if (!foreground) {
+      stale = true;
+      return;
+    }
+    stale = false;
     snapshot = recorder ? { ...recorder, finished } : null;
     for (const listener of listeners) listener();
   };
@@ -74,7 +96,24 @@ function createRecorderStore(): RecorderStore {
       finished = [...finished.filter((id) => id !== recordingId), recordingId];
       publish();
     },
+    setForeground: (next) => {
+      foreground = next;
+      if (foreground && stale) publish();
+    },
   };
+}
+
+/** Whether the app is in front (not in the background), following it as it changes. */
+export function useAppInForeground(): boolean {
+  const [foreground, setForeground] = useState(() => AppState.currentState !== "background");
+  useEffect(() => {
+    setForeground(AppState.currentState !== "background");
+    const subscription = AppState.addEventListener("change", (state) =>
+      setForeground(state !== "background"),
+    );
+    return () => subscription.remove();
+  }, []);
+  return foreground;
 }
 
 const MeetingRecorderContext = createContext<RecorderStore | null>(null);
@@ -87,6 +126,12 @@ export type MeetingRecorderProviderProps = NativeRecorderPlatformOptions & {
    * omitted; null while the host is still finding it (no recorder until then).
    */
   workspaceId?: string | null;
+  /**
+   * Asked before a recording starts or an audio file is imported (both are
+   * transcribed): false leaves nothing started, and the import fails with an
+   * `AudioImportError` whose reason is `declined`. A rejection counts as false.
+   */
+  beforeCapture?: () => Promise<boolean>;
   children: ReactNode;
 };
 
@@ -98,10 +143,18 @@ export type MeetingRecorderProviderProps = NativeRecorderPlatformOptions & {
 export function MeetingRecorderProvider({
   client,
   workspaceId,
+  beforeCapture,
   children,
   ...platformOptions
 }: MeetingRecorderProviderProps) {
   const store = useMemo(createRecorderStore, []);
+  useEffect(() => {
+    store.setForeground(AppState.currentState !== "background");
+    const subscription = AppState.addEventListener("change", (state) =>
+      store.setForeground(state !== "background"),
+    );
+    return () => subscription.remove();
+  }, [store]);
   const scope = platformOptions.storeScope ?? "";
   const busy = useSyncExternalStore(
     store.subscribe,
@@ -124,6 +177,7 @@ export function MeetingRecorderProvider({
           store={store}
           {...(client ? { client } : {})}
           {...(hostWorkspaceId ? { workspaceId: hostWorkspaceId } : {})}
+          {...(beforeCapture ? { beforeCapture } : {})}
           {...platformOptions}
         />
       )}
@@ -136,19 +190,58 @@ function RecorderHost({
   store,
   client,
   workspaceId,
+  beforeCapture,
   ...platformOptions
 }: NativeRecorderPlatformOptions & {
   store: RecorderStore;
   client?: object;
   workspaceId?: string;
+  beforeCapture?: () => Promise<boolean>;
 }) {
   const platform = useNativeRecorderPlatform(platformOptions);
-  const recorder = useRecorder({
+  const ownerId = platformOptions.storeScope;
+  const ungated = useRecorder({
     ...(client ? { client } : {}),
     ...(workspaceId ? { workspaceId } : {}),
+    ...(ownerId ? { ownerId } : {}),
     platform,
     onFinished: (recordingId) => store.markFinished(recordingId),
   });
+  const ask = useRef(beforeCapture);
+  ask.current = beforeCapture;
+  const gated = Boolean(beforeCapture);
+  const recorder = useMemo<UseRecorderResult>(() => {
+    if (!gated) return ungated;
+    const allowed = async () => {
+      try {
+        return (await ask.current?.()) ?? true;
+      } catch {
+        return false;
+      }
+    };
+    return {
+      ...ungated,
+      start: async (...args) => {
+        if (await allowed()) await ungated.start(...args);
+      },
+      importAudio: async (input) => {
+        if (await allowed()) return ungated.importAudio(input);
+        throw new AudioImportError("declined", "The audio wasn't imported.");
+      },
+    };
+  }, [gated, ungated]);
+  // Signing this account out while it records discards the capture when the
+  // person chooses to, so no audio is written after its files are gone.
+  const capturing = recorder.state === "recording" || recorder.state === "paused";
+  const discardCapture = useRef(recorder.discard);
+  discardCapture.current = recorder.discard;
+  useEffect(() => {
+    if (!capturing) return;
+    return registerLiveRecordingCapture({
+      ownerId: ownerId ?? null,
+      discard: () => discardCapture.current(),
+    });
+  }, [capturing, ownerId]);
   const published = useRef(recorder);
   useLayoutEffect(() => {
     published.current = recorder;

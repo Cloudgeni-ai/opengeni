@@ -7,6 +7,7 @@ import {
 } from "@opengeni/config";
 import {
   ClientModel,
+  isDirectModelProviderId,
   isEuResidency,
   projectClientModelResidency,
   REGION_RESTRICTED,
@@ -15,6 +16,7 @@ import {
   type DefaultModelSelection,
   type WorkspaceModelCatalogResponse as WorkspaceModelCatalogResponseType,
 } from "@opengeni/contracts";
+import { isClaudeSubscriptionProviderId } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   resolveWorkspaceModelSelection,
   type WorkspaceModelSelection,
@@ -22,18 +24,15 @@ import {
 } from "@opengeni/core";
 
 export {
-  MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS,
+  MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS,
   type ModelAvailabilityObservation,
-  type ModelCredentialReadinessObservation,
 } from "@opengeni/core";
 
 /** Static, client-safe definition projection. No provider secret is reachable. */
 export function projectClientModel(model: ConfiguredModel): ClientModel {
   const anonymousProvider =
     model.credentialSource.kind === "deployment" && model.credentialSource.mechanism === "none";
-  const directProvider =
-    model.providerId.startsWith("workspace-openai-") ||
-    model.providerId.startsWith("workspace-azure-openai-");
+  const directProvider = isDirectModelProviderId(model.providerId);
   const organizationProvider = model.credentialSource.kind === "organization_connection";
   // Keep the established closed `source` enum compatible for older same-major
   // clients. OpenRouter remains truthfully identified by its public provider
@@ -43,8 +42,7 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
     directProvider ||
     organizationProvider ||
     model.providerId === "workspace-anthropic" ||
-    model.providerId === "workspace-claude-subscription" ||
-    model.providerId === "organization-claude-subscription" ||
+    isClaudeSubscriptionProviderId(model.providerId) ||
     model.providerId === OPENROUTER_PROVIDER_ID ||
     model.providerId === WORKSPACE_OPENROUTER_PROVIDER_ID ||
     model.providerId === OPPER_PROVIDER_ID ||
@@ -64,8 +62,7 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
     anonymousProvider ||
     organizationProvider ||
     model.providerId === "workspace-anthropic" ||
-    model.providerId === "workspace-claude-subscription" ||
-    model.providerId === "organization-claude-subscription"
+    isClaudeSubscriptionProviderId(model.providerId)
       ? { provider: model.providerId, providerLabel: model.providerLabel }
       : model.providerId === OPENROUTER_PROVIDER_ID
         ? { provider: "openrouter", providerLabel: "OpenRouter" }
@@ -110,9 +107,10 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
  * Authenticated workspace catalog. Codex definitions are included only when
  * the deployment enables that connection type; concrete readiness is supplied
  * by the existing metadata-only DB seam. API-key presence establishes only
- * local configuration readiness. Federated/token credentials require a fresh,
- * successful typed resolver observation; credential health and provider health
- * are separate inputs and neither is fabricated.
+ * local configuration readiness. Deployment identities (Amazon Bedrock IAM,
+ * Azure AD/managed identity) are ready from validated configuration and
+ * acquired per request, so a failing identity surfaces as that turn's error.
+ * Credential readiness and provider health are separate inputs.
  */
 export function buildWorkspaceModelCatalog(
   input: WorkspaceModelSelectionInput,

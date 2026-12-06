@@ -2,7 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { Tool } from "@openai/agents";
 import { Manifest, shell } from "@openai/agents/sandbox";
 import { UnixLocalSandboxClient } from "@openai/agents/sandbox/local";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,9 +19,13 @@ import {
   cancellableShellCommand,
   cancellableSynchronousShellCommand,
   createTurnToolCancellationController,
+  isTurnShellMarkerPath,
+  processGroupStopCommand,
+  PROCESS_GROUP_STOP_EXIT,
   TURN_SCOPED_STEER_GRACE_MS,
 } from "../src/sandbox/turn-tool-cancellation";
 import {
+  nextDurableOpId,
   notifyDurableOpOwnershipTransferStarted,
   notifyDurableOpOwnershipTransferred,
 } from "../src/sandbox/op-correlation";
@@ -317,6 +330,157 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     expect(output).toContain("Process running with session ID 116");
     expect(adoptions).toBe(1);
+  });
+
+  // Production regression (release 6.35.0 live acceptance): Pause moved an
+  // adopted Modal command to `stopping`, but only the turn that wrapped it knew
+  // its process-group marker, so nothing could signal it and a command that
+  // ignores INT/TERM wrote after Pause. Adoption must hand the marker on, and
+  // the marker alone must be enough to stop the whole group later.
+  test("adoption hands on the process-group marker that later stops an INT/TERM-ignoring command", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-adopted-stop-"));
+    const zombie = join(root, "zombie.txt");
+    const children: Array<ReturnType<typeof Bun.spawn>> = [];
+    try {
+      const controller = createTurnToolCancellationController(undefined, {
+        sandboxTemporaryDirectory: root,
+      });
+      let adoptedMarker: string | undefined;
+      const exec = functionTool("exec_command", async (_context, rawInput) => {
+        const { cmd } = JSON.parse(rawInput) as { cmd: string };
+        const child = Bun.spawn(["/bin/sh", "-c", cmd], {
+          cwd: root,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "ignore",
+        });
+        children.push(child);
+        const reader = child.stdout.getReader();
+        let printed = "";
+        while (!printed.includes("READY")) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error(`fixture exited early: ${printed}`);
+          printed += new TextDecoder().decode(value);
+        }
+        reader.releaseLock();
+        return running(121, printed);
+      });
+      const session = {
+        hasRetainedProcess: (sessionId: number) => sessionId === 121,
+        adoptRetainedProcessAsBackgroundCommand: async (
+          _sessionId: number,
+          _command?: string,
+          processGroupMarker?: string,
+        ) => {
+          adoptedMarker = processGroupMarker;
+        },
+      };
+      const [wrappedExec] = controller.wrapTools([exec], session) as Array<
+        Extract<Tool<unknown>, { type: "function" }>
+      >;
+      const output = await wrappedExec!.invoke(
+        runContext,
+        JSON.stringify({
+          cmd: `trap '' INT TERM; printf 'READY\\n'; sleep 2; printf zombie > '${zombie}'`,
+          yield_time_ms: 0,
+          tty: false,
+          background: true,
+        }),
+      );
+      expect(output).toContain("Process running with session ID 121");
+      // Adoption detached the turn: its own cancellation no longer stops it.
+      await controller.waitForQuiescence();
+      expect(adoptedMarker).toBeDefined();
+      expect(isTurnShellMarkerPath(adoptedMarker)).toBe(true);
+      expect(adoptedMarker!.startsWith(`${root}/opengeni-turn-shell/`)).toBe(true);
+
+      // Spawn asynchronously so this process keeps reaping its killed child,
+      // as the sandbox's own process tree does.
+      const stopGroup = async () =>
+        await Bun.spawn(
+          ["/bin/sh", "-c", processGroupStopCommand(adoptedMarker!, { termGraceMs: 300 })],
+          { stdout: "ignore", stderr: "ignore" },
+        ).exited;
+      expect(await stopGroup()).toBe(PROCESS_GROUP_STOP_EXIT.stopped);
+      expect(
+        await Promise.race([
+          children[0]!.exited.then(() => true),
+          Bun.sleep(2_000).then(() => false),
+        ]),
+      ).toBe(true);
+      await Bun.sleep(2_500);
+      expect(existsSync(zombie)).toBe(false);
+      // A later stop leaves no start tombstone behind, however often it runs.
+      expect(existsSync(`${adoptedMarker}.cancelled`)).toBe(false);
+      // A repeated stop is idempotent once the group is gone.
+      expect([PROCESS_GROUP_STOP_EXIT.stopped, PROCESS_GROUP_STOP_EXIT.markerAbsent]).toContain(
+        (await stopGroup()) as never,
+      );
+      expect(existsSync(`${adoptedMarker}.cancelled`)).toBe(false);
+    } finally {
+      for (const child of children) child.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("a process-group stop gives TERM its grace before KILL", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-stop-grace-"));
+    const marker = join(root, "opengeni-turn-shell", crypto.randomUUID());
+    const cleaned = join(root, "cleaned.txt");
+    const child = Bun.spawn(
+      [
+        "/bin/sh",
+        "-c",
+        cancellableShellCommand(
+          `trap 'sleep 0.5; printf cleaned > '"'${cleaned}'"'; exit 0' TERM; printf 'READY\\n'; while :; do sleep 0.1; done`,
+          marker,
+        ),
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+    );
+    try {
+      const reader = child.stdout.getReader();
+      let printed = "";
+      while (!printed.includes("READY")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`fixture exited early: ${printed}`);
+        printed += new TextDecoder().decode(value);
+      }
+      reader.releaseLock();
+      const stopped = await Bun.spawn(
+        ["/bin/sh", "-c", processGroupStopCommand(marker, { termGraceMs: 3_000 })],
+        { stdout: "ignore", stderr: "ignore" },
+      ).exited;
+      expect(stopped).toBe(PROCESS_GROUP_STOP_EXIT.stopped);
+      // The command's TERM handler ran to completion instead of being killed.
+      expect(existsSync(cleaned)).toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("a process-group stop accepts only an exact turn shell marker path", () => {
+    const marker = "/tmp/opengeni-turn-shell/0f8fad5b-d9cb-469f-a165-70867728950e";
+    expect(isTurnShellMarkerPath(marker)).toBe(true);
+    for (const invalid of [
+      "opengeni-turn-shell/0f8fad5b-d9cb-469f-a165-70867728950e",
+      "/tmp/../etc/opengeni-turn-shell/0f8fad5b-d9cb-469f-a165-70867728950e",
+      "/tmp/opengeni-turn-shell/not-a-token",
+      "/tmp/x'y/opengeni-turn-shell/0f8fad5b-d9cb-469f-a165-70867728950e",
+      `${marker}\n`,
+      null,
+    ]) {
+      expect(isTurnShellMarkerPath(invalid)).toBe(false);
+    }
+    expect(() =>
+      processGroupStopCommand("/tmp/opengeni-turn-shell/x", { termGraceMs: 5_000 }),
+    ).toThrow();
+    const stop = processGroupStopCommand(marker, { termGraceMs: 5_000 });
+    expect(stop).toContain("0f8fad5b-d9cb-469f-a165-70867728950e");
+    // 5 s of TERM grace in 100 ms polls, and no start tombstone.
+    expect(stop).toContain('[ "$__opengeni_poll" -lt 50 ]');
+    expect(stop).not.toContain(".cancelled");
   });
 
   test("an adopted native handle exposes its UUID and a later read honors the foreground wait", async () => {
@@ -626,7 +790,12 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     const started = await wrappedExec!.invoke(
       runContext,
-      JSON.stringify({ cmd: "bash --noprofile --norc", tty: false, yield_time_ms: 0 }),
+      JSON.stringify({
+        cmd: "bash --noprofile --norc",
+        tty: false,
+        background: true,
+        yield_time_ms: 0,
+      }),
     );
     expect(started).toContain("Process running with session ID 120");
     expect(started).not.toContain("turn-scoped");
@@ -798,6 +967,62 @@ describe("turn sandbox-tool physical cancellation fence", () => {
     },
   );
 
+  test.skipIf(Bun.which("setsid") === null || Bun.which("python3") === null)(
+    "starts the agent's fallback shell from OPENGENI_SYSTEM_SHELL in a new session",
+    async () => {
+      const binDir = mkdtempSync(join(tmpdir(), "opengeni-fallback-shell-"));
+      const markerPath = `/tmp/opengeni-turn-shell/test-${crypto.randomUUID()}`;
+      const fallback = join(binDir, "fallback-sh");
+      const started = join(binDir, "started");
+      // Stands in for the dash the agent found: records each start, then runs
+      // the real shell.
+      writeFileSync(fallback, `#!/bin/sh\nprintf x >> '${started}'\nexec /bin/sh "$@"\n`);
+      chmodSync(fallback, 0o755);
+      try {
+        for (const executable of ["mkdir", "rm", "ps", "tr", "setsid", "python3"]) {
+          symlinkSync(Bun.which(executable)!, join(binDir, executable));
+        }
+        const run = async (cmd: string) => {
+          const child = Bun.spawn(["/bin/sh", "-c", cmd], {
+            env: { ...process.env, PATH: binDir, OPENGENI_SYSTEM_SHELL: fallback },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        };
+        const command = "printf isolated";
+        for (const [wrapper, marker] of [
+          [cancellableShellCommand, markerPath],
+          [cancellableSynchronousShellCommand, `${markerPath}-sync`],
+        ] as const) {
+          const viaSetsid = await run(wrapper(command, marker));
+          expect(viaSetsid.exitCode, viaSetsid.stderr).toBe(0);
+          expect(viaSetsid.stdout).toBe("isolated");
+        }
+        expect(readFileSync(started, "utf8")).toBe("xx");
+        // macOS has no setsid executable; the Python fallback reads it too.
+        rmSync(join(binDir, "setsid"));
+        for (const [wrapper, marker] of [
+          [cancellableShellCommand, markerPath],
+          [cancellableSynchronousShellCommand, `${markerPath}-sync`],
+        ] as const) {
+          const viaPython = await run(wrapper(command, marker));
+          expect(viaPython.exitCode, viaPython.stderr).toBe(0);
+          expect(viaPython.stdout).toBe("isolated");
+        }
+        expect(readFileSync(started, "utf8")).toBe("xxxx");
+      } finally {
+        rmSync(binDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test.skipIf(Bun.which("setsid") === null)(
     "compact synchronous wrapper preserves an already-group-leader shell and nonzero status",
     async () => {
@@ -905,7 +1130,7 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     const output = await wrapped[0]!.invoke(
       runContext,
-      JSON.stringify({ cmd: "sleep 60", tty: false, yield_time_ms: 0 }),
+      JSON.stringify({ cmd: "sleep 60", tty: false, background: true, yield_time_ms: 0 }),
     );
     expect(output).toContain("Process running with session ID 7");
     expect(execInput?.tty).toBe(false);
@@ -1365,7 +1590,7 @@ describe("turn sandbox-tool physical cancellation fence", () => {
     expect(
       await wrappedExec!.invoke(
         runContext,
-        JSON.stringify({ cmd: "sleep 60", tty: false, yield_time_ms: 0 }),
+        JSON.stringify({ cmd: "sleep 60", tty: false, background: true, yield_time_ms: 0 }),
       ),
     ).toContain("Process running with session ID 41");
     expect(resolves).toBe(1);
@@ -1736,6 +1961,8 @@ describe("turn sandbox-tool physical cancellation fence", () => {
       },
       exec: async () => {
         starts++;
+        // A remote operation provider mints its op id before it sends anything.
+        nextDurableOpId();
         return output.record(
           running(220, "presentation prefix"),
           "initial\n",
@@ -2171,6 +2398,70 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     expect(signals).toEqual(["TERM", "KILL"]);
     expect(processAlive).toBe(false);
+  });
+
+  test("a setup command that exits as the turn is paused still settles the fence", async () => {
+    // A lifecycle command yields, then the turn is paused while its eager
+    // read is in flight and the command finishes on its own. Its wrapper
+    // removes the identity marker on exit, so only a provider read can prove
+    // the exit. That read is control, not the cancelled eager observation.
+    const abort = new AbortController();
+    const controller = createTurnToolCancellationController(abort.signal);
+    let processAlive = true;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const reads: Array<{ aborted: boolean }> = [];
+    const session = {
+      supportsPty: () => true,
+      exec: async (input: { cmd: string; tty?: boolean; yieldTimeMs?: number }) => {
+        if (input.cmd.includes("command cat '/tmp/opengeni-turn-shell/")) {
+          // The EXIT trap already removed the marker.
+          return { exitCode: processAlive ? 0 : 1, output: processAlive ? "4600 4600\n" : "" };
+        }
+        if (input.cmd.includes("command kill")) return { exitCode: 0, output: "" };
+        markStarted();
+        return { sessionId: 14, output: "installing\n" };
+      },
+      writeStdin: async ({ signal }: { chars?: string; signal?: AbortSignal }) => {
+        reads.push({ aborted: signal?.aborted === true });
+        // A conforming provider read stops at once when its signal is aborted.
+        signal?.throwIfAborted();
+        if (!processAlive) return exited(0, "installed\n");
+        return await new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(running(14)), 5_000);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      },
+    };
+
+    const command = controller.runSandboxCommand(session, {
+      cmd: "install-client",
+      yieldTimeMs: 120_000,
+    });
+    await started;
+    await Bun.sleep(5);
+    processAlive = false;
+    abort.abort(new Error("paused during setup"));
+    await expect(command).rejects.toThrow("paused during setup");
+
+    expect(
+      await Promise.race([
+        controller.waitForQuiescence().then(() => "quiesced"),
+        Bun.sleep(1_000).then(() => "stalled"),
+      ]),
+    ).toBe("quiesced");
+    expect(controller.outstandingWriters()).toEqual([]);
+    // The proving read was not bound to the cancelled eager observation.
+    expect(reads.at(-1)).toEqual({ aborted: false });
   });
 
   test("preserves explicit non-TTY lifecycle commands and cancels them without Ctrl-C", async () => {
