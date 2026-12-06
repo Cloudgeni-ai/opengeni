@@ -220,23 +220,25 @@ test("a read survives one gateway error; a mutation is sent once", async () => {
   ]);
 });
 
+/** Answers each request with the next reply: a status, or a 200 whose body resets. */
+const scriptedFetcher = (replies: (number | "reset")[], calls: string[]) =>
+  (async (url: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+    const reply = replies.shift() ?? 200;
+    const body = new ReadableStream({
+      start(controller) {
+        if (reply === "reset") return controller.error(new Error("ECONNRESET socket hang up"));
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ total_count: 0 })));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: reply === "reset" ? 200 : reply });
+  }) as typeof fetch;
+
 test("a read whose body resets mid-download is retried; a mutation's is not re-sent", async () => {
   // A heavy re-run's 67-job list reset while downloading on every pass.
   const calls: string[] = [];
-  const bodies = [false, true, false];
-  const fetcher = (async (url: string, init?: RequestInit) => {
-    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
-    const ok = bodies.shift() ?? true;
-    const body = new ReadableStream({
-      start(controller) {
-        if (ok) {
-          controller.enqueue(new TextEncoder().encode(JSON.stringify({ total_count: 0 })));
-          controller.close();
-        } else controller.error(new Error("ECONNRESET socket hang up"));
-      },
-    });
-    return new Response(body, { status: 200 });
-  }) as typeof fetch;
+  const fetcher = scriptedFetcher(["reset", 200, "reset"], calls);
   const api = cadenceApi("o/r", "t", fetcher, { delaysMs: [0, 0], sleep: async () => {} });
 
   expect(await api("actions/runs/1/jobs")).toEqual({ total_count: 0 });
@@ -246,6 +248,20 @@ test("a read whose body resets mid-download is retried; a mutation's is not re-s
     "GET /repos/o/r/actions/runs/1/jobs",
     "POST /repos/o/r/actions/runs/1/rerun",
   ]);
+});
+
+test("gateway errors and body resets share one retry budget", async () => {
+  const calls: string[] = [];
+  const slept: number[] = [];
+  const fetcher = scriptedFetcher([502, "reset", 502, "reset", 200], calls);
+  const api = cadenceApi("o/r", "t", fetcher, {
+    delaysMs: [1, 2, 3],
+    sleep: async (ms) => void slept.push(ms),
+  });
+
+  await expect(api("actions/runs/1/jobs")).rejects.toThrow("ECONNRESET");
+  expect(calls).toHaveLength(4);
+  expect(slept).toEqual([1, 2, 3]);
 });
 
 test("a run whose state stays unreadable is kept, and the pass goes on", async () => {

@@ -4,7 +4,7 @@
 // older parked runs never finish and pile up, slowing every scan of active
 // runs. Cancel parked runs that are clearly superseded; keep the approval gate.
 import { errorMessage } from "@opengeni/contracts/values";
-import { RETRY_DELAYS_MS, retryingFetch, type RetryOptions } from "./batch-receipt";
+import { RETRY_DELAYS_MS, type RetryOptions } from "./batch-receipt";
 
 export type ParkedRun = {
   id: number;
@@ -176,7 +176,8 @@ export function retryableMainRun(runs: MainRun[]): number | null {
  * The pass's GitHub API call. A read retries a network error, a timeout, a 5xx
  * or a 429 like the batch receipt does, and also a reset or timeout while its
  * body downloads (a heavy run's job list), so one gateway error does not end
- * the whole pass; a mutation is sent exactly once.
+ * the whole pass. All of these share one attempt budget, so mixed failures
+ * cost at most the same tries and waits; a mutation is sent exactly once.
  */
 export function cadenceApi(
   repo: string,
@@ -195,22 +196,29 @@ export function cadenceApi(
       },
     };
     const delaysMs = method === "GET" ? (retry.delaysMs ?? RETRY_DELAYS_MS) : [];
+    const sleep = retry.sleep ?? ((ms: number) => Bun.sleep(ms));
     for (let attempt = 0; ; attempt++) {
-      const res = await retryingFetch(
-        fetcher,
-        `https://api.github.com/repos/${repo}/${path}`,
-        request,
-        30_000,
-        { ...retry, delaysMs },
-      );
-      if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
-      if (res.status === 202 || res.status === 204) return null;
+      const last = attempt >= delaysMs.length;
+      let res: Response | null = null;
       try {
-        return await res.json();
+        // The timeout also bounds the body download.
+        res = await fetcher(`https://api.github.com/repos/${repo}/${path}`, {
+          ...request,
+          signal: AbortSignal.timeout(30_000),
+        });
       } catch (error) {
-        if (attempt >= delaysMs.length) throw error;
+        if (last) throw error;
       }
-      await (retry.sleep ?? Bun.sleep)(delaysMs[attempt]!);
+      if (res && (last || (res.status < 500 && res.status !== 429))) {
+        if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
+        if (res.status === 202 || res.status === 204) return null;
+        try {
+          return await res.json();
+        } catch (error) {
+          if (last) throw error;
+        }
+      } else await res?.body?.cancel();
+      await sleep(delaysMs[attempt]!);
     }
   };
 }
