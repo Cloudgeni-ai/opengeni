@@ -2987,7 +2987,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
-  // 1867_session_secret_redactions: fingerprints of secrets a session resolved.
+  // 1870_session_secret_redactions: fingerprints of secrets a session resolved.
   "session_secret_redactions",
   "session_share_links",
   // 1860_session_skill_sets: the Skill folders sessions share.

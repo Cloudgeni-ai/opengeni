@@ -5924,7 +5924,7 @@ export const sessionSkillSets = pgTable(
 );
 
 /**
- * Keyed fingerprints of saved secrets a session resolved (migration 1867):
+ * Keyed fingerprints of saved secrets a session resolved (migration 1870):
  * length, 16-bit anchor, 32-bit tail hash and 128-bit HMAC of each value and of its encoded
  * forms, never a value. Command output and tool results replace matches with
  * `[redacted secret: label]` (docs/secrets.md, "Secret values in tool
