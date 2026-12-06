@@ -26,6 +26,10 @@ const CATALOGS: Record<EventTypeFamily, string[]> = {
     { adapter: "custom", format: { preset: "tailscale" } },
     [],
   ).map((entry) => entry.type),
+  "azure-monitor": webhookEventTypeCatalog(
+    { adapter: "custom", format: { preset: "azure-monitor" } },
+    [],
+  ).map((entry) => entry.type),
 };
 
 describe("event type names", () => {

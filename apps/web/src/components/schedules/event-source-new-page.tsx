@@ -2,7 +2,8 @@
  * Add an event source. Without a kind it is a picker of where events can
  * come from; with one it is that kind's short form. Sources that connect by
  * pasting continue on the same page: a webhook shows its signing secret once,
- * and Linear, Sentry or another app show the URL to paste there and take their secret.
+ * and Linear, Sentry or another app show the URL to paste there and take their secret
+ * (for an app that can't sign, such as Azure Monitor, the secret the person added to the URL).
  */
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -14,6 +15,7 @@ import {
   createEventSourceRequest,
   eventSourceAddLabel,
   eventSourceChoiceMeta,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   eventSourceSubjectOfChoice,
   isEventSourceChoice,
@@ -293,7 +295,9 @@ function EventSourceForm({
           <Notice>
             {choice === "webhook"
               ? "Next you get a URL and a signing secret for your app."
-              : `Next you get a URL to paste into ${meta.name}, then paste back the secret it shows.`}
+              : eventSourceChoiceSecretIsOwn(choice)
+                ? `Next you get a URL to give ${meta.name}, with a secret of your own added to it.`
+                : `Next you get a URL to paste into ${meta.name}, then paste back the secret it shows.`}
           </Notice>
         ) : null}
       </FieldStack>
@@ -394,7 +398,11 @@ function PastedWebhookConnect({
       onSubmit={async () => {
         const trimmed = secret.trim();
         if (trimmed.length < 8) {
-          setError(`Paste the ${setup.secretName} ${setup.app} shows.`);
+          setError(
+            setup.ownSecret
+              ? `Paste the ${setup.secretName} you added to the URL.`
+              : `Paste the ${setup.secretName} ${setup.app} shows.`,
+          );
           return false;
         }
         await client.updateEventSource(workspaceId, source.id, { signingSecret: trimmed });

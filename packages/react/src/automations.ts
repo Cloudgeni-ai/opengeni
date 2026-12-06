@@ -166,6 +166,7 @@ export {
   eventSourceChoiceMeta,
   eventSourceChoiceName,
   eventSourceChoiceOf,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   eventSourceKindLabel,
   eventSourceProviderDomain,
