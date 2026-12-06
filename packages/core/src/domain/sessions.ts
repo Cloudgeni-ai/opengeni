@@ -766,6 +766,7 @@ function mcpServerConfigFromInput(server: SessionMcpServerInput): Settings["mcpS
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval !== undefined ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -781,6 +782,7 @@ function mcpServerConfigFromStoredInput(
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval != null ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -794,6 +796,7 @@ function mcpServerConfigFromMetadata(
     cacheToolsList: false,
     requireApproval: server.requireApproval,
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 

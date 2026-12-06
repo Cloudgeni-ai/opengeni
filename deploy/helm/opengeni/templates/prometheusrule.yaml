@@ -540,17 +540,17 @@ spec:
           expr: |
             (
               (
-                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
+                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
                 or on(provider)
-                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
+                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
               )
               /
-              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
+              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
             ) < {{ $turnStartupFirstByteAvailabilityRatio }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
           for: 15m
           labels:
             severity: warning
@@ -578,12 +578,12 @@ spec:
         - alert: OpenGeniTurnFailureRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
+              sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -598,7 +598,7 @@ spec:
         - alert: OpenGeniTurnRecoveryRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit"}[10m]))
+              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit|customer_tool_server"}[10m]))
               /
               clamp_min(sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
@@ -608,12 +608,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider, a deliberate sandbox move or an organization at its running-box limit over the last 10 minutes.'
+            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider, a customer''s own tool server, a deliberate sandbox move or an organization at its running-box limit over the last 10 minutes.'
             headline: 'Many agent turns needing automatic retries'
             value: '{{ "{{ $value | humanizePercentage }}" }} of turns retried (10 min)'
             user_impact: 'Replies are slower and may pause briefly while turns retry automatically; no work is lost.'
             next_step: 'Split opengeni_turn_recoveries_total by cause (sandbox, tool, worker, database, control, other) and follow the matching sandbox, MCP, worker or Postgres evidence.'
-            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
+            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniTurnWorkerRestarted
           expr: |
@@ -705,18 +705,70 @@ spec:
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniMcpStrictConnectFailed
           expr: |
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
           for: 1m
           labels:
             severity: critical
           annotations:
-            summary: 'A required tool (MCP) server could not be reached, so a turn could not start.'
-            headline: 'Required tool server failed to connect'
+            summary: 'A required tool (MCP) server Opengeni runs could not be reached, so a turn could not start.'
+            headline: 'Our own tool server failed to connect'
             value: '{{ "{{ printf `%.0f` $value }}" }} failed connection(s) (5 min)'
             user_impact: 'Affected turns cannot reach the model because a required tool server is unreachable; they retry automatically and fail if it stays down.'
-            next_step: 'Check Runtime Failures for which MCP server failed; if it is Opengeni''s own MCP service, check that its pods are up.'
-            description: A strict MCP dependency prevented a turn from reaching the model. Inspect the bounded McpLifecycleError code/status/origin log and the Runtime Failures dashboard; never copy transport bodies or credentials into incident evidence.
+            next_step: 'This is one of our own tool servers or our connection broker. Check Runtime Failures for which failed, and that the Opengeni MCP service pods are up.'
+            description: A strict MCP dependency Opengeni runs prevented a turn from reaching the model. Servers customers attached (origin customer) are excluded and alert separately as OpenGeniCustomerMcpStrictConnectFailed; series without an origin label still count here. Inspect the bounded "[mcp] lifecycle operation failed" log (serverId, code, status, serverOrigin platform) and the Runtime Failures dashboard; never copy transport bodies or credentials into incident evidence.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniCustomerMcpStrictConnectFailed
+          expr: |
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[15m])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A required tool (MCP) server a customer attached keeps failing to connect, so that customer''s turns cannot start.'
+            headline: 'Customer''s own tool server failing'
+            value: '{{ "{{ printf `%.0f` $value }}" }} failed connection(s) (15 min)'
+            user_impact: 'Turns of the customer whose own tool server is down fail to start until their server recovers; other customers are unaffected.'
+            next_step: 'Not an Opengeni outage. Find the server (serverId) in the "[mcp] lifecycle operation failed" logs with serverOrigin customer; if it lasts, tell the customer the server they attached (theirs or a vendor''s) is unreachable.'
+            description: Strict connect failures of MCP servers customers attached by URL (a session's API mcpServers, workspace, organization or plugin connectors not reached through our connection broker). Opengeni cannot fix these; affected turns count as failure_origin customer_tool_server, not as our failures.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniCustomerMcpConnectFailureRatioHigh
+          expr: |
+            (
+              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome="failed"}[15m]))
+              /
+              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome!~"refused_by_policy|auth_needed"}[15m])), 1)
+            ) > 0.5
+            and on()
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome!~"refused_by_policy|auth_needed"}[15m])) >= 30
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'More than half of all connections to customers'' own tool (MCP) servers failed over 15 minutes.'
+            headline: 'Most customer tool servers failing at once'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of connections failed (15 min)'
+            user_impact: 'Agents of many customers may be missing tools or unable to start turns.'
+            next_step: 'If many customers are affected at once, suspect our side (egress, DNS, MCP client); if it is one customer''s server, it is theirs.'
+            description: Safety net for faults of ours that only show on servers customers attached, which our own MCP alerts exclude. Compare with OpenGeniCustomerMcpStrictConnectFailed and the MCP lifecycle logs to see whether one server or many are failing.
+        - alert: OpenGeniCustomerMcpToolFailureRatioHigh
+          expr: |
+            (
+              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[15m]))
+              /
+              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome!="rejected"}[15m])), 1)
+            ) > 0.5
+            and on()
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome!="rejected"}[15m])) >= 30
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'More than half of all tool calls to customers'' own tool (MCP) servers failed over 15 minutes.'
+            headline: 'Most customer tool calls failing at once'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (15 min)'
+            user_impact: 'Agents of many customers hit errors when using their own tools.'
+            next_step: 'If many customers are affected at once, suspect our side (egress, DNS, MCP client); if it is one customer''s server, it is theirs.'
+            description: Safety net for faults of ours that only show on servers customers attached, which OpenGeniMcpToolFailureRatio excludes. Split opengeni_mcp_tool_calls_total by outcome and compare with the MCP lifecycle logs to see whether one server or many are failing.
         - alert: OpenGeniMcpCloseFailed
           expr: |
             sum by (policy) (increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="close",outcome="failed"}[5m])) > 0
@@ -733,12 +785,12 @@ spec:
         - alert: OpenGeniMcpBestEffortConnectFailureRatio
           expr: |
             (
-              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome="failed"}[10m]))
+              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])), 1)
+              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])) >= 5
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -752,12 +804,12 @@ spec:
         - alert: OpenGeniMcpToolFailureRatio
           expr: |
             (
-              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[10m]))
+              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome!="rejected"}[10m])), 1)
+              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome!="rejected"}[10m])) >= 5
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -770,7 +822,7 @@ spec:
             description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused because of the caller's own arguments (outcome rejected, the agent's mistake rather than a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
-            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="outcome_uncertain"}[5m])) > 0
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
           labels:
             severity: critical
           annotations:
@@ -780,6 +832,19 @@ spec:
             user_impact: 'An agent action on an external system ended unconfirmed; the user may need to check whether it took effect.'
             next_step: 'Do not retry it automatically; confirm through the target system or the tool''s receipt whether the action happened.'
             description: Do not replay the operation automatically. Reconcile through the tool's durable provider receipt or idempotency boundary before retrying.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/mcp-operation-recovery.md
+        - alert: OpenGeniCustomerMcpToolOutcomeUncertain
+          expr: |
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome="outcome_uncertain"}[5m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A tool call to a server a customer attached ended without confirmation of whether it happened.'
+            headline: 'Customer tool action may or may not have happened'
+            value: '{{ "{{ printf `%.0f` $value }}" }} uncertain call(s) (5 min)'
+            user_impact: 'An agent action through a tool server the customer attached ended unconfirmed; the user may need to check whether it took effect.'
+            next_step: 'Not an Opengeni outage. Nothing is replayed automatically; if it keeps firing for one server, tell the customer that server drops calls.'
+            description: The server a customer attached (theirs or a vendor's) dropped a call before confirming it. OpenGeniMcpToolOutcomeUncertain covers servers Opengeni runs. Do not replay the operation automatically.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/mcp-operation-recovery.md
         - alert: OpenGeniHttp5xxRatioHigh
           expr: |

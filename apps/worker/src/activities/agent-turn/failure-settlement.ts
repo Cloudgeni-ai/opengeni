@@ -1,4 +1,5 @@
 import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./provider-recovery-policy";
+import { attributedTurnRecoveryCause } from "./failure-attribution";
 import {
   findJsonStringifyRefusal,
   unsupportedProtocolValueFailure,
@@ -27,6 +28,7 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
   maxTurnsExceededRunState,
+  isCustomerMcpServerFailure,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
   isProviderCommandObservationUnavailableError,
@@ -240,6 +242,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // A turn whose own box replacement cannot be saved stops instead of
   // waiting (see sandboxBoxNotSavedStop).
   const error = await sandboxBoxNotSavedStop(deps);
+  // Attribution only: a required tool server the customer attached failed
+  // setup. Read by the terminal turn metric; never changes this settlement.
+  control.customerToolServerFailure = isCustomerMcpServerFailure(error);
   // A refused socket applies to the entire logical turn, including recovery
   // caused later by a lease, tool, or worker interruption rather than a model.
   const requestTurnRecovery: typeof persistSessionTurnRecovery = (
@@ -1627,7 +1632,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeRecoveryQuiescence();
         await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
         control.turnMetricOutcome = "recovering";
-        control.turnRecoveryCause = turnRecoveryCauseForCode(recoveryCode);
+        control.turnRecoveryCause = attributedTurnRecoveryCause(
+          turnRecoveryCauseForCode(recoveryCode),
+          control,
+        );
         control.activityStatus = "recovering";
         control.activityError = error;
         const recoveryCause = providerRecoveryCause(recoveryCode);
@@ -1687,7 +1695,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       if (escaped) {
         control.activityStatus = "recovering";
         control.turnMetricOutcome = "recovering";
-        control.turnRecoveryCause = "tool";
+        control.turnRecoveryCause = attributedTurnRecoveryCause("tool", control);
         control.activityError = error;
         throw escaped;
       }
