@@ -25213,7 +25213,21 @@ function isSessionChannelFkViolation(error: unknown): boolean {
   );
 }
 
-function translateSessionCreateError(error: unknown): never {
+/**
+ * A requested id this workspace deleted stays retired (1871's trigger on
+ * sessions): its deletion record keeps the deleted chat's audience for that
+ * chat's usage, so a new session under the same id would share it.
+ */
+function isRetiredSessionIdViolation(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "23505" &&
+    safeDatabaseErrorFacts(error).constraint === "deleted_sessions_pkey"
+  );
+}
+
+function translateSessionCreateError(error: unknown, requestedSessionId?: string): never {
+  if (requestedSessionId && isRetiredSessionIdViolation(error))
+    throw new SessionIdConflictError(requestedSessionId);
   const connectionFailure = sessionCreateConnectionSelectionFailure(error);
   if (connectionFailure) throw connectionFailure;
   throw error;
@@ -34267,40 +34281,6 @@ async function sessionAgentBinding(
   return { agentId: row.id, revision: Number(row.current_revision) };
 }
 
-const RETIRED_SESSION_ID_PROBE = Symbol("retired session id probe");
-
-/**
- * Whether this workspace deleted a session with this id. A deletion record is
- * visible only to the deleted chat's audience, so reading it would miss
- * another person's Only-me chat. Its primary key sees every record: the probe
- * inserts a placeholder in a savepoint, a conflict means the id is retired,
- * and the savepoint is always rolled back.
- */
-async function sessionIdRetiredInTransaction(
-  tx: SessionActivityDatabase,
-  input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<boolean> {
-  let retired = false;
-  try {
-    await withSessionActivitySavepoint(tx, async (probe) => {
-      const placed = await rawRows<{ sessionId: string }>(
-        probe as unknown as Database,
-        sql`insert into deleted_sessions (account_id, workspace_id, session_id, root_session_id,
-            visibility)
-          values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
-            ${input.sessionId}::uuid, 'workspace_shared')
-          on conflict (workspace_id, session_id) do nothing
-          returning session_id as "sessionId"`,
-      );
-      retired = placed.length === 0;
-      throw RETIRED_SESSION_ID_PROBE;
-    });
-  } catch (error) {
-    if (error !== RETIRED_SESSION_ID_PROBE) throw error;
-  }
-  return retired;
-}
-
 async function createSessionInTransaction(
   tx: SessionActivityDatabase,
   input: SessionCreateInput,
@@ -34822,21 +34802,6 @@ async function createSessionInTransaction(
     throw error;
   }
   const [inserted] = insertedRows;
-  // A requested id this workspace deleted stays retired: its deletion record
-  // keeps the deleted chat's audience for that chat's usage, so a new session
-  // under the same id would share it. Probed after the insert, which waits
-  // for a deletion of the same id still committing.
-  if (
-    inserted &&
-    input.requestedSessionId &&
-    (await sessionIdRetiredInTransaction(tx, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: inserted.id,
-    }))
-  ) {
-    throw new SessionIdConflictError(input.requestedSessionId);
-  }
   if (inserted && !input.archivedImport) {
     await copySubscriptionAuthorityCompatInTransaction(tx, [
       { kind: "session_initial", workspaceId: input.workspaceId, id: inserted.id },
@@ -34953,7 +34918,7 @@ export async function createSession(db: Database, input: SessionCreateInput): Pr
         ),
     );
   } catch (error) {
-    return translateSessionCreateError(error);
+    return translateSessionCreateError(error, input.requestedSessionId);
   }
   if (result.denied) {
     // Throw only after withRlsContext's outer transaction commits the denial.
@@ -34990,7 +34955,7 @@ export async function createSessionWithIdempotencyKeyResult(
         ),
     );
   } catch (error) {
-    return translateSessionCreateError(error);
+    return translateSessionCreateError(error, input.requestedSessionId);
   }
 }
 

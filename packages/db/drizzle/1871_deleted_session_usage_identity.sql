@@ -36,14 +36,21 @@
 -- is visible exactly when its session's record is.
 --
 -- A deleted session's id is retired: creating a session with a requested id
--- that this workspace deleted is refused like an id in use (the application
--- probes the primary key, which sees every record whatever its audience).
--- A record therefore always describes the one session that held its id.
+-- that this workspace deleted is refused like an id in use, so a record
+-- always describes the one session that held its id.
+-- The refusal is a trigger on sessions, so every writer meets it, the
+-- previous release included. A record can be hidden from the writer (another
+-- person's Only-me chat), so the trigger does not read it: it inserts a
+-- placeholder record, which only the primary key can refuse, and always
+-- rolls the placeholder back. It runs after the row's own insert, which waits
+-- for a deletion of the same id still committing. Fresh ids never conflict.
 --
 -- Rolling: two new FORCE-RLS tables the previous release never reads or
--- writes, and two replaced routines whose behaviour is unchanged for every
--- live session. A chat deleted by the previous release has no record, and its
--- late usage is refused as before. No rows are read or written.
+-- writes directly, two replaced routines whose behaviour is unchanged for
+-- every live session, and the id-retirement trigger, which only refuses an
+-- id this release recorded as deleted. A chat deleted by the previous release
+-- has no record, and its late usage is refused as before. No rows are read or
+-- written.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -284,5 +291,42 @@ AS $body$
       RETURN v_root_id;
     END $body$;
 $definition$, '{{schema}}', data_schema);
+
+  -- Id retirement (an invoker routine: the placeholder is written in the
+  -- writer's own tenant scope, as a shared, non-Site record its policies
+  -- always admit).
+  EXECUTE pg_catalog.replace($definition$
+CREATE FUNCTION opengeni_private.refuse_deleted_session_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $body$
+    DECLARE
+      v_retired boolean;
+    BEGIN
+      BEGIN
+        INSERT INTO {{schema}}.deleted_sessions
+          (account_id, workspace_id, session_id, root_session_id, visibility)
+        VALUES (NEW.account_id, NEW.workspace_id, NEW.id, NEW.id, 'workspace_shared')
+        ON CONFLICT (workspace_id, session_id) DO NOTHING;
+        v_retired := NOT FOUND;
+        -- Roll the placeholder back.
+        RAISE SQLSTATE 'OGR01';
+      EXCEPTION WHEN SQLSTATE 'OGR01' THEN
+        NULL;
+      END;
+      IF v_retired THEN
+        RAISE EXCEPTION 'session id % belonged to a deleted session', NEW.id
+          USING ERRCODE = '23505', TABLE = 'deleted_sessions',
+            CONSTRAINT = 'deleted_sessions_pkey';
+      END IF;
+      RETURN NULL;
+    END $body$;
+$definition$, '{{schema}}', data_schema);
 END
 $migration$;
+REVOKE ALL ON FUNCTION opengeni_private.refuse_deleted_session_id() FROM PUBLIC;
+
+CREATE TRIGGER sessions_refuse_deleted_id
+  AFTER INSERT ON sessions
+  FOR EACH ROW EXECUTE FUNCTION opengeni_private.refuse_deleted_session_id();

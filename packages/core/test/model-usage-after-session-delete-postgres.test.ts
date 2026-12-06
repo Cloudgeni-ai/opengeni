@@ -477,6 +477,8 @@ test("a deleted chat's id cannot be taken by a new session, even by someone who 
   const someoneElse = `user:someone-else-${crypto.randomUUID()}`;
   expect(await visibleRecords(scope.subjectId)).toBe(1);
   expect(await visibleRecords(someoneElse)).toBe(0);
+  // The application only translates the refusal: the database's trigger on
+  // sessions raises it, so every writer meets it, the previous release's too.
   await expect(recreate(scope.subjectId)).rejects.toBeInstanceOf(SessionIdConflictError);
   await expect(recreate(someoneElse)).rejects.toBeInstanceOf(SessionIdConflictError);
   const [{ count }] = await shared.admin<{ count: string }[]>`
