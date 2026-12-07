@@ -1597,6 +1597,8 @@ export const englishMessages = {
   "connectSetup.connectionSetup": "Connection setup",
   "connectSetup.connectionSetupCouldNotContinue":
     "Connection setup could not continue. Refresh its status before trying again.",
+  "connectSetup.signInAsTheConnectedAccount": "Sign in as {account} to reconnect.",
+  "connectSetup.signInToTheSameAccount": "Sign in with the previously connected account.",
   "connectSetup.continue": "Continue",
   "connectSetup.copyAdminApprovalLink": "Copy approval link",
   "connectSetup.copyMessageForIt": "Copy message for IT",

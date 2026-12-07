@@ -327,6 +327,12 @@ export async function startApiIntegrationProviderOAuth(
     authorizationUrl.searchParams.set("include_granted_scopes", "true");
     authorizationUrl.searchParams.set("prompt", "consent select_account");
   }
+  if (existingMetadata?.providerEmail) {
+    authorizationUrl.searchParams.set("login_hint", existingMetadata.providerEmail);
+    // Let the provider use the hint; forcing the picker works against it.
+    if (definition.provider.id === "google") authorizationUrl.searchParams.set("prompt", "consent");
+    else authorizationUrl.searchParams.delete("prompt");
+  }
   return OAuthStartResponse.parse({
     state,
     authorizationUrl: authorizationUrl.toString(),
@@ -697,12 +703,16 @@ export async function completeApiIntegrationProviderOAuth(
   } catch (error) {
     const reason = providerOAuthFailureReason(error);
     if (state) {
-      console.warn("[connect] provider sign-in callback failed", {
-        providerId: state.definitionId,
-        ...(connectOperation ? { attemptId: connectOperation.attemptId } : {}),
-        reason,
-        ...(reason === "persistence_failed" && error instanceof Error ? { error: error.name } : {}),
-      });
+      console.warn(
+        `[connect] provider sign-in callback failed ${JSON.stringify({
+          providerId: state.definitionId,
+          ...(connectOperation ? { attemptId: connectOperation.attemptId } : {}),
+          reason,
+          ...(reason === "persistence_failed" && error instanceof Error
+            ? { error: error.name }
+            : {}),
+        })}`,
+      );
     }
     // The app reads the attempt, not this redirect: one left claimed reads as
     // a sign-in that never came back, with nothing saved and no reason given.
@@ -755,7 +765,9 @@ async function settleFailedProviderConnectAttempt(
           code: reason,
           message:
             reason === "account_mismatch"
-              ? oauthAccountFailureMessage(reason)
+              ? current.account && current.account.label !== state.providerDomain
+                ? `Sign in as ${current.account.label} to reconnect. To use a different account, add it separately.`
+                : oauthAccountFailureMessage(reason)
               : "Authorization could not be verified. Your previous connection is unchanged. Start a new connection attempt.",
           retryable: true,
         },

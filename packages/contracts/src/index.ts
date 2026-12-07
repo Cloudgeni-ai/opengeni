@@ -17334,6 +17334,8 @@ export const ApiIntegrationInstallationSummary = /* @__PURE__ */ defineSchema(()
       connected: primitives.boolean,
       requiresConnection: primitives.boolean,
       connectionId: primitives.nullableUuid,
+      /** A revoked binding is not a candidate for implicit account repair. */
+      connectionRevoked: z.literal(true).optional(),
       /** When the bound connection was last used, so a client can pick which account to reconnect. */
       connectionLastUsedAt: primitives.nullableString.optional(),
       ownership: z.enum(["workspace", "personal", "none"]),

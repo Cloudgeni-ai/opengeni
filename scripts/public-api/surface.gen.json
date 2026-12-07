@@ -13402,6 +13402,7 @@
         "$.connected": "boolean!",
         "$.connectionId": "string! null",
         "$.connectionLastUsedAt": "string? null",
+        "$.connectionRevoked": "const?=[\"true\"]",
         "$.contentSha256": "string!",
         "$.definitionId": "string!",
         "$.definitionProvenance": "ref(IntegrationDefinitionProvenance)!",
