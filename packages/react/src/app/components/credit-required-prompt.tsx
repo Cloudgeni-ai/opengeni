@@ -414,7 +414,11 @@ export function EmptyCreditsNotice({
         tone="waiting"
         title="Add a card for Free credit"
         actionLayout="responsive"
-        action={<AddCardButton client={client} accountId={cardCheck} />}
+        action={
+          <span className="flex @md/notice:-my-1.5">
+            <AddCardButton client={client} accountId={cardCheck} />
+          </span>
+        }
       >
         You won't be charged.
       </Notice>

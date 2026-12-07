@@ -116,19 +116,21 @@ export function CreditRefusalNotice({
         }
         {...(onDismiss ? { onDismiss } : {})}
         data-testid="credit-refusal-notice"
-        // The one fix sits beside the title, and under it on narrow screens.
+        // The one fix sits centred on the title line, and under it on narrow screens.
         actionLayout="responsive"
         action={
           canBuyCredits ? (
-            upgrade ? (
-              <UpgradeButton workspaceId={workspaceId} />
-            ) : (
-              <AddCreditsButton
-                workspaceId={workspaceId}
-                outline={false}
-                {...(onAddCredits ? { onAddCredits } : {})}
-              />
-            )
+            <span className="flex @md/notice:-my-1.5">
+              {upgrade ? (
+                <UpgradeButton workspaceId={workspaceId} />
+              ) : (
+                <AddCreditsButton
+                  workspaceId={workspaceId}
+                  outline={false}
+                  {...(onAddCredits ? { onAddCredits } : {})}
+                />
+              )}
+            </span>
           ) : undefined
         }
       >

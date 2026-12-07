@@ -126,7 +126,9 @@ export function OwnSubscriptionPlanNotice({
       actionLayout="responsive"
       action={
         canUpgrade ? (
-          <UpgradePlanButton workspaceId={workspaceId} planLabel={plan.label} />
+          <span className="flex @md/notice:-my-1.5">
+            <UpgradePlanButton workspaceId={workspaceId} planLabel={plan.label} />
+          </span>
         ) : undefined
       }
     >
