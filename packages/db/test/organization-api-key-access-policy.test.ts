@@ -15,6 +15,7 @@ import {
   findActiveWorkspaceApiKeyById,
   getOrganizationApiKey,
   listOrganizationApiKeys,
+  OrganizationApiKeyChangedError,
   OrganizationApiKeyWorkspaceScopeError,
   revokeOrganizationApiKey,
   updateOrganizationApiKey,
@@ -130,6 +131,44 @@ describe.skipIf(!available)("organization API key policy real PostgreSQL", () =>
           apiKeyId: legacy.id,
         }),
       ).toBeNull();
+    },
+    budget,
+  );
+
+  test(
+    "a policy change checked against an older read of the key is refused, not applied on top",
+    async () => {
+      const created = await key(policy(undefined, ["workspace:read", "secrets:read"]));
+      const read = await getOrganizationApiKey(client.db, accountId, created.id);
+      // Someone else narrows it after that read.
+      await updateOrganizationApiKey(client.db, accountId, created.id, {
+        policy: policy([firstWorkspaceId], ["workspace:read"]),
+      });
+      // A change checked against the older read can't put secrets:read back.
+      await expect(
+        updateOrganizationApiKey(
+          client.db,
+          accountId,
+          created.id,
+          { policy: policy(undefined, ["workspace:read", "secrets:read"]) },
+          { expectedAccess: read! },
+        ),
+      ).rejects.toBeInstanceOf(OrganizationApiKeyChangedError);
+      expect((await getOrganizationApiKey(client.db, accountId, created.id))?.permissions).toEqual([
+        "workspace:read",
+      ]);
+      // A rename in between doesn't count; a change checked against the
+      // current access applies.
+      const current = await getOrganizationApiKey(client.db, accountId, created.id);
+      await updateOrganizationApiKey(client.db, accountId, created.id, { name: "Renamed" });
+      const applied = await updateOrganizationApiKey(
+        client.db,
+        accountId,
+        created.id,
+        { policy: policy([firstWorkspaceId], ["workspace:read", "sessions:read"]) },
+        { expectedAccess: current! },
+      );
+      expect(applied?.permissions).toEqual(["workspace:read", "sessions:read"]);
     },
     budget,
   );

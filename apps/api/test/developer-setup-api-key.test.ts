@@ -453,6 +453,9 @@ describe("Developer setup organization API keys", () => {
       ),
     );
     const workspaceRevoke = track(spyOn(db, "revokeApiKey").mockResolvedValue({ revoked: true }));
+    // A key never gets more than its creator holds: this attempt holds what a
+    // read key needs, in the organization's only shared workspace.
+    track(spyOn(db, "listSharedWorkspaceIdsForAccount").mockResolvedValue([workspaceId]));
     const token = await signDelegatedAccessToken(delegationSecret, {
       accountId,
       workspaceId,
@@ -462,7 +465,7 @@ describe("Developer setup organization API keys", () => {
       turnId: crypto.randomUUID(),
       attemptId: crypto.randomUUID(),
       executionGeneration: 1,
-      permissions: ["workspace:admin", "api_keys:manage"],
+      permissions: ["account:read", "workspace:admin", "api_keys:manage"],
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
     const headers = { authorization: `Bearer ${token}` };

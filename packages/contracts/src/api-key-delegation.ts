@@ -184,3 +184,11 @@ export const OWNER_LEVEL_API_KEY_CREATOR_SENTENCE =
 /** The server's refusal when an organization admin changes an owner-level key or service account. */
 export const OWNER_LEVEL_API_KEY_MESSAGE =
   "Only the organization owner can manage keys and service accounts that manage people, keys or billing.";
+
+/**
+ * The server's refusal when an organization key would get permissions its
+ * creator doesn't hold (in every workspace the key reaches), naming them.
+ */
+export function organizationKeyCreatorRefusal(missing: readonly string[]): string {
+  return `A key can't get permissions its creator doesn't hold: ${missing.join(", ")}.`;
+}

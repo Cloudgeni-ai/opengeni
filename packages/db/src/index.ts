@@ -442,13 +442,18 @@ import {
   type UpdateOrganizationApiKeyRequest,
 } from "@opengeni/contracts";
 import {
+  OrganizationApiKeyChangedError,
   organizationApiKeyAllowsWorkspace,
   organizationApiKeyPolicyProjection,
   readOrganizationApiKeyWorkspaceScopes,
   replaceOrganizationApiKeyWorkspaceScope,
+  sameOrganizationKeyAccess,
   validateOrganizationApiKeyWorkspaceScope,
 } from "./organization-api-key-access";
-export { OrganizationApiKeyWorkspaceScopeError } from "./organization-api-key-access";
+export {
+  OrganizationApiKeyChangedError,
+  OrganizationApiKeyWorkspaceScopeError,
+} from "./organization-api-key-access";
 export * from "./personal-api-keys";
 export * from "./account-deletion";
 export * from "./organization-privacy-preferences";
@@ -5643,6 +5648,14 @@ export async function updateOrganizationApiKey(
   accountId: string,
   keyId: string,
   input: UpdateOrganizationApiKeyRequest,
+  options: {
+    /**
+     * The access the caller checked the change against. If the key's access
+     * changed since, this change is refused instead of applied on top
+     * (OrganizationApiKeyChangedError). Renames don't count.
+     */
+    expectedAccess?: Pick<ApiKey, "permissions" | "permissionMode" | "workspaceScope">;
+  } = {},
 ): Promise<ApiKey | null> {
   return withRlsContext(db, { accountId, workspaceId: null }, async (tx) => {
     const [prior] = await tx
@@ -5658,6 +5671,14 @@ export async function updateOrganizationApiKey(
       )
       .for("update");
     if (!prior) return null;
+    if (options.expectedAccess) {
+      const current = mapApiKey(
+        prior,
+        (await readOrganizationApiKeyWorkspaceScopes(tx, [prior])).get(prior.id),
+      );
+      if (!sameOrganizationKeyAccess(current, options.expectedAccess))
+        throw new OrganizationApiKeyChangedError();
+    }
     const policy = input.policy ? normalizeOrganizationAccessPolicy(input.policy) : undefined;
     if (policy)
       await validateOrganizationApiKeyWorkspaceScope(tx, accountId, policy.workspaceScope);

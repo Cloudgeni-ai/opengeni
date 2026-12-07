@@ -686,6 +686,17 @@ function delegatedHumanWorkspaceAllowed(
     proof.workspaceScope.kind === "all" || proof.workspaceScope.workspaceIds.includes(workspaceId)
   );
 }
+
+/**
+ * The access setting of an agent acting as a person (a connected agent or a
+ * personal API key): its literal permissions and workspaces, the ceiling of
+ * everything it does. Null when the person acts themselves.
+ */
+export function delegatedHumanAccessSetting(
+  context: AccessContext,
+): DelegatedHumanAuthorization | null {
+  return delegatedHumanContexts.get(context) ?? null;
+}
 const externalActorContexts = new WeakMap<
   AccessContext,
   {

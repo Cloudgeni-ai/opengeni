@@ -1664,6 +1664,24 @@ accounts. A legacy `workspace:admin` key counts as owner-level. Admin rights in
 one organization grant nothing in another; API keys and agents never qualify
 through the admin role.
 
+A key never gets a permission its creator doesn't hold. When an organization
+admin who isn't the owner, or an agent or personal key acting as a person,
+creates a key or changes its access, every permission must also be one the
+creator could give in every shared workspace the key reaches (every current
+shared workspace for "all workspaces"): organization powers (`account:read`,
+`workspace:create`, `billing:read` and so on) only when held literally, and in
+each workspace what the creator's own access there could give a workspace key.
+Organization administration counts as administering every shared workspace, so
+an admin gives everyday work everywhere but `secrets:read` and `members:manage`
+only where they hold them literally. An agent also stays within its own access
+setting. A change never takes away what the key already had in a workspace, so
+renaming or narrowing a key always works; widening it is checked, and a change
+checked against a read the key's access has moved on from is refused with 409.
+The refusal (403) names what was withheld. The owner (a literal `account:admin`)
+and organization keys are unaffected: an explicit key keeps its exact policy
+ceiling, and a full key holds key administration only the owner gives.
+Existing keys are never narrowed by this rule.
+
 - Role is `admin` or `member`, never owner. A member's keys never hold
   `account:admin`, `members:manage`, `billing:manage`, `api_keys:manage` or
   `usage_allowances:manage`; creating or editing such a key is refused.
