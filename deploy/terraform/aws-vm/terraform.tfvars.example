@@ -27,5 +27,6 @@ images = {
 #   api_key  = "<key>"
 # }
 
-# Optional: IAM roles agents may work in (workspace AWS IAM role setting).
+# Optional: IAM roles agents may work in (workspace AWS IAM role setting;
+# needs a release with #8572, newer than the commit above).
 # agent_role_arns = ["arn:aws:iam::<account>:role/<role>"]

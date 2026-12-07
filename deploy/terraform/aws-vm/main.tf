@@ -206,9 +206,43 @@ resource "aws_iam_role_policy" "host" {
     Version = "2012-10-17"
     Statement = concat(local.archive_statements, [
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}"] },
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/hosts/host-init.sh"] },
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
     ])
   })
+}
+
+# Each host's settings and the install script, fetched by the host's sync
+# timer: a new bundle or setting is installed in place (sandboxes keep
+# running), never by replacing the host.
+resource "aws_s3_object" "host_env" {
+  count  = var.host_count
+  bucket = aws_s3_bucket.main.id
+  key    = "hosts/${local.host_names[count.index]}.env"
+  content = templatefile("${path.module}/host-env.tftpl", {
+    region        = var.region
+    bucket        = aws_s3_bucket.main.id
+    bundle_key    = local.bundle_key
+    bundle_sha256 = var.host_bundle.sha256
+    name          = local.host_names[count.index]
+    secret        = aws_secretsmanager_secret.host[count.index].arn
+    control_url   = local.control_url
+    public_ip     = aws_eip.host[count.index].public_ip
+    # Behind the stack, the agent link is reached at the stack's private
+    # address and compute-control dials the private one.
+    advertise  = local.stack ? "private" : "public"
+    stack_ip   = local.stack ? local.stack_ip : ""
+    app_host   = local.stack ? "opengeni.${local.domain}" : ""
+    base_image = var.images.host_base
+    huge_pct   = var.huge_pages_percent
+  })
+}
+
+resource "aws_s3_object" "host_init" {
+  bucket = aws_s3_bucket.main.id
+  key    = "hosts/host-init.sh"
+  source = "${path.module}/host-init.sh"
+  etag   = filemd5("${path.module}/host-init.sh")
 }
 
 resource "aws_iam_instance_profile" "host" {
@@ -254,36 +288,22 @@ resource "aws_instance" "host" {
     http_protocol_ipv6          = "disabled"
   }
 
+  # A small, stable bootstrap: it installs the sync timer, which fetches
+  # this host's settings and host-init.sh from the bucket and applies them.
   user_data_base64 = base64gzip(join("\n", [
     "#!/bin/bash",
-    templatefile("${path.module}/host-env.tftpl", {
-      region        = var.region
-      bucket        = aws_s3_bucket.main.id
-      bundle_key    = local.bundle_key
-      bundle_sha256 = var.host_bundle.sha256
-      name          = local.host_names[count.index]
-      secret        = aws_secretsmanager_secret.host[count.index].arn
-      control_url   = local.control_url
-      public_ip     = aws_eip.host[count.index].public_ip
-      # Behind the stack, the agent link is reached at the stack's private
-      # address and compute-control dials the private one.
-      advertise  = local.stack ? "private" : "public"
-      stack_ip   = local.stack ? local.stack_ip : ""
-      app_host   = local.stack ? "opengeni.${local.domain}" : ""
-      base_image = var.images.host_base
-      huge_pct   = var.huge_pages_percent
-    }),
-    file("${path.module}/host-init.sh"),
+    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}' CONFIG='hosts/${local.host_names[count.index]}.env hosts/host-init.sh'",
+    file("${path.module}/sync.sh"),
   ]))
-  user_data_replace_on_change = true
 
   tags = { Name = local.host_names[count.index] }
 
   lifecycle {
-    ignore_changes = [ami]
+    # Upgrades reach the host through the bucket, in place.
+    ignore_changes = [ami, user_data_base64, key_name]
   }
 
-  depends_on = [aws_route_table_association.main, aws_s3_object.bundle]
+  depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.host_init]
 }
 
 resource "aws_eip_association" "host" {

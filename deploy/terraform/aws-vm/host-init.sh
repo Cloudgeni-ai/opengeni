@@ -1,8 +1,11 @@
-# A compute sandbox host, as root from cloud-init (after the variables
+# A compute sandbox host, as root from the sync timer (after the variables
 # above): fetches the bundle, takes the first certificate the stack (or the
 # operator) put in its secret, and installs the host agent on its state
-# volume. Idempotent.
+# volume. Idempotent; a new bundle is installed in place and running
+# sandboxes keep running.
 set -euo pipefail
+# Nothing to refresh on a host.
+[ -z "${REFRESH:-}" ] || exit 0
 # One run at a time: a second run waits for the first.
 exec 9>/run/compute-host-init.lock
 flock 9

@@ -123,17 +123,19 @@ resource "aws_s3_object" "stack_env" {
   bucket = aws_s3_bucket.main.id
   key    = "stack/stack.env"
   content = templatefile("${path.module}/stack-env.tftpl", {
-    region         = var.region
-    bucket         = aws_s3_bucket.main.id
-    domain         = local.domain
-    stack_ip       = local.stack_ip
-    hosts_port     = local.hosts_port
-    admin_cidrs    = join(" ", local.admin_cidrs)
-    opengeni_ref   = var.opengeni_ref
-    images         = var.images
-    host_secrets   = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
-    access_secret  = aws_secretsmanager_secret.access_key[0].arn
-    model_secret   = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
+    region        = var.region
+    bucket        = aws_s3_bucket.main.id
+    domain        = local.domain
+    stack_ip      = local.stack_ip
+    hosts_port    = local.hosts_port
+    admin_cidrs   = join(" ", local.admin_cidrs)
+    opengeni_ref  = var.opengeni_ref
+    images        = var.images
+    host_secrets  = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
+    access_secret = aws_secretsmanager_secret.access_key[0].arn
+    model_secret  = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
+    # A new key version changes this file, so the stack applies it.
+    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].version_id
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = local.bedrock_region
@@ -215,16 +217,16 @@ resource "aws_instance" "stack" {
   # stack/stack.env and stack/stack-init.sh from the bucket and applies them.
   user_data_base64 = base64gzip(join("\n", [
     "#!/bin/bash",
-    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}'",
-    file("${path.module}/stack-sync.sh"),
+    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}' CONFIG='stack/stack.env stack/stack-init.sh'",
+    file("${path.module}/sync.sh"),
   ]))
 
   tags = { Name = "${var.name_prefix}-stack" }
 
   lifecycle {
-    # Never replace the stack for a new image or bootstrap: configuration
-    # reaches it through the bucket.
-    ignore_changes = [ami, user_data_base64]
+    # Never replace the stack (its disk holds the data): configuration
+    # reaches it through the bucket; a new SSH key applies to new machines.
+    ignore_changes = [ami, user_data_base64, key_name]
 
     precondition {
       condition     = var.opengeni_ref != "" && var.images.opengeni_tag != "" && var.images.compute_control_tag != "" && var.images.sandbox != "" && var.images.desktop != ""

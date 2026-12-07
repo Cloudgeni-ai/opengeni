@@ -172,7 +172,7 @@ variable "bedrock" {
 }
 
 variable "agent_role_arns" {
-  description = "IAM roles agents may work in through Opengeni's workspace AWS IAM role setting: the stack's instance role may assume exactly these (sts:AssumeRole), and the setting is turned on. Each role's trust policy must allow the stack role (output stack_role_arn) with the workspace's external ID."
+  description = "IAM roles agents may work in through Opengeni's workspace AWS IAM role setting (needs a release with it, #8572): the stack's instance role may assume exactly these (sts:AssumeRole), and the setting is turned on. Each role's trust policy must allow the stack role (output stack_role_arn) with the workspace's external ID."
   type        = list(string)
   default     = []
 

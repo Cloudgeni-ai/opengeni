@@ -2,7 +2,8 @@
 # above). Idempotent: run it again to finish an interrupted install.
 # Steps: tools, the hosts' authority and each host's first certificate,
 # k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
-# STACK_STEP=certificates only refreshes the hosts' first certificates.
+# REFRESH=1 (the sync timer, when nothing changed) only refreshes the hosts'
+# first certificates.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/opengeni-stack-init.lock
@@ -60,7 +61,7 @@ issue_certificates() {
   done
 }
 
-if [ "${STACK_STEP:-}" = certificates ]; then
+if [ -n "${REFRESH:-}" ]; then
   issue_certificates
   exit 0
 fi
@@ -200,6 +201,9 @@ put compute-hosts-tls ca.key "$(cat "$ha/a/ca.key")"
 put compute-api-tls tls.crt "$(cat "$sec/api.pem")"
 put compute-api-tls tls.key "$(cat "$sec/api.key")"
 put compute-api-tls ca.crt "$(cat "$sec/api-ca.pem")"
+# Pods read the runtime Secret at start: a changed value (a rotated model
+# key) rolls them through this checksum.
+runtime_sum=$(find "$sec/k8s/opengeni-runtime" -type f | sort | xargs cat | sha256sum | cut -c1-16)
 for d in "$sec"/k8s/*; do
   k create secret generic "$(basename "$d")" --from-file="$d" --dry-run=client -o yaml | k apply -f - >/dev/null
 done
@@ -213,14 +217,16 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
   --arg region "$REGION" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
   --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
-  --arg roles "$AGENT_ROLES" '
+  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
+  def pod: {"opengeni.ai/runtime-secret": $rsum};
   {
     global: {imageRegistry: "ghcr.io/cloudgeni-ai"},
     secret: {existingSecret: "opengeni-runtime"},
     migrations: {image: img("opengeni-api"), secret: {existingSecret: "opengeni-migrations"}},
-    api: {image: img("opengeni-api")}, worker: {image: img("opengeni-worker")}, web: {image: img("opengeni-web")},
-    relay: {enabled: true, image: img("opengeni-relay")},
+    api: {image: img("opengeni-api"), podAnnotations: pod}, worker: {image: img("opengeni-worker"), podAnnotations: pod},
+    web: {image: img("opengeni-web")},
+    relay: {enabled: true, image: img("opengeni-relay"), podAnnotations: pod},
     postgres: {enabled: true, auth: {existingSecret: "opengeni-postgres"}, args: ["-c", "max_connections=300"], runtime: {existingSecret: "opengeni-runtime"}},
     temporal: {enabled: true, postgres: {existingSecret: "opengeni-postgres"}},
     nats: {enabled: true, authCallout: {enabled: true}},

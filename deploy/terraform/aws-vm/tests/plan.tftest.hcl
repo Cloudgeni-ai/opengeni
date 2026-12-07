@@ -113,6 +113,36 @@ run "stack_takes_config_from_the_bucket_and_is_never_replaced" {
   }
 }
 
+run "hosts_upgrade_in_place_from_the_bucket" {
+  command = apply
+
+  assert {
+    condition     = alltrue([for h in aws_instance.host : h.user_data_replace_on_change != true])
+    error_message = "a new bundle or setting must not replace a host (its sandboxes keep running)"
+  }
+  assert {
+    condition     = [for o in aws_s3_object.host_env : o.key] == ["hosts/opengeni-host-1.env", "hosts/opengeni-host-2.env"] && strcontains(aws_s3_object.host_env[0].content, "export HOST_NAME='opengeni-host-1'") && aws_s3_object.host_init.key == "hosts/host-init.sh"
+    error_message = "each host's settings and the install script are delivered through the bucket"
+  }
+  assert {
+    condition     = contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-1.env") && !contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-2.env")
+    error_message = "a host reads only its own settings"
+  }
+}
+
+run "a_new_model_key_reaches_the_stack" {
+  command = apply
+
+  variables {
+    model = { base_url = "https://models.example/v1", name = "m", api_key = "k" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].version_id}'")
+    error_message = "the key's version is in the stack's settings, so a new key is applied"
+  }
+}
+
 run "stack_pods_reach_the_instance_role_and_nothing_extra_is_granted" {
   command = apply
 

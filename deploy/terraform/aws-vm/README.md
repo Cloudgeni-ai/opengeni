@@ -48,20 +48,20 @@ eval "$(terraform output -raw access_key_command)"   # the access key
 The web app asks for the access key once; API clients send it as
 `x-opengeni-access-key`. The stack logs to
 `/var/log/opengeni-stack-init.log`, each host to
-`/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
-timestamps. `terraform destroy` removes everything, including the bucket and
-the secrets.
+`/var/log/compute-host-init.log`, and both to `/var/log/opengeni-sync.log`;
+`/var/log/opengeni-init.times` has the timestamps. `terraform destroy`
+removes everything, including the bucket and the secrets.
 
 ## Changing settings
 
-Edit `terraform.tfvars` and apply again. The stack machine is never
-replaced (its disk holds the data): a timer on it fetches its configuration
-from the bucket (`stack/`) every 5 minutes and, when it changed, runs the
-install again in place (`sudo systemctl start opengeni-stack-sync` does it
-at once). A failed install is retried the same way. Raising `host_count`
-adds hosts; their certificates are issued on the next run. A host's own
-script is idempotent: `sudo bash /var/lib/cloud/instance/scripts/part-001`
-finishes an interrupted install.
+Edit `terraform.tfvars` and apply again. Machines are not replaced: a timer
+on each fetches its configuration from the bucket (`stack/`, `hosts/`)
+every 5 minutes and, when it changed, runs its install again in place
+(`sudo systemctl start opengeni-sync` does it at once). The stack's disk
+keeps its data; a host installs a new bundle beside the old one and its
+sandboxes keep running. A failed install is retried the same way. Raising
+`host_count` adds hosts; their certificates are issued on the next run. A
+new `ssh_public_key` applies to machines created after it.
 
 ## How the first host certificate works
 
@@ -91,7 +91,9 @@ role. No AWS keys are stored.
   The stack role may then `sts:AssumeRole` exactly those, and the workspace
   AWS IAM role setting is turned on. Each role's trust policy must allow
   `terraform output stack_role_arn` with the workspace's external ID; a
-  workspace admin then sets the role ARN for the workspace.
+  workspace admin then sets the role ARN for the workspace. This needs an
+  Opengeni release with workspace AWS IAM roles (#8572); the commit in
+  `terraform.tfvars.example` predates it.
 
 ## Control plane on EKS, sandbox hosts from this module
 
