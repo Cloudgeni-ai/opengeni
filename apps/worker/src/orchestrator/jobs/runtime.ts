@@ -120,6 +120,10 @@ type FetchedJob = {
 };
 
 const MIN_TOUCH_INTERVAL_MS = 1_000;
+/** Delayed jobs whose start time this process wakes its lane for; later ones wait for polling. */
+const MAX_DELAYED_WAKES = 1_000;
+/** Wake a little after a delayed job's start time, so the database sees it as due. */
+const DELAYED_WAKE_SLACK_MS = 20;
 
 /** Open pg-boss and the job lanes, and start taking jobs with `activities`. */
 export async function startPostgresJobsRuntime(
@@ -146,9 +150,33 @@ export async function openPostgresJobsRuntime(
   await boss.start();
   const lanes = options.lanes ?? jobLanesForRole(options.role);
   const nudges = new Map<OrchestratorJobLane, () => void>();
+  const delayedWakes = new Set<ReturnType<typeof setTimeout>>();
+  // A job this process committed wakes its own lane at once (or at its start
+  // time) instead of waiting for the idle poll; other processes keep polling.
+  // In-process only: no NOTIFY.
+  const wakeLane = (lane: OrchestratorJobLane, startAfter?: Date) => {
+    const nudge = nudges.get(lane);
+    if (!nudge) return;
+    const delayMs = startAfter ? startAfter.getTime() - Date.now() : 0;
+    if (delayMs <= 0) {
+      nudge();
+      return;
+    }
+    if (draining || delayedWakes.size >= MAX_DELAYED_WAKES) return;
+    const timer = setTimeout(() => {
+      delayedWakes.delete(timer);
+      nudges.get(lane)?.();
+    }, delayMs + DELAYED_WAKE_SLACK_MS);
+    (timer as { unref?: () => void }).unref?.();
+    delayedWakes.add(timer);
+  };
+  const clearDelayedWakes = () => {
+    for (const timer of delayedWakes) clearTimeout(timer);
+    delayedWakes.clear();
+  };
   const jobs = new OrchestratorJobs(boss, options.db, {
     dbSchema: options.settings.dbSchema,
-    onStarted: (lane) => nudges.get(lane)?.(),
+    onStarted: wakeLane,
   });
   const nowMs = options.nowMs ?? Date.now;
   const idlePollMs = options.idlePollMs ?? 2_000;
@@ -491,11 +519,13 @@ export async function openPostgresJobsRuntime(
     },
     drain: () => {
       draining = true;
+      clearDelayedWakes();
       wakeAll();
     },
     close: () => {
       closed ??= (async () => {
         draining = true;
+        clearDelayedWakes();
         wakeAll();
         await Promise.allSettled(loops);
         const pending = [...inFlight.values()];

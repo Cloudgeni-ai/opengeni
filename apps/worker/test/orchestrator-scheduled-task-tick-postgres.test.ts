@@ -388,4 +388,50 @@ describe("scheduled task tick", () => {
     await loop.close();
     expect((await firedKeys(subject)).length).toBeGreaterThanOrEqual(2);
   });
+
+  test("the tick reports the earliest fire and the loop wakes for it before its interval", async () => {
+    if (!shared || !first || !jobs) return;
+    const scope = await workspace();
+    const nowMs = await dbNow();
+    const nominalMs = Math.ceil((nowMs + 2_000) / 1_000) * 1_000;
+    const schedule = {
+      type: "once" as const,
+      runAt: new Date(nominalMs).toISOString(),
+      timeZone: "UTC",
+    };
+    const subject = await createScheduledTask(first.db, {
+      ...scope,
+      name: "One-shot",
+      status: "active",
+      schedule,
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "skip",
+      agentConfig: { prompt: "Once", resources: [], tools: [], metadata: {} },
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: scope.subjectId },
+    });
+    await owned(subject, nowMs, {
+      appliedSchedule: schedule,
+      remainingActions: 1,
+      nextFireAtMs: nominalMs,
+    });
+    const tick = await runScheduledTaskTick({ db: first.db, jobs, logger: quiet });
+    expect(tick.nextDueInMs).not.toBeNull();
+    expect(tick.nextDueInMs!).toBeLessThanOrEqual(nominalMs - nowMs + 100);
+    // An interval far beyond the fire: only the earliest-fire wake can start it in time.
+    const loop = startScheduledTaskTick({ db: first.db, jobs, intervalMs: 30_000, logger: quiet });
+    try {
+      while ((await firedKeys(subject)).length === 0 && (await dbNow()) < nominalMs + 5_000) {
+        await Bun.sleep(25);
+      }
+      const firedAtMs = await dbNow();
+      expect(await firedKeys(subject)).toEqual([
+        scheduledActionWorkflowId(subject.temporalScheduleId, nominalMs),
+      ]);
+      expect(firedAtMs - nominalMs).toBeLessThan(1_000);
+    } finally {
+      await loop.close();
+    }
+  });
 });

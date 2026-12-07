@@ -1,18 +1,18 @@
 import {
   advanceScheduledTaskFires,
+  SCHEDULED_TASK_FIRE_WORKFLOW_TYPE,
   type ScheduledFireJobs,
 } from "@opengeni/core/orchestrator-schedules";
-import { getScheduledTaskIncludingDeleted, type Database } from "@opengeni/db";
+import type { Database } from "@opengeni/db";
+import type { OrchestratorJobs } from "@opengeni/db/orchestrator-jobs";
 import {
-  claimDueScheduledTaskFires,
-  databaseClockMs,
+  claimDueScheduledTaskFiresWithNextDue,
   deleteScheduledTaskOrchestration,
-  lockScheduledTaskOrchestration,
+  lockScheduledTaskFire,
   saveScheduledTaskOrchestration,
   withScheduledTaskScope,
   type ScheduledTaskRef,
 } from "@opengeni/db/orchestrator-schedules";
-import { sql } from "drizzle-orm";
 
 /**
  * The Postgres orchestrator's user-schedule tick (docs/postgres-orchestrator.md
@@ -21,19 +21,28 @@ import { sql } from "drizzle-orm";
  * the task's workspace scope, locks the row, re-checks it is still due and
  * Postgres-owned, runs one Temporal-scheduler pass over the applied schedule
  * and enqueues the fires in the same transaction that records them.
+ *
+ * Between ticks it sleeps until the earliest known fire that is not due yet,
+ * at most `intervalMs`, so a fire starts close to its nominal time while the
+ * interval stays the correctness path (rows written by other processes are
+ * seen at the next tick). After a task's fires commit it wakes this process's
+ * fire lane, so the fire job starts without waiting for the lane's idle poll.
  */
 
 export type ScheduledTaskTickLogger = Pick<Console, "info" | "warn" | "error">;
 
 export type ScheduledTaskTickInput = {
   db: Database;
-  jobs: ScheduledFireJobs;
+  /** With nudgeWorkflow (a worker's jobs), committed fires wake the local fire lane. */
+  jobs: ScheduledFireJobs & Partial<Pick<OrchestratorJobs, "nudgeWorkflow">>;
   /** Tasks claimed per tick. */
   limit?: number;
   /** How long a claim keeps other ticks away from a task. */
   leaseSeconds?: number;
   /** Due times one task visits per tick; the rest stays due for the next tick. */
   maxEntriesPerTask?: number;
+  /** Claimed tasks advanced at the same time (each in its own transaction). */
+  concurrency?: number;
   /** Process as of this time instead of the database clock (tests). */
   nowMs?: number;
   logger?: ScheduledTaskTickLogger;
@@ -49,13 +58,24 @@ export type ScheduledTaskTickResult = {
   removed: number;
   /** Tasks that failed this tick; their claim lapses and a later tick retries them. */
   failed: number;
+  /**
+   * Milliseconds from the end of this tick until the earliest known fire that
+   * is not due yet (null when none is known): the earliest unclaimed row at
+   * the claim, or a claimed task's next check.
+   */
+  nextDueInMs: number | null;
 };
 
 export const SCHEDULED_TASK_TICK_DEFAULTS = {
   limit: 100,
   leaseSeconds: 60,
   maxEntriesPerTask: 100,
+  concurrency: 4,
   intervalMs: 1_000,
+  /** Shortest sleep between ticks that found nothing due. */
+  minSleepMs: 10,
+  /** Wake this long after the earliest fire, so the claim sees it as due. */
+  wakeSlackMs: 5,
 } as const;
 
 /** One tick. Never throws for a single task; a failing claim throws. */
@@ -63,41 +83,63 @@ export async function runScheduledTaskTick(
   input: ScheduledTaskTickInput,
 ): Promise<ScheduledTaskTickResult> {
   const logger = input.logger ?? console;
-  const claimed = await claimDueScheduledTaskFires(input.db, {
+  const claimedAtMs = Date.now();
+  const { claimed, nextDueInMs } = await claimDueScheduledTaskFiresWithNextDue(input.db, {
     limit: input.limit ?? SCHEDULED_TASK_TICK_DEFAULTS.limit,
     leaseSeconds: input.leaseSeconds ?? SCHEDULED_TASK_TICK_DEFAULTS.leaseSeconds,
   });
+  // Process-clock time of the earliest known fire; database-relative offsets
+  // keep it independent of clock skew between this process and the database.
+  let nextDueAtMs = nextDueInMs === null ? null : claimedAtMs + nextDueInMs;
   const result: ScheduledTaskTickResult = {
     claimed: claimed.length,
     advanced: 0,
     started: [],
     removed: 0,
     failed: 0,
+    nextDueInMs: null,
   };
-  for (const ref of claimed) {
-    try {
-      const outcome = await advanceClaimedTask(input, ref);
-      if (outcome.kind === "advanced") {
-        result.advanced += 1;
-        result.started.push(...outcome.started);
-      } else if (outcome.kind === "removed") {
-        result.removed += 1;
+  const queue = [...claimed];
+  const advanceNext = async () => {
+    for (let ref = queue.shift(); ref !== undefined; ref = queue.shift()) {
+      try {
+        const outcome = await advanceClaimedTask(input, ref);
+        if (outcome.kind === "advanced") {
+          result.advanced += 1;
+          result.started.push(...outcome.started);
+          // Committed: the fire jobs are visible to this process's lane now.
+          if (outcome.started.length > 0) {
+            input.jobs.nudgeWorkflow?.(SCHEDULED_TASK_FIRE_WORKFLOW_TYPE);
+          }
+          if (outcome.nextDueInMs !== null) {
+            const dueAtMs = Date.now() + outcome.nextDueInMs;
+            nextDueAtMs = nextDueAtMs === null ? dueAtMs : Math.min(nextDueAtMs, dueAtMs);
+          }
+        } else if (outcome.kind === "removed") {
+          result.removed += 1;
+        }
+      } catch (error) {
+        result.failed += 1;
+        logger.error("Scheduled task tick failed for a task; a later tick retries it", {
+          accountId: ref.accountId,
+          workspaceId: ref.workspaceId,
+          taskId: ref.taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-    } catch (error) {
-      result.failed += 1;
-      logger.error("Scheduled task tick failed for a task; a later tick retries it", {
-        accountId: ref.accountId,
-        workspaceId: ref.workspaceId,
-        taskId: ref.taskId,
-        error: error instanceof Error ? error.message : String(error),
-      });
     }
-  }
+  };
+  const workers = Math.max(
+    1,
+    Math.min(input.concurrency ?? SCHEDULED_TASK_TICK_DEFAULTS.concurrency, claimed.length),
+  );
+  await Promise.all(Array.from({ length: workers }, advanceNext));
+  result.nextDueInMs = nextDueAtMs === null ? null : nextDueAtMs - Date.now();
   return result;
 }
 
 type TaskOutcome =
-  | { kind: "advanced"; started: string[] }
+  | { kind: "advanced"; started: string[]; nextDueInMs: number | null }
   | { kind: "removed" }
   | { kind: "skipped" };
 
@@ -106,10 +148,11 @@ async function advanceClaimedTask(
   ref: ScheduledTaskRef,
 ): Promise<TaskOutcome> {
   return await withScheduledTaskScope(input.db, ref, async (tx) => {
-    await tx.execute(sql`select set_config('lock_timeout', '5s', true)`);
-    const row = await lockScheduledTaskOrchestration(tx, ref.taskId);
-    if (!row) return { kind: "skipped" };
-    const nowMs = input.nowMs ?? (await databaseClockMs(tx));
+    // The row (locked, waiting at most 5 s), the clock and the task's state in one statement.
+    const locked = await lockScheduledTaskFire(tx, ref.taskId);
+    if (!locked) return { kind: "skipped" };
+    const { row, task } = locked;
+    const nowMs = input.nowMs ?? locked.nowMs;
     // Another tick, the synchronizer or a handover may have moved the row
     // between the claim and this lock.
     if (row.backend !== "postgres" || row.nextFireAtMs === null || row.nextFireAtMs > nowMs) {
@@ -117,11 +160,10 @@ async function advanceClaimedTask(
         await saveScheduledTaskOrchestration(tx, { ...row, claimUntilMs: null });
       return { kind: "skipped" };
     }
-    const task = await getScheduledTaskIncludingDeleted(tx, ref.workspaceId, ref.taskId);
     // A tombstoned or now-manual task is the synchronizer's to remove; doing it
     // here too keeps a missed sync from firing a deleted task. A task this
     // scope cannot see still fires, as its Temporal Schedule would.
-    if (task && (task.deletedAt !== null || task.schedule.type === "manual")) {
+    if (task.visible && (task.deleted || task.manual)) {
       await deleteScheduledTaskOrchestration(tx, ref.taskId);
       return { kind: "removed" };
     }
@@ -141,13 +183,25 @@ async function advanceClaimedTask(
         bufferOverruns: result.bufferOverruns,
       });
     }
-    return { kind: "advanced", started: advance.started };
+    return {
+      kind: "advanced",
+      started: advance.started,
+      nextDueInMs: advance.row.nextFireAtMs === null ? null : advance.row.nextFireAtMs - nowMs,
+    };
   });
 }
 
-export type ScheduledTaskTickHandle = { close(): Promise<void> };
+export type ScheduledTaskTickHandle = {
+  /** Tick again now (for example when a fire ended and a buffered fire may start). */
+  wake(): void;
+  close(): Promise<void>;
+};
 
-/** Run the tick every `intervalMs` until closed. */
+/**
+ * Run the tick until closed: again at once while claims come back full,
+ * otherwise after `intervalMs` or at the earliest known fire, whichever is
+ * sooner.
+ */
 export function startScheduledTaskTick(
   input: ScheduledTaskTickInput & { intervalMs?: number },
 ): ScheduledTaskTickHandle {
@@ -156,26 +210,44 @@ export function startScheduledTaskTick(
   const state = { closed: false };
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
+  let woken = false;
   const loop = (async () => {
     while (!state.closed) {
+      let sleepMs: number = intervalMs;
+      woken = false;
       try {
         const tick = await runScheduledTaskTick(input);
         // A full claim means more is due: go again at once.
         if (tick.claimed >= (input.limit ?? SCHEDULED_TASK_TICK_DEFAULTS.limit)) continue;
+        if (tick.nextDueInMs !== null) {
+          sleepMs = Math.min(
+            intervalMs,
+            Math.max(
+              SCHEDULED_TASK_TICK_DEFAULTS.minSleepMs,
+              Math.ceil(tick.nextDueInMs) + SCHEDULED_TASK_TICK_DEFAULTS.wakeSlackMs,
+            ),
+          );
+        }
       } catch (error) {
         logger.error("Scheduled task tick failed", {
           error: error instanceof Error ? error.message : String(error),
         });
       }
       if (state.closed) break;
+      if (woken) continue;
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(resolve, intervalMs);
+        timer = setTimeout(resolve, sleepMs);
       });
+      if (timer) clearTimeout(timer);
       wake = null;
     }
   })();
   return {
+    wake() {
+      woken = true;
+      (wake as (() => void) | null)?.();
+    },
     async close() {
       state.closed = true;
       if (timer) clearTimeout(timer);

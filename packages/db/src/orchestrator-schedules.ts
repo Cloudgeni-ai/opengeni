@@ -176,12 +176,75 @@ export async function readScheduledTaskOrchestration(
   return row ? fromRow(row) : null;
 }
 
+/** What the tick needs to know about the task itself (not its content). */
+export type ScheduledTaskFireTarget = {
+  /** False when this scope cannot see the task (it still fires, as its Temporal Schedule would). */
+  visible: boolean;
+  deleted: boolean;
+  manual: boolean;
+};
+
+/**
+ * The tick's read of one claimed task, in one statement: its row, locked for
+ * this transaction; the database clock once the lock is held; and whether
+ * the task was deleted or became manual. The lock waits at most
+ * `lockTimeoutMs` (set for the rest of the transaction before the lock is
+ * taken: the lock is applied to rows of the join with that setting). Call
+ * inside its workspace scope.
+ */
+export async function lockScheduledTaskFire(
+  tx: Database,
+  taskId: string,
+  lockTimeoutMs = 5_000,
+): Promise<{
+  row: ScheduledTaskOrchestration;
+  nowMs: number;
+  task: ScheduledTaskFireTarget;
+} | null> {
+  const [row] = rows<
+    OrchestrationRow & {
+      now_ms: number;
+      task_visible: boolean;
+      task_deleted: boolean;
+      task_manual: boolean;
+    }
+  >(
+    await tx.execute(sql`
+      with timeout as materialized (
+        select set_config('lock_timeout', ${`${Math.max(1, Math.trunc(lockTimeoutMs))}ms`}, true)
+          as lock_timeout
+      ),
+      locked as materialized (
+        select ${SELECT_COLUMNS} from ${FROM_ROWS} cross join timeout
+        where o.task_id = ${taskId}::uuid
+        for update of o
+      )
+      select locked.*, ${epochMs(sql`clock_timestamp()`)} as now_ms,
+        t.id is not null as task_visible,
+        coalesce(t.deleted_at is not null, false) as task_deleted,
+        coalesce(t.schedule->>'type' = 'manual', false) as task_manual
+      from locked
+      left join scheduled_tasks t
+        on t.id = locked.task_id::uuid and t.workspace_id = locked.workspace_id::uuid
+    `),
+  );
+  if (!row) return null;
+  return {
+    row: fromRow(row),
+    nowMs: Number(row.now_ms),
+    task: { visible: row.task_visible, deleted: row.task_deleted, manual: row.task_manual },
+  };
+}
+
 /** Insert or replace a task's rows (the caller holds its lock). */
 export async function saveScheduledTaskOrchestration(
   tx: Database,
   row: ScheduledTaskOrchestration,
 ): Promise<void> {
+  // One statement for both rows: the claims row's foreign key is checked at
+  // the end of the statement, after the task's row is written.
   await tx.execute(sql`
+    with saved as (
     insert into scheduled_task_orchestration (
       task_id, account_id, workspace_id, backend, temporal_schedule_id, applied_schedule,
       overlap_policy, paused, processed_through, spec_updated_at,
@@ -207,14 +270,14 @@ export async function saveScheduledTaskOrchestration(
       remaining_actions = excluded.remaining_actions,
       handover = excluded.handover,
       updated_at = now()
-  `);
-  await tx.execute(sql`
+    returning task_id
+    )
     insert into scheduled_task_orchestration_claims (
       task_id, account_id, workspace_id, backend, next_fire_at, claim_until, handover_pending
-    ) values (
-      ${row.taskId}::uuid, ${row.accountId}::uuid, ${row.workspaceId}::uuid, ${row.backend},
-      ${timestamp(row.nextFireAtMs)}, ${timestamp(row.claimUntilMs)}, ${row.handover !== null}
     )
+    select saved.task_id, ${row.accountId}::uuid, ${row.workspaceId}::uuid, ${row.backend},
+      ${timestamp(row.nextFireAtMs)}, ${timestamp(row.claimUntilMs)}, ${row.handover !== null}
+    from saved
     on conflict (task_id) do update set
       account_id = excluded.account_id,
       workspace_id = excluded.workspace_id,
@@ -277,16 +340,15 @@ export async function compareAndSetScheduledTaskOwner(
 }
 
 /**
- * Claim due rows the Postgres orchestrator owns, across workspaces, for
- * `leaseSeconds`. Reads and writes only the content-free claims rows; a
- * claim only keeps other ticks away, and the tick still locks and re-checks
- * the task's row inside its workspace scope.
- */
-/**
  * The tick's claim statement. Its time bound is statement_timestamp() (stable
  * within the statement), not clock_timestamp() (volatile), so the planner can
  * use it as a bound on the due index and a tick reads only due rows instead of
  * every Postgres-owned task. Exported for the plan regression test.
+ *
+ * After the claimed rows it returns one more row without ids: how long until
+ * the earliest Postgres-owned fire that is not due yet (null when none), read
+ * from the same due index, so the tick can sleep until then without a second
+ * statement.
  */
 export function scheduledTaskFireClaimQuery(input: { limit: number; leaseSeconds: number }) {
   if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 500) {
@@ -305,29 +367,73 @@ export function scheduledTaskFireClaimQuery(input: { limit: number; leaseSeconds
         order by next_fire_at, task_id
         for update skip locked
         limit ${input.limit}
+      ),
+      updated as (
+        update scheduled_task_orchestration_claims claims
+        set claim_until = statement_timestamp() + make_interval(secs => ${input.leaseSeconds})
+        from candidates
+        where claims.task_id = candidates.task_id
+        returning claims.account_id, claims.workspace_id, claims.task_id
       )
-      update scheduled_task_orchestration_claims claims
-      set claim_until = statement_timestamp() + make_interval(secs => ${input.leaseSeconds})
-      from candidates
-      where claims.task_id = candidates.task_id
-      returning claims.account_id::text as account_id,
-        claims.workspace_id::text as workspace_id, claims.task_id::text as task_id
+      select account_id::text as account_id, workspace_id::text as workspace_id,
+        task_id::text as task_id, null::float8 as next_due_in_ms
+      from updated
+      union all
+      select null::text, null::text, null::text, (
+        select (extract(epoch from (next_fire_at - statement_timestamp())) * 1000)::float8
+        from scheduled_task_orchestration_claims
+        where backend = 'postgres'
+          and next_fire_at > statement_timestamp()
+        order by next_fire_at, task_id
+        limit 1
+      )
     `;
 }
 
+/**
+ * Claim due rows the Postgres orchestrator owns, across workspaces, for
+ * `leaseSeconds`. Reads and writes only the content-free claims rows; a
+ * claim only keeps other ticks away, and the tick still locks and re-checks
+ * the task's row inside its workspace scope.
+ */
 export async function claimDueScheduledTaskFires(
   db: Database,
   input: { limit: number; leaseSeconds: number },
 ): Promise<ScheduledTaskRef[]> {
+  return (await claimDueScheduledTaskFiresWithNextDue(db, input)).claimed;
+}
+
+/**
+ * `claimDueScheduledTaskFires`, plus the milliseconds (database clock) until
+ * the earliest Postgres-owned fire that was not due yet, or null when none is
+ * known. Rows another tick holds locked are in neither.
+ */
+export async function claimDueScheduledTaskFiresWithNextDue(
+  db: Database,
+  input: { limit: number; leaseSeconds: number },
+): Promise<{ claimed: ScheduledTaskRef[]; nextDueInMs: number | null }> {
   const query = scheduledTaskFireClaimQuery(input);
-  const claimed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
-    await db.execute(query),
-  );
-  return claimed.map((row) => ({
-    accountId: row.account_id,
-    workspaceId: row.workspace_id,
-    taskId: row.task_id,
-  }));
+  const returned = rows<{
+    account_id: string | null;
+    workspace_id: string | null;
+    task_id: string | null;
+    next_due_in_ms: number | string | null;
+  }>(await db.execute(query));
+  const claimed: ScheduledTaskRef[] = [];
+  let nextDueInMs: number | null = null;
+  for (const row of returned) {
+    if (row.task_id !== null && row.account_id !== null && row.workspace_id !== null) {
+      claimed.push({
+        accountId: row.account_id,
+        workspaceId: row.workspace_id,
+        taskId: row.task_id,
+      });
+    } else if (row.next_due_in_ms !== null) {
+      const value = Number(row.next_due_in_ms);
+      if (Number.isFinite(value)) nextDueInMs = value;
+    }
+  }
+  return { claimed, nextDueInMs };
 }
 
 /**

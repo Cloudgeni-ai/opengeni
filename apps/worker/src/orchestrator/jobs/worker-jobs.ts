@@ -127,11 +127,13 @@ export async function openPostgresWorkerJobs(input: {
       if (data.workflowType === "scheduledTaskFireWorkflow") {
         const fire = data.input as { accountId?: string; workspaceId?: string; taskId?: string };
         if (fire?.accountId && fire.workspaceId && fire.taskId) {
-          await nudgeScheduledTaskFire(input.db, {
+          const buffered = await nudgeScheduledTaskFire(input.db, {
             accountId: fire.accountId,
             workspaceId: fire.workspaceId,
             taskId: fire.taskId,
           });
+          // The buffered fire is due now: tick at once rather than at the next interval.
+          if (buffered) tick?.wake();
         }
       }
       await onWorkflowDone?.(data, outcome);

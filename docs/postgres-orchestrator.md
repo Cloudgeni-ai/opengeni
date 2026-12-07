@@ -322,6 +322,12 @@ As built:
   attempt, so a lost last attempt still runs the failure handling with
   `worker_stopped`/`timeout`.
 - **Delays.** `startDelay` and workflow `sleep` become `startAfter`.
+- **Local wakes.** A job a worker process starts or advances wakes that
+  process's own lane in process once it is committed (a delayed job at its
+  start time), so a step chain does not wait for idle polls; a start inside
+  the caller's transaction leaves the wake to the caller after its commit
+  (`OrchestratorJobs.nudgeWorkflow`). Jobs started by other processes are
+  found by polling (every 1 to 2 s when idle). No NOTIFY is involved.
 - **Internal cadences.** The file-upload reaper and session-storage
   maintenance Temporal Schedules become pg-boss cron schedules on UTC with the
   same ids and periods (singleton key = schedule id, so a still-running run
@@ -378,7 +384,16 @@ would leave Postgres-only installs unable to fire schedules in this one).
   `scheduledTaskFireWorkflow` with Temporal's action workflow id
   (`<schedule id>-workflow-<UTC second>Z`, REJECT_DUPLICATE) in the same
   transaction. A fire's end calls `nudgeScheduledTaskFire` so a buffered
-  start runs at the next tick.
+  start runs at the next tick (the worker that ran the fire ticks at once).
+  The loop ticks every second as the correctness path, and sleeps less when
+  a fire is due sooner: the claim statement also returns the time until the
+  earliest Postgres-owned fire that is not due yet (same due index, no extra
+  statement), so the tick wakes just after it. After a task's fires commit,
+  the tick wakes this process's fire lane in process (no NOTIFY), so the fire
+  job starts without waiting for the lane's idle poll; other workers keep
+  polling. Claimed tasks advance four at a time, each in its own
+  transaction. A row written by an API process (a schedule created moments
+  before it is due) is seen at the next tick, within a second.
 - **Sync** (`apps/api/src/orchestrator/scheduled-task-sync.ts`): same shape as
   the Temporal synchronizer, under the same per-schedule advisory lock. It
   processes what is due under the old applied schedule, then applies the
