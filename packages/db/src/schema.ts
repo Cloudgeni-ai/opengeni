@@ -10196,12 +10196,12 @@ export const sessionEventCursors = pgTable(
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-    // The session's activity (1875): when something last happened in it and
+    // The session's activity (1878): when something last happened in it and
     // the xid of the transaction that did it. Event appends stamp it with the
     // cursor advance; every other session write that sets sessions.updated_at
     // or restamps sessions.activity_xid is copied here by a sessions trigger.
     // Lists, filters and the public updatedAt read it from here. Set for
-    // every row since 1875; nullable only because the column was added to
+    // every row since 1878; nullable only because the column was added to
     // existing rows.
     activityAt: timestamp("activity_at", { withTimezone: true }),
     activityXid: customType<{ data: string; driverData: string }>({

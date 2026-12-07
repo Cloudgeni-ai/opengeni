@@ -144,7 +144,7 @@ BEGIN
         last_meaningful_sequence = greatest(last_meaningful_sequence, coalesce(inserted_group.last_meaningful_sequence, 0)),
         revision = revision + 1,
         updated_at = pg_catalog.now(),
-        -- 1875: the session's activity, stamped by the same events and with
+        -- 1878: the session's activity, stamped by the same events and with
         -- the same values as the sessions.updated_at projection below.
         activity_at = CASE WHEN inserted_group.advances_updated_at
           THEN greatest(coalesce(activity_at, '-infinity'::timestamptz), statement_timestamp())
@@ -219,7 +219,7 @@ BEGIN
   -- functions pre-seed sessions.last_sequence for events they insert later in
   -- the same transaction; copying that future projection here would make the
   -- first real event look like a duplicate.
-  -- 1875: the cursor starts with the session's activity.
+  -- 1878: the cursor starts with the session's activity.
   SELECT id, account_id, workspace_id, 0, updated_at, activity_xid
   FROM inserted_sessions
   ON CONFLICT (session_id) DO NOTHING;

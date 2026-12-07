@@ -976,7 +976,7 @@ export async function listAgentChats(
         )
         select s.id::text as id, s.title, s.visibility, s.created_by_subject_id,
           s.owner_subject_id, s.created_at,
-          -- The session's activity lives on its event cursor row (1875).
+          -- The session's activity lives on its event cursor row (1878).
           coalesce((select c.activity_at from session_event_cursors c
             where c.workspace_id = s.workspace_id and c.session_id = s.id), s.updated_at) as updated_at,
           to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_exact,

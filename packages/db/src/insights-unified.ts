@@ -46,7 +46,7 @@ async function personalAutomationWorkspaceId(
 
 /** Read-only cache invalidation through committed session activity.
  * Every session activity change stamps the session's event cursor activity_xid
- * (1875) with its writer's xid, so the (count, max, sum) fingerprint of the
+ * (1878) with its writer's xid, so the (count, max, sum) fingerprint of the
  * workspace's visible activity xids changes whenever a session is created,
  * written, or deleted, including a late commit of a lower xid. The cluster-wide
  * snapshot is not used: unrelated writes anywhere would change it and the cache

@@ -895,7 +895,7 @@ type SessionRow = {
   updated_us: string;
 };
 
-// A session's activity lives on its event cursor row `c` (1875), which every
+// A session's activity lives on its event cursor row `c` (1878), which every
 // read of these columns joins.
 const SESSION_COLUMNS = sql.raw(`s.id, s.workspace_id, s.title, s.visibility, s.owner_subject_id,
   s.created_by_subject_id, s.status, s.model, s.reasoning_effort, s.created_at,

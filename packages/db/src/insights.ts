@@ -1093,7 +1093,7 @@ export async function listFloorSessions(
         reasoningEffort: schema.sessions.reasoningEffort,
         latencyMode: schema.sessions.latencyMode,
         sandboxBackend: schema.sessions.sandboxBackend,
-        // The session's activity lives on its event cursor (1875).
+        // The session's activity lives on its event cursor (1878).
         updatedAt:
           sql<Date>`coalesce(${schema.sessionEventCursors.activityAt}, ${schema.sessions.updatedAt})`.mapWith(
             schema.sessions.updatedAt,

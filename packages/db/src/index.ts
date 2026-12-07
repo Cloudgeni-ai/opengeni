@@ -37591,7 +37591,7 @@ export function currentSessionInputWaitTurnsQuery(
  * Public sequence remains cursor-authoritative. Attention has its own derived
  * meaningful frontier; raw deltas and housekeeping must not create unread dots.
  * The compatibility column may lag raw deltas but cannot lead the durable cursor.
- * Activity (updatedAt, activityXid) is cursor-authoritative too (1875).
+ * Activity (updatedAt, activityXid) is cursor-authoritative too (1878).
  */
 async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   db: Database,
@@ -37651,10 +37651,10 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
 }
 
 /**
- * The session's activity as its event cursor records it (1875). Event appends
+ * The session's activity as its event cursor records it (1878). Event appends
  * stamp the cursor, and a sessions trigger copies every other activity change,
  * so the cursor is never behind sessions.updated_at; the session row is the
- * fallback only for a cursor written by a release before 1875.
+ * fallback only for a cursor written by a release before 1878.
  */
 function sessionActivityFromEventCursor(
   cursor: { activityAt: Date | null; activityXid: string | null },
@@ -38810,7 +38810,7 @@ async function sessionListTotalsInScope(
     ), site_conv as (
       -- Site conversations nest under their Site's row in their own project.
       -- Pinned ones live with pins. Activity is read only for these rows, from
-      -- the event cursor (1875), never for every listed or archived root.
+      -- the event cursor (1878), never for every listed or archived root.
       select root.*, root.channel_id as row_channel_id,
         ${sessionActivityAtSql(sql`root.id`)} as updated_at
       from roots root
@@ -39931,7 +39931,7 @@ async function readSessionListForSubject(
                   desc(schema.sessionEventCursors.sessionId),
                 ]
               : [desc(ordinarySortAt), desc(schema.sessions.id)];
-        // Activity lives on the compact event cursor row (1875); every ordinary
+        // Activity lives on the compact event cursor row (1878); every ordinary
         // page joins it, ordering by its (workspace, activity) index.
         const eventCursorJoin = and(
           eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),

@@ -1465,7 +1465,7 @@ export async function listOrgAgentSessions(
               s.created_at, c.activity_at as updated_at,
               (extract(epoch from c.activity_at) * 1000000)::bigint::text as updated_us
             from sessions s
-            -- The session's activity lives on its event cursor row (1875).
+            -- The session's activity lives on its event cursor row (1878).
             join session_event_cursors c on c.workspace_id = s.workspace_id and c.session_id = s.id
             where s.account_id = ${input.accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
               and s.agent_id = ${input.agentId}::uuid and s.agent_version is not null
