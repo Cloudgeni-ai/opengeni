@@ -10,8 +10,9 @@ An independent, read-only review of the six items in operations.md's
 and through read-only cloud calls. The reviewer changed nothing. This
 file records what it found, what the change that adds this file fixes,
 and what still needs an operator step or a decision. The live evidence
-(projects, accounts, buckets, addresses, hosts, kernel builds) is kept
-in the operators' private records, not in this repository.
+(projects, accounts, buckets, addresses, hosts, kernel builds), and the
+detail of findings not yet fixed, is kept in the operators' private
+records, not in this repository.
 
 ## Verdicts
 
@@ -61,11 +62,10 @@ in the operators' private records, not in this repository.
    is the control account's alone; nothing in the cluster reads the
    hosts' TLS Secret. Fails on C1, C2 and M1.
 6. **Host image**: Ubuntu 24.04 with two kernel builds side by side
-   (M3), both reporting "TAA CPU bug present and SMT on, data leak
-   possible", the same for MMIO Stale Data, without microcode (H3);
-   nested virtualization and Shielded VM on; the hosts' project holds
-   only the hosts, their disks and their buckets, but an unused default
-   network with open rules (L3).
+   (M3); SMT on, with CPU side-channel mitigations that depend on it
+   incomplete (H3); nested virtualization and Shielded VM on; the hosts'
+   project holds only the hosts, their disks and their buckets, but an
+   unused default network (L3).
 
 ## Findings
 
@@ -77,8 +77,8 @@ but for `block-project-ssh-keys` (L3).
 |---|---|---|---|
 | C1 | Critical | A shared credential can take over the fleet | Decision (Bendik); this change adds a way to keep the authority's key out of Terraform state |
 | C2 | Critical | Any host can rewrite any sandbox's pointer | Fixed in this change |
-| H3 | High | SMT on; TAA and MMIO Stale Data unmitigated | Opt-in in this change; turning it on is a decision (Bendik) |
-| M1 | Medium | Host account reads and writes the whole bucket | Opt-in in this change; operator step to move backups out |
+| H3 | High | SMT on; CPU side-channel mitigations incomplete | Opt-in in this change; turning it on is a decision (Bendik) |
+| M1 | Medium | Host account reads and writes the whole bucket | Opt-in in this change; operator step to move other objects out |
 | M2 | Medium | IP-options drop missing in sandbox namespaces | Fixed in this change; operator step for the host prelude |
 | M3 | Medium | Hosts drift in kernel, template and bundle | Separate change (host rotation) |
 | M4 | Medium | Some hosts stopped logging | Separate change (journald console drop-in) |
@@ -92,32 +92,21 @@ but for `block-project-ssh-keys` (L3).
 
 ### C1. A shared credential can take over the fleet (critical)
 
-- **Evidence.** A GCP service account shared with other workloads has no
-  grant on the compute projects' own policies but inherits from the
-  organization, on the staging and production compute projects:
-  `compute.instances.create`, `setMetadata`, `setServiceAccount`,
-  `instanceTemplates.create`, `iam.serviceAccounts.actAs`,
-  `iam.serviceAccountKeys.create` and
-  `resourcemanager.projects.setIamPolicy`. It can read the staging
-  Terraform state, which holds `tls_private_key.authority` (the hosts'
-  authority's key) and `google_service_account_key.control`. A shared
-  Azure service principal can list the cluster's admin credentials, so
-  it can read the service's Secrets (the hosts' TLS, GCP and link
-  credentials).
-- **Impact.** Whoever holds those credentials can act as any host or as
-  the service, or start an instance as the host account: full control of
-  every sandbox and archive.
+- **Finding.** Credentials shared beyond the operator role have,
+  through inheritance, enough access to the compute projects and the
+  cluster to act as any host or as the service. The detail is in the
+  private record until the decisions below are carried out.
 - **In this change.** The GCP root takes `host_authority_pem`: the
   authority is then made outside Terraform (`compute-control
   new-host-authority`), its key goes only into the service's Secret, and
   Terraform keeps only the certificate. Off by default.
 - **Still needed.**
-  - Decisions for Bendik, below: the organization grant, AKS local
+  - Decisions for Bendik, below: shared-credential access, cluster local
     accounts, separate production credentials.
-  - Operator: once the grant is gone, make a new authority with
+  - Operator: once that access is gone, make a new authority with
     `host_authority_pem` and replace the current one at once
-    (operations.md, Revoking a host): the current key was readable by
-    that credential, and earlier state versions keep it.
+    (operations.md, Revoking a host), since the current key has been in
+    Terraform state.
   - Operator: restrict the state bucket to the operator account.
   - The never-expiring control key (`google_service_account_key.control`)
     is the keyless-credentials change's (Workload Identity Federation).
@@ -166,22 +155,20 @@ but for `block-project-ssh-keys` (L3).
   rulings), `a_released_sandbox_goes_back_to_no_other_host` (memory and
   Postgres stores), and the fleet protocol simulation.
 
-### H3. SMT on; TAA and MMIO Stale Data unmitigated (high)
+### H3. SMT on; CPU side-channel mitigations incomplete (high)
 
-- **Evidence.** Host boot logs: "TAA CPU bug present and SMT on, data
-  leak possible", the same for MMIO Stale Data, and "Clear CPU buffers
-  attempted, no microcode". The template sets no `threads_per_core`.
+- **Finding.** Hosts run with SMT on, and some CPU side-channel
+  mitigations that rely on SMT being off are incomplete. The template
+  sets no `threads_per_core`.
 - **In this change.** The GCP root's `threads_per_core` (null by
   default, so nothing changes): 1 turns SMT off.
 - **Decision for Bendik**, below: the cost.
 
 ### M1. The host account reads and writes the whole bucket (medium)
 
-- **Evidence.** The archive bucket also holds a dump of the service's
-  schema under `backups/`, the host bundles under `bundles/` and
-  end-to-end runs, and the host account has `objectUser` on all of it.
-- **Impact.** A host taken over reads the dump, or replaces a bundle so
-  that new hosts never start.
+- **Finding.** The archive bucket holds objects besides the fleet's
+  archives, among them the host bundles, and the host account can read
+  and replace every object in it.
 - **In this change.** The GCP root's `host_objects_by_prefix` (off by
   default): hosts then change only objects under `archive_prefix`, and
   only read those under `host_read_only_prefixes` (default `bundles/`),
@@ -192,11 +179,11 @@ but for `block-project-ssh-keys` (L3).
   matters goes in another bucket. Turning it on replaces the hosts'
   binding; requests in flight during the apply may fail once and are
   retried.
-- **Operator steps.** Move `backups/` out of the bucket (or delete the
-  dump), and keep end-to-end runs in their own bucket or under a prefix
-  their hosts are given. A bundle bucket of its own is an alternative to
-  the read-only prefix; with the condition in place it is not needed for
-  safety.
+- **Operator steps.** Move everything that is neither the fleet's
+  archives nor the host bundles out of the bucket, and keep end-to-end
+  runs in their own bucket or under a prefix their hosts are given. A
+  bundle bucket of its own is an alternative to the read-only prefix;
+  with the condition in place it is not needed for safety.
 
 ### M2. The IP-options drop did not cover sandbox namespaces (medium)
 
@@ -291,24 +278,18 @@ stopped after unattended-upgrades restarted journald.
   and the live nftables rules on a host.
 - The organization's IAM policy (permission denied).
 - The kernels of two hosts.
-- The database dump's contents (deliberately not read).
 
 ## Decisions for Bendik
 
-1. **The organization grant (C1).** The shared GCP credential can create
-   instances, act as any account and change IAM in both compute
-   projects, inherited from the organization. Choices: remove the grant
-   for the compute projects (move them to a folder without it, or add an
-   IAM deny policy), and give reviewers a read-only account (Viewer and
-   Security Reviewer); or keep it, accepting that anyone holding that
-   credential controls every sandbox. Removing it means the shared
-   credential can no longer change the compute projects; changes go
-   through the operator account.
-2. **AKS local accounts (C1).** The shared Azure principal can list the
-   cluster's admin credentials, which read the compute Secrets. Setting
-   `disableLocalAccounts` on the cluster stops that, but every
-   kubeconfig must then use Entra ID, so automation relying on admin
-   credentials has to move first.
+1. **Shared-credential access to the compute projects (C1).** Remove the
+   inherited access for the compute projects (move them to a folder
+   without it, or add an IAM deny policy), and give reviewers a
+   read-only account (Viewer and Security Reviewer); or keep it,
+   accepting the risk in the private record. Removing it means changes
+   to the compute projects go through the operator account only.
+2. **Cluster local accounts (C1).** Set `disableLocalAccounts` on the
+   cluster, so every kubeconfig uses Entra ID; automation relying on
+   admin credentials has to move first.
 3. **Separate production credentials (C1).** Production compute would
    get its own operator account and secrets, never shared with staging
    or other workloads.
@@ -320,7 +301,7 @@ stopped after unattended-upgrades restarted journald.
    core scheduling per VMM, needs code and keeps the full vCPU count.
 5. **The bucket split (M1).** Turn on `host_objects_by_prefix` (hosts
    limited to `archive/`, read-only `bundles/`), and decide where
-   backups and end-to-end runs live.
+   other objects and end-to-end runs live.
 
 ## Operator steps
 
@@ -328,7 +309,7 @@ stopped after unattended-upgrades restarted journald.
   hosts' project (L3).
 - Refresh or remove the host prelude's IP-options rule and comment (M2);
   check the kernels the review could not reach.
-- Move `backups/` out of the archive bucket (M1).
+- Move other objects out of the archive bucket (M1).
 - After decision 1: a new authority kept out of state, replacing the
   current one at once, and the state bucket restricted to the operator
   (C1).

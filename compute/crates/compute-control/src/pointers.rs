@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
-use compute_fleet::{HostState, Stamp};
+use compute_fleet::{HostId, HostState, Stamp};
 use compute_storage::fresh::offset_ms;
 use compute_storage::pointer_store::{Kept, ObjectPointers, PointerStore, Version};
 use compute_storage::store::SETTLE;
@@ -162,6 +162,24 @@ impl<S: Store> Pointers<S> {
     ) -> Result<Option<i64>, Unanswered> {
         self.ready().await?;
         Ok(self.store.write_pointer(name, owner, pointer, on).await?)
+    }
+
+    /// As [`Pointers::write`], for sandbox `name`'s pointer, and only while
+    /// `host` owns the sandbox under `owner`'s epoch: `None` once it moved
+    /// on, even after the write was checked.
+    pub async fn write_held(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Result<Option<i64>, Unanswered> {
+        self.ready().await?;
+        Ok(self
+            .store
+            .write_held_pointer(name, host, owner, pointer, on)
+            .await?)
     }
 }
 

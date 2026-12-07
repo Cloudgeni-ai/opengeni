@@ -173,8 +173,8 @@ variable "host_authority_pem" {
   type        = string
   default     = ""
   validation {
-    condition     = var.host_authority_pem == "" || startswith(trimspace(var.host_authority_pem), "-----BEGIN CERTIFICATE-----")
-    error_message = "host_authority_pem is a PEM certificate, never a key."
+    condition     = var.host_authority_pem == "" || (startswith(trimspace(var.host_authority_pem), "-----BEGIN CERTIFICATE-----") && length(regexall("-----BEGIN ", var.host_authority_pem)) == length(regexall("-----BEGIN CERTIFICATE-----", var.host_authority_pem)))
+    error_message = "host_authority_pem holds PEM certificates only, never a key."
   }
 }
 

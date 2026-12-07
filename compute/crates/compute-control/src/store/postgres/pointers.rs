@@ -87,34 +87,53 @@ impl PostgresStore {
     pub(super) async fn write_pointer_now(
         &self,
         name: &str,
+        held: Option<HostId>,
         owner: Stamp,
         pointer: &[u8],
         on: Option<i64>,
     ) -> Result<Option<i64>> {
         let client = self.client().await?;
         let (epoch, save) = (bits(owner.epoch.0), bits(owner.save));
+        let held_epoch = held.map(|_| big(owner.epoch.0)).transpose()?;
+        let held = held.map(|host| big(host.0)).transpose()?;
+        // With a holder, the write lands only while the sandbox the
+        // pointer is named for is that host's under the write's epoch,
+        // checked in the same statement.
+        let holds = |host: usize, epoch: usize| {
+            format!(
+                "(${host}::bigint is null or exists (select 1 from compute_sandboxes s \
+                 where s.id = $1 and s.owner = ${host}::bigint and s.epoch = ${epoch}::bigint))"
+            )
+        };
         let row = match on {
             None => {
                 client
                     .query_opt(
-                        "insert into compute_pointers \
-                         (name, owner_epoch, owner_save, pointer, version, saved_ms) \
-                         values ($1, $2, $3, $4, nextval('compute_pointer_versions'), \
-                         case when octet_length($4::bytea) > 0 then (extract(epoch from clock_timestamp()) * 1000)::bigint end) \
-                         on conflict (name) do nothing returning version",
-                        &[&name, &epoch, &save, &pointer],
+                        &format!(
+                            "insert into compute_pointers \
+                             (name, owner_epoch, owner_save, pointer, version, saved_ms) \
+                             select $1, $2, $3, $4, nextval('compute_pointer_versions'), \
+                             case when octet_length($4::bytea) > 0 then (extract(epoch from clock_timestamp()) * 1000)::bigint end \
+                             where {} \
+                             on conflict (name) do nothing returning version",
+                            holds(5, 6)
+                        ),
+                        &[&name, &epoch, &save, &pointer, &held, &held_epoch],
                     )
                     .await
             }
             Some(on) => {
                 client
                     .query_opt(
-                        "update compute_pointers set owner_epoch = $2, owner_save = $3, \
-                         pointer = $4, version = nextval('compute_pointer_versions'), \
-                         saved_ms = case when octet_length($4::bytea) > 0 and pointer <> $4::bytea \
-                         then (extract(epoch from clock_timestamp()) * 1000)::bigint else saved_ms end \
-                         where name = $1 and version = $5 returning version",
-                        &[&name, &epoch, &save, &pointer, &on],
+                        &format!(
+                            "update compute_pointers set owner_epoch = $2, owner_save = $3, \
+                             pointer = $4, version = nextval('compute_pointer_versions'), \
+                             saved_ms = case when octet_length($4::bytea) > 0 and pointer <> $4::bytea \
+                             then (extract(epoch from clock_timestamp()) * 1000)::bigint else saved_ms end \
+                             where name = $1 and version = $5 and {} returning version",
+                            holds(6, 7)
+                        ),
+                        &[&name, &epoch, &save, &pointer, &on, &held, &held_epoch],
                     )
                     .await
             }

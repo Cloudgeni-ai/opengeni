@@ -756,6 +756,19 @@ pub trait Store: Send + Sync + 'static {
         on: Option<i64>,
     ) -> impl Future<Output = Result<Option<i64>>> + Send;
 
+    /// As [`Store::write_pointer`], and only while sandbox `name` (its id)
+    /// is owned by `host` under `owner`'s epoch, checked in the same step
+    /// as the write: a host's write checked just before its sandbox moved
+    /// on never lands after.
+    fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+
     /// The name of every pointer kept.
     fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
 

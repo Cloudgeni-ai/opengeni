@@ -1132,7 +1132,19 @@ impl Store for PostgresStore {
         pointer: &[u8],
         on: Option<i64>,
     ) -> Result<Option<i64>> {
-        self.write_pointer_now(name, owner, pointer, on).await
+        self.write_pointer_now(name, None, owner, pointer, on).await
+    }
+
+    async fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: compute_fleet::Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Result<Option<i64>> {
+        self.write_pointer_now(name, Some(host), owner, pointer, on)
+            .await
     }
 
     async fn pointer_names(&self) -> Result<Vec<String>> {

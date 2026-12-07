@@ -1090,6 +1090,29 @@ impl Store for MemoryStore {
         ready(Ok(self.lock().write_pointer(name, owner, pointer, on)))
     }
 
+    fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send {
+        let mut inner = self.lock();
+        let held = name
+            .parse::<Id>()
+            .ok()
+            .and_then(|id| inner.sandboxes.get(&id))
+            .is_some_and(|row| {
+                row.ownership.owner == Some(host) && row.ownership.epoch == owner.epoch
+            });
+        ready(Ok(if held {
+            inner.write_pointer(name, owner, pointer, on)
+        } else {
+            None
+        }))
+    }
+
     fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send {
         ready(Ok(self.lock().pointer_names()))
     }

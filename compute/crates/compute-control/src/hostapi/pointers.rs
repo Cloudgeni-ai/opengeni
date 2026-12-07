@@ -248,7 +248,7 @@ pub(super) async fn write<S: Store>(
         host,
         kind,
     } = pointers_for(&api, &peer, write.epoch, &write.name).await?;
-    match kind {
+    let held = match kind {
         Kind::Sandbox(id) => {
             let ownership = owned(&api, host, id, &write.name).await?;
             if write.owner_epoch != ownership.epoch.0 {
@@ -258,9 +258,13 @@ pub(super) async fn write<S: Store>(
                     "the write is not under the owner epoch the service gave this host",
                 ));
             }
+            Some(host)
         }
-        Kind::Image => image_write(pointers, host, &write).await?,
-    }
+        Kind::Image => {
+            image_write(pointers, host, &write).await?;
+            None
+        }
+    };
     let owner = Stamp {
         epoch: OwnerEpoch(write.owner_epoch),
         save: write.owner_save,
@@ -268,10 +272,22 @@ pub(super) async fn write<S: Store>(
     // Read first, so a write that lands is never answered as failed.
     let now_ms = pointers.now_ms().await.map_err(unanswered)?;
     let packs = packs(pointers, &headers).await?;
-    let version = pointers
-        .write(&write.name, owner, &write.pointer, write.on)
-        .await
-        .map_err(unanswered)?;
+    // A sandbox's pointer is written only while the host still owns it
+    // under that epoch, in the same step: a write checked just before a
+    // hand-off lands on nothing, as one on a changed version does.
+    let version = match held {
+        Some(host) => {
+            pointers
+                .write_held(&write.name, host, owner, &write.pointer, write.on)
+                .await
+        }
+        None => {
+            pointers
+                .write(&write.name, owner, &write.pointer, write.on)
+                .await
+        }
+    }
+    .map_err(unanswered)?;
     Ok(Json(PointerWritten {
         version,
         now_ms,

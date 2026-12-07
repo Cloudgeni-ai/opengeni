@@ -2012,7 +2012,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
@@ -2784,6 +2784,68 @@ async fn pointer_writes<S: Store>(store: S) {
 #[tokio::test]
 async fn pointers_are_replaced_only_on_the_version_their_writer_read() {
     each(pointer_writes, pointer_writes).await;
+}
+
+async fn held_pointer_writes<S: Store>(store: S) {
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let (other, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    let name = row.id.to_string();
+    let epoch = row.ownership.epoch.0;
+    // Not its sandbox, or not under the epoch it holds it: nothing lands,
+    // nor makes the pointer.
+    for (writer, under) in [(other, epoch), (host, epoch + 1)] {
+        assert_eq!(
+            store
+                .write_held_pointer(&name, writer, stamp(under, 1), b"forged", None)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(store.pointer(&name).await.unwrap(), None);
+    // Its owner's writes land, made and replaced.
+    let first = store
+        .write_held_pointer(&name, host, stamp(epoch, 1), b"first", None)
+        .await
+        .unwrap()
+        .expect("made by its owner");
+    let second = store
+        .write_held_pointer(&name, host, stamp(epoch, 2), b"second", Some(first))
+        .await
+        .unwrap()
+        .expect("replaced by its owner");
+    // Handed off between the check and the write: the write, on the
+    // version it read, lands on nothing.
+    let mut stored = store.sandbox(row.id).await.unwrap().unwrap();
+    stored.ownership = stored.ownership.release().set;
+    assert_eq!(store.replace(&stored).await.unwrap(), Write::Done);
+    assert_eq!(
+        store
+            .write_held_pointer(&name, host, stamp(epoch, 3), b"late", Some(second))
+            .await
+            .unwrap(),
+        None
+    );
+    let kept = store.pointer(&name).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.version, kept.pointer.as_slice()),
+        (second, b"second".as_slice())
+    );
+    // The service's own writes are not held to an owner.
+    assert!(
+        store
+            .write_pointer(&name, stamp(epoch + 1, TOMBSTONE_SAVE), b"", Some(second))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_hosts_pointer_write_lands_only_while_it_owns_the_sandbox_under_that_epoch() {
+    each(held_pointer_writes, held_pointer_writes).await;
 }
 
 async fn pointer_adoptions<S: Store>(store: S) {
