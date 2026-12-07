@@ -131,6 +131,41 @@ test("a page without an image proxy still requests no other site's images once t
   expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
 });
 
+test("relative image addresses are judged by where the page resolves them", () => {
+  const page = "https://app.example.com";
+  configureContentHosting(proxy);
+  // Protocol-relative reaches another site: proxied, never requested as given.
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), page)).toBe(
+    `/v1/image-proxy?url=${encodeURIComponent("https://elsewhere.example/a.png")}`,
+  );
+  // Same-origin relative paths load as given.
+  for (const relative of ["/v1/files/a.png", "a.png", "../b.png", "//app.example.com/c.png"]) {
+    expect(displayImageSrc(relative, contentHosting(), page)).toBe(relative);
+  }
+  setImageProxyAvailable(false);
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), page)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+
+  // A page without a proxy, with fetching off: the same holds.
+  configureContentHosting({});
+  setImageProxyAvailable(false, ["http://127.0.0.1:8000"]);
+  const local = "http://localhost:3000";
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), local)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+  expect(displayImageSrc("//127.0.0.1:8000/v1/a.png", contentHosting(), local)).toBe(
+    "//127.0.0.1:8000/v1/a.png",
+  );
+  for (const relative of ["/assets/logo.svg", "logo.svg", "//localhost:3000/x.png"]) {
+    expect(displayImageSrc(relative, contentHosting(), local)).toBe(relative);
+  }
+  // A base URL on another site moves a plain relative path there too.
+  expect(
+    displayImageSrc("logo.svg", contentHosting(), local, "https://cdn.elsewhere.example/app/"),
+  ).toBe(UNAVAILABLE_IMAGE_SRC);
+});
+
 test("the frame host address names the embedding page as its parent", () => {
   (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(
     "https://app.example.com/workspaces/w",

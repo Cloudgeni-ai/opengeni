@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 
 /**
  * Where the page that hosts these components lets third-party content load
@@ -125,9 +125,13 @@ export function useContentHosting(): ContentHostingConfig {
 
 /**
  * The address to load an image from on this page: the image itself when it
- * is same-origin, inline (`data:`/`blob:`), relative, or from a direct
- * origin; otherwise the configured proxy, or `UNAVAILABLE_IMAGE_SRC` where
- * the deployment turned remote image fetching off.
+ * is same-origin, inline (`data:`/`blob:`), or from a direct origin;
+ * otherwise the configured proxy, or `UNAVAILABLE_IMAGE_SRC` where the
+ * deployment turned remote image fetching off. A relative address is
+ * resolved against the page first, as the browser would, so a
+ * protocol-relative one (`//host/a.png`) is judged by the origin it
+ * actually reaches. `pageBase` defaults to the document's base URL when
+ * `pageOrigin` is this page's own origin, and to `pageOrigin` otherwise.
  */
 export function displayImageSrc(
   src: string,
@@ -135,15 +139,17 @@ export function displayImageSrc(
   pageOrigin: string | undefined = typeof window === "undefined"
     ? undefined
     : window.location.origin,
+  pageBase: string | undefined = defaultPageBase(pageOrigin),
 ): string {
   const proxy = config.imageProxy;
   const blocked = proxy ? null : (config.remoteImagesUnavailable ?? null);
   if ((!proxy && !blocked) || !src) return src;
   let url: URL;
   try {
-    url = new URL(src);
+    url = new URL(src, pageBase);
   } catch {
-    // Relative: resolved against the page itself.
+    // Relative with no page to resolve against (server rendering): nothing
+    // is requested from here.
     return src;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return src;
@@ -161,9 +167,30 @@ export function displayImageSrc(
   return `${proxy.url}${separator}url=${encodeURIComponent(url.toString())}${ticket}`;
 }
 
+function defaultPageBase(pageOrigin: string | undefined): string | undefined {
+  if (typeof window === "undefined" || typeof document === "undefined") return pageOrigin;
+  return pageOrigin === window.location.origin ? document.baseURI : pageOrigin;
+}
+
 /** `displayImageSrc` for a component, following configuration changes. */
 export function useDisplayImageSrc<T extends string | null | undefined>(src: T): T {
   const config = useContentHosting();
   if (typeof src !== "string") return src;
   return displayImageSrc(src, config) as T;
+}
+
+/**
+ * An image a component may show here, or null where this page will not load
+ * it (`UNAVAILABLE_IMAGE_SRC`) or it failed to load, so the component shows
+ * its own fallback (an initial, a name) instead of a broken image.
+ */
+export function useShownImageSrc(src: string | null | undefined): {
+  src: string | null;
+  onError: () => void;
+} {
+  const shown = useDisplayImageSrc(src ?? null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const onError = useCallback(() => setFailed(shown), [shown]);
+  const usable = shown && shown !== UNAVAILABLE_IMAGE_SRC && failed !== shown ? shown : null;
+  return { src: usable, onError };
 }

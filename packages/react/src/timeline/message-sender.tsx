@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 
 import { cn } from "../lib/cn";
 import type { MessageSender, UserMessageItem } from "./types";
-import { displayImageSrc } from "../lib/content-hosting";
+import { useShownImageSrc } from "../lib/content-hosting";
 
 /**
  * Draws who sent a person's message. The host decides: return null for the
@@ -40,10 +40,11 @@ export function MessageSenderLabel({
   className,
 }: {
   name: string;
-  /** A same-origin or otherwise allowed image; initials are shown without one. */
+  /** A same-origin or otherwise allowed image; initials are shown without one, or when it can't load. */
   avatarUrl?: string | null | undefined;
   className?: string | undefined;
 }) {
+  const image = useShownImageSrc(avatarUrl);
   return (
     <span
       className={cn(
@@ -51,9 +52,10 @@ export function MessageSenderLabel({
         className,
       )}
     >
-      {avatarUrl ? (
+      {image.src ? (
         <img
-          src={displayImageSrc(avatarUrl)}
+          src={image.src}
+          onError={image.onError}
           alt=""
           className="size-4 shrink-0 rounded-full object-cover"
           referrerPolicy="no-referrer"
