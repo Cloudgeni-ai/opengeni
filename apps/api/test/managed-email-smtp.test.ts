@@ -294,6 +294,31 @@ describe("SMTP delivery outcomes", () => {
     });
   });
 
+  test("a malformed final reply is outcome_unknown, whatever its leading digits", async () => {
+    for (const endOfData of ["250not-a-reply", "450not-a-reply", "550not-a-reply"]) {
+      const server = await fixture({ startTls: true, replies: { endOfData } });
+
+      const delivery = await deliverSmtpEmail(relay(server), message);
+
+      expect(delivery.result).toEqual({
+        status: "outcome_unknown",
+        errorClass: "smtp_reply_unrecognized_after_data",
+      });
+      expect(delivery.replyCode).toBeNull();
+      expect(server.received).toHaveLength(1);
+    }
+  });
+
+  test("a final reply line ending right after its code is still a definite outcome", async () => {
+    const accepted = await fixture({ startTls: true, replies: { endOfData: "250" } });
+    const rejected = await fixture({ startTls: true, replies: { endOfData: "554" } });
+
+    expect((await deliverSmtpEmail(relay(accepted), message)).result.status).toBe("sent");
+    const refusal = await deliverSmtpEmail(relay(rejected), message);
+    expect(refusal.result).toEqual({ status: "failed", errorClass: "smtp_message_rejected" });
+    expect(refusal.replyCode).toBe(554);
+  });
+
   test("a connection dropped before any message byte is failed, not unknown", async () => {
     const server = await fixture({ startTls: true, dropOnData: true });
 

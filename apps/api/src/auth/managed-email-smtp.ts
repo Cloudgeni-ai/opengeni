@@ -21,6 +21,12 @@ export const SMTP_IDEMPOTENCY_SCOPE = "smtp-v1-unkeyed";
 const QUIT_GRACE_MS = 2_000;
 
 const BARE_ADDRESS_PATTERN = /^([^\s<>@"(),:;[\]\\]{1,64})@([^\s<>@"(),:;[\]\\]{1,253})$/;
+/**
+ * The start of a well-formed SMTP reply line (RFC 5321 section 4.2): a
+ * three-digit code followed by a space, a hyphen (more lines follow) or the
+ * end of the line.
+ */
+const REPLY_LINE_PATTERN = /^([2-5][0-9]{2})(?:[ -]|$)/;
 const CERTIFICATE_REFUSAL_PATTERN =
   /certificate|self[- ]signed|altname|CERT_|UNABLE_TO_VERIFY|issuer/i;
 
@@ -41,6 +47,8 @@ type SmtpError = {
   originalCode?: string | undefined;
   command?: string | undefined;
   responseCode?: number | undefined;
+  /** The relay's raw reply, when the error came from one. */
+  response?: string | undefined;
   message?: string | undefined;
 };
 
@@ -74,7 +82,8 @@ class MessageSource extends Readable {
  * Send one message over one new SMTP connection and say what is known about
  * it afterwards.
  *
- * - `sent`: the relay answered the end of the message with 2xx.
+ * - `sent`: the relay answered the end of the message with a well-formed 2xx
+ *   reply line.
  * - `failed`: the relay definitely did not accept it. Either no message byte
  *   left this process (connection, TLS, authentication, sender, recipient or
  *   DATA refused, or a timeout before the message), or the relay answered the
@@ -193,6 +202,16 @@ export async function deliverSmtpEmail(
             messageId,
           });
         }
+        const code = replyLineCode(info.response);
+        if (code === null || code < 200 || code > 299) {
+          // The client library calls any reply starting with 2 a success; only a
+          // well-formed 2xx reply line proves the relay took the message.
+          return settle({
+            result: { status: "outcome_unknown", errorClass: "smtp_reply_unrecognized_after_data" },
+            replyCode: null,
+            messageId,
+          });
+        }
         settle({
           result: { status: "sent", providerMessageId: messageId },
           replyCode: null,
@@ -237,12 +256,15 @@ function classifyFailure(
 
   if (state.released) {
     // Message bytes left this process. Only the relay's own complete negative
-    // reply to the message proves it was not accepted.
+    // reply to the message proves it was not accepted, and the client library
+    // takes the code from leading digits alone, so the raw reply line must be
+    // well formed and carry that same code.
     if (
       !state.timedOut &&
       error?.code === "EMESSAGE" &&
       error.command === "DATA" &&
-      replyCode !== null
+      replyCode !== null &&
+      replyLineCode(error.response) === replyCode
     ) {
       return {
         result: {
@@ -303,6 +325,13 @@ function classifyFailure(
       }
       return failed("smtp_connection_lost_before_data");
   }
+}
+
+/** The code of a reply whose first line is a well-formed SMTP reply line, else null. */
+function replyLineCode(response: unknown): number | null {
+  if (typeof response !== "string") return null;
+  const match = REPLY_LINE_PATTERN.exec(response.split(/\r?\n/, 1)[0] ?? "");
+  return match ? Number(match[1]) : null;
 }
 
 /** The bare recipient for RCPT TO, with an internationalized domain in its ASCII form. */
