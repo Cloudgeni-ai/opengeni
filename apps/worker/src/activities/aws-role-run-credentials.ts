@@ -15,9 +15,15 @@ import {
   RUN_CREDENTIAL_MIN_REFRESH_MS,
 } from "./run-credential-renewal";
 
+/**
+ * `retryAt` comes with a failure that left no usable keys: when to try STS
+ * again, so the renewal loop does not wait its default interval.
+ */
+export type WorkspaceAwsRoleResolution = RunCredentialsResolution & { retryAt?: string };
+
 export type WorkspaceAwsRoleResolver = (
   input: RunCredentialsRequest,
-) => Promise<RunCredentialsResolution>;
+) => Promise<WorkspaceAwsRoleResolution>;
 
 export type WorkspaceAwsRoleResolverDeps = {
   getRole?: typeof getWorkspaceAwsRole;
@@ -33,6 +39,9 @@ export type WorkspaceAwsRoleResolverDeps = {
 
 const DEFAULT_DURATION_SECONDS = 3600;
 const MAX_STS_MESSAGE_CHARS = 800;
+// Without usable keys the next attempt comes no sooner than this, so a turn's
+// setup never retries STS straight away.
+const NO_KEYS_MIN_RETRY_MS = 30_000;
 // Run-credential notices carry at most 2,048 bytes per field.
 const MAX_NOTICE_BYTES = 2_000;
 
@@ -145,28 +154,56 @@ export async function workspaceAwsRoleResolver(
 ): Promise<WorkspaceAwsRoleResolver | null> {
   if (settings.awsRoleCredentialsEnabled !== true) return null;
   const getRole = deps.getRole ?? getWorkspaceAwsRole;
-  const initial = await getRole(db, scope);
-  if (!initial?.enabled) return null;
+  // The last role read. An unreadable role never fails the turn: the
+  // resolver reads it again and reports what went wrong.
+  let known: WorkspaceAwsRoleRow | null = null;
+  try {
+    known = await getRole(db, scope);
+    if (!known?.enabled) return null;
+  } catch {
+    known = null;
+  }
   const now = deps.now ?? Date.now;
-  // The last keys STS issued: a failed renewal keeps them while they are
-  // valid and retries on its own backoff, so it never holds back the renewal
-  // of other run credentials.
-  let lastIssued: { environment: Record<string, string>; expiresAt: Date } | null = null;
+  // The last keys STS issued and the role and external ID they belong to. A
+  // failed renewal of the same role keeps them while they are valid and
+  // retries on its own backoff, so it never holds back the renewal of other
+  // run credentials. Another role or external ID never gets them.
+  let lastIssued: {
+    roleArn: string;
+    externalId: string;
+    environment: Record<string, string>;
+    expiresAt: Date;
+  } | null = null;
   let retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
+  const nextRetryAt = (at: number, minimumMs = 0): Date => {
+    const delayMs = Math.max(retryMs, minimumMs);
+    retryMs = Math.min(retryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+    // The renewal loop runs one expiry lead before the expiry it is given.
+    return new Date(at + RUN_CREDENTIAL_EXPIRY_LEAD_MS + delayMs);
+  };
   return async (input) => {
     const echo = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
     };
-    let row: WorkspaceAwsRoleRow | null = initial;
     let region: string | undefined;
+    let readFailed = true;
     try {
       // Changing, disabling or removing the role applies at the next renewal.
-      row = await getRole(db, scope);
+      const row = await getRole(db, scope);
+      readFailed = false;
+      known = row;
       if (!row?.enabled) {
         lastIssued = null;
+        retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
         return { status: "not_applicable", ...echo };
+      }
+      if (
+        lastIssued &&
+        (lastIssued.roleArn !== row.roleArn || lastIssued.externalId !== row.externalId)
+      ) {
+        lastIssued = null;
       }
       region = stsRegion(row, deps);
       const durationSeconds = row.durationSeconds ?? DEFAULT_DURATION_SECONDS;
@@ -190,37 +227,38 @@ export async function workspaceAwsRoleResolver(
         AWS_SESSION_TOKEN: credentials.sessionToken,
         ...(row.region ? { AWS_REGION: row.region, AWS_DEFAULT_REGION: row.region } : {}),
       };
-      lastIssued = { environment, expiresAt };
+      lastIssued = { roleArn: row.roleArn, externalId: row.externalId, environment, expiresAt };
       retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
       return { status: "ok", ...echo, environment, expiresAt: expiresAt.toISOString() };
     } catch (error) {
-      // `row` is the last one read: the failed read leaves the bound one.
-      const failedRow = row ?? initial;
-      const message = bounded(awsRoleFailureMessage(failedRow, region, error));
       const at = now();
       if (input.purpose === "renewal" && lastIssued && lastIssued.expiresAt.getTime() > at) {
-        // Keep the still-valid keys; the expiry only schedules the retry.
-        const retryAt = new Date(at + RUN_CREDENTIAL_EXPIRY_LEAD_MS + retryMs);
-        retryMs = Math.min(retryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+        // Keys of the role still configured (or of the last one read, when
+        // the read failed) stay while valid; the expiry schedules the retry.
         return {
           status: "ok",
           ...echo,
           environment: lastIssued.environment,
-          expiresAt: retryAt.toISOString(),
+          expiresAt: nextRetryAt(at).toISOString(),
         };
       }
       // No usable keys: never block the turn. The agent and the person see
-      // why, and the next renewal tries again.
+      // why, and STS is tried again on the backoff.
       lastIssued = null;
       return {
         status: "auth_needed",
         ...echo,
+        retryAt: nextRetryAt(at, NO_KEYS_MIN_RETRY_MS).toISOString(),
         authNeeded: [
           {
             reason: "refresh_failed",
             providerDomain: "aws.amazon.com",
-            resource: bounded(failedRow.roleArn),
-            message,
+            ...(known ? { resource: bounded(known.roleArn) } : {}),
+            message: bounded(
+              readFailed || !known
+                ? `Opengeni could not read the workspace's AWS role settings (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`
+                : awsRoleFailureMessage(known, region, error),
+            ),
           },
         ],
       };

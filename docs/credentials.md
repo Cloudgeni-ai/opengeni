@@ -30,7 +30,7 @@ rather than choose. The canonical product boundary is in
 | Git credential-binding secret | Contained GitHub/GitLab/Azure DevOps provider token, or host smart-Git broker bearer | Opengeni or embedding host per repository binding | Git provider or host HTTPS smart-Git broker | Provider/host-defined, independently renewed during active managed-sandbox turns | Sandbox git operations; direct provider tokens may also reach the matching provider CLI, while broker bearers are Git-only (delivered via hashed binding files, never baked into manifests/config/remote URIs) |
 | Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active managed-sandbox attempt; delivered through private editor/file ingress, never provider CLIs, Connected Machines, model context, manifests, remotes, argv, logs, events, or audit text |
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
-| Workspace AWS role keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (and `AWS_REGION` when set) delivered as host run credentials | AWS STS `AssumeRole`, signed by the worker's own AWS identity, for the role a workspace admin configured ([below](#aws-iam-roles)) | AWS | One hour by default (the role's session duration), renewed five minutes before expiry during the active attempt | Agent commands on managed sandboxes; never Connected Machines, manifests, model context or the database |
+| Workspace AWS role keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (and `AWS_REGION` when set) delivered as host run credentials | AWS STS `AssumeRole`, signed by the worker's own AWS identity, for the role a workspace admin configured ([below](#aws-iam-roles)) | AWS | `durationSeconds`, one hour by default (up to the role's maximum session duration); renewed during the active attempt at least every 30 minutes and five minutes before expiry | Agent commands on managed sandboxes; never Connected Machines, manifests, model context or the database |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
 | Sandbox Codemode bearer | Narrow `ogd_…`; protected attempt file via `OPENGENI_CODEMODE_TOKEN_FILE` on managed boxes (in `/tmp/opengeni-credentials`, outside the workspace: [below](#platform-credential-files-in-sandboxes)), direct `OPENGENI_CODEMODE_TOKEN` only in an exact Connected Machine child exec | Opengeni worker from first-party signing authority | Exact-attempt Codemode API | One hour per bearer, proactively renewed during the active attempt | `@opengeni/codemode`/`ogtool` on managed sandboxes; native `opengeni-agent codemode` or an installed client in Connected Machine commands. Group-global ttyd and stable machine state receive no bearer |
 | Signed storage URLs | Time-limited URL | API via object storage | Storage provider | Minutes | File upload/download without exposing storage credentials |
@@ -168,18 +168,19 @@ to every agent turn in the workspace on a managed sandbox, whoever or whatever
 started it (members, schedules, event triggers), and any command in the turn
 can read them; scope the role's permissions to what every such turn may do.
 Turns on a Connected Machine do not get them. The AWS CLI is not preinstalled
-in the sandbox image; an agent installs it (for example
-`python3 -m venv .awscli && .awscli/bin/pip install awscli`) or uses an SDK.
+in the sandbox image. To have it in every new chat, create a
+[sandbox environment](rigs.md) with the setup script
+`pip install --no-cache-dir awscli` and make it the workspace default;
+otherwise an agent installs it when needed or uses an SDK.
 
 ### 1. Operator: turn it on and give the worker an identity
 
 Set `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true` on the API and the worker
 (off by default). Give the worker an AWS identity whose only extra permission
-is assuming the agent roles you allow. This policy is the guard that limits
-which roles a workspace admin can point Opengeni at: AWS ignores the external
-ID when a role's trust policy does not require it, so never allow
-`sts:AssumeRole` on `*` from an identity that other roles trust without an
-external ID.
+is assuming the agent roles you list by ARN. This policy is the guard that
+limits which roles a workspace admin can point Opengeni at: AWS ignores the
+external ID when a role's trust policy does not require it, so never allow
+`sts:AssumeRole` on a wildcard.
 
 ```json
 {
@@ -194,12 +195,13 @@ external ID.
 }
 ```
 
-When workspace admins in other AWS accounts choose their own roles (Opengeni
-running as a service), use a dedicated worker identity that nothing else
-trusts, allow `arn:aws:iam::*:role/*`, and deny the deployment's own account
-(`"Effect": "Deny"`, `"Resource": "arn:aws:iam::<deployment account id>:role/*"`).
-Session names start with `ogws-`, so a Bedrock attribution role that trusts
-`og-*` session names ([`amazon-bedrock.md`](amazon-bedrock.md)) never matches.
+Use AWS roles on deployments that serve one customer, or one AWS
+organization, per worker identity. A deployment shared by unrelated customers
+cannot yet tie a role to the workspace allowed to use it: any of its workspace
+admins could name any role the worker policy allows, and a role whose trust
+policy omits the external ID would accept it. Session names start with
+`ogws-`, so a Bedrock attribution role that trusts `og-*` session names
+([`amazon-bedrock.md`](amazon-bedrock.md)) never matches.
 
 On EC2 that is the instance profile's role. When the worker runs in a
 container on EC2, set the instance metadata hop limit to 2 so the container
@@ -314,9 +316,11 @@ account ids other than the role's own left out) and the exact
 and session duration; a missing region, a missing worker identity or an
 unreachable STS endpoint are named as such. The chat shows a generic
 credential card; the agent relays the details. The turn continues without AWS
-keys, and the next renewal tries again. A failed renewal keeps the current
-keys while they are valid and retries with backoff, without holding back the
-renewal of other run credentials.
+keys, and Opengeni tries again after 30 seconds, backing off to every five
+minutes. A failed renewal keeps the current keys while they are valid and
+retries with backoff, without holding back the renewal of other run
+credentials. Keys are only kept for the same role and external ID: after the
+role changes, commands get the new role's keys or none.
 
 To check the setup, start a chat in the workspace and ask the agent to run
 `aws sts get-caller-identity`: it prints the role's assumed-role ARN.

@@ -15,6 +15,11 @@ import {
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
 import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
+import {
+  nextRunCredentialRenewalDelay,
+  RUN_CREDENTIAL_MIN_REFRESH_MS,
+  runCredentialRenewalExpiry,
+} from "./run-credential-renewal";
 import { workspaceCredentialProviderResolver } from "./workspace-credential-provider";
 
 export type RunCredentialResolutionContext = {
@@ -172,22 +177,49 @@ export async function bindRunCredentialResolver(
       forceRefresh: false,
     }),
   );
+  // Next to an AWS role, a renewal reuses the provider's material until the
+  // provider itself is due, so STS retries never call the provider each time.
+  // The role is read on every renewal, so its changes apply at once.
+  let provided: { material: NormalizedRunCredentialMaterial | null; dueAt: number } | null = null;
+  const fromProvider = async (
+    reusable: boolean,
+    fetch: () => Promise<NormalizedRunCredentialMaterial | null>,
+  ): Promise<NormalizedRunCredentialMaterial | null> => {
+    if (reusable && provided && provided.dueAt - Date.now() > RUN_CREDENTIAL_MIN_REFRESH_MS) {
+      return provided.material;
+    }
+    const material = await fetch();
+    const fetchedAt = Date.now();
+    provided = {
+      material,
+      dueAt:
+        fetchedAt + nextRunCredentialRenewalDelay(runCredentialRenewalExpiry(material), fetchedAt),
+    };
+    return material;
+  };
   return {
     resolve: async ({ purpose, forceRefresh }) => {
       const request = { ...frozenRequest, purpose, forceRefresh };
-      const [provided, awsRole] = await Promise.all([
+      const reusable = Boolean(awsRoleResolver) && purpose === "renewal" && !forceRefresh;
+      const [base, awsRole] = await Promise.all([
         resolver
-          ? resolver(request).then((resolution) =>
-              normalizeRunCredentialsResolution(resolution, scope),
+          ? fromProvider(reusable, () =>
+              resolver(request).then((resolution) =>
+                normalizeRunCredentialsResolution(resolution, scope),
+              ),
             )
           : null,
         awsRoleResolver
-          ? awsRoleResolver(request).then((resolution) =>
-              normalizeRunCredentialsResolution(resolution, scope),
-            )
+          ? awsRoleResolver(request).then((resolution) => {
+              const material = normalizeRunCredentialsResolution(resolution, scope);
+              // Without keys, the retry time schedules the next attempt.
+              return material && resolution.status === "auth_needed" && resolution.retryAt
+                ? { ...material, expiresAt: new Date(resolution.retryAt) }
+                : material;
+            })
           : null,
       ]);
-      return mergeRunCredentialMaterial(provided, awsRole);
+      return mergeRunCredentialMaterial(base, awsRole);
     },
   };
 }

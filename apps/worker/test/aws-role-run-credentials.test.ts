@@ -29,6 +29,7 @@ import { startRunCredentialRenewalLoop } from "../src/activities/run-credential-
 setDefaultTimeout(60_000);
 
 const ROLE_ARN = "arn:aws:iam::111122223333:role/opengeni-agent";
+const OTHER_ROLE_ARN = "arn:aws:iam::111122223333:role/opengeni-readonly";
 const EXTERNAL_ID = "opengeni-0123456789abcdef0123456789abcdef";
 
 let shared: SharedTestDatabase | null = null;
@@ -38,6 +39,7 @@ let session: Session;
 let sts: ReturnType<typeof Bun.serve>;
 let issued = 0;
 let deny = false;
+let hostCalls = 0;
 const stsRequests: { authorization: string; body: URLSearchParams }[] = [];
 const savedEnvironment: Record<string, string | undefined> = {};
 const enabled = testSettings({ awsRoleCredentialsEnabled: true });
@@ -138,14 +140,17 @@ async function bind(
     initiatingHumanSubjectId: "user:owner",
     connectionCredentials: options.host
       ? {
-          runCredentials: async (request) => ({
-            status: "ok",
-            accountId: request.accountId,
-            workspaceId: request.workspaceId,
-            sessionId: request.sessionId,
-            environment: options.host!,
-            expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
-          }),
+          runCredentials: async (request) => {
+            hostCalls += 1;
+            return {
+              status: "ok",
+              accountId: request.accountId,
+              workspaceId: request.workspaceId,
+              sessionId: request.sessionId,
+              environment: options.host!,
+              expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+            };
+          },
         }
       : null,
     ...scope,
@@ -275,6 +280,104 @@ describe("workspace AWS role run credentials", () => {
     const recovered = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
     expect(recovered!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
     expect(recovered!.environment.AWS_SESSION_TOKEN).not.toBe(keys);
+  });
+
+  test("STS retries keep the provider's material until the provider is due", async () => {
+    await configure();
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
+    await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    const callsAfterProvision = hostCalls;
+    deny = true;
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+        expect(renewal!.environment.CLOUD_TOKEN).toBe("host");
+      }
+      expect(hostCalls).toBe(callsAfterProvision);
+      // An explicit refresh still asks the provider.
+      await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(hostCalls).toBe(callsAfterProvision + 1);
+    } finally {
+      deny = false;
+    }
+  });
+
+  test("a changed role never gets the previous role's keys", async () => {
+    await configure();
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
+    const first = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    expect(first!.environment.AWS_SESSION_TOKEN).toBeDefined();
+    // The new role's trust policy is not ready: STS refuses it.
+    await configure({ roleArn: OTHER_ROLE_ARN });
+    const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+    expect(renewal!.environment).toEqual({ CLOUD_TOKEN: "host" });
+    expect(renewal!.authNeeded[0]).toMatchObject({ resource: OTHER_ROLE_ARN });
+    expect(renewal!.authNeeded[0]!.message).toContain("(AccessDenied)");
+    // So does a new external ID for the same role.
+    await configure();
+    const again = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+    expect(again!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
+    // Deleting and saving the role again between renewals issues a new one.
+    await deleteWorkspaceAwsRole(client.db, scope);
+    await configure({ externalId: "opengeni-ffffffffffffffffffffffffffffffff" });
+    const rotated = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+    expect(rotated!.environment).toEqual({ CLOUD_TOKEN: "host" });
+    await deleteWorkspaceAwsRole(client.db, scope);
+    await configure();
+  });
+
+  test("without keys, STS is tried again within a minute, not at the next half hour", async () => {
+    await configure();
+    deny = true;
+    try {
+      const resolver = await bind();
+      const material = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      expect(material!.environment).toEqual({});
+      const timers: { callback: () => void; delayMs: number }[] = [];
+      const loop = startRunCredentialRenewalLoop({
+        initialExpiresAt: material!.expiresAt,
+        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: false }),
+        write: async () => undefined,
+        schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
+        clearSchedule: () => undefined,
+      });
+      expect(timers[0]!.delayMs).toBeGreaterThan(20_000);
+      expect(timers[0]!.delayMs).toBeLessThanOrEqual(30_000);
+      deny = false;
+      await loop.refreshNow();
+      expect(timers.at(-1)!.delayMs).toBeGreaterThan(300_000);
+      await loop.stop();
+    } finally {
+      deny = false;
+    }
+  });
+
+  test("an unreadable role at turn start is a notice that is retried", async () => {
+    await configure();
+    let reads = 0;
+    const resolver = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      getRole: async (db, target) => {
+        reads += 1;
+        if (reads <= 2) throw new Error("connection reset");
+        const { getWorkspaceAwsRole } = await import("@opengeni/db");
+        return await getWorkspaceAwsRole(db, target);
+      },
+    });
+    expect(resolver).not.toBeNull();
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "provision",
+      forceRefresh: false,
+    } as unknown as Parameters<NonNullable<typeof resolver>>[0];
+    const failed = await resolver!(request);
+    expect(failed.status).toBe("auth_needed");
+    if (failed.status !== "auth_needed") return;
+    expect(failed.authNeeded[0]!.message).toContain("could not read the workspace's AWS role");
+    expect(failed.authNeeded[0]!.resource).toBeUndefined();
+    expect(Date.parse(failed.retryAt!) - Date.now()).toBeGreaterThan(5 * 60_000 + 20_000);
+    const recovered = await resolver!(request);
+    expect(recovered.status).toBe("ok");
   });
 
   test("disabling or removing the role withdraws the keys at the next renewal", async () => {
