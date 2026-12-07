@@ -42,24 +42,34 @@ def workspace():
     return ws
 
 
+PROVIDERS = {
+    # provider: (connection domain, credential role, custom-model route, model id prefix)
+    "anthropic": ("api.anthropic.com", "anthropic", "model-providers/anthropic/custom-models", "workspace-anthropic/"),
+    "openrouter": ("openrouter.ai", "openrouter", "openrouter-custom-models", "workspace-openrouter/"),
+    "gateway": ("ai-gateway.vercel.sh", "vercel_ai_gateway", "gateway-custom-models", "workspace-gateway/"),
+}
+PROVIDER = os.environ.get("RM_PROVIDER", "anthropic")
+
+
 def ensure_model(ws):
     s = state()
-    if s.get("connectionId") and s.get("workspaceId") == ws:
+    if s.get("connectionId") and s.get("workspaceId") == ws and s.get("provider") == PROVIDER:
         return s
-    key = os.environ.get("ANTHROPIC_API_KEY", "")
-    assert key and "secret:" not in key, "ANTHROPIC_API_KEY is required (pass it by secret reference)"
+    assert not s.get("connectionId"), f"another connection is recorded ({s.get('provider')}); run realmodel/check.sh revoke first"
+    domain, role, route, _ = PROVIDERS[PROVIDER]
+    key = os.environ.get("PROVIDER_API_KEY", "")
+    assert key and "secret:" not in key, "PROVIDER_API_KEY is required (pass it by secret reference)"
     st, conn, _ = api("POST", f"/v1/workspaces/{ws}/connections", {
-        "providerDomain": "api.anthropic.com", "kind": "api_key", "ownership": "workspace",
-        "credential": {"apiKey": key}, "metadata": {"credentialRole": "anthropic"},
-        "label": "pgorch load-test real-model check", "operationId": str(uuid.uuid5(NS, f"conn-{ws}"))})
-    assert st in (200, 201), f"connect anthropic: {st} {json.dumps(conn)[:300]}"
+        "providerDomain": domain, "kind": "api_key", "ownership": "workspace",
+        "credential": {"apiKey": key}, "metadata": {"credentialRole": role},
+        "label": "pgorch load-test real-model check", "operationId": str(uuid.uuid4())})
+    assert st in (200, 201), f"connect {PROVIDER}: {st} {json.dumps(conn)[:300]}"
     cid = conn.get("id") or (conn.get("connection") or {}).get("id")
-    st, m, _ = api("POST", f"/v1/workspaces/{ws}/model-providers/anthropic/custom-models", {
-        "upstreamModelId": os.environ["RM_MODEL"], "operationId": str(uuid.uuid5(NS, f"model-{ws}-{os.environ['RM_MODEL']}"))})
-    assert st in (200, 201, 409), f"custom model: {st} {json.dumps(m)[:300]}"
-    s = {"workspaceId": ws, "connectionId": cid}
+    s = {"workspaceId": ws, "connectionId": cid, "provider": PROVIDER}
     json.dump(s, open(STATE, "w"))
-    print(f"connected the workspace Anthropic key (connection {cid}) and model {os.environ['RM_MODEL']}")
+    st, m, _ = api("POST", f"/v1/workspaces/{ws}/{route}", {"upstreamModelId": os.environ["RM_MODEL"], "operationId": str(uuid.uuid4())})
+    assert st in (200, 201, 409), f"custom model: {st} {json.dumps(m)[:300]}"
+    print(f"connected a workspace {PROVIDER} key (connection {cid}) and model {os.environ['RM_MODEL']}")
     return s
 
 
@@ -76,7 +86,8 @@ def wait_turn(ws, sid, after, deadline_s=300):
     seen, last, end = [], after, time.time() + deadline_s
     while time.time() < end:
         st, r, _ = api("GET", f"/v1/workspaces/{ws}/sessions/{sid}/events?after={last}&limit=200")
-        for e in (r or {}).get("events", []) if st == 200 else []:
+        page = (r if isinstance(r, list) else (r or {}).get("events", [])) if st == 200 else []
+        for e in page:
             seen.append(e)
             last = max(last, int(e.get("seq") or e.get("sequence") or last))
         if any(e.get("type") in TERMINAL for e in seen):
@@ -88,16 +99,17 @@ def wait_turn(ws, sid, after, deadline_s=300):
 def run():
     ws = workspace()
     ensure_model(ws)
-    model = f"workspace-anthropic/{os.environ['RM_MODEL']}"
+    model = PROVIDERS[PROVIDER][3] + os.environ["RM_MODEL"]
     prompts = ["Reply with exactly one word: ready.", "What is 17 + 25? Reply with the number only.",
                "Name one primary colour. One word.", "Reply with the word done."]
     out = os.environ["RM_OUT"]
     rows, types = [], set()
     send = time.time() * 1000
-    st, s, ms = api("POST", f"/v1/workspaces/{ws}/sessions", {
-        "sandboxBackend": "none", "model": model, "reasoningEffort": os.environ["RM_EFFORT"],
-        "usageLimitMicros": int(os.environ["RM_CAP"]), "metadata": {"loadRun": os.environ["RM_NAME"]},
-        "initialMessage": prompts[0]})
+    body = {"sandboxBackend": "none", "model": model, "reasoningEffort": os.environ["RM_EFFORT"],
+            "metadata": {"loadRun": os.environ["RM_NAME"]}, "initialMessage": prompts[0]}
+    if int(os.environ.get("RM_CAP") or 0) > 0:  # needs usage limits enabled on the server
+        body["usageLimitMicros"] = int(os.environ["RM_CAP"])
+    st, s, ms = api("POST", f"/v1/workspaces/{ws}/sessions", body)
     assert st in (200, 201, 202), f"create session: {st} {json.dumps(s)[:400]}"
     sid = s["id"]
     open(os.path.join(out, "sessions.txt"), "w").write(sid)
@@ -106,7 +118,7 @@ def run():
         if i > 0:
             send = time.time() * 1000
             st, r, ms = api("POST", f"/v1/workspaces/{ws}/sessions/{sid}/events",
-                            {"type": "user.message", "content": prompts[i % len(prompts)]})
+                            {"type": "user.message", "clientEventId": f"{os.environ['RM_NAME']}-{sid}-{i}", "payload": {"text": prompts[i % len(prompts)]}})
             assert st < 300, f"send: {st} {json.dumps(r)[:300]}"
         evs, last = wait_turn(ws, sid, last)
         types |= {e.get("type") for e in evs}

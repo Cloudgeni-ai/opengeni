@@ -55,10 +55,7 @@ drain_check() { # prints one TSV line: at temporal_turns temporal_schedules sche
      (SELECT count(*) FROM scheduled_task_orchestration WHERE handover IS NOT NULL),
      (SELECT count(*) FROM orchestrator_sessions WHERE backend = 'temporal' AND handover_requested_at IS NOT NULL)" 2>/dev/null || echo "err")
   gauges=$(kubectl get --raw "/api/v1/namespaces/$LOADTEST_NAMESPACE/services/loadtest-prometheus:9090/proxy/api/v1/query?query=$(python3 -c 'import urllib.parse;print(urllib.parse.quote("sum by (state, kind) (max by (state, kind) (opengeni_orchestrator_temporal_owned_sessions or opengeni_orchestrator_temporal_owned_work))"))')" 2>/dev/null \
-    | python3 -c 'import sys,json
-try: r=json.load(sys.stdin)["data"]["result"]
-except Exception: r=[]
-print(",".join(f"{x[\"metric\"].get(\"state\") or x[\"metric\"].get(\"kind\")}={x[\"value\"][1]}" for x in r) or "none")')
+    | python3 "$HERE/gauges.py")
   printf '%s\t%s\t%s\n' "$(utc_now)" "$sqlv" "$gauges"
 }
 drained() { # true when SQL is all zero and every gauge reads 0 (gauges must exist)
@@ -81,51 +78,80 @@ wait_drained() {
 }
 events() { kubectl get events -A --field-selector type=Warning -o json > "$out/events-$1.json" 2>/dev/null || true; }
 
-: > "$out/phases.tsv"; : > "$out/rollouts.tsv"; printf 'at\ttemporal_turns\ttemporal_schedules\tschedule_handovers\tsession_handovers\tgauges\n' > "$out/drain.tsv"
-kubectl apply -f "$ROOT/k8s/loadgen.yaml" >/dev/null
-kubectl -n "$LOADTEST_NAMESPACE" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
-kubectl -n "$LOADTEST_NAMESPACE" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$ROOT/loadgen/loadgen.ts"
-from_iso=$(utc_now); from_epoch=$(date +%s)
-run_id="$name-$from_epoch"
+# RESUME_FROM=<phase id> continues an interrupted rehearsal (same name) from
+# that phase: the load keeps running in the cluster, the run state is in
+# state.env. Phase ids in order: 0 a b c r r2 f f2 end.
+RESUME_FROM=${RESUME_FROM:-}
+order="0 a b c r r2 f f2 end"
+run_phase() { # true when phase $1 should run (at or after RESUME_FROM)
+  [ -z "$RESUME_FROM" ] && return 0
+  local seen=0 p; for p in $order; do [ "$p" = "$RESUME_FROM" ] && seen=1; [ "$p" = "$1" ] && return $(( 1 - seen )); done; return 1
+}
+if [ -n "$RESUME_FROM" ]; then
+  . "$out/state.env"
+  log "resuming $name (run $run_id) from phase $RESUME_FROM"
+else
+  : > "$out/phases.tsv"; : > "$out/rollouts.tsv"; printf 'at\ttemporal_turns\ttemporal_schedules\tschedule_handovers\tsession_handovers\tgauges\n' > "$out/drain.tsv"
+  kubectl apply -f "$ROOT/k8s/loadgen.yaml" >/dev/null
+  kubectl -n "$LOADTEST_NAMESPACE" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
+  kubectl -n "$LOADTEST_NAMESPACE" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$ROOT/loadgen/loadgen.ts"
+  from_iso=$(utc_now); from_epoch=$(date +%s)
+  run_id="$name-$from_epoch"
+  printf 'from_iso=%s\nfrom_epoch=%s\nrun_id=%s\n' "$from_iso" "$from_epoch" "$run_id" > "$out/state.env"
+fi
 
-phase 0 "baseline: deploy $IMAGE_TAG on temporal (drain auto)"
-deploy_phase temporal auto
-events 0
-
-# Steady 1x load for the whole rehearsal; stopped with SIGTERM at the end.
-kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts run --name $name --run-id $run_id \
-  --sessions ${BASE_SESSIONS:-90} --duration $DURATION --ramp 60 --ttfb-ms 1000 --stream-ms 26000 --chunks 27 --think-ms 3000 \
-  --timers 0.05 --human 0.02 --cancel 0.03 --schedules 0 --interval-tasks $INTERVAL_TASKS --tenants /secret/tenants.json --tenant-count $TENANTS \
-  > /data/$name.0.ndjson 2> /data/$name.0.log &"
-sleep "$SETTLE"
-
-phase a "drain: backend temporal, drain true"
-deploy_phase temporal true; events a
-sleep "$SETTLE"
-phase b "flip: backend postgres, drain true"
-deploy_phase postgres true; events b
-phase c "wait for the drain check to read 0"
-wait_drained || true
-sleep "$SETTLE"
-phase r "rollback: backend temporal, drain auto"
-deploy_phase temporal auto; events r
-phase r2 "wait until Postgres owns nothing (drain back)"
-t0=$(date +%s)
-# Postgres owns nothing live: no leased or due Postgres session loop and no
-# open Postgres turn attempt (idle Postgres-owned rows move on their next wake).
-until [ "$(psql_tools -d opengeni -At -c "select (select count(*) from orchestrator_sessions where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null))
-    + (select count(*) from session_turn_attempts where state in ('claimed','running') and temporal_workflow_run_id like 'pg:%')" 2>/dev/null || echo 1)" = 0 ]; do
-  [ $(( $(date +%s) - t0 )) -gt "$DRAIN_TIMEOUT" ] && { log "Postgres did not drain in ${DRAIN_TIMEOUT}s"; break; }
-  sleep 30
-done
-sleep "$SETTLE"
-phase f "forward again: backend postgres, drain true"
-deploy_phase postgres true; events f
-phase f2 "wait for the drain check to read 0"
-wait_drained || true
-sleep "$SETTLE"
+if run_phase 0; then
+  phase 0 "baseline: deploy $IMAGE_TAG on temporal (drain auto)"
+  deploy_phase temporal auto; events 0
+  # Steady 1x load for the whole rehearsal; stopped with SIGTERM at the end.
+  kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts run --name $name --run-id $run_id \
+    --sessions ${BASE_SESSIONS:-90} --duration $DURATION --ramp 60 --ttfb-ms 1000 --stream-ms 26000 --chunks 27 --think-ms 3000 \
+    --timers 0.05 --human 0.02 --cancel 0.03 --schedules 0 --interval-tasks $INTERVAL_TASKS --tenants /secret/tenants.json --tenant-count $TENANTS \
+    > /data/$name.0.ndjson 2> /data/$name.0.log &"
+  sleep "$SETTLE"
+fi
+if run_phase a; then
+  phase a "drain: backend temporal, drain true"
+  deploy_phase temporal true; events a
+  sleep "$SETTLE"
+fi
+if run_phase b; then
+  phase b "flip: backend postgres, drain true"
+  deploy_phase postgres true; events b
+fi
+if run_phase c; then
+  phase c "wait for the drain check to read 0"
+  wait_drained || true
+  sleep "$SETTLE"
+fi
+if run_phase r; then
+  phase r "rollback: backend temporal, drain auto"
+  deploy_phase temporal auto; events r
+fi
+if run_phase r2; then
+  phase r2 "wait until Postgres owns nothing (drain back)"
+  t0=$(date +%s)
+  # Postgres owns nothing live: no leased or due Postgres session loop and no
+  # open Postgres turn attempt (idle Postgres-owned rows move on their next wake).
+  until [ "$(psql_tools -d opengeni -At -c "select (select count(*) from orchestrator_sessions where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null))
+      + (select count(*) from session_turn_attempts where state in ('claimed','running') and temporal_workflow_run_id like 'pg:%')" 2>/dev/null || echo 1)" = 0 ]; do
+    [ $(( $(date +%s) - t0 )) -gt "$DRAIN_TIMEOUT" ] && { log "Postgres did not drain in ${DRAIN_TIMEOUT}s"; break; }
+    sleep 30
+  done
+  log "Postgres owns nothing live after $(( $(date +%s) - t0 ))s"
+  sleep "$SETTLE"
+fi
+if run_phase f; then
+  phase f "forward again: backend postgres, drain true"
+  deploy_phase postgres true; events f
+fi
+if run_phase f2; then
+  phase f2 "wait for the drain check to read 0"
+  wait_drained || true
+  sleep "$SETTLE"
+fi
 phase end "stop load"
-kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c 'for p in $(ls /proc | grep -E "^[0-9]+$"); do tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -q "loadgen.ts run --name '"$name"'" && kill $p; done; true'
+kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c 'for p in $(ls /proc | grep -E "^[0-9]+$"); do tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -a -q "loadgen.ts run --name '"$name"'" && kill $p; done; true'
 sleep 60
 # Pause the every-minute tasks through the API (owning engine sees it).
 kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "bun /data/loadgen.ts pause-tasks --tenants /secret/tenants.json /data/$name.0.ndjson" >> "$out/pause-tasks.log" 2>&1 || true

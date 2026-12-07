@@ -39,6 +39,9 @@ def ts(s):
 
 
 phases = [l.rstrip("\n").split("\t") for l in open(os.path.join(out, "phases.tsv")) if l.strip()]
+# A resumed rehearsal (RESUME_FROM) records its first phase again: keep the first record of each id.
+_seen = set()
+phases = [p for p in phases if not (p[0] in _seen or _seen.add(p[0]))]
 windows = []
 for i, (pid, label, at) in enumerate(phases):
     end = ts(phases[i + 1][2]) if i + 1 < len(phases) else ts(at) + 3600
