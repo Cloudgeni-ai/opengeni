@@ -35,7 +35,9 @@ blob_get() {
 }
 
 # secret_get NAME: print a hand-off secret (the access key, the model key, a
-# host's first certificate). secret_put NAME FILE: replace its value.
+# host's first certificate); nothing while it has no value yet (Terraform
+# creates each with an empty placeholder), and fail on any other error, a
+# missing secret included. secret_put NAME FILE: replace its value.
 secret_get() {
   curl -fsS -H "Authorization: Bearer $(imds token https://vault.azure.net)" \
     "${VAULT_URL%/}/secrets/$1?api-version=7.4" | jq -er .value
@@ -53,6 +55,18 @@ zone() {
   local z
   z=$(imds 'instance/compute/zone?api-version=2021-02-01&format=text' || true)
   printf '%s\n' "$REGION${z:+-$z}"
+}
+
+# The disk for a compute host's state: the managed data disk at LUN 0,
+# through the links Azure's udev rules make (azure-vm-utils on NVMe sizes
+# such as Dsv6, the agent's on SCSI ones). Never the temporary disk, which
+# a stop wipes, and not by kernel name: on NVMe sizes nvme0n1 may be the
+# data disk or the OS disk.
+state_disk() {
+  local link
+  for link in /dev/disk/azure/data/by-lun/0 /dev/disk/azure/scsi1/lun0; do
+    [ -e "$link" ] && { readlink -f "$link"; return; }
+  done
 }
 
 # Environment, as a JSON object, for what reaches the cloud with the

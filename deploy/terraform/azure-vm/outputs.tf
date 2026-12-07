@@ -12,6 +12,11 @@ output "resource_group" {
   value = local.rg.name
 }
 
+output "opengeni_identity" {
+  description = "The Opengeni VM's managed identity (Opengeni's calls to Azure use it): grant it, for example, Cognitive Services OpenAI User on an Azure OpenAI account (README, Model through Azure OpenAI)."
+  value       = local.stack ? { client_id = azurerm_user_assigned_identity.stack[0].client_id, principal_id = azurerm_user_assigned_identity.stack[0].principal_id } : null
+}
+
 output "access_key_command" {
   description = "Prints the access key the web app and API ask for (x-opengeni-access-key)."
   value       = local.stack ? "az keyvault secret show --vault-name ${azurerm_key_vault.main.name} --name ${azurerm_key_vault_secret.access_key[0].name} --query value -o tsv" : null

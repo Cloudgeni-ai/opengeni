@@ -15,6 +15,14 @@ install -d -m 700 /root/stack
 exec >>/var/log/opengeni-stack-init.log 2>&1
 log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
+# The chart values on stdin with APP_CONFIG (a JSON object of app
+# configuration from the deployment's root, such as a model provider that
+# signs in with the machine's identity; empty for none) over their config.
+# tests/test.sh runs it.
+with_app_config() {
+  jq -e --argjson c "${APP_CONFIG:-null}" \
+    'if ($c // {} | type) == "object" then .config += ($c // {}) else error("APP_CONFIG is not a JSON object") end'
+}
 . /etc/opengeni/cloud.sh
 
 HELM_VERSION=v3.22.1
@@ -291,7 +299,7 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       hostsService: {type: "NodePort", nodePort: $port},
       extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
     }
-  }' >/root/stack/values.json
+  }' | with_app_config >/root/stack/values.json
 
 log "helm upgrade --install"
 chart=/root/stack/src/deploy/helm/opengeni

@@ -12,6 +12,17 @@ locals {
   # leave from their host's address) and the virtual network.
   machine_cidrs = !local.stack ? [] : concat(["${azurerm_public_ip.stack[0].ip_address}/32"], [for ip in azurerm_public_ip.host : "${ip.ip_address}/32"])
   admin_cidrs   = !local.stack ? [] : concat(var.allowed_cidrs, [var.vnet_cidr], local.machine_cidrs)
+  # App configuration over the chart's (APP_CONFIG): Azure OpenAI as the
+  # VM's managed identity, whose client id cloud_env already passes.
+  app_config = var.azure_openai == null ? "" : jsonencode({
+    OPENGENI_OPENAI_PROVIDER                    = "azure"
+    OPENGENI_AZURE_OPENAI_BASE_URL              = "${trimsuffix(var.azure_openai.endpoint, "/")}/openai/v1"
+    OPENGENI_AZURE_OPENAI_DEPLOYMENT            = var.azure_openai.deployment
+    OPENGENI_AZURE_OPENAI_AUTH_MODE             = "managed_identity"
+    OPENGENI_OPENAI_MODEL                       = var.azure_openai.deployment
+    OPENGENI_OPENAI_ALLOWED_MODELS              = var.azure_openai.deployment
+    OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED = "false"
+  })
 }
 
 resource "azurerm_public_ip" "stack" {
@@ -60,6 +71,23 @@ resource "azurerm_network_security_rule" "https" {
   source_port_range                          = "*"
   destination_port_range                     = "443"
   source_address_prefixes                    = concat(var.allowed_cidrs, local.machine_cidrs)
+  destination_application_security_group_ids = [azurerm_application_security_group.stack[0].id]
+  resource_group_name                        = local.rg.name
+  network_security_group_name                = azurerm_network_security_group.main.name
+}
+
+# Everyone may fetch the organization identity documents; Caddy still
+# refuses every other path from outside allowed_cidrs.
+resource "azurerm_network_security_rule" "https_public" {
+  count                                      = local.stack && var.public_identity_documents ? 1 : 0
+  name                                       = "https-identity-documents"
+  priority                                   = 115
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Tcp"
+  source_port_range                          = "*"
+  destination_port_range                     = "443"
+  source_address_prefix                      = "Internet"
   destination_application_security_group_ids = [azurerm_application_security_group.stack[0].id]
   resource_group_name                        = local.rg.name
   network_security_group_name                = azurerm_network_security_group.main.name
@@ -128,6 +156,7 @@ resource "azurerm_role_assignment" "stack" {
     },
     { for name, s in azurerm_key_vault_secret.host : "certificate/${name}" => { scope = s.resource_versionless_id, role = "Key Vault Secrets Officer" } },
     { for s in azurerm_key_vault_secret.model : "model" => { scope = s.resource_versionless_id, role = "Key Vault Secrets User" } },
+    var.azure_openai == null ? {} : { "azure-openai" = { scope = var.azure_openai.account_id, role = "Cognitive Services OpenAI User" } },
   )
   scope                = each.value.scope
   role_definition_name = each.value.role
@@ -162,6 +191,7 @@ resource "azurerm_storage_blob" "stack_env" {
     bedrock_model  = ""
     bedrock_models = ""
     agent_roles    = ""
+    app_config     = local.app_config
   })
 }
 
@@ -245,7 +275,7 @@ resource "azurerm_linux_virtual_machine" "stack" {
 
   depends_on = [
     azurerm_storage_blob.stack_env, azurerm_storage_blob.opengeni_vm_script, azurerm_storage_blob.host_env,
-    azurerm_storage_blob.sandbox_host_script, azurerm_storage_blob.bundle, azurerm_role_assignment.stack,
+    azurerm_storage_blob.sandbox_host_script, azurerm_storage_blob.runner, azurerm_storage_blob.bundle, azurerm_role_assignment.stack,
     azurerm_network_interface_application_security_group_association.stack, azurerm_subnet_network_security_group_association.main,
   ]
 }

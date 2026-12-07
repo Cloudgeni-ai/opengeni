@@ -47,12 +47,13 @@ locals {
   )
   # Each machine's cloud-init: its settings, the adapter and sync.sh, which
   # applies the machine's roles (keys of their settings and script) on a
-  # timer.
+  # timer and keeps itself and the adapter current from the container.
   user_data = { for name, config in merge(
     { for name in local.host_names : name => "hosts/${name}.env bootstrap/sandbox-host.sh" },
     local.stack ? { stack = join(",", compact(["stack/opengeni-vm.env bootstrap/opengeni-vm.sh", local.vm_host == null ? "" : "hosts/${local.vm_host}.env bootstrap/sandbox-host.sh"])) } : {},
     ) : name => base64gzip(templatefile("${local.bootstrap}/templates/user-data.tftpl", {
       settings = {
+        CLOUD     = "azure"
         REGION    = var.region
         BUCKET    = azurerm_storage_container.config.name
         BLOB_URL  = azurerm_storage_account.main.primary_blob_endpoint
@@ -288,6 +289,17 @@ resource "azurerm_storage_blob" "sandbox_host_script" {
   content_md5          = filemd5("${local.bootstrap}/sandbox-host.sh")
 }
 
+# Every machine's runner and adapter; sync.sh replaces its own copies with
+# these.
+resource "azurerm_storage_blob" "runner" {
+  for_each             = toset(["sync.sh", "cloud/azure.sh"])
+  name                 = "bootstrap/${each.value}"
+  storage_container_id = azurerm_storage_container.config.id
+  type                 = "Block"
+  source               = "${local.bootstrap}/${each.value}"
+  content_md5          = filemd5("${local.bootstrap}/${each.value}")
+}
+
 # Each host's settings, fetched by its sync timer: a new bundle or setting
 # is installed in place (sandboxes keep running), never by replacing the
 # host.
@@ -426,7 +438,7 @@ resource "azurerm_linux_virtual_machine" "host" {
 
   depends_on = [
     azurerm_storage_blob.bundle, azurerm_storage_blob.host_env, azurerm_storage_blob.sandbox_host_script,
-    azurerm_role_assignment.host, azurerm_subnet_network_security_group_association.main,
+    azurerm_storage_blob.runner, azurerm_role_assignment.host, azurerm_subnet_network_security_group_association.main,
   ]
 }
 

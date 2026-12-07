@@ -65,6 +65,28 @@ After the Opengeni VM answers, the first sandbox can take a few more
 minutes: the host builds the sandbox image once (a turn before that fails
 with "no such image" and can simply be sent again).
 
+## Measured
+
+norwayeast, December 2026, one region, no zone:
+
+| | One VM (`Standard_D8s_v6`) | Opengeni VM + host (`Standard_D4s_v6` each) |
+| --- | --- | --- |
+| `terraform apply` | 78 s | 369 s (Key Vault and role assignments) |
+| Apply to HTTPS | about 6 min | about 10 min |
+| Host joined | 20 s after HTTPS | before HTTPS |
+| Sandbox image built | about 4.5 min after the host joined | about 4.5 min after the host joined |
+| First sandbox created | 4.8 s | 3.2 s |
+| Agent turn, small model | 11 to 17 s | 11 to 17 s |
+| Deallocate / start | 62 s / 44 s | 33 s drained (see below) / 43 s |
+
+Sizing: the Opengeni processes use about 3 GB of memory and little
+processor at rest, so `Standard_D4s_v6` (16 GB) is enough for the
+Opengeni VM of a small team. Each awake sandbox takes 4 GB of the host's
+huge pages (2 vCPU in the guest): a `Standard_D4s_v6` host holds 3 awake
+sandboxes, a `Standard_D8s_v6` about 7; sleeping ones take disk only. On
+one VM, `opengeni_vm_huge_pages_percent` (45) of a `Standard_D8s_v6`
+holds 3 awake sandboxes beside Opengeni.
+
 ## What it creates
 
 - A resource group (or `resource_group_name`), a virtual network with one
@@ -104,12 +126,23 @@ destroy`, then apply with the new ones. A new VM size applies in place
 ## Stop, start and reboot
 
 Sandboxes live on the hosts' managed disks and survive a reboot and a
-stop (deallocation) of any VM. Measured on `Standard_D8s_v6` in
-norwayeast: after `az vm start`, Opengeni answers within a minute; an
-existing sandbox wakes with its files about two minutes later, because
-compute-control waits out the host's lease (120 s) before it accepts the
-restarted host. Deallocating stops compute billing; the disks, addresses
-and storage are still billed.
+stop (deallocation). Deallocating stops compute billing; the disks,
+addresses and storage are still billed.
+
+- **Drain a separate host before you stop or reboot it**, through
+  compute-control (`POST /v1/hosts/<name>/drain` with `{"awake": true}`
+  moves its sandboxes to other hosts, or saves them, in seconds; `POST
+  /v1/hosts/<name>/undrain` after it is back). A host with sandboxes
+  running guards them with a watchdog that resets the machine when its
+  guard stops, so a plain `az vm deallocate` turns into a reboot and
+  Azure forces the stop after about 12 minutes, and writes the guests
+  had not flushed are lost. Drained, the same host deallocates in 33 s.
+- **The single VM** (`opengeni_vm_runs_sandboxes`) shares its machine, so
+  it has no such watchdog: stop and start it directly (62 s and 44 s).
+  After a start, Opengeni answers within a minute; a sandbox that was
+  awake wakes with its files about two minutes later, because
+  compute-control waits out the host's lease (120 s) before it accepts
+  the restarted host.
 
 ## How the first host certificate works
 
@@ -127,10 +160,44 @@ Sandboxes reach the internet and Opengeni's public names only. Tested from
 inside a sandbox: Azure's instance metadata service (169.254.169.254, so no
 managed identity token), the host's and the Opengeni VM's own addresses and
 ports, k3s's service and pod networks (Postgres, NATS, Garage, Temporal,
-compute-control, the Kubernetes API) and the virtual network are all
-unreachable. The Azure platform address 168.63.129.16 (WireServer) is
-blocked by host bundles built from a commit that includes the compute
-fix for it; older bundles leave it reachable.
+compute-control, the Kubernetes API), the virtual network and the Azure
+platform address 168.63.129.16 (WireServer, blocked by host bundles from
+a commit that includes the compute fix for it; older bundles leave it
+reachable) are all unreachable.
+With `existing_control`, sandboxes can also reach compute-control's hosts
+endpoint on its public address; it accepts only hosts' certificates.
+
+## Model through Azure OpenAI
+
+`model` takes any OpenAI-compatible endpoint with a key. With
+`azure_openai` instead, Opengeni calls an Azure OpenAI deployment as the
+Opengeni VM's managed identity, with no key at all (tested with key
+authentication turned off on the account):
+
+```hcl
+azure_openai = {
+  account_id = "/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.CognitiveServices/accounts/<account>"
+  endpoint   = "https://<account>.openai.azure.com/"
+  deployment = "gpt-5.4-mini"
+}
+```
+
+The module gives the identity **Cognitive Services OpenAI User** on that
+account (so whoever applies needs to assign roles there) and sets the
+app's Azure OpenAI settings. Use a deployment of `gpt-5.4-mini` or newer:
+Azure's `gpt-5-mini` refuses the agent's `apply_patch` tool.
+`terraform output opengeni_identity` is the identity, for other grants.
+
+## Agents in the customer's Azure
+
+Agents get Azure access and Key Vault secrets through workload identity
+federation with Opengeni as the issuer (`docs/credentials.md`, Cloud
+identities, and `docs/external-vaults.md`). Microsoft Entra ID fetches
+Opengeni's identity documents from the internet, so set
+`public_identity_documents = true`: it opens 443 to everyone, and Caddy
+answers outsiders on those four paths only. The machines' outbound
+traffic is not restricted, so Opengeni reaches login.microsoftonline.com,
+management.azure.com and the vaults.
 
 ## Control plane on AKS, sandbox hosts from this module
 
@@ -152,32 +219,105 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    `loadBalancerSourceRanges` to `terraform output host_public_ips`); TLS
    must reach compute-control unterminated. Hosts register with their
    public address, which compute-control dials on 7443 from `dial_cidrs`.
+   Give it a static address first (a public IP in the cluster's node
+   resource group, named in the service's
+   `service.beta.kubernetes.io/azure-pip-name` annotation), since `url`
+   names it.
 2. Set `computeControl.archive` to `terraform output archive`, and give
    compute-control an identity allowed to write the archive container:
    AKS workload identity (a federated credential on a user-assigned
    identity with Storage Blob Data Contributor on `terraform output
-   archive_container_id`), with `AZURE_STORAGE_ACCOUNT_NAME = terraform
-   output archive_storage_account` and the identity's `AZURE_CLIENT_ID` in
-   `computeControl.extraEnv`.
+   archive_container_id`, for the subject
+   `system:serviceaccount:<namespace>:<release>-opengeni-compute-control`).
+   The chart sets no pod label for the workload identity webhook, so
+   project the token yourself (tested):
+
+   ```yaml
+   computeControl:
+     extraEnv:
+       - {name: AZURE_STORAGE_ACCOUNT_NAME, value: <terraform output archive_storage_account>}
+       - {name: AZURE_CLIENT_ID, value: <the identity's client id>}
+       - {name: AZURE_TENANT_ID, value: <tenant id>}
+       - {name: AZURE_AUTHORITY_HOST, value: "https://login.microsoftonline.com/"}
+       - {name: AZURE_FEDERATED_TOKEN_FILE, value: /var/run/secrets/azure/tokens/azure-identity-token}
+     extraVolumes:
+       - name: azure-identity-token
+         projected:
+           sources:
+             - serviceAccountToken: {path: azure-identity-token, audience: api://AzureADTokenExchange, expirationSeconds: 3600}
+     extraVolumeMounts:
+       - {name: azure-identity-token, mountPath: /var/run/secrets/azure/tokens, readOnly: true}
+   ```
 3. Admit the hosts' addresses at Opengeni's ingress: sandboxes and the
    agent link reach Opengeni's public names from them.
 4. Issue each host's first certificate from the hosts' authority (`ca.crt`
-   and `ca.key` in compute-control's `hostsTls` secret, in a directory
-   `a/`) and put it in that host's Key Vault secret; the host waits for it:
+   and `ca.key` in compute-control's `hostsTls` secret) and put it in that
+   host's Key Vault secret; the host waits for it. A pod with
+   compute-control's image does it inside the cluster, so the authority's
+   key never leaves it:
 
    ```bash
-   name=<host name> secret=<terraform output host_certificate_secrets[name]>
+   name=<host name> secret=<terraform output host_certificate_secrets[name]> ns=<namespace>
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
      -keyout host.key -subj "/CN=$name" -out host.csr
-   docker run --rm --user "$(id -u)" -v "$PWD:/w" ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag> \
-     issue-host-certificate --name "$name" --csr /w/host.csr --authority /w/a >host.pem
-   jq -n --rawfile ca a/ca.crt --rawfile key host.key --rawfile cert host.pem \
+   kubectl -n "$ns" create secret generic issue-csr --from-file=host.csr
+   kubectl -n "$ns" apply -f - <<EOF
+   apiVersion: v1
+   kind: Pod
+   metadata: {name: issue}
+   spec:
+     restartPolicy: Never
+     securityContext: {runAsUser: 65532, runAsGroup: 65532}
+     volumes:
+       - {name: a, secret: {secretName: <computeControl.hostsTls.secretName>}}
+       - {name: csr, secret: {secretName: issue-csr}}
+     containers:
+       - name: issue
+         image: ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag>
+         args: [issue-host-certificate, --name, "$name", --csr, /csr/host.csr, --authority, /a]
+         volumeMounts: [{name: a, mountPath: /a}, {name: csr, mountPath: /csr}]
+   EOF
+   kubectl -n "$ns" wait pod issue --for=jsonpath='{.status.phase}'=Succeeded
+   kubectl -n "$ns" logs issue | grep -v '^issued' >host.pem
+   kubectl -n "$ns" delete pod issue; kubectl -n "$ns" delete secret issue-csr
+   kubectl -n "$ns" get secret <computeControl.hostsTls.secretName> -o jsonpath='{.data.ca\.crt}' | base64 -d >ca.crt
+   jq -n --rawfile ca ca.crt --rawfile key host.key --rawfile cert host.pem \
      '{ca: $ca, key: $key, cert: $cert}' >handoff.json
    az keyvault secret set --vault-name <terraform output key_vault> --name "$secret" --file handoff.json
    rm host.key handoff.json
    ```
 
    It lasts 7 days: a host created or replaced later needs a new one.
+
+Tested on AKS (Kubernetes 1.36, two `Standard_D4s_v6` system nodes, the
+chart's small profile, and the same with two replicas of each Opengeni
+process): a sandbox was created on the VM host in 3.2 s. Draining the node
+that ran the chart's in-cluster Postgres, NATS and Temporal (as a node
+image upgrade does) stopped sandbox commands for about a minute while
+Postgres's disk moved to the other node; the sandbox and its files on the
+VM host were not touched. With managed Postgres, as for production, only
+the stateless replicas move.
+
+### Sandbox hosts as an AKS node pool: not recommended
+
+AKS can run hosts on a node pool of a nested-virtualization size (the
+compute host DaemonSet), and a sandbox there starts as fast. Tested, it
+does not hold up as a place for sandboxes, so use VM hosts from this
+module:
+
+- AKS nodes have no managed data disk of their own: the state is on the
+  node's temporary disk, which a node image upgrade (weekly with the
+  `NodeImage` channel), a reimage or a scale-down wipes.
+- `kubectl drain`, which upgrades use, finishes at once and leaves the
+  sandboxes running; nothing drains them first.
+- A reimaged node has a new key, so the host needs a new first
+  certificate by hand before it rejoins; until then its sandboxes come
+  back only from their last archive (`POST /v1/hosts/<name>/gone`).
+- When Opengeni runs in the same cluster, its public address leads back
+  into the cluster's pod network, which the host blocks for its guests,
+  so sandboxes on the pool cannot reach Opengeni.
+- The kubelet counts huge pages only when it starts, and the cluster
+  autoscaler may remove a node that holds sandboxes.
 
 ## Limits
 

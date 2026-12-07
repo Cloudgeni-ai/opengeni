@@ -130,6 +130,23 @@ run "machines_sync_their_roles_from_the_deployment_container" {
     condition     = azurerm_storage_account.main.shared_access_key_enabled == false && azurerm_key_vault.main.rbac_authorization_enabled == true
     error_message = "storage takes no shared keys and the vault uses RBAC"
   }
+  assert {
+    condition     = jsonencode(sort([for b in azurerm_storage_blob.runner : b.name])) == jsonencode(["bootstrap/cloud/azure.sh", "bootstrap/sync.sh"]) && length(azurerm_network_security_rule.https_public) == 0
+    error_message = "every machine can fetch the current runner and adapter, and HTTPS stays limited to allowed_cidrs by default"
+  }
+}
+
+run "identity_documents_can_be_public" {
+  command = plan
+
+  variables {
+    public_identity_documents = true
+  }
+
+  assert {
+    condition     = azurerm_network_security_rule.https_public[0].source_address_prefix == "Internet" && azurerm_network_security_rule.https_public[0].destination_port_range == "443"
+    error_message = "public identity documents open HTTPS to everyone (Caddy limits the paths)"
+  }
 }
 
 run "one_machine_runs_opengeni_and_its_sandboxes" {
@@ -200,6 +217,38 @@ run "refuses_open_access" {
   }
 
   expect_failures = [var.allowed_cidrs]
+}
+
+run "azure_openai_as_the_vms_identity" {
+  command = apply
+
+  variables {
+    azure_openai = {
+      account_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/acme-ai"
+      endpoint   = "https://acme-ai.openai.azure.com/"
+      deployment = "gpt-5.4-mini"
+    }
+  }
+
+  assert {
+    condition     = strcontains(azurerm_storage_blob.stack_env[0].source_content, "export APP_CONFIG='{") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "\"OPENGENI_AZURE_OPENAI_AUTH_MODE\":\"managed_identity\"") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "\"OPENGENI_AZURE_OPENAI_BASE_URL\":\"https://acme-ai.openai.azure.com/openai/v1\"")
+    error_message = "the Opengeni VM calls Azure OpenAI as its identity, at the account's v1 endpoint"
+  }
+  assert {
+    condition     = azurerm_role_assignment.stack["azure-openai"].role_definition_name == "Cognitive Services OpenAI User" && endswith(azurerm_role_assignment.stack["azure-openai"].scope, "/accounts/acme-ai")
+    error_message = "the Opengeni VM's identity may call that account and nothing more"
+  }
+}
+
+run "azure_openai_or_a_model_key_not_both" {
+  command = plan
+
+  variables {
+    model        = { base_url = "https://example.test/v1", name = "m", api_key = "k" }
+    azure_openai = { account_id = "/subscriptions/0/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/a", endpoint = "https://a.openai.azure.com/", deployment = "d" }
+  }
+
+  expect_failures = [var.azure_openai]
 }
 
 run "refuses_a_new_zone_after_the_first_apply" {

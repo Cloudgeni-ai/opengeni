@@ -17,6 +17,14 @@ for f in "$here"/cloud/*.sh; do
   [ "$defined" = "$contract" ] || fail "$(basename "$f") defines [$defined], want [$contract] (helpers other than imds belong inside a contract function)"
 done
 
+# opengeni-vm.sh's APP_CONFIG: over the chart values' config, nothing else.
+eval "$(sed -n '/^with_app_config() {/,/^}/p' "$here/opengeni-vm.sh")"
+values='{"config":{"A":"1","B":"2"},"web":{}}'
+[ "$(APP_CONFIG='{"B":"3","C":"4"}' with_app_config <<<"$values" | jq -c .)" = '{"config":{"A":"1","B":"3","C":"4"},"web":{}}' ] ||
+  fail "APP_CONFIG is merged over the chart values' config"
+[ "$(APP_CONFIG='' with_app_config <<<"$values" | jq -c .)" = "$(jq -c . <<<"$values")" ] || fail "an empty APP_CONFIG changes nothing"
+if APP_CONFIG='["A"]' with_app_config <<<"$values" >/dev/null 2>&1; then fail "an APP_CONFIG that is not an object fails the run"; fi
+
 # sync.sh against a scratch directory and a fake adapter whose bucket is a
 # local directory.
 w=$(mktemp -d)

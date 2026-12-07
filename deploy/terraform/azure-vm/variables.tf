@@ -44,7 +44,7 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS) and SSH. Opengeni runs in local access mode here: anyone who reaches it acts as its one built-in person (with the access key), so keep this to your own network. May be empty with existing_control (then it only opens SSH)."
+  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH. May be empty with existing_control (then it only opens SSH)."
   type        = list(string)
   default     = []
 
@@ -52,6 +52,12 @@ variable "allowed_cidrs" {
     condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && !contains(var.allowed_cidrs, "0.0.0.0/0")
     error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
   }
+}
+
+variable "public_identity_documents" {
+  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so Microsoft Entra ID and AWS can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path and hostname still answers only allowed_cidrs (and the hosts)."
+  type        = bool
+  default     = false
 }
 
 variable "existing_control" {
@@ -197,5 +203,24 @@ variable "model" {
   validation {
     condition     = var.model == null || var.existing_control == null
     error_message = "model configures the Opengeni VM, which existing_control does not create."
+  }
+}
+
+variable "azure_openai" {
+  description = "Optional, instead of model: Opengeni calls this Azure OpenAI deployment as the Opengeni VM's managed identity, with no key. account_id is the Azure OpenAI (or Foundry) account's resource id: the identity gets Cognitive Services OpenAI User on it, so whoever applies needs to assign roles there. endpoint is the account's endpoint (https://<account>.openai.azure.com/). Use a deployment of gpt-5.4-mini or newer; Azure's gpt-5-mini refuses the agent's apply_patch tool."
+  type = object({
+    account_id = string
+    endpoint   = string
+    deployment = string
+  })
+  default = null
+
+  validation {
+    condition     = var.azure_openai == null || (can(regex("^https://[^/]+/?$", var.azure_openai.endpoint)) && can(regex("^[A-Za-z0-9._-]+$", var.azure_openai.deployment)) && can(regex("(?i)/providers/Microsoft.CognitiveServices/accounts/[^/]+$", var.azure_openai.account_id)))
+    error_message = "azure_openai needs the account's resource id, its endpoint (https://<account>.openai.azure.com/) and a deployment name."
+  }
+  validation {
+    condition     = var.azure_openai == null || (var.model == null && var.existing_control == null)
+    error_message = "azure_openai configures the Opengeni VM's model: set it or model, and not with existing_control."
   }
 }
