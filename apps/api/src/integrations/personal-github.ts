@@ -1,5 +1,6 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import {
   oauthBrowserBindingForStart,
   oauthCallbackBrowserAccepted,
@@ -300,7 +301,7 @@ export async function startPersonalGitHubOAuth(
   const key = requireEnvironmentEncryption(deps.settings);
   const verifier = randomBytes(48).toString("base64url");
   const returnPath = personalGitHubReturnPath(input.workspaceId, input.returnPath);
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     ...connectOwnerStateFields(
       { accountId: grant.accountId, workspaceId: input.workspaceId, subjectId: grant.subjectId },
       true,
@@ -322,6 +323,15 @@ export async function startPersonalGitHubOAuth(
     oauthClientMarker: oauth.oauthClientMarker,
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
     ...input.browserBinding,
+  });
+  // Only a short signed reference goes to the provider (oauth-state-reference.ts).
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "personal_github",
+    state: fullState,
+    accountId: grant.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: grant.subjectId,
+    connectAttemptId: input.connectAttemptId,
   });
   const authorizationUrl = new URL(PERSONAL_GITHUB_AUTHORIZATION_URL);
   authorizationUrl.searchParams.set("client_id", oauth.clientId);
@@ -356,8 +366,11 @@ export async function completePersonalGitHubOAuthCallback(
   let exactReturnUrl: string | undefined;
   let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
   let claimed = false;
+  // What `state` stands for; GitHub itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readPersonalGitHubOAuthState(input.state, deps.settings);
+    fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
+    state = readPersonalGitHubOAuthState(fullState, deps.settings);
     // Before any attempt is claimed or nonce consumed: a consent finished in
     // someone else's browser leaves the starter's attempt untouched.
     if (!oauthCallbackBrowserAccepted(state, input.browser)) {
@@ -624,7 +637,7 @@ export async function completePersonalGitHubOAuthCallback(
     // A provider refusal can arrive without state; report the refusal.
     const failure = state
       ? null
-      : oauthStateFailureReturn(deps.settings, input.state, { providerError: input.error });
+      : oauthStateFailureReturn(deps.settings, fullState, { providerError: input.error });
     return {
       redirectTo: personalGitHubCallbackReturnUrl(
         returnBaseUrl,

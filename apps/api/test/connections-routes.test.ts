@@ -82,28 +82,29 @@ const rawKey = randomBytes(32);
 const encryptionKey = rawKey.toString("base64");
 
 /** The full signed state a short reference stands for: what older APIs sent as `state`. */
-async function readMcpOAuthFullState(referenceState: string): Promise<string> {
+async function readReferencedFullOAuthState(referenceState: string): Promise<string> {
   const reference = readSignedState(referenceState, STATE_SECRET) as Record<string, unknown> | null;
   if (
-    reference?.kind !== "mcp_oauth_reference" ||
+    typeof reference?.kind !== "string" ||
+    !reference.kind.endsWith("_oauth_reference") ||
     typeof reference.id !== "string" ||
     typeof reference.accountId !== "string" ||
     typeof reference.workspaceId !== "string"
   ) {
-    throw new Error("expected a short MCP OAuth state reference");
+    throw new Error("expected a short OAuth state reference");
   }
   const encrypted = await loadIntegrationOAuthPendingState(client.db, {
     id: reference.id,
     accountId: reference.accountId,
     workspaceId: reference.workspaceId,
   });
-  if (!encrypted) throw new Error("pending MCP OAuth state missing");
+  if (!encrypted) throw new Error("pending OAuth state missing");
   return decryptEnvironmentValue(rawKey, encrypted);
 }
 
-async function readMcpOAuthState(referenceState: string): Promise<Record<string, unknown>> {
-  const payload = readSignedState(await readMcpOAuthFullState(referenceState), STATE_SECRET);
-  if (!payload) throw new Error("pending MCP OAuth state invalid");
+async function readReferencedOAuthState(referenceState: string): Promise<Record<string, unknown>> {
+  const payload = readSignedState(await readReferencedFullOAuthState(referenceState), STATE_SECRET);
+  if (!payload) throw new Error("pending OAuth state invalid");
   return payload as Record<string, unknown>;
 }
 
@@ -1363,7 +1364,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const payload = await readMcpOAuthState(body.state);
+      const payload = await readReferencedOAuthState(body.state);
       expect(payload.ownership).toBe("personal");
       expect(payload.personalOwnerVerified).toBe(true);
 
@@ -1435,7 +1436,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      return readSignedState(body.state, STATE_SECRET) as Record<string, unknown>;
+      return await readReferencedOAuthState(body.state);
     };
 
     expect((await start("human_session")).personalOwnerVerified).toBe(true);
@@ -2901,7 +2902,7 @@ describe("connections routes", () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.state.length).toBeLessThan(1024);
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(typeof state.encryptedExternalContinuation).toBe("string");
       expect(state.returnUrl).toBe(returnUrl);
       expect(JSON.stringify(state)).not.toContain(identity.externalId);
@@ -3696,7 +3697,7 @@ describe("connections routes", () => {
       expect(reference.kind).toBe("mcp_oauth_reference");
       expect(reference.encryptedPkceVerifier).toBeUndefined();
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.workspaceId).toBe(workspace.workspaceId);
       expect(state?.accountId).toBe(workspace.accountId);
       expect(state?.subjectId).toBe("subject-a");
@@ -3793,7 +3794,7 @@ describe("connections routes", () => {
       );
       expect(legacyStart.status).toBe(200);
       const legacyBody = (await legacyStart.json()) as { state: string };
-      const legacyState = await readMcpOAuthFullState(legacyBody.state);
+      const legacyState = await readReferencedFullOAuthState(legacyBody.state);
       expect(readSignedState(legacyState, STATE_SECRET)).toMatchObject({
         providerDomain: "mcp.example.com",
         encryptedPkceVerifier: expect.any(String),
@@ -3900,7 +3901,7 @@ describe("connections routes", () => {
       expect(authorizationUrl.searchParams.get("resource")).toBeNull();
       expect(authorizationUrl.searchParams.get("scope")).toBe("documents:read");
       expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state).toMatchObject({
         discoveryMode: "legacy_2025_03_26_metadata",
         resource: mcpUrl,
@@ -4144,7 +4145,7 @@ describe("connections routes", () => {
         state: string;
         authorizationUrl: string;
       };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       expect(new URL(body.authorizationUrl).searchParams.get("resource")).toBe("urn:test:mcp");
 
       const callback = await publicApp(client.db).request(
@@ -4217,7 +4218,7 @@ describe("connections routes", () => {
       const responseText = await response.clone().text();
       expect(response.status, responseText).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state.subjectId).toBe(`api_key:${apiKey.id}`);
       expect(state.ownership).toBe("workspace");
 
@@ -4287,7 +4288,7 @@ describe("connections routes", () => {
     try {
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       const verifier = decryptEnvironmentValue(rawKey, state.encryptedPkceVerifier as string);
 
       const callback = await publicAppWithDeps(client.db, {}, { observability }).request(
@@ -4565,7 +4566,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
       );
@@ -4637,7 +4638,7 @@ describe("connections routes", () => {
       const response = await start({ newAccount: true });
       expect(response.status).toBe(200);
       const { state } = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(state)).connectionId).toBeUndefined();
+      expect((await readReferencedOAuthState(state)).connectionId).toBeUndefined();
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(state)}`,
       );
@@ -5024,7 +5025,7 @@ describe("connections routes", () => {
         expect(authUrl.searchParams.get("client_id")).toBe("slack-client-id");
         expect(authUrl.searchParams.get("scope")).toBe(OPENGENI_SLACK_REST_USER_SCOPES.join(" "));
         expect(authUrl.searchParams.get("scope")).not.toContain("search:");
-        const state = await readMcpOAuthState(body.state);
+        const state = await readReferencedOAuthState(body.state);
         expect(state?.providerDomain).toBe("slack.com");
         expect(state?.ownership).toBe(ownership);
         expect(state?.clientRegistrationMethod).toBe("operator");
@@ -5164,7 +5165,7 @@ describe("connections routes", () => {
       expect(authUrl.searchParams.get("scope")).toBe("read write");
       expect(as.registrations).toHaveLength(1);
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.clientRegistrationMethod).toBe("dcr");
       expect(state?.clientId).toBe(`${as.url}/registered-client/1`);
 

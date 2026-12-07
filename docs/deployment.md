@@ -802,17 +802,26 @@ operation, source, and outcome labels. The same observer emits
 (`surface`, `op`, `provider`, `outcome`, `durationMs`). It never emits workspace,
 subject, tool-name, argument, result, credential, or approval-token values.
 
-## MCP provider OAuth short state (0507)
+## Integration OAuth short state (0507)
 
-MCP OAuth always sends providers a short signed reference as `state` and keeps
-the full callback context encrypted in `integration_oauth_pending_states`
-(rolling migration `0507_integration_oauth_pending_states.sql`). Callbacks still
-accept a full signed state, so grants started before an upgrade finish normally.
+Every integration sign-in (MCP, API-integration provider OAuth, Slack install,
+personal GitHub, social and Fiken) sends providers a short signed reference as
+`state` and keeps the full callback context encrypted in
+`integration_oauth_pending_states` (rolling migration
+`0507_integration_oauth_pending_states.sql`) for its 10-minute lifetime, so the
+authorize URL stays short whatever the sign-in carries. The reference's kind
+names its flow (`<flow>_oauth_reference`); MCP's is the `mcp_oauth_reference`
+older releases already read. Callbacks still accept a full signed state, so
+grants started before an upgrade finish normally.
 The former `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` switch is retired:
 the API ignores it with a one-time startup warning, so remove it from deployment
 configuration. An API older than migration 0507 cannot read a short reference;
 when upgrading straight from one, a connect started on a new replica whose
 callback lands on an old replica during the rollout fails and the user retries.
+Likewise, an API from before the other flows sent references cannot read
+theirs: during that rollout, a non-MCP sign-in started on a new replica whose
+callback lands on an old replica returns with an invalid-state error once, and
+the person starts it again.
 
 ## Personal GitHub OAuth
 
