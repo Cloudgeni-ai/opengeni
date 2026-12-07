@@ -140,6 +140,16 @@ import {
 export { RunMcpCredentials, RunMcpCredentialError } from "./mcp-run-credentials";
 export { AnthropicRequestError } from "./anthropic-request-error";
 export { currentBedrockCaller, startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
+export {
+  assumeAwsRole,
+  awsDeploymentCredentials,
+  awsStsEndpoint,
+  AwsStsError,
+  isAwsRegionName,
+  type AssumeAwsRoleInput,
+  type AssumedAwsRoleCredentials,
+  type AwsCredentialProvider,
+} from "./aws-sts";
 export * from "./anthropic-request-size";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {

@@ -2237,6 +2237,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:admin"
   },
   {
+    "id": "deleteWorkspaceAwsRole",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deleteWorkspaceClaudeCustomModel",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId",
@@ -5143,6 +5150,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "artifacts:read"
+  },
+  {
+    "id": "getWorkspaceAwsRole",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": [
+      "GetWorkspaceAwsRoleResponse"
+    ]
   },
   {
     "id": "getWorkspaceCapture",
@@ -9207,6 +9223,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationWorkspaceAccessMember"
+    ]
+  },
+  {
+    "id": "putWorkspaceAwsRole",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [
+      "PutWorkspaceAwsRoleRequest"
+    ],
+    "response": [
+      "PutWorkspaceAwsRoleResponse"
     ]
   },
   {

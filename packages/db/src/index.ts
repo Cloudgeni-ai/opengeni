@@ -1575,6 +1575,7 @@ export {
   consumeIntegrationOAuthPendingState,
 } from "./integration-oauth-pending-states";
 export * from "./workspace-integrations";
+export * from "./workspace-aws-roles";
 export * from "./native-push";
 export * from "./agent-calls";
 export * from "./inbox";

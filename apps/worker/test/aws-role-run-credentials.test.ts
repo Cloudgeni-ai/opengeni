@@ -1,0 +1,439 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { Session, SessionTurn } from "@opengeni/contracts";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createSession,
+  deleteWorkspaceAwsRole,
+  upsertWorkspaceAwsRole,
+  type DbClient,
+} from "@opengeni/db";
+import {
+  createSandboxClientForBackend,
+  materializeRunCredentials,
+  withRunCredentialsSession,
+} from "@opengeni/runtime";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  awsRoleFailureMessage,
+  awsRoleSessionName,
+  workspaceAwsRoleResolver,
+} from "../src/activities/aws-role-run-credentials";
+import {
+  bindRunCredentialResolver,
+  mergeRunCredentialMaterial,
+} from "../src/activities/run-credentials";
+import { startRunCredentialRenewalLoop } from "../src/activities/run-credential-renewal";
+
+setDefaultTimeout(60_000);
+
+const ROLE_ARN = "arn:aws:iam::111122223333:role/opengeni-agent";
+const EXTERNAL_ID = "opengeni-0123456789abcdef0123456789abcdef";
+
+let shared: SharedTestDatabase | null = null;
+let client: DbClient;
+let scope: { accountId: string; workspaceId: string };
+let session: Session;
+let sts: ReturnType<typeof Bun.serve>;
+let issued = 0;
+let deny = false;
+const stsRequests: { authorization: string; body: URLSearchParams }[] = [];
+const savedEnvironment: Record<string, string | undefined> = {};
+const enabled = testSettings({ awsRoleCredentialsEnabled: true });
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("aws-role-run-credentials");
+  if (!shared) throw new Error("Real PostgreSQL is required");
+  client = createDb(shared.appUrl);
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "AWS role",
+    workspaceExternalSource: "test",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "AWS role",
+    subjectId: "user:owner",
+  });
+  const grant = access.workspaceGrants[0]!;
+  scope = { accountId: grant.accountId, workspaceId: grant.workspaceId! };
+  session = (await createSession(client.db, {
+    ...scope,
+    initialMessage: "hello",
+    resources: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "local",
+  })) as unknown as Session;
+  // A mocked regional STS endpoint that enforces the trust policy's external ID.
+  sts = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const body = new URLSearchParams(await request.text());
+      stsRequests.push({ authorization: request.headers.get("authorization") ?? "", body });
+      if (deny || body.get("ExternalId") !== EXTERNAL_ID || body.get("RoleArn") !== ROLE_ARN) {
+        return new Response(
+          `<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User: arn:aws:sts::999988887777:assumed-role/opengeni-worker/i-0abc is not authorized to perform: sts:AssumeRole on resource: ${ROLE_ARN}</Message></Error></ErrorResponse>`,
+          { status: 403 },
+        );
+      }
+      issued += 1;
+      const expiration = new Date(
+        Date.now() + Number(body.get("DurationSeconds")) * 1000,
+      ).toISOString();
+      return new Response(
+        `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAROLE${issued}</AccessKeyId><SecretAccessKey>secret-${issued}</SecretAccessKey><SessionToken>token-${issued}</SessionToken><Expiration>${expiration}</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+      );
+    },
+  });
+  // The worker's own identity comes from the SDK default chain (here: environment).
+  for (const name of [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_ENDPOINT_URL_STS",
+  ]) {
+    savedEnvironment[name] = process.env[name];
+  }
+  process.env.AWS_ACCESS_KEY_ID = "AKIDWORKER";
+  process.env.AWS_SECRET_ACCESS_KEY = "worker-secret";
+  delete process.env.AWS_SESSION_TOKEN;
+  process.env.AWS_ENDPOINT_URL_STS = `http://127.0.0.1:${sts.port}/`;
+}, 180_000);
+
+afterAll(async () => {
+  for (const [name, value] of Object.entries(savedEnvironment)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  sts?.stop(true);
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+function turn(): SessionTurn {
+  return {
+    id: crypto.randomUUID(),
+    executionGeneration: 1,
+    initiator: { kind: "subject", subjectId: "user:owner" },
+    initiatorContext: {},
+    sandboxOs: "linux",
+  } as unknown as SessionTurn;
+}
+
+async function bind(
+  options: {
+    settings?: ReturnType<typeof testSettings>;
+    host?: Record<string, string>;
+    backend?: "local" | "none" | "selfhosted";
+  } = {},
+) {
+  return await bindRunCredentialResolver({
+    effectiveTools: [],
+    db: client.db,
+    settings: options.settings ?? enabled,
+    initiatingHumanSubjectId: "user:owner",
+    connectionCredentials: options.host
+      ? {
+          runCredentials: async (request) => ({
+            status: "ok",
+            accountId: request.accountId,
+            workspaceId: request.workspaceId,
+            sessionId: request.sessionId,
+            environment: options.host!,
+            expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+          }),
+        }
+      : null,
+    ...scope,
+    session,
+    turn: { ...turn(), initiatingHumanSubjectId: "user:owner" },
+    attemptId: crypto.randomUUID(),
+    effectiveSandboxBackend: options.backend ?? "local",
+  });
+}
+
+async function configure(overrides: Partial<Parameters<typeof upsertWorkspaceAwsRole>[1]> = {}) {
+  return await upsertWorkspaceAwsRole(client.db, {
+    ...scope,
+    roleArn: ROLE_ARN,
+    externalId: EXTERNAL_ID,
+    region: "eu-north-1",
+    durationSeconds: 900,
+    enabled: true,
+    createdBySubjectId: "user:owner",
+    ...overrides,
+  });
+}
+
+describe("workspace AWS role run credentials", () => {
+  test("no role, or a deployment that did not opt in, adds nothing", async () => {
+    await deleteWorkspaceAwsRole(client.db, scope);
+    expect(await bind()).toBeNull();
+    await configure();
+    expect(await bind({ settings: testSettings() })).toBeNull();
+    expect(await bind({ backend: "none" })).toBeNull();
+    expect(await bind({ backend: "selfhosted" })).toBeNull();
+  });
+
+  test("assumes the role with the worker identity and delivers renewable keys", async () => {
+    await configure();
+    const resolver = await bind();
+    const material = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    expect(material!.environment).toEqual({
+      AWS_ACCESS_KEY_ID: `ASIAROLE${issued}`,
+      AWS_SECRET_ACCESS_KEY: `secret-${issued}`,
+      AWS_SESSION_TOKEN: `token-${issued}`,
+      AWS_REGION: "eu-north-1",
+      AWS_DEFAULT_REGION: "eu-north-1",
+    });
+    expect(material!.authNeeded).toEqual([]);
+    const expiresInMs = material!.expiresAt!.getTime() - Date.now();
+    expect(expiresInMs).toBeGreaterThan(850_000);
+    expect(expiresInMs).toBeLessThanOrEqual(900_000);
+    const request = stsRequests.at(-1)!;
+    expect(request.authorization).toContain("Credential=AKIDWORKER/");
+    expect(request.authorization).toContain("/eu-north-1/sts/aws4_request");
+    expect(request.body.get("ExternalId")).toBe(EXTERNAL_ID);
+    expect(request.body.get("DurationSeconds")).toBe("900");
+    expect(request.body.get("RoleSessionName")).toBe(
+      awsRoleSessionName(scope.workspaceId, session.id),
+    );
+    expect(request.body.get("RoleSessionName")!.length).toBeLessThanOrEqual(64);
+    // Bedrock attribution roles trust `og-*` session names; these never match.
+    expect(request.body.get("RoleSessionName")!.startsWith("og-")).toBe(false);
+  });
+
+  test("adds to the host's credentials instead of replacing them", async () => {
+    await configure();
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host", AWS_ACCESS_KEY_ID: "host-key" } });
+    const material = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    expect(material!.environment.CLOUD_TOKEN).toBe("host");
+    expect(material!.environment.AWS_ACCESS_KEY_ID).toBe(`ASIAROLE${issued}`);
+    // The 15-minute AWS keys, not the 2-hour host material, drive renewal.
+    expect(material!.expiresAt!.getTime() - Date.now()).toBeLessThanOrEqual(900_000);
+  });
+
+  test("a refused role is a visible, actionable notice", async () => {
+    await configure();
+    deny = true;
+    try {
+      const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
+      const material = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      expect(material!.environment).toEqual({ CLOUD_TOKEN: "host" });
+      expect(material!.authNeeded).toHaveLength(1);
+      const notice = material!.authNeeded[0]!;
+      expect(notice).toMatchObject({
+        reason: "refresh_failed",
+        providerDomain: "aws.amazon.com",
+        resource: ROLE_ARN,
+      });
+      expect(notice.message).toContain("(AccessDenied)");
+      expect(notice.message).toContain("arn:aws:sts::<account>:assumed-role/opengeni-worker");
+      // The deployment's account id stays out of notices; the role's own may show.
+      expect(notice.message).not.toContain("999988887777");
+      expect(notice.message).toContain(ROLE_ARN);
+      expect(notice.message).toContain(`sts:ExternalId = "${EXTERNAL_ID}"`);
+      // Renewal with no keys to keep still delivers the host's credentials.
+      const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(renewal!.environment).toEqual({ CLOUD_TOKEN: "host" });
+      expect(renewal!.authNeeded[0]!.message).toContain("(AccessDenied)");
+    } finally {
+      deny = false;
+    }
+  });
+
+  test("a refused renewal keeps valid keys, renews the rest and backs off", async () => {
+    await configure();
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
+    const first = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    const keys = first!.environment.AWS_SESSION_TOKEN;
+    deny = true;
+    try {
+      const delays: number[] = [];
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+        expect(renewal!.environment).toMatchObject({
+          CLOUD_TOKEN: "host",
+          AWS_SESSION_TOKEN: keys,
+        });
+        expect(renewal!.authNeeded).toEqual([]);
+        delays.push(renewal!.expiresAt!.getTime() - Date.now() - 5 * 60_000);
+      }
+      // 5 s, 10 s, 20 s: never a hot loop against STS.
+      expect(delays[0]!).toBeGreaterThan(4_000);
+      expect(delays[1]!).toBeGreaterThan(delays[0]! * 1.8);
+      expect(delays[2]!).toBeGreaterThan(delays[1]! * 1.8);
+    } finally {
+      deny = false;
+    }
+    const recovered = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+    expect(recovered!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
+    expect(recovered!.environment.AWS_SESSION_TOKEN).not.toBe(keys);
+  });
+
+  test("disabling or removing the role withdraws the keys at the next renewal", async () => {
+    await configure();
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
+    const first = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    expect(first!.environment.AWS_SESSION_TOKEN).toBeDefined();
+    await configure({ enabled: false });
+    const renewed = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+    expect(renewed!.environment).toEqual({ CLOUD_TOKEN: "host" });
+    await deleteWorkspaceAwsRole(client.db, scope);
+    const removed = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+    expect(removed!.environment).toEqual({ CLOUD_TOKEN: "host" });
+  });
+
+  test("a role without a region uses the worker's region, or says to set one", async () => {
+    await configure();
+    // A database error reading the role is a notice, never a failed turn.
+    let reads = 0;
+    const flaky = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      getRole: async (db, target) => {
+        reads += 1;
+        if (reads > 1) throw new Error("connection reset");
+        const { getWorkspaceAwsRole } = await import("@opengeni/db");
+        return await getWorkspaceAwsRole(db, target);
+      },
+    });
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "provision",
+      forceRefresh: false,
+    } as unknown as Parameters<NonNullable<typeof flaky>>[0];
+    const failed = await flaky!(request);
+    expect(failed.status).toBe("auth_needed");
+    const saved = {
+      AWS_REGION: process.env.AWS_REGION,
+      AWS_DEFAULT_REGION: process.env.AWS_DEFAULT_REGION,
+    };
+    try {
+      delete process.env.AWS_REGION;
+      delete process.env.AWS_DEFAULT_REGION;
+      await configure({ region: null });
+      const resolver = await bind();
+      const missing = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      expect(missing!.environment).toEqual({});
+      expect(missing!.authNeeded[0]!.message).toContain("no AWS region is set");
+      // A worker region that is not a region name never becomes a hostname.
+      process.env.AWS_REGION = "x@attacker.example/";
+      const requestsBefore = stsRequests.length;
+      const invalid = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      expect(invalid!.authNeeded[0]!.message).toContain("is not an AWS region name");
+      expect(stsRequests).toHaveLength(requestsBefore);
+      process.env.AWS_REGION = "eu-west-1";
+      const material = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      expect(material!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
+      // The sandbox keeps its own region choice when the role names none.
+      expect(material!.environment.AWS_REGION).toBeUndefined();
+      expect(stsRequests.at(-1)!.authorization).toContain("/eu-west-1/sts/aws4_request");
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  test("the renewal loop replaces the keys a command sees before they expire", async () => {
+    if (process.platform !== "linux") return;
+    await configure();
+    const resolver = await bind();
+    const box = await (
+      createSandboxClientForBackend(
+        "local",
+        testSettings({ sandboxBackend: "local" }),
+      ) as unknown as {
+        create: (manifest?: unknown) => Promise<{
+          exec: (args: { cmd: string }) => Promise<{ stdout: string }>;
+          close: () => Promise<void>;
+        }>;
+      }
+    ).create({});
+    try {
+      const attemptId = crypto.randomUUID();
+      const write = (material: Awaited<ReturnType<NonNullable<typeof resolver>["resolve"]>>) =>
+        materializeRunCredentials(box as never, material!, {
+          sessionId: session.id,
+          attemptId,
+          executionGeneration: 1,
+        });
+      const initial = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+      await write(initial);
+      const command = withRunCredentialsSession(box, session.id);
+      const read = async () =>
+        (await command.exec({ cmd: `printf '%s %s' "$AWS_ACCESS_KEY_ID" "$AWS_REGION"` })).stdout;
+      expect(await read()).toBe(`${initial!.environment.AWS_ACCESS_KEY_ID} eu-north-1`);
+
+      const timers: { callback: () => void; delayMs: number }[] = [];
+      const loop = startRunCredentialRenewalLoop({
+        initialExpiresAt: initial!.expiresAt,
+        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: false }),
+        write,
+        schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
+        clearSchedule: () => undefined,
+      });
+      // 15-minute keys renew five minutes before they expire.
+      expect(timers[0]!.delayMs).toBeGreaterThan(500_000);
+      expect(timers[0]!.delayMs).toBeLessThanOrEqual(600_000);
+      await loop.refreshNow();
+      expect(await read()).toBe(`ASIAROLE${issued} eu-north-1`);
+      expect(`ASIAROLE${issued}`).not.toBe(initial!.environment.AWS_ACCESS_KEY_ID);
+      await loop.stop();
+    } finally {
+      await box.close().catch(() => undefined);
+    }
+  });
+});
+
+describe("AWS role failure messages", () => {
+  const row = { roleArn: ROLE_ARN, externalId: EXTERNAL_ID };
+  test("say what to fix for a missing worker identity", async () => {
+    const { AwsStsError } = await import("@opengeni/runtime");
+    const message = awsRoleFailureMessage(
+      row,
+      "eu-north-1",
+      new AwsStsError(
+        "x",
+        "identity",
+        {},
+        { cause: Object.assign(new Error("n"), { name: "CredentialsProviderError" }) },
+      ),
+    );
+    expect(message).toContain("no AWS identity to sign with (CredentialsProviderError)");
+    expect(message).toContain("EC2 instance profile");
+  });
+});
+
+describe("mergeRunCredentialMaterial", () => {
+  test("the overlay wins a shared name, including one the base set as a file", () => {
+    const merged = mergeRunCredentialMaterial(
+      {
+        environment: { A: "base", KEEP: "1" },
+        files: [{ path: "x", content: "y", mode: "0600" }],
+        fileEnvironment: { B: "x" },
+        expiresAt: new Date(2_000),
+        authNeeded: [{ reason: "expired" }],
+      },
+      {
+        environment: { A: "overlay", B: "overlay" },
+        files: [],
+        fileEnvironment: {},
+        expiresAt: new Date(1_000),
+        authNeeded: [],
+      },
+    );
+    expect(merged).toEqual({
+      environment: { A: "overlay", KEEP: "1", B: "overlay" },
+      files: [{ path: "x", content: "y", mode: "0600" }],
+      fileEnvironment: {},
+      expiresAt: new Date(1_000),
+      authNeeded: [{ reason: "expired" }],
+    });
+  });
+});

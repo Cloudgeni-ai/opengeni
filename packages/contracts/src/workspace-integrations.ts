@@ -483,6 +483,64 @@ export type GetWorkspaceCredentialProviderResponse = z.infer<
   typeof GetWorkspaceCredentialProviderResponse
 >;
 
+/**
+ * The IAM role a workspace's agent commands assume. Opengeni generates
+ * `externalId` when the role is first saved; put it in the role's trust policy.
+ */
+export const WorkspaceAwsRole = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      workspaceId: primitives.uuid,
+      roleArn: primitives.string,
+      externalId: primitives.string,
+      region: primitives.string.nullable(),
+      durationSeconds: z.number().int().nullable(),
+      enabled: primitives.boolean,
+      createdAt: primitives.string,
+      updatedAt: primitives.string,
+    })
+    .strict(),
+);
+export type WorkspaceAwsRole = z.infer<typeof WorkspaceAwsRole>;
+
+export const PutWorkspaceAwsRoleRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      roleArn: primitives.string
+        .trim()
+        .max(2048)
+        .regex(/^arn:aws(?:-cn|-us-gov)?:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/u, {
+          message: "Use an IAM role ARN, like arn:aws:iam::123456789012:role/opengeni-agent",
+        }),
+      /** AWS_REGION for agent commands and the regional STS endpoint. */
+      region: primitives.string
+        .trim()
+        .regex(/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/u, {
+          message: "Use an AWS region name, like eu-north-1",
+        })
+        .nullable()
+        .optional(),
+      /** Credential lifetime; must not exceed the role's maximum session duration. */
+      durationSeconds: z.number().int().min(900).max(43200).nullable().optional(),
+      enabled: primitives.optionalBoolean,
+    })
+    .strict(),
+);
+export type PutWorkspaceAwsRoleRequest = z.input<typeof PutWorkspaceAwsRoleRequest>;
+
+/** `enabled` on the deployment: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED. */
+export const GetWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({ awsRole: WorkspaceAwsRole.nullable(), deploymentEnabled: primitives.boolean })
+    .strict(),
+);
+export type GetWorkspaceAwsRoleResponse = z.infer<typeof GetWorkspaceAwsRoleResponse>;
+
+export const PutWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ awsRole: WorkspaceAwsRole }).strict(),
+);
+export type PutWorkspaceAwsRoleResponse = z.infer<typeof PutWorkspaceAwsRoleResponse>;
+
 export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
   WorkspaceCredentialProvider.omit({
     workspaceId: true,

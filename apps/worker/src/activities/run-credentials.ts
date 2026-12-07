@@ -14,6 +14,7 @@ import {
   selectedSessionRemoteMcpTargets,
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
+import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
 import { workspaceCredentialProviderResolver } from "./workspace-credential-provider";
 
 export type RunCredentialResolutionContext = {
@@ -137,7 +138,16 @@ export async function bindRunCredentialResolver(
     (input.effectiveSandboxBackend === "none"
       ? undefined
       : input.connectionCredentials?.runCredentials);
-  if (!resolver) return null;
+  // The workspace's AWS role adds to whichever provider applies; it never
+  // replaces it.
+  const awsRoleResolver =
+    input.settings && input.effectiveSandboxBackend !== "none"
+      ? await workspaceAwsRoleResolver(input.db, input.settings, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+        })
+      : null;
+  if (!resolver && !awsRoleResolver) return null;
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {
     throw new Error(`cannot resolve run credentials for missing session ${input.session.id}`);
@@ -164,8 +174,51 @@ export async function bindRunCredentialResolver(
   );
   return {
     resolve: async ({ purpose, forceRefresh }) => {
-      const resolution = await resolver({ ...frozenRequest, purpose, forceRefresh });
-      return normalizeRunCredentialsResolution(resolution, scope);
+      const request = { ...frozenRequest, purpose, forceRefresh };
+      const [provided, awsRole] = await Promise.all([
+        resolver
+          ? resolver(request).then((resolution) =>
+              normalizeRunCredentialsResolution(resolution, scope),
+            )
+          : null,
+        awsRoleResolver
+          ? awsRoleResolver(request).then((resolution) =>
+              normalizeRunCredentialsResolution(resolution, scope),
+            )
+          : null,
+      ]);
+      return mergeRunCredentialMaterial(provided, awsRole);
     },
+  };
+}
+
+/**
+ * One generation from two independent sources. `overlay` wins for a variable
+ * both set; the earliest expiry drives renewal; notices from both are kept.
+ */
+export function mergeRunCredentialMaterial(
+  base: NormalizedRunCredentialMaterial | null,
+  overlay: NormalizedRunCredentialMaterial | null,
+): NormalizedRunCredentialMaterial | null {
+  if (!base || !overlay) return base ?? overlay;
+  const overlayNames = new Set([
+    ...Object.keys(overlay.environment),
+    ...Object.keys(overlay.fileEnvironment),
+  ]);
+  const keep = (entries: Record<string, string>) =>
+    Object.fromEntries(Object.entries(entries).filter(([name]) => !overlayNames.has(name)));
+  const expiries = [base.expiresAt, overlay.expiresAt].filter(
+    (expiry): expiry is Date => expiry !== null,
+  );
+  const mcp = [...(base.mcp ?? []), ...(overlay.mcp ?? [])];
+  return {
+    environment: { ...keep(base.environment), ...overlay.environment },
+    files: [...base.files, ...overlay.files],
+    fileEnvironment: { ...keep(base.fileEnvironment), ...overlay.fileEnvironment },
+    expiresAt: expiries.length
+      ? new Date(Math.min(...expiries.map((expiry) => expiry.getTime())))
+      : null,
+    authNeeded: [...base.authNeeded, ...overlay.authNeeded],
+    ...(mcp.length ? { mcp } : {}),
   };
 }

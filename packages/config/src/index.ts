@@ -2083,6 +2083,12 @@ const SettingsSchema = z.object({
   // z.coerce.boolean(), which coerces "false" -> true). Flipped per-environment via
   // the deploy-staging IaC secret/configmap pattern.
   sandboxSelfhostedEnabled: EnvBoolean.default(false),
+  // Workspace AWS role run credentials (docs/credentials.md#aws-iam-roles):
+  // the worker assumes a workspace admin's configured IAM role with its own
+  // AWS identity and gives agent commands short-lived credentials. Off unless
+  // the operator opts in, because the worker's identity then signs AssumeRole
+  // for any role an admin names.
+  awsRoleCredentialsEnabled: EnvBoolean.default(false),
   // In-chat app actions (admin_action_call without full access): a change
   // waits for the person's confirmation in the chat, but only when they sent
   // the message signed in to this app itself (its managed or local sign-in).
@@ -7078,6 +7084,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     sandboxLazyProvisionEnabled: optional("OPENGENI_SANDBOX_LAZY_PROVISION"),
     sandboxSelfhostedEnabled: optional("OPENGENI_SANDBOX_SELFHOSTED_ENABLED"),
+    awsRoleCredentialsEnabled: optional("OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED"),
     delegatedSignInAppActionChangesEnabled: optional(
       "OPENGENI_DELEGATED_SIGN_IN_APP_ACTION_CHANGES",
     ),
