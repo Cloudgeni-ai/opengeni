@@ -20,6 +20,15 @@ resource "google_compute_address" "stack" {
   region = var.region
 }
 
+# The stack's fixed private address (the hosts' control URL), reserved.
+resource "google_compute_address" "stack_internal" {
+  name         = "${var.name_prefix}-stack-internal"
+  region       = var.region
+  address_type = "INTERNAL"
+  subnetwork   = google_compute_subnetwork.main.id
+  address      = local.stack_ip
+}
+
 # Let's Encrypt's HTTP challenge; Caddy redirects everything else to HTTPS.
 resource "google_compute_firewall" "stack_acme" {
   name          = "${var.name_prefix}-stack-acme"
@@ -197,6 +206,12 @@ resource "google_compute_instance" "stack" {
     }
   }
 
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
   dynamic "attached_disk" {
     for_each = google_compute_disk.vm_host_state
     content {
@@ -207,7 +222,7 @@ resource "google_compute_instance" "stack" {
 
   network_interface {
     subnetwork = google_compute_subnetwork.main.id
-    network_ip = local.stack_ip
+    network_ip = google_compute_address.stack_internal.address
     access_config {
       nat_ip = google_compute_address.stack.address
     }

@@ -15,13 +15,8 @@
 # only that host can read, filled by the stack; no private key passes
 # through Terraform state.
 
-data "google_compute_zones" "available" {
-  region = var.region
-  status = "UP"
-}
-
 locals {
-  zone       = var.zone != "" ? var.zone : sort(data.google_compute_zones.available.names)[0]
+  zone       = var.zone
   fixed      = { project = var.project, region = var.region, zone = local.zone, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes }
   bootstrap  = "${path.module}/../../bootstrap"
   subnet     = cidrsubnet(var.vpc_cidr, 8, 0)
@@ -53,7 +48,9 @@ locals {
       sync     = file("${local.bootstrap}/sync.sh")
   }) }
   metadata = { for name, data in local.user_data : name => merge(
-    { user-data = data, enable-guest-attributes = "TRUE" },
+    # Shell access through OS Login (IAP), or the operator's key when one
+    # is given; never the project's SSH keys.
+    { user-data = data, enable-guest-attributes = "TRUE", block-project-ssh-keys = "TRUE", enable-oslogin = var.ssh_public_key == "" ? "TRUE" : "FALSE" },
     var.ssh_public_key == "" ? {} : { ssh-keys = "ubuntu:${var.ssh_public_key}" },
   ) }
   # A host's settings (templates/sandbox-host.env.tftpl): the agent link is
@@ -271,6 +268,12 @@ resource "google_compute_instance" "host" {
     enable_nested_virtualization = true
   }
 
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
   boot_disk {
     initialize_params {
       image = var.image
@@ -309,5 +312,6 @@ resource "google_compute_instance" "host" {
     ignore_changes = [boot_disk[0].initialize_params[0].image, metadata["user-data"], metadata["ssh-keys"]]
   }
 
-  depends_on = [google_storage_bucket_object.bundle, google_storage_bucket_object.host_env, google_storage_bucket_object.sandbox_host_script, google_storage_bucket_object.runner, google_storage_bucket_iam_member.reads, google_secret_manager_secret_iam_member.host]
+  # After the stack's internal address is reserved, so no host takes it.
+  depends_on = [google_compute_address.stack_internal, google_storage_bucket_object.bundle, google_storage_bucket_object.host_env, google_storage_bucket_object.sandbox_host_script, google_storage_bucket_object.runner, google_storage_bucket_iam_member.reads, google_secret_manager_secret_iam_member.host]
 }

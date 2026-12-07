@@ -1,5 +1,5 @@
 variable "project" {
-  description = "Google Cloud project to deploy into. It needs the Compute Engine and Secret Manager APIs enabled."
+  description = "Google Cloud project to deploy into. It needs the Compute Engine, Cloud Storage, Secret Manager and IAM APIs enabled."
   type        = string
 }
 
@@ -20,9 +20,13 @@ variable "region" {
 }
 
 variable "zone" {
-  description = "Zone of every machine. Empty: the region's first zone. It must offer the host machine type (an Intel series with nested virtualization, such as N2 or C3)."
+  description = "Zone of every machine, in region (for example europe-west4-a). It must offer the machine types (an Intel series with nested virtualization, such as N2 or C3)."
   type        = string
-  default     = ""
+
+  validation {
+    condition     = startswith(var.zone, "${var.region}-")
+    error_message = "zone must be a zone of region, for example ${var.region}-a."
+  }
 }
 
 variable "labels" {

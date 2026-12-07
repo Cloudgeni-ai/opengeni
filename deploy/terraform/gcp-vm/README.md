@@ -23,7 +23,8 @@ resources around them.
 ## What you need
 
 - A project with the Compute Engine, Cloud Storage, Secret Manager and IAM
-  APIs enabled, and permission to create those resources there.
+  APIs enabled, and permission to create those resources there. For
+  `shell_commands`, also the Identity-Aware Proxy API.
 - Nested virtualization allowed: the organization policy
   `constraints/compute.disableNestedVirtualization` must not be enforced on
   the project, and the machine type must support it (an Intel series such
@@ -33,8 +34,8 @@ resources around them.
   from the compute release workflow) and its SHA-256.
 - A commit of this repository and the matching image tags (see
   `terraform.tfvars.example`).
-- A model: an OpenAI-compatible endpoint (`model`), or none, and connect
-  one in Settings after install.
+- A model: an OpenAI-compatible endpoint (`TF_VAR_model`), or none, and
+  connect one in Settings after install.
 
 Sizes we measured, with the default 2 vCPU / 4 GiB sandbox:
 
@@ -44,23 +45,24 @@ Sizes we measured, with the default 2 vCPU / 4 GiB sandbox:
 | One VM | `n2-standard-8` | 3 |
 | Separate host | `n2-standard-2` | 1 |
 
-Sleeping sandboxes take no memory. On one VM, Opengeni itself uses about
-3 GiB and under 1 vCPU when idle.
+Sleeping sandboxes take no memory. On one VM, Opengeni itself used 2.7 GiB
+and 0.22 vCPU when idle.
 
 ## Steps
 
 ```bash
 cp terraform.tfvars.example terraform.tfvars   # fill it in
+export TF_VAR_model='{base_url="https://ai-gateway.vercel.sh/v1", name="<model id>", api_key="<key>"}'   # optional
 gcloud auth application-default login          # or GOOGLE_APPLICATION_CREDENTIALS
 terraform init
 terraform apply
-terraform output url                           # answers about 3 minutes later
+terraform output url                           # answers about 4 minutes later
 eval "$(terraform output -raw access_key_command)"   # the access key
 ```
 
-The first chat can start about 4 minutes after the URL answers, once the
-first host has built the sandbox image. Until then, chats fail with "no
-such image".
+A host builds the sandbox image when a chat first asks for it, which takes
+a few minutes. If a chat right after install fails with "no such image:
+opengeni", ask again about 4 minutes later.
 
 The web app asks for the access key once. API clients send it as
 `x-opengeni-access-key`. Each machine's sync logs to
@@ -69,8 +71,10 @@ The web app asks for the access key once. API clients send it as
 `/var/log/compute-host-init.log`. `/var/log/opengeni-init.times` has the
 timestamps. `terraform destroy` removes everything, including the bucket and
 the secrets. `terraform output shell_commands` gives a shell on each machine
-through IAP (firewall-allowed from Google's IAP range only). SSH from
-`allowed_cidrs` is opened only when you set `ssh_public_key`.
+through IAP and OS Login (firewall-allowed from Google's IAP range only; you
+need `roles/iap.tunnelResourceAccessor` and `roles/compute.osAdminLogin`).
+The project's SSH keys are never accepted. SSH from `allowed_cidrs` is
+opened only when you set `ssh_public_key`, which then replaces OS Login.
 
 ## Changing settings
 
@@ -110,8 +114,9 @@ archives under `fleet/` in the bucket. The stack can read and write the
 hosts' certificate secrets and the access key. No service account keys are
 created. On a machine that runs sandboxes, the host agent drops guest
 traffic to the metadata server (IPv4 and IPv6), so no sandbox can use a
-machine's service account. Guest attributes are on, so each host can prove
-its boot to compute-control.
+machine's service account. Machines boot with Shielded VM (secure boot,
+vTPM, integrity monitoring). Guest attributes are on: the host agent
+records each boot there.
 
 Models on Vertex AI through the stack's service account are not supported
 yet: Opengeni has no Google credential source for model providers. Use an

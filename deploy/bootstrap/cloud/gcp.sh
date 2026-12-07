@@ -6,14 +6,18 @@
 # account through the metadata server; no CLI is needed. Every adapter
 # defines the same functions; see ../README.md.
 
+# Every call has bounded time and retries transient failures (a hung call
+# would hold the sync lock).
+curl_opts=(-sS --connect-timeout 10 --max-time 300 --retry 3 --retry-connrefused)
+
 # imds PATH [--token]: the metadata server; with --token, a bearer token for
 # the machine's service account instead.
 imds() {
   if [ "${2:-}" = --token ]; then
-    curl -fsS -H 'Metadata-Flavor: Google' \
+    curl "${curl_opts[@]}" -f -H 'Metadata-Flavor: Google' \
       http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token
   else
-    curl -fsS -H 'Metadata-Flavor: Google' "http://169.254.169.254/computeMetadata/v1/$1"
+    curl "${curl_opts[@]}" -f -H 'Metadata-Flavor: Google' "http://169.254.169.254/computeMetadata/v1/$1"
   fi
 }
 
@@ -29,23 +33,26 @@ cloud_tools() {
 
 # blob_get KEY FILE: one object of the deployment bucket.
 blob_get() {
-  curl -fsS -o "$2" -H "Authorization: Bearer $(imds - --token)" \
+  curl "${curl_opts[@]}" -f -o "$2" -H "Authorization: Bearer $(imds - --token)" \
     "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$(jq -rn --arg k "$1" '$k|@uri')?alt=media"
 }
 
 # secret_get NAME: print a hand-off secret (the access key, the model key, a
 # host's first certificate); nothing while it has no version yet, and fail
 # on any other error, a missing secret included (Secret Manager answers 404
-# for both, so the secret itself is looked up). secret_put NAME FILE: add a
-# new version and destroy the ones before it (each kept version is billed; a
-# host's certificate is issued again every few days).
+# for both, so its versions are listed: that needs no more than the
+# secretVersionManager role the stack holds; a host, which may only access
+# its certificate, fails instead of printing nothing and waits for it the
+# same way). secret_put NAME FILE: add a new version and destroy the ones
+# before it (each kept version is billed; a host's certificate is issued
+# again every few days).
 secret_get() {
   local auth out data api=https://secretmanager.googleapis.com/v1
   auth="Authorization: Bearer $(imds - --token)" || return 1
-  out=$(curl -sS -w '\n%{http_code}' -H "$auth" "$api/$1/versions/latest:access") || return 1
+  out=$(curl "${curl_opts[@]}" -w '\n%{http_code}' -H "$auth" "$api/$1/versions/latest:access") || return 1
   case ${out##*$'\n'} in
     200) data=$(jq -er .payload.data <<<"${out%$'\n'*}") && base64 -d <<<"$data" ;;
-    404) curl -fsS -o /dev/null -H "$auth" "$api/$1" ;;
+    404) curl "${curl_opts[@]}" -f -o /dev/null -H "$auth" "$api/$1/versions?pageSize=1" ;;
     *) printf '%s\n' "${out%$'\n'*}" >&2; return 1 ;;
   esac
 }
@@ -53,9 +60,9 @@ secret_put() {
   local auth new old api=https://secretmanager.googleapis.com/v1
   auth="Authorization: Bearer $(imds - --token)"
   new=$(jq -n --rawfile v "$2" '{payload: {data: ($v | @base64)}}' |
-    curl -fsS -X POST -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$api/$1:addVersion" | jq -er .name)
-  for old in $(curl -fsS -H "$auth" "$api/$1/versions?filter=state:ENABLED" | jq -r '.versions[]?.name'); do
-    [ "$old" = "$new" ] || curl -fsS -o /dev/null -X POST -H "$auth" "$api/$old:destroy"
+    curl "${curl_opts[@]}" -f -X POST -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$api/$1:addVersion" | jq -er .name)
+  for old in $(curl "${curl_opts[@]}" -f -H "$auth" "$api/$1/versions?filter=state:ENABLED" | jq -r '.versions[]?.name'); do
+    [ "$old" = "$new" ] || curl "${curl_opts[@]}" -f -o /dev/null -X POST -H "$auth" -d '' "$api/$old:destroy"
   done
 }
 

@@ -1,6 +1,7 @@
 project       = "my-project"
 name_prefix   = "opengeni"
 region        = "europe-west4"
+zone          = "europe-west4-a"
 allowed_cidrs = ["203.0.113.10/32"] # your office or VPN
 
 host_bundle = {
@@ -23,9 +24,5 @@ images = {
 # opengeni_vm_runs_sandboxes = true
 # stack_instance_type        = "n2-standard-8" # 3 awake sandboxes; n2-standard-4 holds 1
 
-# Optional: an OpenAI-compatible model at install.
-# model = {
-#   base_url = "https://openrouter.ai/api/v1"
-#   name     = "<model id>"
-#   api_key  = "<key>"
-# }
+# An OpenAI-compatible model at install: pass it as TF_VAR_model (README,
+# Steps), never in this file.

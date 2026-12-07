@@ -50,7 +50,8 @@ them. Run hosts as separate machines.
      one (the chart only), otherwise `terraform/<cloud>`.
 3. **How many people and agents at once?** Small (a team, a few agents
    awake at a time): one machine (`opengeni_vm_runs_sandboxes = true`,
-   `host_count = 0`, an 8 vCPU / 32 GiB nested-virt type). Larger: the
+   `host_count = 0`, an 8 vCPU / 32 GiB nested-virt type, which holds about
+   3 awake sandboxes beside Opengeni). Larger: the
    Opengeni VM plus separate hosts; each 8 vCPU / 32 GiB host holds about
    6 awake and 30 sleeping sandboxes. Add hosts with `host_count`.
 4. **Existing Postgres or object storage?** The `vm` platform keeps
@@ -119,7 +120,10 @@ temporary disk) and archives them to the cloud's bucket.
 - **Separate host VMs** (`host_count`): behind the Opengeni VM they reach
   it privately.
 - **For a control plane elsewhere** (EKS, GKE, AKS or the customer's
-  cluster):
+  cluster): on GCP, use `terraform/gcp-compute`, whose hosts join with
+  instance identity tokens (no certificate step) and which compute-control
+  grows and shrinks; [terraform/gcp/README.md](terraform/gcp/README.md)
+  gives the steps and the chart values. Elsewhere:
 
 1. Expose compute-control's hosts port over TCP pass-through
    (`computeControl.hostsService`, for example a network load balancer).
@@ -129,11 +133,6 @@ temporary disk) and archives them to the cloud's bucket.
    archive policy for compute-control's workload identity.
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
-
-On GCP, use `terraform/gcp-compute` instead: its hosts join with instance
-identity tokens (no certificate step), and compute-control grows and
-shrinks the group. [terraform/gcp/README.md](terraform/gcp/README.md)
-gives the steps and the chart values.
 
 On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
 through Docker's forward chain at every boot. Without a Terraform root,
@@ -153,6 +152,9 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
 
 - An agent turn runs a command in a sandbox, for example "run `uname -a`
   and tell me the kernel": the answer names a Firecracker guest kernel.
+  A host builds the sandbox image when a chat first asks for it: if a
+  chat right after install fails with "no such image: opengeni", ask
+  again about 4 minutes later.
 - With the chart's self-host profile, `helm test` runs the smoke checks
   (`docs/self-hosting.md#check-that-it-works`).
 

@@ -147,9 +147,10 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
          networking.gke.io/load-balancer-ip-addresses: <address name>
    ```
 
-Hosts register within about two minutes of boot. The first chat can start
-once a host has built the sandbox image, a few minutes after the first host
-is live. Then:
+Hosts register within about two minutes of boot. A host builds the sandbox
+image when a chat first asks for it, which takes a few minutes; if a chat
+right after install fails with "no such image: opengeni", ask again about
+4 minutes later. Then:
 
 - **Isolation.** A sandbox reaches the internet and Opengeni's public
   ingress, and nothing else: not the metadata server, the nodes or hosts
@@ -170,11 +171,9 @@ is live. Then:
   drained; run two of each with a PodDisruptionBudget (the production
   sizing) to keep serving.
 
-Hosts inside the cluster as a nested-virtualization node pool also work,
-but aren't packaged: kubelet doesn't see the sandboxes, so cluster
-autoscaling and node upgrades remove a node without draining its
-sandboxes (each stays `lost` until declared gone), and an install
-DaemonSet must restart kubelet after reserving huge pages. Sandboxes there
-also can't reach the ingress's load balancer address: the node sends it to
-pod addresses, which sandboxes may not reach, so the relay and file
-transfers fail. Use separate hosts.
+Hosts inside the cluster, as a nested-virtualization node pool, are not
+supported. Sandboxes there can't reach the ingress's load balancer address:
+the node sends it to pod addresses, which sandboxes may not reach, so the
+relay and file transfers fail. Kubelet also doesn't see the sandboxes, so
+autoscaling and node upgrades remove a node without moving them (each stays
+`lost` until declared gone). Use separate hosts.

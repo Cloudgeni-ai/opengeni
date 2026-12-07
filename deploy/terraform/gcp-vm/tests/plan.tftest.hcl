@@ -1,9 +1,6 @@
 # Checks with a mocked provider: no Google Cloud project needed.
 #   terraform test
 mock_provider "google" {
-  mock_data "google_compute_zones" {
-    defaults = { names = ["europe-west4-b", "europe-west4-a"] }
-  }
   mock_resource "google_compute_address" {
     defaults = { address = "198.51.100.7" }
   }
@@ -15,6 +12,7 @@ mock_provider "google" {
 variables {
   project       = "my-project"
   region        = "europe-west4"
+  zone          = "europe-west4-a"
   allowed_cidrs = ["203.0.113.10/32"]
   host_count    = 2
   host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
@@ -45,7 +43,7 @@ run "hosts_get_nested_virtualization_and_their_own_identity" {
   }
   assert {
     condition     = alltrue([for h in google_compute_instance.host : h.metadata["enable-guest-attributes"] == "TRUE" && h.zone == "europe-west4-a"])
-    error_message = "hosts record their boots in guest attributes, in the region's first zone"
+    error_message = "hosts record their boots in guest attributes, in the chosen zone"
   }
 }
 
@@ -159,6 +157,14 @@ run "a_shell_without_a_public_ssh_port" {
     condition     = google_compute_firewall.ssh.source_ranges == toset(["35.235.240.0/20"]) && strcontains(output.shell_commands["stack"], "--tunnel-through-iap") && length(output.shell_commands) == 3
     error_message = "without a key SSH is open only to Identity-Aware Proxy, and every machine has a shell command"
   }
+  assert {
+    condition     = alltrue([for i in concat([google_compute_instance.stack], google_compute_instance.host) : i.metadata["enable-oslogin"] == "TRUE" && i.metadata["block-project-ssh-keys"] == "TRUE" && i.shielded_instance_config[0].enable_secure_boot && i.shielded_instance_config[0].enable_vtpm])
+    error_message = "every machine boots with Shielded VM and takes shells through OS Login, never the project's SSH keys"
+  }
+  assert {
+    condition     = google_compute_address.stack_internal.address_type == "INTERNAL" && google_compute_address.stack_internal.address == "10.80.0.10" && google_compute_instance.stack.network_interface[0].network_ip == google_compute_address.stack_internal.address
+    error_message = "the stack's private address (the hosts' control URL) is reserved"
+  }
 }
 
 run "an_ssh_key_opens_ssh_to_allowed_cidrs" {
@@ -173,6 +179,10 @@ run "an_ssh_key_opens_ssh_to_allowed_cidrs" {
     condition     = contains(google_compute_firewall.ssh.source_ranges, "203.0.113.10/32") && google_compute_instance.stack.metadata["ssh-keys"] == "ubuntu:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForTestsOnly operator"
     error_message = "the key is installed for ubuntu and SSH opens to allowed_cidrs"
   }
+  assert {
+    condition     = google_compute_instance.stack.metadata["enable-oslogin"] == "FALSE" && google_compute_instance.stack.metadata["block-project-ssh-keys"] == "TRUE"
+    error_message = "the operator's key replaces OS Login; the project's keys stay blocked"
+  }
 }
 
 run "refuses_a_new_zone_after_the_first_apply" {
@@ -183,6 +193,16 @@ run "refuses_a_new_zone_after_the_first_apply" {
   }
 
   expect_failures = [terraform_data.fixed]
+}
+
+run "refuses_a_zone_outside_the_region" {
+  command = plan
+
+  variables {
+    zone = "us-central1-a"
+  }
+
+  expect_failures = [var.zone]
 }
 
 run "refuses_a_new_name_prefix_after_the_first_apply" {
