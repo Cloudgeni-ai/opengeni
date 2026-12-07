@@ -234,7 +234,10 @@ import {
 } from "./http/request-body";
 import { invalidPathIdentifierHttpError } from "./http/path-identifier";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
-import { resignRetiredManagedAuthCookies } from "./auth/managed-auth-secret-rotation";
+import {
+  managedAuthCookieNames,
+  resignRetiredManagedAuthCookies,
+} from "./auth/managed-auth-secret-rotation";
 import { HTTP_REQUEST_CHILD_SPAN_LIMIT, requestSpanTraceParent } from "./http/request-trace";
 import { unmatchedRoute } from "./http/unmatched-route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -1029,11 +1032,15 @@ export function createAppComposition(
   const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
     resolveBetterAuthVerificationSecrets(deps.settings);
   if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
+    const cookieNames = managedAuth.$context.then((context) =>
+      managedAuthCookieNames(context.authCookies),
+    );
     app.use("*", async (c, next) => {
       resignRetiredManagedAuthCookies(
         c.req.raw.headers,
         currentManagedAuthSecret,
         retiredManagedAuthSecrets,
+        await cookieNames,
       );
       await next();
     });

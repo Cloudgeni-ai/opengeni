@@ -35,18 +35,42 @@ export function managedAuthSecretVersion(value: string): number {
 }
 
 /**
- * Re-sign, in place, every request cookie whose signature verifies under a
- * retired Better Auth secret but not the current one, so session and
- * remember-me cookies issued before a rotation keep working on every path that
- * reads them (Better Auth itself, session sets, legacy sessions). A cookie that
- * verifies under no secret is left untouched and fails as before. The format
- * is Better Auth's (better-call): `encodeURIComponent(value + "." +
- * base64(HMAC-SHA256(secret, value)))`.
+ * Better Auth's session and remember-me cookie names, without the `__Secure-`
+ * prefix (both forms are accepted).
+ */
+export type ManagedAuthCookieNames = { sessionToken: string; dontRemember: string };
+
+export function managedAuthCookieNames(authCookies: {
+  sessionToken: { name: string };
+  dontRememberToken: { name: string };
+}): ManagedAuthCookieNames {
+  return {
+    sessionToken: withoutSecurePrefix(authCookies.sessionToken.name),
+    dontRemember: withoutSecurePrefix(authCookies.dontRememberToken.name),
+  };
+}
+
+// Better Auth session tokens are generateId(32); its remember-me flag is "true".
+const SESSION_TOKEN_VALUE = /^[A-Za-z0-9]{32}$/;
+
+/**
+ * Re-sign, in place, Better Auth's session and remember-me cookies whose
+ * signature verifies under a retired Better Auth secret but not the current
+ * one, so sign-ins from before a rotation keep working on every path that
+ * reads them (Better Auth itself, session sets, legacy sessions).
+ *
+ * Only those two cookie names, and only the values Better Auth issues for
+ * them (a 32-character alphanumeric session token, or "true"), are re-signed.
+ * Re-signing anything else would let whoever holds the retired secret obtain
+ * current-secret signatures over values of their choosing. Every other cookie
+ * is left exactly as sent. The format is Better Auth's (better-call):
+ * `encodeURIComponent(value + "." + base64(HMAC-SHA256(secret, value)))`.
  */
 export function resignRetiredManagedAuthCookies(
   headers: Headers,
   current: string,
   retired: readonly string[],
+  names: ManagedAuthCookieNames,
 ): void {
   if (retired.length === 0) return;
   const header = headers.get("cookie");
@@ -55,7 +79,20 @@ export function resignRetiredManagedAuthCookies(
   const parts = header.split(";").map((part) => {
     const separator = part.indexOf("=");
     if (separator < 0) return part;
-    const resigned = resignedCookieValue(part.slice(separator + 1).trim(), current, retired);
+    const name = withoutSecurePrefix(part.slice(0, separator).trim());
+    const accepts =
+      name === names.sessionToken
+        ? (value: string) => SESSION_TOKEN_VALUE.test(value)
+        : name === names.dontRemember
+          ? (value: string) => value === "true"
+          : null;
+    if (!accepts) return part;
+    const resigned = resignedCookieValue(
+      part.slice(separator + 1).trim(),
+      current,
+      retired,
+      accepts,
+    );
     if (resigned === null) return part;
     changed = true;
     return `${part.slice(0, separator)}=${resigned}`;
@@ -63,10 +100,15 @@ export function resignRetiredManagedAuthCookies(
   if (changed) headers.set("cookie", parts.join(";"));
 }
 
+function withoutSecurePrefix(name: string): string {
+  return name.startsWith("__Secure-") ? name.slice("__Secure-".length) : name;
+}
+
 function resignedCookieValue(
   raw: string,
   current: string,
   retired: readonly string[],
+  accepts: (value: string) => boolean,
 ): string | null {
   let decoded: string;
   try {
@@ -77,6 +119,7 @@ function resignedCookieValue(
   const separator = decoded.lastIndexOf(".");
   if (separator < 1) return null;
   const value = decoded.slice(0, separator);
+  if (!accepts(value)) return null;
   const signature = decoded.slice(separator + 1);
   if (signature.length !== 44 || !signature.endsWith("=")) return null;
   if (sameSignature(signature, cookieSignature(value, current))) return null;

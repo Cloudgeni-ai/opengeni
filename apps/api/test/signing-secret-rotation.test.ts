@@ -9,6 +9,7 @@ import { createHmac } from "node:crypto";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { artifactCatalogCursorCodec } from "../src/artifact-catalog-cursor";
 import {
+  managedAuthCookieNames,
   managedAuthSecretOptions,
   managedAuthSecretVersion,
   resignRetiredManagedAuthCookies,
@@ -114,30 +115,62 @@ describe("re-signing Better Auth cookies", () => {
   // Better Auth's (better-call) signed cookie format.
   const signed = (value: string, secret: string) =>
     encodeURIComponent(`${value}.${createHmac("sha256", secret).update(value).digest("base64")}`);
+  const names = {
+    sessionToken: "better-auth.session_token",
+    dontRemember: "better-auth.dont_remember",
+  };
+  const token = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
 
-  test("a cookie signed under the retired secret is re-signed under the current one", () => {
+  test("session and remember-me cookies signed under the retired secret are re-signed under the current one", () => {
     const headers = new Headers({
-      cookie: `theme=dark; __Secure-better-auth.session_token=${signed("tok3n", RETIRED)}; other=${signed("x", "unrelated-secret")}`,
+      cookie: `theme=dark; __Secure-better-auth.session_token=${signed(token, RETIRED)}; better-auth.dont_remember=${signed("true", RETIRED)}; other=${signed("x", "unrelated-secret")}`,
     });
-    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED]);
+    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED], names);
     expect(headers.get("cookie")).toBe(
-      `theme=dark; __Secure-better-auth.session_token=${signed("tok3n", CURRENT)}; other=${signed("x", "unrelated-secret")}`,
+      `theme=dark; __Secure-better-auth.session_token=${signed(token, CURRENT)}; better-auth.dont_remember=${signed("true", CURRENT)}; other=${signed("x", "unrelated-secret")}`,
     );
   });
 
   test("current, foreign and malformed cookies are left exactly as sent", () => {
     const cookie = [
-      `a=${signed("tok3n", CURRENT)}`,
-      `b=${signed("tok3n", "foreign-secret")}`,
-      "c=%E0%A4%A",
-      "d=no-signature",
-      "e",
+      `better-auth.session_token=${signed(token, CURRENT)}`,
+      `__Secure-better-auth.session_token=${signed(token, "foreign-secret")}`,
+      "better-auth.session_token=%E0%A4%A",
+      "better-auth.session_token=no-signature",
+      "better-auth.session_token",
     ].join("; ");
     const headers = new Headers({ cookie });
-    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED]);
+    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED], names);
     expect(headers.get("cookie")).toBe(cookie);
-    const untouched = new Headers({ cookie: `a=${signed("tok3n", RETIRED)}` });
-    resignRetiredManagedAuthCookies(untouched, CURRENT, []);
-    expect(untouched.get("cookie")).toBe(`a=${signed("tok3n", RETIRED)}`);
+    const untouched = new Headers({
+      cookie: `better-auth.session_token=${signed(token, RETIRED)}`,
+    });
+    resignRetiredManagedAuthCookies(untouched, CURRENT, [], names);
+    expect(untouched.get("cookie")).toBe(`better-auth.session_token=${signed(token, RETIRED)}`);
+  });
+
+  test("the retired secret can't get the current secret's signature on any other value", () => {
+    // A token-shaped value (here a JWT) signed under the retired secret must not
+    // come back signed under the current one, whatever cookie carries it.
+    const forged = "eyJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6InZAZXhhbXBsZS50ZXN0In0";
+    const cookie = [
+      `anything=${signed(forged, RETIRED)}`,
+      `better-auth.session_token=${signed(forged, RETIRED)}`,
+      `__Secure-better-auth.session_token=${signed(`${token}x`, RETIRED)}`,
+      `better-auth.dont_remember=${signed("false", RETIRED)}`,
+      `other=${signed(token, RETIRED)}`,
+    ].join("; ");
+    const headers = new Headers({ cookie });
+    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED], names);
+    expect(headers.get("cookie")).toBe(cookie);
+  });
+
+  test("cookie names come from Better Auth, with or without the __Secure- prefix", () => {
+    expect(
+      managedAuthCookieNames({
+        sessionToken: { name: "__Secure-og.session_token" },
+        dontRememberToken: { name: "og.dont_remember" },
+      }),
+    ).toEqual({ sessionToken: "og.session_token", dontRemember: "og.dont_remember" });
   });
 });
