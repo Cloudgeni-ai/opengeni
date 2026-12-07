@@ -14850,11 +14850,15 @@
         "$.days[]": "object",
         "$.days[].day": "string!",
         "$.days[].nonModelMicros": "integer!",
+        "$.days[].sources": "array?",
+        "$.days[].sources[]": "ref(BillingCreditSourceSpend)",
         "$.days[].spendMicros": "integer!",
         "$.from": "string!",
         "$.hour": "object! null",
         "$.hour.end": "string!",
         "$.hour.nonModelMicros": "integer!",
+        "$.hour.sources": "array?",
+        "$.hour.sources[]": "ref(BillingCreditSourceSpend)",
         "$.hour.spendMicros": "integer!",
         "$.hour.start": "string!",
         "$.to": "string!"
@@ -14897,6 +14901,25 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"cap_reached\\\"\",\"\\\"exhausted\\\"\",\"\\\"low_balance\\\"\",\"\\\"topup_failed\\\"\",\"\\\"topup_success\\\"\",\"\\\"unusual_spend\\\"\"]"
+      }
+    },
+    "BillingCreditSourceSpend": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.source": "ref(BillingCreditSpendSource)!",
+        "$.spendMicros": "integer!",
+        "$.workerMicros": "integer!"
+      }
+    },
+    "BillingCreditSpendSource": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"app\\\"\",\"\\\"interactive\\\"\",\"\\\"other\\\"\",\"\\\"schedule\\\"\"]"
       }
     },
     "BillingPlanBalance": {
@@ -39887,6 +39910,8 @@
       "BillingCreditNotification": "type",
       "BillingCreditNotificationDetails": "type",
       "BillingCreditNotificationKind": "type",
+      "BillingCreditSourceSpend": "type",
+      "BillingCreditSpendSource": "type",
       "BillingEntitlementsResponse": "type",
       "BillingMode": "type",
       "BillingPlanBalance": "type",

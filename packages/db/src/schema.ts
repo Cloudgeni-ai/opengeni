@@ -14108,6 +14108,11 @@ export const creditLedgerEntries = pgTable(
     // count against the monthly plan allowance (plan_period_usage). Null is
     // legacy or non-usage and treated as app.
     usageOrigin: text("usage_origin"),
+    // Root origin of the work a debit paid for (`BillingCreditSpendSource`)
+    // and whether a child session spent it. Stamped by the database on insert
+    // (migration 1877), immutable; null on credits and unclassified rows.
+    spendSource: text("spend_source"),
+    spendWorker: boolean("spend_worker"),
     idempotencyKey: text("idempotency_key").notNull(),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
@@ -14148,6 +14153,13 @@ export const creditLedgerEntries = pgTable(
     accountCreated: index("credit_ledger_entries_account_created_idx").on(
       table.accountId,
       table.createdAt,
+    ),
+    unclassifiedSpend: index("credit_ledger_unclassified_spend_idx")
+      .on(table.accountId, table.workspaceId, table.id)
+      .where(sql`${table.spendSource} is null and ${table.amountMicros} < 0`),
+    spendSourceValid: check(
+      "credit_ledger_spend_source_check",
+      sql`${table.spendSource} is null or ${table.spendSource} in ('interactive', 'schedule', 'app', 'other')`,
     ),
   }),
 );

@@ -8,8 +8,10 @@ import {
   type BillingCreditNotification,
 } from "@opengeni/contracts/billing-credit-notifications";
 import {
+  BILLING_CREDIT_SPEND_SOURCES,
   BillingCreditDailySpend,
   BillingCreditDailySpendQuery,
+  type BillingCreditSourceSpend,
 } from "@opengeni/contracts/billing-credit-spend";
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
@@ -113,6 +115,30 @@ export function unusualCreditSpend(input: {
   );
 }
 
+type SpendRow = { source: string; spend: string; non_model: string; worker: string };
+
+/** Totals of one day or hour, with the share of each source in a fixed order. */
+function spendTotals(rows: SpendRow[]): {
+  spendMicros: number;
+  nonModelMicros: number;
+  sources: BillingCreditSourceSpend[];
+} {
+  const sources = BILLING_CREDIT_SPEND_SOURCES.map((source) => {
+    // credit_ledger_spend_source_check admits only these sources.
+    const own = rows.filter((row) => row.source === source);
+    return {
+      source,
+      spendMicros: own.reduce((sum, row) => sum + Number(row.spend), 0),
+      workerMicros: own.reduce((sum, row) => sum + Number(row.worker), 0),
+    };
+  }).filter((entry) => entry.spendMicros > 0);
+  return {
+    spendMicros: rows.reduce((sum, row) => sum + Number(row.spend), 0),
+    nonModelMicros: rows.reduce((sum, row) => sum + Number(row.non_model), 0),
+    sources,
+  };
+}
+
 /**
  * Credits spent per UTC day, and in one hour, counted exactly like the
  * spending notices count them (every debit but accounting movements, by
@@ -130,46 +156,45 @@ export async function getBillingCreditDailySpend(
   const hourEnd = query.hourEndingAt ? new Date(query.hourEndingAt).toISOString() : null;
   const hourStart = hourEnd ? new Date(Date.parse(hourEnd) - HOUR_MS).toISOString() : null;
   return withAccountRls(db, input.accountId, async (tx) => {
-    const days = await rawRows<{ day: string; spend: string; non_model: string }>(
+    // One row per day and source; unclassified debits (written before
+    // sources existed and not yet backfilled) count as "other", never dropped.
+    const days = await rawRows<SpendRow & { day: string }>(
       tx,
       sql`
-      select to_char(created_at at time zone 'UTC','YYYY-MM-DD') as day,sum(-amount_micros)::text as spend,
-        coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model
+      select to_char(created_at at time zone 'UTC','YYYY-MM-DD') as day,coalesce(spend_source,'other') as source,
+        sum(-amount_micros)::text as spend,
+        coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model,
+        coalesce(sum(-amount_micros) filter(where spend_worker),0)::text as worker
       from credit_ledger_entries
       where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
         and created_at>=${since}::timestamptz and created_at<${until}::timestamptz
-      group by 1 order by 1`,
+      group by 1,2 order by 1`,
     );
-    const [hour] =
+    const hour =
       hourStart && hourEnd
-        ? await rawRows<{ spend: string; non_model: string }>(
+        ? await rawRows<SpendRow>(
             tx,
             // The detector's own window: the hour up to and including its sample.
             sql`
-            select coalesce(sum(-amount_micros),0)::text as spend,
-              coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model
+            select coalesce(spend_source,'other') as source,sum(-amount_micros)::text as spend,
+              coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model,
+              coalesce(sum(-amount_micros) filter(where spend_worker),0)::text as worker
             from credit_ledger_entries
             where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
-              and created_at>=${hourStart}::timestamptz and created_at<=${hourEnd}::timestamptz`,
+              and created_at>=${hourStart}::timestamptz and created_at<=${hourEnd}::timestamptz
+            group by 1`,
           )
-        : [];
+        : null;
+    const byDay = new Map<string, SpendRow[]>();
+    for (const row of days) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
     return BillingCreditDailySpend.parse({
       accountId: input.accountId,
       from: query.from,
       to: query.to,
-      days: days.map((row) => ({
-        day: row.day,
-        spendMicros: Number(row.spend),
-        nonModelMicros: Number(row.non_model),
-      })),
+      days: [...byDay].map(([day, rows]) => ({ day, ...spendTotals(rows) })),
       hour:
         hour && hourStart && hourEnd
-          ? {
-              start: hourStart,
-              end: hourEnd,
-              spendMicros: Number(hour.spend),
-              nonModelMicros: Number(hour.non_model),
-            }
+          ? { start: hourStart, end: hourEnd, ...spendTotals(hour) }
           : null,
     });
   });
