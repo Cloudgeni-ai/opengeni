@@ -67,30 +67,7 @@ beforeAll(async () => {
   const before = Date.now();
   const dbMs = await databaseClockMs(client.db);
   clockOffsetMs = dbMs - (before + Date.now()) / 2;
-  // A control worker through the worker's own entry: production lanes, idle
-  // polling, tick interval and end-of-fire handling.
-  worker = (await openPostgresWorkerJobs({
-    settings: testSettings({ dbSchema: SCHEMA }),
-    engines: {
-      primary: "postgres",
-      temporal: false,
-      postgres: true,
-      postgresDrainNeedsMarker: false,
-    },
-    db: client.db,
-    role: "control",
-    observability: quiet as never,
-  }))!;
-  await worker.run({
-    reserveScheduledTaskStartSlot: async (input: { taskId: string }) => {
-      if (!pickedUp.has(input.taskId)) pickedUp.set(input.taskId, Date.now());
-      return { delayMs: 0 };
-    },
-    dispatchScheduledTaskRun: async (input: { taskId: string }) => {
-      if (!dispatched.has(input.taskId)) dispatched.set(input.taskId, Date.now());
-    },
-    recordScheduledTaskDispatchFailure: async () => undefined,
-  });
+  worker = await controlWorker(client);
 }, 300_000);
 
 afterAll(async () => {
@@ -99,6 +76,38 @@ afterAll(async () => {
   await shared?.release();
   if (report.length > 0) console.info(`\nScheduled task fire delay\n${report.join("\n")}`);
 }, 120_000);
+
+const activities = {
+  reserveScheduledTaskStartSlot: async (input: { taskId: string }) => {
+    if (!pickedUp.has(input.taskId)) pickedUp.set(input.taskId, Date.now());
+    return { delayMs: 0 };
+  },
+  dispatchScheduledTaskRun: async (input: { taskId: string }) => {
+    if (!dispatched.has(input.taskId)) dispatched.set(input.taskId, Date.now());
+  },
+  recordScheduledTaskDispatchFailure: async () => undefined,
+};
+
+/**
+ * A control worker through the worker's own entry, on its own pool:
+ * production lanes, idle polling, tick interval and end-of-fire handling.
+ */
+async function controlWorker(on: DbClient): Promise<PostgresWorkerJobs> {
+  const opened = (await openPostgresWorkerJobs({
+    settings: testSettings({ dbSchema: SCHEMA }),
+    engines: {
+      primary: "postgres",
+      temporal: false,
+      postgres: true,
+      postgresDrainNeedsMarker: false,
+    },
+    db: on.db,
+    role: "control",
+    observability: quiet as never,
+  }))!;
+  await opened.run(activities);
+  return opened;
+}
 
 function skipWithoutDb(): boolean {
   return !shared;
@@ -194,19 +203,30 @@ function delaysOf(fires: Array<{ taskId: string; nominalMs: number }>, from: Map
   return fires.map(({ taskId, nominalMs }) => from.get(taskId)! + clockOffsetMs - nominalMs);
 }
 
-/** When the tick committed each task's fire job (its creation time, database clock). */
-async function enqueuedAt(taskIds: string[]): Promise<Map<string, number>> {
-  const created = await shared!.admin.unsafe<Array<{ task_id: string; created_ms: number }>>(
+/**
+ * A time of each task's fire job step from the job table (database clock,
+ * returned on the process clock): its creation (when the tick or the previous
+ * step committed it) or its start (when a lane, in any process, took it).
+ */
+async function jobStepTimes(
+  taskIds: string[],
+  step: "reserve" | "dispatch",
+  column: "created_on" | "started_on",
+): Promise<Map<string, number>> {
+  const found = await shared!.admin.unsafe<Array<{ task_id: string; at_ms: number | null }>>(
     `select data->'input'->>'taskId' as task_id,
-       (extract(epoch from created_on) * 1000)::float8 as created_ms
+       (extract(epoch from ${column}) * 1000)::float8 as at_ms
      from ${orchestratorJobsSchema(SCHEMA)}.job
      where data->>'workflowType' = 'scheduledTaskFireWorkflow'
-       and data->>'step' = 'reserve'
+       and data->>'step' = $2
        and data->'input'->>'taskId' = any($1::text[])`,
-    [taskIds],
+    [taskIds, step],
   );
-  // Stored on the database clock: undo the offset delaysOf applies.
-  return new Map(created.map((row) => [row.task_id, Number(row.created_ms) - clockOffsetMs]));
+  return new Map(
+    found
+      .filter((row) => row.at_ms !== null)
+      .map((row) => [row.task_id, Number(row.at_ms) - clockOffsetMs]),
+  );
 }
 
 async function idleScenario(kind: Kind): Promise<Summary> {
@@ -224,7 +244,13 @@ async function idleScenario(kind: Kind): Promise<Summary> {
   return summarize(`idle ${kind} dispatch`, delaysOf(fires, dispatched));
 }
 
-async function loadedScenario(kind: Kind): Promise<Summary> {
+/**
+ * Many tasks due at the same nominal time. With other control worker
+ * processes, the steps' start times come from the job table, since any
+ * process may run them.
+ */
+async function loadedScenario(kind: Kind, otherWorkers = 0): Promise<Summary> {
+  const label = `${LOADED_TASKS} due ${kind}${otherWorkers > 0 ? ` on ${otherWorkers + 1} control worker processes` : ""}`;
   // All tasks are due at the same nominal time.
   const leadMs = 5_000 + LOADED_TASKS * 40;
   const nominalMs = await nextWholeSecondAfter(leadMs);
@@ -244,21 +270,31 @@ async function loadedScenario(kind: Kind): Promise<Summary> {
   await Bun.sleep(Math.max(0, nominalMs - readyMs - 200));
   const cpuBefore = process.cpuUsage();
   const wallBefore = Date.now();
-  await waitForDispatch(
-    tasks.map((task) => task.id),
-    nominalMs + 60_000,
-  );
+  const ids = tasks.map((task) => task.id);
+  if (otherWorkers === 0) {
+    await waitForDispatch(ids, nominalMs + 60_000);
+  } else {
+    while ((await jobStepTimes(ids, "dispatch", "started_on")).size < ids.length) {
+      if (Date.now() + clockOffsetMs > nominalMs + 60_000)
+        throw new Error("Fires never dispatched");
+      await Bun.sleep(50);
+    }
+  }
   const cpu = process.cpuUsage(cpuBefore);
   report.push(
-    `${LOADED_TASKS} due ${kind}: worker process CPU ${Math.round((cpu.user + cpu.system) / 1_000)} ms over ${Date.now() - wallBefore} ms`,
+    `${label}: this process's CPU ${Math.round((cpu.user + cpu.system) / 1_000)} ms over ${Date.now() - wallBefore} ms`,
   );
   const fires = tasks.map((task) => ({ taskId: task.id, nominalMs }));
-  summarize(
-    `${LOADED_TASKS} due ${kind} enqueued`,
-    delaysOf(fires, await enqueuedAt(tasks.map((task) => task.id))),
+  summarize(`${label} enqueued`, delaysOf(fires, await jobStepTimes(ids, "reserve", "created_on")));
+  if (otherWorkers === 0) {
+    summarize(`${label} pickup`, delaysOf(fires, pickedUp));
+    return summarize(`${label} dispatch`, delaysOf(fires, dispatched));
+  }
+  summarize(`${label} pickup`, delaysOf(fires, await jobStepTimes(ids, "reserve", "started_on")));
+  return summarize(
+    `${label} dispatch`,
+    delaysOf(fires, await jobStepTimes(ids, "dispatch", "started_on")),
   );
-  summarize(`${LOADED_TASKS} due ${kind} pickup`, delaysOf(fires, pickedUp));
-  return summarize(`${LOADED_TASKS} due ${kind} dispatch`, delaysOf(fires, dispatched));
 }
 
 describe("scheduled task fire delay on PostgreSQL", () => {
@@ -331,5 +367,44 @@ describe("scheduled task fire delay on PostgreSQL", () => {
     if (skipWithoutDb()) return;
     const summary = await loadedScenario("every-minute");
     expect(summary.p50).toBeLessThan(1_500);
+  }, 600_000);
+
+  test("one-shot fires with many tasks due at once on two control worker processes (the chart's default)", async () => {
+    if (skipWithoutDb()) return;
+    // The other control worker runs in its own process, as in a deployment.
+    const other = Bun.spawn(
+      [
+        "bun",
+        new URL("./orchestrator-scheduled-task-fire-latency-process-fixture.ts", import.meta.url)
+          .pathname,
+      ],
+      {
+        cwd: new URL("..", import.meta.url).pathname,
+        env: {
+          ...process.env,
+          OPENGENI_FIRE_LATENCY_APP_URL: shared!.appUrl,
+          OPENGENI_FIRE_LATENCY_SCHEMA: SCHEMA,
+        },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    );
+    try {
+      const reader = other.stdout.getReader();
+      let output = "";
+      while (!output.includes("ready")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`The other control worker exited: ${output}`);
+        output += new TextDecoder().decode(value);
+      }
+      reader.releaseLock();
+      const summary = await loadedScenario("once", 1);
+      expect(summary.p50).toBeLessThan(1_500);
+    } finally {
+      other.stdin.end();
+      await Promise.race([other.exited, Bun.sleep(30_000)]);
+      other.kill();
+    }
   }, 600_000);
 });
