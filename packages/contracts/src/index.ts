@@ -10099,6 +10099,9 @@ export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchem
     "not_requester",
     // The chat is closed or archived.
     "session_closed",
+    // For `alreadyDone`: the chat no longer waits on the person, or the card
+    // was too old to continue its agent and was only cleared.
+    "not_waiting",
   ]),
 );
 export type CapabilitySetupContinuationSkipReason = z.infer<

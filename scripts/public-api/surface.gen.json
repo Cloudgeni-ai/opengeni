@@ -16205,7 +16205,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"session_closed\\\"\"]"
+        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"not_waiting\\\"\",\"\\\"session_closed\\\"\"]"
       }
     },
     "CapabilitySource": {

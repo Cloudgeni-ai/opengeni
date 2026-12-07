@@ -1015,7 +1015,8 @@ export type CapabilitySetupContinuationSkipReason =
   | "not_ready"
   | "not_applicable"
   | "not_requester"
-  | "session_closed";
+  | "session_closed"
+  | "not_waiting";
 
 export type ContinueAfterCapabilitySetupResponse =
   | { outcome: "queued" | "already_queued"; updateId: string }

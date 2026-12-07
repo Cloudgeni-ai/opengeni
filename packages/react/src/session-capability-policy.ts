@@ -321,7 +321,8 @@ export function settleFinishedCapabilityCard(
     .then(
       (response) => {
         // Not ready yet, or the chat waits on another card for now: either
-        // may change within the same wait, so it is asked again.
+        // may change within the same wait, so it is asked again. Any other
+        // answer (settled, not waiting any more, someone else's) is final.
         if (
           response?.outcome === "not_needed" &&
           (response.reason === "not_ready" || response.reason === "no_card")

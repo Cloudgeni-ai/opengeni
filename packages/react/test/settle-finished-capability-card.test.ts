@@ -148,3 +148,30 @@ test("a card that goes away during the pause doesn't ask again", async () => {
   await flush();
   expect(calls).toHaveLength(1);
 });
+
+test("a card on screen stops asking once the chat no longer waits", async () => {
+  const { calls, client: fake } = client([
+    // The chat waits on another card for now.
+    { outcome: "not_needed", reason: "no_card" },
+    // That card was finished: nothing waits any more.
+    { outcome: "not_needed", reason: "not_waiting" },
+  ]);
+  later();
+  const view = new AbortController();
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-stops",
+    "chat",
+    "api:fiken",
+    "2026-12-07T10:00:00.000Z",
+    view.signal,
+  );
+  await flush();
+  jest.advanceTimersByTime(30_000);
+  await flush();
+  expect(calls).toHaveLength(2);
+  jest.advanceTimersByTime(60 * 60_000);
+  await flush();
+  expect(calls).toHaveLength(2);
+  view.abort();
+});

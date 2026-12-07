@@ -899,7 +899,7 @@ describe("capability continuation API", () => {
     expect(await waitingIn(othersCard.id)).toBe(true);
 
     const idle = await alreadyDone(notWaiting.id);
-    expect(await idle.json()).toEqual({ outcome: "not_needed", reason: "no_card" });
+    expect(await idle.json()).toEqual({ outcome: "not_needed", reason: "not_waiting" });
     expect(wakes()).toBe(wakesBefore);
 
     const settled = await alreadyDone(session.id);
@@ -912,14 +912,14 @@ describe("capability continuation API", () => {
 
     // Seen again (another window, a reload): nothing left to settle.
     const again = await alreadyDone(session.id);
-    expect(await again.json()).toEqual({ outcome: "not_needed", reason: "no_card" });
+    expect(await again.json()).toEqual({ outcome: "not_needed", reason: "not_waiting" });
     expect(wakes()).toBe(wakesBefore + 1);
 
     const stale = await alreadyDone(old.id);
     expect(stale.status, await stale.clone().text()).toBe(200);
     expect(await stale.json()).toEqual({
       outcome: "not_needed",
-      reason: "no_card",
+      reason: "not_waiting",
     });
     expect(await waitingIn(old.id)).toBe(false);
     expect(wakes()).toBe(wakesBefore + 1);

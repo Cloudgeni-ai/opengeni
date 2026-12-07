@@ -3558,7 +3558,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       if (alreadyDone && !session.awaitingConnectionSince)
         return c.json({
           outcome: "not_needed",
-          reason: "no_card",
+          reason: "not_waiting",
         } satisfies ContinueAfterCapabilitySetupResponse);
       if ("capabilityId" in payload && payload.capabilityId === CONNECTED_MACHINE_CAPABILITY_ID) {
         // The Chrome card continues through its own message. Once the
@@ -3741,7 +3741,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         if (!(await settleThisChat())) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",
-          reason: "no_card",
+          reason: "not_waiting",
         } satisfies ContinueAfterCapabilitySetupResponse);
       }
       const result = await enqueueCapabilitySetupContinuation(db, {
