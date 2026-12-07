@@ -130,10 +130,10 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
 - compute-control lists every host as live. On the Opengeni VM:
 
   ```sh
-  sudo kubectl -n opengeni port-forward svc/og-opengeni-compute-control 9000 >/dev/null &
+  sudo kubectl -n opengeni port-forward svc/og-opengeni-compute-control 9000:http >/dev/null &
   svc=og-opengeni-compute-control.opengeni.svc
   sudo curl -s --cacert /root/stack/secrets/api-ca.pem --resolve "$svc:9000:127.0.0.1" \
-    -H "X-API-Key: $(sudo cat /root/stack/secrets/compute-operator-key)" "https://$svc:9000/v1/hosts" | jq
+    -H "X-API-Key: $(sudo cat /root/stack/secrets/compute-operator-key)" "https://$svc:9000/v1/hosts" | jq '.[]'
   ```
 
 - An agent turn runs a command in a sandbox, for example "run `uname -a`

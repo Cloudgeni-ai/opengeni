@@ -1,3 +1,4 @@
+#!/bin/bash
 # Every machine's bootstrap and sync, on every cloud. It needs
 # /etc/opengeni/settings.env (BUCKET, CLOUD, the adapter's own settings such
 # as REGION, and CONFIG) and /etc/opengeni/cloud.sh (the cloud adapter,

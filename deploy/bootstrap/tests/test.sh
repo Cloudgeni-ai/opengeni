@@ -68,6 +68,8 @@ echo "adapter_version() { echo 2; }" >>"$w/bucket/bootstrap/cloud/test.sh"
 sync || fail "sync with a new runner and adapter"
 cmp -s "$w/etc/cloud.sh" "$w/bucket/bootstrap/cloud/test.sh" || fail "the new adapter is installed"
 cmp -s "$w/opengeni-sync" "$w/bucket/bootstrap/sync.sh" || fail "the new runner is installed"
+# systemd runs the runner itself, so it needs its own interpreter line.
+[ "$(head -1 "$w/opengeni-sync")" = '#!/bin/bash' ] || fail "the installed runner starts with #!/bin/bash"
 [ "$(cat "$w/new-runner" 2>/dev/null)" = ran ] || fail "the run starts again, once, with the new runner"
 [ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles run once after the restart"
 rm "$w/bucket/bootstrap/sync.sh"

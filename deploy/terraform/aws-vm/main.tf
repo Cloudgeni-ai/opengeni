@@ -239,7 +239,8 @@ resource "aws_s3_object" "bundle" {
   bucket = aws_s3_bucket.main.id
   key    = local.bundle_key
   source = var.host_bundle.path
-  etag   = filemd5(var.host_bundle.path)
+  # Large uploads are multipart, so S3's etag is never the file's MD5.
+  source_hash = filemd5(var.host_bundle.path)
 }
 
 # One secret per host for its first certificate and key; only that host
