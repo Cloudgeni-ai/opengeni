@@ -299,6 +299,25 @@ export async function deleteScheduledTaskOrchestration(
 }
 
 /**
+ * The task (tombstoned ones included) that has `temporalScheduleId` in the
+ * workspace, in the caller's workspace scope; the pair is unique.
+ */
+export async function scheduledTaskIdForSchedule(
+  tx: Database,
+  workspaceId: string,
+  temporalScheduleId: string,
+): Promise<string | null> {
+  const [found] = rows<{ id: string }>(
+    await tx.execute(sql`
+      select id::text as id from scheduled_tasks
+      where workspace_id = ${workspaceId}::uuid and temporal_schedule_id = ${temporalScheduleId}
+      limit 1
+    `),
+  );
+  return found?.id ?? null;
+}
+
+/**
  * Flip the recorded owner only from the expected one, recording the
  * handover's next step in the same statement. False when the row changed.
  */

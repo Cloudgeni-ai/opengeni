@@ -11,6 +11,7 @@ import {
   deleteScheduledTaskOrchestration,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
+  scheduledTaskIdForSchedule,
   type ScheduledTaskOrchestrationBackend,
 } from "@opengeni/db/orchestrator-schedules";
 import { isTemporalUnavailableError } from "../temporal-schedule-sync";
@@ -41,15 +42,16 @@ export type ScheduledTaskSynchronizer = {
     onFailure?: (tx: Database, error: unknown) => Promise<Error | null>,
   ): Promise<void>;
   /**
-   * Remove a deleted task's schedule. With `task` (the cleanup claim's ids)
-   * the Postgres orchestrator also deletes the task's orchestration row once
-   * the task is tombstoned or gone; a paused task, a finished run-once task
-   * or one past its end has no next fire, so no tick would ever reach it.
+   * Remove a deleted task's schedule. With `task` (the cleanup claim's
+   * workspace, and its task id when the claim has one) the Postgres
+   * orchestrator also deletes the task's orchestration row once the task is
+   * tombstoned or gone; a paused task, a finished run-once task or one past
+   * its end has no next fire, so no tick would ever reach it.
    */
   remove(temporalScheduleId: string, task?: ScheduledTaskRemoval): Promise<void>;
 };
 
-export type ScheduledTaskRemoval = { workspaceId: string; taskId: string };
+export type ScheduledTaskRemoval = { workspaceId: string; taskId?: string | null };
 
 /** A handover step is unfinished, so the schedule cannot be written right now. */
 export class ScheduledTaskHandoverPendingError extends Error {
@@ -115,9 +117,12 @@ export function createOrchestratedScheduleSynchronizer(input: {
         await lockScheduledTaskScheduleWriter(tx, temporalScheduleId);
         if (temporal) await temporal.remove(temporalScheduleId);
         if (!task) return;
-        await withWorkspaceRls(tx, task.workspaceId, (scoped) =>
-          forgetRemovedScheduledTask(scoped, task.taskId, temporalScheduleId),
-        );
+        await withWorkspaceRls(tx, task.workspaceId, async (scoped) => {
+          const taskId =
+            task.taskId ??
+            (await scheduledTaskIdForSchedule(scoped, task.workspaceId, temporalScheduleId));
+          if (taskId) await forgetRemovedScheduledTask(scoped, taskId, temporalScheduleId);
+        });
       });
     },
   };
@@ -141,8 +146,14 @@ export function createOrchestratedScheduleSynchronizer(input: {
     const live =
       current && current.deletedAt === null && current.schedule.type !== "manual" ? current : null;
     if ((row?.backend ?? "temporal") === "temporal") {
-      if (!temporal)
+      if (!temporal) {
+        // Nothing to fire and no Temporal Schedule this process could reach.
+        if (!live) {
+          if (row) await deleteScheduledTaskOrchestration(tx, task.id);
+          return;
+        }
         throw new Error("The Temporal engine owns this schedule but does not run here");
+      }
       await temporal.withDeadline(Date.now() + WRITE_TIMEOUT_MS, async () => {
         if (!live) {
           await temporal.remove(task.temporalScheduleId);

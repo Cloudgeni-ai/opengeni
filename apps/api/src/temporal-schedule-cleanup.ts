@@ -33,13 +33,17 @@ export function scheduleCleanupDeleteInput(
     : { temporalScheduleId };
 }
 
-/** The deleted task a `deleteScheduledTaskSchedule` input names, when it names one. */
+/**
+ * The deleted task a `deleteScheduledTaskSchedule` input names: its
+ * workspace, and its id when the claim carries one (otherwise the schedule
+ * id finds it in that workspace).
+ */
 export function scheduledTaskRemovalOf(input: {
   workspaceId?: string;
   scheduledTaskId?: string | null;
-}): { workspaceId: string; taskId: string } | undefined {
-  return input.workspaceId && input.scheduledTaskId
-    ? { workspaceId: input.workspaceId, taskId: input.scheduledTaskId }
+}): { workspaceId: string; taskId: string | null } | undefined {
+  return input.workspaceId
+    ? { workspaceId: input.workspaceId, taskId: input.scheduledTaskId ?? null }
     : undefined;
 }
 

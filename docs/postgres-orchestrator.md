@@ -401,7 +401,13 @@ would leave Postgres-only installs unable to fire schedules in this one).
   the Temporal synchronizer, under the same per-schedule advisory lock. It
   processes what is due under the old applied schedule, then applies the
   update (or create) and drains the buffer, as a Temporal Schedule update
-  does; delete and manual remove the row. With only the Temporal engine the
+  does; delete and manual remove the row. Deleting a task tombstones it and
+  settles its schedule cleanup claim through `deleteScheduledTaskSchedule`,
+  which (with the claim's workspace, finding the task by its schedule id)
+  also deletes the task's orchestration and claims rows under the writer
+  lock: a paused task, a finished run-once task or one past its end has no
+  next fire, so no tick would remove them, and both drain checks count
+  them. With only the Temporal engine the
   factory returns the Temporal synchronizer itself. This replaces
   `temporal-schedule-sync.ts` and its outboxes on the Postgres path (the
   lifecycle and cleanup pumps keep calling the same client methods).
@@ -414,6 +420,9 @@ would leave Postgres-only installs unable to fire schedules in this one).
   task is then read and moved inside its workspace scope; a schedule whose
   ids do not match its task is skipped. Temporal lists schedules from its
   visibility store, so a just-created schedule can take a pass to appear.
+  A listed row whose task is tombstoned, manual or gone is deleted (with
+  its Temporal Schedule, when Temporal runs) rather than moved, so rows left
+  by a deletion on an older replica do not hold the drain checks above 0.
   A Postgres-only install has no Temporal Schedules to list: its tasks get
   their rows from the sync, and an existing install moves its tasks through
   transitional mode (§3).
