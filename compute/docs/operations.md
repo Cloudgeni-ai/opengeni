@@ -602,6 +602,11 @@ to hosts that offer them; other pools' teams reach none.
   programs and removes it, as a shrink does. Otherwise it first grows the
   group by one (at most one past `--scale-max`) and drains the old host
   once the new one has registered, so capacity never dips for a rotation.
+  It grows the group once per rotation: if the group still cannot spare
+  the old host once the new one has registered (admissions took the new
+  room, say), the old host goes all the same, and ordinary growth covers
+  any more; a group already a host past its maximum is not grown again,
+  that host standing in as the replacement.
   A rotation is not taken back when the group would grow, as a shrink's
   drain is: the replacement is already there. A drain that does not
   finish within `--scale-drain-within-s` is taken back, as for a shrink,
@@ -675,17 +680,20 @@ to hosts that offer them; other pools' teams reach none.
   of its own in the `systemd-journal` group, and copies every facility,
   `auth` included, so whoever can read the project's serial-port logs can
   read the host's journal. The GCE guest environment's own rule, rsyslog
-  copying `daemon` and `kern` to `/dev/console`, is stopped (only while
-  the forwarder runs; if it cannot start, the rule stays) by
-  `/etc/rsyslog.d/89-compute-console.conf` so lines are not repeated; it
-  stopped for good on any rsyslog restart (such as an
-  unattended-upgrades upgrade of rsyslog), as rsyslog then runs as
-  `syslog` and the console had become `root:tty`. A host moved back to
-  an older bundle in place keeps that drop-in, while the forwarder is gone
-  after its next boot: remove the drop-in by hand
-  (`rm /etc/rsyslog.d/89-compute-console.conf && systemctl restart
-  rsyslog`), or set `COMPUTE_CONSOLE_LOG=off` before rolling back, which
-  removes it. A host made afresh from an older template has neither.
+  copying `daemon` and `kern` to `/dev/console`, is set aside (only while
+  the forwarder runs; if it cannot start, the rule stays) by renaming
+  `/etc/rsyslog.d/90-google.conf` to `90-google.conf.compute-off`, out of
+  rsyslog's `*.conf`, so lines are not repeated and every other rsyslog
+  rule, such as a forward of the machine's own, still gets every message;
+  a `90-google.conf` with any other rule in it is left be. That rule
+  stopped for good on any rsyslog restart (such as an unattended-upgrades
+  upgrade of rsyslog), as rsyslog then runs as `syslog` and the console
+  had become `root:tty`. A host moved back to an older bundle in place
+  keeps the rule set aside, while the forwarder is gone after its next
+  boot: put it back by hand (`mv /etc/rsyslog.d/90-google.conf.compute-off
+  /etc/rsyslog.d/90-google.conf && systemctl restart rsyslog`), or set
+  `COMPUTE_CONSOLE_LOG=off` before rolling back, which puts it back. A
+  host made afresh from an older template has neither.
 
 - **Draining a host.** `POST /v1/hosts/<name>/drain` stops new sandboxes
   going there and hands off every sandbox on it that nothing holds awake;

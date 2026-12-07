@@ -203,10 +203,12 @@ fi
 # the GCE guest environment (90-google.conf) stops for good once anything,
 # such as a package upgrade, restarts rsyslog after the console device has
 # changed hands (open error: Permission denied). That rule would repeat
-# what compute-console-log writes, so a drop-in ahead of it stops it.
+# what compute-console-log writes, so it is set aside: renamed out of
+# rsyslog's *.conf, which leaves every other rule as it was.
 tty=$root/dev/ttyS0
-rsyslog_dropin=$root/etc/rsyslog.d/89-compute-console.conf
-# rsyslog's console rule is stopped only while compute-console-log runs:
+google_rule=$root/etc/rsyslog.d/90-google.conf
+google_rule_off=$google_rule.compute-off
+# rsyslog's console rule is set aside only while compute-console-log runs:
 # one that could not start leaves it copying what it can. Type=exec makes
 # systemd-run fail when the unit cannot start its program, as when the
 # port cannot be opened or its user cannot be made.
@@ -230,22 +232,22 @@ if [ "$console_log" != off ] && [ -c "$tty" ]; then
   fi
 fi
 if [ "$console_running" = yes ]; then
-  if [ -d "$root/etc/rsyslog.d" ]; then
-    rule='# Written by Opengeni compute host-setup: compute-console-log copies the
-# journal to the serial console, so the console rule of the GCE guest
-# environment (90-google.conf, read after this) would only repeat it.
-daemon,kern.* stop'
-    if [ "$(cat "$rsyslog_dropin" 2>/dev/null || true)" != "$rule" ]; then
-      printf '%s\n' "$rule" >"$rsyslog_dropin.part"
-      mv "$rsyslog_dropin.part" "$rsyslog_dropin"
-      systemctl try-restart rsyslog.service || true
-    fi
+  # A package that writes the rule anew has it set aside again. A file
+  # with any other rule in it is left be: a repeated line loses nothing.
+  if [ -e "$google_rule" ] &&
+    [ -z "$(grep -Ev '^[[:space:]]*(#|$)' "$google_rule" | grep -v '/dev/console' || true)" ]; then
+    mv -f "$google_rule" "$google_rule_off"
+    systemctl try-restart rsyslog.service || true
   fi
 else
   systemctl stop compute-console-log.service >/dev/null 2>&1 || true
-  if [ -e "$rsyslog_dropin" ]; then
-    rm -f "$rsyslog_dropin"
-    systemctl try-restart rsyslog.service || true
+  if [ -e "$google_rule_off" ]; then
+    if [ -e "$google_rule" ]; then
+      rm -f "$google_rule_off"
+    else
+      mv "$google_rule_off" "$google_rule"
+      systemctl try-restart rsyslog.service || true
+    fi
   fi
 fi
 

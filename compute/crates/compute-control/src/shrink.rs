@@ -318,6 +318,10 @@ pub struct Shrinker {
     aged: usize,
     rotated: u64,
     replacements: u64,
+    /// Whether the group has grown by a host for a rotation that has not
+    /// drained its host yet: the next rotation drains without asking for
+    /// another, so one rotation grows the group by one host at most.
+    surge: bool,
 }
 
 impl Shrinker {
@@ -507,11 +511,16 @@ impl Shrinker {
         {
             return Some(Step::Hold);
         }
-        if aged.spare_without && live_hosts(look) > look.min_hosts {
+        // Once the group has grown by a host for it, the host goes even if
+        // the group still cannot spare it (admissions took the new room,
+        // or the new host offers less): capacity is then what it was
+        // before the rotation, and ordinary growth covers any more.
+        if (aged.spare_without || self.surge) && live_hosts(look) > look.min_hosts {
             tracing::info!(
                 host = %aged.name,
                 age = ?aged.age,
                 stale_template = aged.stale,
+                replaced = self.surge,
                 "a host has run longer than the group's hosts may, or from an older template; draining it to replace it"
             );
             self.start(&aged.name, look.now, true, Duration::ZERO, Why::Rotation);
@@ -532,6 +541,7 @@ impl Shrinker {
         match grown {
             Ok(()) => {
                 self.replacements += 1;
+                self.surge = true;
                 tracing::info!(
                     host = name,
                     "grew the host group by one to replace a host past its age"
@@ -541,6 +551,19 @@ impl Shrinker {
                 tracing::warn!(%error, host = name, "growing the host group to replace a host failed");
             }
         }
+    }
+
+    /// Takes in that the group is already a host past its maximum, which
+    /// only a rotation grows it to (one an earlier leader asked for, say):
+    /// that host stands in for the replacement of host `name`.
+    pub fn already_replaced(&mut self, name: &str) {
+        if !self.surge {
+            tracing::info!(
+                host = name,
+                "the host group is already a host past its maximum; draining the host to replace it without growing it more"
+            );
+        }
+        self.surge = true;
     }
 
     /// The member someone else drains that is due to be adopted, if
@@ -737,6 +760,7 @@ impl Shrinker {
 
     fn start(&mut self, name: &str, now: Instant, ours: bool, head_start: Duration, why: Why) {
         self.wanted_since = None;
+        self.surge = false;
         self.outgoing = Some(Outgoing {
             name: name.to_owned(),
             since: now,

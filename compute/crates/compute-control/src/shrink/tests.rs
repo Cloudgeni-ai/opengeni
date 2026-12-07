@@ -1027,6 +1027,60 @@ fn a_host_the_group_cannot_spare_is_replaced_before_it_is_drained() {
     );
 }
 
+/// One rotation grows the group by one host at most: once its replacement
+/// has registered, the old host is drained even if the group still could
+/// not spare it (admissions took the new room, or the new host offers
+/// less), rather than growing the group again and again.
+#[test]
+fn a_rotation_asks_for_one_replacement_at_most() {
+    let start = Instant::now();
+    let four = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    let not_spare = [aged("h-a", 1, false)];
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(120), &four, &not_spare),
+        Step::Drain("h-a".into()),
+        "the new host registered: the old one goes, with no second replacement"
+    );
+    assert_eq!(shrinker.seen(start).replacements, 1);
+
+    // A group already a host past its maximum (an earlier leader's
+    // replacement) is not grown again: that host stands in.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &four, &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.already_replaced("h-a");
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(1), &four, &not_spare),
+        Step::Drain("h-a".into())
+    );
+    assert_eq!(shrinker.seen(start).replacements, 0);
+
+    // A failed growth is asked again; it is no replacement.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Err("quota".into()));
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(30), &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+}
+
 /// A rotation waits while the group grows anyway, and while a host of it
 /// is booting or another host drains: one host goes at a time.
 #[test]

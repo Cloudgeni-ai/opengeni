@@ -850,11 +850,7 @@ impl<S: Store> Sizing<S> {
             Step::Replace(name) => {
                 let to = target_size.saturating_add(1);
                 if to > scaling.policy.max_hosts.saturating_add(1) {
-                    tracing::debug!(
-                        host = %name,
-                        size = target_size,
-                        "the host group is already a host past its maximum; not growing it to replace a host"
-                    );
+                    self.shrinker.already_replaced(&name);
                     return false;
                 }
                 let grown = scaling

@@ -11,9 +11,10 @@
 #   override both;
 # - a shared machine keeps its own unless the settings say otherwise;
 # - a dedicated machine with a serial port starts compute-console-log once,
-#   writing to the port, and stops the GCE rsyslog console rule repeating
-#   it, restarting rsyslog only when that changes; `off` undoes both, and a
-#   shared machine does neither by default;
+#   writing to the port, and sets the GCE rsyslog console rule aside so it
+#   does not repeat it, leaving every other rsyslog rule be and restarting
+#   rsyslog only when that changes; `off` undoes both, and a shared machine
+#   does neither by default;
 # - settings that are not numbers or priorities are refused;
 # - console-log copies the journal from its place, or from this boot
 #   without one, leaving out kernel messages the kernel prints itself; a
@@ -58,7 +59,9 @@ chmod 755 "$work/bin/"*
 export PATH=$work/bin:$PATH
 
 # A stand-in host of MEMORY_KIB, whose kernel keeps KERNEL_MIN_FREE, with
-# a serial port and rsyslog unless NO_TTY or NO_RSYSLOG.
+# a serial port and rsyslog unless NO_TTY or NO_RSYSLOG. rsyslog has the
+# GCE guest environment's console rule and, read after it, a rule of the
+# machine's own that sends daemon and kern messages elsewhere.
 host() {
   rm -rf "$work/root" "$work/calls" "$work/active"
   local root=$work/root
@@ -71,7 +74,9 @@ host() {
   : >"$work/calls"
   # A character device for the port: /dev/null's numbers.
   [ -n "${NO_TTY:-}" ] || mknod "$root/dev/ttyS0" c 1 3 2>/dev/null || ln -s /dev/null "$root/dev/ttyS0"
-  [ -z "${NO_RSYSLOG:-}" ] || rmdir "$root/etc/rsyslog.d"
+  printf '%s\n' '# Google Compute Engine default console logging.' 'daemon,kern.* /dev/console' >"$root/etc/rsyslog.d/90-google.conf"
+  printf '%s\n' 'daemon,kern.* @@logs.example:514' >"$root/etc/rsyslog.d/95-remote.conf"
+  [ -z "${NO_RSYSLOG:-}" ] || rm -r "$root/etc/rsyslog.d"
 }
 try_setup() {
   # The huge-page path, which needs no swap file.
@@ -108,7 +113,8 @@ setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000
 expect "shared: its own reserve" 22884 "$(vm min_free_kbytes)"
 expect "shared: its own band" 10 "$(vm watermark_scale_factor)"
 expect "shared: no console log" 0 "$(calls systemd-run)"
-[ ! -e "$work/root/etc/rsyslog.d/89-compute-console.conf" ] && ok "shared: rsyslog left alone" || bad "shared: rsyslog drop-in written"
+google=$work/root/etc/rsyslog.d/90-google.conf
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "shared: rsyslog left alone" || bad "shared: rsyslog's console rule set aside"
 host 32874672 22884
 setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000 COMPUTE_WATERMARK_SCALE_FACTOR=100 COMPUTE_CONSOLE_LOG=warning
 expect "shared: the band as set" 100 "$(vm watermark_scale_factor)"
@@ -143,8 +149,10 @@ case "$run" in
   *--property=Type=exec*) ok "console log: systemd-run fails if its program cannot start" ;;
   *) bad "console log: started without Type=exec: [$run]" ;;
 esac
-dropin=$work/root/etc/rsyslog.d/89-compute-console.conf
-expect "console log: rsyslog's console rule stopped" 'daemon,kern.* stop' "$(tail -n 1 "$dropin" 2>/dev/null)"
+[ ! -e "$google" ] && ok "console log: rsyslog's console rule set aside" || bad "console log: rsyslog's console rule left in place"
+expect "console log: the rule kept, to come back" 'daemon,kern.* /dev/console' "$(tail -n 1 "$google.compute-off" 2>/dev/null)"
+expect "console log: rsyslog's other rules as they were" 'daemon,kern.* @@logs.example:514' "$(cat "$work/root/etc/rsyslog.d/95-remote.conf")"
+expect "console log: nothing stops rsyslog's later rules" 0 "$(cat "$work/root/etc/rsyslog.d/"*.conf | grep -c 'stop' || true)"
 expect "console log: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
 # Again, as when host-setup is restarted: nothing more.
 setup
@@ -153,7 +161,7 @@ expect "console log: rsyslog not restarted again" 1 "$(calls 'try-restart rsyslo
 # Off: stopped, and rsyslog's rule back.
 setup COMPUTE_CONSOLE_LOG=off
 expect "console log off: stopped" 1 "$(calls 'stop compute-console-log')"
-[ ! -e "$dropin" ] && ok "console log off: rsyslog's rule back" || bad "console log off: drop-in left"
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log off: rsyslog's rule back" || bad "console log off: rsyslog's rule still set aside"
 expect "console log off: rsyslog restarted for it" 2 "$(calls 'try-restart rsyslog')"
 # No serial port, or no rsyslog.
 NO_TTY=1 host 32874672 22884
@@ -164,20 +172,31 @@ setup
 expect "no rsyslog: console log all the same" 1 "$(calls '^systemd-run')"
 expect "no rsyslog: nothing restarted" 0 "$(calls 'try-restart rsyslog')"
 # The console log cannot start: rsyslog's rule stays, and one a boot
-# before stopped comes back, so the journal still reaches the port.
+# before set aside comes back, so the journal still reaches the port.
 host 32874672 22884
 touch "$work/run-fails"
 setup
 expect "console log failing: tried" 1 "$(calls '^systemd-run')"
-[ ! -e "$dropin" ] && ok "console log failing: rsyslog's rule left alone" || bad "console log failing: rsyslog's rule stopped"
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log failing: rsyslog's rule left alone" || bad "console log failing: rsyslog's rule set aside"
 expect "console log failing: rsyslog not restarted" 0 "$(calls 'try-restart rsyslog')"
 host 32874672 22884
-printf '%s\n' 'daemon,kern.* stop' >"$dropin"
+mv "$google" "$google.compute-off"
 touch "$work/run-fails"
 setup
-[ ! -e "$dropin" ] && ok "console log failing: a rule stopped before comes back" || bad "console log failing: drop-in from before left"
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log failing: a rule set aside before comes back" || bad "console log failing: rule from before still set aside"
 expect "console log failing: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
 rm -f "$work/run-fails"
+# A package wrote the rule anew: set aside again.
+host 32874672 22884
+cp "$google" "$google.compute-off"
+setup
+[ ! -e "$google" ] && [ -e "$google.compute-off" ] && ok "console log: a rule written anew set aside again" || bad "console log: a rule written anew left in place"
+# A console rule file with another rule in it is left be.
+host 32874672 22884
+printf '%s\n' 'auth.* /var/log/auth-copy' >>"$google"
+setup
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log: a console rule file with other rules left be" || bad "console log: other rules set aside with the console rule"
+expect "console log: nothing restarted for a file left be" 0 "$(calls 'try-restart rsyslog')"
 
 # console-log, against a stand-in journal: $JOURNAL, one entry a line,
 # each entry's place its line number. Like journalctl, the stand-in shows
