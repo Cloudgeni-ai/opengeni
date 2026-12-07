@@ -1,7 +1,6 @@
 variable "subscription_id" {
-  description = "Azure subscription to deploy into. Empty: the Azure CLI's or ARM_SUBSCRIPTION_ID's."
+  description = "Azure subscription to deploy into (az account show --query id -o tsv)."
   type        = string
-  default     = null
 }
 
 variable "name_prefix" {
@@ -49,13 +48,19 @@ variable "allowed_cidrs" {
   default     = []
 
   validation {
-    condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && !contains(var.allowed_cidrs, "0.0.0.0/0")
-    error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
+    condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && alltrue([for c in var.allowed_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
+    error_message = "allowed_cidrs must list your own addresses as CIDRs; /0 ranges and service tags are refused."
   }
 }
 
+variable "operator_principal_ids" {
+  description = "Object ids of everyone who plans or applies this root (people, a CI identity): each gets Storage Blob Data Contributor and Key Vault Secrets Officer on the deployment's storage and vault, which planning needs. Empty: whoever applies."
+  type        = list(string)
+  default     = []
+}
+
 variable "public_identity_documents" {
-  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so Microsoft Entra ID and AWS can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path and hostname still answers only allowed_cidrs (and the hosts)."
+  description = "Open HTTPS to everyone for the organization identity documents (OpenID configuration and keys), so Microsoft Entra ID and AWS can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Outsiders also reach the hosts' agent link, which needs a host certificate; every other path and hostname still answers only allowed_cidrs (and the hosts)."
   type        = bool
   default     = false
 }
@@ -86,7 +91,7 @@ variable "ssh_public_key" {
 }
 
 variable "domain" {
-  description = "DNS name suffix Opengeni serves under (opengeni.<domain>, relay.<domain>, files.<domain>, nats.<domain>), each pointing at the Opengeni VM's address (output opengeni_public_ip). Empty: <address>.sslip.io. Certificates come from Let's Encrypt over port 80."
+  description = "DNS name suffix Opengeni serves under (opengeni.<domain>, relay.<domain>, files.<domain>, nats.<domain>), each pointing at the Opengeni VM's address (output stack_public_ip). Empty: <address>.sslip.io. Certificates come from Let's Encrypt over port 80."
   type        = string
   default     = ""
 }
@@ -216,7 +221,7 @@ variable "azure_openai" {
   default = null
 
   validation {
-    condition     = var.azure_openai == null || (can(regex("^https://[^/]+/?$", var.azure_openai.endpoint)) && can(regex("^[A-Za-z0-9._-]+$", var.azure_openai.deployment)) && can(regex("(?i)/providers/Microsoft.CognitiveServices/accounts/[^/]+$", var.azure_openai.account_id)))
+    condition     = var.azure_openai == null || (can(regex("^https://[A-Za-z0-9.-]+/?$", var.azure_openai.endpoint)) && can(regex("^[A-Za-z0-9._-]+$", var.azure_openai.deployment)) && can(regex("(?i)/providers/Microsoft.CognitiveServices/accounts/[^/]+$", var.azure_openai.account_id)))
     error_message = "azure_openai needs the account's resource id, its endpoint (https://<account>.openai.azure.com/) and a deployment name."
   }
   validation {

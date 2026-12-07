@@ -134,7 +134,8 @@ cloud's bucket. On Azure, use a host bundle from a compute release after
 2. Apply `terraform/<cloud>-vm` with `existing_control` (its URL and the
    addresses compute-control dials from). It creates the hosts, the
    archive bucket and each host's certificate secret, and prints the
-   archive policy for compute-control's workload identity.
+   archive policy for compute-control's workload identity (on Azure, the
+   archive container to grant it).
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
 

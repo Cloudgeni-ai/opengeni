@@ -69,18 +69,14 @@ mock_provider "azurerm" {
 
 mock_provider "time" {}
 mock_provider "random" {}
-mock_provider "tls" {
-  mock_resource "tls_private_key" {
-    defaults = { public_key_openssh = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILb6UOJa+XUmfpgib01Wbs4CuPgNE972w2w8a/Bn/k20" }
-  }
-}
 
 variables {
-  region        = "norwayeast"
-  allowed_cidrs = ["203.0.113.10/32"]
-  host_count    = 2
-  host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
-  opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
+  subscription_id = "00000000-0000-0000-0000-000000000000"
+  region          = "norwayeast"
+  allowed_cidrs   = ["203.0.113.10/32"]
+  host_count      = 2
+  host_bundle     = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
+  opengeni_ref    = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
   images = {
     opengeni_tag        = "canary"
     compute_control_tag = "sha-test"
@@ -217,6 +213,29 @@ run "refuses_open_access" {
   }
 
   expect_failures = [var.allowed_cidrs]
+}
+
+run "refuses_service_tags_and_any_address" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10/32", "Internet", "::/0"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
+run "every_operator_can_plan" {
+  command = plan
+
+  variables {
+    operator_principal_ids = ["00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"]
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.deployer) == 4 && alltrue([for k, r in azurerm_role_assignment.deployer : contains(["00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"], r.principal_id)])
+    error_message = "each listed operator gets the storage and vault data roles, nobody else"
+  }
 }
 
 run "azure_openai_as_the_vms_identity" {

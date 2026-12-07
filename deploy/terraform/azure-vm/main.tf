@@ -35,10 +35,13 @@ locals {
   all_hosts = concat(local.host_names, compact([local.vm_host]))
   # Globally unique names for the storage account (3-24 lowercase letters
   # and digits) and the Key Vault (3-24 letters, digits and dashes).
-  unique      = "${substr(replace(var.name_prefix, "-", ""), 0, 16)}${random_string.suffix.result}"
-  bundle_key  = "bundles/${basename(var.host_bundle.path)}"
-  archive     = "az://${azurerm_storage_container.archive.name}/fleet"
-  ssh_key     = var.ssh_public_key != "" ? var.ssh_public_key : tls_private_key.unused[0].public_key_openssh
+  unique     = "${substr(replace(var.name_prefix, "-", ""), 0, 16)}${random_string.suffix.result}"
+  bundle_key = "bundles/${basename(var.host_bundle.path)}"
+  archive    = "az://${azurerm_storage_container.archive.name}/fleet"
+  # Azure requires an SSH key on a Linux VM. Without ssh_public_key the
+  # machines get this one, whose private half was discarded: SSH stays
+  # closed and shells go through Run Command (output shell_commands).
+  ssh_key     = var.ssh_public_key != "" ? var.ssh_public_key : "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz opengeni-no-ssh"
   control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
   # Each machine's identity, by host name (the Opengeni VM's for its own).
   host_identity = merge(
@@ -107,14 +110,6 @@ resource "random_string" "suffix" {
   length  = 6
   upper   = false
   special = false
-}
-
-# Azure requires an SSH key on a Linux VM. Without ssh_public_key the
-# machines get one nobody uses: SSH stays closed and shells go through Run
-# Command (output shell_commands).
-resource "tls_private_key" "unused" {
-  count     = var.ssh_public_key == "" ? 1 : 0
-  algorithm = "ED25519"
 }
 
 resource "azurerm_resource_group" "main" {
@@ -244,15 +239,16 @@ resource "azurerm_key_vault" "main" {
   tags                       = local.tags
 }
 
-# Whoever applies writes the deployment container and the secrets.
+# Whoever applies writes the deployment container and the secrets: the
+# operators listed, or the principal applying.
 resource "azurerm_role_assignment" "deployer" {
-  for_each = {
-    "Storage Blob Data Owner"   = azurerm_storage_account.main.id
-    "Key Vault Secrets Officer" = azurerm_key_vault.main.id
-  }
-  scope                = each.value
-  role_definition_name = each.key
-  principal_id         = data.azurerm_client_config.current.object_id
+  for_each = { for p in setproduct(
+    ["Storage Blob Data Contributor", "Key Vault Secrets Officer"],
+    coalescelist(var.operator_principal_ids, [data.azurerm_client_config.current.object_id]),
+  ) : "${p[0]}/${p[1]}" => { role = p[0], principal = p[1] } }
+  scope                = each.value.role == "Key Vault Secrets Officer" ? azurerm_key_vault.main.id : azurerm_storage_account.main.id
+  role_definition_name = each.value.role
+  principal_id         = each.value.principal
 }
 
 # New role assignments take a while to reach the data planes.
@@ -312,17 +308,15 @@ resource "azurerm_storage_blob" "host_env" {
 }
 
 # Each host's first certificate: an empty placeholder the Opengeni VM (or
-# the operator) replaces; Terraform never reads or resets it.
+# the operator) replaces. Write-only, so the hand-off (a private key) never
+# lands in Terraform state and Terraform never resets it.
 resource "azurerm_key_vault_secret" "host" {
-  for_each     = toset(local.all_hosts)
-  name         = "${each.key}-certificate"
-  key_vault_id = azurerm_key_vault.main.id
-  value        = "{}"
-  depends_on   = [time_sleep.deployer_roles]
-
-  lifecycle {
-    ignore_changes = [value]
-  }
+  for_each         = toset(local.all_hosts)
+  name             = "${each.key}-certificate"
+  key_vault_id     = azurerm_key_vault.main.id
+  value_wo         = ""
+  value_wo_version = 1
+  depends_on       = [time_sleep.deployer_roles]
 }
 
 # One identity per host VM, so a host reads only its own certificate.
@@ -439,6 +433,7 @@ resource "azurerm_linux_virtual_machine" "host" {
   depends_on = [
     azurerm_storage_blob.bundle, azurerm_storage_blob.host_env, azurerm_storage_blob.sandbox_host_script,
     azurerm_storage_blob.runner, azurerm_role_assignment.host, azurerm_subnet_network_security_group_association.main,
+    azurerm_network_interface_application_security_group_association.host,
   ]
 }
 

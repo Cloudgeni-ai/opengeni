@@ -17,7 +17,6 @@ locals {
   app_config = var.azure_openai == null ? "" : jsonencode({
     OPENGENI_OPENAI_PROVIDER                    = "azure"
     OPENGENI_AZURE_OPENAI_BASE_URL              = "${trimsuffix(var.azure_openai.endpoint, "/")}/openai/v1"
-    OPENGENI_AZURE_OPENAI_DEPLOYMENT            = var.azure_openai.deployment
     OPENGENI_AZURE_OPENAI_AUTH_MODE             = "managed_identity"
     OPENGENI_OPENAI_MODEL                       = var.azure_openai.deployment
     OPENGENI_OPENAI_ALLOWED_MODELS              = var.azure_openai.deployment
@@ -120,17 +119,14 @@ resource "azurerm_user_assigned_identity" "stack" {
 
 # The deployment access key (OPENGENI_ACCESS_KEY): the Opengeni VM generates
 # it on first install and keeps it here, so the operator can read it and a
-# re-run keeps it.
+# re-run keeps it. Write-only, so it never lands in Terraform state.
 resource "azurerm_key_vault_secret" "access_key" {
-  count        = local.stack_count
-  name         = "access-key"
-  key_vault_id = azurerm_key_vault.main.id
-  value        = ""
-  depends_on   = [time_sleep.deployer_roles]
-
-  lifecycle {
-    ignore_changes = [value]
-  }
+  count            = local.stack_count
+  name             = "access-key"
+  key_vault_id     = azurerm_key_vault.main.id
+  value_wo         = ""
+  value_wo_version = 1
+  depends_on       = [time_sleep.deployer_roles]
 }
 
 resource "azurerm_key_vault_secret" "model" {

@@ -1,6 +1,7 @@
-name_prefix   = "opengeni"
-region        = "norwayeast"
-allowed_cidrs = ["203.0.113.10/32"] # your office or VPN
+subscription_id = "<subscription id>"         # az account show --query id -o tsv
+name_prefix     = "opengeni"
+region          = "norwayeast"
+allowed_cidrs   = ["203.0.113.10/32"] # your office or VPN
 
 # One VM for everything (a pilot): the Opengeni VM also runs the sandboxes.
 opengeni_vm_runs_sandboxes = true
@@ -9,8 +10,10 @@ stack_vm_size              = "Standard_D8s_v6"
 # Or separate sandbox hosts: opengeni_vm_runs_sandboxes = false and
 # host_count = 1 or more (host_vm_size, default Standard_D4s_v6).
 
+# From a compute release cut after #8582 (it blocks Azure's WireServer,
+# 168.63.129.16, from sandboxes; older bundles don't).
 host_bundle = {
-  path   = "./compute-host-0.0.0-sha.fe333fa9d9ac-x86_64-linux.tar.gz"
+  path   = "./compute-host-<version>-x86_64-linux.tar.gz"
   sha256 = "<sha256 of the bundle>"
 }
 

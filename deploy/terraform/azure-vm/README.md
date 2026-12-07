@@ -33,7 +33,9 @@ Azure resources around them.
   module uses the Standard security type. If a size has no capacity
   (`AllocationFailed`), try another series or leave `zone` empty.
 - The compute host bundle (`compute-host-<version>-x86_64-linux.tar.gz`,
-  from the compute release workflow) and its SHA-256.
+  from the compute release workflow) and its SHA-256, from a release cut
+  after #8582: older bundles let sandboxes reach Azure's platform address
+  168.63.129.16 (WireServer).
 - A commit of this repository and the matching image tags (see
   `terraform.tfvars.example`).
 - Optional: an OpenAI-compatible model endpoint (`model`); otherwise
@@ -57,9 +59,15 @@ The web app asks for the access key once; API clients send it as
 `/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
 timestamps. `terraform output shell_commands` runs commands on each
 machine through Azure Run Command (no open port or key); SSH is opened to
-`allowed_cidrs` only when you set `ssh_public_key`. `terraform destroy`
-removes everything, including the storage account and the Key Vault (it
-is purged, so its name can be reused).
+`allowed_cidrs` only when you set `ssh_public_key`, which reaches only
+machines created after it is set. The storage and the vault take no
+shared keys, so planning needs data roles: list everyone who plans or
+applies, CI included, in `operator_principal_ids` (empty: whoever
+applies). `terraform destroy` removes everything, including the storage
+account and the Key Vault (it is purged, so its name can be reused), and
+the resource group it created with anything else in it: keep backups
+(disk snapshots, Backup vaults) and an Azure OpenAI account in another
+resource group.
 
 After the Opengeni VM answers, the first sandbox can take a few more
 minutes: the host builds the sandbox image once (a turn before that fails
@@ -78,7 +86,7 @@ norwayeast, December 2026, one region, no zone:
 | Sandbox image built | about 4.5 min after the host joined | about 4.5 min after the host joined |
 | First sandbox created | 4.8 s | 3.2 s |
 | Agent turn, small model | 11 to 17 s | 11 to 17 s |
-| Deallocate / start | 63 s / 43 s | 33 s drained (see below) / 43 s |
+| Deallocate / start | 63 s / 43 s | 32 s drained (see below) / 43 s |
 | After a start: HTTPS / awake sandbox back | 6 s / 147 s | |
 | `az vm restart`: HTTPS / awake sandbox back | 79 s / 220 s | |
 
@@ -104,8 +112,10 @@ holds 3 awake sandboxes beside Opengeni.
   and one first-certificate secret per host.
 - One user-assigned managed identity per machine, each allowed only its
   own secrets: a host may read its own certificate secret and the
-  configuration and write archives; the Opengeni VM may write the hosts'
-  certificate secrets and the access key.
+  `config` container (every machine's settings, no secrets) and write
+  archives; the Opengeni VM may write the hosts' certificate secrets and
+  the access key. Terraform writes those two secrets once, empty and
+  write-only, so their values never reach Terraform state.
 - Each VM with a static public IP (its outbound address too) and, for a
   sandbox host, a Premium SSD state disk at LUN 0.
 
@@ -124,7 +134,9 @@ sandboxes keep running. A failed install is retried the same way. Raising
 replace the network, the storage or the VMs and lose their data, so the
 plan refuses it. To change one, set the old values back, `terraform
 destroy`, then apply with the new ones. A new VM size applies in place
-(Azure restarts the VM).
+(Azure restarts the VM): drain a separate host first (below). Lowering
+`host_count` deletes the last hosts and their disks: drain them first,
+then declare them gone (`POST /v1/hosts/<name>/gone`, the same way).
 
 ## Stop, start and reboot
 
@@ -151,13 +163,15 @@ addresses and storage are still billed.
   running guards them with a watchdog that resets the machine when its
   guard stops, so a plain `az vm deallocate` turns into a reboot and
   Azure forces the stop after about 12 minutes, and writes the guests
-  had not flushed are lost. Drained, the same host deallocates in 33 s.
+  had not flushed are lost (measured: 729 s). Drained, the same host
+  deallocates in 32 s, and its sandboxes wake from the archive with
+  their files.
 - **The single VM** (`opengeni_vm_runs_sandboxes`) shares its machine, so
-  it has no such watchdog: stop and start it directly (62 s and 44 s).
-  After a start, Opengeni answers within a minute; a sandbox that was
-  awake wakes with its files about two minutes later, because
-  compute-control waits out the host's lease (120 s) before it accepts
-  the restarted host.
+  it has no such watchdog: stop and start it directly (63 s and 43 s).
+  After a start, Opengeni answers within seconds; a sandbox that was
+  awake wakes with its files about 2.5 minutes later (after `az vm
+  restart`: 79 s and 220 s), because compute-control waits out the
+  host's lease (120 s) before it accepts the restarted host.
 
 ## How the first host certificate works
 
@@ -201,7 +215,7 @@ The module gives the identity **Cognitive Services OpenAI User** on that
 account (so whoever applies needs to assign roles there) and sets the
 app's Azure OpenAI settings. Use a deployment of `gpt-5.4-mini` or newer:
 Azure's `gpt-5-mini` refuses the agent's `apply_patch` tool.
-`terraform output opengeni_identity` is the identity, for other grants.
+`terraform output stack_identity` is the identity, for other grants.
 
 ## Agents in the customer's Azure
 
@@ -210,7 +224,9 @@ federation with Opengeni as the issuer (`docs/credentials.md`, Cloud
 identities, and `docs/external-vaults.md`). Microsoft Entra ID fetches
 Opengeni's identity documents from the internet, so set
 `public_identity_documents = true`: it opens 443 to everyone, and Caddy
-answers outsiders on those four paths only. The machines' outbound
+answers outsiders on those four paths and the hosts' agent link
+(`/v1/compute/agent-link`, which needs a host certificate) only. The
+machines' outbound
 traffic is not restricted, so Opengeni reaches login.microsoftonline.com,
 management.azure.com and the vaults.
 
@@ -243,7 +259,9 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    AKS workload identity (a federated credential on a user-assigned
    identity with Storage Blob Data Contributor on `terraform output
    archive_container_id`, for the subject
-   `system:serviceaccount:<namespace>:<release>-opengeni-compute-control`).
+   `system:serviceaccount:<namespace>:<compute-control's ServiceAccount>`;
+   `kubectl -n <namespace> get sa` shows its name, `<release>-opengeni-compute-control`,
+   or `opengeni-compute-control` for a release named `opengeni`).
 
    ```yaml
    computeControl:

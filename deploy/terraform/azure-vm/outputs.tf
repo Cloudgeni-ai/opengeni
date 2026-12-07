@@ -3,7 +3,7 @@ output "url" {
   value       = local.stack ? "https://opengeni.${local.domain}" : null
 }
 
-output "opengeni_public_ip" {
+output "stack_public_ip" {
   description = "Point opengeni., relay., files. and nats.<domain> here when you set domain."
   value       = local.stack ? azurerm_public_ip.stack[0].ip_address : null
 }
@@ -12,7 +12,7 @@ output "resource_group" {
   value = local.rg.name
 }
 
-output "opengeni_identity" {
+output "stack_identity" {
   description = "The Opengeni VM's managed identity (Opengeni's calls to Azure use it): grant it, for example, Cognitive Services OpenAI User on an Azure OpenAI account (README, Model through Azure OpenAI)."
   value       = local.stack ? { client_id = azurerm_user_assigned_identity.stack[0].client_id, principal_id = azurerm_user_assigned_identity.stack[0].principal_id } : null
 }
@@ -28,7 +28,7 @@ output "host_names" {
 }
 
 output "host_public_ips" {
-  value = zipmap(local.host_names, azurerm_public_ip.host[*].ip_address)
+  value = azurerm_public_ip.host[*].ip_address
 }
 
 output "shell_commands" {

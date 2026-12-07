@@ -14,7 +14,7 @@ imds() {
   if [ "$1" = token ]; then
     imds "identity/oauth2/token?api-version=2018-02-01&client_id=$CLIENT_ID&resource=$2" | jq -er .access_token
   else
-    curl -fsS --max-time 10 -H Metadata:true "http://169.254.169.254/metadata/$1"
+    curl -fsS --max-time 10 --retry 3 -H Metadata:true "http://169.254.169.254/metadata/$1"
   fi
 }
 
@@ -39,12 +39,12 @@ blob_get() {
 # creates each with an empty placeholder), and fail on any other error, a
 # missing secret included. secret_put NAME FILE: replace its value.
 secret_get() {
-  curl -fsS -H "Authorization: Bearer $(imds token https://vault.azure.net)" \
+  curl -fsS --max-time 30 --retry 3 -H "Authorization: Bearer $(imds token https://vault.azure.net)" \
     "${VAULT_URL%/}/secrets/$1?api-version=7.4" | jq -er .value
 }
 secret_put() {
   jq -n --rawfile v "$2" '{value: $v}' |
-    curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $(imds token https://vault.azure.net)" \
+    curl -fsS --max-time 30 --retry 3 -o /dev/null -X PUT -H "Authorization: Bearer $(imds token https://vault.azure.net)" \
       -H 'Content-Type: application/json' --data-binary @- "${VAULT_URL%/}/secrets/$1?api-version=7.4"
 }
 
