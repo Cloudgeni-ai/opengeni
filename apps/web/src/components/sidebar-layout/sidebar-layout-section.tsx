@@ -1080,8 +1080,7 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   // The rail's order and the items as they are now, for an Undo clicked later.
   const navOrder = useRef(options?.navOrder ?? null);
   navOrder.current = options?.navOrder ?? null;
-  const latestItems = useRef(layout?.items ?? []);
-  latestItems.current = layout?.items ?? [];
+  const latestItems = useRef<readonly ResolvedSidebarItem[]>([]);
   const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
@@ -1099,6 +1098,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   // Items being removed leave at once; one that can't be removed comes back.
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
   const items = without(layout?.items ?? [], removing);
+  // Without rows still being removed, so Undo never names one as a neighbour.
+  latestItems.current = items;
   const shownItems = layout && !rail.collapsed ? sidebarItemsShown(items) : [];
   const canChange = layout?.personal.available === true;
   const change = (changes: SidebarLayoutChange[]) =>

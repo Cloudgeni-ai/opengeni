@@ -73,7 +73,14 @@ export function SidebarEntryMenu({
               event.target instanceof Element
                 ? event.target.closest<HTMLAnchorElement>("a[href]")
                 : null;
-            target.current = link && event.currentTarget.contains(link) ? link : null;
+            // The link under the pointer, else the row's only link.
+            const links = event.currentTarget.querySelectorAll<HTMLAnchorElement>("a[href]");
+            target.current =
+              link && event.currentTarget.contains(link)
+                ? link
+                : links.length === 1
+                  ? links[0]!
+                  : null;
           }}
           // A long press opens this menu, not the phone's own link preview.
           className={cn("[-webkit-touch-callout:none]", className)}
