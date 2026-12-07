@@ -990,6 +990,60 @@ describe("rail entry order", () => {
     ]);
     expect(plain.options?.navOrder).toEqual(["inbox", "agents"]);
   });
+
+  test("Undo after removing an app placed above Inbox brings it back to the same place", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([{ op: "add", item: { id: "crm", type: "app", appId: APP_A } }]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "add", item: { id: "my-b", type: "app", appId: APP_B } },
+    ]);
+    // The rail's drag: navOrder and the layout move in one request.
+    member = apply(member, [
+      { op: "options", navOrder: ["new_session", "item:my-b", "inbox", "agents", "setup"] },
+      { op: "move", itemId: "my-b", groupId: null, beforeId: "crm" },
+    ]);
+    const placedOrder = member.options?.navOrder;
+    expect(placedOrder).toEqual(["new_session", "item:my-b", "inbox", "agents", "setup"]);
+    member = apply(member, [{ op: "remove", itemId: "my-b" }]);
+    member = apply(member, [
+      { op: "add", item: { id: "my-b", type: "app", appId: APP_B }, beforeId: "crm" },
+    ]);
+    expect(member.options?.navOrder).toEqual(placedOrder);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "my-b",
+      "crm",
+    ]);
+  });
+
+  test("a hidden workspace item keeps its place through a navOrder change", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "abuse", type: "app", appId: APP_C } },
+      ]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "move", itemId: "abuse", groupId: null, index: 0 },
+      { op: "remove", itemId: "abuse" },
+    ]);
+    member = apply(member, [{ op: "options", navOrder: ["item:incidents", "inbox"] }]);
+    member = apply(member, [{ op: "show", itemId: "abuse" }]);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "abuse",
+      "incidents",
+      "crm",
+    ]);
+  });
 });
 
 describe("apps placement", () => {

@@ -231,6 +231,42 @@ test("an app dragged above the routes stays there after a reload", async () => {
   }
 });
 
+test("Undo brings a removed app back to its place above the routes, and a removed entry back", async () => {
+  const { context, page, errors } = await open("platform=browser&layout=customized");
+  try {
+    const abuse = page.locator('[data-sidebar-entry="item:my-abuse"]');
+    await abuse.dragTo(page.locator('[data-sidebar-entry="agents"]'), {
+      targetPosition: { x: 20, y: 2 },
+    });
+    await until(page, (order) => order.indexOf("item:my-abuse") < order.indexOf("agents"));
+    const placed = await entries(page);
+    const navOrder = (await personal(page)).options?.navOrder;
+
+    await abuse.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Remove from sidebar" }).click();
+    await abuse.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Undo" }).click();
+    await until(page, (order) => order.join() === placed.join());
+    await page.waitForFunction(`(${qa})().personal().added.some((e) => e.item.id === "my-abuse")`);
+    expect((await personal(page)).options?.navOrder).toEqual(navOrder);
+    await page.reload();
+    await abuse.waitFor({ timeout: 90_000 });
+    expect(await entries(page)).toEqual(placed);
+
+    await page.locator('[data-sidebar-entry="capabilities"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Remove from sidebar" }).click();
+    await page.locator('[data-sidebar-entry="capabilities"]').waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Undo" }).click();
+    await until(page, (order) => order.join() === placed.join());
+    await page.waitForFunction(
+      `!(${qa})().personal().options?.hiddenNavEntries?.includes("capabilities")`,
+    );
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("in the desktop app the menu has no tabs to open", async () => {
   const { context, page } = await open("platform=macos&layout=customized");
   try {

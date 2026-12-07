@@ -44,7 +44,7 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, appsArchivedFromSidebar, useSidebarAppArchive } =
+const { CustomizeRow, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
   await import("./sidebar-layout-section");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -117,4 +117,49 @@ test("a client without sidebar state offers no Archive", async () => {
   expect(archive).toBeUndefined();
   await act(async () => root.unmount());
   client["updateSiteSidebarState"] = saved;
+});
+
+test("Undo rebuilds a person's own group with its links, and a list, as the add takes them", () => {
+  const app = "11111111-1111-4111-8111-111111111111";
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      icon: "rocket",
+      items: [
+        {
+          id: "my-docs",
+          origin: "personal",
+          type: "link",
+          url: "https://docs.example.com",
+          label: "Docs",
+          iconUrl: null,
+        },
+        { id: "my-crm", origin: "personal", type: "app", appId: app, path: "/deals", label: "CRM" },
+      ],
+    } as never),
+  ).toEqual({
+    id: "my-team",
+    type: "group",
+    label: "Team",
+    icon: "rocket",
+    items: [
+      { id: "my-docs", type: "link", url: "https://docs.example.com", label: "Docs" },
+      { id: "my-crm", type: "app", appId: app, path: "/deals" },
+    ],
+  });
+  expect(
+    restorable({
+      id: "my-recent",
+      origin: "personal",
+      type: "live_list",
+      list: "recent_apps",
+      label: "Recent",
+      limit: 5,
+      apps: [],
+    }),
+  ).toEqual({ id: "my-recent", type: "live_list", list: "recent_apps", label: "Recent", limit: 5 });
 });

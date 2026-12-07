@@ -959,7 +959,9 @@ function without(
 }
 
 /** A person's own item as an add brings it back, with its id (a group with its items), or null. */
-function restorable(item: ResolvedSidebarItem | ResolvedSidebarChild): NewSidebarItem | null {
+export function restorable(
+  item: ResolvedSidebarItem | ResolvedSidebarChild,
+): NewSidebarItem | null {
   const icon = "icon" in item && item.icon ? { icon: item.icon } : {};
   const candidate = (() => {
     switch (item.type) {

@@ -201,6 +201,38 @@ function namesItems(navOrder: readonly string[] | undefined): navOrder is string
 }
 
 /**
+ * The items a change placed whose key should follow them: an add that
+ * brings back an item `navOrder` still names (Undo after a removal) keeps
+ * its key where it was, so the item returns to the same place.
+ */
+function keysToReanchor(
+  placed: readonly string[],
+  added: ReadonlySet<string>,
+  navOrder: readonly string[],
+): string[] {
+  return placed.filter((id) => !(added.has(id) && navOrder.includes(sidebarNavItemKey(id))));
+}
+
+/** `sorted` with the ids of `previous` it lacks (hidden items) after the id they followed. */
+function withHiddenInPlace(sorted: readonly string[], previous: readonly string[]): string[] {
+  const result = [...sorted];
+  const shown = new Set(sorted);
+  previous.forEach((id, index) => {
+    if (shown.has(id) || result.includes(id)) return;
+    let at = 0;
+    for (let back = index - 1; back >= 0; back--) {
+      const found = result.indexOf(previous[back]!);
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, id);
+  });
+  return result;
+}
+
+/**
  * The rail's built-in entries a person can reorder (`navOrder`, `navSetup`):
  * the hideable ones, "New session", and the folded group itself (`setup`,
  * "More" or "Advanced"). `navOrder` may also hold the sidebar's own
@@ -1347,6 +1379,7 @@ export function applyWorkspaceSidebarChanges(
   let version = storedVersion(layout.version);
   // Top-level items this request placed, and whether it set navOrder itself.
   const placed: string[] = [];
+  const added = new Set<string>();
   let navOrderGiven = false;
   for (const change of changes) {
     switch (change.op) {
@@ -1364,7 +1397,10 @@ export function applyWorkspaceSidebarChanges(
         const item = assignIds(change.item, collectIds(items), randomId, "workspace");
         if (change.groupId === undefined) {
           insertAt(items, item, positionIndex(levelIds(items), change));
-          if (hasPosition(change)) placed.push(item.id);
+          if (hasPosition(change)) {
+            placed.push(item.id);
+            added.add(item.id);
+          }
         } else {
           if (item.type === "group") throw new SidebarLayoutChangeError("Groups don't nest");
           const group = items.find(
@@ -1421,7 +1457,14 @@ export function applyWorkspaceSidebarChanges(
       const byId = new Map(items.map((item) => [item.id, item]));
       items = sorted.map((id) => byId.get(id)!);
     } else if (placed.length)
-      options = { ...options, navOrder: reanchorSidebarNavOrder(options.navOrder, top, placed) };
+      options = {
+        ...options,
+        navOrder: reanchorSidebarNavOrder(
+          options.navOrder,
+          top,
+          keysToReanchor(placed, added, options.navOrder),
+        ),
+      };
   }
   return withOptions<StoredSidebarLayout>({ ...beyond, version, items }, options);
 }
@@ -1474,6 +1517,7 @@ export function applyPersonalSidebarChanges(
   };
   // Top-level items this request placed, and whether it set navOrder itself.
   const placed: string[] = [];
+  const added = new Set<string>();
   let navOrderGiven = false;
   for (const change of changes) {
     switch (change.op) {
@@ -1509,7 +1553,10 @@ export function applyPersonalSidebarChanges(
             own.item.items = children;
           } else next.added.push({ parentId: groupId, item });
         } else next.added.push({ parentId: null, item });
-        if (groupId === null && hasPosition(change)) placed.push(item.id);
+        if (groupId === null && hasPosition(change)) {
+          placed.push(item.id);
+          added.add(item.id);
+        }
         if (
           change.index !== undefined ||
           change.beforeId !== undefined ||
@@ -1604,20 +1651,32 @@ export function applyPersonalSidebarChanges(
     const top = mergeSidebarLayout(workspace, next).items.map((item) => item.id);
     if (navOrderGiven) {
       const sorted = sortSidebarItemsByNavOrder(top, next.options.navOrder);
-      if (sorted.some((id, index) => id !== top[index])) next.order[SIDEBAR_ROOT_KEY] = sorted;
+      // Hidden workspace items keep their place in the person's order.
+      if (sorted.some((id, index) => id !== top[index]))
+        next.order[SIDEBAR_ROOT_KEY] = withHiddenInPlace(
+          sorted,
+          next.order[SIDEBAR_ROOT_KEY] ?? [],
+        );
     } else if (placed.length)
       next.options = {
         ...next.options,
-        navOrder: reanchorSidebarNavOrder(next.options.navOrder, top, placed),
+        navOrder: reanchorSidebarNavOrder(
+          next.options.navOrder,
+          top,
+          keysToReanchor(placed, added, next.options.navOrder),
+        ),
       };
   }
-  // Keep only order entries for levels and items that still exist.
+  // Keep only order entries for levels and items that still exist (hidden
+  // workspace items too, so they come back where they were).
   const merged = mergeSidebarLayout(workspace, next);
   const known = new Map<string, Set<string>>([
     [SIDEBAR_ROOT_KEY, new Set(merged.items.map((item) => item.id))],
   ]);
   for (const item of merged.items)
     if (item.type === "group") known.set(item.id, new Set(item.items?.map((child) => child.id)));
+  for (const { parentId, item } of merged.hidden)
+    known.get(parentId ?? SIDEBAR_ROOT_KEY)?.add(item.id);
   const order: Record<string, string[]> = {};
   for (const [key, ids] of Object.entries(next.order)) {
     const level = known.get(key);
