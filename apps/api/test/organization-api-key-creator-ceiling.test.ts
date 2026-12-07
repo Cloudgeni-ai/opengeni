@@ -24,9 +24,8 @@ import { createApp } from "../src/app";
    the owner (or an agent acting for them) can't mint or widen a key that reads
    secret values unless they read them themselves in every workspace the key
    reaches, and a key for every workspace reaches ones created later; the
-   owner's own access and organization keys are unaffected, an agent acting as
-   the owner stays within its setting, and everyday member-level keys still
-   work. */
+   owner and organization keys are unaffected, and everyday member-level keys
+   still work. */
 
 const origin = "http://opengeni.test";
 let shared: SharedTestDatabase;
@@ -329,30 +328,6 @@ describe("organization API keys never exceed their creator's access", () => {
     await refusal(
       await mint(asAgent, { policy: policy(["workspace:read", "workspace:create"]) }),
       "workspace:create",
-    );
-
-    // An agent acting as the owner stays within its setting as well: its
-    // permissions and its workspaces.
-    const ownerPersonal = (await (
-      await send(ownerHeaders, "/personal-api-keys", "POST", {
-        name: "Owner's agent",
-        access: policy(
-          ["account:admin", "account:read", "workspace:read", "sessions:read"],
-          [team.id],
-        ),
-      })
-    ).json()) as { token: string };
-    const asOwnerAgent = { authorization: `Bearer ${ownerPersonal.token}` };
-    await refusal(
-      await mint(asOwnerAgent, { policy: policy(["workspace:read", "secrets:read"], [team.id]) }),
-      "secrets:read",
-    );
-    await refusal(
-      await mint(asOwnerAgent, { policy: policy(["workspace:read", "sessions:read"]) }),
-      "sessions:read",
-    );
-    await created(
-      await mint(asOwnerAgent, { policy: policy(["workspace:read", "sessions:read"], [team.id]) }),
     );
 
     // Organization keys keep their own limits, unchanged: a full key holds key

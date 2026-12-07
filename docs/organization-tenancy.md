@@ -1678,14 +1678,14 @@ and `members:manage` only where they hold them literally. A key for every
 workspace also reaches workspaces created later, so it gets only what they can
 give in any workspace: never `secrets:read` or `members:manage` from an
 admin, and nothing beyond organization powers from an agent attempt token,
-whose access is one workspace. An agent or personal key, the owner's included,
+whose access is one workspace. An agent or personal key acting as such a person
 also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
 narrowing a key always works. A change checked against a read the key's access
 (or its holder's role) has moved on from is refused with 409. The refusal (403)
-names what was withheld. The owner acting themselves (a literal
-`account:admin`, including their session agent) and organization keys are
-unaffected: an explicit key keeps its exact policy ceiling, and a full key
+names what was withheld. The owner (a literal `account:admin`, including
+agents acting with it, which setup flows use to mint full keys) and
+organization keys are unaffected: an explicit key keeps its exact policy ceiling, and a full key
 holds key administration only the owner gives. Existing keys are never
 narrowed by this rule. Recorded as a security exception in
 [the API compatibility policy](design/api-compatibility-policy.md#exception-log).

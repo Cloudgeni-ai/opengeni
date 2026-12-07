@@ -425,13 +425,11 @@ type KeyScope = OrganizationKeyAccess["workspaceScope"];
 
 /**
  * What this caller can give an organization key (a permission, wherever a
- * scope reaches), or null for no limit: the owner acting themselves (a
- * literal `account:admin`, including their session agent's attempt), or an
- * organization key, whose limits stay `ensureOrganizationPolicyDelegable`'s.
+ * scope reaches), or null for no limit: the owner (a literal `account:admin`),
+ * or an organization key, whose limits stay `ensureOrganizationPolicyDelegable`'s.
  * Anyone else gives what their own grants could give
  * (`organizationKeyCreatorGives`, shared with the form). An agent or personal
- * key acting as a person, the owner included, also stays within its access
- * setting.
+ * key acting as such a person also stays within its access setting.
  */
 function creatorGives(
   context: AccessContext,
@@ -450,13 +448,9 @@ function creatorGives(
           : scope.workspaceIds.every((workspaceId) =>
               organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
             ))));
-  if (organizationPermissions.includes("account:admin")) {
-    if (!setting) return null;
-    return (permission, scope) =>
-      withinSetting(permission, scope) &&
-      (!ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
-        organizationPermissions.includes(permission));
-  }
+  // The owner, and anything acting with the owner's administration, is
+  // unchanged: setup flows have the owner's agents mint full keys.
+  if (organizationPermissions.includes("account:admin")) return null;
   // A full key holds key administration, which only the owner gives; an
   // explicit key keeps its exact policy ceiling. Both are unchanged.
   if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
