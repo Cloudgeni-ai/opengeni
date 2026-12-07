@@ -35,6 +35,9 @@ struct Compute {
     /// Instances by zone and name: their status, and whether the group
     /// manages them (lists them) or they only share its zones.
     instances: Mutex<HashMap<(String, String), (String, bool)>>,
+    /// Where the listing puts an instance, by name, whatever its zone is:
+    /// a listing behind the instances, as while the group replaces one.
+    stale: Mutex<HashMap<String, String>>,
     /// A zone whose reads fail while named.
     failing_zone: Mutex<Option<String>>,
     /// What it was asked, in order: `get ZONE NAME`, `ACTION ZONE NAME`,
@@ -99,13 +102,24 @@ async fn group_action(
 ) -> Response {
     match action.as_str() {
         "listManagedInstances" => {
-            let managed: Vec<Value> = compute
+            let mut listed: HashMap<String, (String, String)> = compute
                 .instances
                 .lock()
                 .unwrap()
                 .iter()
                 .filter(|(_, (_, managed))| *managed)
-                .map(|((zone, name), (status, _))| {
+                .map(|((zone, name), (status, _))| (name.clone(), (zone.clone(), status.clone())))
+                .collect();
+            for (name, zone) in compute.stale.lock().unwrap().iter() {
+                listed
+                    .entry(name.clone())
+                    .or_insert_with(|| (zone.clone(), "RUNNING".to_owned()))
+                    .0
+                    .clone_from(zone);
+            }
+            let managed: Vec<Value> = listed
+                .iter()
+                .map(|(name, (zone, status))| {
                     json!({
                         "instance": format!("https://www.googleapis.com/compute/v1/projects/p/zones/{zone}/instances/{name}"),
                         "instanceStatus": status,
@@ -453,6 +467,77 @@ async fn an_unlisted_instance_is_fenced_only_where_it_is_the_one_of_its_name() {
             .asked()
             .iter()
             .any(|asked| asked.starts_with("reset ") && asked.ends_with("hosts-twice")),
+        "{:?}",
+        compute.asked()
+    );
+}
+
+/// A listing behind the instances, putting the group's instance in a zone
+/// that no longer has it while another does, as while the group replaces
+/// it, proves it neither gone nor where it is: the fence fails and touches
+/// nothing, so the leader keeps the host's leases and tries again. Gone
+/// only when no zone has one of its name; fenced where it is once the
+/// listing agrees. Before, a 404 where the listing put it was taken as
+/// gone, and the leader gave up on a host that might still run.
+#[tokio::test]
+async fn a_listing_behind_the_instances_proves_nothing_gone() {
+    let (compute, _, group) = regional().await;
+    compute
+        .stale
+        .lock()
+        .unwrap()
+        .insert("hosts-b1".into(), "r-b".into());
+    compute.put("hosts-b1", "r-a", "RUNNING");
+    let error = group
+        .fence("hosts-b1", None, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("unknown"), "{error:#}");
+    assert!(group.may_hold_memory("hosts-b1", None).await.is_err());
+
+    *compute.failing_zone.lock().unwrap() = Some("r-a".into());
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .remove(&("r-a".to_owned(), "hosts-b1".to_owned()));
+    assert!(
+        group
+            .fence("hosts-b1", None, Duration::from_secs(5))
+            .await
+            .is_err(),
+        "the unreadable zone may hold it"
+    );
+    assert!(
+        !compute
+            .asked()
+            .iter()
+            .any(|asked| asked.starts_with("reset ")),
+        "{:?}",
+        compute.asked()
+    );
+
+    *compute.failing_zone.lock().unwrap() = None;
+    assert_eq!(
+        group
+            .fence("hosts-b1", None, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Fenced::Gone,
+        "no zone has one of its name"
+    );
+
+    compute.put("hosts-b1", "r-a", "RUNNING");
+    compute.stale.lock().unwrap().clear();
+    assert_eq!(
+        group
+            .fence("hosts-b1", None, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Fenced::Reset
+    );
+    assert!(
+        compute.asked().contains(&"reset r-a hosts-b1".to_owned()),
         "{:?}",
         compute.asked()
     );

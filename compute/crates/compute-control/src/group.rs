@@ -344,6 +344,23 @@ impl GcpGroup {
         if let Some(zone) = self.known_zone(name) {
             return Ok(Some(zone));
         }
+        let mut holding = self
+            .holding(name)
+            .await
+            .with_context(|| format!("{name} is not the group's"))?;
+        anyhow::ensure!(
+            holding.len() <= 1,
+            "{name} is not the group's, and {} each hold an instance of that name: \
+             which one it is is unknown",
+            holding.join(" and ")
+        );
+        Ok(holding.pop())
+    }
+
+    /// The zones of the group's that hold an instance named `name`, every
+    /// one of them read: one that cannot be read fails it, as it may hold
+    /// one.
+    async fn holding(&self, name: &str) -> anyhow::Result<Vec<String>> {
         let mut holding = Vec::new();
         let mut unread = None;
         for zone in self.zones().await? {
@@ -355,16 +372,10 @@ impl GcpGroup {
                 }
             }
         }
-        if let Some(error) = unread {
-            return Err(error.context(format!("{name} is not the group's")));
+        match unread {
+            Some(error) => Err(error),
+            None => Ok(holding),
         }
-        anyhow::ensure!(
-            holding.len() <= 1,
-            "{name} is not the group's, and {} each hold an instance of that name: \
-             which one it is is unknown",
-            holding.join(" and ")
-        );
-        Ok(holding.pop())
     }
 
     /// The group's target size and base name.
@@ -435,7 +446,11 @@ impl GcpGroup {
 
     /// The status of instance `name`, or `None` if it does not exist in any
     /// of the group's zones. A regional group's instance not where its
-    /// listing put it is located again ([`Self::locate`]).
+    /// listing put it is located again ([`Self::locate`]); not there either,
+    /// it is gone only if no zone of the group has one of its name. One in
+    /// another zone than the listing says, as while the group replaces it,
+    /// or a zone that cannot be read, leave it unknown: an error, never
+    /// gone.
     async fn status(&self, name: &str) -> anyhow::Result<Option<String>> {
         if let Some(zone) = self.known_zone(name) {
             if let Some(status) = self.status_in(&zone, name).await? {
@@ -446,10 +461,21 @@ impl GcpGroup {
             }
             self.forget_zone(name);
         }
-        match self.locate(name).await? {
-            Some(zone) => self.status_in(&zone, name).await,
-            None => Ok(None),
+        let Some(zone) = self.locate(name).await? else {
+            return Ok(None);
+        };
+        if let Some(status) = self.status_in(&zone, name).await? {
+            return Ok(Some(status));
         }
+        self.forget_zone(name);
+        let holding = self.holding(name).await?;
+        anyhow::ensure!(
+            holding.is_empty(),
+            "{name} is not in {zone}, where the group lists it, but {} holds one of its \
+             name: which one is the group's is unknown until its listing agrees",
+            holding.join(" and ")
+        );
+        Ok(None)
     }
 
     /// The status of instance `name` in zone `zone`, or `None` if it does
