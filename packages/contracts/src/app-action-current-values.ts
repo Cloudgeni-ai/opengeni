@@ -508,6 +508,16 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
   updateSessionArchive: SESSION,
   updateSessionUnattended: SESSION,
   updateSessionAttention: SESSION,
+  // The role is read beside the deployment's flag. PUT writes the whole role,
+  // so a region or duration it leaves out is cleared.
+  putWorkspaceAwsRole: () => ({
+    action: "getWorkspaceAwsRole",
+    read: {
+      at: "awsRole",
+      fields: { region: "region", durationSeconds: "durationSeconds" },
+      replacesAll: true,
+    },
+  }),
 };
 
 /**

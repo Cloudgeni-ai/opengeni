@@ -179,6 +179,37 @@ test("a read that fails, is cut short or isn't a record gives nothing", () => {
   expect(toolReviewCurrentValues(plan, ok("text"))).toBe(undefined);
 });
 
+test("a workspace AWS role update reads the role and shows what PUT clears", () => {
+  const roleArn = "arn:aws:iam::123456789012:role/opengeni-agent";
+  const args = { id: "putWorkspaceAwsRole", body: { roleArn: `${roleArn}-v2` } };
+  const { plan, changes } = review(
+    args,
+    ok({
+      deploymentEnabled: true,
+      awsRole: {
+        workspaceId: "ws-1",
+        roleArn,
+        externalId: "opengeni-0123456789abcdef0123456789abcdef",
+        region: "eu-north-1",
+        durationSeconds: null,
+        enabled: true,
+        createdAt: "2026-12-07T00:00:00.000Z",
+        updatedAt: "2026-12-07T00:00:00.000Z",
+      },
+    }),
+  );
+  expect(plan.arguments).toEqual({ id: "getWorkspaceAwsRole" });
+  expect(changes).toMatchObject([
+    { key: "roleArn", before: roleArn, after: `${roleArn}-v2` },
+    { key: "region", before: "eu-north-1", after: null },
+  ]);
+  // No role yet: nothing to compare.
+  const plan2 = appActionCurrentValueReadPlan(args)!;
+  expect(toolReviewCurrentValues(plan2, ok({ deploymentEnabled: true, awsRole: null }))).toBe(
+    undefined,
+  );
+});
+
 test("only updates are read, and not twice", () => {
   expect(appActionCurrentValueReadPlan({ id: "createAgent", body: { name: "A" } })).toBe(undefined);
   expect(appActionCurrentValueReadPlan({ id: "getWorkspace" })).toBe(undefined);
