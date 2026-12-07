@@ -5228,9 +5228,12 @@ joins it as a member and skips organization onboarding:
   email before the person had an account: they accept it with the role an admin
   chose. A pending invitation as a member is accepted for them at sign-in.
 - Someone suspended or removed (or who left) is not added back, also not
-  through another account of the same mailbox (case and a `+tag` in the
-  address are ignored, so `alice+1@` counts as `alice@`). An admin can invite
-  them again.
+  through another account of the same mailbox while their account exists
+  (case and a `+tag` in the address are ignored, so `alice+1@` counts as
+  `alice@`). An admin can invite them again. Deleting an account erases its
+  email, so a person who deletes theirs is not recognised afterwards: to keep
+  someone out for good, remove them from your identity provider or the
+  domain's mailboxes, or use `OPENGENI_ALLOWED_USER_EMAILS`.
 - People already in the organization, and people who already set up their own
   organization before the setting was turned on, keep their memberships; the
   latter also join the default organization at their next sign-in.

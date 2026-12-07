@@ -459,36 +459,6 @@ test("a suspended or removed person doesn't get back in with another account of 
   );
 });
 
-test("a removed person's mailbox is remembered from their invitation after the account is gone", async () => {
-  if (!client) return;
-  const org = await staffOrganization();
-  const settings = { defaultOrganizationId: org.organizationId };
-  const local = `gone-${label()}`;
-  const person = await user(`${local}@${org.domain}`);
-  expect(await joinDefaultOrganization(client.db, settings, { authUserId: person })).toBe("joined");
-  const [membership] = await shared!.admin<{ id: string; authorization_revision: number }[]>`
-    select id, authorization_revision from organization_memberships
-    where account_id = ${org.organizationId}::uuid and subject_id = ${`user:${person}`}`;
-  await updateOrganizationMember(client.db, {
-    organizationId: org.organizationId,
-    actorSubjectId: `user:${org.ownerId}`,
-    operationId: crypto.randomUUID(),
-    membershipId: membership!.id,
-    transition: {
-      kind: "offboard",
-      expectedAuthorizationRevision: membership!.authorization_revision,
-    },
-  });
-  // Their account's email changed out of reach (as after deletion); only the
-  // invitation they accepted still names the mailbox.
-  await shared!.admin`update auth_users set email = ${`${crypto.randomUUID()}@deleted.invalid`}
-    where id = ${person}`;
-  const again = await user(`${local}@${org.domain}`);
-  expect(await joinDefaultOrganization(client.db, settings, { authUserId: again })).toBe(
-    "not_added_back",
-  );
-});
-
 test("a pending member invitation is accepted for the person; a half-finished join completes", async () => {
   if (!client) return;
   const org = await staffOrganization();
