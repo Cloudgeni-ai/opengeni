@@ -695,13 +695,15 @@ impl Shrinker {
         let due = outgoing
             .asked
             .is_none_or(|asked| now.duration_since(asked) >= rules.drain_every);
-        if outgoing.empty() {
+        // One whose reason is not known yet is not deleted: it may be a
+        // shrink's, which a group that would grow takes back. Nor does it
+        // wait on that for ever: past its drain window it is taken back,
+        // as a slow drain is, so the rest of the group can go on.
+        let known = outgoing.why != Why::Unknown;
+        if outgoing.empty() && (known || outgoing.age(now) < rules.drain_within) {
             let quiet = outgoing
                 .drained_since
                 .is_some_and(|since| now.duration_since(since) >= rules.quiet);
-            // One whose reason is not known yet is not deleted: it may be
-            // a shrink's, which a group that would grow takes back.
-            let known = outgoing.why != Why::Unknown;
             return Some(if due && quiet && capable && known {
                 outgoing.asked = Some(now);
                 Step::Remove(name)
@@ -711,7 +713,11 @@ impl Shrinker {
         }
         if outgoing.age(now) >= rules.drain_within && outgoing.way != Way::Removing {
             if outgoing.ours {
-                tracing::warn!(host = %name, within = ?rules.drain_within, "a host's sandboxes did not all leave in time; taking it back, and leaving it be as long");
+                if outgoing.empty() {
+                    tracing::warn!(host = %name, within = ?rules.drain_within, "a drained host's reason for leaving is still not known; taking it back, and leaving it be as long");
+                } else {
+                    tracing::warn!(host = %name, within = ?rules.drain_within, "a host's sandboxes did not all leave in time; taking it back, and leaving it be as long");
+                }
                 outgoing.way = Way::Back(Back::Slow);
                 self.cooling.insert(name.clone(), now + rules.drain_within);
                 return Some(Step::TakeBack(name));

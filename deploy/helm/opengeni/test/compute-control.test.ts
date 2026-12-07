@@ -613,7 +613,9 @@ describe("computeControl", () => {
     expect(await args({ rotateAfterSeconds: "86400" })).toContain("--scale-rotate-after-s=86400");
 
     for (const setting of ["shrinkAfterSeconds", "rotateAfterSeconds"]) {
-      for (const wrong of [-1, 1.5, "half an hour"]) {
+      // A leading 0 would be read as octal ("08" as 0, never), and a
+      // number past ten digits would not fit.
+      for (const wrong of [-1, 1.5, "half an hour", "08", "0120", "99999999999", 1e11, 1e30]) {
         const refused = await helmTemplate({
           ...enabled,
           computeControl: {

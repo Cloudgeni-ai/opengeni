@@ -1260,6 +1260,54 @@ fn a_drain_whose_reason_is_unknown_is_never_removed() {
     );
 }
 
+/// An empty drain whose host's age never reads does not hold up rotation
+/// for ever: past its drain window it is taken back and left be, never
+/// removed, and the next host past its age goes.
+#[test]
+fn a_drain_whose_reason_stays_unknown_is_taken_back_after_its_window() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = ["h-a".to_owned()];
+    let old = [aged("h-c", 1, true)];
+    let look_at = |at: Instant, group| {
+        let mut seen = look(at, NOW_MS, ScaleDecision::Hold, group);
+        seen.unread = &unread;
+        seen.aged = &old;
+        seen
+    };
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, &draining_a)),
+        Step::Drain("h-a".into())
+    );
+    leader.drained("h-a", start + secs(1), Ok(Drained::default()));
+    for at in [
+        RULES.quiet * 2,
+        RULES.drain_within / 2,
+        RULES.drain_within.saturating_sub(secs(1)),
+    ] {
+        assert_eq!(
+            leader.plan(&ROTATING, &look_at(start + at, &draining_a)),
+            Step::Hold,
+            "at {at:?}"
+        );
+    }
+    let late = start + RULES.drain_within;
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(late, &draining_a)),
+        Step::TakeBack("h-a".into())
+    );
+    leader.taken_back("h-a", Ok(()));
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(late + secs(10), &three())),
+        Step::Drain("h-c".into())
+    );
+}
+
 /// A rotation whose sandboxes do not leave in time (one stays in use) is
 /// taken back and left be for a drain window, like a shrink's: the next
 /// host past its age goes meanwhile.
