@@ -339,7 +339,8 @@ As built:
   removed.
 - **Load.** Only control workers supervise and run cron (supervise every 30 s,
   maintenance every 5 min); queue statistics, warnings, reindexing, vacuum
-  monitoring and the instance registry are off.
+  monitoring, the instance registry and pg-boss's own OpenTelemetry spans are
+  off.
 - **Starts.** `createOrchestratorWorkflowFacade` gives the start sites a
   Temporal-shaped `client.workflow` (start, signalWithStart, getHandle
   describe), so API and worker start code is shared between engines
