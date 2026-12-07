@@ -1671,6 +1671,46 @@ accounts. A legacy `workspace:admin` key counts as owner-level. Admin rights in
 one organization grant nothing in another; API keys and agents never qualify
 through the admin role.
 
+A key never gets a permission its creator doesn't hold. When an organization
+admin who isn't the owner, or an agent or personal key acting as a person,
+creates a key or changes its access, every permission must also be one they
+could give wherever the key reaches (`organizationKeyCreatorGives` in
+`@opengeni/contracts`, which the Create API key form uses too). Organization
+powers (`account:read`, `workspace:create`, `billing:read`, `api_keys:manage`
+and so on) count only when held in their own organization grant. In each
+selected workspace they give what their own access there could give a
+workspace key; organization administration counts as administering every
+shared workspace, so an admin gives everyday work everywhere but `secrets:read`
+and `members:manage` only where they hold them literally. A key for every
+workspace also reaches workspaces created later, so it gets only what they can
+give in any workspace: never `secrets:read` or `members:manage` from an
+admin, and nothing beyond organization powers from an agent attempt token,
+whose access is one workspace. Such a token's `api_keys:manage` and
+`usage_allowances:manage` came from a workspace (a Workspace admin gives them
+for workspace keys), so it gives no key those powers. An agent or personal key
+acting as such a person also stays within its own access setting. A change never takes away what the
+key already had, but it can't reach further than before, so renaming or
+narrowing a key always works. If the key's access (or its holder's role)
+changes while the server checks an update, the update is refused with 409;
+retrying it checks again. The refusal (403)
+names what was withheld. Anything holding the owner's literal `account:admin`
+(the owner signed in, and agents given the owner's administration, which
+setup flows use to mint full keys) and organization keys are unaffected; the
+owner's personal key or connected agent without it stays within its own
+access setting: an explicit key keeps its exact policy
+ceiling, and a full key holds key administration only the owner gives.
+
+A chat agent's token carries the chat's permissions to organization routes
+too, so organization powers in a chat's agent permissions (`account:read`,
+`account:admin`, `workspace:create`, `billing:read`, `billing:manage`) need
+whoever starts the chat, changes its tool policy or creates a schedule to hold
+each in their own organization grant (or `account:admin`), the rule for
+workspace keys, over HTTP and the first-party MCP tools alike. A child chat
+keeps what its parent's agent literally holds. A Workspace admin role never
+covers them. Existing keys are never
+narrowed by this rule. Recorded as a security exception in
+[the API compatibility policy](design/api-compatibility-policy.md#exception-log).
+
 - Role is `admin` or `member`, never owner. A member's keys never hold
   `account:admin`, `members:manage`, `billing:manage`, `api_keys:manage` or
   `usage_allowances:manage`; creating or editing such a key is refused.

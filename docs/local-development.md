@@ -218,14 +218,16 @@ coordinates sessions, turns, background jobs and schedules
 ([design](postgres-orchestrator.md)). `bun run dev` then starts and waits for
 PostgreSQL, NATS and object storage only, on both the Docker and the native
 backend, and the native prerequisites no longer need the Temporal CLI. A
-loopback `OPENGENI_TEMPORAL_HOST` (the `.env.example` value) is cleared so the
-engine does not try to drain a Temporal that is not running; a remote host is
-kept. Set `OPENGENI_ORCHESTRATOR_DRAIN=true` to start local Temporal as well
-and test a cutover.
+loopback `OPENGENI_TEMPORAL_HOST` (for example in a `.env` copied from an
+older `.env.example`) is cleared so the engine does not try to drain a
+Temporal that is not running; a remote host is kept. Set
+`OPENGENI_ORCHESTRATOR_DRAIN=true` to start local Temporal as well and test a
+cutover.
 
-For manual startup, leave `temporal` out and clear the loopback Temporal host
-that `.env.example` sets, which `bun run dev` would otherwise clear for you
-(an empty value counts as unset):
+For manual startup, leave `temporal` out. `.env.example` leaves
+`OPENGENI_TEMPORAL_HOST` unset; if your `.env` still sets it to a loopback
+address, clear it, which `bun run dev` would otherwise do for you (an empty
+value counts as unset):
 
 ```bash
 docker compose up -d postgres nats garage

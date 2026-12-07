@@ -39,5 +39,14 @@ output "identity_tokens" {
   value = {
     project = var.project_id
     account = google_service_account.host.email
+    zones   = local.zones
   }
+}
+
+output "control_federation" {
+  description = "Keyless access for a control service outside Google Cloud (control_federated_identity): computeControl.gcpFederation in the Helm chart. Null without federation."
+  value = local.federated ? {
+    audience        = "//iam.googleapis.com/${google_iam_workload_identity_pool_provider.control[0].name}"
+    service_account = try(local.federation.impersonate, true) ? google_service_account.control.email : ""
+  } : null
 }

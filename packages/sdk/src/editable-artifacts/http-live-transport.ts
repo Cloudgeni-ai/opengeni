@@ -1,3 +1,4 @@
+import { domException } from "../dom-compat";
 import {
   decodeEditableArtifactLiveServerWireFrame,
   encodeEditableArtifactLiveAppliedWireFrame,
@@ -1376,7 +1377,7 @@ function defaultWebSocketFactory(url: string, protocol: string): EditableArtifac
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
-    const abort = (): void => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    const abort = (): void => reject(signal.reason ?? domException("Aborted", "AbortError"));
     signal.addEventListener("abort", abort, { once: true });
     void promise.then(
       (value) => {

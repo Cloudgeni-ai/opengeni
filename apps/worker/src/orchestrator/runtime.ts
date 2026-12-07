@@ -8,15 +8,21 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  bindOrchestratorHintCounters,
   createOrchestratorNotificationSource,
   databaseListenConnectionFor,
   orchestratorCutoverMarkerExists,
+  describeOrchestratorError,
+  orchestratorPostgresOverdueWork,
+  orchestratorPostgresOwnedTotal,
   orchestratorPostgresOwnedWork,
   orchestratorTemporalDrainCounts,
+  orchestratorTemporalHistory,
   orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
   type Database,
+  type OrchestratorPostgresOwnedWork,
   type OrchestratorNotificationSource,
 } from "@opengeni/db";
 import type {
@@ -65,6 +71,18 @@ export const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_te
 const TEMPORAL_SCHEDULE_COUNT_CAP = 10_000;
 export const ORCHESTRATOR_TEMPORAL_OWNED_SESSIONS_METRIC =
   "opengeni_orchestrator_temporal_owned_sessions";
+/**
+ * The Postgres-owned drain check, by kind (sessions, dispatches, schedules,
+ * jobs): before rolling the image back below the release that added the
+ * Postgres engine, set OPENGENI_ORCHESTRATOR=temporal and wait for every kind
+ * to read 0.
+ */
+export const ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC = "opengeni_orchestrator_postgres_owned_work";
+/** Postgres-owned schedules and jobs overdue by more than five minutes, by kind. */
+export const ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC =
+  "opengeni_orchestrator_postgres_overdue_work";
+/** How late a Postgres-owned schedule fire or job start may be before it counts as overdue. */
+export const ORCHESTRATOR_OVERDUE_GRACE_MS = 5 * 60_000;
 import { fixedTurnAdmission, PostgresTurnRunner, type TurnAdmissionPort } from "./turn-runner";
 
 /** createWorkerWorkflowSignaler's result (apps/worker/src/index.ts). */
@@ -110,6 +128,12 @@ export type OrchestratorWorkerHook = {
   readonly turnQueueIdentity: TurnTaskQueueIdentity;
   /** Placeholder for the bundle's Temporal connection when Temporal does not run. */
   readonly inertConnection: NativeConnection;
+  /**
+   * createOpenGeniWorker calls this once its Temporal worker connection is
+   * up: only then does a process running both engines record that the
+   * Temporal engine runs (the marker's temporal_engine_seen_at).
+   */
+  temporalWorkerConnected?(): void;
 };
 
 export type OrchestratorWorkerRuntime = {
@@ -124,6 +148,14 @@ export type OrchestratorWorkerRuntime = {
   createSignaler(temporal: () => Promise<WorkerWorkflowSignaler>): Promise<WorkerWorkflowSignaler>;
   /** Readiness: the coordinator or turn runner is running and healthy. */
   check(): Promise<void>;
+  /**
+   * Dormant runtimes only: run `start` once the Postgres engine starts in
+   * place (the cutover marker appeared), for the parts the worker opens
+   * itself (its pg-boss job lanes, crons and the schedule tick). A failed
+   * start is retried on the next marker check; what it returns is closed with
+   * the runtime. Runs at once if the engine already started.
+   */
+  onActivated?(start: () => Promise<{ close: () => Promise<void> }>): void;
   close(): Promise<void>;
 };
 
@@ -173,6 +205,8 @@ type OrchestratorWorkerRuntimeInput = {
   shutdownTiming?: WorkerShutdownTiming;
   /** Marker re-read / owned-work check cadence (tests); defaults to 30 s. */
   markerRecheckMs?: number;
+  /** Owned-work and overdue gauge cadence of a control worker (tests); defaults to 30 s. */
+  ownedWorkEveryMs?: number;
 };
 
 /**
@@ -203,7 +237,10 @@ export async function createOrchestratorWorkerRuntime(
 }
 
 async function createActiveOrchestratorWorkerRuntime(
-  input: OrchestratorWorkerRuntimeInput,
+  input: OrchestratorWorkerRuntimeInput & {
+    /** The Temporal worker connection is already up (an engine started in place). */
+    temporalWorkerConnected?: boolean;
+  },
   engines: OrchestratorEngines,
 ): Promise<OrchestratorWorkerRuntime> {
   const { role, settings, db, observability } = input;
@@ -211,37 +248,35 @@ async function createActiveOrchestratorWorkerRuntime(
   if (role === "control") {
     const marker = await recordOrchestratorCutoverMarker(db);
     if (engines.primary === "postgres" && (!marker.existed || !marker.temporalEngineSeen)) {
-      // The drain phase (OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal still
-      // primary) did not run on this database first. Temporal-primary
-      // processes started before the marker existed do not fence, so while
-      // any of them still runs it can keep Temporal session runs going next
-      // to this engine. That cannot be detected from here.
-      observability?.warn?.(
-        "Postgres orchestrator became primary without the drain phase: roll out OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal primary everywhere before OPENGENI_ORCHESTRATOR=postgres (docs/postgres-orchestrator.md §3). Until every older Temporal-primary process is gone, a session can run on both engines.",
-        {
-          surface: "postgres_orchestrator",
-          markerExisted: marker.existed,
-          temporalEngineSeen: marker.temporalEngineSeen,
-        },
-      );
+      await reportMissingDrainPhase({ settings, db, marker, observability });
     }
   }
-  // Transitional processes record that the Temporal engine still runs, so
-  // Postgres-only processes know when no Temporal turn can be running.
   const background: Array<ReturnType<typeof setInterval>> = [];
-  if (transitional) {
+  const unbindHintCounters = observability
+    ? bindOrchestratorHintCounters(observability)
+    : () => undefined;
+  // Transitional processes record that the Temporal engine still runs, so
+  // Postgres-only processes know when no Temporal turn can be running. Only
+  // once both this process's Temporal client and its Temporal worker are
+  // connected: a process that never reached Temporal ran no Temporal turn.
+  let temporalClientConnected = false;
+  let temporalWorkerConnected = input.temporalWorkerConnected === true;
+  let seenTimer: ReturnType<typeof setInterval> | undefined;
+  let runtimeClosed = false;
+  const startRecordingTemporalEngine = () => {
+    if (!transitional || seenTimer || runtimeClosed) return;
+    if (!temporalClientConnected || !temporalWorkerConnected) return;
     const seen = () =>
       void recordOrchestratorTemporalEngineSeen(db).catch((error: unknown) => {
-        observability?.warn?.("Postgres orchestrator could not record the Temporal engine", {
-          surface: "postgres_orchestrator",
-          error: error instanceof Error ? error.message : String(error),
-        });
+        observability?.warn?.(
+          `Postgres orchestrator could not record that the Temporal engine runs: ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator" },
+        );
       });
-    await recordOrchestratorTemporalEngineSeen(db).catch(() => undefined);
-    const timer = setInterval(seen, TEMPORAL_ENGINE_SEEN_EVERY_MS);
-    timer.unref?.();
-    background.push(timer);
-  }
+    seen();
+    seenTimer = setInterval(seen, TEMPORAL_ENGINE_SEEN_EVERY_MS);
+    seenTimer.unref?.();
+  };
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
 
@@ -277,9 +312,12 @@ async function createActiveOrchestratorWorkerRuntime(
       });
     } catch (error) {
       for (const timer of background) clearInterval(timer);
+      unbindHintCounters();
       await notifications?.close();
       throw temporalDrainConnectError(settings, error);
     }
+    temporalClientConnected = true;
+    startRecordingTemporalEngine();
   }
   const port = temporalClient ? createTemporalSessionSignalPort(temporalClient) : undefined;
 
@@ -323,16 +361,26 @@ async function createActiveOrchestratorWorkerRuntime(
         const workflows = await client.workflow.count(`ExecutionStatus='Running'`);
         work("workflows", workflows.count);
       } catch (error) {
-        observability.warn?.("Postgres orchestrator drain check failed", {
-          surface: "postgres_orchestrator",
-          error: error instanceof Error ? error.message : String(error),
-        });
+        observability.warn?.(
+          `Postgres orchestrator Temporal drain check failed: ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator" },
+        );
       }
     };
     void drainGauge();
     const timer = setInterval(() => void drainGauge(), TEMPORAL_ENGINE_SEEN_EVERY_MS);
     timer.unref?.();
     background.push(timer);
+  }
+  // The Postgres-owned drain check and overdue schedules/jobs (any primary).
+  if (role === "control" && observability) {
+    background.push(
+      startPostgresOwnedWorkReport({
+        db,
+        observability,
+        everyMs: input.ownedWorkEveryMs ?? TEMPORAL_ENGINE_SEEN_EVERY_MS,
+      }),
+    );
   }
 
   let health: () => { ok: boolean; lastError?: string } = () => ({
@@ -345,6 +393,10 @@ async function createActiveOrchestratorWorkerRuntime(
     engines,
     turnQueueIdentity: { temporalNamespace: settings.temporalNamespace, taskQueue: turnQueue },
     inertConnection: inertTemporalConnection(),
+    temporalWorkerConnected: () => {
+      temporalWorkerConnected = true;
+      startRecordingTemporalEngine();
+    },
     fenceTemporalActivities: (activities) =>
       transitional
         ? fenceTemporalSessionActivities(activities, { db, taskQueue: baseQueue })
@@ -495,10 +547,167 @@ async function createActiveOrchestratorWorkerRuntime(
       if (!state.ok) throw new Error(state.lastError ?? "the Postgres orchestrator is not running");
     },
     close: async () => {
+      runtimeClosed = true;
       for (const timer of background) clearInterval(timer);
+      if (seenTimer) clearInterval(seenTimer);
+      unbindHintCounters();
       await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
     },
   };
+}
+
+/**
+ * A control worker became the Postgres primary on a database where the drain
+ * phase (OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal still primary) never
+ * ran. That matters only if Temporal ran here: then Temporal-primary
+ * processes started before the marker existed do not fence, and while any of
+ * them still runs a session can run on both engines. Without any Temporal
+ * history (no Temporal host configured, no session or schedule recorded as
+ * Temporal's) this is a Postgres-only install and nothing needs draining.
+ */
+async function reportMissingDrainPhase(input: {
+  settings: Settings;
+  db: Database;
+  marker: { existed: boolean; temporalEngineSeen: boolean };
+  observability: OrchestratorObservability | undefined;
+}): Promise<void> {
+  const { observability } = input;
+  let history: { sessions: boolean; schedules: boolean };
+  try {
+    history = await orchestratorTemporalHistory(input.db);
+  } catch (error) {
+    // Unknown: warn as if Temporal ran here.
+    observability?.warn?.(
+      `Postgres orchestrator could not check this database for Temporal history: ${describeOrchestratorError(error)}`,
+      { surface: "postgres_orchestrator" },
+    );
+    history = { sessions: true, schedules: true };
+  }
+  const evidence = [
+    ...(input.settings.temporalHostConfigured ? ["OPENGENI_TEMPORAL_HOST is set"] : []),
+    ...(history.sessions ? ["sessions recorded as Temporal's"] : []),
+    ...(history.schedules ? ["schedules recorded as Temporal's"] : []),
+  ];
+  if (evidence.length === 0) {
+    observability?.info?.(
+      "Postgres orchestrator is primary on a Postgres-only install: no Temporal host is configured and no session or schedule is recorded as Temporal's, so no drain phase is needed",
+      { surface: "postgres_orchestrator" },
+    );
+    return;
+  }
+  observability?.warn?.(
+    `Postgres orchestrator became primary without the drain phase while this install shows Temporal history (${evidence.join(", ")}): roll out OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal primary everywhere before OPENGENI_ORCHESTRATOR=postgres (docs/postgres-orchestrator.md §3). Until every older Temporal-primary process is gone, a session can run on both engines.`,
+    {
+      surface: "postgres_orchestrator",
+      markerExisted: input.marker.existed,
+      temporalEngineSeen: input.marker.temporalEngineSeen,
+    },
+  );
+}
+
+/**
+ * A control worker's report of the Postgres-owned drain check
+ * (`opengeni_orchestrator_postgres_owned_work{kind}`) and of overdue
+ * Postgres-owned schedules and jobs
+ * (`opengeni_orchestrator_postgres_overdue_work{kind}`, with an error log
+ * while nonzero). Overdue work is not a readiness failure: every replica
+ * would fail together, and restarting them does not make jobs run.
+ */
+export function startPostgresOwnedWorkReport(input: {
+  db: Database;
+  observability: OrchestratorObservability;
+  everyMs: number;
+}): ReturnType<typeof setInterval> {
+  const { db, observability } = input;
+  let running = false;
+  const report = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const owned = await orchestratorPostgresOwnedWork(db);
+      emitPostgresOwnedWork(observability, owned);
+      const overdue = await orchestratorPostgresOverdueWork(db, {
+        graceMs: ORCHESTRATOR_OVERDUE_GRACE_MS,
+      });
+      for (const [kind, value] of [
+        ["schedules", overdue.schedules],
+        ["jobs", overdue.jobs],
+      ] as const) {
+        observability.setGauge?.({
+          name: ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
+          help: "Postgres-owned user schedules past their fire time and pg-boss jobs waiting to start, both by more than five minutes (nonzero: no process runs the Postgres engine's schedule tick or job lanes, or they are far behind).",
+          labels: { kind },
+          value,
+        });
+      }
+      if (overdue.schedules + overdue.jobs > 0) {
+        const log = observability.error ?? observability.warn;
+        log?.call(
+          observability,
+          `Postgres orchestrator work is overdue: ${overdueText(overdue)}. Check that control workers run the Postgres engine (its schedule tick and job lanes) and are not saturated.`,
+          { surface: "postgres_orchestrator" },
+        );
+      }
+    } catch (error) {
+      observability.warn?.(
+        `Postgres orchestrator owned-work check failed: ${describeOrchestratorError(error)}`,
+        { surface: "postgres_orchestrator" },
+      );
+    } finally {
+      running = false;
+    }
+  };
+  void report();
+  const timer = setInterval(() => void report(), input.everyMs);
+  timer.unref?.();
+  return timer;
+}
+
+export function emitPostgresOwnedWork(
+  observability: OrchestratorObservability | undefined,
+  owned: OrchestratorPostgresOwnedWork,
+): void {
+  for (const kind of ["sessions", "dispatches", "schedules", "jobs"] as const) {
+    observability?.setGauge?.({
+      name: ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
+      help: "Work the Postgres orchestrator still owns: sessions with a lease or timer, turn dispatches whose outcome is unprocessed, schedules it owns or is handing over, and unfinished pg-boss jobs (the drain check before an image rollback: every kind must be 0).",
+      labels: { kind },
+      value: owned[kind],
+    });
+  }
+}
+
+/** "3 schedules (oldest 12 min late), 5 jobs (oldest 7 min waiting)". */
+export function overdueText(overdue: {
+  schedules: number;
+  oldestScheduleAgeMs: number | null;
+  jobs: number;
+  oldestJobAgeMs: number | null;
+}): string {
+  const minutes = (ms: number | null) => Math.round((ms ?? 0) / 60_000);
+  const parts = [
+    ...(overdue.schedules > 0
+      ? [
+          `${overdue.schedules} Postgres-owned schedule fires (oldest ${minutes(overdue.oldestScheduleAgeMs)} min late)`,
+        ]
+      : []),
+    ...(overdue.jobs > 0
+      ? [`${overdue.jobs} queued jobs (oldest ${minutes(overdue.oldestJobAgeMs)} min waiting)`]
+      : []),
+  ];
+  return parts.join(", ");
+}
+
+/** "2 sessions, 1 unprocessed turns, 3 schedules, 4 jobs" (nonzero kinds only). */
+export function ownedWorkText(owned: OrchestratorPostgresOwnedWork): string {
+  return [
+    owned.sessions > 0 ? `${owned.sessions} sessions` : "",
+    owned.dispatches > 0 ? `${owned.dispatches} unprocessed turns` : "",
+    owned.schedules > 0 ? `${owned.schedules} schedules` : "",
+    owned.jobs > 0 ? `${owned.jobs} unfinished jobs` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /**
@@ -517,36 +726,71 @@ async function createDormantOrchestratorWorkerRuntime(
   let active: OrchestratorWorkerRuntime | undefined;
   let activating: Promise<void> | null = null;
   let closed = false;
+  let temporalWorkerConnected = false;
   let resolveActivated: (runtime: OrchestratorWorkerRuntime) => void = () => undefined;
   const activated = new Promise<OrchestratorWorkerRuntime>((resolve) => {
     resolveActivated = resolve;
   });
-  let ownedWork: { sessions: number; dispatches: number } | null = null;
-  const warn = (message: string, error: unknown) =>
-    observability?.warn?.(message, {
-      surface: "postgres_orchestrator",
-      error: error instanceof Error ? error.message : String(error),
-    });
+  let ownedWork: OrchestratorPostgresOwnedWork | null = null;
+  // What the worker opens itself once the engine starts in place (its job
+  // lanes, crons and schedule tick); retried on the next check until it starts.
+  const activationStarts: Array<{
+    start: () => Promise<{ close: () => Promise<void> }>;
+    started?: { close: () => Promise<void> };
+  }> = [];
+  let consecutiveFailures = 0;
+  // The first failure of a periodic check is expected in one window: right
+  // after the migration created the orchestrator tables and before role
+  // provisioning granted them to this role (SQLSTATE 42501), or a transient
+  // connection error. It is logged at info and retried; a failure that
+  // persists to the next check is a warning.
+  const reportFailure = (what: string, error: unknown) => {
+    consecutiveFailures += 1;
+    const message = `Postgres orchestrator ${what} failed (${consecutiveFailures} in a row; retrying every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`;
+    const fields = { surface: "postgres_orchestrator", role: input.role };
+    if (consecutiveFailures === 1) observability?.info?.(message, fields);
+    else observability?.warn?.(message, fields);
+  };
+
+  const runActivationStarts = async () => {
+    for (const entry of activationStarts) {
+      if (entry.started || closed) continue;
+      try {
+        entry.started = await entry.start();
+        if (closed) await entry.started.close();
+      } catch (error) {
+        observability?.warn?.(
+          `Postgres orchestrator could not start its job lanes and schedules in place; retrying on the next check (every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator", role: input.role },
+        );
+      }
+    }
+  };
 
   const activate = () => {
     activating ??= (async () => {
       try {
         observability?.warn?.(
-          "Postgres orchestrator cutover marker appeared: starting its session engine in this process (peek fence, signal routing, session loops or turns). Its background jobs and schedules start after this process restarts.",
+          "Postgres orchestrator cutover marker appeared: starting it in this process (peek fence, signal routing, session loops or turns, and its job lanes and schedules)",
           { surface: "postgres_orchestrator", role: input.role },
         );
-        const runtime = await createActiveOrchestratorWorkerRuntime(input, {
-          ...engines,
-          postgres: true,
-        });
+        const runtime = await createActiveOrchestratorWorkerRuntime(
+          { ...input, temporalWorkerConnected },
+          { ...engines, postgres: true },
+        );
         if (closed) {
           await runtime.close();
           return;
         }
         active = runtime;
+        consecutiveFailures = 0;
         resolveActivated(runtime);
+        await runActivationStarts();
       } catch (error) {
-        warn("Postgres orchestrator could not start in place; retrying on the next check", error);
+        observability?.warn?.(
+          `Postgres orchestrator could not start in place; retrying on the next check (every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator", role: input.role },
+        );
       } finally {
         activating = null;
       }
@@ -557,32 +801,51 @@ async function createDormantOrchestratorWorkerRuntime(
   const checkOwnedWork = async () => {
     const owned = await orchestratorPostgresOwnedWork(db);
     ownedWork = owned;
-    if (owned.sessions + owned.dispatches > 0) {
+    emitPostgresOwnedWork(observability, owned);
+    if (orchestratorPostgresOwnedTotal(owned) > 0) {
       const report = observability?.error
         ? observability.error.bind(observability)
         : observability?.warn?.bind(observability);
       report?.(
-        "OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work; it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)",
+        `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work (${ownedWorkText(owned)}); it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
         {
           surface: "postgres_orchestrator",
           sessions: String(owned.sessions),
           dispatches: String(owned.dispatches),
+          schedules: String(owned.schedules),
+          jobs: String(owned.jobs),
         },
       );
     }
   };
 
   const recheck = async () => {
-    if (closed || active) return;
+    if (closed || activating) return;
+    if (active) {
+      if (activationStarts.some((entry) => !entry.started)) {
+        activating = runActivationStarts().finally(() => {
+          activating = null;
+        });
+        await activating;
+      }
+      return;
+    }
+    let markerExists = false;
     try {
       if (mode === "marker") {
-        if (await orchestratorCutoverMarkerExists(db)) await activate();
+        markerExists = await orchestratorCutoverMarkerExists(db);
       } else {
         await checkOwnedWork();
       }
+      consecutiveFailures = 0;
     } catch (error) {
-      warn("Postgres orchestrator periodic check failed", error);
+      reportFailure(
+        mode === "marker" ? "cutover marker check" : "Postgres-owned work check",
+        error,
+      );
+      return;
     }
+    if (markerExists) await activate();
   };
   if (mode === "drain_disabled") await recheck();
   const timer = setInterval(() => void recheck(), recheckMs);
@@ -596,6 +859,10 @@ async function createDormantOrchestratorWorkerRuntime(
     dormant: true,
     turnQueueIdentity: { temporalNamespace: settings.temporalNamespace, taskQueue: turnQueue },
     inertConnection: inertTemporalConnection(),
+    temporalWorkerConnected: () => {
+      temporalWorkerConnected = true;
+      active?.worker.temporalWorkerConnected?.();
+    },
     fenceTemporalActivities: (activities) => {
       if (mode !== "marker") return activities;
       let fenced: typeof activities | undefined;
@@ -661,16 +928,40 @@ async function createDormantOrchestratorWorkerRuntime(
     },
     check: async () => {
       if (active) return await active.check();
-      if (mode === "drain_disabled" && ownedWork && ownedWork.sessions + ownedWork.dispatches > 0) {
+      if (mode === "drain_disabled" && ownedWork && orchestratorPostgresOwnedTotal(ownedWork) > 0) {
         throw new Error(
-          `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator owns ${ownedWork.sessions} sessions and ${ownedWork.dispatches} unprocessed turns`,
+          `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator owns open work (${ownedWorkText(ownedWork)})`,
         );
       }
     },
+    ...(mode === "marker"
+      ? {
+          onActivated: (start: () => Promise<{ close: () => Promise<void> }>) => {
+            if (closed) return;
+            activationStarts.push({ start });
+            if (active && !activating) {
+              activating = runActivationStarts().finally(() => {
+                activating = null;
+              });
+            }
+          },
+        }
+      : {}),
     close: async () => {
       closed = true;
       clearInterval(timer);
       await activating?.catch(() => undefined);
+      // The worker's job lanes and schedules first, then the engine.
+      for (const entry of activationStarts.splice(0).reverse()) {
+        await entry.started
+          ?.close()
+          .catch((error: unknown) =>
+            observability?.warn?.(
+              `Postgres orchestrator job lanes did not close cleanly: ${describeOrchestratorError(error)}`,
+              { surface: "postgres_orchestrator", role: input.role },
+            ),
+          );
+      }
       await active?.close();
     },
   };

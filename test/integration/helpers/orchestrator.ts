@@ -139,6 +139,9 @@ export type PostgresTestWorkerOptions = {
   turnShutdownForceMs?: number;
   owner?: string;
   maxConcurrentLoops?: number;
+  /** Random delay bounds before acting on a hint (coordinator and runner defaults: 8 ms). */
+  hintClaimJitterMs?: number;
+  hintPickupJitterMs?: number;
   /** Another process's pool, so a test can cut it off like a crashed process. */
   db?: Database;
   /** Run only one half (a control-only or turn-only process). */
@@ -149,8 +152,8 @@ export type PostgresTestWorkerOptions = {
 export type PostgresTestWorker = {
   run: () => Promise<void>;
   shutdown: () => void;
-  coordinator?: PostgresSessionCoordinator;
-  runner?: PostgresTurnRunner;
+  coordinator?: PostgresSessionCoordinator | undefined;
+  runner?: PostgresTurnRunner | undefined;
 };
 
 /** The Postgres counterpart of the suites' `testWorker`: same defaults, same activities. */
@@ -160,7 +163,7 @@ export function postgresTestWorker(
   activities: Record<string, (...args: any[]) => Promise<unknown>>,
   options: PostgresTestWorkerOptions = {},
 ): PostgresTestWorker {
-  const defaults = {
+  const defaults: Record<string, (...args: any[]) => Promise<unknown>> = {
     enqueueGoalRetryWake: async () => undefined,
     maybeContinueGoal: async () => ({ action: "none" }),
     getCodexCapacityWait: async () => null,
@@ -197,6 +200,9 @@ export function postgresTestWorker(
           : {}),
         ...(options.statusEveryMs !== undefined ? { statusEveryMs: options.statusEveryMs } : {}),
         sweepEveryMs: options.sweepEveryMs ?? 500,
+        ...(options.hintClaimJitterMs !== undefined
+          ? { hintClaimJitterMs: options.hintClaimJitterMs }
+          : {}),
         wakeOutboxPump: false,
         onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),
       })
@@ -218,6 +224,9 @@ export function postgresTestWorker(
           heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 120_000,
           shutdownGraceMs: options.turnShutdownGraceMs ?? 2_000,
           shutdownForceMs: options.turnShutdownForceMs ?? 2_000,
+          ...(options.hintPickupJitterMs !== undefined
+            ? { hintPickupJitterMs: options.hintPickupJitterMs }
+            : {}),
         })
       : undefined;
   let release: () => void = () => undefined;

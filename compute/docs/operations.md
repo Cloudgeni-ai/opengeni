@@ -128,7 +128,9 @@ enabling it changes no session's backend.
    every day, in memory, with no restart. Hosts trust the authority alone
    and get their own certificates from the service (see Hosts). On GCP set
    `computeControl.hostIdentity` to the `identity_tokens` output: the
-   project and service account whose instances may prove themselves hosts.
+   project and service account whose instances may prove themselves hosts,
+   and with a regional group its zones (`gcpZones`), so only instances in
+   those zones register.
 4. **Where hosts reach it.** `computeControl.hostsService` exposes port
    8443 outside the cluster: an internal `LoadBalancer` (with the cloud's
    annotation) or a `NodePort`. `computeControl.hostUrl` is the URL hosts
@@ -166,15 +168,26 @@ enabling it changes no session's backend.
    `computeControl.serviceAccount` to the `control_service_account` output
    with Workload Identity (`iam.gke.io/gcp-service-account` annotation and
    `control_workload_identity` in Terraform). A service that runs off
-   Google Cloud uses a key of that account instead (`gcloud iam
-   service-accounts keys create key.json --iam-account <the output>`,
-   where the organisation's policy allows keys): keep it in a Secret,
-   mount it through `computeControl.extraVolumes` and
-   `extraVolumeMounts`, and name it in `GOOGLE_APPLICATION_CREDENTIALS`
-   through `computeControl.extraEnv`. Both the archive and the group take
-   it from there; only service account key files are supported. Rotate
-   the key as any long-lived credential, and delete it when the service
-   moves onto Google Cloud.
+   Google Cloud, in a cluster whose service account tokens an OIDC issuer
+   signs (AKS, EKS, or any cluster with its issuer public), needs no key:
+   set `control_federated_identity` in Terraform (the issuer URL and the
+   chart's namespace and `computeControl.serviceAccount` name) and
+   `computeControl.gcpFederation` in the values, `enabled: true` with the
+   `control_federation` output's `audience` and `service_account` as
+   `audience` and `serviceAccount`. The chart projects the pod a
+   Kubernetes token for that audience, refreshed by the kubelet, and a
+   credentials file that has the service exchange it at Google's token
+   service for an hour's access as the control account; the group and the
+   archive share that one token. Only that one Kubernetes service account
+   of that cluster is trusted. Where federation is not possible, a key of
+   the account still works (`gcloud iam service-accounts keys create
+   key.json --iam-account <the output>`, where the organisation's policy
+   allows keys): keep it in a Secret, mount it through
+   `computeControl.extraVolumes` and `extraVolumeMounts`, and name it in
+   `GOOGLE_APPLICATION_CREDENTIALS` through `computeControl.extraEnv`
+   (not together with `gcpFederation`). Rotate the key as any long-lived
+   credential, and delete it once federation or Workload Identity
+   replaces it.
 8. **Images.** Sandboxes start from stored images. Set
    `computeControl.imageSources` (`name: registry/repository@sha256:<hex>`)
    to the release's OCI images, normally the Opengeni sandbox and desktop
@@ -250,6 +263,8 @@ computeControl:
       networking.gke.io/load-balancer-type: Internal
   archive: gs://example-compute-archive/archive
   gcpGroup: projects/example/zones/europe-west4-a/instanceGroupManagers/opengeni-compute-hosts
+  # or a regional group (distribution_policy_zones): the host_group output
+  # gcpGroup: projects/example/regions/europe-west4/instanceGroupManagers/opengeni-compute-hosts
   imageSources:
     opengeni: ghcr.io/example/opengeni-sandbox@sha256:…
     opengeni-desktop: ghcr.io/example/opengeni-desktop@sha256:…
@@ -521,6 +536,17 @@ to hosts that offer them; other pools' teams reach none.
 
 ## Hosts
 
+- **Zones.** The Terraform root makes one zonal group by default. With
+  `distribution_policy_zones` it makes a regional group spread over those
+  zones of `region`, so losing a zone loses only its hosts; set
+  `computeControl.gcpGroup` to the `host_group` output. The service finds
+  each instance in its own zone to fence, start or remove it, and takes
+  an instance as gone only once no zone of the group has it. The group
+  never moves hosts between zones by itself, and the leader's shrinking
+  does not weigh zones, so after shrinks the zones can hold unequal
+  numbers of hosts. Switching an existing fleet between a zonal and a
+  regional group replaces the group and every host: drain them all first
+  (below), apply, then change `gcpGroup`.
 - **Adding hosts.** On GCP the service grows the group itself as spare
   memory runs short (`--scale-*` flags); to add one by hand, resize the
   group. A new host registers with the service when its agent starts and
@@ -838,7 +864,9 @@ before users move to compute from Modal:
   host service account), and its certificate names that instance only, so
   a host compromised to root cannot get a certificate for another host.
   Instance names are unique in a zone, not across zones: keep each
-  project's host names unique (the Terraform root's group does). Anyone
+  project's host names unique (the Terraform root's group does, zonal or
+  regional), and name a regional group's zones in `hostIdentity.gcpZones`
+  so an instance elsewhere cannot register. Anyone
   who can create an instance running as the host account can add a host,
   so grant `iam.serviceAccountUser` on it to no one but the service.
 - **Revoking a host.** A GCP host's certificate renews only with a fresh

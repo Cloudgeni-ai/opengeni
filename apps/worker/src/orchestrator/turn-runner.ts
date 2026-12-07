@@ -1,9 +1,10 @@
 import {
   flushOrchestratorHints,
   completeOrchestratorTurnDispatch,
+  describeOrchestratorError,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
-  pickupOrchestratorTurnDispatch,
+  pickupOrchestratorTurnDispatches,
   readOrchestratorTurnDispatch,
   renewOrchestratorTurnDispatchLeases,
   type Database,
@@ -76,6 +77,13 @@ export type PostgresTurnRunnerOptions = {
   shutdownGraceMs?: number;
   /** After the grace, how long cancelled turns get to checkpoint. */
   shutdownForceMs?: number;
+  /**
+   * Upper bound of the random delay before a queued-turn hint triggers a
+   * pickup: every turn worker of the queue hears it, and the delay lets one
+   * usually take the turn while the others' pickups, one per delay, find
+   * nothing or take several turns at once. 0 picks up at once.
+   */
+  hintPickupJitterMs?: number;
 };
 
 type RunningTurn = {
@@ -96,7 +104,11 @@ export const TURN_RUNNER_DEFAULTS = {
   heartbeatTimeoutMs: 120_000,
   shutdownGraceMs: 90_000,
   shutdownForceMs: 30_000,
+  hintPickupJitterMs: 8,
 } as const;
+
+/** Turns one pickup statement takes at most (bounded by free slots). */
+export const TURN_PICKUP_BATCH_MAX = 32;
 
 /**
  * Takes queued turns from `orchestrator_turn_dispatches` while admission
@@ -116,6 +128,7 @@ export class PostgresTurnRunner {
       | "heartbeatTimeoutMs"
       | "shutdownGraceMs"
       | "shutdownForceMs"
+      | "hintPickupJitterMs"
     >
   >;
   private readonly timers: Array<ReturnType<typeof setInterval>> = [];
@@ -124,6 +137,10 @@ export class PostgresTurnRunner {
   private renewing: Promise<void> | null = null;
   private renewRetry: ReturnType<typeof setTimeout> | undefined;
   private pickAgain = false;
+  /** A hint-triggered pickup waiting out its random delay. */
+  private hintPickupTimer: ReturnType<typeof setTimeout> | undefined;
+  /** That delay's bound: doubled (up to 4x) while hint pickups find nothing. */
+  private hintPickupDelayMs = 0;
   /**
    * The last pickup pass stopped because admission had no slot. A queued-turn
    * hint is then skipped: a finishing turn and the poll pick up again.
@@ -143,6 +160,7 @@ export class PostgresTurnRunner {
       heartbeatTimeoutMs: config.heartbeatTimeoutMs ?? TURN_RUNNER_DEFAULTS.heartbeatTimeoutMs,
       shutdownGraceMs: config.shutdownGraceMs ?? TURN_RUNNER_DEFAULTS.shutdownGraceMs,
       shutdownForceMs: config.shutdownForceMs ?? TURN_RUNNER_DEFAULTS.shutdownForceMs,
+      hintPickupJitterMs: config.hintPickupJitterMs ?? TURN_RUNNER_DEFAULTS.hintPickupJitterMs,
     };
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
       throw new Error("turn lease must outlive at least two renewals");
@@ -174,7 +192,22 @@ export class PostgresTurnRunner {
       timer.unref?.();
       this.timers.push(timer);
     };
-    every(this.options.pollMs, () => this.kick());
+    // The pickup poll drifts by up to ±20% per period: runners polling one
+    // queue at a fixed interval keep a fixed phase, and without LISTEN the
+    // first poll after each dispatch would take every queued turn.
+    const slot = this.timers.length;
+    const armPoll = () => {
+      const timer = setTimeout(
+        () => {
+          this.kick();
+          if (!this.stopping) armPoll();
+        },
+        this.options.pollMs * (0.8 + 0.4 * Math.random()),
+      );
+      timer.unref?.();
+      this.timers[slot] = timer;
+    };
+    armPoll();
     every(this.options.renewEveryMs, () => void this.renew());
     this.kick();
   }
@@ -188,6 +221,7 @@ export class PostgresTurnRunner {
   async shutdown(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    clearTimeout(this.hintPickupTimer);
     await this.picking?.catch(() => undefined);
     const settled = () => Promise.allSettled([...this.running.values()].map((turn) => turn.done));
     const within = (ms: number) =>
@@ -208,9 +242,10 @@ export class PostgresTurnRunner {
   }
 
   private recordError(message: string, error: unknown): void {
-    const detail = error instanceof Error ? error.message : String(error);
-    this.lastError = { atMs: Date.now(), message: `${message}: ${detail}` };
-    this.config.observability?.warn?.(message, { surface: "postgres_orchestrator", error: detail });
+    // The detail goes into the message: plain logs print only the message.
+    const text = `${message}: ${describeOrchestratorError(error)}`;
+    this.lastError = { atMs: Date.now(), message: text };
+    this.config.observability?.warn?.(text, { surface: "postgres_orchestrator" });
   }
 
   private onNotification(event: OrchestratorNotification): void {
@@ -231,8 +266,30 @@ export class PostgresTurnRunner {
       event.taskQueue === this.config.taskQueue &&
       !this.admissionFull
     ) {
-      this.kick();
+      this.pickupAfterHint();
     }
+  }
+
+  private pickupAfterHint(): void {
+    if (this.stopping || this.hintPickupTimer) return;
+    const jitter = this.options.hintPickupJitterMs;
+    if (jitter <= 0) {
+      this.kick();
+      return;
+    }
+    const bound = Math.max(jitter, this.hintPickupDelayMs);
+    this.hintPickupTimer = setTimeout(() => {
+      this.hintPickupTimer = undefined;
+      this.kick({ fromHint: true });
+    }, bound * Math.random());
+    this.hintPickupTimer.unref?.();
+  }
+
+  private hintPickupFound(found: boolean): void {
+    const jitter = this.options.hintPickupJitterMs;
+    this.hintPickupDelayMs = found
+      ? jitter
+      : Math.min(4 * jitter, Math.max(jitter, this.hintPickupDelayMs) * 2);
   }
 
   /**
@@ -249,7 +306,7 @@ export class PostgresTurnRunner {
     }
   }
 
-  kick(): void {
+  kick(options?: { fromHint?: boolean }): void {
     if (this.stopping || !this.started) return;
     if (this.picking) {
       this.pickAgain = true;
@@ -259,26 +316,46 @@ export class PostgresTurnRunner {
       // Yield first: a body that ends synchronously would run its `finally`
       // before this promise is stored and leave the single-flight flag set.
       await Promise.resolve();
+      let fromHint = options?.fromHint === true;
       try {
         do {
           this.pickAgain = false;
+          // Start with one slot and double while pickups come back full (a
+          // burst), up to TURN_PICKUP_BATCH_MAX: an idle poll reserves and
+          // returns one permit, a burst is taken in few statements.
+          let batch = 1;
           for (;;) {
             if (this.stopping) return;
-            const permit = this.config.admission.tryReserveSlot({});
-            this.admissionFull = !permit;
-            if (!permit) break;
-            let row: OrchestratorTurnDispatchRow | null = null;
+            // Reserve that many free slots and take as many queued turns in
+            // one statement; unused permits go back at once.
+            const permits: unknown[] = [];
+            while (permits.length < batch) {
+              const permit = this.config.admission.tryReserveSlot({});
+              if (!permit) break;
+              permits.push(permit);
+            }
+            this.admissionFull = permits.length === 0;
+            if (permits.length === 0) break;
+            let rows: OrchestratorTurnDispatchRow[] = [];
             try {
-              row = await pickupOrchestratorTurnDispatch(this.config.db, {
+              rows = await pickupOrchestratorTurnDispatches(this.config.db, {
                 taskQueue: this.config.taskQueue,
                 owner: this.owner,
                 leaseMs: this.options.leaseMs,
+                limit: permits.length,
               });
             } finally {
-              if (!row) this.config.admission.releaseSlot({ permit });
+              for (const permit of permits.slice(rows.length)) {
+                this.config.admission.releaseSlot({ permit });
+              }
             }
-            if (!row) break;
-            this.startTurn(row, permit);
+            if (fromHint) {
+              this.hintPickupFound(rows.length > 0);
+              fromHint = false;
+            }
+            rows.forEach((row, index) => this.startTurn(row, permits[index]));
+            if (rows.length < permits.length) break;
+            batch = Math.min(TURN_PICKUP_BATCH_MAX, batch * 2);
           }
         } while (this.pickAgain && !this.stopping);
       } catch (error) {
@@ -354,6 +431,7 @@ export class PostgresTurnRunner {
         if (turn.lost) return;
         const settled = await completeOrchestratorTurnDispatch(this.config.db, {
           id: row.id,
+          sessionId: row.sessionId,
           owner: this.owner,
           state,
           ...(state === "completed" ? { result: result ?? null } : { failure }),
@@ -409,6 +487,7 @@ export class PostgresTurnRunner {
         try {
           await completeOrchestratorTurnDispatch(this.config.db, {
             id: turn.row.id,
+            sessionId: turn.row.sessionId,
             owner: this.owner,
             state: "lost",
           });

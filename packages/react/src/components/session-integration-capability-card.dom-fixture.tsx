@@ -518,7 +518,7 @@ test("never connects a workspace account: where a personal one is not possible i
   host.remove();
 });
 
-test("an expired or revoked account of yours is reconnected, not duplicated", async () => {
+test("an account of yours with an expired sign-in is reconnected, not duplicated", async () => {
   installed = [
     {
       definitionId: DEFINITION,
@@ -549,6 +549,61 @@ test("an expired or revoked account of yours is reconnected, not duplicated", as
       expectedInstanceVersion: 3,
     },
   });
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test("a revoked account doesn't pin the next sign-in to that account or instance", async () => {
+  installed = [
+    {
+      definitionId: DEFINITION,
+      connected: false,
+      connectionRevoked: true,
+      ownership: "personal",
+      connectionId: "connection-revoked",
+      instanceKey: "account-revoked",
+      displayName: "Outlook Mail",
+      instanceVersion: 3,
+    },
+  ];
+  const { host, root } = await mount();
+  await until(
+    () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
+    "Connect",
+  );
+  await act(async () => button(host, "Connect Outlook Mail")!.click());
+  await until(() => begins.length > 0, "begin");
+  expect(begins[0]).toMatchObject({ providerId: DEFINITION, ownership: "personal" });
+  expect(begins[0]).not.toHaveProperty("reconnectAccountId");
+  expect(begins[0]).not.toHaveProperty("installationTarget");
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test("a pinned sign-in with the wrong account names the account to use", async () => {
+  afterSignIn = {
+    state: "failed",
+    account: {
+      id: "connection-old",
+      providerId: DEFINITION,
+      label: "work@example.com",
+      ownership: "personal",
+      status: "auth_needed",
+    },
+    credentialsCommitted: false,
+    nextAction: { type: "none" },
+    error: { code: "account_mismatch", message: "account mismatch", retryable: true },
+  };
+  const { host, root } = await mount();
+  await until(
+    () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
+    "Connect",
+  );
+  await act(async () => button(host, "Connect Outlook Mail")!.click());
+  await until(
+    () => host.textContent?.includes("Sign in as work@example.com to reconnect.") ?? false,
+    "account mismatch recovery",
+  );
   await act(async () => root.unmount());
   host.remove();
 });

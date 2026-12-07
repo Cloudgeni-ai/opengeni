@@ -353,6 +353,25 @@ describe("fail-closed change impact", () => {
     );
   });
 
+  test("Postgres orchestrator changes run its Temporal handover cases in the service tier", () => {
+    const suite = "test/integration/postgres-orchestrator-temporal.integration.ts";
+    for (const path of [
+      "apps/api/src/orchestrator/scheduled-task-handover.ts",
+      "apps/api/src/orchestrator/workflow-client.ts",
+      "apps/worker/src/orchestrator/schedules/tick.ts",
+      "apps/worker/src/orchestrator/runtime.ts",
+      "packages/core/src/orchestrator/scheduled-task-fires.ts",
+      "packages/db/src/orchestrator-schedules.ts",
+      "packages/config/src/index.ts",
+      "test/integration/helpers/orchestrator.ts",
+      suite,
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.integrationTests, path).toContain(suite);
+      expect(plan.unitTests, path).not.toContain(suite);
+    }
+  }, 30_000);
+
   test("the subscription contract guard runs on docs-only and focused plans", () => {
     const contract = createImpactPlan(["docs/subscription-accounts.md"]);
     expect(contract.mode).toBe("docs");

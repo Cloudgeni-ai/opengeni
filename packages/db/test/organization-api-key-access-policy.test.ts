@@ -11,13 +11,16 @@ import {
   createApiKey,
   createDb,
   createOrganizationApiKey,
+  createOrganizationServiceAccount,
   findActiveApiKeyByHash,
   findActiveWorkspaceApiKeyById,
   getOrganizationApiKey,
   listOrganizationApiKeys,
+  OrganizationApiKeyChangedError,
   OrganizationApiKeyWorkspaceScopeError,
   revokeOrganizationApiKey,
   updateOrganizationApiKey,
+  updateOrganizationServiceAccount,
   withRlsContext,
   type DbClient,
 } from "../src";
@@ -130,6 +133,96 @@ describe.skipIf(!available)("organization API key policy real PostgreSQL", () =>
           apiKeyId: legacy.id,
         }),
       ).toBeNull();
+    },
+    budget,
+  );
+
+  test(
+    "a policy change checked against an older read of the key is refused, not applied on top",
+    async () => {
+      const created = await key(policy(undefined, ["workspace:read", "secrets:read"]));
+      const read = await getOrganizationApiKey(client.db, accountId, created.id);
+      // Someone else narrows it after that read.
+      await updateOrganizationApiKey(client.db, accountId, created.id, {
+        policy: policy([firstWorkspaceId], ["workspace:read"]),
+      });
+      // A change checked against the older read can't put secrets:read back.
+      await expect(
+        updateOrganizationApiKey(
+          client.db,
+          accountId,
+          created.id,
+          { policy: policy(undefined, ["workspace:read", "secrets:read"]) },
+          { expectedAccess: read! },
+        ),
+      ).rejects.toBeInstanceOf(OrganizationApiKeyChangedError);
+      expect((await getOrganizationApiKey(client.db, accountId, created.id))?.permissions).toEqual([
+        "workspace:read",
+      ]);
+      // A rename in between doesn't count; a change checked against the
+      // current access applies.
+      const current = await getOrganizationApiKey(client.db, accountId, created.id);
+      await updateOrganizationApiKey(client.db, accountId, created.id, { name: "Renamed" });
+      const applied = await updateOrganizationApiKey(
+        client.db,
+        accountId,
+        created.id,
+        { policy: policy([firstWorkspaceId], ["workspace:read", "sessions:read"]) },
+        { expectedAccess: current! },
+      );
+      expect(applied?.permissions).toEqual(["workspace:read", "sessions:read"]);
+    },
+    budget,
+  );
+
+  test(
+    "a change for someone who manages only member keys is refused once the holder becomes an admin",
+    async () => {
+      const holder = await createOrganizationServiceAccount(client.db, {
+        accountId,
+        name: `Holder ${crypto.randomUUID().slice(0, 8)}`,
+        role: "member",
+        createdBySubjectId: "user:owner",
+      });
+      const created = await createOrganizationApiKey(client.db, {
+        accountId,
+        name: "Held fixture",
+        prefix: "fixture",
+        keyHash: crypto.randomUUID(),
+        permissions: ["workspace:read"],
+        policy: policy(undefined, ["workspace:read"]),
+        serviceAccountId: holder.id,
+      });
+      const memberOnly = { memberHolderOnly: true };
+      expect(
+        (
+          await updateOrganizationApiKey(
+            client.db,
+            accountId,
+            created.id,
+            { name: "A" },
+            memberOnly,
+          )
+        )?.name,
+      ).toBe("A");
+      await updateOrganizationServiceAccount(client.db, accountId, holder.id, { role: "admin" });
+      await expect(
+        updateOrganizationApiKey(client.db, accountId, created.id, { name: "B" }, memberOnly),
+      ).rejects.toBeInstanceOf(OrganizationApiKeyChangedError);
+      await expect(
+        updateOrganizationApiKey(
+          client.db,
+          accountId,
+          created.id,
+          { policy: policy(undefined, ["workspace:read", "sessions:read"]) },
+          memberOnly,
+        ),
+      ).rejects.toBeInstanceOf(OrganizationApiKeyChangedError);
+      expect((await getOrganizationApiKey(client.db, accountId, created.id))?.name).toBe("A");
+      // The owner's own change still applies.
+      expect(
+        (await updateOrganizationApiKey(client.db, accountId, created.id, { name: "C" }))?.name,
+      ).toBe("C");
     },
     budget,
   );

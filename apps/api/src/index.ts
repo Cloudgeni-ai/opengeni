@@ -445,14 +445,17 @@ export async function startApi(options: StartApiOptions = {}) {
       throw error;
     }
   }
+  const workflowEngineSpanLabel =
+    settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {
       ...startApiSessionAuthorizationOverride(options),
       settings,
       db: dbClient.db,
       bus,
-      workflowClient: traceClientCalls(workflowClient.client, "temporal"),
-      documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal"),
+      // Client spans name the primary workflow engine ("temporal" by default).
+      workflowClient: traceClientCalls(workflowClient.client, workflowEngineSpanLabel),
+      documentIndexer: traceClientCalls(workflowClient.documentIndexer, workflowEngineSpanLabel),
       orgAgentPublishMoveStarter: workflowClient.startOrgAgentPublishMove,
       objectStorage,
       ...(editableArtifactComposition

@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 import { isMaintenanceError, OpenGeniApiError } from "./errors";
 
 /**
@@ -192,12 +193,12 @@ export function abortableReadRetryDelay(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   if (signal?.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException("Request aborted", "AbortError"));
+    return Promise.reject(signal.reason ?? domException("Request aborted", "AbortError"));
   }
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException("Request aborted", "AbortError"));
+      reject(signal?.reason ?? domException("Request aborted", "AbortError"));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);

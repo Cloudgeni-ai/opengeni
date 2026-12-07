@@ -13402,6 +13402,7 @@
         "$.connected": "boolean!",
         "$.connectionId": "string! null",
         "$.connectionLastUsedAt": "string? null",
+        "$.connectionRevoked": "const?=[\"true\"]",
         "$.contentSha256": "string!",
         "$.definitionId": "string!",
         "$.definitionProvenance": "ref(IntegrationDefinitionProvenance)!",
@@ -47206,10 +47207,13 @@
       "verify"
     ],
     "AzureLiveDataChannel": [
+      "addEventListener",
       "asRtcDataChannel",
       "close",
+      "dispatchEvent",
       "drain",
       "readyState",
+      "removeEventListener",
       "send"
     ],
     "BrowserAccountsApiError": [
@@ -47287,6 +47291,11 @@
       "list",
       "open",
       "select"
+    ],
+    "ChannelEventTarget": [
+      "addEventListener",
+      "dispatchEvent",
+      "removeEventListener"
     ],
     "Chat": [
       "conversation",
