@@ -368,6 +368,9 @@ describe("connections table and helpers", () => {
       second.reportMcpSetupFailure!(503),
     ]);
     expect(outcomes.sort()).toEqual([false, true]);
+    // A report from a resolve that read an older value never overwrites a
+    // newer answer saved since.
+    expect(await first.reportMcpSetupFailure!(404)).toBe(false);
     // A fact about the server: the connection stays active with its version
     // and authority, so nothing that holds it is invalidated.
     const diagnosed = await getConnectionMetadata(db, workspaceId, failing.id);
@@ -378,6 +381,17 @@ describe("connections table and helpers", () => {
       connectionAuthorityGeneration: failing.connectionAuthorityGeneration,
     });
     expect(isMcpSetupConnectionError(diagnosed!.lastError)).toBe(true);
+    // Any known reason with any status is recognised, so text saved before a
+    // status moved to another reason is still shown and cleared; other text is not.
+    expect(
+      isMcpSetupConnectionError("Couldn’t load its tools: the server refused access (HTTP 418)."),
+    ).toBe(true);
+    expect(isMcpSetupConnectionError("invalid_grant: refresh token expired (HTTP 400).")).toBe(
+      false,
+    );
+    expect(
+      isMcpSetupConnectionError("This deployment does not allow the connector’s address."),
+    ).toBe(false);
     // The same answer again writes nothing; another one replaces it.
     const retry = await resolver(request);
     if (retry.status !== "ok") throw new Error("Expected the retry to resolve");
@@ -385,6 +399,16 @@ describe("connections table and helpers", () => {
     expect(await retry.reportMcpSetupFailure!(404)).toBe(true);
     expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe(
       mcpSetupConnectionError(404),
+    );
+    // A clear offered before a newer answer was saved doesn't remove it.
+    const stale = await resolver(request);
+    if (stale.status !== "ok") throw new Error("Expected credentials");
+    const newer = await resolver(request);
+    if (newer.status !== "ok") throw new Error("Expected credentials");
+    expect(await newer.reportMcpSetupFailure!(500)).toBe(true);
+    expect(await stale.clearMcpSetupFailure!()).toBe(false);
+    expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe(
+      mcpSetupConnectionError(500),
     );
     // Listing its tools clears it, exactly once.
     const [clearA, clearB] = await Promise.all([resolver(request), resolver(request)]);

@@ -545,7 +545,6 @@ export type ConnectionBrokerDeps = {
     status: ConnectionStatus,
     lastError: string | null,
     guard: ConnectionStatusGuard,
-    replacing?: string | null,
   ) => Promise<boolean>;
   recordUsed: (
     db: Database,

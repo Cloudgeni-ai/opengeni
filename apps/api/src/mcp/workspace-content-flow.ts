@@ -146,7 +146,7 @@ function uncheckedError(
 ): ApiHttpError {
   const { cause, ran = false } = options;
   return (
-    databaseUnavailableHttpError(cause, request.method) ??
+    databaseUnavailableHttpError(cause, request.method, { outcomeUnknown: ran }) ??
     databaseContentionHttpError(cause, request.method, { outcomeUnknown: ran }) ??
     new ApiHttpError(503, {
       code: "upstream_unavailable",

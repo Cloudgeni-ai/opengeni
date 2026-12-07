@@ -362,7 +362,11 @@ export const DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE = "DATABASE_UNAVAILABLE";
  * or after an earlier transaction of the same request committed, so the client
  * must reconcile by its own idempotency key before resending.
  */
-export function databaseUnavailableHttpError(error: unknown, method: string): ApiHttpError | null {
+export function databaseUnavailableHttpError(
+  error: unknown,
+  method: string,
+  options: { outcomeUnknown?: boolean } = {},
+): ApiHttpError | null {
   if (error instanceof ApiHttpError) return null;
   if (error instanceof HTTPException && error.status < 500) return null;
   if (!isDatabaseConnectionLoss(error)) return null;
@@ -371,7 +375,7 @@ export function databaseUnavailableHttpError(error: unknown, method: string): Ap
     code: "upstream_unavailable",
     message: "The workspace is temporarily unavailable. Retry shortly.",
     retryable: true,
-    outcomeUnknown: !safeMethod,
+    outcomeUnknown: options.outcomeUnknown ?? !safeMethod,
     details: { code: DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE },
   });
 }

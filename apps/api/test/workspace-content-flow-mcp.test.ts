@@ -545,7 +545,48 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       Math.floor(Date.now() / 1000) - 600,
     );
     for (const path of paths(eu)) expect((await request(path, expired)).status, path).toBe(403);
+    // Sealed under this secret with a claim this version doesn't accept (a
+    // newer signer during a rollout): its own, so refused too.
+    const key = await crypto.subtle.importKey(
+      "raw",
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(`opengeni calling-workspace proof v1\u0000${secret}`),
+      ),
+      "AES-GCM",
+      false,
+      ["encrypt"],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: new TextEncoder().encode("ogcw_") },
+        key,
+        new TextEncoder().encode(
+          JSON.stringify({ ...eu, exp: Math.floor(Date.now() / 1000) + 300, issuer: "x" }),
+        ),
+      ),
+    );
+    const newer = `ogcw_${Buffer.from([...iv, ...sealed]).toString("base64url")}`;
+    for (const path of paths(eu)) expect((await request(path, newer)).status, path).toBe(403);
     expect(ran).toEqual([]);
+  });
+
+  test("with no secret to check a proof with, a request naming a workspace is refused", async () => {
+    const eu = await workspace(true);
+    const proof = await signCallingWorkspaceProof(secret, eu);
+    const unsigned = testSettings({ productAccessMode: "managed", delegationSecret: undefined });
+    const app = new Hono();
+    app.use("/v1/*", callingWorkspaceContentFlowGuard({ db: client.db, settings: unsigned }));
+    app.all("/v1/mcp", (c) => c.json({ answer: "EU-only content" }));
+    const call = (headers: Record<string, string>) =>
+      app.request("/v1/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} }),
+      });
+    expect((await call({ [OPENGENI_CALLING_WORKSPACE_HEADER]: proof })).status).toBe(403);
+    expect((await call({})).status).toBe(200);
   });
 
   test("an endpoint's own refusal is passed on, never replaced by the setting", async () => {

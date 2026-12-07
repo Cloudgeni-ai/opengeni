@@ -19497,8 +19497,6 @@ export async function setConnectionStatus(
   status: ConnectionStatus,
   lastError: string | null,
   guard: { id: string; version: number; subjectId?: string | null },
-  /** Write only while the saved value is still this one (the value read). */
-  replacing?: string | null,
 ): Promise<boolean> {
   return await withConnectionSubjectRls(db, workspaceId, guard.subjectId, async (scopedDb) => {
     const updated = await scopedDb

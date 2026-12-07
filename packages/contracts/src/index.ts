@@ -15967,6 +15967,14 @@ export const MCP_DESTINATION_CONNECTION_ERRORS = {
     "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
 } as const;
 
+const MCP_SETUP_CONNECTION_REASONS = {
+  refused: "the server refused the request",
+  forbidden: "the server refused access",
+  noEndpoint: "the server has no MCP endpoint at this address",
+  limited: "the server is limiting requests",
+  failed: "the server had a problem",
+} as const;
+
 /**
  * The safe diagnostic MCP setup records on an active connection when the
  * connector's server answered connecting or listing its tools with an HTTP
@@ -15978,21 +15986,29 @@ export const MCP_DESTINATION_CONNECTION_ERRORS = {
 export function mcpSetupConnectionError(status: number): string {
   const reason =
     status === 403
-      ? "the server refused access"
+      ? MCP_SETUP_CONNECTION_REASONS.forbidden
       : status === 404 || status === 405 || status === 406 || status === 410 || status === 415
-        ? "the server has no MCP endpoint at this address"
+        ? MCP_SETUP_CONNECTION_REASONS.noEndpoint
         : status === 429
-          ? "the server is limiting requests"
+          ? MCP_SETUP_CONNECTION_REASONS.limited
           : status >= 500
-            ? "the server had a problem"
-            : "the server refused the request";
+            ? MCP_SETUP_CONNECTION_REASONS.failed
+            : MCP_SETUP_CONNECTION_REASONS.refused;
   return `Couldn’t load its tools: ${reason} (HTTP ${status}).`;
 }
 
-/** Whether a connection's last error is a diagnostic `mcpSetupConnectionError` saved. */
+/**
+ * Whether a connection's last error is a diagnostic `mcpSetupConnectionError`
+ * saved. Any known reason with any status counts, so text saved before a
+ * status moved to another reason is still shown and cleared; other text never
+ * is.
+ */
 export function isMcpSetupConnectionError(text: string | null | undefined): text is string {
-  const status = text ? /\(HTTP ([1-5]\d\d)\)\.$/u.exec(text)?.[1] : undefined;
-  return status !== undefined && text === mcpSetupConnectionError(Number(status));
+  const match = text ? /^Couldn’t load its tools: (.+) \(HTTP [1-5]\d\d\)\.$/u.exec(text) : null;
+  return (
+    match !== null &&
+    (Object.values(MCP_SETUP_CONNECTION_REASONS) as readonly string[]).includes(match[1]!)
+  );
 }
 
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>
