@@ -469,13 +469,33 @@ const SITE_ARTIFACT: AppActionReadOverride = () => ({
 /** A chat's own settings, read with the chat. */
 const SESSION: AppActionReadOverride = () => ({ action: "getSession", read: {} });
 
+/** A whole-record PUT that leaves `enabled` out turns a paused record back on. */
+const pausedTurnsOn = (record: Record<string, unknown>, sent: Record<string, unknown>) =>
+  !Object.hasOwn(sent, "enabled") && record.enabled === false
+    ? { before: { enabled: false }, after: { enabled: true } }
+    : undefined;
+/** The optional fields of each cloud identity, cleared when a PUT leaves them out. */
+const CLOUD_IDENTITY_OPTIONAL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  aws: { region: "region", durationSeconds: "durationSeconds" },
+  azure: { subscriptionId: "subscriptionId" },
+  gcp: { serviceAccountEmail: "serviceAccountEmail" },
+};
+
 const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
-  // The role is read nested; each cloud's identity is one record of the read.
-  putWorkspaceAwsRole: () => ({ action: "getWorkspaceAwsRole", read: { at: "awsRole" } }),
-  putWorkspaceCloudIdentity: (_body, path) =>
-    typeof path.cloud === "string" && /^[a-z]+$/u.test(path.cloud)
-      ? { action: "getWorkspaceCloudIdentities", read: { at: path.cloud } }
-      : undefined,
+  // Each cloud's identity is one record of the read. PUT writes the whole
+  // identity, like the AWS role below.
+  putWorkspaceCloudIdentity: (_body, path) => {
+    const fields =
+      typeof path.cloud === "string" && Object.hasOwn(CLOUD_IDENTITY_OPTIONAL, path.cloud)
+        ? CLOUD_IDENTITY_OPTIONAL[path.cloud]
+        : undefined;
+    return fields
+      ? {
+          action: "getWorkspaceCloudIdentities",
+          read: { at: path.cloud as string, fields, replacesAll: true, derive: pausedTurnsOn },
+        }
+      : undefined;
+  },
   // Settings are read with the workspace; these merge one level down.
   updateWorkspaceSettings: () => ({
     action: "getWorkspace",
@@ -526,10 +546,7 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
       at: "awsRole",
       fields: { region: "region", durationSeconds: "durationSeconds" },
       replacesAll: true,
-      derive: (record, sent) =>
-        !Object.hasOwn(sent, "enabled") && record.enabled === false
-          ? { before: { enabled: false }, after: { enabled: true } }
-          : undefined,
+      derive: pausedTurnsOn,
     },
   }),
 };

@@ -1,7 +1,10 @@
 import type { Settings } from "@opengeni/config";
 import {
   identityIssuerBaseUrl,
+  markOrganizationIdentityNextKeyPublished,
   organizationIdentityIssuerDocuments,
+  type AuthorizeOrganizationConnectorAdministration,
+  type Database,
   type OrganizationIdentityIssuerKey,
 } from "@opengeni/db";
 import { createObjectStorage, type ObjectStorage } from "@opengeni/storage";
@@ -78,6 +81,28 @@ export async function publishOrganizationIdentityIssuer(
       message: `Opengeni could not write the issuer documents to ${bucket} (${said.slice(0, 300)}). Give Opengeni's storage identity write access to that bucket, then publish again.`,
     };
   }
+}
+
+/**
+ * Publishes, then records that the next key reached the static location, so
+ * it may start signing a day later. Organization admins only.
+ */
+export async function publishOrganizationIdentityIssuerAndRecord(
+  db: Database,
+  settings: Settings,
+  key: OrganizationIdentityIssuerKey,
+  authorize: AuthorizeOrganizationConnectorAdministration,
+): Promise<IssuerPublication> {
+  const publication = await publishOrganizationIdentityIssuer(settings, key);
+  if (publication.published && key.nextKeyId && !key.nextPublishedAt) {
+    await markOrganizationIdentityNextKeyPublished(
+      db,
+      { accountId: key.accountId },
+      key.nextKeyId,
+      authorize,
+    );
+  }
+  return publication;
 }
 
 /**

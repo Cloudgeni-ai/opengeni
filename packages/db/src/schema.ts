@@ -15073,6 +15073,8 @@ export const organizationIdentityIssuers = pgTable("organization_identity_issuer
   previousKeyId: text("previous_key_id"),
   previousPublicJwk: jsonb("previous_public_jwk").$type<Record<string, unknown>>(),
   rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+  // When the next key became visible to clouds; it signs a day after.
+  nextPublishedAt: timestamp("next_published_at", { withTimezone: true }),
 });
 
 // --- Capabilities platform ---------------------------------------------------

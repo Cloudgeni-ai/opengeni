@@ -994,6 +994,10 @@ describe("mergeRunCredentialMaterial", () => {
         AZURE_CLIENT_SECRET: "old",
         ARM_CLIENT_SECRET: "old",
         CLOUDSDK_AUTH_ACCESS_TOKEN: "old",
+        // Terraform reads these before the token file and credentials file.
+        ARM_OIDC_TOKEN: "old",
+        ARM_CLIENT_CERTIFICATE: "old",
+        GOOGLE_CLOUD_KEYFILE_JSON: "old",
         AWS_ACCESS_KEY_ID: "old",
         GITHUB_TOKEN: "kept",
       },

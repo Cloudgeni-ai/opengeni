@@ -343,9 +343,13 @@ key and publishes the documents again. An issuer created before rotation
 existed has no next key yet: its first rotation only publishes one
 (`"promoted": false`); rotate again after clouds have refetched the keys.
 
-Clouds and bucket caches keep fetched keys for a while, so leave at least a
-day between rotations: by then every cloud has seen the next key before it
-starts signing. Google Cloud providers that were given uploaded keys
+Clouds and bucket caches keep fetched keys for a while, so the next key
+starts signing only a day after it was published: a rotate before then
+answers 409 with the time to rotate after, so a repeated or retried rotate
+never signs with a key a cloud has not fetched. On a private install the
+next key counts as published once it has been written to the static
+location; rotate writes the current keys first and refuses if that write
+fails. Google Cloud providers that were given uploaded keys
 (`--jwk-json-path`) need the new `jwks.json` uploaded after each rotation and
 before the next one; providers that fetch the issuer need nothing.
 

@@ -569,6 +569,12 @@ export type OrganizationIdentityIssuerKey = {
   previousKeyId: string | null;
   /** The last rotation; null before the first. */
   rotatedAt: Date | null;
+  /**
+   * When the next key became visible where clouds read the issuer: at once
+   * when this deployment serves it, after a successful write on a private
+   * install's static location. Null until then.
+   */
+  nextPublishedAt: Date | null;
 };
 
 type IdentityKeyRow = {
@@ -583,10 +589,18 @@ type IdentityKeyRow = {
   previous_key_id: string | null;
   previous_public_jwk: unknown;
   rotated_at: Date | string | null;
+  next_published_at: Date | string | null;
 };
 
 const identityKeyColumns = sql`account_id, key_id, algorithm, public_jwk, private_key_encrypted,
-  created_at, next_key_id, next_public_jwk, previous_key_id, previous_public_jwk, rotated_at`;
+  created_at, next_key_id, next_public_jwk, previous_key_id, previous_public_jwk, rotated_at,
+  next_published_at`;
+
+/**
+ * How long the next key must have been published before it starts signing:
+ * clouds and bucket caches keep fetched keys for up to a day.
+ */
+export const IDENTITY_KEY_ROTATION_SPACING_HOURS = 24;
 
 type NewIdentityKey = Pick<
   OrganizationIdentityIssuerKey,
@@ -616,13 +630,16 @@ export async function getOrganizationIdentityIssuerKey(
 
 /**
  * Creates the organization's signing key once, with the next key already
- * published; a concurrent or repeated call returns the first.
+ * published; a concurrent or repeated call returns the first. `nextPublished`
+ * says whether the next key is visible to clouds at once (this deployment
+ * serves the issuer) or only after a write to the static location.
  */
 export async function ensureOrganizationIdentityIssuerKey(
   db: Database,
   scope: { accountId: string },
   create: () => NewIdentityKey,
   authorize: AuthorizeOrganizationConnectorAdministration,
+  options: { nextPublished: boolean },
 ): Promise<OrganizationIdentityIssuerKey> {
   const existing = await getOrganizationIdentityIssuerKey(db, scope.accountId);
   if (existing) return existing;
@@ -635,11 +652,12 @@ export async function ensureOrganizationIdentityIssuerKey(
     async (tx, subjectId) => {
       await tx.execute(sql`insert into organization_identity_issuers (
         account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id,
-        next_key_id, next_public_jwk, next_private_key_encrypted
+        next_key_id, next_public_jwk, next_private_key_encrypted, next_published_at
       ) values (
         ${scope.accountId}::uuid, ${key.keyId}, ${key.algorithm},
         ${JSON.stringify(key.publicJwk)}::jsonb, ${key.privateKeyEncrypted}, ${subjectId},
-        ${next.keyId}, ${JSON.stringify(next.publicJwk)}::jsonb, ${next.privateKeyEncrypted}
+        ${next.keyId}, ${JSON.stringify(next.publicJwk)}::jsonb, ${next.privateKeyEncrypted},
+        ${options.nextPublished ? sql`now()` : sql`null`}
       )
       on conflict (account_id) do nothing`);
       const [row] = await rawRows<IdentityKeyRow>(
@@ -658,23 +676,39 @@ export async function ensureOrganizationIdentityIssuerKey(
  * app lacks it: the published next key starts signing, the old signing key
  * stays published as the previous one, and a new next key is published. A
  * key from before rotation existed has no next key yet; its first rotation
- * only publishes one (`promoted: false`). Null when there is no key.
+ * only publishes one (`promoted: false`). The next key starts signing only
+ * once it has been published for IDENTITY_KEY_ROTATION_SPACING_HOURS;
+ * before that, `too_soon` with when it was published (null: not yet), so a
+ * repeated rotate never signs with a key clouds have not fetched. Null when
+ * there is no key.
  */
 export async function rotateOrganizationIdentityIssuerKey(
   db: Database,
   scope: { accountId: string },
   create: () => NewIdentityKey,
   authorize: AuthorizeOrganizationConnectorAdministration,
-): Promise<{ key: OrganizationIdentityIssuerKey; promoted: boolean } | null> {
+  options: { nextPublished: boolean },
+): Promise<
+  | { outcome: "rotated"; key: OrganizationIdentityIssuerKey; promoted: boolean }
+  | { outcome: "too_soon"; key: OrganizationIdentityIssuerKey }
+  | null
+> {
   const next = create();
+  const nextPublishedAt = options.nextPublished ? sql`now()` : sql`null`;
   return await withOrganizationAdministrator(db, scope.accountId, authorize, async (tx) => {
-    const [current] = await rawRows<IdentityKeyRow>(
+    const [current] = await rawRows<IdentityKeyRow & { next_ready: boolean }>(
       tx,
-      sql`select ${identityKeyColumns} from organization_identity_issuers
+      sql`select ${identityKeyColumns},
+          coalesce(next_published_at <= now() - make_interval(hours => ${IDENTITY_KEY_ROTATION_SPACING_HOURS}), false)
+            as next_ready
+        from organization_identity_issuers
         where account_id = ${scope.accountId}::uuid for update`,
     );
     if (!current) return null;
     const promoted = current.next_key_id !== null;
+    if (promoted && !current.next_ready) {
+      return { outcome: "too_soon" as const, key: mapIdentityKey(current) };
+    }
     const [row] = await rawRows<IdentityKeyRow>(
       tx,
       promoted
@@ -687,6 +721,7 @@ export async function rotateOrganizationIdentityIssuerKey(
             next_key_id = ${next.keyId},
             next_public_jwk = ${JSON.stringify(next.publicJwk)}::jsonb,
             next_private_key_encrypted = ${next.privateKeyEncrypted},
+            next_published_at = ${nextPublishedAt},
             rotated_at = now()
           where account_id = ${scope.accountId}::uuid
           returning ${identityKeyColumns}`
@@ -694,12 +729,36 @@ export async function rotateOrganizationIdentityIssuerKey(
             next_key_id = ${next.keyId},
             next_public_jwk = ${JSON.stringify(next.publicJwk)}::jsonb,
             next_private_key_encrypted = ${next.privateKeyEncrypted},
+            next_published_at = ${nextPublishedAt},
             rotated_at = now()
           where account_id = ${scope.accountId}::uuid
           returning ${identityKeyColumns}`,
     );
     if (!row) throw new Error("Organization signing key was not rotated");
-    return { key: mapIdentityKey(row), promoted };
+    return { outcome: "rotated" as const, key: mapIdentityKey(row), promoted };
+  });
+}
+
+/**
+ * Records that the next key reached the static location clouds read; the
+ * first successful write starts the rotation spacing. A key that has since
+ * changed is left alone.
+ */
+export async function markOrganizationIdentityNextKeyPublished(
+  db: Database,
+  scope: { accountId: string },
+  nextKeyId: string,
+  authorize: AuthorizeOrganizationConnectorAdministration,
+): Promise<OrganizationIdentityIssuerKey | null> {
+  return await withOrganizationAdministrator(db, scope.accountId, authorize, async (tx) => {
+    const [row] = await rawRows<IdentityKeyRow>(
+      tx,
+      sql`update organization_identity_issuers
+        set next_published_at = coalesce(next_published_at, now())
+        where account_id = ${scope.accountId}::uuid and next_key_id = ${nextKeyId}
+        returning ${identityKeyColumns}`,
+    );
+    return row ? mapIdentityKey(row) : null;
   });
 }
 
@@ -938,6 +997,7 @@ function mapIdentityKey(row: IdentityKeyRow): OrganizationIdentityIssuerKey {
     nextKeyId: row.next_key_id,
     previousKeyId: row.previous_key_id,
     rotatedAt: row.rotated_at ? new Date(row.rotated_at) : null,
+    nextPublishedAt: row.next_published_at ? new Date(row.next_published_at) : null,
   };
 }
 

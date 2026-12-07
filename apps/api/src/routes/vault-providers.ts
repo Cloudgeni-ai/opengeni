@@ -1385,6 +1385,7 @@ export function registerVaultProviderRoutes(
         authorization,
         workspaceId,
         connection.id,
+        connection.subjectId !== null,
         persist,
       );
       const sameAccount =
@@ -1482,6 +1483,7 @@ export function registerVaultProviderRoutes(
     authorization: AccessGrantAuthorization,
     workspaceId: string,
     connectionId: string | null,
+    personal: boolean,
     persistCredentials: (credentials: StoredVaultProviderCredentials) => Promise<void>,
   ) {
     const factory = externalVaultFactoriesFor(deps)[credentials.provider];
@@ -1495,7 +1497,7 @@ export function registerVaultProviderRoutes(
     const prepared = await factory({
       credentials,
       ...(connectionId ? { connectionId } : {}),
-      scope: { accountId: authorization.grant.accountId, workspaceId },
+      scope: { accountId: authorization.grant.accountId, workspaceId, personal },
       signal,
       persistCredentials: async (next) => {
         const parsed = StoredVaultProviderCredentials.safeParse(next);

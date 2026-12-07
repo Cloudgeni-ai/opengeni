@@ -802,6 +802,13 @@ describe("Opengeni's issuer: key rotation and a static location for private inst
         .sort();
     expect(await kids()).toEqual([before.signingKeyId, before.nextKeyId].sort());
 
+    // The next key signs only once clouds have had a day to fetch it.
+    const tooSoon = await post("rotate");
+    expect(tooSoon.status).toBe(409);
+    expect(await tooSoon.text()).toContain("Rotate after");
+    await shared.admin`update organization_identity_issuers
+      set next_published_at = now() - interval '25 hours'
+      where account_id = ${organizationId}::uuid`;
     const rotated = (await (await post("rotate")).json()) as Record<string, any>;
     expect({ ...rotated }).toMatchObject({
       promoted: true,

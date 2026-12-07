@@ -30,6 +30,7 @@ import {
   getMcpOAuthClient,
   getOrganizationIdentityIssuerKey,
   getWorkspace,
+  IDENTITY_KEY_ROTATION_SPACING_HOURS,
   listMcpTrustedIssuerEvents,
   listMcpTrustedIssuers,
   matchMcpAssertionMember,
@@ -56,7 +57,7 @@ import {
   accountScopedApiKeyWorkspaceAuthority,
   checkOrganizationConnectorAutoConnect,
   connectMemberToOrganizationConnector,
-  publishOrganizationIdentityIssuer,
+  publishOrganizationIdentityIssuerAndRecord,
   requireAccessContext,
   requireAccessGrantAuthorization,
   testOrganizationConnectorAutoConnect,
@@ -76,7 +77,10 @@ import {
 } from "jose";
 import { z } from "zod";
 import { parseRequestBody } from "./http/request-body";
-import { authorizeOrganizationIntegrationAdministration } from "./routes/organization-integration-policy";
+import {
+  authorizeOrganizationAdministrator,
+  authorizeOrganizationIntegrationAdministration,
+} from "./routes/organization-integration-policy";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect (docs/mcp-surfaces.md, "Auto-connect").
@@ -693,7 +697,10 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   // Organization admins: rotate the signing key, or publish the documents
   // again to the static location (docs/credentials.md#private-installs).
-  const state = async (key: OrganizationIdentityIssuerKey) => {
+  const state = async (
+    key: OrganizationIdentityIssuerKey,
+    authorize: () => Promise<{ accountId: string; subjectId: string }>,
+  ) => {
     const issuerBase = identityIssuerBaseUrl(deps.settings);
     if (!issuerBase) {
       throw new HTTPException(409, {
@@ -701,7 +708,9 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
           "This deployment has no public URL (OPENGENI_PUBLIC_BASE_URL or OPENGENI_IDENTITY_ISSUER_URL), so it has no identity issuer.",
       });
     }
-    const publication = await publishOrganizationIdentityIssuer(deps.settings, key);
+    const publication = await administrationResponse(() =>
+      publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, key, authorize),
+    );
     return {
       issuer: organizationIdentityIssuerUrl(issuerBase, key.accountId),
       jwksUri: organizationIdentityJwksUrl(issuerBase, key.accountId),
@@ -720,29 +729,60 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
   app.post(`${base}/rotate`, async (c) => {
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeAdministration(c, deps, true, true);
+    const authorize = async () => actor;
+    const bucket = Boolean(deps.settings.identityIssuerBucket);
+    if (bucket) {
+      // A private install's clouds read the static location: write the
+      // current keys first, so the next key is there before it signs.
+      const current = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
+      if (!current) throw noIssuer();
+      if (current.nextKeyId) {
+        const publication = await administrationResponse(() =>
+          publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, current, authorize),
+        );
+        if (!publication.published) {
+          throw new HTTPException(409, {
+            message:
+              `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
+          });
+        }
+      }
+    }
     const rotated = await administrationResponse(() =>
       rotateOrganizationIdentityIssuerKey(
         deps.db,
         { accountId: actor.accountId },
         () => generateOrganizationIdentityKey(deps.settings),
-        async () => actor,
+        authorize,
+        { nextPublished: !bucket },
       ),
     );
     if (!rotated) throw noIssuer();
+    if (rotated.outcome === "too_soon") {
+      const since = rotated.key.nextPublishedAt;
+      const after = since
+        ? new Date(since.getTime() + IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000)
+        : null;
+      throw new HTTPException(409, {
+        message: after
+          ? `Not rotated: the next key was published at ${since!.toISOString()}, and clouds may still hold the keys they fetched before. Rotate after ${after.toISOString()}.`
+          : "Not rotated: the next key has not been published where clouds read it yet. Publish the issuer, then rotate a day later.",
+      });
+    }
     return c.json(
       RotateOrganizationIdentityIssuerResponse.parse({
-        ...(await state(rotated.key)),
+        ...(await state(rotated.key, authorize)),
         promoted: rotated.promoted,
       }),
     );
   });
   app.post(`${base}/publish`, async (c) => {
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeAdministration(c, deps, true, true);
     const key = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
     if (!key) throw noIssuer();
-    return c.json(OrganizationIdentityIssuerKeys.parse(await state(key)));
+    return c.json(OrganizationIdentityIssuerKeys.parse(await state(key, async () => actor)));
   });
 }
 
@@ -752,6 +792,7 @@ async function authorizeAdministration(
   c: Context,
   deps: ApiRouteDeps,
   mutation: boolean,
+  liveRole = false,
 ): Promise<{ accountId: string; subjectId: string }> {
   const parsed = z.string().uuid().safeParse(c.req.param("organizationId"));
   if (!parsed.success) throw new HTTPException(422, { message: "Invalid organization identity" });
@@ -760,6 +801,8 @@ async function authorizeAdministration(
     throw new HTTPException(403, {
       message: "Auto-connect is managed by organization owners and admins",
     });
+  // Writes outside the database's administrator check read the role live.
+  if (liveRole) return await authorizeOrganizationAdministrator(c, deps, accountId);
   return await authorizeOrganizationIntegrationAdministration(c, deps, accountId, mutation);
 }
 

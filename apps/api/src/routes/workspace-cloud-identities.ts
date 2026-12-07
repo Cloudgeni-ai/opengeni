@@ -18,6 +18,7 @@ import {
   cloudIdentityFailureMessage,
   gcpIdentitySettings,
   gcpWorkspaceAccessToken,
+  publishOrganizationIdentityIssuerAndRecord,
   publishOrganizationIdentityIssuerQuietly,
   workspaceCloudIdentityTrust,
   type ApiRouteDeps,
@@ -41,7 +42,10 @@ import { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { z } from "zod";
-import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
+import {
+  authorizeOrganizationAdministrator,
+  authorizeOrganizationIntegrationAdministration,
+} from "./organization-integration-policy";
 import { awsRoleProjection, integrationBody, newAwsExternalId } from "./workspace-integrations";
 
 const CLOUDS = new Set(["aws", "azure", "gcp"]);
@@ -88,7 +92,7 @@ export async function requireCloudStoreHomeAdmin(
   });
   if (!homesOrganizationStore) return;
   try {
-    await authorizeOrganizationIntegrationAdministration(c, deps, grant.accountId, true);
+    await authorizeOrganizationAdministrator(c, deps, grant.accountId);
   } catch (error) {
     if (error instanceof HTTPException && (error.status === 401 || error.status === 403)) {
       throw new HTTPException(403, {
@@ -176,12 +180,15 @@ export function registerWorkspaceCloudIdentityRoutes(
     }
     let key = await getOrganizationIdentityIssuerKey(deps.db, accountId);
     if (!key) {
+      const authorize = () =>
+        authorizeOrganizationIntegrationAdministration(c, deps, accountId, true);
       try {
         key = await ensureOrganizationIdentityIssuerKey(
           deps.db,
           { accountId },
           () => generateOrganizationIdentityKey(deps.settings),
-          () => authorizeOrganizationIntegrationAdministration(c, deps, accountId, true),
+          authorize,
+          { nextPublished: !deps.settings.identityIssuerBucket },
         );
       } catch (error) {
         if (
@@ -195,10 +202,37 @@ export function registerWorkspaceCloudIdentityRoutes(
         }
         throw error;
       }
+      // The organization admin who created the key also records that its
+      // next key reached a private install's static location.
+      try {
+        const publication = await publishOrganizationIdentityIssuerAndRecord(
+          deps.db,
+          deps.settings,
+          key,
+          authorize,
+        );
+        if (publication.message) {
+          console.warn("[identity-issuer] issuer documents not published", {
+            accountId,
+            message: publication.message,
+          });
+        }
+      } catch (error) {
+        console.warn("[identity-issuer] issuer documents not published", {
+          accountId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
     }
     // A private install's clouds read the issuer from the static location;
     // each save publishes it again, so a new bucket fills on the next save.
-    await publishOrganizationIdentityIssuerQuietly(deps.settings, key);
+    // Read again just before writing, so a rotation that committed meanwhile
+    // is not overwritten with older keys.
+    await publishOrganizationIdentityIssuerQuietly(
+      deps.settings,
+      (await getOrganizationIdentityIssuerKey(deps.db, accountId)) ?? key,
+    );
   };
 
   app.get(base, async (c) => {

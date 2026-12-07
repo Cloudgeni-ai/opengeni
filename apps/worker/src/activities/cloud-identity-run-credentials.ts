@@ -193,7 +193,8 @@ export async function workspaceCloudIdentityResolvers(
       deps.attemptTimeoutMs ?? (row.cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
     const resolver = await createCloudIdentityResolver(adapter, {
       ...deps,
-      ...(attemptTimeoutMs ? { attemptTimeoutMs } : {}),
+      // The longer GCP attempt never stretches the settings read.
+      ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
     if (resolver) resolvers.push({ cloud: row.cloud, resolver });
   }

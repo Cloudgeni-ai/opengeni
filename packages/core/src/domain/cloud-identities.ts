@@ -164,11 +164,11 @@ export class AwsRoleNotUsableError extends Error {
 
 /**
  * The STS region: the role's own, else this process's AWS region. A web
- * identity role needs no AWS identity here, so off AWS it falls back to
- * us-east-1, where STS always answers.
+ * identity role needs no AWS identity here, so off AWS it falls back to its
+ * partition's main region, where STS always answers.
  */
 export function awsStsRegion(
-  role: Pick<WorkspaceAwsRoleRow, "region" | "federation">,
+  role: Pick<WorkspaceAwsRoleRow, "region" | "federation" | "roleArn">,
   defaultRegion?: string,
 ): string | undefined {
   return (
@@ -176,8 +176,16 @@ export function awsStsRegion(
     defaultRegion ??
     (process.env.AWS_REGION || undefined) ??
     (process.env.AWS_DEFAULT_REGION || undefined) ??
-    (role.federation === "web_identity" ? "us-east-1" : undefined)
+    (role.federation === "web_identity" ? partitionRegion(role.roleArn) : undefined)
   );
+}
+
+function partitionRegion(roleArn: string): string | undefined {
+  const partition = roleArn.split(":")[1];
+  if (partition === "aws") return "us-east-1";
+  if (partition === "aws-cn") return "cn-north-1";
+  if (partition === "aws-us-gov") return "us-gov-west-1";
+  return undefined;
 }
 
 /**

@@ -248,6 +248,7 @@ export async function ensureOrganizationIdentityIssuer(input: {
     { accountId: input.accountId },
     () => generateOrganizationIdentityKey(input.settings),
     input.authorize,
+    { nextPublished: !input.settings.identityIssuerBucket },
   );
   const issuerBase = identityIssuerBaseUrl(input.settings)!;
   await publishOrganizationIdentityIssuerQuietly(input.settings, key);

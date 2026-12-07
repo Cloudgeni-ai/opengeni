@@ -85,7 +85,8 @@ ALTER TABLE organization_identity_issuers
   ADD COLUMN next_private_key_encrypted text,
   ADD COLUMN previous_key_id text,
   ADD COLUMN previous_public_jwk jsonb,
-  ADD COLUMN rotated_at timestamptz;
+  ADD COLUMN rotated_at timestamptz,
+  ADD COLUMN next_published_at timestamptz;
 
 -- Cloud secret stores link like any connected provider: a provider vault
 -- reference and a connection.
