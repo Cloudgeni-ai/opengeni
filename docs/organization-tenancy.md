@@ -1678,15 +1678,25 @@ and `members:manage` only where they hold them literally. A key for every
 workspace also reaches workspaces created later, so it gets only what they can
 give in any workspace: never `secrets:read` or `members:manage` from an
 admin, and nothing beyond organization powers from an agent attempt token,
-whose access is one workspace. An agent or personal key acting as such a person
-also stays within its own access setting. A change never takes away what the
+whose access is one workspace. Such a token's `api_keys:manage` and
+`usage_allowances:manage` came from a workspace (a Workspace admin gives them
+for workspace keys), so it gives no key those powers. An agent or personal key
+acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
 narrowing a key always works. A change checked against a read the key's access
 (or its holder's role) has moved on from is refused with 409. The refusal (403)
-names what was withheld. The owner (a literal `account:admin`, including
-agents acting with it, which setup flows use to mint full keys) and
-organization keys are unaffected: an explicit key keeps its exact policy ceiling, and a full key
-holds key administration only the owner gives. Existing keys are never
+names what was withheld. The owner (signed in, or through their own personal
+key or connected agent whatever its setting), anything holding the owner's
+literal `account:admin` (setup flows use it to mint full keys), and
+organization keys are unaffected: an explicit key keeps its exact policy
+ceiling, and a full key holds key administration only the owner gives.
+
+A chat agent's token carries the chat's permissions to organization routes
+too, so organization powers in a chat's agent permissions (`account:read`,
+`account:admin`, `workspace:create`, `billing:read`, `billing:manage`) need
+whoever starts the chat, changes its tool policy or creates a schedule to hold
+each in their own organization grant (or `account:admin`), the rule for
+workspace keys. A Workspace admin role never covers them. Existing keys are never
 narrowed by this rule. Recorded as a security exception in
 [the API compatibility policy](design/api-compatibility-policy.md#exception-log).
 

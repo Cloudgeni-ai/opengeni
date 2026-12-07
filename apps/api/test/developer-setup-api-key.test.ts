@@ -480,6 +480,26 @@ describe("Developer setup organization API keys", () => {
         )
       ).status,
     ).toBe(403);
+    // Its key administration came from a workspace, so no key it makes
+    // administers the organization's keys.
+    expect(
+      (
+        await request(
+          app,
+          organizationPath,
+          "POST",
+          {
+            name: "Key administrator",
+            policy: {
+              preset: "custom",
+              permissions: ["workspace:read", "api_keys:manage"],
+              workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+            },
+          },
+          headers,
+        )
+      ).status,
+    ).toBe(403);
     for (const base of [organizationPath, `${workspacePath}/api-keys`]) {
       expect((await request(app, base, "GET", undefined, headers)).status).toBe(200);
       expect(

@@ -13,6 +13,7 @@ import {
   normalizePermission,
   organizationAccessPresetPermissions,
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
   type AccountGrant,
   type AccessContext,
   type AccessGrant,
@@ -251,6 +252,36 @@ export function requireExplicitPermissionDelegation(
       message: "cannot delegate a legacy workspace-admin wildcard from a custom policy",
     });
   }
+}
+
+/**
+ * Organization powers in a chat's agent permissions. The agent's token reads
+ * its permissions as an organization grant too, so whoever sets them must hold
+ * each organization power in their own organization grant, the rule for
+ * workspace keys: a Workspace admin role never covers them. A child chat's
+ * creator is its parent's agent, which holds exactly what its own creator gave.
+ */
+export function requireAgentOrganizationPermissionsHeld(
+  authorization: AccessGrantAuthorization | undefined,
+  grant: AccessGrant,
+  permissions: readonly Permission[],
+): void {
+  const accountGrant =
+    authorization?.grant.workspaceId === grant.workspaceId &&
+    authorization.grant.subjectId === grant.subjectId &&
+    authorization.accountGrant?.accountId === grant.accountId
+      ? authorization.accountGrant
+      : null;
+  const missing = permissions.filter(
+    (permission) =>
+      WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission) &&
+      !hasLiteralPermission(accountGrant?.permissions ?? [], permission) &&
+      !hasLiteralPermission(accountGrant?.permissions ?? [], "account:admin"),
+  );
+  if (missing.length > 0)
+    throw new HTTPException(403, {
+      message: `cannot give an agent organization permissions you don't hold in the organization yourself: ${missing.join(", ")}`,
+    });
 }
 const canonicalLocalHumanContexts = new WeakSet<AccessContext>();
 
@@ -1254,6 +1285,33 @@ export function holdsOrganizationAdministration(
     delegated.organizationId === organizationId &&
     delegated.subjectId === context.subjectId &&
     hasLiteralPermission(delegated.permissions, "account:admin")
+  );
+}
+
+/**
+ * Whether the organization's owner acts here: signed in as themselves, or
+ * through their own personal key or connected agent, whatever its setting.
+ * Only the resolvers' own contexts count, so a role claimed elsewhere (an
+ * agent's token, a key) never does.
+ */
+export function holdsOrganizationOwnership(
+  context: AccessContext,
+  organizationId: string,
+): boolean {
+  const matching = context.accountGrants.filter(
+    (candidate) => candidate.accountId === organizationId,
+  );
+  if (matching.length !== 1) return false;
+  const accountGrant = matching[0]!;
+  if (accountGrant.subjectId !== context.subjectId || accountGrant.role !== "owner") return false;
+  if (context.mode !== "managed" || !context.subjectId.startsWith("user:")) return false;
+  if (canonicalManagedCookieContexts.has(context)) return true;
+  const delegated = delegatedHumanContexts.get(context);
+  return (
+    delegated !== undefined &&
+    !workspaceExternalPersonProofs.has(delegated) &&
+    delegated.organizationId === organizationId &&
+    delegated.subjectId === context.subjectId
   );
 }
 

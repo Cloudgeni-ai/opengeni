@@ -29,6 +29,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
 import { acceptSessionFileAttachments } from "@opengeni/db";
@@ -4085,6 +4086,7 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  requireAgentOrganizationPermissionsHeld(authorization, grant, firstPartyMcpPermissions ?? []);
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -6160,6 +6162,7 @@ export async function updateSessionToolPolicy(
   grant: AccessGrant,
   sessionId: string,
   request: UpdateSessionToolPolicyRequest,
+  authorization?: AccessGrantAuthorization,
 ): Promise<Session> {
   await requireSessionAuthorization(deps, grant, {
     sessionId,
@@ -6186,6 +6189,11 @@ export async function updateSessionToolPolicy(
       requestedFirstPartyMcpPermissions,
     );
     requireExplicitPermissionDelegation(grant, requestedFirstPartyMcpPermissions);
+    requireAgentOrganizationPermissionsHeld(
+      authorization,
+      grant,
+      requestedFirstPartyMcpPermissions,
+    );
     for (const permission of requestedFirstPartyMcpPermissions) {
       if (!hasPermission(grant.permissions, permission)) {
         throw new HTTPException(403, {

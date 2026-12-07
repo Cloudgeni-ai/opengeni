@@ -432,18 +432,19 @@ describe("organization API keys section", () => {
     await act(async () => accessPicker!.click());
     await flush();
     // Every workspace reaches ones created later: Full member access leaves out
-    // secret values, says so, and stays one click.
+    // secret values, says they're only for chosen workspaces, and stays one click.
     expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
     expect(option("Full member access")?.textContent).toContain(
-      "what's beyond your own access: Read secret values.",
+      "Read secret values only for chosen workspaces.",
     );
+    expect(option("Full member access")?.textContent).not.toContain("beyond your own access");
     await act(async () => option("Custom")!.click());
     const field = (permission: string) =>
       Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
         .map((label) => label.parentElement?.parentElement ?? null)
         .find((each) => each?.textContent?.includes(permission));
     expect(field("secrets:read")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("secrets:read")?.textContent).toContain("beyond your own access");
+    expect(field("secrets:read")?.textContent).toContain("only for chosen workspaces");
     expect(field("billing:manage")?.textContent).toContain("only the organization owner");
     await act(async () => accessPicker!.click());
     await act(async () => option("Full member access")!.click());

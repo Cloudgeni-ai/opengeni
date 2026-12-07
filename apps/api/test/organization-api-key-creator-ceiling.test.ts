@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
+  WORKSPACE_ADMIN_ROLE_PERMISSIONS,
 } from "@opengeni/contracts";
 import * as dbModule from "@opengeni/db";
 import {
@@ -344,5 +345,47 @@ describe("organization API keys never exceed their creator's access", () => {
         policy: policy(["workspace:read", "sessions:create", "sessions:read"]),
       }),
     );
+
+    // The owner's own agents are unchanged, whatever their setting. One saved
+    // as Full before agents and tool credentials existed still mints the setup
+    // flow's full and Developer setup keys.
+    const ownersAgent = async (permissions: string[]) => {
+      const response = await send(ownerHeaders, "/personal-api-keys", "POST", {
+        name: `Owner's agent ${crypto.randomUUID().slice(0, 8)}`,
+        access: policy(permissions),
+      });
+      expect(response.status).toBe(201);
+      return { authorization: `Bearer ${((await response.json()) as { token: string }).token}` };
+    };
+    const olderFull = await ownersAgent(
+      organizationAccessPresetPermissions("full").filter(
+        (permission) =>
+          !["agents:read", "agents:manage", "tool_credentials:write"].includes(permission),
+      ),
+    );
+    await created(await mint(olderFull, { access: "full" }));
+    await created(await mint(olderFull, { access: "developer_setup" }));
+    // One that manages keys without administering the organization too, even
+    // for a workspace the owner has no membership in.
+    const keysOnly = await ownersAgent(
+      organizationAccessPresetPermissions("full").filter(
+        (permission) => permission !== "account:admin",
+      ),
+    );
+    await created(await mint(keysOnly, { access: "read" }));
+    await created(await mint(keysOnly, { policy: policy(["workspace:read"], [ops.id]) }));
+
+    // A Workspace admin who isn't the owner can't give a chat's agent the
+    // owner's administration, which its token would carry to these routes.
+    await setTeamAccess([...WORKSPACE_ADMIN_ROLE_PERMISSIONS]);
+    const chat = await app.request(`/v1/workspaces/${team.id}/sessions`, {
+      method: "POST",
+      headers: { ...browser(admin), "content-type": "application/json" },
+      body: JSON.stringify({
+        initialMessage: "Make me an organization key.",
+        firstPartyMcpPermissions: ["account:admin", "api_keys:manage", "goals:manage"],
+      }),
+    });
+    await refusal(chat, "account:admin");
   }, 120_000);
 });

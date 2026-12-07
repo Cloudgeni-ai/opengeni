@@ -41,6 +41,7 @@ import { permissionLabel } from "@/lib/api-key-presets";
 import {
   apiKeyPolicySummary,
   creatorCanGive,
+  creatorCanGiveInChosenWorkspaces,
   isMemberLevelApiKey,
   type KeyCreatorGrants,
   memberLevelPermission,
@@ -148,13 +149,17 @@ function choiceKey(
  * The access choices under a ceiling. Full access is everything the ceiling
  * allows (for a member, "Full member access"); a choice it can't hold stays
  * visible, off, saying why. `withheld`: what Full member access leaves out
- * because the person creating the key doesn't hold it.
+ * because the person creating the key doesn't hold it; `chosenOnly`: what it
+ * leaves out only because the key reaches every workspace.
  */
 function keyAccessChoices(
   ceiling: KeyCeiling,
   withheld: readonly string[] = [],
+  chosenOnly: readonly string[] = [],
 ): SelectOption<KeyAccessChoice>[] {
   if (ceiling?.role !== "member") return KEY_ACCESS_CHOICES;
+  const beyond = withheld.filter((permission) => !chosenOnly.includes(permission));
+  const labels = (permissions: readonly string[]) => permissions.map(permissionLabel).join(", ");
   return KEY_ACCESS_CHOICES.map((choice) => {
     if (choice.value === "full")
       return {
@@ -163,7 +168,14 @@ function keyAccessChoices(
         description:
           withheld.length === 0
             ? "Everything except managing people, keys, billing and budgets. Includes secret values."
-            : `Everything except managing people, keys, billing and budgets, and what's beyond your own access: ${withheld.map(permissionLabel).join(", ")}.`,
+            : [
+                beyond.length === 0
+                  ? "Everything except managing people, keys, billing and budgets."
+                  : `Everything except managing people, keys, billing and budgets, and what's beyond your own access: ${labels(beyond)}.`,
+                ...(chosenOnly.length > 0
+                  ? [`${labels(chosenOnly)} only for chosen workspaces.`]
+                  : []),
+              ].join(" "),
       };
     if (isMemberLevelApiKey(choiceKey(choice.value, "member"))) return choice;
     return {
@@ -532,9 +544,19 @@ function CreateApiKeyPage({
     !creatorGrants || creatorCanGive(creatorGrants, scope, permission);
   const canGrant = (permission: string) =>
     (ceilingRole === "admin" || memberLevelPermission(permission)) && creatorGives(permission);
+  // A key for every workspace also reaches ones created later, so what the
+  // creator holds only in some workspaces is for chosen workspaces only.
+  const chosenWorkspacesOnly = (permission: string) =>
+    scope.kind === "all" &&
+    !!creatorGrants &&
+    creatorCanGiveInChosenWorkspaces(creatorGrants, permission);
+  const withheldFromFull = serviceAccountFullAccessPermissions(ceilingRole).filter(
+    (each) => !creatorGives(each),
+  );
   const accessChoices = keyAccessChoices(
     ceiling,
-    serviceAccountFullAccessPermissions(ceilingRole).filter((each) => !creatorGives(each)),
+    withheldFromFull,
+    withheldFromFull.filter(chosenWorkspacesOnly),
   );
   const chosenAccess = accessChoices.find((choice) => choice.value === access);
   // Only after switching holder: a choice the new holder can't hold says why at once.
@@ -719,7 +741,9 @@ function CreateApiKeyPage({
                   ? {
                       withheldHint: (permission: string) =>
                         !creatorGives(permission) && memberLevelPermission(permission)
-                          ? "beyond your own access"
+                          ? chosenWorkspacesOnly(permission)
+                            ? "only for chosen workspaces"
+                            : "beyond your own access"
                           : ceiling.because === "not_owner"
                             ? "only the organization owner"
                             : ceiling.because === "unknown_holder"

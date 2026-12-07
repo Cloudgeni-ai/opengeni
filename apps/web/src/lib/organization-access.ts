@@ -123,6 +123,22 @@ export function creatorCanGive(
 }
 
 /**
+ * Whether the creator could give this permission to a key for some workspace
+ * they work in: a key for every workspace can't, because it also reaches ones
+ * created later, but one for chosen workspaces can.
+ */
+export function creatorCanGiveInChosenWorkspaces(
+  creator: KeyCreatorGrants,
+  permission: string,
+): boolean {
+  return creator.workspaceGrants.some(
+    (grant) =>
+      grant.accountId === creator.organizationId &&
+      creatorCanGive(creator, { kind: "selected", workspaceIds: [grant.workspaceId] }, permission),
+  );
+}
+
+/**
  * Whether an organization admin who isn't the owner may change or revoke this
  * key, as the server decides: not held by an admin service account, and holding
  * no administration. A legacy key's workspace:admin implies key management.

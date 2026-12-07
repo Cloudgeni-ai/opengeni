@@ -272,10 +272,19 @@ export function organizationKeyCreatorRefusal(
   missing: readonly string[],
   workspaceScope: "all" | "selected",
 ): string {
-  const list = missing.join(", ");
-  if (missing.every((each) => ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(each as Permission)))
-    return `You can't give a key permissions you don't have yourself: ${list}.`;
-  return workspaceScope === "all"
-    ? `You can't give a key for every workspace permissions you don't have in all of them, including ones created later: ${list}. Choose specific workspaces where you have them.`
-    : `You can't give a key permissions you don't have in every workspace it reaches: ${list}. Choose only workspaces where you have them.`;
+  const organization = missing.filter((each) =>
+    ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(each as Permission),
+  );
+  const workspace = missing.filter((each) => !organization.includes(each));
+  const organizationSentence =
+    organization.length > 0
+      ? `You can't give a key permissions you don't have yourself: ${organization.join(", ")}.`
+      : "";
+  if (workspace.length === 0) return organizationSentence;
+  const list = workspace.join(", ");
+  const workspaceSentence =
+    workspaceScope === "all"
+      ? `You can't give a key for every workspace permissions you don't have in all of them, including ones created later: ${list}. Choose specific workspaces where you have them.`
+      : `You can't give a key permissions you don't have in every workspace it reaches: ${list}. Choose only workspaces where you have them.`;
+  return organizationSentence ? `${organizationSentence} ${workspaceSentence}` : workspaceSentence;
 }

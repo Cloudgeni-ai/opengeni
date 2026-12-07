@@ -11,6 +11,7 @@ import {
   apiKeyPolicySummary,
   connectedAgentDefaultPolicy,
   creatorCanGive,
+  creatorCanGiveInChosenWorkspaces,
   serviceAccountFullAccessPermissions,
 } from "./organization-access";
 
@@ -41,6 +42,9 @@ describe("what an organization admin who isn't the owner can give a key", () => 
     // Every workspace includes ones created later, where they hold nothing yet.
     expect(creatorCanGive(creator, all, "secrets:read")).toBe(false);
     expect(creatorCanGive(creator, all, "members:manage")).toBe(false);
+    // Secret values are theirs to give for Team, so only chosen workspaces are the limit.
+    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read")).toBe(true);
+    expect(creatorCanGiveInChosenWorkspaces(creator, "members:manage")).toBe(false);
   });
 
   test("organization powers only from their own organization grant", () => {

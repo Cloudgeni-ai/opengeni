@@ -98,5 +98,9 @@ describe("who can give an organization key a permission", () => {
     expect(organizationKeyCreatorRefusal(["billing:read"], "all")).toBe(
       "You can't give a key permissions you don't have yourself: billing:read.",
     );
+    // Organization powers are named apart: choosing workspaces doesn't help them.
+    expect(organizationKeyCreatorRefusal(["workspace:create", "secrets:read"], "all")).toBe(
+      "You can't give a key permissions you don't have yourself: workspace:create. You can't give a key for every workspace permissions you don't have in all of them, including ones created later: secrets:read. Choose specific workspaces where you have them.",
+    );
   });
 });

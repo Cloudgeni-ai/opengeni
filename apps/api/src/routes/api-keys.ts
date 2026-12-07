@@ -49,6 +49,7 @@ import {
   organizationApiKeyAccess,
   hasPermission,
   holdsOrganizationAdministration,
+  holdsOrganizationOwnership,
   organizationWorkspaceInScope,
   requireAccessContext,
   requireAccessGrantAuthorization,
@@ -425,8 +426,10 @@ type KeyScope = OrganizationKeyAccess["workspaceScope"];
 
 /**
  * What this caller can give an organization key (a permission, wherever a
- * scope reaches), or null for no limit: the owner (a literal `account:admin`),
- * or an organization key, whose limits stay `ensureOrganizationPolicyDelegable`'s.
+ * scope reaches), or null for no limit: the owner (signed in, or through their
+ * own personal key or connected agent), anything holding a literal
+ * `account:admin`, or an organization key, whose limits stay
+ * `ensureOrganizationPolicyDelegable`'s.
  * Anyone else gives what their own grants could give
  * (`organizationKeyCreatorGives`, shared with the form). An agent or personal
  * key acting as such a person also stays within its access setting.
@@ -435,9 +438,29 @@ function creatorGives(
   context: AccessContext,
   organizationId: string,
 ): ((permission: Permission, scope: KeyScope) => boolean) | null {
-  const organizationPermissions =
+  const held =
     context.accountGrants.find((candidate) => candidate.accountId === organizationId)
       ?.permissions ?? [];
+  // The owner, and anything acting with the owner's administration, is
+  // unchanged: setup flows have the owner's agents mint full keys.
+  if (held.includes("account:admin") || holdsOrganizationOwnership(context, organizationId))
+    return null;
+  // A full key holds key administration, which only the owner gives; an
+  // explicit key keeps its exact policy ceiling. Both are unchanged.
+  if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
+  // A chat agent's token copies the chat's permissions into its organization
+  // grant. Key and allowance administration there came from a workspace (a
+  // Workspace admin gives them for workspace keys), so they give no key those
+  // powers; only the owner's administration does, handled above.
+  const delegatedToken = context.workspaceGrants.some(
+    (grant) => grant.metadata?.["delegated"] === true,
+  );
+  const organizationPermissions = delegatedToken
+    ? held.filter(
+        (permission) =>
+          permission !== "api_keys:manage" && permission !== "usage_allowances:manage",
+      )
+    : held;
   const setting = delegatedHumanAccessSetting(context);
   const withinSetting = (permission: Permission, scope: KeyScope) =>
     !setting ||
@@ -448,12 +471,6 @@ function creatorGives(
           : scope.workspaceIds.every((workspaceId) =>
               organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
             ))));
-  // The owner, and anything acting with the owner's administration, is
-  // unchanged: setup flows have the owner's agents mint full keys.
-  if (organizationPermissions.includes("account:admin")) return null;
-  // A full key holds key administration, which only the owner gives; an
-  // explicit key keeps its exact policy ceiling. Both are unchanged.
-  if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
   const creator: OrganizationKeyCreator = {
     organizationPermissions,
     administersOrganization: holdsOrganizationAdministration(context, organizationId),

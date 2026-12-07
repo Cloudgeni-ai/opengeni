@@ -111,6 +111,7 @@ import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owne
 import { isDeepStrictEqual } from "node:util";
 import {
   hasPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
   isDeveloperSetupAuthorization,
   isDeveloperSetupGrant,
@@ -800,6 +801,11 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
           );
     if (requestedPermissions !== undefined) {
       requireExplicitPermissionDelegation(input.grant, requestedPermissions);
+      requireAgentOrganizationPermissionsHeld(
+        input.authorization,
+        input.grant,
+        requestedPermissions,
+      );
       for (const permission of requestedPermissions) {
         if (!hasPermission(input.grant.permissions, permission, input.grant.permissionMode)) {
           throw new HTTPException(403, {
