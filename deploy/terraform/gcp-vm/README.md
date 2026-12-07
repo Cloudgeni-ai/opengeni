@@ -72,7 +72,8 @@ The web app asks for the access key once. API clients send it as
 timestamps. `terraform destroy` removes everything, including the bucket and
 the secrets. `terraform output shell_commands` gives a shell on each machine
 through IAP and OS Login (firewall-allowed from Google's IAP range only; you
-need `roles/iap.tunnelResourceAccessor` and `roles/compute.osAdminLogin`).
+need `roles/iap.tunnelResourceAccessor`, `roles/compute.osAdminLogin`, and
+`roles/iam.serviceAccountUser` on the machines' service accounts).
 The project's SSH keys are never accepted. SSH from `allowed_cidrs` is
 opened only when you set `ssh_public_key`, which then replaces OS Login.
 

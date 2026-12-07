@@ -23,7 +23,7 @@ output "host_names" {
 }
 
 output "shell_commands" {
-  description = "A shell on each machine through Identity-Aware Proxy and OS Login (needs roles/iap.tunnelResourceAccessor and roles/compute.osAdminLogin); no public SSH port."
+  description = "A shell on each machine through Identity-Aware Proxy and OS Login (needs roles/iap.tunnelResourceAccessor, roles/compute.osAdminLogin, and roles/iam.serviceAccountUser on the machines' service accounts); no public SSH port."
   value = merge(
     { for h in google_compute_instance.host : h.name => "gcloud compute ssh ${h.name} --project ${var.project} --zone ${local.zone} --tunnel-through-iap" },
     { stack = "gcloud compute ssh ${google_compute_instance.stack.name} --project ${var.project} --zone ${local.zone} --tunnel-through-iap" },

@@ -47,14 +47,19 @@ blob_get() {
 # before it (each kept version is billed; a host's certificate is issued
 # again every few days).
 secret_get() {
-  local auth out data api=https://secretmanager.googleapis.com/v1
+  local auth code body data rc api=https://secretmanager.googleapis.com/v1
   auth="Authorization: Bearer $(imds - --token)" || return 1
-  out=$(curl "${curl_opts[@]}" -w '\n%{http_code}' -H "$auth" "$api/$1/versions/latest:access") || return 1
-  case ${out##*$'\n'} in
-    200) data=$(jq -er .payload.data <<<"${out%$'\n'*}") && base64 -d <<<"$data" ;;
+  # The body goes to a file, which curl rewrites on each retry.
+  body=$(mktemp)
+  code=$(curl "${curl_opts[@]}" -o "$body" -w '%{http_code}' -H "$auth" "$api/$1/versions/latest:access") || code=000
+  case $code in
+    200) data=$(jq -er .payload.data "$body") && base64 -d <<<"$data" ;;
     404) curl "${curl_opts[@]}" -f -o /dev/null -H "$auth" "$api/$1/versions?pageSize=1" ;;
-    *) printf '%s\n' "${out%$'\n'*}" >&2; return 1 ;;
+    *) cat "$body" >&2; false ;;
   esac
+  rc=$?
+  rm -f "$body"
+  return "$rc"
 }
 secret_put() {
   local auth new old api=https://secretmanager.googleapis.com/v1
