@@ -1,0 +1,43 @@
+# Postgres-only single-node install: the Postgres orchestrator runs sessions,
+# turns, background jobs and schedules (docs/postgres-orchestrator.md). The
+# release has no Temporal server and no Temporal settings. Layer it on the
+# single-node profile:
+#
+#   helm upgrade --install opengeni deploy/helm/opengeni --namespace opengeni \
+#     -f deploy/helm/opengeni/values.single-node.example.yaml \
+#     -f deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml
+#
+# This is the whole change for a new install. An existing single-node release
+# still has sessions and schedules owned by its embedded Temporal: follow
+# "Postgres orchestrator" in docs/deployment.md, which switches the backend
+# first and removes Temporal (upgradeGuard.allowRemoval={temporal}) only after
+# it has drained.
+
+orchestrator:
+  backend: postgres
+  # With no Temporal host configured, auto never connects to Temporal.
+  drain: auto
+
+temporal:
+  enabled: false
+
+priorityClasses:
+  tiers:
+    execution:
+      description: Restartable turn execution with durable Postgres recovery.
+
+config:
+  # Temporal names. The orchestrator and the turn-worker scaler fall back to the
+  # same built-in names (default / opengeni-runs-ts), so backlog metrics keep
+  # their labels.
+  OPENGENI_TEMPORAL_NAMESPACE: null
+  OPENGENI_TEMPORAL_TASK_QUEUE: null
+
+# The orchestrator keeps its coordination rows in the application database.
+# Sizing and autovacuum settings for them are documented in docs/deployment.md
+# ("Postgres orchestrator sizing"); measured values will be added there. Set
+# them here through postgres.parameters once chosen, for example:
+# postgres:
+#   parameters:
+#     max_connections: "<measured>"
+#     autovacuum_naptime: "<measured>"

@@ -493,13 +493,29 @@ export const DatabaseSpec = z.object({
 export type DatabaseSpec = z.infer<typeof DatabaseSpec>;
 
 export const TemporalSpec = z.object({
-  mode: DependencyMode.exclude(["disabled"]),
+  // "disabled" is valid only with orchestrator.backend=postgres (a Postgres-only
+  // install); the contract refinement enforces that.
+  mode: DependencyMode,
   namespace: z.string().min(1).default("default"),
   taskQueue: z.string().min(1).default("opengeni-runs-ts"),
   external: ExternalServiceRef.optional(),
   managed: ManagedServiceRef.optional(),
 });
 export type TemporalSpec = z.infer<typeof TemporalSpec>;
+
+export const OrchestratorBackend = z.enum(["temporal", "postgres"]);
+export type OrchestratorBackend = z.infer<typeof OrchestratorBackend>;
+
+export const OrchestratorDrain = z.enum(["auto", "true", "false"]);
+export type OrchestratorDrain = z.infer<typeof OrchestratorDrain>;
+
+// OPENGENI_ORCHESTRATOR / OPENGENI_ORCHESTRATOR_DRAIN (docs/postgres-orchestrator.md).
+// Absent means the Temporal orchestrator with drain auto, exactly as before.
+export const OrchestratorSpec = z.object({
+  backend: OrchestratorBackend.default("temporal"),
+  drain: OrchestratorDrain.default("auto"),
+});
+export type OrchestratorSpec = z.infer<typeof OrchestratorSpec>;
 
 export const NatsSpec = z.object({
   mode: DependencyMode.exclude(["managed", "disabled"]),
@@ -576,6 +592,7 @@ export const DeploymentContract = z
     runtime: RuntimeSpec,
     database: DatabaseSpec,
     temporal: TemporalSpec,
+    orchestrator: OrchestratorSpec.optional(),
     nats: NatsSpec,
     objectStorage: ObjectStorageSpec,
     secrets: SecretsSpec,
@@ -668,6 +685,14 @@ export const DeploymentContract = z
       contract.temporal.external,
       contract.temporal.managed,
     );
+    if (contract.temporal.mode === "disabled" && contract.orchestrator?.backend !== "postgres") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["temporal", "mode"],
+        message:
+          "temporal.mode=disabled requires orchestrator.backend=postgres; the Temporal orchestrator needs a Temporal endpoint",
+      });
+    }
     requireModeReference(
       ctx,
       ["objectStorage"],
@@ -721,7 +746,85 @@ export function contractForProfile(
   overlay: ProductOverlayId = "none",
   env: Record<string, string | undefined> = process.env,
 ): DeploymentContract {
-  return applyProductOverlay(deploymentProfiles[profile], overlay, env);
+  return applyOrchestratorEnv(applyProductOverlay(deploymentProfiles[profile], overlay, env), env);
+}
+
+/**
+ * Applies OPENGENI_ORCHESTRATOR and OPENGENI_ORCHESTRATOR_DRAIN to a contract.
+ * Unset (or temporal with drain auto) returns the contract unchanged. With the
+ * Postgres orchestrator, Temporal stays in the plan only while the processes
+ * would still run it to drain old work: drain true, or drain auto with
+ * OPENGENI_TEMPORAL_HOST set (the same rule the runtime applies). Otherwise
+ * the plan has no Temporal dependency, checks or settings.
+ */
+export function applyOrchestratorEnv(
+  contract: DeploymentContract,
+  env: Record<string, string | undefined> = process.env,
+): DeploymentContract {
+  const backendInput = env.OPENGENI_ORCHESTRATOR?.trim() || undefined;
+  const drainInput = env.OPENGENI_ORCHESTRATOR_DRAIN?.trim().toLowerCase() || undefined;
+  if (!backendInput && !drainInput) return contract;
+  const backend = OrchestratorBackend.safeParse(backendInput ?? "temporal");
+  if (!backend.success) {
+    throw new Error(
+      `OPENGENI_ORCHESTRATOR must be temporal or postgres, got ${JSON.stringify(backendInput)}`,
+    );
+  }
+  const drain = OrchestratorDrain.safeParse(drainInput ?? "auto");
+  if (!drain.success) {
+    throw new Error(
+      `OPENGENI_ORCHESTRATOR_DRAIN must be auto, true or false, got ${JSON.stringify(drainInput)}`,
+    );
+  }
+  if (backend.data === "temporal" && drain.data === "auto") return contract;
+  const keepsTemporal =
+    backend.data === "temporal" ||
+    drain.data === "true" ||
+    (drain.data === "auto" && Boolean(env.OPENGENI_TEMPORAL_HOST?.trim()));
+  return parseDeploymentContract({
+    ...contract,
+    orchestrator: { backend: backend.data, drain: drain.data },
+    temporal: keepsTemporal
+      ? contract.temporal
+      : {
+          mode: "disabled",
+          namespace: contract.temporal.namespace,
+          taskQueue: contract.temporal.taskQueue,
+        },
+  });
+}
+
+/**
+ * Fills OPENGENI_ORCHESTRATOR, OPENGENI_ORCHESTRATOR_DRAIN and
+ * OPENGENI_TEMPORAL_HOST from Terraform outputs when the environment does not
+ * set them, so runtime artifacts follow the orchestrator chosen in tfvars.
+ */
+export function deploymentEnvWithTerraformOrchestrator(
+  env: Record<string, string | undefined>,
+  terraformOutputs: TerraformOutputs,
+): Record<string, string | undefined> {
+  const helmSetValues = terraformOutputObject(terraformOutputs, "helm_set_values");
+  const out = { ...env };
+  const defaults: Record<string, string | undefined> = {
+    OPENGENI_ORCHESTRATOR: helmSetValues["orchestrator.backend"],
+    OPENGENI_ORCHESTRATOR_DRAIN: helmSetValues["orchestrator.drain"],
+    OPENGENI_TEMPORAL_HOST: terraformOutputString(terraformOutputs, "temporal_host"),
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!out[key]?.trim() && value) out[key] = value;
+  }
+  return out;
+}
+
+function temporalDisabled(contract: DeploymentContract): boolean {
+  return contract.temporal.mode === "disabled";
+}
+
+function postgresOrchestratorValuesFile(contract: DeploymentContract): string | null {
+  if (!temporalDisabled(contract) || contract.runtime.platform !== "kubernetes") return null;
+  return contract.profile === "single-node-kubernetes"
+    ? "deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml"
+    : "deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml";
 }
 
 export function applyProductOverlay(
@@ -1472,20 +1575,22 @@ export function preflightChecksFor(contract: DeploymentContract): PreflightCheck
   checks.push(
     check("postgres-migrations", true, "Verify migrations can run safely and idempotently."),
   );
-  checks.push(
-    check(
-      "temporal-connectivity",
-      true,
-      "Verify API and workers can reach the configured Temporal endpoint.",
-    ),
-  );
-  checks.push(
-    check(
-      "temporal-worker-task-queue",
-      true,
-      "Verify workers can poll the configured namespace and task queue.",
-    ),
-  );
+  if (!temporalDisabled(contract)) {
+    checks.push(
+      check(
+        "temporal-connectivity",
+        true,
+        "Verify API and workers can reach the configured Temporal endpoint.",
+      ),
+    );
+    checks.push(
+      check(
+        "temporal-worker-task-queue",
+        true,
+        "Verify workers can poll the configured namespace and task queue.",
+      ),
+    );
+  }
   checks.push(
     check("nats-pubsub", true, "Verify API and workers can publish and subscribe through NATS."),
   );
@@ -1596,8 +1701,9 @@ export function requiredRuntimeEnvVars(
     "OPENGENI_BILLING_MODE",
     "OPENGENI_ENTITLEMENTS_MODE",
     "OPENGENI_USAGE_LIMITS_MODE",
-    "OPENGENI_TEMPORAL_NAMESPACE",
-    "OPENGENI_TEMPORAL_TASK_QUEUE",
+    ...(temporalDisabled(contract)
+      ? []
+      : ["OPENGENI_TEMPORAL_NAMESPACE", "OPENGENI_TEMPORAL_TASK_QUEUE"]),
     "OPENGENI_SANDBOX_BACKEND",
     "OPENGENI_OPENAI_PROVIDER",
     "OPENGENI_OPENAI_MODEL",
@@ -1636,7 +1742,7 @@ export function requiredRuntimeEnvVars(
   if (runtimeDatabaseUrlRequired(contract)) {
     vars.push("OPENGENI_DATABASE_URL");
   }
-  if (contract.temporal.mode !== "inCluster") {
+  if (contract.temporal.mode !== "inCluster" && !temporalDisabled(contract)) {
     vars.push("OPENGENI_TEMPORAL_HOST");
   }
   if (contract.nats.mode !== "inCluster") {
@@ -1942,14 +2048,22 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "optional Cloud SQL PostgreSQL",
     );
   } else if (contract.profile === "single-node-kubernetes") {
-    out.push("persistent single-node Postgres/Temporal/NATS/Garage services and local volumes");
+    out.push(
+      temporalDisabled(contract)
+        ? "persistent single-node Postgres/NATS/Garage services and local volumes"
+        : "persistent single-node Postgres/Temporal/NATS/Garage services and local volumes",
+    );
   } else if (
     contract.database.mode === "inCluster" ||
     contract.temporal.mode === "inCluster" ||
     contract.nats.mode === "inCluster" ||
     contract.objectStorage.mode === "inCluster"
   ) {
-    out.push("disposable in-cluster Postgres/Temporal/NATS/Garage fixtures");
+    out.push(
+      temporalDisabled(contract)
+        ? "disposable in-cluster Postgres/NATS/Garage fixtures"
+        : "disposable in-cluster Postgres/Temporal/NATS/Garage fixtures",
+    );
   }
   if (usesOfficialPlatformChart(contract, "nats")) {
     out.push("official NATS Helm release in opengeni-platform namespace");
@@ -2031,10 +2145,14 @@ function deployCommands(
   if (contract.profile === "local-compose") {
     return ["bun run dev"];
   }
+  // A Postgres-only plan layers the orchestrator values file after the
+  // profile's values; every other plan renders exactly as before.
+  const orchestratorValuesFile = postgresOrchestratorValuesFile(contract);
+  const orchestratorValuesArg = orchestratorValuesFile ? ` --values ${orchestratorValuesFile}` : "";
   if (contract.profile === "single-node-kubernetes") {
     const namespace = contract.runtime.namespace ?? "opengeni";
     const release = contract.runtime.releaseName;
-    const values = helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml";
+    const values = `${helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml"}${orchestratorValuesArg}`;
     const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
     // kubectl refuses to mix --from-env-file with --from-file or
     // --from-literal, so the generated kustomization builds the Secrets and
@@ -2078,7 +2196,7 @@ function deployCommands(
       : "";
     const namespace = contract.runtime.namespace ?? "opengeni-local";
     const release = contract.runtime.releaseName;
-    const values = helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml";
+    const values = `${helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml"}${orchestratorValuesArg}`;
     const drainUpgradeCommand =
       `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} ` +
       `${HELM_APPLICATION_DRAIN_ARGS} --wait --timeout 10m`;
@@ -2129,7 +2247,7 @@ function deployCommands(
   const generatedValuesArg = terraformRoot
     ? ` --values .agent/generated/${contract.profile}/helm-values.generated.yaml`
     : "";
-  const valuesArg = `${helmValuesFile ? ` --values ${helmValuesFile}` : ""}${generatedValuesArg}`;
+  const valuesArg = `${helmValuesFile ? ` --values ${helmValuesFile}` : ""}${orchestratorValuesArg}${generatedValuesArg}`;
   const release = contract.runtime.releaseName;
   const namespace = contract.runtime.namespace ?? "opengeni";
   const drainUpgradeCommand =
@@ -2466,6 +2584,15 @@ function planNotes(contract: DeploymentContract): string[] {
       "Temporal is intentionally outside the Opengeni app chart; use Temporal Cloud, an existing endpoint, or the official Temporal Helm chart.",
     );
   }
+  if (temporalDisabled(contract)) {
+    notes.push(
+      "The Postgres orchestrator runs without Temporal: the plan installs no Temporal server and sets no Temporal settings. Moving an existing release off Temporal follows the Postgres orchestrator section of docs/deployment.md.",
+    );
+  } else if (contract.orchestrator?.backend === "postgres") {
+    notes.push(
+      "The Postgres orchestrator starts new work while the processes keep running Temporal to drain the work it still owns. Remove Temporal only after it owns nothing (docs/deployment.md).",
+    );
+  }
   if (contract.sandbox.backend === "opensandbox") {
     notes.push(
       "OpenSandbox is optional and planned only because this deployment explicitly selects sandbox.backend=opensandbox; the default Modal and other backend plans are unchanged.",
@@ -2798,36 +2925,45 @@ function runtimeEnvValues(
     ...(contract.product.usageLimitsMode === "static"
       ? [requiredEnv("OPENGENI_STATIC_USAGE_LIMITS_JSON", env.OPENGENI_STATIC_USAGE_LIMITS_JSON)]
       : []),
-    envOrRequiredRuntime(
-      "OPENGENI_TEMPORAL_HOST",
-      terraformOutputString(terraformOutputs, "temporal_host") ??
-        platformRuntimeEnv(contract, "OPENGENI_TEMPORAL_HOST") ??
-        env.OPENGENI_TEMPORAL_HOST,
-      contract.temporal.mode !== "inCluster" && !usesOfficialPlatformChart(contract, "temporal"),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_NAMESPACE",
-      terraformOutputString(terraformOutputs, "temporal_namespace") ?? contract.temporal.namespace,
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TASK_QUEUE",
-      terraformOutputString(terraformOutputs, "temporal_task_queue") ?? contract.temporal.taskQueue,
-    ),
-    valueEnv("OPENGENI_TEMPORAL_TLS_ENABLED", env.OPENGENI_TEMPORAL_TLS_ENABLED ?? "false"),
-    valueEnv("OPENGENI_TEMPORAL_API_KEY", env.OPENGENI_TEMPORAL_API_KEY),
-    valueEnv("OPENGENI_TEMPORAL_TLS_SERVER_NAME", env.OPENGENI_TEMPORAL_TLS_SERVER_NAME),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64),
-    ),
+    // A Postgres-only plan (temporal.mode=disabled) carries no Temporal
+    // settings; the orchestrator itself is set through Helm values.
+    ...(temporalDisabled(contract)
+      ? []
+      : [
+          envOrRequiredRuntime(
+            "OPENGENI_TEMPORAL_HOST",
+            terraformOutputString(terraformOutputs, "temporal_host") ??
+              platformRuntimeEnv(contract, "OPENGENI_TEMPORAL_HOST") ??
+              env.OPENGENI_TEMPORAL_HOST,
+            contract.temporal.mode !== "inCluster" &&
+              !usesOfficialPlatformChart(contract, "temporal"),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_NAMESPACE",
+            terraformOutputString(terraformOutputs, "temporal_namespace") ??
+              contract.temporal.namespace,
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TASK_QUEUE",
+            terraformOutputString(terraformOutputs, "temporal_task_queue") ??
+              contract.temporal.taskQueue,
+          ),
+          valueEnv("OPENGENI_TEMPORAL_TLS_ENABLED", env.OPENGENI_TEMPORAL_TLS_ENABLED ?? "false"),
+          valueEnv("OPENGENI_TEMPORAL_API_KEY", env.OPENGENI_TEMPORAL_API_KEY),
+          valueEnv("OPENGENI_TEMPORAL_TLS_SERVER_NAME", env.OPENGENI_TEMPORAL_TLS_SERVER_NAME),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64),
+          ),
+        ]),
     envOrRequiredRuntime(
       "OPENGENI_NATS_URL",
       platformRuntimeEnv(contract, "OPENGENI_NATS_URL") ?? env.OPENGENI_NATS_URL,
@@ -3245,8 +3381,24 @@ function addRuntimeConfigHelmValues(
   values["config.OPENGENI_USAGE_LIMITS_MODE"] = contract.product.usageLimitsMode;
   values["config.OPENGENI_API_HOST"] = "0.0.0.0";
   values["config.OPENGENI_API_PORT"] = "8000";
-  values["config.OPENGENI_TEMPORAL_NAMESPACE"] = contract.temporal.namespace;
-  values["config.OPENGENI_TEMPORAL_TASK_QUEUE"] = contract.temporal.taskQueue;
+  if (temporalDisabled(contract)) {
+    // Terraform omits Temporal values for temporal.mode=none; drop them for an
+    // environment-selected Postgres-only plan too.
+    for (const key of Object.keys(values)) {
+      if (key.startsWith("config.OPENGENI_TEMPORAL_")) {
+        delete values[key];
+      }
+    }
+  } else {
+    values["config.OPENGENI_TEMPORAL_NAMESPACE"] = contract.temporal.namespace;
+    values["config.OPENGENI_TEMPORAL_TASK_QUEUE"] = contract.temporal.taskQueue;
+  }
+  if (contract.orchestrator) {
+    // Written only when the environment selected a non-default orchestrator,
+    // so default generated values are unchanged. Overrides Terraform's value.
+    values["orchestrator.backend"] = contract.orchestrator.backend;
+    values["orchestrator.drain"] = contract.orchestrator.drain;
+  }
   values["config.OPENGENI_SANDBOX_BACKEND"] = contract.sandbox.backend;
   values["config.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED"] =
     env.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED ?? "false";

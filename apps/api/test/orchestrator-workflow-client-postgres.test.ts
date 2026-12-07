@@ -7,13 +7,16 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
-  createOrchestratorWorkflowClient,
-  type ApiWorkflowClient,
+  createOrchestratorApiWorkflowClient,
+  type ApiWorkflowClientBundle,
 } from "../src/orchestrator/workflow-client";
 
 // The API's engine composition (docs/postgres-orchestrator.md §2.3, §3) on
 // real PostgreSQL: the default returns the Temporal client untouched, and a
-// Postgres primary starts non-session work as pg-boss jobs.
+// Postgres primary starts non-session work as pg-boss jobs. The transitional
+// cases also reach a real Temporal server (session signal routing).
+
+const temporalAddress = process.env.OPENGENI_TEST_TEMPORAL_ADDRESS;
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -32,7 +35,7 @@ afterAll(async () => {
   await shared?.release();
 }, 120_000);
 
-function fakeTemporal(calls: string[]): ApiWorkflowClient {
+function fakeTemporal(calls: string[]): ApiWorkflowClientBundle {
   const record =
     (name: string) =>
     async (..._args: unknown[]) =>
@@ -49,7 +52,7 @@ function fakeTemporal(calls: string[]): ApiWorkflowClient {
     temporalSchedules: {
       synchronizer: { sync: record("temporal:sync"), remove: record("temporal:remove") },
       schedule: { getHandle: () => ({}) } as never,
-      withDeadline: async (_deadline, work) => await work(),
+      withDeadline: async <T,>(_deadline: number, work: () => Promise<T>) => await work(),
       upsert: record("temporal:upsert"),
       remove: record("temporal:remove"),
     },
@@ -87,27 +90,32 @@ const engines = {
 describe("API workflow client composition", () => {
   test("Temporal only (the default) is exactly the Temporal client", async () => {
     const temporal = fakeTemporal([]);
-    const composed = await createOrchestratorWorkflowClient({
+    const composed = await createOrchestratorApiWorkflowClient({
       settings: testSettings(),
       db: undefined as never,
-      createTemporal: async () => temporal,
+      temporal: async () => temporal,
       engines: engines.temporalOnly,
     });
     expect(composed).toBe(temporal);
   });
 
   test("a Postgres primary starts non-session work as jobs and keeps session methods on Temporal", async () => {
-    if (!shared) return;
+    if (!shared || !temporalAddress) return;
     const calls: string[] = [];
-    const composed = await createOrchestratorWorkflowClient({
-      settings: testSettings({ dbSchema: shared.schema }),
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: transitionalSettings(),
       db: client!.db,
-      createTemporal: async () => fakeTemporal(calls),
+      temporal: async () => fakeTemporal(calls),
       engines: engines.postgresPrimary,
       handoverSweepIntervalMs: 0,
     });
     try {
-      await composed.client.signalUserMessage({} as never);
+      // No Postgres-owned session row: the signal goes to Temporal.
+      await composed.client.signalUserMessage({
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        eventId: "33333333-3333-4333-8333-333333333333",
+        workflowId: "session-22222222-2222-4222-8222-222222222222",
+      } as never);
       const keys = ["b", "a", "b"];
       await composed.client.scheduleTransientObjectDeletion({
         workspaceId: "11111111-1111-4111-8111-111111111111",
@@ -143,12 +151,12 @@ describe("API workflow client composition", () => {
   });
 
   test("a Temporal primary with Postgres draining keeps every start on Temporal", async () => {
-    if (!shared) return;
+    if (!shared || !temporalAddress) return;
     const calls: string[] = [];
-    const composed = await createOrchestratorWorkflowClient({
-      settings: testSettings({ dbSchema: shared.schema }),
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: transitionalSettings(),
       db: client!.db,
-      createTemporal: async () => fakeTemporal(calls),
+      temporal: async () => fakeTemporal(calls),
       engines: engines.temporalPrimaryPostgresDraining,
       handoverSweepIntervalMs: 0,
     });
@@ -172,21 +180,44 @@ describe("API workflow client composition", () => {
     }
   });
 
-  test("a Postgres-only API refuses to start without the session coordinator's client", async () => {
+  test("a Postgres-only API starts non-session work as jobs and never creates a Temporal client", async () => {
     if (!shared) return;
     const created: string[] = [];
-    await expect(
-      createOrchestratorWorkflowClient({
-        settings: testSettings({ dbSchema: shared.schema }),
-        db: client!.db,
-        createTemporal: async () => {
-          created.push("temporal");
-          return fakeTemporal([]);
-        },
-        engines: engines.postgresOnly,
-        handoverSweepIntervalMs: 0,
-      }),
-    ).rejects.toThrow("session coordinator");
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestrator: "postgres" }),
+      db: client!.db,
+      temporal: async () => {
+        created.push("temporal");
+        return fakeTemporal([]);
+      },
+      engines: engines.postgresOnly,
+      handoverSweepIntervalMs: 0,
+    });
+    try {
+      await shared.admin.unsafe(`delete from ${orchestratorJobsSchema(shared.schema)}.job`);
+      await composed.client.scheduleTransientObjectDeletion({
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        objectKeys: ["d"],
+        deleteAfter: new Date(Date.now() + 60_000),
+      });
+      await composed.client.check?.();
+      const [jobs] = await shared.admin.unsafe<{ count: number }[]>(
+        `select count(*)::int as count from ${orchestratorJobsSchema(shared.schema)}.job`,
+      );
+      expect(jobs).toEqual({ count: 1 });
+      expect(composed.documentIndexer).toBeDefined();
+      expect(composed.startOrgAgentPublishMove).toBeFunction();
+    } finally {
+      await composed.close();
+    }
     expect(created).toEqual([]);
   });
 });
+
+function transitionalSettings() {
+  return testSettings({
+    dbSchema: shared!.schema,
+    orchestrator: "postgres",
+    ...(temporalAddress ? { temporalHost: temporalAddress } : {}),
+  });
+}

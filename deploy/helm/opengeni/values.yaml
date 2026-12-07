@@ -1090,6 +1090,22 @@ postgres:
   # Raise postgres.resources.limits.memory with shared_buffers.
   parameters: {}
 
+# Which engine coordinates session loops, turn dispatch, background jobs and
+# user schedules (docs/postgres-orchestrator.md). `temporal` is today's
+# behaviour. `postgres` runs the Postgres-native orchestrator; Temporal is then
+# optional: a Postgres-only release keeps temporal.enabled false and sets no
+# OPENGENI_TEMPORAL_HOST (values.postgres-orchestrator.*.example.yaml).
+# Rendered as OPENGENI_ORCHESTRATOR / OPENGENI_ORCHESTRATOR_DRAIN only when they
+# differ from these defaults, so default releases render exactly as before.
+orchestrator:
+  # temporal | postgres
+  backend: temporal
+  # auto | "true" | "false". Whether processes also run the other engine so
+  # work it still owns can finish (cutover and rollback). auto: with postgres,
+  # drain Temporal while OPENGENI_TEMPORAL_HOST is set; with temporal, drain
+  # Postgres once it has been used on this database.
+  drain: auto
+
 # Embedded Temporal for disposable conformance stacks and the persistent non-HA
 # single-machine profile. Multi-node deployments should use Temporal Cloud, an
 # existing Temporal endpoint, or the official Temporal chart.

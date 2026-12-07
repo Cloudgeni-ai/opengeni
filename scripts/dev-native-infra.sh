@@ -19,6 +19,8 @@ fi
 
 # shellcheck disable=SC1091
 . ./scripts/dev-stack-project.sh
+# shellcheck disable=SC1091
+. ./scripts/dev-stack-backend.sh
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(resolve_compose_project_name)}"
 if [ -z "$COMPOSE_PROJECT_NAME" ]; then
   echo "Refusing to manage native infrastructure without a project name." >&2
@@ -89,6 +91,14 @@ TEMPORAL_DATA="$STATE_DIR/temporal"
 MINIO_DATA="$STATE_DIR/minio"
 MC_CONFIG_DIR="$STATE_DIR/mc"
 POSTGRES_BINDIR="$(pg_config --bindir 2>/dev/null || true)"
+# Postgres-only installs (OPENGENI_ORCHESTRATOR=postgres) run no Temporal.
+if opengeni_dev_temporal_enabled; then
+  TEMPORAL_ENABLED=1
+  INFRA_SERVICES=(postgres nats temporal "$OPENGENI_OBJECT_STORAGE_FIXTURE")
+else
+  TEMPORAL_ENABLED=0
+  INFRA_SERVICES=(postgres nats "$OPENGENI_OBJECT_STORAGE_FIXTURE")
+fi
 
 usage() {
   cat <<'EOF'
@@ -298,7 +308,9 @@ start_postgres() {
 
 start_stack() {
   require_command nats-server
-  require_command temporal
+  if [ "$TEMPORAL_ENABLED" = 1 ]; then
+    require_command temporal
+  fi
   local garage_binary garage_config
   if [ "$OPENGENI_OBJECT_STORAGE_FIXTURE" = minio ]; then
     require_command minio
@@ -318,16 +330,18 @@ start_stack() {
       -a 127.0.0.1 \
       -p "$OPENGENI_NATS_HOST_PORT" \
       -m "$OPENGENI_NATS_MONITOR_HOST_PORT"
-  start_service temporal \
-    temporal server start-dev \
-      --ip 127.0.0.1 \
-      --port "$OPENGENI_TEMPORAL_HOST_PORT" \
-      --ui-ip 127.0.0.1 \
-      --ui-port "$OPENGENI_TEMPORAL_UI_HOST_PORT" \
-      --db-filename "$TEMPORAL_DATA/temporal.db" \
-      --dynamic-config-value matching.numTaskqueueReadPartitions=1 \
-      --dynamic-config-value matching.numTaskqueueWritePartitions=1 \
-      --log-level warn
+  if [ "$TEMPORAL_ENABLED" = 1 ]; then
+    start_service temporal \
+      temporal server start-dev \
+        --ip 127.0.0.1 \
+        --port "$OPENGENI_TEMPORAL_HOST_PORT" \
+        --ui-ip 127.0.0.1 \
+        --ui-port "$OPENGENI_TEMPORAL_UI_HOST_PORT" \
+        --db-filename "$TEMPORAL_DATA/temporal.db" \
+        --dynamic-config-value matching.numTaskqueueReadPartitions=1 \
+        --dynamic-config-value matching.numTaskqueueWritePartitions=1 \
+        --log-level warn
+  fi
   if [ "$OPENGENI_OBJECT_STORAGE_FIXTURE" = minio ]; then
     mkdir -p "$MINIO_DATA" "$MC_CONFIG_DIR"
     start_service minio \
@@ -344,7 +358,9 @@ start_stack() {
   fi
 
   wait_for_tcp nats "$OPENGENI_NATS_HOST_PORT"
-  wait_for_tcp temporal "$OPENGENI_TEMPORAL_HOST_PORT" 300
+  if [ "$TEMPORAL_ENABLED" = 1 ]; then
+    wait_for_tcp temporal "$OPENGENI_TEMPORAL_HOST_PORT" 300
+  fi
   if [ "$OPENGENI_OBJECT_STORAGE_FIXTURE" = garage ]; then
     wait_for_tcp garage "$OPENGENI_GARAGE_HOST_PORT"
     storage_helper provision "$STATE_DIR"
@@ -361,7 +377,8 @@ start_stack() {
 }
 
 all_running() {
-  db_running && service_running nats && service_running temporal && service_running "$OPENGENI_OBJECT_STORAGE_FIXTURE"
+  db_running && service_running nats && service_running "$OPENGENI_OBJECT_STORAGE_FIXTURE" &&
+    { [ "$TEMPORAL_ENABLED" = 0 ] || service_running temporal; }
 }
 
 print_status() {
@@ -381,7 +398,7 @@ print_status() {
 print_ps() {
   printf '%-12s %-10s %-8s %s\n' SERVICE STATE PID LOG
   local name pid state
-  for name in postgres nats temporal "$OPENGENI_OBJECT_STORAGE_FIXTURE"; do
+  for name in "${INFRA_SERVICES[@]}"; do
     if [ "$name" = "postgres" ]; then
       if db_running; then
         pid="$(sed -n '1p' "$POSTGRES_DATA/postmaster.pid")"
@@ -415,7 +432,7 @@ show_logs() {
     shift
   done
   if [ "${#names[@]}" -eq 0 ]; then
-    names=(postgres nats temporal "$OPENGENI_OBJECT_STORAGE_FIXTURE")
+    names=("${INFRA_SERVICES[@]}")
   fi
   local files=()
   local name file

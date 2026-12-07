@@ -1,3 +1,9 @@
+// ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
+import {
+  createOrchestratorApiWorkflowClient,
+  type TemporalScheduleWriters,
+} from "./orchestrator/workflow-client";
+// ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
 import {
   dbSearchPath,
@@ -60,10 +66,6 @@ import {
   type DocumentIndexClient,
   type SessionWorkflowClient,
 } from "./app";
-import {
-  createOrchestratorWorkflowClient,
-  type TemporalScheduleWriters,
-} from "./orchestrator/workflow-client";
 import { createApiNonSessionWorkflowStarts } from "./orchestrator/workflow-starts";
 import { startBrowserHoldRenewalPump } from "./browser-hold-renewal";
 import { startBillingCreditNotificationDelivery } from "./billing-credit-notifications";
@@ -400,14 +402,12 @@ export async function startApi(options: StartApiOptions = {}) {
     );
     workflowClient = await retryStartupDependency(
       "Temporal",
-      // Postgres orchestrator (docs/postgres-orchestrator.md): composes the
-      // configured engines; with the default (Temporal only) this is exactly
-      // createTemporalWorkflowClient.
+      // ---- Postgres orchestrator: exactly createTemporalWorkflowClient with default settings ----
       () =>
-        createOrchestratorWorkflowClient({
+        createOrchestratorApiWorkflowClient({
           settings,
           db: dbClient.db,
-          createTemporal: () => createTemporalWorkflowClient(settings, dbClient.db),
+          temporal: () => createTemporalWorkflowClient(settings, dbClient.db),
           logger: observability,
         }),
       {

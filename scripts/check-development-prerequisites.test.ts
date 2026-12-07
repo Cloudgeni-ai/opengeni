@@ -451,6 +451,26 @@ describe("backend-aware read-only preflight", () => {
     expect(result.errors).toHaveLength(3);
   });
 
+  test("Postgres-only native stacks need no Temporal CLI unless they drain Temporal", async () => {
+    const withoutTemporal = () =>
+      fixture({ which: (command) => (command === "temporal" ? null : `/usr/bin/${command}`) });
+    const check = (environment: Record<string, string>) =>
+      collectDevelopmentPrerequisites(
+        { ...prebuilt, environment: { OPENGENI_DEV_BACKEND: "native", ...environment } },
+        withoutTemporal().host,
+      );
+    const temporalErrors = (errors: string[]) =>
+      errors.filter((error) => error.includes("Temporal CLI"));
+    expect(temporalErrors((await check({})).errors)).toHaveLength(1);
+    expect(temporalErrors((await check({ OPENGENI_ORCHESTRATOR: "postgres" })).errors)).toEqual([]);
+    expect(
+      temporalErrors(
+        (await check({ OPENGENI_ORCHESTRATOR: "postgres", OPENGENI_ORCHESTRATOR_DRAIN: "true" }))
+          .errors,
+      ),
+    ).toHaveLength(1);
+  });
+
   test("macOS native supervision is unsupported with either fixture; Windows requires WSL2", async () => {
     const { host } = fixture({ platform: "darwin" });
     for (const storage of ["garage", "minio"]) {
