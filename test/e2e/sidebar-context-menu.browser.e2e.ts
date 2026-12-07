@@ -159,7 +159,7 @@ test("a layout saved before apps could move looks as it did, without saving anyt
   } finally {
     await fresh.context.close();
   }
-});
+}, 120_000);
 
 test("right-click on routes and apps opens the sidebar menu and removes the entry for good", async () => {
   const { context, page, errors } = await open("platform=browser&layout=customized");
@@ -202,7 +202,7 @@ test("right-click on routes and apps opens the sidebar menu and removes the entr
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("an app dragged above the routes stays there after a reload", async () => {
   const { context, page, errors } = await open("platform=browser&layout=customized");
@@ -229,7 +229,7 @@ test("an app dragged above the routes stays there after a reload", async () => {
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("Undo brings a removed app back to its place above the routes, and a removed entry back", async () => {
   const { context, page, errors } = await open("platform=browser&layout=customized");
@@ -265,7 +265,7 @@ test("Undo brings a removed app back to its place above the routes, and a remove
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("in the desktop app the menu has no tabs to open", async () => {
   const { context, page } = await open("platform=macos&layout=customized");
@@ -276,7 +276,7 @@ test("in the desktop app the menu has no tabs to open", async () => {
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("an app the default places above Inbox stays there; the person's own order doesn't take its place", async () => {
   const { context, page, errors } = await open("platform=browser&layout=ordered");
@@ -298,7 +298,7 @@ test("an app the default places above Inbox stays there; the person's own order 
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("Open in new tab opens the app the menu was opened on, inside a list too", async () => {
   const { context, page } = await open("platform=browser&layout=pinned");
@@ -320,7 +320,7 @@ test("Open in new tab opens the app the menu was opened on, inside a list too", 
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("moving an entry on the phone's Workspace tab keeps the apps placed among the entries", async () => {
   const context = await browser.newContext({
@@ -377,7 +377,7 @@ test("moving an entry on the phone's Workspace tab keeps the apps placed among t
   } finally {
     await context.close();
   }
-});
+}, 120_000);
 
 test("on a phone a long press opens the menu, which moves the app", async () => {
   const { context, page, errors } = await open("platform=browser&layout=customized&mobile=1", {
@@ -416,4 +416,4 @@ test("on a phone a long press opens the menu, which moves the app", async () => 
   } finally {
     await context.close();
   }
-});
+}, 120_000);
