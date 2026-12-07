@@ -405,8 +405,10 @@ test("a stalled connection reconciliation can close and reopen the inline card",
   try {
     await flush();
     const cardButton = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
+    // The title names the service; the button says only what it does.
+    expect(cardButton?.textContent).toBe("Connect");
     await actRun(() => cardButton!.click());
     await flush();
     const continueButton = [...document.querySelectorAll("button")].find(
@@ -519,7 +521,7 @@ test("a failed authorization retries with a fresh attempt", async () => {
     await flush();
     const click = async (label: string) => {
       const button = [...document.querySelectorAll("button")].find(
-        (node) => node.textContent === label,
+        (node) => (node.getAttribute("aria-label") ?? node.textContent) === label,
       );
       expect(button).toBeDefined();
       await actRun(() => button!.click());
@@ -626,7 +628,7 @@ test("changing ownership after closing a pending start uses a new idempotency ke
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -738,7 +740,7 @@ test("changing ownership after reopening an authorization starts a new attempt",
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -2274,7 +2276,7 @@ function slowChatClient(ids: readonly string[], options: { failAccounts?: number
 
 function connectCardButtons() {
   return [...document.querySelectorAll("button")]
-    .map((node) => node.textContent ?? "")
+    .map((node) => node.getAttribute("aria-label") ?? node.textContent ?? "")
     .filter((text) => /^(Connect|Reconnect|Use in this conversation)/.test(text));
 }
 

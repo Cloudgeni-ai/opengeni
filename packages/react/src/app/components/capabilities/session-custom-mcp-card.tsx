@@ -143,7 +143,8 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
       skill={false}
       expanded={false}
       complete={false}
-      actionLabel={`Connect ${MICROSOFT_DYNAMICS_CONNECTION_NAME}`}
+      actionLabel="Connect"
+      actionAriaLabel={`Connect ${MICROSOFT_DYNAMICS_CONNECTION_NAME}`}
       opensDialog={false}
       note="Sign in with your Microsoft work account."
       onOpen={() => void connect()}

@@ -285,10 +285,17 @@ async function render(
 }
 function button(container: HTMLElement, label: string) {
   const result = [...container.querySelectorAll("button")].find((node) =>
-    node.textContent?.includes(label),
+    actionName(node).includes(label),
   );
   if (!result) throw new Error(`Missing ${label}: ${container.textContent}`);
   return result;
+}
+/** A card's action by its accessible name: the button shows only the verb. */
+function actionName(node: Element) {
+  return node.getAttribute("aria-label") ?? node.textContent ?? "";
+}
+function hasAction(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll("button")].some((node) => actionName(node).includes(label));
 }
 /** A finished card says one status, "Connected", with its check on that line. */
 function expectConnected(container: HTMLElement) {
@@ -369,7 +376,7 @@ describe("conversation connection card", () => {
         served,
       );
       expect(button(h.host, "Connect Google Search Console")).toBeDefined();
-      expect(h.host.textContent).not.toContain("Connect searchconsole.googleapis.com");
+      expect(hasAction(h.host, "Connect searchconsole.googleapis.com")).toBe(false);
     } finally {
       context.client.catalogAssetUrl = assetUrl;
       await h.close();
@@ -713,7 +720,7 @@ describe("conversation connection card", () => {
         name: "Internal Tools",
         endpointUrl: "https://mcp.example.test/mcp",
       });
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
       await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
       expect(document.activeElement).toBe(button(h.container, "Connect Internal Tools"));
       await act(async () => button(h.container, "Connect Internal Tools").click());
@@ -810,7 +817,7 @@ describe("conversation connection card", () => {
         connectInputs: { endpointUrl: "contoso.crm4.dynamics.com/main.aspx" },
       });
       // The added environment's own card follows.
-      expect(h.host.textContent).toContain("Connect Microsoft Dynamics");
+      expect(hasAction(h.host, "Connect Microsoft Dynamics")).toBe(true);
       expect(h.host.querySelector("input")).toBeNull();
     } finally {
       context.accessContext.workspaceGrants = [
@@ -849,7 +856,7 @@ describe("conversation connection card", () => {
     const h = await render(false, catalogItem, catalogItem, false, "workspace", suggested);
     try {
       await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
       expect(h.host.textContent).not.toContain("needs to add this server");
       expect(context.client.createCapability).not.toHaveBeenCalled();
     } finally {
@@ -910,7 +917,7 @@ describe("conversation connection card", () => {
     const { h, texts } = await textsWhileRendering({ ready: true, loaded: true }, addedServer);
     try {
       expect(texts.some((text) => text.includes("Review server"))).toBe(false);
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
       expect(context.client.createCapability).not.toHaveBeenCalled();
     } finally {
       createdCatalogItem = null;
@@ -942,7 +949,7 @@ describe("conversation connection card", () => {
     try {
       // Its own read finds the server: straight to the connection card.
       expect(texts.some((text) => text.includes("Review server"))).toBe(false);
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
       // The chat's catalog predates the server: it is read again first, so
       // the card that follows is the server's own card with its real state.
       expect(refresh).toHaveBeenCalledWith("workspace");
@@ -958,7 +965,7 @@ describe("conversation connection card", () => {
     createdCatalogItem = addedServer;
     const { h } = await textsWhileRendering({ ready: true, loaded: true }, addedServer);
     try {
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
       // Another card refreshes the chat's catalog: nothing goes back to checking.
       const texts: string[] = [];
       const observer = new MutationObserver(() => texts.push(h.host.textContent ?? ""));
@@ -974,7 +981,7 @@ describe("conversation connection card", () => {
             text.includes(t("sessionMcpCapabilityCard.checkingConnection")),
         ),
       ).toBe(false);
-      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(hasAction(h.host, "Connect Internal Tools")).toBe(true);
     } finally {
       createdCatalogItem = null;
       resetCatalogFlags();
@@ -1016,7 +1023,7 @@ describe("conversation connection card", () => {
       expect(h.container.querySelector('[data-state="complete"]')).not.toBeNull();
       expect(h.container.textContent).toContain("Connected to this workspace");
       expect(h.container.textContent).not.toContain("Available in this conversation");
-      expect(h.container.textContent).not.toContain("Connect GitHub App");
+      expect(hasAction(h.container, "Connect GitHub App")).toBe(false);
     } finally {
       await h.close();
       context.githubStatus = null;
@@ -1163,7 +1170,7 @@ describe("conversation connection card", () => {
         );
         expect(
           [...h.container.querySelectorAll("button")].some((node) =>
-            node.textContent?.includes(`Connect ${name}`),
+            actionName(node).includes(`Connect ${name}`),
           ),
         ).toBe(false);
       } finally {
@@ -1178,9 +1185,8 @@ describe("conversation connection card", () => {
     const cached = { ...catalogItem, authKind: "oauth2" as const };
     const h = await render(false, { ...cached, name: "Current Example" }, cached);
     try {
-      expect(button(h.container, "Connect Current Example").textContent).toBe(
-        "Connect Current Example",
-      );
+      // The title names the service; the button says only what it does.
+      expect(button(h.container, "Connect Current Example").textContent).toBe("Connect");
       await act(async () => button(h.container, "Connect Current Example").click());
       expect(h.container.querySelector("h3")?.textContent).toBe("Current Example");
       await act(async () =>
@@ -1190,9 +1196,7 @@ describe("conversation connection card", () => {
       );
       expect(h.container.querySelector('[data-state="suggested"]')).not.toBeNull();
       expect(h.container.querySelector("h3")?.textContent).toBe("Current Example");
-      expect(button(h.container, "Connect Current Example").textContent).toBe(
-        "Connect Current Example",
-      );
+      expect(button(h.container, "Connect Current Example").textContent).toBe("Connect");
       expect(createConnection).not.toHaveBeenCalled();
       expect(updateConnection).not.toHaveBeenCalled();
       expect(enableCapability).not.toHaveBeenCalled();

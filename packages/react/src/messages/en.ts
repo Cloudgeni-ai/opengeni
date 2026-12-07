@@ -5284,6 +5284,7 @@ export const englishMessages = {
     "Connected, but it couldn't be added to this chat's tools. Choose it in this chat's tools.",
   "sessionIntegrationCapabilityCard.closeSignInWindow": "You can close the sign-in window.",
   "sessionIntegrationCapabilityCard.connected": "Your account is connected",
+  "sessionIntegrationCapabilityCard.connect": "Connect",
   "sessionIntegrationCapabilityCard.connectName": "Connect {name}",
   "sessionIntegrationCapabilityCard.couldNotLoad": "Couldn't check this connection.",
   "sessionIntegrationCapabilityCard.couldNotStart": "Couldn't start connecting. Try again.",
@@ -5349,6 +5350,8 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.serviceSaid":
     "Connection setup could not finish. The service said: {reason}",
   "sessionMcpCapabilityCard.connectName": "Connect {name}",
+  "sessionMcpCapabilityCard.connect": "Connect",
+  "sessionMcpCapabilityCard.reconnect": "Reconnect",
   "sessionMcpCapabilityCard.connectsYourOwnAccountOnly":
     "Connects your own account. Only work you start can use it.",
   "sessionMcpCapabilityCard.continueToName": "Continue to {name}",

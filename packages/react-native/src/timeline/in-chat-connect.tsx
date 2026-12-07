@@ -503,6 +503,7 @@ function CapabilityFrame({
 /** The card's one solid action, with "You choose what to authorize" under it. */
 function PrimaryAction({
   label,
+  accessibilityLabel,
   onPress,
   busy,
   disabled,
@@ -510,6 +511,8 @@ function PrimaryAction({
   secondary,
 }: {
   label: string;
+  /** The full name when the label is only the verb the card's title completes. */
+  accessibilityLabel?: string | undefined;
   onPress: () => void;
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -525,6 +528,7 @@ function PrimaryAction({
         <DecisionButton
           kind="primary"
           label={label}
+          accessibilityLabel={accessibilityLabel}
           busy={busy}
           disabled={disabled}
           onPress={onPress}
@@ -1148,7 +1152,8 @@ export function NativeIntegrationCapabilityCard({
         </View>
       ) : (
         <PrimaryAction
-          label={t("sessionIntegrationCapabilityCard.connectName", { name })}
+          label={t("sessionIntegrationCapabilityCard.connect")}
+          accessibilityLabel={t("sessionIntegrationCapabilityCard.connectName", { name })}
           busy={busy || availability.kind === "loading"}
           onPress={flow.start}
         />
@@ -1300,6 +1305,13 @@ export function NativeMcpCapabilityCard({
           label={
             connected
               ? t("sessionMcpCapabilityCard.useInThisConversation")
+              : reconnecting
+                ? t("sessionMcpCapabilityCard.reconnect")
+                : t("sessionMcpCapabilityCard.connect")
+          }
+          accessibilityLabel={
+            connected
+              ? undefined
               : reconnecting
                 ? t("sessionMcpCapabilityCard.reconnectName", { name: title })
                 : t("sessionMcpCapabilityCard.connectName", { name: title })

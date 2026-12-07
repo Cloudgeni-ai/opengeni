@@ -52,6 +52,11 @@ export type SessionCapabilityFrameProps = {
   /** Completion copy must reflect the provider's actual scope of access. */
   completeLabel?: string | undefined;
   actionLabel: string;
+  /**
+   * The action's full name when its label is only the verb ("Connect"),
+   * because the card's title already names what it connects.
+   */
+  actionAriaLabel?: string | undefined;
   /** Direct navigation actions should not announce a dialog on the card. */
   opensDialog?: boolean;
   note: string;
@@ -154,6 +159,7 @@ export function SessionCapabilityFrame({
   complete,
   completeLabel,
   actionLabel,
+  actionAriaLabel,
   opensDialog = true,
   note,
   onOpen,
@@ -248,6 +254,7 @@ export function SessionCapabilityFrame({
                   type="button"
                   onClick={onOpen}
                   disabled={busy}
+                  aria-label={actionAriaLabel}
                   aria-haspopup={opensDialog ? "dialog" : undefined}
                   aria-expanded={opensDialog ? expanded : undefined}
                 >

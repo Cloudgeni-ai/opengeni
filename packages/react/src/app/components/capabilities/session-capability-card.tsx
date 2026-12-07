@@ -413,7 +413,12 @@ function ScopedSessionCapabilityCard({
               ? "Review skill"
               : apiKey
                 ? "Add API key"
-                : `Connect ${catalogItem?.name ?? recommendation.name}`
+                : "Connect"
+      }
+      actionAriaLabel={
+        excel || catalogItem?.enabled || skill || apiKey
+          ? undefined
+          : `Connect ${catalogItem?.name ?? recommendation.name}`
       }
       note={
         excel

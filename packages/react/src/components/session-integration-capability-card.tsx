@@ -228,7 +228,10 @@ function ScopedCard({
       expanded={false}
       complete={availability.kind === "connected"}
       completeLabel={t("sessionIntegrationCapabilityCard.connected")}
-      actionLabel={t("sessionIntegrationCapabilityCard.connectName", { name: presentation.name })}
+      actionLabel={t("sessionIntegrationCapabilityCard.connect")}
+      actionAriaLabel={t("sessionIntegrationCapabilityCard.connectName", {
+        name: presentation.name,
+      })}
       opensDialog={false}
       busy={busy || availability.kind === "loading"}
       note={t("sessionIntegrationCapabilityCard.note")}

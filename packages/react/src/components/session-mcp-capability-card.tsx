@@ -293,8 +293,15 @@ function ScopedCard({
                 ? t("sessionMcpCapabilityCard.useInThisConversation")
                 : t("sessionMcpCapabilityCard.connected")
               : reconnecting
-                ? t("sessionMcpCapabilityCard.reconnectName", { name: item?.name ?? name })
-                : t("sessionMcpCapabilityCard.connectName", { name: item?.name ?? name })
+                ? t("sessionMcpCapabilityCard.reconnect")
+                : t("sessionMcpCapabilityCard.connect")
+      }
+      actionAriaLabel={
+        checkFailed || useOwnLoginHere || connected
+          ? undefined
+          : reconnecting
+            ? t("sessionMcpCapabilityCard.reconnectName", { name: item?.name ?? name })
+            : t("sessionMcpCapabilityCard.connectName", { name: item?.name ?? name })
       }
       note={
         checkFailed
