@@ -2089,8 +2089,10 @@ own socket idle timeout) classify as retryable `provider_unavailable` and use
 the recovery below. Codex, SuperGrok, and Anthropic Messages keep their own
 transport timers and classification.
 
-Required first-party MCP connect/tools-list connectivity failures are the narrow
-exception to finite provider recovery. The runtime stamps setup provenance only
+Required first-party MCP connect/tools-list connectivity failures (a refused,
+reset or timed-out connection, including undici's `UND_ERR_CONNECT_TIMEOUT`, or
+a 502/503/504) are the narrow exception to finite provider recovery. The
+runtime stamps setup provenance only
 at the verified required first-party boundary; generic socket errors, third-party
 servers and tool invocations cannot acquire it. `first_party_mcp_setup_unavailable`
 keeps the accepted turn recovering at a 30-second minimum pace until the API
