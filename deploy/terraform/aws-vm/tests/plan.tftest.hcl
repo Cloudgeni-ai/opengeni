@@ -255,6 +255,39 @@ run "refuses_a_host_type_not_offered_in_the_zone" {
   expect_failures = [aws_instance.host]
 }
 
+run "refuses_a_new_vpc_range_after_the_first_apply" {
+  command = plan
+
+  variables {
+    vpc_cidr = "10.30.0.0/16"
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "refuses_a_new_name_prefix_after_the_first_apply" {
+  command = plan
+
+  variables {
+    name_prefix = "renamed"
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "every_machine_has_a_shell_without_ssh" {
+  command = apply
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.ssh) == 0 && length(output.shell_commands) == 3 && strcontains(output.shell_commands["stack"], "aws ssm start-session")
+    error_message = "without a key there is no SSH port, and every machine has a Session Manager command"
+  }
+  assert {
+    condition     = alltrue([for a in concat(aws_iam_role_policy_attachment.host_ssm, aws_iam_role_policy_attachment.stack_ssm) : endswith(a.policy_arn, ":iam::aws:policy/AmazonSSMManagedInstanceCore")]) && length(aws_iam_role_policy_attachment.host_ssm) == 2 && length(aws_iam_role_policy_attachment.stack_ssm) == 1
+    error_message = "the stack and each host can be managed through Session Manager"
+  }
+}
+
 run "hosts_only_join_an_existing_control" {
   command = apply
 

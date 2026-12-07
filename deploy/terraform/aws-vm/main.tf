@@ -52,6 +52,21 @@ locals {
 }
 
 # Network: one public subnet; every machine has its own public address.
+# Settings fixed at the first apply: a new region, VPC range or name prefix
+# would replace the network or the bucket the machines sync from, and with
+# them the stack machine and its data. To change one, destroy and apply again.
+resource "terraform_data" "fixed" {
+  input = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix }
+
+  lifecycle {
+    ignore_changes = [input]
+    postcondition {
+      condition     = self.output.region == var.region && self.output.vpc_cidr == var.vpc_cidr && self.output.name_prefix == var.name_prefix
+      error_message = "region, vpc_cidr and name_prefix are fixed after the first apply (they were ${jsonencode(self.output)}); changing one would replace the stack machine and lose its data. To change one, terraform destroy and apply again."
+    }
+  }
+}
+
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
@@ -213,6 +228,14 @@ resource "aws_iam_role_policy" "host" {
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
     ])
   })
+}
+
+# A shell through Session Manager, with no SSH port or key (output
+# shell_commands). Guests cannot reach a host's role (IMDS hop limit 1).
+resource "aws_iam_role_policy_attachment" "host_ssm" {
+  count      = var.host_count
+  role       = aws_iam_role.host[count.index].name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 # Each host's settings and the install script, fetched by the host's sync

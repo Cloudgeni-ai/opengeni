@@ -21,6 +21,14 @@ output "host_names" {
   value = local.host_names
 }
 
+output "shell_commands" {
+  description = "A shell on each machine through Session Manager (needs the aws CLI's Session Manager plugin); no SSH port or key."
+  value = merge(
+    { for i, h in aws_instance.host : local.host_names[i] => "aws ssm start-session --region ${var.region} --target ${h.id}" },
+    local.stack ? { stack = "aws ssm start-session --region ${var.region} --target ${aws_instance.stack[0].id}" } : {},
+  )
+}
+
 output "host_public_ips" {
   value = aws_eip.host[*].public_ip
 }

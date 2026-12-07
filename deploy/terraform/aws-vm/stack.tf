@@ -159,6 +159,12 @@ resource "aws_iam_role" "stack" {
   assume_role_policy = data.aws_iam_policy_document.ec2.json
 }
 
+resource "aws_iam_role_policy_attachment" "stack_ssm" {
+  count      = local.stack_count
+  role       = aws_iam_role.stack[0].name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
 resource "aws_iam_role_policy" "stack" {
   count = local.stack_count
   role  = aws_iam_role.stack[0].id

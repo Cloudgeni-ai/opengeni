@@ -51,6 +51,9 @@ The web app asks for the access key once; API clients send it as
 `/var/log/compute-host-init.log`, and both to `/var/log/opengeni-sync.log`;
 `/var/log/opengeni-init.times` has the timestamps. `terraform destroy`
 removes everything, including the bucket and the secrets.
+`terraform output shell_commands` gives a shell on each machine through
+Session Manager (install the aws CLI's Session Manager plugin); SSH is
+opened only when you set `ssh_public_key`.
 
 ## Changing settings
 
@@ -64,6 +67,9 @@ sandboxes keep running. A failed install is retried the same way. Raising
 new `ssh_public_key` applies to machines created after it.
 The zone is chosen at the first apply and kept, so a new
 `host_instance_type` must be offered in that zone; the plan says so if not.
+`region`, `vpc_cidr` and `name_prefix` are fixed after the first apply: a
+change would replace the network or the bucket and lose the stack's data,
+so the plan refuses it. To change one, `terraform destroy` and apply again.
 
 ## How the first host certificate works
 

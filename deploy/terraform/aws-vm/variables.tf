@@ -52,7 +52,7 @@ variable "ami_id" {
 }
 
 variable "ssh_public_key" {
-  description = "Optional OpenSSH public key for the ubuntu user on both machines. Empty: no key pair (use EC2 Instance Connect or SSM)."
+  description = "Optional OpenSSH public key for the ubuntu user on all machines, with SSH open to allowed_cidrs. Empty: no key and no SSH port; use Session Manager (output shell_commands)."
   type        = string
   default     = ""
 }
