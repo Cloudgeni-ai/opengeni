@@ -362,19 +362,28 @@ earlier turn with a note:
 [Opengeni: the output of this earlier tool call (N bytes) is left out to save context. If you need it, read it with tool_result_read {"resultId":"<history row id>"}; for the current state, run the tool again.]
 ```
 
-The tool call and its arguments stay; results with an image or a file, small
-results and the current turn's results are never cleared. Stored history is
-never changed, and `tool_result_read` returns the cleared output from the
-session's own history row exactly as the model first saw it.
+The tool call and its arguments stay. Never cleared: results of the current
+turn and of the turn that just ended (so a Steer, goal continuation or
+follow-up keeps what it just read), results with an image or a file, small
+results, `skill_read`, `repository_skill_read` and `tool_search` results
+(instructions rather than state), and hosted tool items such as
+`shell_call_output`. Clearing applies only in sessions whose every request
+carries `tool_result_read` (first-request tools revision 2 or later); older
+sessions keep every output. Stored history is never changed, and
+`tool_result_read` returns the cleared output from the session's own history
+row exactly as the model first saw it.
 
 The cleared set is decided from the stored rows (like older history images,
-see "Prompt-cache stability"): it only grows at the start of a turn that
-follows an idle gap of `PROMPT_CACHE_IDLE_GAP_MS` (when the cached prefix has
-likely expired), or once more than 120,000 bytes of earlier turns' output would
-stay inline (a bounded catch-up that rewrites the suffix once). Every request of
-a turn, the turn's compaction request and every later turn reproduce the same
-set, so turns that follow closely keep reading the cache. The summarizer sees
-the same cleared copy, and the smaller history also delays compaction.
+see "Prompt-cache stability"; both use the same turn starts): it only grows at
+the start of a turn that follows an idle gap of `PROMPT_CACHE_IDLE_GAP_MS`
+(when the cached prefix has likely expired), or once more than 120,000 bytes
+of output older than the previous turn would stay inline (a bounded catch-up
+that rewrites the suffix once). Every request of a turn, the turn's compaction
+request and every later turn reproduce the same set, so turns that follow
+closely keep reading the cache. The summarizer sees the same cleared copy, so
+compaction reads the turn's cache; a summary rarely keeps the result ids, so
+after compaction a cleared output is in practice only recovered by running the
+tool again. The smaller history also delays compaction.
 
 ## What the summarizer sees
 

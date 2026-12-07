@@ -14,8 +14,10 @@ import {
   EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES,
   clearEarlierTurnToolOutputs,
   clearedToolOutputNote,
+  effectiveEarlierTurnToolOutput,
   earlierTurnToolOutputsToClear,
   readEarlierTurnToolOutput,
+  readStoredOrEarlierTurnToolOutput,
   type EarlierTurnToolOutputRow,
 } from "../src/activities/earlier-turn-tool-output";
 import { createTurnMediaArtifacts } from "../src/activities/agent-turn/media-artifacts";
@@ -26,7 +28,7 @@ const START = Date.parse("2026-12-01T10:00:00.000Z");
 const KB = 1_024;
 
 /** A chat's stored rows: each turn a message, then tool calls and their results. */
-function chat(turns: Array<{ at: number; outputs: Array<number | unknown> }>) {
+function chat(turns: Array<{ at: number; outputs: Array<number | unknown>; tool?: string }>) {
   const rows: EarlierTurnToolOutputRow[] = [];
   turns.forEach((turn, turnIndex) => {
     const turnId = `00000000-0000-4000-8000-${String(turnIndex + 1).padStart(12, "0")}`;
@@ -36,13 +38,14 @@ function chat(turns: Array<{ at: number; outputs: Array<number | unknown> }>) {
       at += 1_000;
     };
     row({ type: "message", role: "user", content: `Turn ${turnIndex + 1}` });
+    const name = turn.tool ?? "exec_command";
     turn.outputs.forEach((output, index) => {
       const callId = `call-${turnIndex + 1}-${index}`;
-      row({ type: "function_call", callId, name: "exec_command", arguments: "{}" });
+      row({ type: "function_call", callId, name, arguments: "{}" });
       row({
         type: "function_call_result",
         callId,
-        name: "exec_command",
+        name,
         status: "completed",
         output: typeof output === "number" ? { type: "text", text: "x".repeat(output) } : output,
       });
@@ -52,6 +55,9 @@ function chat(turns: Array<{ at: number; outputs: Array<number | unknown> }>) {
 }
 
 const MINUTE = 60_000;
+const COLD = PROMPT_CACHE_IDLE_GAP_MS + 10_000;
+const upTo = (rows: EarlierTurnToolOutputRow[], turn: number) =>
+  rows.filter((row) => Number(row.turnId!.slice(-2)) <= turn);
 
 describe("which earlier turns' outputs a turn clears", () => {
   test("nothing while turns follow closely", () => {
@@ -63,28 +69,42 @@ describe("which earlier turns' outputs a turn clears", () => {
     expect(earlierTurnToolOutputsToClear(rows).size).toBe(0);
   });
 
-  test("every earlier turn's larger output at a turn after an idle gap", () => {
+  test("larger outputs older than the previous turn, at a turn after an idle gap", () => {
     const rows = chat([
       { at: 0, outputs: [20 * KB, 1 * KB] },
       { at: 2 * MINUTE, outputs: [30 * KB] },
-      { at: 2 * MINUTE + PROMPT_CACHE_IDLE_GAP_MS + 10_000, outputs: [40 * KB] },
+      { at: 2 * MINUTE + COLD, outputs: [40 * KB] },
     ]);
     const plan = earlierTurnToolOutputsToClear(rows);
-    // The small output stays; the current turn's own output stays.
-    expect([...plan.keys()].sort()).toEqual(["call-1-0", "call-2-0"]);
-    const result = rows.find((row) => row.item.callId === "call-2-0" && row.item.output)!;
-    expect(plan.get("call-2-0")).toEqual({ resultId: result.id, bytes: 30 * KB });
+    // The small output stays; the previous and the current turn's outputs stay.
+    expect([...plan.keys()]).toEqual(["call-1-0"]);
+    const result = rows.find((row) => row.item.callId === "call-1-0" && row.item.output)!;
+    expect(plan.get("call-1-0")).toEqual({ resultId: result.id, bytes: 20 * KB });
   });
 
-  test("catches up once earlier output piles past the inline budget", () => {
+  test("the turn that just ended stays whole, even past the budget", () => {
+    // A Steer or goal continuation right after a heavy turn is a new turn.
+    const rows = chat([
+      { at: 0, outputs: [60 * KB, 70 * KB] },
+      { at: 30_000, outputs: [] },
+    ]);
+    expect(earlierTurnToolOutputsToClear(rows).size).toBe(0);
+    const after = chat([
+      { at: 0, outputs: [10 * KB] },
+      { at: MINUTE, outputs: [200 * KB] },
+      { at: MINUTE + COLD, outputs: [] },
+    ]);
+    expect([...earlierTurnToolOutputsToClear(after).keys()]).toEqual(["call-1-0"]);
+  });
+
+  test("catches up once older output piles past the inline budget", () => {
     const quick = (index: number) => ({ at: index * MINUTE, outputs: [40_000] });
-    const rows = chat([quick(0), quick(1), quick(2), quick(3), quick(4)]);
-    const upTo = (turn: number) => rows.filter((row) => Number(row.turnId!.slice(-1)) <= turn);
-    // Turn four starts with 120,000 bytes inline: at the budget, not over it.
+    const rows = chat([quick(0), quick(1), quick(2), quick(3), quick(4), quick(5)]);
+    // Turn five starts with 120,000 bytes older than turn four: at the budget, not over it.
     expect(EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES).toBe(120_000);
-    expect(earlierTurnToolOutputsToClear(upTo(4)).size).toBe(0);
-    // Turn five would start with 160,000: everything before it clears.
-    expect([...earlierTurnToolOutputsToClear(upTo(5)).keys()]).toEqual([
+    expect(earlierTurnToolOutputsToClear(upTo(rows, 5)).size).toBe(0);
+    // Turn six would keep 160,000: everything before turn five clears.
+    expect([...earlierTurnToolOutputsToClear(upTo(rows, 6)).keys()]).toEqual([
       "call-1-0",
       "call-2-0",
       "call-3-0",
@@ -95,34 +115,65 @@ describe("which earlier turns' outputs a turn clears", () => {
   test("a later turn reproduces an earlier turn's cleared set, so its prefix holds", () => {
     const rows = chat([
       { at: 0, outputs: [20 * KB] },
-      { at: 10 * MINUTE, outputs: [20 * KB] },
-      { at: 11 * MINUTE, outputs: [20 * KB] },
-      { at: 12 * MINUTE, outputs: [20 * KB] },
+      { at: MINUTE, outputs: [20 * KB] },
+      { at: MINUTE + COLD, outputs: [20 * KB] },
+      { at: 2 * MINUTE + COLD, outputs: [20 * KB] },
+      { at: 3 * MINUTE + COLD, outputs: [20 * KB] },
     ]);
-    const upTo = (turn: number) => rows.filter((row) => Number(row.turnId!.slice(-1)) <= turn);
-    const second = earlierTurnToolOutputsToClear(upTo(2));
-    const third = earlierTurnToolOutputsToClear(upTo(3));
-    const fourth = earlierTurnToolOutputsToClear(upTo(4));
-    expect([...second.keys()]).toEqual(["call-1-0"]);
-    expect(third).toEqual(second);
-    expect(fourth).toEqual(second);
-    // The model history of turn three is the start of turn four's, byte for byte.
-    const view = (plan: typeof second, turn: number) =>
+    const third = earlierTurnToolOutputsToClear(upTo(rows, 3));
+    const fourth = earlierTurnToolOutputsToClear(upTo(rows, 4));
+    const fifth = earlierTurnToolOutputsToClear(upTo(rows, 5));
+    expect([...third.keys()]).toEqual(["call-1-0"]);
+    expect(fourth).toEqual(third);
+    expect(fifth).toEqual(third);
+    // The model history of turn four is the start of turn five's, byte for byte.
+    const view = (plan: typeof third, turn: number) =>
       clearEarlierTurnToolOutputs(
-        upTo(turn).map((row) => row.item),
+        upTo(rows, turn).map((row) => row.item),
         plan,
       );
     expect(
-      JSON.stringify(view(fourth, 4)).startsWith(JSON.stringify(view(third, 3)).slice(0, -1)),
+      JSON.stringify(view(fifth, 5)).startsWith(JSON.stringify(view(fourth, 4)).slice(0, -1)),
     ).toBe(true);
   });
 
   test("rows without a timestamp never start a cold turn", () => {
     const rows = chat([
       { at: 0, outputs: [20 * KB] },
-      { at: 60 * MINUTE, outputs: [20 * KB] },
+      { at: MINUTE, outputs: [20 * KB] },
+      { at: 60 * MINUTE, outputs: [] },
     ]).map(({ createdAt: _, ...row }) => row);
     expect(earlierTurnToolOutputsToClear(rows).size).toBe(0);
+  });
+
+  test("Skill text and tool-search results always stay", () => {
+    const rows = chat([
+      { at: 0, outputs: [20 * KB], tool: "skill_read" },
+      { at: MINUTE, outputs: [20 * KB], tool: "tool_search" },
+      { at: 2 * MINUTE, outputs: [20 * KB], tool: "exec_command" },
+      { at: 3 * MINUTE, outputs: [] },
+      { at: 3 * MINUTE + COLD, outputs: [] },
+    ]);
+    expect([...earlierTurnToolOutputsToClear(rows).keys()]).toEqual(["call-3-0"]);
+  });
+
+  test("a repeated call id names the first result, the one the history keeps", () => {
+    const rows = chat([
+      { at: 0, outputs: [20 * KB, 30 * KB] },
+      { at: MINUTE, outputs: [] },
+      { at: MINUTE + COLD, outputs: [] },
+    ]);
+    const duplicate = rows.find((row) => row.item.callId === "call-1-1" && row.item.output)!;
+    duplicate.item = { ...duplicate.item, callId: "call-1-0" };
+    const first = rows.find((row) => row.item.callId === "call-1-0" && row.item.output)!;
+    const plan = earlierTurnToolOutputsToClear(rows);
+    expect([...plan.entries()]).toEqual([["call-1-0", { resultId: first.id, bytes: 20 * KB }]]);
+    const projected = clearEarlierTurnToolOutputs(
+      rows.map((row) => row.item),
+      plan,
+    );
+    // Only the first result becomes the note; the history sanitizer drops the second.
+    expect(JSON.stringify(projected).split("is left out to save context").length).toBe(2);
   });
 
   test("results with an image or a file are never cleared", () => {
@@ -138,6 +189,7 @@ describe("which earlier turns' outputs a turn clears", () => {
           "plain ".repeat(1_000),
         ],
       },
+      { at: MINUTE, outputs: [] },
       { at: 30 * MINUTE, outputs: [] },
     ]);
     expect([...earlierTurnToolOutputsToClear(rows).keys()]).toEqual(["call-1-2"]);
@@ -150,28 +202,33 @@ describe("the model's copy of a cleared output", () => {
   const note = clearedToolOutputNote(cleared);
 
   test("keeps the output's shape and names the read call", () => {
-    const result = (output: unknown) => ({
+    const result = (callId: string, output: unknown) => ({
       type: "function_call_result",
-      callId: "call",
+      callId,
       name: "exec_command",
       status: "completed",
       output,
     });
-    const [text, string, array, content, wire] = clearEarlierTurnToolOutputs(
+    const [text, string, array, content, wire, structured] = clearEarlierTurnToolOutputs(
       [
-        result({ type: "text", text: "long" }),
-        result("long"),
-        result([{ type: "input_text", text: "long" }]),
-        result({ isError: false, content: [{ type: "text", text: "long" }] }),
-        { type: "function_call_output", call_id: "call", output: "long" },
+        result("call", { type: "text", text: "long" }),
+        result("call-a", "long"),
+        result("call-b", [{ type: "input_text", text: "long" }]),
+        result("call-c", { isError: false, content: [{ type: "text", text: "long" }] }),
+        { type: "function_call_output", call_id: "call-d", output: "long" },
+        result("call-e", {
+          content: [{ type: "text", text: "long" }],
+          structuredContent: { rows: "long" },
+        }),
       ],
-      plan,
+      new Map(["call", "call-a", "call-b", "call-c", "call-d", "call-e"].map((id) => [id, cleared])),
     );
     expect(text!.output).toEqual({ type: "text", text: note });
     expect(string!.output).toBe(note);
     expect(array!.output).toEqual([{ type: "input_text", text: note }]);
     expect(content!.output).toEqual({ isError: false, content: [{ type: "text", text: note }] });
     expect(wire!.output).toBe(note);
+    expect(structured!.output).toEqual({ content: [{ type: "text", text: note }] });
     expect(note).toContain(`tool_result_read {"resultId":"${cleared.resultId}"}`);
     expect(note).toContain("12345 bytes");
   });
@@ -211,6 +268,21 @@ describe("the workspace setting", () => {
       false,
     );
   });
+
+  test("an unreadable unrelated setting never changes the workspace's choice", () => {
+    const settings = { earlierTurnToolOutput: "keep", maxNestedAgentDepth: "deep" };
+    expect(resolveWorkspaceEarlierTurnToolOutput(settings, "clear")).toBe("keep");
+  });
+
+  test("clears only in sessions whose every request carries tool_result_read", () => {
+    expect(effectiveEarlierTurnToolOutput("clear", 2)).toBe("clear");
+    expect(effectiveEarlierTurnToolOutput("clear", 3)).toBe("clear");
+    // Older sessions have no reader in every request, so the note's call could fail.
+    expect(effectiveEarlierTurnToolOutput("clear", 1)).toBe("keep");
+    expect(effectiveEarlierTurnToolOutput("clear", 0)).toBe("keep");
+    expect(effectiveEarlierTurnToolOutput("clear", null)).toBe("keep");
+    expect(effectiveEarlierTurnToolOutput("keep", 2)).toBe("keep");
+  });
 });
 
 function media(mode: "keep" | "clear") {
@@ -224,6 +296,7 @@ function media(mode: "keep" | "clear") {
 describe("a turn's model input", () => {
   const rows = chat([
     { at: 0, outputs: [20 * KB] },
+    { at: MINUTE, outputs: [] },
     { at: 40 * MINUTE, outputs: [] },
   ]).map((row, position) => ({ ...row, position, providerArtifactInvalidatedAt: null }));
   const currentTurn = rows.at(-1)!.turnId!;
@@ -244,7 +317,7 @@ describe("a turn's model input", () => {
           sessionId: crypto.randomUUID(),
           sequence: 2,
           type: "user.message",
-          payload: { text: "Turn 2" },
+          payload: { text: "Turn 3" },
           occurredAt: "2026-12-01T10:40:00.000Z",
         },
         {
@@ -294,7 +367,7 @@ describe("compaction and the reader", () => {
     await shared?.release();
   }, 60_000);
 
-  async function session(history: Record<string, unknown>[]) {
+  async function session(history: Record<string, unknown>[], turnStarts: number[] = []) {
     const suffix = crypto.randomUUID();
     const access = await db.bootstrapWorkspace(client.db, {
       accountExternalSource: "test",
@@ -318,22 +391,58 @@ describe("compaction and the reader", () => {
       latencyMode: "standard",
       sandboxBackend: "none",
     });
-    const ids = await db.withWorkspaceRls(client.db, workspaceId, async (scoped) =>
-      (
+    const ids = await db.withWorkspaceRls(client.db, workspaceId, async (scoped) => {
+      // One turn per start time; each history row belongs to the latest turn
+      // that started at or before its position (see `turnStarts` per row below).
+      const turns = [];
+      for (const [position] of turnStarts.entries()) {
+        const [turn] = await scoped
+          .insert(schema.sessionTurns)
+          .values({
+            accountId: grant.accountId,
+            workspaceId,
+            sessionId: created.id,
+            triggerEventId: crypto.randomUUID(),
+            temporalWorkflowId: `session-${created.id}`,
+            status: "completed",
+            source: "user",
+            prompt: `Turn ${position + 1}`,
+            position,
+            resources: [],
+            tools: [],
+            model: "scripted-compactor",
+            reasoningEffort: "medium",
+            latencyMode: "standard",
+            sandboxBackend: "none",
+          })
+          .returning({ id: schema.sessionTurns.id });
+        turns.push(turn!.id);
+      }
+      let turn = -1;
+      return (
         await scoped
           .insert(schema.sessionHistoryItems)
           .values(
-            history.map((item, position) => ({
-              accountId: grant.accountId,
-              workspaceId,
-              sessionId: created.id,
-              position,
-              item,
-            })),
+            history.map((item, position) => {
+              if (turns.length > 0 && item.type === "message" && item.role === "user") turn += 1;
+              return {
+                accountId: grant.accountId,
+                workspaceId,
+                sessionId: created.id,
+                position,
+                item,
+                ...(turns.length > 0
+                  ? {
+                      turnId: turns[turn]!,
+                      createdAt: new Date(START + turnStarts[turn]! + position * 1_000),
+                    }
+                  : {}),
+              };
+            }),
           )
           .returning({ id: schema.sessionHistoryItems.id })
-      ).map((row) => row.id),
-    );
+      ).map((row) => row.id);
+    });
     return { accountId: grant.accountId, workspaceId, sessionId: created.id, ids };
   }
 
@@ -362,9 +471,30 @@ describe("compaction and the reader", () => {
     expect(await read(own, crypto.randomUUID())).toBeNull();
   }, 60_000);
 
-  test("compaction projects the turn's history with the same cleared set", async () => {
-    const scope = await session(HISTORY);
-    const seen: unknown[] = [];
+  test("tool_result_read falls back from the large-result store to the history row", async () => {
+    const own = await session(HISTORY);
+    const storedId = crypto.randomUUID();
+    const read = readStoredOrEarlierTurnToolOutput(
+      async (resultId) => (resultId === storedId ? Buffer.from("stored") : null),
+      client.db,
+      own,
+    );
+    expect((await read(storedId))?.toString("utf8")).toBe("stored");
+    expect((await read(own.ids[2]!))?.toString("utf8")).toBe(LONG);
+    expect(await read(crypto.randomUUID())).toBeNull();
+  }, 60_000);
+
+  test("compaction sees the turn's cleared copy, so it reads the same cache", async () => {
+    const followUp = (turn: string) => [
+      { type: "message", role: "user", content: turn },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] },
+    ];
+    const scope = await session(
+      [...HISTORY, ...followUp("Thanks."), ...followUp("Review it again.")],
+      [0, MINUTE, MINUTE + COLD],
+    );
+    const projected: string[] = [];
+    const artifacts = media("clear");
     // Over the threshold, so it projects the history; the unclaimed turn
     // then fences the compaction itself, which this case does not need.
     await maybeCompactContext(
@@ -380,14 +510,19 @@ describe("compaction and the reader", () => {
       async () => "Reviewed.",
       {
         materializeHistory: async (items, options) => {
-          seen.push(options.earlierTurnToolOutputs);
-          return items;
+          const view = await artifacts.materializeScreenshotHistory(items, options);
+          projected.push(JSON.stringify(view));
+          return view;
         },
         codexCompactionMode: "portable",
         isCodexSubscriptionTurn: false,
       },
-    ).catch(() => {});
-    expect(seen.length).toBeGreaterThan(0);
-    expect(seen[0]).toBeInstanceOf(Map);
+    ).catch((error: unknown) => {
+      // Only the expected fence of the unclaimed turn may stop it.
+      if (projected.length === 0) throw error;
+    });
+    expect(projected.length).toBeGreaterThan(0);
+    expect(projected[0]).not.toContain(LONG.slice(0, 2_000));
+    expect(projected[0]).toContain(`tool_result_read {\\"resultId\\":\\"${scope.ids[2]}\\"}`);
   }, 60_000);
 });

@@ -340,8 +340,9 @@ for (const wire of WIRES) {
     }, 60_000);
     test("earlier turns' tool output is cleared only where the cache is already lost", async () => {
       // A long review chat: every turn reads a large diff and listing. With
-      // the workspace setting on, earlier turns' outputs give way to a note
-      // only at a turn after an idle gap, or once too much of them piles up.
+      // the workspace setting on, outputs older than the previous turn give
+      // way to a note only at a turn after an idle gap, or once too much of
+      // them piles up.
       const chat = prefixChat(wire);
       const state: SessionState = { ...INITIAL_STATE, earlierTurnToolOutput: "clear" };
       const reads = (turn: number, size = 8_000) => {
@@ -363,13 +364,15 @@ for (const wire of WIRES) {
         expect(sent(next!)).toContain("diff 1 diff 1");
         expect(sent(next!)).not.toContain("is left out to save context");
       }
-      // After an idle gap the cache may be gone, so earlier outputs clear.
+      // After an idle gap the cache may be gone, so older outputs clear; the
+      // turn that just ended keeps what it read.
       reads(3);
       chat.wait(10 * 60_000);
       await chat.turn(state, MESSAGE);
       const cleared = chat.requests.at(-1)!;
       expect(sent(cleared)).not.toContain("diff 1 diff 1");
-      expect(sent(cleared)).not.toContain("list 3 list 3");
+      expect(sent(cleared)).not.toContain("list 2 list 2");
+      expect(sent(cleared)).toContain("list 3 list 3");
       expect(sent(cleared)).toContain("is left out to save context");
       expect(sent(cleared)).toContain("tool_result_read");
       // The tools and system prompt never follow the clearing.

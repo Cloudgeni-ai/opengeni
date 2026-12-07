@@ -3782,8 +3782,13 @@ export function resolveWorkspaceEarlierTurnToolOutput(
   settings: unknown,
   fallback: EarlierTurnToolOutputMode,
 ): EarlierTurnToolOutputMode {
-  const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
-  return (parsed.success ? parsed.data.earlierTurnToolOutput : undefined) ?? fallback;
+  // Read only this field, so an unreadable unrelated setting never changes it.
+  const value =
+    settings && typeof settings === "object" && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>).earlierTurnToolOutput
+      : undefined;
+  const parsed = EarlierTurnToolOutputMode.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
 }
 
 /** Whether agents may request structured human input (enabled when unset). */

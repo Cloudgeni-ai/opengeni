@@ -329,10 +329,10 @@ export type ModelHistoryMaterializer = (
     historyImagesToOmit: number;
     /**
      * Earlier turns' tool outputs the model's copy may clear, from
-     * {@link earlierTurnToolOutputsToClear}; applied only where the workspace
-     * opted in.
+     * {@link earlierTurnToolOutputsToClear}; built and applied only where the
+     * workspace opted in.
      */
-    earlierTurnToolOutputs: EarlierTurnToolOutputPlan;
+    earlierTurnToolOutputs: () => EarlierTurnToolOutputPlan;
   },
 ) => Promise<Array<Record<string, unknown>>>;
 
@@ -1256,7 +1256,7 @@ async function messageInput(
         materializeModelHistory
           ? await materializeModelHistory(referencedHistory, {
               historyImagesToOmit: historyImagesToOmitForTurn(rows),
-              earlierTurnToolOutputs: earlierTurnToolOutputsToClear(rows),
+              earlierTurnToolOutputs: () => earlierTurnToolOutputsToClear(rows),
             })
           : referencedHistory,
     );

@@ -81,7 +81,7 @@ import { createMcpOperationObserverResolver } from "../mcp-operation-observer";
 import { readMcpOperation } from "../mcp-operation-reader";
 import { createOperationReadAttemptToolDefinition } from "./mcp-operation-read-tool";
 import { createToolResultReadAttemptToolDefinition } from "./tool-result-read-tool";
-import { readEarlierTurnToolOutput } from "../earlier-turn-tool-output";
+import { readStoredOrEarlierTurnToolOutput } from "../earlier-turn-tool-output";
 import { buildGitHubRestMcpForTurn } from "../../github-rest-mcp";
 import { materializeConnectorAttachmentsInChannel } from "../connector-attachments";
 import {
@@ -1541,15 +1541,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       : [
           ...attemptToolDefinitions,
           createToolResultReadAttemptToolDefinition({
-            // A stored large result, or an earlier turn's output the model's
-            // copy left out (its note names the history row).
-            read: async (resultId) =>
-              (await toolResultStore.readBytes(resultId)) ??
-              (await readEarlierTurnToolOutput(db, {
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                resultId,
-              })),
+            read: readStoredOrEarlierTurnToolOutput(toolResultStore.readBytes, db, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+            }),
             inlineMaxBytes: toolResultStore.inlineMaxBytes,
           }),
         ];

@@ -4,6 +4,7 @@ import {
   getOrganizationModelDefaults,
   getFilesForSubject,
   getWorkspace,
+  getSessionFirstRequestToolsRevision,
   resolveCompanyBrainContextSelection,
   getGeneratedVideoArtifact,
   listSessionSystemUpdatesForTurn,
@@ -42,6 +43,7 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { effectiveEarlierTurnToolOutput } from "../earlier-turn-tool-output";
 import {
   loadTurnSearchRecords,
   projectTurnHistoryForProvider,
@@ -557,12 +559,19 @@ export async function prepareGovernanceAndModel(
         organizationModelDefaults,
       )
     : runSettings;
+  const earlierTurnToolOutput = resolveWorkspaceEarlierTurnToolOutput(
+    workspace.settings,
+    runSettings.earlierTurnToolOutput,
+  );
   eventing.modelRunSettings = {
     ...modelRunSettings,
-    earlierTurnToolOutput: resolveWorkspaceEarlierTurnToolOutput(
-      workspace.settings,
-      runSettings.earlierTurnToolOutput,
-    ),
+    earlierTurnToolOutput:
+      earlierTurnToolOutput === "clear"
+        ? effectiveEarlierTurnToolOutput(
+            earlierTurnToolOutput,
+            await getSessionFirstRequestToolsRevision(db, input.workspaceId, input.sessionId),
+          )
+        : earlierTurnToolOutput,
   };
   // EU-ONLY INFERENCE — the attempt's settings were narrowed right after the
   // claim (settingsWithTurnInferenceResidency), so resolution above already

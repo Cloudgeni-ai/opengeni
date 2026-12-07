@@ -279,7 +279,10 @@ export async function maybeCompactContext(
     /** Materialize retained screenshot receipts only in the attempt-local model view. */
     materializeHistory?: (
       items: CompactionItem[],
-      options: { historyImagesToOmit: number; earlierTurnToolOutputs: EarlierTurnToolOutputPlan },
+      options: {
+        historyImagesToOmit: number;
+        earlierTurnToolOutputs: () => EarlierTurnToolOutputPlan;
+      },
     ) => Promise<CompactionItem[]>;
     /** Turn-scoped attachment/modality view; canonical persisted rows stay untouched. */
     projectModelInput?: (items: CompactionItem[]) => Promise<CompactionItem[]>;
@@ -407,7 +410,7 @@ export async function maybeCompactContext(
       ? // The turn's requests omit the same images, so this one reads their cache.
         await options.materializeHistory(input, {
           historyImagesToOmit: historyImagesToOmitForTurn(active),
-          earlierTurnToolOutputs: earlierTurnToolOutputsToClear(active),
+          earlierTurnToolOutputs: () => earlierTurnToolOutputsToClear(active),
         })
       : input;
     return sanitizeHistoryItemsForModel(

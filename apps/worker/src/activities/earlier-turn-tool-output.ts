@@ -1,5 +1,10 @@
-import { PROMPT_CACHE_IDLE_GAP_MS } from "@opengeni/contracts";
+import {
+  PROMPT_CACHE_IDLE_GAP_MS,
+  toolResultReaderInEveryRequest,
+  type EarlierTurnToolOutputMode,
+} from "@opengeni/contracts";
 import { getSessionHistoryItemById, type Database } from "@opengeni/db";
+import { historyTurnStarts } from "./history-turn-starts";
 
 /**
  * Earlier turns' tool output in the model's copy of a long chat.
@@ -12,26 +17,34 @@ import { getSessionHistoryItemById, type Database } from "@opengeni/db";
  * with a short note that says how to read it again; the stored history is
  * never changed, so the note's reader returns it exactly.
  *
+ * The turn that just ended always stays whole, so work that continues across
+ * turns (a Steer, a goal continuation, a follow-up question) keeps what it
+ * just read. Skill text and tool-search results are instructions rather than
+ * state, so they always stay.
+ *
  * Clearing rewrites the history from the first newly cleared output, so the
  * provider re-reads everything after it. To keep a warm prompt cache, the
  * cleared set only grows at the start of a turn that follows an idle gap
  * (PROMPT_CACHE_IDLE_GAP_MS, when the cache has likely expired anyway), or
- * when more than EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES of earlier turns'
- * output would stay in context. Both are decided from the stored rows, so
- * every request of a turn, its compaction and every later turn reproduce the
- * same cleared set.
+ * when more than EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES of output older
+ * than the previous turn would stay in context. Both are decided from the
+ * stored rows, so every request of a turn, its compaction and every later
+ * turn reproduce the same cleared set, and it only grows.
  */
 
-/** Earlier turns' tool output kept in context while turns follow closely. */
+/** Output older than the previous turn kept in context while turns follow closely. */
 export const EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES = 120_000;
 /** Outputs below this size stay: the note would save little. */
 export const EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES = 2_048;
+/** Tools whose results are instructions the model keeps using, never cleared. */
+const KEPT_TOOL_NAMES = new Set(["skill_read", "repository_skill_read", "tool_search"]);
 
 const TOOL_RESULT_TYPES = new Set([
   "function_call_result",
   "function_call_output",
   "custom_tool_call_output",
 ]);
+const TOOL_CALL_TYPES = new Set(["function_call", "custom_tool_call"]);
 const TEXT_ENTRY_TYPES = new Set(["text", "input_text", "output_text"]);
 
 export type EarlierTurnToolOutputRow = {
@@ -48,6 +61,24 @@ export type ClearedToolOutput = { resultId: string; bytes: number };
 export type EarlierTurnToolOutputPlan = ReadonlyMap<string, ClearedToolOutput>;
 
 export const NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED: EarlierTurnToolOutputPlan = new Map();
+
+/**
+ * The mode a turn applies. Clearing needs `tool_result_read` in every request
+ * of the session (first-request tools revision 2 or later, frozen before its
+ * first request), so the note always names a tool the model can call at once
+ * and the note's wording never changes within the chat. Older sessions keep
+ * every output.
+ */
+export function effectiveEarlierTurnToolOutput(
+  mode: EarlierTurnToolOutputMode,
+  firstRequestToolsRevision: number | null,
+): EarlierTurnToolOutputMode {
+  return mode === "clear" &&
+    firstRequestToolsRevision !== null &&
+    toolResultReaderInEveryRequest(firstRequestToolsRevision)
+    ? "clear"
+    : "keep";
+}
 
 function toolCallId(item: Record<string, unknown>): string | null {
   const value = item.callId ?? item.call_id;
@@ -91,18 +122,11 @@ export function toolResultOutputText(item: Record<string, unknown>): string | nu
   return parts.join("\n");
 }
 
-function clearableBytes(item: Record<string, unknown>): number {
-  const text = toolResultOutputText(item);
-  if (text === null) return 0;
-  const bytes = Buffer.byteLength(text, "utf8");
-  return bytes >= EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES ? bytes : 0;
-}
-
 /**
  * Which earlier turns' tool outputs a turn's model history clears, decided
  * from the stored rows (see the module comment). Only outputs written before
- * the start of the latest clearing turn are cleared; the current turn's own
- * outputs never are. Rows without a timestamp never start a cold turn.
+ * the start of the turn preceding the latest clearing turn are cleared: the
+ * current turn's and the previous turn's outputs never are.
  */
 export function earlierTurnToolOutputsToClear(
   rows: readonly EarlierTurnToolOutputRow[],
@@ -110,43 +134,55 @@ export function earlierTurnToolOutputsToClear(
 ): EarlierTurnToolOutputPlan {
   const idleGapMs = options.idleGapMs ?? PROMPT_CACHE_IDLE_GAP_MS;
   const inlineMaxBytes = options.inlineMaxBytes ?? EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES;
-  // A turn starts when its earliest row was written: rows stored later in the
-  // turn may sit before its first message.
-  const turnStart = new Map<string, number>();
-  for (const row of rows) {
-    const at = row.createdAt?.getTime();
-    if (!row.turnId || at === undefined || !Number.isFinite(at)) continue;
-    const known = turnStart.get(row.turnId);
-    if (known === undefined || at < known) turnStart.set(row.turnId, at);
-  }
-  const seen = new Set<string>();
-  let clearedBefore = 0;
-  let inlineBytes = 0;
-  let lastAt: number | undefined;
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    if (row.turnId && !seen.has(row.turnId)) {
-      seen.add(row.turnId);
-      const start = turnStart.get(row.turnId);
-      const cold = start !== undefined && lastAt !== undefined && start - lastAt >= idleGapMs;
-      if (inlineBytes > 0 && (cold || inlineBytes > inlineMaxBytes)) {
-        clearedBefore = index;
-        inlineBytes = 0;
-      }
+  const starts = historyTurnStarts(rows, idleGapMs);
+  if (starts.length < 3) return NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED;
+  const toolNames = new Map<string, string>();
+  for (const { item } of rows) {
+    const callId = toolCallId(item);
+    if (
+      callId &&
+      typeof item.type === "string" &&
+      TOOL_CALL_TYPES.has(item.type) &&
+      typeof item.name === "string" &&
+      !toolNames.has(callId)
+    ) {
+      toolNames.set(callId, item.name);
     }
-    inlineBytes += clearableBytes(row.item);
-    const at = row.createdAt?.getTime();
-    if (at !== undefined && Number.isFinite(at) && (lastAt === undefined || at > lastAt)) {
-      lastAt = at;
+  }
+  const clearableBytes = (item: Record<string, unknown>): number => {
+    const text = toolResultOutputText(item);
+    if (text === null) return 0;
+    const name = toolNames.get(toolCallId(item)!);
+    if (name !== undefined && KEPT_TOOL_NAMES.has(name)) return 0;
+    const bytes = Buffer.byteLength(text, "utf8");
+    return bytes >= EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES ? bytes : 0;
+  };
+  // At each turn start, the candidates are the outputs before the start of
+  // the turn that just ended and not cleared yet.
+  let clearedBefore = 0;
+  let candidateBytes = 0;
+  let counted = 0;
+  for (let turn = 2; turn < starts.length; turn += 1) {
+    const previousStart = starts[turn - 1]!.index;
+    for (; counted < previousStart; counted += 1) {
+      candidateBytes += clearableBytes(rows[counted]!.item);
+    }
+    if (candidateBytes > 0 && (starts[turn]!.cold || candidateBytes > inlineMaxBytes)) {
+      clearedBefore = previousStart;
+      candidateBytes = 0;
     }
   }
   if (clearedBefore === 0) return NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED;
   const plan = new Map<string, ClearedToolOutput>();
+  const seen = new Set<string>();
   for (let index = 0; index < clearedBefore; index += 1) {
     const { id, item } = rows[index]!;
-    const bytes = clearableBytes(item);
     const callId = toolCallId(item);
-    if (bytes > 0 && callId) plan.set(callId, { resultId: id, bytes });
+    if (!callId || toolResultOutputText(item) === null || seen.has(callId)) continue;
+    // The history keeps the first result of a call id; so does the plan.
+    seen.add(callId);
+    const bytes = clearableBytes(item);
+    if (bytes > 0) plan.set(callId, { resultId: id, bytes });
   }
   return plan;
 }
@@ -163,7 +199,8 @@ export function clearedToolOutputNote(cleared: ClearedToolOutput): string {
 /**
  * The model's copy of a history with the planned outputs replaced by their
  * note, in the output's own shape. Items the plan does not name, and results
- * that are no longer text-only, are returned unchanged.
+ * that are no longer text-only, are returned unchanged. Only the first result
+ * of a call id is replaced, as the history keeps only that one.
  */
 export function clearEarlierTurnToolOutputs(
   history: Array<Record<string, unknown>>,
@@ -171,10 +208,12 @@ export function clearEarlierTurnToolOutputs(
 ): Array<Record<string, unknown>> {
   if (plan.size === 0) return history;
   let changed = false;
+  const replaced = new Set<string>();
   const projected = history.map((item) => {
     const callId = toolCallId(item);
     const cleared = callId ? plan.get(callId) : undefined;
-    if (!cleared || toolResultOutputText(item) === null) return item;
+    if (!cleared || replaced.has(callId!) || toolResultOutputText(item) === null) return item;
+    replaced.add(callId!);
     changed = true;
     const text = clearedToolOutputNote(cleared);
     const output = item.output;
@@ -182,7 +221,14 @@ export function clearEarlierTurnToolOutputs(
     if (Array.isArray(output)) return { ...item, output: [{ type: "input_text", text }] };
     const record = output as Record<string, unknown>;
     if (Array.isArray(record.content)) {
-      return { ...item, output: { ...record, content: [{ type: "text", text }] } };
+      // Other fields (such as structuredContent) repeat the output; leave them out too.
+      return {
+        ...item,
+        output: {
+          ...(typeof record.isError === "boolean" ? { isError: record.isError } : {}),
+          content: [{ type: "text", text }],
+        },
+      };
     }
     return { ...item, output: { type: "text", text } };
   });
@@ -206,4 +252,18 @@ export async function readEarlierTurnToolOutput(
   );
   const text = item ? toolResultOutputText(item) : null;
   return text === null ? null : Buffer.from(text, "utf8");
+}
+
+/**
+ * `tool_result_read`'s source: a stored large result, or else an earlier
+ * turn's output the model's copy left out (its note names the history row).
+ */
+export function readStoredOrEarlierTurnToolOutput(
+  readStored: (resultId: string) => Promise<Buffer | null>,
+  db: Database,
+  session: { workspaceId: string; sessionId: string },
+): (resultId: string) => Promise<Buffer | null> {
+  return async (resultId) =>
+    (await readStored(resultId)) ??
+    (await readEarlierTurnToolOutput(db, { ...session, resultId }));
 }
