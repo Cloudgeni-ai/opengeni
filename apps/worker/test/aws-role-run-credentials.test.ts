@@ -137,6 +137,8 @@ async function bind(
     settings?: ReturnType<typeof testSettings>;
     host?: Record<string, string>;
     hostExpiresInMs?: number;
+    hostHangs?: () => boolean;
+    providerRenewalWaitMs?: number;
     backend?: "local" | "none" | "selfhosted";
   } = {},
 ) {
@@ -150,6 +152,7 @@ async function bind(
           runCredentials: async (request) => {
             hostCalls += 1;
             if (hostFails) throw new Error("credential provider unavailable");
+            if (options.hostHangs?.()) await new Promise<never>(() => undefined);
             return {
               status: "ok",
               accountId: request.accountId,
@@ -168,6 +171,9 @@ async function bind(
     turn: { ...turn(), initiatingHumanSubjectId: "user:owner" },
     attemptId: crypto.randomUUID(),
     effectiveSandboxBackend: options.backend ?? "local",
+    ...(options.providerRenewalWaitMs
+      ? { providerRenewalWaitMs: options.providerRenewalWaitMs }
+      : {}),
   });
 }
 
@@ -400,6 +406,28 @@ describe("workspace AWS role run credentials", () => {
       hostFails = false;
       await configure();
     }
+  });
+
+  test("a hanging provider never holds back withdrawing the AWS keys", async () => {
+    await configure();
+    let hang = false;
+    const resolver = await bind({
+      host: { CLOUD_TOKEN: "host" },
+      hostExpiresInMs: 5 * 60_000,
+      hostHangs: () => hang,
+      providerRenewalWaitMs: 50,
+    });
+    await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    hang = true;
+    await configure({ enabled: false });
+    const callsBefore = hostCalls;
+    const withdrawn = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+    // Written without waiting for the provider, which is asked once.
+    expect(withdrawn!.environment).toEqual({ CLOUD_TOKEN: "host" });
+    expect(withdrawn!.renewAt!.getTime() - Date.now()).toBeLessThanOrEqual(5_000);
+    await resolver!.resolve({ purpose: "renewal", forceRefresh: true, scheduled: true });
+    expect(hostCalls).toBe(callsBefore + 1);
+    await configure();
   });
 
   test("expired provider material is withdrawn with the AWS keys, on the provider's backoff", async () => {

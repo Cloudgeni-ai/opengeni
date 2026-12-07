@@ -21,7 +21,15 @@ import {
   RUN_CREDENTIAL_MIN_REFRESH_MS,
   runCredentialRenewalExpiry,
 } from "./run-credential-renewal";
-import { workspaceCredentialProviderResolver } from "./workspace-credential-provider";
+import {
+  CredentialProviderError,
+  workspaceCredentialProviderResolver,
+} from "./workspace-credential-provider";
+
+// Next to an AWS role, a renewal waits at most this long for the provider, so
+// the AWS keys' renewal or withdrawal is written in time; a slower provider
+// answer is used by the next renewal.
+const PROVIDER_RENEWAL_WAIT_MS = 20_000;
 
 export type RunCredentialResolutionContext = {
   db: Database;
@@ -39,6 +47,8 @@ export type RunCredentialResolutionContext = {
   localMcpServerIds?: readonly string[];
   /** Exact execution selection, resolved once at the turn policy boundary. */
   effectiveTools: readonly ToolRef[];
+  /** Test seam: how long a renewal next to an AWS role waits for the provider. */
+  providerRenewalWaitMs?: number;
 };
 
 export type BoundRunCredentialResolver = {
@@ -205,18 +215,8 @@ export async function bindRunCredentialResolver(
   let providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
   // Set while the provider's last renewal failed.
   let providerFailure: string | null = null;
-  const renewProvided = async (
-    request: RunCredentialsRequest,
-    scheduled: boolean,
-  ): Promise<void> => {
-    if (
-      scheduled &&
-      request.purpose === "renewal" &&
-      provided &&
-      provided.dueAt - Date.now() > RUN_CREDENTIAL_MIN_REFRESH_MS
-    ) {
-      return;
-    }
+  let providerInFlight: Promise<void> | null = null;
+  const fetchProvided = async (request: RunCredentialsRequest): Promise<void> => {
     try {
       const material = await resolveProvided(request);
       const settledAt = Date.now();
@@ -233,7 +233,40 @@ export async function bindRunCredentialResolver(
       if (request.purpose === "provision") throw error;
       provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
       providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
-      providerFailure = error instanceof Error ? error.name : "unknown error";
+      providerFailure =
+        error instanceof CredentialProviderError
+          ? error.message.slice(0, 300)
+          : error instanceof Error
+            ? error.name
+            : "unknown error";
+    }
+  };
+  const renewProvided = async (
+    request: RunCredentialsRequest,
+    scheduled: boolean,
+  ): Promise<void> => {
+    if (request.purpose === "provision") return await fetchProvided(request);
+    if (scheduled && provided && provided.dueAt - Date.now() > RUN_CREDENTIAL_MIN_REFRESH_MS) {
+      return;
+    }
+    // One provider request at a time; its answer lands whenever it settles.
+    const operation = (providerInFlight ??= fetchProvided(request).finally(() => {
+      providerInFlight = null;
+    }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = await Promise.race([
+      operation.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(
+          () => resolve(false),
+          input.providerRenewalWaitMs ?? PROVIDER_RENEWAL_WAIT_MS,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (!waited) {
+      // Still pending: the next renewal comes on the provider's backoff.
+      provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
+      providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
     }
   };
   // Expired provider material is withdrawn, not served again.
