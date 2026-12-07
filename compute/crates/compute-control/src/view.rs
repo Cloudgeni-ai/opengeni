@@ -669,6 +669,18 @@ impl View {
         inner.fleet.fits_now(&demand, &exclude)
     }
 
+    /// Whether a live host could hold `demand`, reaching `reach`, at all,
+    /// however full it is now ([`compute_fleet::Fleet::could_hold`]):
+    /// what a host the group grows by, of the same shape, could too.
+    #[must_use]
+    pub fn could_hold(&self, demand: &Demand, reach: &[String]) -> bool {
+        let inner = self.read();
+        let Ok(reach) = inner.reach(reach) else {
+            return false;
+        };
+        inner.fleet.could_hold(&Demand { reach, ..*demand })
+    }
+
     /// The hosts placement passes over for `demand`: those not heard
     /// renewing within `silent_after`, and those that just refused it as
     /// full.

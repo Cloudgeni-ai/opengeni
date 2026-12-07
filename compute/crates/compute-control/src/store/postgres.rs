@@ -1144,6 +1144,10 @@ impl Store for PostgresStore {
         self.want_now(want).await
     }
 
+    async fn met(&self, id: Id) -> Result<()> {
+        self.met_now(id).await
+    }
+
     async fn unmet(&self, since_ms: u64) -> Result<compute_fleet::Unmet> {
         self.unmet_now(since_ms).await
     }

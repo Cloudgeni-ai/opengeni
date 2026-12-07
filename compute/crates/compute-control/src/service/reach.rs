@@ -177,6 +177,7 @@ impl<S: Store> Service<S> {
                 }
             };
             if answered.outcome() == Outcome::Done {
+                self.met(id).await;
                 return Ok(Reached { row, answered });
             }
             let asked = Asked {
@@ -201,7 +202,8 @@ impl<S: Store> Service<S> {
                         .adopt_or_wait(now, exclude.clone(), &mut waited_on)
                         .await?
                 {
-                    self.no_room(id, Some(row.ownership.epoch), &demand).await;
+                    self.no_room(id, Some(row.ownership.epoch), &demand, &reach)
+                        .await;
                     self.wait_for_room(&demand, &reach, &exclude, deadline)
                         .await;
                 }
@@ -263,8 +265,13 @@ impl<S: Store> Service<S> {
             return;
         }
         if !room {
-            self.no_room(row.id, Some(row.ownership.epoch), &demand)
-                .await;
+            self.no_room(
+                row.id,
+                Some(row.ownership.epoch),
+                &demand,
+                &row.spec.config.reach,
+            )
+            .await;
         }
         let full = Refused::Wake(row.id);
         self.wait_while(deadline, || self.view.refuses(host, &full))
@@ -334,7 +341,7 @@ impl<S: Store> Service<S> {
             HashSet::new()
         };
         if !self.adopt_or_wait(row, exclude, waited_on).await? {
-            self.no_room(id, Some(epoch), &demand).await;
+            self.no_room(id, Some(epoch), &demand, &reach).await;
             self.wait_for_room(&demand, &reach, &HashSet::new(), deadline)
                 .await;
         }

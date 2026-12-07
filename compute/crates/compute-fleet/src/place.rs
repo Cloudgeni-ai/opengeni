@@ -405,6 +405,18 @@ impl Fleet {
             .any(|&slot| self.fits(slot, demand, exclude, true))
     }
 
+    /// Whether a live host could hold `demand` at all, however full it is
+    /// now: none can a sandbox larger than every host, or reaching what
+    /// none offers.
+    #[must_use]
+    pub fn could_hold(&self, demand: &Demand) -> bool {
+        let none = HashSet::new();
+        self.live
+            .items
+            .iter()
+            .any(|&slot| self.fits(slot, demand, &none, false))
+    }
+
     /// Whether the host in `slot` is live, outside `exclude`, offers all
     /// `demand` reaches and could hold it at all; with `now`, whether it
     /// could take it at once by the view.

@@ -35,12 +35,24 @@ pub(super) struct Noted {
 
 impl<S: Store> Service<S> {
     /// Notes that sandbox `id`, under owner epoch `epoch` (`None` for a
-    /// create), found no room for `demand`, unless it was noted so of
-    /// late. A store that fails only costs the leader the note.
-    pub(super) async fn no_room(&self, id: Id, epoch: Option<OwnerEpoch>, demand: &Demand) {
+    /// create), found no room for `demand`, reaching `reach`, unless it
+    /// was noted so of late. A store that fails only costs the leader the
+    /// note. Notes nothing, and answers false, when no live host could
+    /// hold it at all, so neither could a host the group grows by: it is
+    /// refused, not waiting.
+    pub(super) async fn no_room(
+        &self,
+        id: Id,
+        epoch: Option<OwnerEpoch>,
+        demand: &Demand,
+        reach: &[String],
+    ) -> bool {
+        if !self.view.could_hold(demand, reach) {
+            return false;
+        }
         let again_after = self.settings.unmet_within / 3;
         if self.settings.unmet_within.is_zero() {
-            return;
+            return true;
         }
         let now = Instant::now();
         {
@@ -53,7 +65,7 @@ impl<S: Store> Service<S> {
                 *noted == epoch && now.duration_since(*at) < again_after
             };
             if wants.get(&id).is_some_and(recent) {
-                return;
+                return true;
             }
             if wants.len() >= NOTED_KEPT {
                 wants.retain(|_, (_, at)| now.duration_since(*at) < again_after);
@@ -72,6 +84,24 @@ impl<S: Store> Service<S> {
         };
         if let Err(error) = self.store.want(&want).await {
             tracing::warn!(%error, sandbox = %id, "noting a sandbox that found no room");
+        }
+        true
+    }
+
+    /// Forgets that sandbox `id` found no room, once a wake this replica
+    /// noted reached it, so that it stops counting at once rather than
+    /// when its note grows old. Reads and writes nothing for a sandbox
+    /// this replica did not note.
+    pub(super) async fn met(&self, id: Id) {
+        let noted = self
+            .unmet
+            .wants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id)
+            .is_some();
+        if noted && let Err(error) = self.store.met(id).await {
+            tracing::warn!(%error, sandbox = %id, "forgetting a sandbox that found no room");
         }
     }
 

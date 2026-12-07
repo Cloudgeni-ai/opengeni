@@ -2,6 +2,7 @@
 //! [`crate::store::Store::want`]), in the tables of schema version 13.
 
 use compute_fleet::Unmet;
+use compute_protocol::host::Id;
 
 use super::{PostgresStore, big, database, small};
 use crate::store::{Result, Want};
@@ -24,6 +25,18 @@ impl PostgresStore {
                     &big(want.cpu_millis)?,
                     &big(want.at_ms)?,
                 ],
+            )
+            .await
+            .map_err(database)?;
+        Ok(())
+    }
+
+    pub(super) async fn met_now(&self, id: Id) -> Result<()> {
+        self.client()
+            .await?
+            .execute(
+                "delete from compute_wants where id = $1",
+                &[&id.to_string()],
             )
             .await
             .map_err(database)?;

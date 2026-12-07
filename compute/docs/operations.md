@@ -542,14 +542,20 @@ to hosts that offer them; other pools' teams reach none.
   room, by sandbox, so the leader sees both replicas' alike. For
   `--scale-unmet-within-s` (30 s by default) after a sandbox was last
   noted, until it is placed, the leader adds its guaranteed memory and
-  processor time to the spare it keeps, each sandbox once. A burst far
-  larger than the spare so asks in one resize for the hosts it needs, up
-  to `--scale-max`, instead of a host per boot, and the group does not
-  shrink while anything waits. With nothing refused or waiting the group
-  is sized as before; 0 turns it off. A create with a `request_id` that
+  processor time to the spare it keeps, and the rooms for the largest
+  sandbox it fills to the rooms it keeps (so memory free on one host and
+  processor time on another do not count for it), each sandbox once. A
+  burst far larger than the spare so asks in one resize for the hosts it
+  needs, up to `--scale-max`, instead of a host per boot, and the group
+  does not shrink while anything waits. A wake that reaches its sandbox
+  stops counting at once. A sandbox no live host could hold at all (larger
+  than every host) is refused at once as before, and neither counts nor
+  waits. With nothing refused or waiting the group is sized as before; 0
+  turns it off. A create with a `request_id` that
   finds no room, while the group has hosts booting or fewer than
-  `--scale-max`, waits for room for up to `--scale-create-wait-s` (60 s
-  by default; 0 never waits) and is placed once a host comes, rather than
+  `--scale-max` (stalled members count), waits for room for up to
+  `--scale-create-wait-s` (60 s by default; 0 never waits) and is placed
+  once a host comes, rather than
   answering `no_capacity` at once. Wakes already wait (`--wake-within-s`),
   and a wake whose owner is full moves to a host that came meanwhile.
   Creates without a request id, and the E2B front door's, never wait:

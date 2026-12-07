@@ -532,8 +532,11 @@ impl<S: Store> Service<S> {
         loop {
             match self.create_once(row.clone(), &demand, request).await {
                 Err(Failure::NoCapacity) => {
-                    self.no_room(id, None, &demand).await;
-                    let waits = request.is_some()
+                    let placeable = self
+                        .no_room(id, None, &demand, &row.spec.config.reach)
+                        .await;
+                    let waits = placeable
+                        && request.is_some()
                         && Instant::now() < deadline
                         && self.room_coming().await
                         && self.store.sandbox(id).await?.is_none();

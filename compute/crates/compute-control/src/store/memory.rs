@@ -1091,6 +1091,11 @@ impl Store for MemoryStore {
         ready(Ok(()))
     }
 
+    fn met(&self, id: Id) -> impl Future<Output = Result<()>> + Send {
+        self.lock().wants.remove(&id);
+        ready(Ok(()))
+    }
+
     fn unmet(&self, since_ms: u64) -> impl Future<Output = Result<compute_fleet::Unmet>> + Send {
         ready(Ok(self.lock().unmet(since_ms)))
     }

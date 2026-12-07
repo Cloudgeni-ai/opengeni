@@ -3072,6 +3072,10 @@ async fn unmet_wants<S: Store>(store: S) {
         .await
         .unwrap();
     assert_eq!(unmet(base).await, counted(2, 3072));
+    // A wake reached on the owner it waited for, its row unchanged, stops
+    // counting once the replica that noted it says so.
+    store.met(placed.id).await.unwrap();
+    assert_eq!(unmet(base).await, counted(1, 1024));
     // Past the window, what was noted before it is forgotten for good.
     assert_eq!(unmet(base + 35).await, counted(1, 1024));
     assert_eq!(unmet(base).await, counted(1, 1024));

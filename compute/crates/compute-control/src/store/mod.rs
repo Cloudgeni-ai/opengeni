@@ -752,6 +752,10 @@ pub trait Store: Send + Sync + 'static {
     /// what was noted of it before, unless that was noted later.
     fn want(&self, want: &Want) -> impl Future<Output = Result<()>> + Send;
 
+    /// Forgets what was noted of sandbox `id` finding no room: it was
+    /// reached.
+    fn met(&self, id: Id) -> impl Future<Output = Result<()>> + Send;
+
     /// What of what was noted at `since_ms` or later still waits for
     /// room, each sandbox once: a create while it has no row, others while
     /// their row has no owner or keeps the owner epoch noted. Forgets what
