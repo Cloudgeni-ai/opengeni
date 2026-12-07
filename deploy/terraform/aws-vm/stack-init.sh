@@ -1,0 +1,268 @@
+# The Opengeni machine, as root from cloud-init (after the variables above).
+# Idempotent: run it again to finish an interrupted install.
+# Steps: tools, the hosts' authority and each host's first certificate,
+# k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
+set -euo pipefail
+# One run at a time: a second run waits for the first.
+exec 9>/run/opengeni-stack-init.lock
+flock 9
+export HOME=/root DEBIAN_FRONTEND=noninteractive
+install -d -m 700 /root/stack
+exec >>/var/log/opengeni-stack-init.log 2>&1
+log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
+mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
+mark start
+
+# Cloud hooks (AWS). A file /etc/opengeni/hooks.sh may replace them.
+secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
+secret_put() { aws secretsmanager put-secret-value --region "$REGION" --secret-id "$1" --secret-string "file://$2" >/dev/null; }
+cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/dev/null; }
+[ -f /etc/opengeni/hooks.sh ] && . /etc/opengeni/hooks.sh
+
+HELM_VERSION=v3.22.1
+HELM_SHA256=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+CADDY_VERSION=2.11.7
+CADDY_SHA256=727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b
+CC_IMAGE=ghcr.io/cloudgeni-ai/opengeni-compute-control:$CC_TAG
+ns=opengeni release=og full=og-opengeni
+app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
+ha=/root/stack/ha sec=/root/stack/secrets
+
+log tools
+apt-get update -qq
+apt-get install -y -qq docker.io jq curl openssl caddy >/dev/null
+systemctl enable --now docker
+cloud_tools
+if ! caddy version 2>/dev/null | grep -q "^v$CADDY_VERSION "; then
+  w=$(mktemp -d)
+  curl -fsSL -o "$w/caddy.tgz" "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_${CADDY_VERSION}_linux_amd64.tar.gz"
+  echo "$CADDY_SHA256  $w/caddy.tgz" | sha256sum -c --quiet -
+  tar -xzf "$w/caddy.tgz" -C "$w" caddy && install -m 0755 "$w/caddy" /usr/bin/caddy && rm -rf "$w"
+  apt-mark hold caddy >/dev/null
+fi
+if ! helm version --short 2>/dev/null | grep -q "^$HELM_VERSION"; then
+  w=$(mktemp -d)
+  curl -fsSL -o "$w/helm.tgz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+  echo "$HELM_SHA256  $w/helm.tgz" | sha256sum -c --quiet -
+  tar -xzf "$w/helm.tgz" -C "$w" && install -m 0755 "$w/linux-amd64/helm" /usr/local/bin/helm && rm -rf "$w"
+fi
+mark tools
+
+# The hosts' authority, made here so its key never leaves this machine, and
+# each host's first certificate, handed over in the host's own secret.
+log "hosts' authority"
+docker pull -q "$CC_IMAGE" >/dev/null
+install -d -m 700 "$ha"
+[ -s "$ha/a/ca.key" ] || docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" new-host-authority --out /w/a >/dev/null
+for pair in $HOST_SECRETS; do
+  name=${pair%%=*} secret=${pair#*=}
+  if secret_get "$secret" 2>/dev/null | jq -e .cert >/dev/null 2>&1; then continue; fi
+  log "first certificate for $name"
+  w=$(mktemp -d -p "$ha")
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/host.key" \
+    -subj "/CN=$name" -out "$w/host.csr" 2>/dev/null
+  docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" issue-host-certificate --name "$name" \
+    --csr "/w/$(basename "$w")/host.csr" --authority /w/a >"$w/host.pem"
+  jq -n --rawfile ca "$ha/a/ca.crt" --rawfile key "$w/host.key" --rawfile cert "$w/host.pem" \
+    '{ca: $ca, key: $key, cert: $cert}' >"$w/handoff.json"
+  secret_put "$secret" "$w/handoff.json"
+  rm -rf "$w"
+done
+mark certificates
+
+log k3s
+mkdir -p /root/stack/src
+if [ ! -s /root/stack/src/.ref ] || [ "$(cat /root/stack/src/.ref)" != "$OPENGENI_REF" ]; then
+  rm -rf /root/stack/src && mkdir -p /root/stack/src
+  curl -fsSL "https://codeload.github.com/Cloudgeni-ai/opengeni/tar.gz/$OPENGENI_REF" |
+    tar -xz -C /root/stack/src --strip-components=1 --wildcards \
+      '*/deploy/helm/opengeni/*' '*/deploy/stacks/k3s-source.lock' '*/scripts/operator/bootstrap-opensandbox-k3s.sh'
+  echo "$OPENGENI_REF" >/root/stack/src/.ref
+fi
+/usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null 2>&1 || bash /root/stack/src/scripts/operator/bootstrap-opensandbox-k3s.sh
+ln -sf /usr/local/bin/k3s /usr/local/bin/kubectl
+export KUBECONFIG=/root/.kube/config
+k() { kubectl -n "$ns" "$@"; }
+mark k3s
+
+log secrets
+install -d -m 700 "$sec"
+umask 077
+gen() { [ -s "$sec/$1" ] || openssl rand -hex 32 >"$sec/$1"; }
+for n in postgres app-db compute-db delegation stream relay enrollment nats-control nats-callout compute-opengeni-key compute-operator-key; do gen "$n"; done
+[ -s "$sec/environments-key" ] || openssl rand -base64 32 >"$sec/environments-key"
+[ -s "$sec/garage-key-id" ] || echo "GK$(openssl rand -hex 16)" >"$sec/garage-key-id"
+for n in garage-secret garage-rpc; do gen "$n"; done
+[ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
+if [ ! -s "$sec/nats-seed" ]; then
+  docker run --rm natsio/nats-box:0.20.0 nk -gen account -pubout >"$sec/nats-keys"
+  sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"
+  sed -n 2p "$sec/nats-keys" >"$sec/nats-public"
+  rm -f "$sec/nats-keys"
+fi
+svc=$full-compute-control.$ns.svc
+if [ ! -s "$sec/api.pem" ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -keyout "$sec/api-ca.key" \
+    -out "$sec/api-ca.pem" -subj "/CN=compute API authority" 2>/dev/null
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$sec/api.key" -out "$sec/api.csr" \
+    -subj "/CN=$svc" 2>/dev/null
+  printf 'subjectAltName=DNS:%s,DNS:%s.cluster.local\nextendedKeyUsage=serverAuth\n' "$svc" "$svc" >"$sec/api.ext"
+  openssl x509 -req -in "$sec/api.csr" -CA "$sec/api-ca.pem" -CAkey "$sec/api-ca.key" -CAcreateserial \
+    -days 3650 -extfile "$sec/api.ext" -out "$sec/api.pem" 2>/dev/null
+fi
+model_key=""
+[ -n "$MODEL_SECRET" ] && model_key=$(secret_get "$MODEL_SECRET")
+kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+pg=$full-postgres
+rm -rf "$sec/k8s"
+put() { mkdir -p "$sec/k8s/$1" && printf '%s' "$3" >"$sec/k8s/$1/$2"; }
+put opengeni-runtime OPENGENI_DELEGATION_SECRET "$(cat "$sec/delegation")"
+put opengeni-runtime OPENGENI_STREAM_TOKEN_SECRET "$(cat "$sec/stream")"
+put opengeni-runtime OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET "$(cat "$sec/relay")"
+put opengeni-runtime OPENGENI_ENROLLMENT_SIGNING_SECRET "$(cat "$sec/enrollment")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED "$(cat "$sec/nats-seed")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY "$(cat "$sec/nats-public")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD "$(cat "$sec/nats-control")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD "$(cat "$sec/nats-callout")"
+put opengeni-runtime OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY "$(cat "$sec/environments-key")"
+put opengeni-runtime OPENGENI_COMPUTE_API_KEY "$(cat "$sec/compute-opengeni-key")"
+put opengeni-runtime OPENGENI_DATABASE_URL "postgres://opengeni_app:$(cat "$sec/app-db")@$pg:5432/opengeni"
+[ -n "$model_key" ] && put opengeni-runtime OPENGENI_OPENAI_API_KEY "$model_key"
+put opengeni-migrations OPENGENI_MIGRATIONS_DATABASE_URL "postgres://opengeni:$(cat "$sec/postgres")@$pg:5432/opengeni"
+put opengeni-migrations OPENGENI_APP_DATABASE_PASSWORD "$(cat "$sec/app-db")"
+put opengeni-migrations OPENGENI_APP_DATABASE_USER opengeni_app
+put opengeni-migrations OPENGENI_MIGRATION_APPLICATION_DATABASE_ROLES opengeni_app
+put opengeni-garage GARAGE_ACCESS_KEY_ID "$(cat "$sec/garage-key-id")"
+# Garage's S3 region must match the chart's OPENGENI_OBJECT_STORAGE_REGION.
+garage_region=$(awk '/OPENGENI_OBJECT_STORAGE_REGION:/ {print $2; exit}' /root/stack/src/deploy/helm/opengeni/values.yaml)
+put opengeni-garage GARAGE_SECRET_ACCESS_KEY "$(cat "$sec/garage-secret")"
+put opengeni-garage GARAGE_RPC_SECRET "$(cat "$sec/garage-rpc")"
+put opengeni-garage garage.toml "$(cat <<TOML
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "$(cat "$sec/garage-rpc")"
+
+[s3_api]
+s3_region = "$garage_region"
+api_bind_addr = "[::]:3900"
+root_domain = ".s3.garage.localhost"
+
+[s3_web]
+bind_addr = "[::]:3902"
+root_domain = ".web.garage.localhost"
+index = "index.html"
+
+[admin]
+api_bind_addr = "127.0.0.1:3903"
+TOML
+)"
+put opengeni-postgres POSTGRES_PASSWORD "$(cat "$sec/postgres")"
+put compute-db COMPUTE_DATABASE_PASSWORD "$(cat "$sec/compute-db")"
+put compute-keys keys "$(printf 'opengeni %s\noperator %s' "$(cat "$sec/compute-opengeni-key")" "$(cat "$sec/compute-operator-key")")"
+put compute-link link.pem "$(cat "$sec/link.pem")"
+put compute-hosts-tls ca.crt "$(cat "$ha/a/ca.crt")"
+put compute-hosts-tls ca.key "$(cat "$ha/a/ca.key")"
+put compute-api-tls tls.crt "$(cat "$sec/api.pem")"
+put compute-api-tls tls.key "$(cat "$sec/api.key")"
+put compute-api-tls ca.crt "$(cat "$sec/api-ca.pem")"
+for d in "$sec"/k8s/*; do
+  k create secret generic "$(basename "$d")" --from-file="$d" --dry-run=client -o yaml | k apply -f - >/dev/null
+done
+mark secrets
+
+log "chart values"
+jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
+  --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
+  --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
+  --arg region "$REGION" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" '
+  def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
+  {
+    global: {imageRegistry: "ghcr.io/cloudgeni-ai"},
+    secret: {existingSecret: "opengeni-runtime"},
+    migrations: {image: img("opengeni-api"), secret: {existingSecret: "opengeni-migrations"}},
+    api: {image: img("opengeni-api")}, worker: {image: img("opengeni-worker")}, web: {image: img("opengeni-web")},
+    relay: {enabled: true, image: img("opengeni-relay")},
+    postgres: {enabled: true, auth: {existingSecret: "opengeni-postgres"}, args: ["-c", "max_connections=300"], runtime: {existingSecret: "opengeni-runtime"}},
+    temporal: {enabled: true, postgres: {existingSecret: "opengeni-postgres"}},
+    nats: {enabled: true, authCallout: {enabled: true}},
+    garage: {enabled: true, publicEndpoint: "https://\($files)", sandboxEndpoint: "https://\($files)"},
+    selfhosted: {enabled: true, relayUrl: "wss://\($relay)", natsUrl: "wss://\($nats)"},
+    config: ({
+      OPENGENI_SANDBOX_BACKEND: "compute",
+      OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
+      OPENGENI_SANDBOX_LAZY_PROVISION: "true",
+      OPENGENI_RIG_VERIFICATION_LEASE_OWNERSHIP_ENABLED: "false",
+      OPENGENI_SANDBOX_PREPARATION_PROFILES: "none",
+      OPENGENI_PUBLIC_BASE_URL: "https://\($app)", OPENGENI_WEB_BASE_URL: "https://\($app)", OPENGENI_WEB_ALLOWED_HOSTS: $app,
+      OPENGENI_COMPUTE_IMAGE: "opengeni", OPENGENI_COMPUTE_DESKTOP_IMAGE: "opengeni-desktop"
+    } + (if $mname != "" then {
+      OPENGENI_OPENAI_PROVIDER: "openai", OPENGENI_OPENAI_BASE_URL: $murl, OPENGENI_OPENAI_MODEL: $mname,
+      OPENGENI_OPENAI_ALLOWED_MODELS: $mname, OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED: "false"
+    } else {} end)),
+    computeControl: {
+      enabled: true,
+      image: {repository: "opengeni-compute-control", tag: $cctag, pullPolicy: "IfNotPresent"},
+      database: {existingSecret: "compute-db"}, keys: {existingSecret: "compute-keys"},
+      hostUrl: $hosturl, hostsTls: {secretName: "compute-hosts-tls"},
+      apiTls: {secretName: "compute-api-tls"}, link: {existingSecret: "compute-link"},
+      teamLinks: {opengeni: "wss://\($app)/v1/compute/agent-link"},
+      archive: $archive,
+      imageSources: {opengeni: $sandbox, "opengeni-desktop": $desktop},
+      hostsService: {type: "NodePort", nodePort: $port},
+      extraEnv: (if $region != "" then [{name: "AWS_REGION", value: $region}, {name: "AWS_DEFAULT_REGION", value: $region}] else [] end)
+    }
+  }' >/root/stack/values.json
+[ -s /etc/opengeni/values-extra.json ] &&
+  jq -s '.[0] * .[1]' /root/stack/values.json /etc/opengeni/values-extra.json >/root/stack/values.merged.json &&
+  mv /root/stack/values.merged.json /root/stack/values.json
+
+log "helm upgrade --install"
+chart=/root/stack/src/deploy/helm/opengeni
+profile=()
+[ -s "$chart/values.single-node.example.yaml" ] && profile=(-f "$chart/values.single-node.example.yaml")
+helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
+for d in $(k get deploy -o name); do k rollout status "$d" --timeout 15m; done
+mark chart
+
+log Caddy
+ip() { k get svc "$1" -o jsonpath='{.spec.clusterIP}'; }
+port() { k get svc "$1" -o jsonpath="{.spec.ports[?(@.name==\"$2\")].port}"; }
+cat >/etc/caddy/Caddyfile <<EOF
+$app {
+	@link path /v1/compute/agent-link /v1/compute/agent-link/*
+	@outside not remote_ip $ADMIN_CIDRS
+	@api path /v1/* /healthz /install.sh /agent/* /.well-known/*
+	route {
+		reverse_proxy @link $(ip "$full-api"):$(port "$full-api" http)
+		respond @outside 403
+		reverse_proxy @api $(ip "$full-api"):$(port "$full-api" http)
+		reverse_proxy $(ip "$full-web"):$(port "$full-web" http)
+	}
+}
+$relay {
+	reverse_proxy $(ip "$full-relay"):$(k get svc "$full-relay" -o jsonpath='{.spec.ports[0].port}')
+}
+$files {
+	reverse_proxy $(ip "$full-garage"):3900
+}
+$nats {
+	reverse_proxy $(ip "$full-nats"):$(port "$full-nats" websocket)
+}
+EOF
+systemctl enable caddy >/dev/null 2>&1 || true
+systemctl reload caddy || systemctl restart caddy
+for _ in $(seq 60); do curl -fsS "https://$app/healthz" >/dev/null 2>&1 && break; sleep 5; done
+cat >/root/stack/endpoints.env <<EOF
+APP=https://$app
+API=http://$(ip "$full-api"):$(port "$full-api" http)
+EOF
+if curl -fsS "https://$app/healthz" >/dev/null; then
+  mark ready
+  log "Opengeni is at https://$app"
+else
+  log "https://$app/healthz does not answer yet (certificate or DNS); see journalctl -u caddy"
+fi
