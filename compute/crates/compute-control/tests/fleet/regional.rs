@@ -335,6 +335,22 @@ async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
             .is_err(),
         "an unreadable zone may hold it"
     );
+
+    // A zone that cannot be read does not hide an instance another zone
+    // holds: the group goes on looking, and fences it where it is.
+    compute.put("hosts-b2", "r-b", "RUNNING");
+    assert_eq!(
+        group
+            .fence("hosts-b2", None, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Fenced::Reset
+    );
+    assert!(
+        compute.asked().contains(&"reset r-b hosts-b2".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
 }
 
 /// An instance no longer in the zone it was found in is looked for again,

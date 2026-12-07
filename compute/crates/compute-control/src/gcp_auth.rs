@@ -503,12 +503,24 @@ pub fn federated(path: &Path) -> anyhow::Result<Option<Arc<Tokens>>> {
 }
 
 /// [`federated`] for the file `GOOGLE_APPLICATION_CREDENTIALS` names, if
-/// it names one.
-pub fn federated_from_env() -> anyhow::Result<Option<Arc<Tokens>>> {
+/// it names one and something of `urls` is in Cloud Storage (`gs://`):
+/// the file is read only when Google Cloud is used, so one a service
+/// does not need (another cloud's archive) cannot stop it starting.
+pub fn federated_from_env(urls: &[&str]) -> anyhow::Result<Option<Arc<Tokens>>> {
+    if !urls.iter().any(|url| in_cloud_storage(url)) {
+        return Ok(None);
+    }
     match std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {
         Some(path) if !path.is_empty() => federated(Path::new(&path)),
         _ => Ok(None),
     }
+}
+
+/// Whether store `url` is in Cloud Storage, which alone takes Google
+/// Cloud's tokens.
+#[must_use]
+pub fn in_cloud_storage(url: &str) -> bool {
+    url.starts_with("gs://")
 }
 
 /// The archive store at `url`: a Cloud Storage one with `tokens` when they

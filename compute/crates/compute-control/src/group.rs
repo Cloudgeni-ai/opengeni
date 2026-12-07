@@ -330,13 +330,25 @@ impl GcpGroup {
 
     /// Looks for instance `name` in each of a regional group's zones: its
     /// zone and status where it is, `None` if none has it. An instance in
-    /// none is gone only if every zone said so: an error proves nothing.
+    /// none is gone only if every zone said so: an error proves nothing,
+    /// so one zone that cannot be read does not stop the others from
+    /// finding it, and fails the lookup only if none of them does.
     async fn find(&self, name: &str) -> anyhow::Result<Option<(String, String)>> {
+        let mut unread = None;
         for zone in self.zones().await? {
-            if let Some(status) = self.status_in(&zone, name).await? {
-                self.note_zone(name, Some(&zone));
-                return Ok(Some((zone, status)));
+            match self.status_in(&zone, name).await {
+                Ok(Some(status)) => {
+                    self.note_zone(name, Some(&zone));
+                    return Ok(Some((zone, status)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    unread.get_or_insert(error.context(format!("reading {name} in {zone}")));
+                }
             }
+        }
+        if let Some(error) = unread {
+            return Err(error);
         }
         self.note_zone(name, None);
         Ok(None)
