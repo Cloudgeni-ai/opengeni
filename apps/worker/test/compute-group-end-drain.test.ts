@@ -9,9 +9,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import postgres from "postgres";
 import type { Settings } from "@opengeni/config";
 import {
+  advanceWorkspaceGeneration,
   advanceWorkspaceGenerationForDirectRequest,
+  claimSessionWorkForAttempt,
   createDb,
   createSession,
+  initializeSessionStartAtomically,
   readLease,
   readUnseenSandboxStop,
   reapStaleLeaseHolders,
@@ -27,6 +30,7 @@ import {
   type TerminateBoxFn,
 } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
 
 const EPOCH = 7;
 const SETTINGS = testSettings({
@@ -191,6 +195,82 @@ async function deadApiRequest(fixture: Awaited<ReturnType<typeof drainingCompute
   return admission.id;
 }
 
+/** A turn's credential renewal write on the sandbox that the turn's finalizer
+ * could not settle (its outcome became unknown as the turn ended): the attempt
+ * closed `completed` without a quiescence receipt and released its holder,
+ * leaving the request open. Staging kept two compute sandboxes draining for
+ * good in this state. The lease is then back to how the fixture drained it. */
+async function completedTurnOpenRequest(fixture: Awaited<ReturnType<typeof drainingComputeLease>>) {
+  const [drained] = await admin<
+    {
+      group_end_requested_at: Date | null;
+      rotation_requested_at: Date | null;
+      rotation_reason: string | null;
+    }[]
+  >`
+    select group_end_requested_at, rotation_requested_at, rotation_reason
+    from sandbox_leases where id = ${fixture.leaseId}`;
+  await admin`update sandbox_leases set liveness = 'warm', refcount = 1, turn_holders = 1,
+      group_end_requested_at = null, rotation_requested_at = null, rotation_reason = null,
+      expires_at = now() + interval '10 minutes'
+    where id = ${fixture.leaseId}`;
+  const ids = { accountId: fixture.accountId, workspaceId: fixture.workspaceId };
+  await initializeSessionStartAtomically(db, {
+    ...ids,
+    sessionId: fixture.sessionId,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  const attemptId = crypto.randomUUID();
+  const claim = await claimSessionWorkForAttempt(db, ids.workspaceId, {
+    sessionId: fixture.sessionId,
+    workflowId: `session-${fixture.sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `completed-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claim.action !== "claimed") throw new Error(`fixture turn not claimed: ${claim.reason}`);
+  const holderId = sandboxLeaseHolderIdForAttempt(attemptId);
+  await admin`insert into sandbox_lease_holders
+      (account_id, lease_id, workspace_id, kind, holder_id, subject_id, last_heartbeat_at)
+    values (${fixture.accountId}, ${fixture.leaseId}, ${fixture.workspaceId}, 'turn',
+      ${holderId}, ${fixture.sessionId}, now())`;
+  const admission = await advanceWorkspaceGeneration(db, {
+    ...ids,
+    sessionId: fixture.sessionId,
+    turnId: claim.turn.id,
+    executionGeneration: claim.turn.executionGeneration,
+    attemptId,
+    holderId,
+    sandboxGroupId: fixture.sandboxGroupId,
+    expectedEpoch: EPOCH,
+    expectedInstanceId: fixture.instanceId,
+    operation: "gitCredentialRenewal",
+    routeKind: "home",
+    routeTargetId: null,
+    routeEpoch: 0,
+  });
+  // The turn completed; its finalizer released the holder without the
+  // writer-drain proof, so the request stayed open.
+  await admin`update session_turn_attempts set state = 'closed', outcome = 'completed',
+      closed_at = now(), quiesced_at = null
+    where id = ${attemptId}`;
+  await admin`update session_turns set status = 'completed', finished_at = now(),
+      active_attempt_id = null where id = ${claim.turn.id}`;
+  await admin`update sessions set status = 'idle', active_turn_id = null
+    where id = ${fixture.sessionId}`;
+  await admin`delete from sandbox_lease_holders
+    where lease_id = ${fixture.leaseId} and holder_id = ${holderId}`;
+  await admin`update sandbox_leases set liveness = 'draining', refcount = 0, turn_holders = 0,
+      group_end_requested_at = ${drained!.group_end_requested_at},
+      rotation_requested_at = ${drained!.rotation_requested_at},
+      rotation_reason = ${drained!.rotation_reason},
+      expires_at = now() - interval '1 second'
+    where id = ${fixture.leaseId}`;
+  return admission.id;
+}
+
 async function admissionSettled(id: string): Promise<boolean> {
   const [row] = await admin<{ settled: boolean }[]>`
     select settled_at is not null as settled
@@ -315,6 +395,21 @@ describe("compute group end", () => {
     });
     // Settled only by the cold commit, once the box was gone.
     expect(await admissionSettled(orphan)).toBe(true);
+  }, 60_000);
+
+  test("a request a completed turn left open does not keep the sandbox", async () => {
+    const fixture = await drainingComputeLease("group_end");
+    const open = await completedTurnOpenRequest(fixture);
+    // Before, the claim refused it as mutation_in_progress on every sweep and
+    // the sandbox stayed draining for good.
+    const drained = await drain(fixture);
+    expect(drained.dispositions).toEqual(["discard"]);
+    expect(drained.result.status).toBe("terminated");
+    expect(await readLease(db, fixture.workspaceId, fixture.sandboxGroupId)).toMatchObject({
+      liveness: "cold",
+      groupEndRequestedAt: null,
+    });
+    expect(await admissionSettled(open)).toBe(true);
   }, 60_000);
 
   test("a rotation still waits for a request a dead API process left open", async () => {

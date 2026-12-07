@@ -98,7 +98,6 @@ export function ConsoleMembersRoute() {
           invitation={invitation}
           view={view}
           canManageBilling={access.canManageBilling}
-          hideEndUsers
           consoleRoles={consoleRoles}
         />
       </ConsoleOrganizationProvider>

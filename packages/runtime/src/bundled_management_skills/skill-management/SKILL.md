@@ -6,9 +6,10 @@ description: Find, install, create, edit, and permanently remove Skills; underst
 # Managing Skills
 
 A Skill is a folder containing `SKILL.md` and supporting UTF-8 text files.
-Use Skills for reusable procedures and context-specific or personal behavioral
-preferences. Use workspace instructions for short always-on rules within their
-authorized scope. A request to remember how to behave belongs in one of those
+Use Skills for reusable procedures and context-specific behavioral
+preferences. Use instructions for short always-on rules: the workspace's, or
+the person's own personal instructions (`instruction_policy_save` with target
+"personal") for a lasting preference such as "write me shorter". A request to remember how to behave belongs in one of those
 destinations, not Knowledge, even when phrased as "the user prefers concise replies."
 Knowledge holds facts and outcomes for retrieval, not standing behavior.
 

@@ -231,6 +231,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           microphoneTracks.length > 0 &&
           microphoneTracks.every((track) => track.readyState !== "ended"),
         audibleOutputState: () => audio.audibleOutputState(),
+        outputPlaying: () => audio.isPlaying(),
         setOutputMuted: (muted) => audio.setMuted(muted),
         activateRemoteAudio: () => void audio.resume(),
         retryAudibleOutput: () => audio.resume(),

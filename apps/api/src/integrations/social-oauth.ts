@@ -1,5 +1,6 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { parseSocialOauthClientsJson, type Settings } from "@opengeni/config";
 import {
   OAuthStartResponse,
@@ -216,7 +217,7 @@ export async function startSocialOAuth(
   // misconfigured deployment fails here with 503 instead of after the user
   // has already consented at the provider.
   const key = requireEnvironmentEncryption(settings);
-  const state = createSignedState(requireIntegrationsStateSecret(settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(settings), {
     kind: "social_oauth",
     ...(context.connectAttemptId ? { connectAttemptId: context.connectAttemptId } : {}),
     // Signed record that a live principal was checked; the callback has no
@@ -227,6 +228,15 @@ export async function startSocialOAuth(
     scopes,
     ...(verifier && key ? { encryptedPkceVerifier: encryptEnvironmentValue(key, verifier) } : {}),
     returnPath,
+  });
+  // Only a short signed reference goes to the provider (oauth-state-reference.ts).
+  const state = await referenceOAuthState(deps.db, settings, {
+    flow: "social",
+    state: fullState,
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    subjectId: context.subjectId,
+    connectAttemptId: context.connectAttemptId,
   });
   const url = new URL(provider.authorizationEndpoint);
   url.searchParams.set("response_type", "code");
@@ -262,11 +272,14 @@ export async function completeSocialOAuthCallback(
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
   const { db, settings, observability } = deps;
   let state: SocialOAuthStatePayload | null = null;
+  // What `state` stands for; the provider itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readSocialOAuthState(input.state, settings);
+    fullState = await resolveOAuthStateReference(db, settings, input.state);
+    state = readSocialOAuthState(fullState, settings);
   } catch (error) {
     logSocialOAuthFailure(observability, "state_verify", state, error);
-    const failure = oauthStateFailureReturn(settings, input.state, {
+    const failure = oauthStateFailureReturn(settings, fullState, {
       providerError: input.error,
     });
     return {

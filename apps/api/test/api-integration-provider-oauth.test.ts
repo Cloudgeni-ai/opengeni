@@ -31,6 +31,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
+import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -322,12 +323,19 @@ async function legacyProviderOAuthState(
     ownership: payload.ownership,
   });
   const raw = new URL(started.authorizationUrl).searchParams.get("state")!;
-  const decoded = readSignedState(raw, STATE_SECRET) as Record<string, unknown>;
+  const decoded = readSignedState(await fullStateOf(raw), STATE_SECRET) as Record<string, unknown>;
   const { personalOwnerVerified: _dropped, ...withoutClaim } = decoded;
   return createSignedState(STATE_SECRET, {
     ...withoutClaim,
     ...(payload.personalOwnerVerified === true ? { personalOwnerVerified: true } : {}),
   });
+}
+
+/** The full signed state a sign-in's short `state` reference stands for. */
+async function fullStateOf(reference: string): Promise<string> {
+  const full = await resolveOAuthStateReference(client.db, settings, reference);
+  expect(full).not.toBe(reference);
+  return full!;
 }
 
 async function callback(
@@ -562,7 +570,10 @@ describe("API Integration provider OAuth", () => {
     }
     expect(fixture.tokenRequests).toHaveLength(0);
     const firstState = await begin();
-    const signed = readSignedState(firstState, STATE_SECRET) as Record<string, unknown>;
+    const signed = readSignedState(await fullStateOf(firstState), STATE_SECRET) as Record<
+      string,
+      unknown
+    >;
     expect(typeof signed.encryptedExternalContinuation).toBe("string");
     expect(JSON.stringify(signed)).not.toContain(reference.externalId);
     fixture.setBeforeTokenReply(async () => {
@@ -1131,6 +1142,210 @@ describe("API Integration provider OAuth", () => {
     expect(connections[0]!.subjectId).toBeNull();
   }, 60_000);
 
+  test("a full state from before references still completes during a rollout", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    fixture.microsoftPlans.push({
+      scopes: [...MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.scopes],
+      refreshToken: "microsoft-refresh-token",
+    });
+    // A full state from before references, as an in-flight sign-in still
+    // carries it during a rollout: it keeps working for its normal lifetime.
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const inFlight = await fullStateOf(
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    const landed = await callback(fixture, inFlight);
+    expect(new URL(landed.headers.get("location")!).searchParams.get("integration_oauth")).toBe(
+      "success",
+    );
+  }, 60_000);
+
+  test("a reference whose state is gone or expired is refused and still returns to its workspace", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const { id, kind } = readSignedState(state, STATE_SECRET) as { id: string; kind: string };
+    // The kind names the flow, so the callback both flows share routes it
+    // without reading the state back.
+    expect(kind).toBe("provider_oauth_reference");
+    await shared!.admin`
+      UPDATE integration_oauth_pending_states SET expires_at = now() - interval '1 second'
+      WHERE id = ${id}`;
+    // A state stored for one workspace never completes another's reference.
+    const other = await freshWorkspace();
+    const foreignId = crypto.randomUUID();
+    await shared!.admin`
+      INSERT INTO integration_oauth_pending_states
+        (id, account_id, workspace_id, state_encrypted, expires_at)
+      SELECT ${foreignId}, ${other.accountId}, ${other.workspaceId}, state_encrypted,
+        now() + interval '5 minutes'
+      FROM integration_oauth_pending_states WHERE id = ${id}`;
+    const foreign = createSignedState(STATE_SECRET, {
+      kind: "provider_oauth_reference",
+      id: foreignId,
+      accountId: other.accountId,
+      workspaceId: other.workspaceId,
+    });
+    for (const path of [
+      "/v1/integrations/provider-oauth/callback",
+      "/v1/integrations/oauth/callback",
+    ]) {
+      for (const [refusedState, home] of [
+        [state, workspace.workspaceId],
+        [foreign, other.workspaceId],
+      ] as const) {
+        // Refused as a sign-in failure that returns the browser, never an
+        // HTTP error, on the route the flow owns and the one it shares.
+        const refused = await callback(fixture, refusedState, "fixture-code", path);
+        expect(refused.status, path).toBe(302);
+        const location = new URL(refused.headers.get("location")!);
+        expect(location.searchParams.get("integration_oauth")).toBe("error");
+        expect(location.searchParams.get("reason")).toBe("state_invalid");
+        expect(location.pathname).toBe(`/workspaces/${home}/plugins`);
+      }
+    }
+    expect(fixture.tokenRequests).toHaveLength(0);
+  }, 60_000);
+
+  test("an external user's reconnect with a long scope list keeps the sign-in URL short", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const token = crypto.randomUUID();
+    await createOrganizationApiKey(client.db, {
+      accountId: workspace.accountId,
+      name: "External reconnect fixture",
+      prefix: "fixture",
+      keyHash: createHash("sha256").update(token).digest("hex"),
+      permissions: ["workspace:read", "connections:read", "connections:write", "members:manage"],
+    });
+    const app = testApp(fixture);
+    const serviceHeaders = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    // The longest identity an embedding product may send: its continuation
+    // rides with the sign-in.
+    const identity = { externalId: "e".repeat(1024), source: "s".repeat(200) };
+    const onboarding = await app.request(
+      `/v1/workspaces/${workspace.workspaceId}/external-members`,
+      {
+        method: "POST",
+        headers: serviceHeaders,
+        body: JSON.stringify({
+          identity,
+          permissions: ["workspace:read", "connections:read", "connections:write"],
+        }),
+      },
+    );
+    expect(onboarding.status).toBe(200);
+    const headers = {
+      ...serviceHeaders,
+      "x-opengeni-external-actor": encodeURIComponent(
+        JSON.stringify({ mode: "external", identity }),
+      ),
+    };
+    const returnUrl = "https://host.example/finish";
+    const begin = async (reconnectAccountId?: string) => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+            ownership: "workspace",
+            returnUrl,
+            idempotencyKey: crypto.randomUUID(),
+            ...(reconnectAccountId ? { reconnectAccountId } : {}),
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await response.json()) as { id: string; nextAction: { url: string } };
+    };
+    // The account already holds every permission Microsoft reports for it,
+    // which a reconnect asks for again.
+    const heldScopes = [
+      "User.Read",
+      "Mail.ReadWrite",
+      "Mail.Send",
+      "MailboxSettings.ReadWrite",
+      "Calendars.ReadWrite",
+      "Contacts.ReadWrite",
+      "People.Read",
+      "Files.ReadWrite.All",
+      "Sites.ReadWrite.All",
+      "User.ReadBasic.All",
+      "Tasks.ReadWrite",
+      "Notes.ReadWrite.All",
+      "Chat.ReadWrite",
+      "ChannelMessage.Send",
+      "Team.ReadBasic.All",
+      "Channel.ReadBasic.All",
+      "openid",
+      "profile",
+      "email",
+    ];
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token" });
+    const first = await begin();
+    expect(
+      (
+        await callback(fixture, new URL(first.nextAction.url).searchParams.get("state")!)
+      ).headers.get("location"),
+    ).toBe(returnUrl);
+    const [account] = await shared!.admin<{ id: string; version: number }[]>`
+      SELECT id, version FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token-2" });
+    const reconnect = await begin(account!.id);
+    const url = new URL(reconnect.nextAction.url);
+    expect(url.searchParams.get("scope")!.split(" ")).toEqual(
+      expect.arrayContaining(["offline_access", ...heldScopes]),
+    );
+    // Providers refuse a long sign-in URL; Microsoft rejects a long query
+    // string (AADSTS90015). The query stays well under 2 KB.
+    expect(url.search.length).toBeLessThan(2048);
+    expect(url.searchParams.get("state")!.length).toBeLessThanOrEqual(1024);
+    // The full state never leaves: no continuation, verifier or scopes in it.
+    const sent = readSignedState(url.searchParams.get("state")!, STATE_SECRET)!;
+    expect(Object.keys(sent).sort()).toEqual(
+      [
+        "accountId",
+        "connectAttemptId",
+        "iat",
+        "id",
+        "kind",
+        "nonce",
+        "subjectId",
+        "workspaceId",
+      ].sort(),
+    );
+    expect((await callback(fixture, url.searchParams.get("state")!)).headers.get("location")).toBe(
+      returnUrl,
+    );
+    const [reconnected] = await shared!.admin<{ id: string; version: number; status: string }[]>`
+      SELECT id, version, status FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+    expect(reconnected).toMatchObject({
+      id: account!.id,
+      version: account!.version + 1,
+      status: "active",
+    });
+    expect(fixture.tokenRequests).toHaveLength(2);
+  }, 60_000);
+
   test("a legacy in-flight state cannot land a personal owner through the callback", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
@@ -1662,6 +1877,111 @@ describe("API Integration provider OAuth", () => {
     function instances() {
       return listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId);
     }
+  }, 60_000);
+
+  test("signing in again to an account that already has the integration adds no second instance", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    // A setup that names no instance, as a connect started anywhere else than
+    // the card's reconnect does: the server names a fresh one per attempt.
+    const signIn = async () => {
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/capabilities",
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      expect(begun.status).toBe(200);
+      const attempt = await begun.json();
+      const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+      expect((await callback(fixture, state)).status).toBe(302);
+      return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    };
+    const first = await signIn();
+    expect(first).toMatchObject({ state: "complete", integrationInstalled: true });
+    // The same account again, from a second setup.
+    const second = await signIn();
+    expect(second).toMatchObject({ state: "complete", integrationInstalled: true });
+    expect(second.account.id).toBe(first.account.id);
+    const bound = (
+      await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter(
+      (instance) =>
+        instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+        instance.connectionRef?.connectionId === first.account.id,
+    );
+    // One account is one source of the service, named after the first setup.
+    expect(bound.map((instance) => instance.instanceKey)).toEqual([`account-${first.id}`]);
+
+    // The check for that existing source fails like any other install step:
+    // the sign-in is still saved and the setup finishes later.
+    const unreadable = await shared!.admin<{ id: string; spec: Record<string, unknown> }[]>`
+      SELECT revision.id, revision.spec FROM integration_spec_revisions revision
+      JOIN capability_facet_installations facet ON facet.facet_id = revision.api_facet_id
+      JOIN capability_plugin_installations plugin ON plugin.id = facet.plugin_installation_id
+      WHERE plugin.workspace_id = ${workspace.workspaceId} AND revision.status = 'active'`;
+    expect(unreadable.length).toBeGreaterThan(0);
+    const setRevisions = (spec: (original: Record<string, unknown>) => Record<string, unknown>) =>
+      shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        for (const revision of unreadable)
+          await sql`UPDATE integration_spec_revisions SET spec = ${sql.json(
+            spec(revision.spec) as never,
+          )}::jsonb WHERE id = ${revision.id}`;
+      });
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const third = await begun.json();
+    const state = new URL(third.nextAction.url).searchParams.get("state")!;
+    await setRevisions(({ title: _title, ...rest }) => rest);
+    try {
+      expect((await callback(fixture, state)).status).toBe(302);
+    } finally {
+      await setRevisions((original) => original);
+    }
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "connected_but_incomplete",
+      credentialsCommitted: true,
+      integrationInstalled: false,
+      account: { id: first.account.id },
+    });
+    const finished = await app.request(`${base}/finish`, { method: "POST", headers });
+    expect(finished.status).toBe(200);
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "complete",
+      integrationInstalled: true,
+    });
+    expect(
+      (await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId))
+        .filter(
+          (instance) =>
+            instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+            instance.connectionRef?.connectionId === first.account.id,
+        )
+        .map((instance) => instance.instanceKey),
+    ).toEqual([`account-${first.id}`]);
   }, 60_000);
 
   async function beginBuiltIn(

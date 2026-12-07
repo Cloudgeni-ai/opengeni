@@ -512,6 +512,7 @@ describe("worker activities integration", () => {
       cacheToolsList: false,
       requireApproval: false,
       headers: { Authorization: "Bearer run-secret" },
+      origin: "customer",
     });
   });
 
@@ -636,6 +637,7 @@ describe("worker activities integration", () => {
       requireApproval: false,
       connectionRef,
       headers: {},
+      origin: "customer",
     });
   });
 
@@ -1806,6 +1808,10 @@ describe("worker activities integration", () => {
       quotaScope: "daily",
       detail: `429 ${providerMessage}`,
       usage: ZERO_TURN_USAGE,
+      // The deployment pays for this model, and the failure stopped the chat,
+      // so it needs a person (docs/goals.md, "Failed automatic continuations").
+      failureOrigin: "platform",
+      recoveryHint: "user",
     });
     expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("failed");
     const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id, 10);

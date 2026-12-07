@@ -89,6 +89,8 @@ export type TurnControlState = {
   /** Set with turnMetricOutcome "recovering"; labels opengeni_turn_recoveries_total. */
   turnRecoveryCause?: TurnRecoveryCause;
   turnFailureOrigin?: import("@opengeni/observability").FailureOrigin;
+  /** See TurnFailureOriginControl.customerToolServerFailure. */
+  customerToolServerFailure?: boolean;
   activityError: unknown;
   acknowledgeQuiescence: boolean;
 };

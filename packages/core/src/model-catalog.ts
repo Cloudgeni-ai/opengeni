@@ -10,6 +10,7 @@ import {
   configuredGatewayOrganizationProductModelIds,
   configuredModels,
   isModelAvailableForNewSelection,
+  modelSpendsCredits,
   configuredModelNotes,
   configuredOpenRouterWorkspaceProductModelIds,
   configuredOpenRouterOrganizationProductModelIds,
@@ -1080,7 +1081,7 @@ export function resolveWorkspaceModelSelection(
       const verdict = evaluateWorkspaceModelPolicy(input.policy, {
         providerId: model.providerId,
         modelId: model.id,
-        chargesCredits: model.cost === "credits",
+        chargesCredits: modelSpendsCredits(catalogSettings, model),
       });
       const allowedByConnections = modelAllowedByConnections(
         input.connectionModelRestrictions ?? {},

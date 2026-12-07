@@ -41,6 +41,11 @@ import {
   chatToolSelectionIncludes,
 } from "./integration-definition-capabilities";
 import { capabilityAccountReadiness } from "./capability-account-readiness";
+import {
+  capabilityForSourceId,
+  sourceConnector,
+  type CapabilitySource,
+} from "./capability-source-ids";
 import { sessionChatUrl, withUserSetupCard, type UserSetupCardPost } from "./user-setup-card";
 import {
   prepareWorkspaceArtifactUpload,
@@ -126,6 +131,8 @@ import {
   FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY,
   TOOL_DISCOVERY_CARD_META_KEY,
   firstPartyMcpToolAliasTarget,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
 } from "@opengeni/contracts";
 import {
   SessionCreateConnectionSelectionUnavailableError,
@@ -201,6 +208,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -688,7 +696,6 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { registerCompanyProfileAgentAdminTools } from "./company-profile-agent-admin";
 import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -1821,23 +1828,6 @@ export function buildOpenGeniMcpServer(
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
     registerWorkClaimTools(server, deps, grant, sessionId, json);
-    const attempt = exactAgentAttemptClaims(grant)!;
-
-    registerCompanyProfileAgentAdminTools({
-      server,
-      db: deps.db,
-      attempt: {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        ...attempt,
-        agentSubjectId: grant.subjectId,
-      },
-      authorize: async () => {
-        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
-      },
-
-      json,
-    });
   }
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerWorkspaceArtifactTools(server, deps, grant, sessionId, json);
@@ -4471,10 +4461,15 @@ function registerGoalTools(
     },
     async () => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
-      await requireSession(deps.db, grant.workspaceId, sessionId);
+      const goalSession = await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
         throw new Error("this session has no goal; use goal_set first");
+      }
+      // A goal whose chat a failure stopped continues only when a message
+      // revives the chat, as the REST resume answers.
+      if (goalStoppedWithFailedChat(existing, goalSession.status)) {
+        throw new Error(GOAL_SESSION_FAILED_RATIONALE);
       }
       const { goal, events, workflowWakeRevision } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -6657,6 +6652,14 @@ function registerWorkspaceOrchestrationTools(
           grant,
           "first_party_mcp",
         );
+        // Mine is the person the agent's turn acts for. The worker signs every
+        // agent call under its own subject, which starts and prompts nothing;
+        // a turn that acts for no person keeps it, so its Mine stays empty.
+        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+        const mineSubjectId = attempt
+          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+              .initiatingHumanSubjectId ?? grant.subjectId)
+          : grant.subjectId;
         const startedAtMs = performance.now();
         const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
         const metricAuthorizationScope =
@@ -6707,6 +6710,7 @@ function registerWorkspaceOrchestrationTools(
             ...(claimLimit !== undefined ? { claimLimit } : {}),
             includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
+            ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
           const result =
@@ -8368,6 +8372,35 @@ function registerCapabilityDiscoveryTools(
   const authorize = async () => {
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
+  // A turn's notice, tool discovery's unavailableSources and tool receipts
+  // name a source by the id it runs under (a connector's server, an account
+  // route, an installed integration's instance), not by its capability id.
+  // The card tool takes either: the source's id finds the entry that sets it
+  // up. Read only when the id is no catalog entry.
+  const capabilitySource = async (
+    sourceId: string,
+    listed: readonly CapabilityCatalogItem[],
+  ): Promise<CapabilitySource | undefined> => {
+    const connector = await sourceConnector(sourceId, () =>
+      getSessionTurnMcpAccountBindings(
+        deps.db,
+        grant.workspaceId,
+        sessionId,
+        exactAgentCommandContext(grant, sessionId).callerTurnId,
+      ),
+    );
+    if (!connector) return undefined;
+    const source =
+      capabilityForSourceId(connector.serverId, listed, []) ??
+      capabilityForSourceId(
+        connector.serverId,
+        listed,
+        (await integrationDefinitionSetupContext(deps, grant, sessionId)).instances,
+      );
+    return source && connector.connectionId
+      ? { ...source, connectionId: connector.connectionId }
+      : source;
+  };
   // Agent-only setup entries next to the workspace catalog: GitHub, Connected
   // Machine and the reviewed integration definitions this workspace can connect.
   const recommendations = () =>
@@ -8455,11 +8488,14 @@ function registerCapabilityDiscoveryTools(
   // This is a readiness projection, never credential resolution or a new grant.
   // A built-in integration the organization's policy leaves out has no card:
   // its connection would be refused, so the agent says it is turned off.
+  // `namedInstance`: the runtime id of the one integration instance the agent
+  // named; a reviewed definition's setup then answers for that account alone.
   const projectSetups = async (
     items: CapabilityCatalogItem[],
+    namedInstance?: string,
   ): Promise<CapabilitySetupProjection[]> => {
     const [setups, policy, ownLogins] = await Promise.all([
-      projectSetupsAllowed(items),
+      projectSetupsAllowed(items, namedInstance),
       items.some(builtInIntegrationPolicyApplies)
         ? readOrganizationIntegrationPolicyForServing(deps.db, {
             accountId: grant.accountId,
@@ -8485,6 +8521,7 @@ function registerCapabilityDiscoveryTools(
   };
   const projectSetupsAllowed = async (
     items: CapabilityCatalogItem[],
+    namedInstance?: string,
   ): Promise<CapabilitySetupProjection[]> => {
     const availableServerIds = new Set<string>();
     const availableFirstPartyTools = new Set<string>();
@@ -8531,9 +8568,18 @@ function registerCapabilityDiscoveryTools(
     }
     // One read of the person's integration accounts and this chat's tool
     // selection for every definition item.
-    const integrationContext = items.some((item) => item.surfaceType === "integration_definition")
+    const allInstances = items.some((item) => item.surfaceType === "integration_definition")
       ? await integrationDefinitionSetupContext(deps, grant, sessionId)
       : null;
+    const integrationContext =
+      allInstances && namedInstance
+        ? {
+            ...allInstances,
+            instances: allInstances.instances.filter(
+              (instance) => instance.serverId === namedInstance,
+            ),
+          }
+        : allInstances;
     return await Promise.all(
       items.map((item) =>
         item.id === EXCEL_ADDIN_CAPABILITY_ID
@@ -8571,8 +8617,9 @@ function registerCapabilityDiscoveryTools(
   const setupProjections = async (
     items: CapabilityCatalogItem[],
     catalogItems?: readonly CapabilityCatalogItem[],
+    namedInstance?: string,
   ) => {
-    const setups = await projectSetups(items);
+    const setups = await projectSetups(items, namedInstance);
     const index = items.findIndex((item) => item.id === MICROSOFT_DYNAMICS_CAPABILITY_ID);
     if (index === -1 || setups[index]!.status === "unavailable") return setups;
     const fromEnvironments = microsoftDynamicsSetupFromEnvironments(
@@ -8765,9 +8812,16 @@ function registerCapabilityDiscoveryTools(
       // it even when another connection of the entry is ready.
       let anotherConnection = false;
       const listed = [...current.items, ...recommendations()];
+      // A source named by the id it runs under: its entry, and the account
+      // it names, which setup answers for instead of a sibling account.
+      let namedSource: CapabilitySource | undefined;
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
         (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+      if (!item) {
+        namedSource = await capabilitySource(capabilityId, listed);
+        item = namedSource?.item;
+      }
       if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
         throw new ToolArgumentError("Unknown or untrusted capability; search the catalog again.");
       }
@@ -8826,7 +8880,7 @@ function registerCapabilityDiscoveryTools(
         }
       }
       const [[projected], inventory] = await Promise.all([
-        setupProjections([item]),
+        setupProjections([item], undefined, namedSource?.instanceServerId),
         reconnectInventory([item]),
       ]);
       if (!projected) throw new Error("Capability setup projection is unavailable.");
@@ -8840,12 +8894,18 @@ function registerCapabilityDiscoveryTools(
       // account is ready for this turn.
       const candidates = capabilityReconnectCandidates(item, inventory);
       let reconnect: ConnectionNeedingReconnect | undefined;
+      // The account a named source runs as is the one to reconnect.
+      const namedReconnect = namedSource?.connectionId
+        ? candidates.find((candidate) => candidate.connectionId === namedSource!.connectionId)
+        : undefined;
       if (connectionId !== undefined) {
         reconnect = candidates.find((candidate) => candidate.connectionId === connectionId);
         if (!reconnect)
           throw new ToolArgumentError(
             `That connectionId is not an account of ${item.name} that stopped working. ${reconnectChoices(item, candidates)}`,
           );
+      } else if (namedReconnect) {
+        reconnect = namedReconnect;
       } else if (setup.status !== "ready") {
         const here = candidates.filter((candidate) => candidate.addedHere);
         if (here.length > 1)
@@ -9565,6 +9625,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,

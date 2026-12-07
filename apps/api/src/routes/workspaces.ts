@@ -13,7 +13,11 @@ import {
   resolveMemberExecutionDefault,
   MissingPermissionRefusal,
 } from "@opengeni/core";
-import { withDirectModelProviders, workspaceModelCompactionPolicy } from "@opengeni/config";
+import {
+  creditBillingActive,
+  withDirectModelProviders,
+  workspaceModelCompactionPolicy,
+} from "@opengeni/config";
 import {
   getWorkspaceSettings,
   listConnectionsMetadata,
@@ -2016,6 +2020,7 @@ async function workspaceModelPolicyResponse(
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
+    creditBilling: creditBillingActive(deps.settings),
   });
 }
 

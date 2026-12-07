@@ -846,6 +846,18 @@ workspaces per member with `sharedWorkspaceCount`; its refusal above 1000
 members remains and maps to `422 limit_exceeded`. No designed size refusal is a
 500.
 
+Product users are not members. Since migration 1716 the members list leaves
+out `external_user:` memberships (the end users an embedding product manages
+through the API), and its 1000-member bound leaves them out too. Owners and
+admins read them with `GET /v1/organizations/:organizationId/product-users`
+(`q`, `cursor`, `limit` up to 100): the same definer with the
+`opengeni.organization_administration_members` setting
+`{ "kind": "product_users", ... }` returns one page ordered by source and then
+name, the name and email the product sent, the product's id, workspace
+previews and a total. Revoked memberships are left out. Suspend, restore and
+remove go through the member `PATCH` with the product user's `id`. The
+membership row and the subject prefix are unchanged, so no backfill is needed.
+
 ### Pre-registration invitations and signup convergence (0314)
 
 Migration `0314_unregistered_organization_invitations.sql` lets an owner or
@@ -1044,6 +1056,15 @@ enabled private-session setting, event, and immutable evidence. Since 0611 the
 receipt is evidence only and Only me is on by default without it. The application role
 can execute only the public creation capability and has no direct DML on either
 receipt table or access to the owner-only activation helper.
+
+A local-access install (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the Helm chart's
+default) has one built-in person, subject `dev`, with an active organization
+membership and owner access to the Local workspace. That person owns Only me
+chats there like a signed-in person on a managed install: the session-tenancy
+gates accept the in-process local bootstrap (never a delegated bearer or an
+agent), and migration 1869 lets `open_private_session_create_capability` admit
+`dev` only in the `opengeni:local`/`default` organization, which only the local
+bootstrap creates. Every other check is unchanged.
 
 Beyond that switch, owners and admins choose the default audience for new chats
 and schedules and whether admins see Only me schedule summaries

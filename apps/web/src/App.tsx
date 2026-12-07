@@ -173,6 +173,7 @@ import {
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell, warmDesktopPages } from "@opengeni/react/app/lib/desktop";
+import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
 import type { AgentTriggerStart } from "./components/schedules/schedule-form-page";
@@ -1623,6 +1624,15 @@ const router = createRouter({
   ...routerErrorOptions(() => appRoutePattern()),
 });
 installDesktopShell((path) => router.history.push(path));
+// A link from an app (Site) to one of this app's pages opens in place, like
+// the app's own links. The phone app's views leave the page instead, so the
+// phone app opens it on its own screen.
+configureAppLinks({
+  open: (path) => {
+    if (window.location.pathname.startsWith("/native-view/")) window.location.assign(path);
+    else router.history.push(path);
+  },
+});
 // The screens the person moved through go with their next feedback report.
 router.history.subscribe(({ location }) => recordFeedbackNavigation(location.pathname));
 warmDesktopPages([
@@ -2224,7 +2234,7 @@ function NativeEditableArtifactView() {
   const params = nativeEditableArtifactViewRoute.useParams();
   return (
     <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
-      <LazyEditableArtifactRoute {...params} embedded />
+      <LazyEditableArtifactRoute {...params} embedded presentationDisplay="slides" />
     </div>
   );
 }

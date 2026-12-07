@@ -25,6 +25,7 @@ import {
   type ConnectorActionPolicyHooks,
   modelToolTextBudgetBytes,
   type ModelToolResultStore,
+  promptSandboxBackend,
   type RepositorySkillsIndex,
   type SandboxFileDownload,
   type TurnSandboxCommandSession,
@@ -167,6 +168,7 @@ export type BuildTurnAgentDeps = {
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   workspaceGovernance: GovernanceModelOk["workspaceGovernance"];
+  personalInstructions: GovernanceModelOk["personalInstructions"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
@@ -251,6 +253,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     workspaceAgentInstructions,
     workspaceAgentIdentity,
     workspaceGovernance,
+    personalInstructions,
     structuredWorkspacePolicyActive,
     workspaceMemory,
     rigVersion,
@@ -752,9 +755,16 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // say there are none); an earlier non-empty index is still replaced.
       omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
       governance: workspaceGovernance ?? null,
+      // The person's own instructions, in their own item after governance
+      // (which wins on conflict); another person starting a turn adds a short item.
+      personalInstructions,
       layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
         ...workspacePlacement,
+        homeSandboxBackend: runSettings.sandboxBackend,
         ...(session.agent ? { renderer: session.agent.renderer } : {}),
+        ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
+          ? { gitCredentialBindings: sandboxGitCredentialBindings }
+          : {}),
       }),
     },
   );
@@ -872,7 +882,13 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
   // Prompt text only: the repositories module names the person's login for
   // repositories mounted as them in a managed sandbox. Best effort and never
   // an authority; a failed read only drops the login from that turn's prompt.
-  const promptBackend = activeSandboxBackend ?? groupBoxBackend;
+  // It follows the kind of compute the system prompt describes, so a move to
+  // another machine neither adds nor drops it.
+  const promptBackend = promptSandboxBackend(
+    eventing.modelRunSettings,
+    activeSandboxBackend,
+    runSettings.sandboxBackend,
+  );
   const personalGitHubLogin =
     session.agent &&
     promptBackend !== "selfhosted" &&
@@ -927,6 +943,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // Approval policy must use the same accepted account identities as tool
       // preparation. Keep the separately resolved model/sandbox settings intact.
       return runtime.buildAgent({ ...eventing.modelRunSettings, mcpServers }, runtimeResources, {
+        // The session's durable backend: the route rewrites the settings'
+        // backend, and the system prompt must not follow it (promptSandboxBackend).
+        homeSandboxBackend: runSettings.sandboxBackend,
         ...(linkedToolAuthority
           ? {
               authorizeAttemptExecution: async () => {

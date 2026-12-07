@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { errorMessage } from "@opengeni/contracts/values";
 
-export type AgentKnowledgePromptKind = "company_profile" | "skill" | "workspace_instructions";
+export type AgentKnowledgePromptKind = "skill" | "workspace_instructions";
 
 export function promptCopy(
   kind: AgentKnowledgePromptKind,
@@ -16,18 +16,6 @@ export function promptCopy(
   openingMessage: (request: string) => string;
   instructions: string;
 } {
-  if (kind === "company_profile") {
-    return {
-      label: "Describe your organization",
-      placeholder:
-        "For example: Opengeni builds infrastructure for teams running dependable autonomous agents. We exist to make capable agents safe and practical to operate.",
-      button: "Create with Opengeni",
-      openingMessage: (request) =>
-        `Help me create or update our organization identity.\n\nWho we are and why we exist:\n${request}`,
-      instructions:
-        "Help the user create a concise organization identity containing only identity (who the organization is) and mission (why it exists). Ask only essential follow-up questions. Products, customers, goals, constraints, strategy, and changing facts belong in organization Knowledge and are retrieved when relevant. Show the complete identity and mission before applying it. Use company_profile_propose. If it returns activated, report the applied change without asking again. If it returns confirmation_required, pass its humanInput payload verbatim to request_human_input and only after the organization owner confirms Activate call company_profile_confirm. This explicit administration path follows the organization-level Agent-managed identity mode and is independent of workspace learning policy. Do not save identity or mission as ordinary Knowledge, workspace policy, or a Skill. If the company-profile tools are unavailable, say so briefly and leave the final proposal ready for an authorized governance client.",
-    };
-  }
   if (kind === "workspace_instructions") {
     return {
       label: "Tell Opengeni how agents should work",

@@ -128,6 +128,7 @@ test("active OAuth starts and Fiken token preparation deny before provider disco
       startPersonalGitHubOAuth(api, {
         workspaceId: scope.workspaceId,
         access: { grant: scope } as never,
+        browserBinding: { browserProof: "none" },
       }),
     () =>
       startApiIntegrationProviderOAuth(api, {

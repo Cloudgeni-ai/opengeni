@@ -33,6 +33,7 @@ import {
   refreshSidebarLayout,
   sidebarLayoutKey,
   sidebarHiddenEntries,
+  loadAppBadges,
   sidebarMenuSections,
   subscribeSidebarLayout,
 } from "@/sidebar-layout";
@@ -113,8 +114,16 @@ export function SessionsMenu(props: SessionsMenuProps) {
     () => sidebarHiddenEntries(sidebar).includes("automations"),
     [sidebar],
   );
+  // App badges are read whenever the menu opens or is pulled, like the lists.
+  const [appBadges, setAppBadges] = useState<Awaited<ReturnType<typeof loadAppBadges>>>(
+    () => new Map(),
+  );
   const loadSidebar = useCallback(async () => {
-    if (sidebarKey && workspaceId) await refreshSidebarLayout(client, sidebarKey, workspaceId);
+    if (!sidebarKey || !workspaceId) return;
+    await Promise.all([
+      refreshSidebarLayout(client, sidebarKey, workspaceId),
+      loadAppBadges(client, workspaceId).then(setAppBadges),
+    ]);
   }, [client, sidebarKey, workspaceId]);
 
   const load = useCallback(async () => {
@@ -286,6 +295,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
             sections={sidebarSections}
             workspaceId={workspaceId}
             client={client}
+            appBadges={appBadges}
             onOpenAgent={(row) => {
               if (account) openOnWeb(account.baseUrl, webPaths.agent(workspaceId, row.agentId));
             }}

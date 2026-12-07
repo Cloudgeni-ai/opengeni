@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   API_RUNTIME_EXTERNALS,
   API_RUNTIME_COMMAND_ENTRIES,
   API_RUNTIME_PACKAGE_SCRIPTS,
+  BAKED_AGENT_DIRECTORY,
   WORKER_RUNTIME_EXTERNALS,
   WORKER_UNLOADED_DEPENDENCIES,
   WORKER_UNLOADED_FILES,
   DATABASE_COMMAND_RUNNERS,
   finalizeCommandEntry,
+  separateBakedAgents,
 } from "./assemble-server-runtime";
 import { PACKAGE_ASSET_RUNTIME_EXTERNALS } from "./build-runtime-processes";
 
@@ -24,6 +26,80 @@ test("the API image keeps the model catalog upsert command the ops workflow runs
   expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).toContain(
     "scripts/upsert-model-catalog.ts",
   );
+});
+
+describe("separateBakedAgents", () => {
+  test("sets the agents and checksums apart with fixed metadata; signatures stay", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-agent-layer-"));
+    try {
+      const runtime = join(root, ".release/server-runtime/api");
+      const baked = join(runtime, BAKED_AGENT_DIRECTORY);
+      await mkdir(baked, { recursive: true });
+      const files: Record<string, string> = {
+        ".gitkeep": "",
+        ".gitignore": "*\n",
+        "opengeni-agent-x86_64-unknown-linux-musl": "x86 agent",
+        "opengeni-agent-x86_64-unknown-linux-musl.sha256": "aa  opengeni-agent-x86_64\n",
+        "opengeni-agent-x86_64-unknown-linux-musl.minisig": "signature",
+        "opengeni-agent-aarch64-unknown-linux-musl": "arm agent",
+        "opengeni-agent-aarch64-unknown-linux-musl.sha256": "bb  opengeni-agent-aarch64\n",
+      };
+      for (const [name, body] of Object.entries(files)) await writeFile(join(baked, name), body);
+      // A stale layer from an earlier assembly must not survive.
+      await mkdir(join(root, ".release/agent-bake"), { recursive: true });
+      await writeFile(join(root, ".release/agent-bake/stale"), "old");
+
+      const layer = await separateBakedAgents(root, runtime);
+
+      expect(layer).toBe(join(root, ".release/agent-bake"));
+      expect((await readdir(baked)).sort()).toEqual([
+        ".gitignore",
+        ".gitkeep",
+        "opengeni-agent-x86_64-unknown-linux-musl.minisig",
+      ]);
+      const moved = join(layer, BAKED_AGENT_DIRECTORY);
+      expect((await readdir(moved)).sort()).toEqual([
+        "opengeni-agent-aarch64-unknown-linux-musl",
+        "opengeni-agent-aarch64-unknown-linux-musl.sha256",
+        "opengeni-agent-x86_64-unknown-linux-musl",
+        "opengeni-agent-x86_64-unknown-linux-musl.sha256",
+      ]);
+      expect(await readFile(join(moved, "opengeni-agent-x86_64-unknown-linux-musl"), "utf8")).toBe(
+        "x86 agent",
+      );
+      for (const name of await readdir(moved)) {
+        const stat = await lstat(join(moved, name));
+        expect(stat.mode & 0o777, name).toBe(name.endsWith(".sha256") ? 0o644 : 0o755);
+        expect(stat.mtimeMs, name).toBe(0);
+      }
+      // Every directory the layer carries, from its root down, is fixed too.
+      let directory = moved;
+      for (;;) {
+        const stat = await lstat(directory);
+        expect(stat.mode & 0o777, directory).toBe(0o755);
+        expect(stat.mtimeMs, directory).toBe(0);
+        if (directory === layer) break;
+        directory = resolve(directory, "..");
+      }
+      expect(await readdir(layer)).toEqual(["apps"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an unbaked runtime yields an empty layer", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-agent-layer-"));
+    try {
+      const runtime = join(root, ".release/server-runtime/api");
+      await mkdir(join(runtime, BAKED_AGENT_DIRECTORY), { recursive: true });
+      await writeFile(join(runtime, BAKED_AGENT_DIRECTORY, ".gitkeep"), "");
+      const layer = await separateBakedAgents(root, runtime);
+      expect(await readdir(join(layer, BAKED_AGENT_DIRECTORY))).toEqual([]);
+      expect(await readdir(join(runtime, BAKED_AGENT_DIRECTORY))).toEqual([".gitkeep"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 test("every kept API root script resolves to a file the image bundles", async () => {

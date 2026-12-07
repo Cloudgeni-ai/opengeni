@@ -90,19 +90,34 @@ RUN chown -R 0:0 /out \
 # The account files are copied whole over the target base. They come from the
 # same Debian release (base-passwd is identical on every architecture), so the
 # target loses no user or group.
+# These files, with the bun home and the empty /app every server image works
+# in, are one byte-reproducible --link layer: the bun account's password-change
+# day is the base image's own (useradd reads SOURCE_DATE_EPOCH), and every time
+# stamp is the epoch. Layers built on top, like the system packages, then do
+# not inherit build-time state from them either (groupadd keeps /etc/group's
+# time stamp on its /etc/group- backup).
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-runtime-files
-RUN groupadd bun --gid 1000 \
+COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
+RUN SOURCE_DATE_EPOCH="$(( $(awk -F: '$1 == "root" { print $3 }' /etc/shadow) * 86400 ))" \
+  && export SOURCE_DATE_EPOCH \
+  && groupadd bun --gid 1000 \
   && useradd bun --uid 1000 --gid bun --shell /bin/sh --create-home \
   && install -d /out/etc /out/usr/local/bin /out/usr/local/bun-node-fallback-bin \
   && cp -p /etc/passwd /etc/group /etc/shadow /etc/gshadow /out/etc/ \
   && ln -s /usr/local/bin/bun /out/usr/local/bin/bunx \
-  && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node
-COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
+  && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node \
+  && install -d -m 0755 /out/home /out/app \
+  && cp -a /home/bun /out/home/bun \
+  && find /out -exec touch -h -d @0 {} +
+
+# The script that makes a system-package layer byte-reproducible, alone, so a
+# RUN that binds it keys its cache on this one file, not the docker/ directory.
+FROM scratch AS system-layer-normalizer
+COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 
 FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base
 COPY --link --from=bun-layer /out/ /
-COPY --from=server-runtime-files /out/ /
-COPY --from=server-runtime-files --chown=1000:1000 /home/bun /home/bun
+COPY --link --from=server-runtime-files /out/ /
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
   BUN_INSTALL_BIN=/usr/local/bin \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin
@@ -243,6 +258,8 @@ RUN OPENGENI_SHELL_TOOLS_CACHE=/tmp/shell-tools-cache bun scripts/fetch-shell-to
     --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl --out /tmp/shell-tools \
   && OPENGENI_SHELL_TOOLS_DIR=/tmp/shell-tools bun scripts/build-runtime-processes.ts worker \
   && bun scripts/assemble-server-runtime.ts worker
+USER root
+RUN sh docker/split-runtime-packages.sh /app/.release/server-runtime/worker /out/runtime-packages
 
 FROM server-runtime-base AS worker
 WORKDIR /app
@@ -254,6 +271,9 @@ ENV NODE_ENV=production
 # Control activities parse Documents with LibreOffice and native OCR data;
 # turn activities validate video with ffprobe (provided by ffmpeg). Desktop
 # recordings execute ffmpeg in the sandbox, not on this worker host.
+# tini runs as PID 1 and reaps orphaned descendants: LibreOffice (document
+# parsing, PDF export) leaves soffice.bin/gpg/gpgconf to the container's init,
+# and Bun as PID 1 never reaps processes it did not start.
 # Debian's ffmpeg links SDL and libGL, which pull in Mesa's GPU drivers: the
 # Gallium library, LLVM and Z3 (about 200 MB). Those are loaded only through
 # GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
@@ -267,13 +287,18 @@ ENV NODE_ENV=production
 # complete packages.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
 # system packages and the speaker models, so a cached build of a new release
-# reuses both layers. Uncached release builds re-run apt; there only the
-# byte-reproducible --link layers (Bun, the speaker models) keep their blob.
+# reuses both layers. A build that re-runs apt (an uncached release build, or
+# a cache miss) still gives the same layer bytes for the same package
+# versions: docker/normalize-system-layer.sh fixes the build-time state
+# (time stamps, logs, caches) the install leaves behind. The GPU driver
+# exclude is written in the same RUN, so it leaves no layer of its own.
 USER root
-RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
@@ -290,9 +315,11 @@ RUN apt-get update \
   && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
+  && /usr/bin/tini --version >/dev/null \
   && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
 ENV OPENAI_AGENTS_PYTHON=/usr/bin/python3 \
   TESSDATA_PREFIX=/opt/opengeni/tessdata
 COPY --link --from=speakers-build /out-models/ /
@@ -300,6 +327,7 @@ COPY --from=speakers-build --chown=root:root /out/bin/ /opt/opengeni/speakers/bi
 ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-speakers \
   OPENGENI_RECORDING_SPEAKER_MODELS_DIR=/opt/opengeni/speakers/models \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
+COPY --link --from=worker-build /out/runtime-packages/ /
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -319,6 +347,7 @@ RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dis
   for (const m of ['webpack', '@swc/core', 'swc-loader', 'terser', 'source-map-loader', 'memfs', 'unionfs']) { \
     let found = true; try { t.resolve(m); } catch { found = false; } \
     if (found) throw new Error('workflow compiler dependency shipped: ' + m); }"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build
@@ -359,6 +388,8 @@ RUN bun packages/artifact-tool/src/runtime-cli-entry.ts doctor --json
 FROM artifact-runtime-base AS api-build
 RUN bun scripts/build-runtime-processes.ts api \
   && bun scripts/assemble-server-runtime.ts api
+USER root
+RUN sh docker/split-runtime-packages.sh /app/.release/server-runtime/api /out/runtime-packages
 
 FROM server-runtime-base AS api
 WORKDIR /app
@@ -373,12 +404,14 @@ ENV NODE_ENV=production
 # As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
 # Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
 # and the same removal of the exclude file.
-# As in the worker image, OPENGENI_SERVER_VERSION is set after these packages
-# (reused by cached builds; uncached release builds reuse only --link layers).
+# As in the worker image, OPENGENI_SERVER_VERSION is set after these packages,
+# and the package layer is byte-reproducible.
 USER root
-RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
-RUN apt-get update \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
@@ -395,9 +428,16 @@ RUN apt-get update \
   && ffprobe -hide_banner -version >/dev/null \
   && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
+COPY --link --from=api-build /out/runtime-packages/ /
 COPY --from=api-build --chown=bun:bun /app/.release/server-runtime/api/ /app/
 COPY --from=api-build --chown=root:root /app/artifact-runtime/ /app/artifact-runtime/
+# The baked agents and their checksums, which the runtime assembly sets apart
+# with fixed modes and timestamps: a bake reused for unchanged agent inputs
+# (scripts/bake-agent.sh) ships as this same layer, which registries and nodes
+# already hold. Their signatures stay in the closure above.
+COPY --link --from=api-build --chown=1000:1000 /app/.release/agent-bake/ /app/
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 USER bun
@@ -409,10 +449,11 @@ RUN bun artifact-runtime-doctor.js doctor --json
 # Load the native image library on the shipped base (see the worker image).
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
-# "The agent ships inside the control-plane": the SIGNED per-SHA opengeni-agent
-# Linux musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by
-# the CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image via
-# the process bundle's assets/agent-install directory. The API serves /agent/* (see
+# "The agent ships inside the control-plane": the SIGNED opengeni-agent Linux
+# musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by the
+# CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image under
+# the process bundle's assets/agent-install directory (binaries and checksums in
+# their own layer, see scripts/assemble-server-runtime.ts). The API serves /agent/* (see
 # apps/api/src/routes/install.ts), so a fresh machine installs an agent that matches
 # THIS control plane exactly. The signing key never enters this build — signing is
 # done in the pre-build CI step. When nothing is baked (a plain `docker build`),
@@ -467,10 +508,13 @@ FROM server-runtime-base AS artifact-materializer
 WORKDIR /app
 ENV NODE_ENV=production
 USER root
-RUN apt-get update \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 COPY --from=artifact-materializer-build --chown=root:root /app/artifact-runtime/ ./artifact-runtime/

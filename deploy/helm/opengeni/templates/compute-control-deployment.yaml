@@ -164,6 +164,12 @@ spec:
             - --scale-host-memory-mib={{ int64 $cc.scaling.hostMemoryMib }}
             - --scale-min={{ int64 $cc.scaling.min }}
             - --scale-max={{ int64 $cc.scaling.max }}
+            {{- if not (kindIs "invalid" $cc.scaling.shrinkAfterSeconds) }}
+            {{- if not (regexMatch "^[0-9]+$" (toString $cc.scaling.shrinkAfterSeconds)) }}
+            {{- fail "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds (0 never shrinks the group)" }}
+            {{- end }}
+            - --scale-shrink-after-s={{ int64 $cc.scaling.shrinkAfterSeconds }}
+            {{- end }}
             {{- end }}
             {{- if $cc.e2b.enabled }}
             - --e2b-listen=0.0.0.0:{{ int64 $cc.e2b.port }}

@@ -167,20 +167,29 @@ describe("resolveAgentConfig", () => {
   test("workspace defaults and the deployment default", () => {
     const defaults = { capabilities: { from: "none" as const, goals: true }, identity: "Acme bot" };
     const fromWorkspace = resolve({ workspace: { defaults, humanInputEnabled: true } }).config!;
-    expect(fromWorkspace).toMatchObject({ source: "workspace_default", identity: "Acme bot" });
+    // The workspace identity is retired: a stored value is ignored.
+    expect(fromWorkspace).toMatchObject({ source: "workspace_default", identity: null });
     expect(fromWorkspace.capabilities.goals).toBe(true);
     expect(fromWorkspace.capabilities.knowledge).toBe(false);
     const deploymentDefault = resolve().config!;
     expect(deploymentDefault).toMatchObject({ source: "deployment_default", from: "all" });
     // Site-auth maintenance always stays legacy.
     expect(resolve({ creator: "site_auth_maintenance" }).config).toBeNull();
-    // Request capabilities override the workspace default entirely; identity falls back.
+    // Request capabilities override the workspace default entirely; the
+    // retired workspace identity never fills in.
     const request = resolve({
       workspace: { defaults, humanInputEnabled: true },
       request: { capabilities: "all" },
     }).config!;
     expect(request.capabilities.knowledge).toBe(true);
-    expect(request.identity).toBe("Acme bot");
+    expect(request.identity).toBeNull();
+    // An identity the request names still applies.
+    expect(
+      resolve({
+        workspace: { defaults, humanInputEnabled: true },
+        request: { identity: "Request bot" },
+      }).config!.identity,
+    ).toBe("Request bot");
   });
 
   test("legacy agentHumanInputEnabled=false maps to humanInput off unless toggled", () => {

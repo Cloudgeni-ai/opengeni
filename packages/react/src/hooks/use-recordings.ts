@@ -6,6 +6,7 @@ import type {
   RecordingLiveSegment,
   RecordingNote,
   RecordingNoteKind,
+  RecordingNotesSummary,
   RecordingPerson,
   RecordingVoiceprintConsent,
   RecordingSpeaker,
@@ -1194,6 +1195,8 @@ export function useRecordingModels(
 
 /** How often an open meeting checks for notes someone else, or an agent, saved. */
 const NOTES_POLL_MS = 15_000;
+/** While the summary chat writes the notes, they are checked this often, so they show soon after. */
+const NOTES_WRITING_POLL_MS = 4_000;
 
 export type UseRecordingNotesOptions = RecordingsClientOverride & {
   enabled?: boolean;
@@ -1206,6 +1209,11 @@ export type UseRecordingNotesResult = {
   notepad: RecordingNote | null;
   /** The written-up summary, decisions and action items. */
   notes: RecordingNote | null;
+  /**
+   * What writes the notes automatically, and its chat's progress. Null until
+   * loaded, and from a server that doesn't report it.
+   */
+  summary: RecordingNotesSummary | null;
   loading: boolean;
   error: Error | null;
   refresh: () => Promise<void>;
@@ -1230,15 +1238,22 @@ export function useRecordingNotes(
   );
   const load = useCallback(
     async () =>
-      recordingId ? (await client.listRecordingNotes(workspaceId, recordingId)).notes : [],
+      recordingId
+        ? await client.listRecordingNotes(workspaceId, recordingId)
+        : { notes: [] as RecordingNote[] },
     [client, workspaceId, recordingId],
   );
-  const pollIntervalMs = options.pollIntervalMs ?? NOTES_POLL_MS;
+  const [writing, setWriting] = useState(false);
+  const pollIntervalMs =
+    options.pollIntervalMs ?? (writing ? NOTES_WRITING_POLL_MS : NOTES_POLL_MS);
   const state = usePolledValue(load, {
     enabled: (options.enabled ?? true) && recordingId !== null,
     ...(pollIntervalMs > 0 ? { pollIntervalMs } : {}),
   });
-  const notes = state.data ?? [];
+  const notes = state.data?.notes ?? [];
+  const summary = state.data?.summary ?? null;
+  const nowWriting = summary?.chat?.state === "writing";
+  useEffect(() => setWriting(nowWriting), [nowWriting]);
   const notepad = notes.find((note) => note.kind === "notepad") ?? null;
   const written = notes.find((note) => note.kind === "notes") ?? null;
   const writtenRevision = written?.revision ?? 0;
@@ -1246,6 +1261,7 @@ export function useRecordingNotes(
   return {
     notepad,
     notes: written,
+    summary,
     loading: state.loading,
     error: state.error,
     refresh,

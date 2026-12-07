@@ -2,6 +2,8 @@ import { version as sdkVersion } from "../package.json";
 import type {
   AiProcessingConsentResponse,
   GrantAiProcessingConsentRequest,
+  AppearanceResponse,
+  UpdateAppearanceRequest,
   AccountDeletionPreview,
   StartAccountDeletionRequest,
   StartAccountDeletionResponse,
@@ -260,6 +262,7 @@ import type {
   AgentInstructionReviewListResponse,
 } from "./knowledge";
 import type {
+  AppBadgesResponse,
   DuplicateWorkspaceArtifactRequest,
   SiteOpenedResponse,
   SiteProjectResponse,
@@ -333,6 +336,7 @@ import type {
   SkillScope,
   SkillSummary,
   SkillWriteReceipt,
+  SaveOrganizationSkillRequest,
   SaveWorkspaceSkillRequest,
   RemoveWorkspaceSkillRequest,
   ApplyWorkspaceSkillRevisionRequest,
@@ -724,6 +728,7 @@ import type {
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersResponse,
   AcceptOrganizationInvitationRequest,
   AcceptOrganizationInvitationResponse,
   AcceptOrganizationRecoveryCustodyRequest,
@@ -944,6 +949,9 @@ import type {
   UpdateWorkspaceRequest,
   UpdateWorkspaceSettingsRequest,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructions,
   WorkspaceDefaultExecutionTarget,
   SetWorkspaceDefaultRigRequest,
   FileUploadData,
@@ -1630,6 +1638,15 @@ export class OpenGeniClient {
 
   withdrawAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
     return this.requestJson("DELETE", "/v1/me/ai-processing-consent");
+  }
+
+  /** The signed-in person's own appearance, the same on every device. */
+  getAppearance(): Promise<AppearanceResponse> {
+    return this.requestJson("GET", "/v1/me/appearance");
+  }
+
+  updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
+    return this.requestJson("PUT", "/v1/me/appearance", request);
   }
 
   constructor(options: OpenGeniClientOptions) {
@@ -2605,6 +2622,16 @@ export class OpenGeniClient {
     )
       throw unsupportedSessionPage("app access-filtered session lists");
     return response;
+  }
+
+  /**
+   * The signed-in person's app sidebar badges: each app with badge rules they
+   * can see, with its count, its changed-since-opened dot and their mute.
+   * Counts cover only records the person can read. Needs `artifacts:read`;
+   * servers without app badges answer 404.
+   */
+  async listAppBadges(workspaceId: string): Promise<AppBadgesResponse> {
+    return this.requestJson("GET", `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-badges`);
   }
 
   /**
@@ -7540,6 +7567,26 @@ export class OpenGeniClient {
     return await this.listOrganizationAdministrationMembers(organizationId);
   }
 
+  /**
+   * The end users an embedding product manages through the API (`asUser`),
+   * which the member list leaves out: one page by source and then name.
+   * Owners and admins only.
+   */
+  async listOrganizationProductUsers(
+    organizationId: string,
+    query: { q?: string; cursor?: string; limit?: number } = {},
+  ): Promise<ListOrganizationProductUsersResponse> {
+    const params = new URLSearchParams();
+    if (query.q?.trim()) params.set("q", query.q.trim());
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const search = params.toString();
+    return await this.requestJson<ListOrganizationProductUsersResponse>(
+      "GET",
+      `/v1/organizations/${organizationId}/product-users${search ? `?${search}` : ""}`,
+    );
+  }
+
   /** Who is in the organization, by name only; any member may read it. */
   async listOrganizationMemberNames(
     organizationId: string,
@@ -8189,7 +8236,11 @@ export class OpenGeniClient {
     );
   }
 
-  /** Read the current organization profile plus immutable revision and activation history. */
+  /**
+   * Read the current organization profile plus immutable revision and activation history.
+   *
+   * @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead.
+   */
   async listCompanyProfile(
     workspaceId: string,
     options: CompanyProfileListOptions = {},
@@ -8205,6 +8256,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async getCompanyProfileRevision(
     workspaceId: string,
     revisionId: string,
@@ -8215,6 +8267,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async getCompanyProfileAgentPolicy(workspaceId: string): Promise<CompanyProfileAgentPolicy> {
     return await this.requestJson<CompanyProfileAgentPolicy>(
       "GET",
@@ -8222,6 +8275,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async updateCompanyProfileAgentPolicy(
     workspaceId: string,
     request: UpdateCompanyProfileAgentPolicyRequest,
@@ -8233,6 +8287,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async updateCompanyProfile(
     workspaceId: string,
     request: UpdateCompanyProfileRequest,
@@ -8244,6 +8299,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async diffCompanyProfileRevisions(
     workspaceId: string,
     request: CompanyProfileDiffRequest,
@@ -8255,6 +8311,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async activateCompanyProfileRevision(
     workspaceId: string,
     revisionId: string,
@@ -8267,6 +8324,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async rollbackCompanyProfile(
     workspaceId: string,
     request: RollbackCompanyProfileRequest,
@@ -10233,6 +10291,55 @@ export class OpenGeniClient {
     );
   }
 
+  /** The caller's own personal instructions in the workspace. */
+  async getPersonalInstructions(workspaceId: string): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+    );
+  }
+
+  /** Saves the caller's personal instructions; 409 when they changed since `expectedVersion`. */
+  async savePersonalInstructions(
+    workspaceId: string,
+    request: { content: string; expectedVersion: number },
+  ): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+      request,
+    );
+  }
+
+  async listPersonalInstructionHistory(workspaceId: string): Promise<PersonalInstructionHistory> {
+    return await this.requestJson<PersonalInstructionHistory>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/history`,
+    );
+  }
+
+  async getPersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /** Undo an applied change while it is current, or apply or dismiss an agent suggestion. */
+  async decidePersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+    action: "undo" | "apply" | "dismiss",
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}/${action}`,
+    );
+  }
+
   async setWorkspaceDefaultRig(
     workspaceId: string,
     request: SetWorkspaceDefaultRigRequest,
@@ -12121,6 +12228,44 @@ export class OpenGeniClient {
     request: SaveWorkspaceSkillRequest,
   ): Promise<SkillWriteReceipt> {
     return this.requestJson("POST", `/v1/workspaces/${workspaceId}/skills/content/save`, request);
+  }
+
+  /** Save an organization Skill as a direct organization API key with account:admin. */
+  async saveOrganizationSkill(
+    workspaceId: string,
+    request: SaveOrganizationSkillRequest,
+  ): Promise<SkillWriteReceipt> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/organization-skills/save`,
+      request,
+    );
+  }
+
+  /** Permanently remove an organization Skill as a direct organization API key. */
+  async removeOrganizationSkill(
+    workspaceId: string,
+    skillId: string,
+    request: RemoveWorkspaceSkillRequest,
+  ): Promise<SkillWriteReceipt> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/organization-skills/${encodeURIComponent(skillId)}/remove`,
+      request,
+    );
+  }
+
+  /** Change reach after creation as a direct organization API key. */
+  async updateOrganizationSkillReach(
+    workspaceId: string,
+    skillId: string,
+    reach: OrganizationSkillReach,
+  ): Promise<{ reach: OrganizationSkillReach }> {
+    return this.requestJson(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/organization-skills/${encodeURIComponent(skillId)}/reach`,
+      reach,
+    );
   }
 
   /** Permanently remove a personal/workspace Skill and all its saved revisions. */

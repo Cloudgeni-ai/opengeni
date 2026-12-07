@@ -12,7 +12,13 @@ import {
   PanelsTopLeftIcon,
   PanelLeftIcon,
   PinIcon,
+  BellOffIcon,
+  BellIcon,
 } from "lucide-react";
+import { useAppBadge } from "../../lib/app-badges";
+import { toast } from "../../lib/toast";
+import { userErrorText } from "../../../ui/api-error";
+import { CountBadge, countBadgeLabel } from "./count-badge";
 import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
 import { RailTrailingMetadata } from "./session-row-content";
 import {
@@ -131,6 +137,14 @@ export function SiteSessionGroupHeading({
   // A Site without conversations is a plain row: nothing to disclose.
   const disclosable = count > 0 || expanded;
   const pinLabel = pinned ? "Unpin" : "Pin";
+  const badge = useAppBadge(workspaceId, origin.siteId, { active });
+  const badgeLabel = badge
+    ? badge.count > 0
+      ? `, ${countBadgeLabel(badge.count)} waiting`
+      : badge.dot
+        ? ", new changes"
+        : ""
+    : "";
   const row = (
     <div
       data-site-row={origin.siteId}
@@ -167,7 +181,7 @@ export function SiteSessionGroupHeading({
         activeOptions={{ exact: true, includeSearch: true }}
         aria-current={active ? "page" : undefined}
         // Without conversations there is no status to announce.
-        aria-label={`Open ${origin.title}. App${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
+        aria-label={`Open ${origin.title}${badgeLabel}. App${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
         // Drag onto a project to move the row there, like a chat row.
         draggable={canMove}
         onDragStart={(event) => {
@@ -199,6 +213,12 @@ export function SiteSessionGroupHeading({
         <RailTrailingMetadata
           summary={summary}
           relativeTime={relativeTime}
+          // In the row's reserved metadata slots, so the title keeps its width.
+          badge={
+            badge && (badge.count > 0 || badge.dot) ? (
+              <CountBadge count={badge.count} dot={badge.dot} className="ml-0" />
+            ) : undefined
+          }
           quickActionSlots={actions ? 2 : 0}
         />
       </Link>
@@ -348,7 +368,8 @@ function SiteRowMenuItems({
         <ArchiveIcon className="size-4" />
         Archive
       </Item>
-      {/* Last, as it shows once the address has loaded: nothing above moves. */}
+      {/* Last, as these show once loaded: nothing above moves. */}
+      <AppBadgeMuteItem item={Item} workspaceId={workspaceId} origin={origin} />
       <OpenPublishedSiteItem item={Item} workspaceId={workspaceId} siteId={origin.siteId} />
       {moveTargets.length > 0 ? (
         <>
@@ -373,5 +394,35 @@ function SiteRowMenuItems({
         </>
       ) : null}
     </>
+  );
+}
+
+/** Mute or unmute the app's sidebar badge for this person; only for an app with badge rules. */
+function AppBadgeMuteItem({
+  item: Item,
+  workspaceId,
+  origin,
+}: {
+  item: typeof DropdownMenuItem;
+  workspaceId: string;
+  origin: SessionSiteOrigin;
+}) {
+  const badge = useAppBadge(workspaceId, origin.siteId);
+  if (!badge) return null;
+  const muted = badge.muted;
+  return (
+    <Item
+      data-site-action="badge-mute"
+      onSelect={() =>
+        void badge.setMuted(!muted).catch((error: unknown) =>
+          toast.error(muted ? "Couldn't unmute the badge." : "Couldn't mute the badge.", {
+            description: userErrorText(error),
+          }),
+        )
+      }
+    >
+      {muted ? <BellIcon className="size-4" /> : <BellOffIcon className="size-4" />}
+      {muted ? "Unmute badge" : "Mute badge"}
+    </Item>
   );
 }

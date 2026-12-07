@@ -13,6 +13,7 @@
  *
  * Each agent instance is one turn's attempt; its clones share the counts.
  */
+import { registerAgentToolDecorator } from "./agent-tool-view";
 import { createHash } from "node:crypto";
 import type { Tool } from "@openai/agents";
 
@@ -211,6 +212,7 @@ export function installRepeatedToolCallGuard(
 ): void {
   if (agentGuards.has(agent)) return;
   agentGuards.set(agent, guard);
+  registerAgentToolDecorator(agent, (tool) => repeatGuardedTool(tool, guard));
   const getAllTools = agent.getAllTools.bind(agent);
   agent.getAllTools = async (runContext: unknown) =>
     (await getAllTools(runContext)).map((tool) => repeatGuardedTool(tool, guard));
@@ -222,17 +224,4 @@ export function installRepeatedToolCallGuard(
       return cloned;
     };
   }
-}
-
-/** Tools the runner binds by name outside `getAllTools` are guarded too. */
-export function repeatGuardedToolResolver<
-  R extends ((input: any) => Promise<Tool<any> | null | undefined>) | undefined,
->(agent: object, resolve: R): R {
-  const guard = agentGuards.get(agent);
-  if (!guard || !resolve) return resolve;
-  const wrapped = async (input: unknown) => {
-    const tool = await resolve(input);
-    return tool ? repeatGuardedTool(tool, guard) : tool;
-  };
-  return wrapped as R;
 }

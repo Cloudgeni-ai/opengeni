@@ -14,6 +14,7 @@ import {
 import {
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "../src/sandbox/selfhosted/control-replay";
 import { releaseSelfhostedOpOutput } from "../src/sandbox/selfhosted/op-stream";
@@ -140,7 +141,9 @@ describe("a no-wake request", () => {
     const { rpc, sent, woken } = transport(async () => Promise.reject(noResponders()));
     await rpc.request(subject, query, { timeoutMs: 200 });
     expect(sent[0]?.op).toBe("ping");
-    expect(sent.every((request) => request.headers === undefined)).toBe(true);
+    // It never asks not to wake; it asks to be told when its host is full.
+    expect(sent.every((request) => request.headers?.[NO_WAKE_HEADER] === undefined)).toBe(true);
+    expect(sent.every((request) => request.headers?.[ANSWER_IF_FULL_HEADER] === "1")).toBe(true);
     expect(woken).toEqual([subject]);
   });
 });

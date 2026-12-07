@@ -24,9 +24,14 @@ use futures::StreamExt as _;
 
 use super::{Asked, Failure, Service, host_failure, now_ms};
 use crate::store::{Forsaken, Gone, SandboxRow, Store};
+use crate::view::Refused;
 
 /// How long a host may take to hand a sandbox off: it archives it first.
 const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
+/// How long a failed move waits on undoing its adopt before it answers.
+/// The undo is best effort: an answer lost to this bound is an ordinary
+/// lost answer, which the sandbox's next wake or a drain settles.
+const UNDO_WAIT: Duration = Duration::from_secs(10);
 /// How long a host may take to restart a sandbox where it is: it ends its
 /// VM, cancelling any step under way, and forgets its memory image, with
 /// nothing to store first.
@@ -96,9 +101,9 @@ pub struct Drained {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaving {
     /// It stays for now: something holds it or it runs, a step is under
-    /// way, no copy of it can be trusted, or its host does not report it
-    /// under its owner's epoch (being created or taken up). A later pass
-    /// looks again; nothing forces it.
+    /// way, no copy of it can be trusted, or its host reports it under
+    /// another epoch (being taken up). A later pass looks again; nothing
+    /// forces it.
     Stays,
     /// Idle with its memory on the host: it is put to sleep with its
     /// programs and archived, which an explicit sleep does whatever its
@@ -106,10 +111,17 @@ pub enum Leaving {
     Sleeps,
     /// Everything it keeps is in the store: it is handed off.
     Goes,
+    /// Its host reports nothing of it under any epoch: being created, or
+    /// given to it by an adopt that never landed. Asked to hand it off, the
+    /// host answers that it holds nothing, which clears its owner once no
+    /// create or adopt under its epoch can still land, and leaves it as it
+    /// is until then.
+    NotHeld,
 }
 
 /// What a drain that keeps programs does next with a sandbox its host
-/// reports as `status` (`None`: not reported under its owner's epoch).
+/// reports as `status` (`None`: not reported under its owner's epoch;
+/// [`Leaving::NotHeld`] is for one not reported at all).
 #[must_use]
 pub fn leaving(status: Option<&SandboxStatus>) -> Leaving {
     let Some(status) = status else {
@@ -224,20 +236,63 @@ impl<S: Store> Service<S> {
                 known.target.name
             )));
         }
-        let to = named.map(|known| known.target.host);
+        let to = named.as_ref().map(|known| known.target.host);
         if let Some(host) = row.ownership.owner {
             if to == Some(host) {
                 return Ok(row);
+            }
+            // A named host that just refused one like it as full, and has
+            // reported nothing new since, refuses it too: it stays where it
+            // is rather than be handed off for nothing. Asked as the adopt
+            // there would be, in that host's class.
+            if let Some(known) = &named
+                && self.view.refuses(
+                    known.target.host,
+                    &Refused::Place(self.placing(&SandboxRow {
+                        class: Some(known.target.class.clone()),
+                        ..row.clone()
+                    })),
+                )
+            {
+                return Err(Failure::NoCapacity);
             }
             self.hand_off(&row, host, awake).await?;
         }
         if let Some(to) = to {
             let row = self.get(team, id).await?;
-            if row.ownership.owner.is_none() {
-                self.adopt(row, Some(to), HashSet::new()).await?;
+            if row.ownership.owner.is_none()
+                && let Err(failed) = self.adopt(row, Some(to), HashSet::new()).await
+            {
+                self.undo_failed_adopt(team, id, to).await;
+                return Err(failed);
             }
         }
         self.get(team, id).await
+    }
+
+    /// After a move's adopt on `to` failed without saying the host holds
+    /// nothing of it (a refusal clears the owner as it is answered), asks
+    /// that host, while the row still names it, to hand the sandbox off
+    /// again: one it never took answers that it holds nothing, which
+    /// clears the owner, and one it took after all is handed off with what
+    /// it ran, so the move leaves no owner that may not hold it. Best
+    /// effort, and bounded by [`UNDO_WAIT`] so the move's error answers
+    /// promptly: otherwise its next wake, or a drain, settles it.
+    async fn undo_failed_adopt(&self, team: &str, id: Id, to: HostId) {
+        let undo = async {
+            let Ok(row) = self.get(team, id).await else {
+                return;
+            };
+            if row.ownership.owner != Some(to) {
+                return;
+            }
+            if let Err(error) = self.hand_off(&row, to, false).await {
+                tracing::info!(%error, sandbox = %id, "a failed move's target still owns it");
+            }
+        };
+        if tokio::time::timeout(UNDO_WAIT, undo).await.is_err() {
+            tracing::info!(sandbox = %id, "a failed move's undo is left to its next wake");
+        }
     }
 
     /// Gives a team's sandbox a new shape, keeping its files: its owner
@@ -492,11 +547,13 @@ impl<S: Store> Service<S> {
         let total = rows.len();
         let outcomes: Vec<Result<bool, Failure>> = futures::stream::iter(rows)
             .map(|row| {
-                let status = reported
-                    .get(&row.id)
-                    .copied()
-                    .filter(|status| status.owner_epoch == row.ownership.epoch.0);
-                let next = leaving(status);
+                let held = reported.get(&row.id).copied();
+                let status = held.filter(|status| status.owner_epoch == row.ownership.epoch.0);
+                let next = if held.is_none() {
+                    Leaving::NotHeld
+                } else {
+                    leaving(status)
+                };
                 let generation = status.map(|status| status.generation);
                 async move {
                     match next {
@@ -509,7 +566,7 @@ impl<S: Store> Service<S> {
                         // the sandbox as it is then: one that woke and
                         // paused again since the status was read keeps
                         // what it ran meanwhile.
-                        Leaving::Goes => self
+                        Leaving::Goes | Leaving::NotHeld => self
                             .hand_off_keeping(&row, host, false, true)
                             .await
                             .map(|()| true),
@@ -598,6 +655,18 @@ impl<S: Store> Service<S> {
         Ok(self
             .store
             .set_state(known.target.host, HostState::Draining, HostState::Live)
+            .await?)
+    }
+
+    /// Takes the host named `name`, which the leader drained to remove it,
+    /// back into placement because its sandboxes did not leave in time,
+    /// noting when ([`crate::store::Store::take_back_slow`]) so that a
+    /// leader after this one does not drain it again at once.
+    pub async fn take_back_slow(&self, name: &str) -> Result<bool, Failure> {
+        let known = self.view.named(name).ok_or(Failure::NotFound)?;
+        Ok(self
+            .store
+            .take_back_slow(known.target.host, now_ms())
             .await?)
     }
 }

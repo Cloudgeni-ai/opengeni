@@ -134,6 +134,10 @@ import {
   type SpeakerModelsProvisioner,
   startSpeakerModelsProvisioner,
 } from "./speaker-models/provision";
+import {
+  startEditableArtifactPdfConverter,
+  type EditableArtifactPdfConverterHandle,
+} from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -911,6 +915,7 @@ export async function createOpenGeniWorkerService(
   let httpServer: ReturnType<typeof startWorkerHttpServer> | undefined;
   let memoryPressureGuard: TurnWorkerMemoryPressureGuard | undefined;
   let speakerModels: SpeakerModelsProvisioner | null = null;
+  let pdfConverter: EditableArtifactPdfConverterHandle | null = null;
 
   try {
     const resolvedCatalog = await retryStartupDependency(
@@ -1024,6 +1029,9 @@ export async function createOpenGeniWorkerService(
         settings,
         observability,
       });
+      // PDF export: converts the materializer's DOCX/PPTX with this image's
+      // LibreOffice. Off unless the deployment offers PDF export.
+      pdfConverter = startEditableArtifactPdfConverter({ settings, observability });
       sessionRecoveryMonitor = startSessionRecoveryMonitor({
         observability,
         read: async () => await summarizeSessionRecoveryBacklog(options.activityDependencies.db),
@@ -1090,6 +1098,7 @@ export async function createOpenGeniWorkerService(
     }
   } catch (error) {
     await speakerModels?.close();
+    await pdfConverter?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1144,6 +1153,7 @@ export async function createOpenGeniWorkerService(
       memoryPressureGuard?.close();
       // Let an interrupted download remove its staging directory first.
       await speakerModels?.close();
+      await pdfConverter?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );

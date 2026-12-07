@@ -409,7 +409,7 @@ describe("accepted-turn Company Brain context selection", () => {
     expect(schema).toBeString();
     for (const routine of routines) {
       expect(routine.securityDefiner).toBe(true);
-      expect(routine.settings).toEqual([`search_path=${schema}, pg_catalog`]);
+      expect(routine.settings).toEqual([`search_path=${schema}, pg_catalog, pg_temp`]);
     }
   });
 

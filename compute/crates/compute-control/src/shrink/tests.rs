@@ -23,9 +23,12 @@ enum Is {
     Ours(u64),
     /// Drained by someone else.
     Theirs,
+    /// Live, taken back by a leader as too slow to drain, at this time by
+    /// the service's clock.
+    TakenBack(u64),
 }
 
-use Is::{Live, Ours, Theirs};
+use Is::{Live, Ours, TakenBack, Theirs};
 
 fn member(name: &str) -> Member {
     Member {
@@ -38,14 +41,18 @@ fn member(name: &str) -> Member {
 
 fn host(free_gib: u64, is: Is) -> GroupHost {
     GroupHost {
-        draining: !matches!(is, Live),
+        draining: !matches!(is, Live | TakenBack(_)),
         memory_mib: 30 * GIB,
         free_memory_mib: free_gib * GIB,
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
         leader_drained_ms: match is {
             Ours(at_ms) => Some(at_ms),
-            Live | Theirs => None,
+            Live | Theirs | TakenBack(_) => None,
+        },
+        taken_back_ms: match is {
+            TakenBack(at_ms) => Some(at_ms),
+            Live | Ours(_) | Theirs => None,
         },
         keeps_memory: true,
         cpu_millis: 7500,
@@ -435,6 +442,7 @@ fn a_drain_is_taken_back_when_the_group_would_grow_or_takes_too_long() {
         ),
         Step::TakeBack("h-b".into())
     );
+    assert!(!shrinker.slow("h-b"), "taken back to grow: nothing to note");
     assert_eq!(shrinker.outgoing(), Some("h-b"), "until it holds");
     shrinker.taken_back("h-b", Err("the store is away".into()));
     assert_eq!(
@@ -462,8 +470,70 @@ fn a_drain_is_taken_back_when_the_group_would_grow_or_takes_too_long() {
         ),
         Step::TakeBack("h-b".into())
     );
+    assert!(shrinker.slow("h-b"), "noted in the store as too slow");
     shrinker.taken_back("h-b", Ok(()));
     assert_eq!(shrinker.seen(start).taken_back, [0, 1]);
+}
+
+/// A host a leader took back as too slow to drain is left be for a drain
+/// window by the leaders after it too: the store notes when it was taken
+/// back. A new leader used to forget, and drained such a host again half
+/// an hour after the service restarted (staging, 5 Dec 2026).
+#[test]
+fn a_new_leader_leaves_a_host_taken_back_as_too_slow_be() {
+    let start = Instant::now();
+    let at = |shrinker: &mut Shrinker, after: u64, group: &Group| {
+        shrinker.plan(
+            &RULES,
+            &look(
+                start + secs(after),
+                NOW_MS + after * 1000,
+                ScaleDecision::Shrink,
+                group,
+            ),
+        )
+    };
+    // Taken back an hour ago: five hours of its window are left.
+    let held = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, TakenBack(NOW_MS - 3600 * 1000)),
+        ("h-c", 20, Live),
+    ]);
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    assert_eq!(shrinker.seen(start).skipped, 1);
+    assert_eq!(
+        at(&mut shrinker, 1800, &held),
+        Step::Drain("h-c".into()),
+        "the roomiest host it may drain"
+    );
+
+    // Once the window is over, it may go: the period has long passed.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    let after = 5 * 3600;
+    assert_eq!(
+        at(&mut shrinker, after - 1, &held),
+        Step::Drain("h-c".into())
+    );
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    assert_eq!(at(&mut shrinker, after, &held), Step::Drain("h-b".into()));
+    assert_eq!(shrinker.seen(start + secs(after)).skipped, 0);
+
+    // Taken back longer ago than a window: never held.
+    let long_ago = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, TakenBack(NOW_MS - 6 * 3600 * 1000)),
+        ("h-c", 20, Live),
+    ]);
+    let mut shrinker = Shrinker::default();
+    at(&mut shrinker, 0, &long_ago);
+    assert_eq!(shrinker.seen(start).skipped, 0);
+    assert_eq!(
+        at(&mut shrinker, 1800, &long_ago),
+        Step::Drain("h-b".into())
+    );
 }
 
 /// A host taken back because its sandboxes would not leave in time is not

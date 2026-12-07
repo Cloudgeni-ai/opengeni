@@ -91,9 +91,9 @@ export function McpElicitationRequest({
       aria-busy={submitting !== null}
       data-og-mcp-elicitation=""
       footer={
-        // The same actions row as every approval card: stacked full width on a
-        // narrow card with the answer on top, one line at the end otherwise.
-        <DecisionActions lead={details}>
+        // The same actions row as every approval card: Decline and the answer
+        // side by side, the answer on the trailing side.
+        <DecisionActions pair lead={details}>
           <DeclineButton
             busy={busy}
             submitting={submitting === "reject"}

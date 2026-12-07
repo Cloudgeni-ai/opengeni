@@ -28,6 +28,24 @@ spec:
         - name: temporal
           image: {{ printf "%s:%s" .Values.temporal.image.repository .Values.temporal.image.tag | quote }}
           imagePullPolicy: {{ .Values.temporal.image.pullPolicy }}
+          {{- /*
+            auto-setup waits for Postgres with one `nc -z` that has no connect
+            timeout. Right after a node boots, kube-proxy may not have
+            programmed the Postgres Service yet, so that connect is dropped and
+            hangs for the kernel's whole SYN timeout (about 2 minutes) even
+            once Postgres is up. Wait here with a 2 s timeout per try first,
+            then run the image's own entrypoint (temporal.image must be
+            temporalio/auto-setup compatible).
+          */}}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              host="${POSTGRES_SEEDS%%,*}"
+              until nc -z -w 2 "$host" "$DB_PORT"; do
+                echo "Waiting for PostgreSQL at $host:$DB_PORT"
+                sleep 1
+              done
+              exec /etc/temporal/entrypoint.sh autosetup
           securityContext:
             {{- toYaml .Values.temporal.securityContext | nindent 12 }}
           ports:
@@ -67,15 +85,20 @@ spec:
               value: 0.0.0.0
             - name: DYNAMIC_CONFIG_FILE_PATH
               value: config/dynamicconfig/docker.yaml
+          # Schema setup on a new database, or a slow Postgres after a boot,
+          # can take minutes: liveness starts only once the server listens.
+          startupProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 2
+            failureThreshold: 300
           readinessProbe:
             tcpSocket:
               port: grpc
-            initialDelaySeconds: 20
-            periodSeconds: 10
+            periodSeconds: 5
           livenessProbe:
             tcpSocket:
               port: grpc
-            initialDelaySeconds: 60
             periodSeconds: 20
           {{- with .Values.temporal.resources }}
           resources:

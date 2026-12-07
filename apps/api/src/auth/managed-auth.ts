@@ -335,6 +335,40 @@ export const MANAGED_AUTH_DATABASE_POOL_OPTIONS = {
   keepAlive: true,
 } as const satisfies PoolConfig;
 
+// libpq's encrypt-without-verifying modes, which plain `pg` reads as
+// verify-full. Every other mode keeps `pg`'s reading: `verify-ca` without a URL
+// CA would throw under libpq compatibility, and a URL CA keeps full
+// verification as before.
+const UNVERIFIED_LIBPQ_SSL_MODES = new Set(["prefer", "require"]);
+
+/**
+ * The connection fields of OPENGENI_DATABASE_URL for Better Auth's `pg` pool,
+ * reading `sslmode=require` and `prefer` as libpq and the application's own
+ * database pools do: encrypt without verifying the server certificate. Plain
+ * `pg` would verify them, so a URL the rest of Opengeni connects with would
+ * fail sign-in against a private CA such as Amazon RDS's. `verify-ca` and
+ * `verify-full` still verify (trust a private CA with NODE_EXTRA_CA_CERTS). A
+ * URL that sets `uselibpqcompat` or `sslrootcert`, or uses `pg`'s own
+ * `sslmode=no-verify`, keeps `pg`'s reading.
+ */
+export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
+  let query: URLSearchParams | null = null;
+  try {
+    query = new URL(databaseUrl).searchParams;
+  } catch {
+    // Not a URL `pg-connection-string` reads with query parameters.
+  }
+  const libpq =
+    query !== null &&
+    !query.has("uselibpqcompat") &&
+    !query.has("sslrootcert") &&
+    UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
+  return parseConnectionString(
+    databaseUrl,
+    libpq ? { useLibpqCompat: true } : undefined,
+  ) as unknown as PoolConfig;
+}
+
 /**
  * Better Auth's `pg` pool. When the server closes a connection (a restart,
  * failover, or maintenance window) `pg` emits `error`: on the pool for an idle
@@ -365,11 +399,11 @@ export function createManagedAuthDatabasePool(
           // function, so pass the parsed fields instead, merged the way `pg`
           // merges them, with the file-backed password read on every new
           // connection.
-          ...(parseConnectionString(databaseUrl) as unknown as PoolConfig),
+          ...managedAuthConnectionConfig(databaseUrl),
           password: () => credential.password(),
           Client: rotatingPasswordClient(credential) as unknown as PoolConfig["Client"],
         }
-      : { connectionString: databaseUrl, ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
+      : { ...managedAuthConnectionConfig(databaseUrl), ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
   );
   if (credential) retryConnectAfterAuthenticationFailure(pool, credential);
   const checkedOut = new WeakSet<object>();

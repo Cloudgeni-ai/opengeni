@@ -13,6 +13,7 @@ import {
   personalGitHubAllRepositoriesEffectiveAccess,
   personalGitHubConnectionNeedsReconnect,
   type PersonalGitHubRepositoryAccess,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
   livePersonalGitHubRepository,
@@ -694,8 +695,7 @@ async function validatePersonalConnection(
     connection.workspaceId !== delegation.originWorkspaceId ||
     connection.subjectId !== delegation.ownerSubjectId ||
     connection.status !== "active" ||
-    connection.grantedScopes.length !== 1 ||
-    connection.grantedScopes[0] !== "repo" ||
+    !personalGitHubTokenScopesAccepted(connection.grantedScopes) ||
     !isPersonalGitHubConnection(connection)
   ) {
     throw new GitHubRestAuthorityError("Personal GitHub connection is unavailable");
