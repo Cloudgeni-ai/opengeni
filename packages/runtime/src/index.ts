@@ -1368,6 +1368,14 @@ export type ResolveConnectionCredentialResult =
       reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
       /** Clear that saved diagnostic once setup reached the address. */
       clearMcpDestinationRefusal?: () => Promise<boolean>;
+      /**
+       * Record that the server answered setup with this HTTP error status
+       * against the exact native credential used. A diagnostic only: the
+       * connection stays usable and retried.
+       */
+      reportMcpSetupFailure?: (status: number) => Promise<boolean>;
+      /** Clear that saved diagnostic once setup listed the server's tools. */
+      clearMcpSetupFailure?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -8969,7 +8977,19 @@ function attemptToolApproval(
 type McpDestinationPolicyFailure = {
   reason?: DestinationPolicyReason;
   report?: () => Promise<boolean>;
+  /**
+   * Clears a saved setup diagnostic once the client has actually listed the
+   * server's tools: an HTTP 200 can still carry a JSON-RPC error or a tool
+   * list the client rejects.
+   */
+  clearSetupFailure?: () => Promise<boolean>;
 };
+
+function mcpRequestHasSession(input: Parameters<FetchLike>[0], init: Parameters<FetchLike>[1]) {
+  return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has(
+    "mcp-session-id",
+  );
+}
 
 function connectionBrokerFetch(
   baseFetch: FetchLike,
@@ -9055,6 +9075,39 @@ function connectionBrokerFetch(
         try {
           // The broker guards this write by the exact version it resolved.
           await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      // What the server answered setup, for connection settings: an error
+      // (401 renews or asks for sign-in instead) is saved, and listing its
+      // tools clears it. A legacy server refuses the `server/discover` probe
+      // by design and the client falls back, so a probe counts only when its
+      // answer ends setup (403 or a server error).
+      // A 404 within an MCP session means only that the session expired; the
+      // client starts a new one.
+      const failed =
+        response.status >= 400 &&
+        response.status !== 401 &&
+        !(response.status === 404 && mcpRequestHasSession(input, init)) &&
+        (request.method !== "server/discover" || response.status === 403 || response.status >= 500);
+      const setupAnswer = !setupRequest
+        ? undefined
+        : response.ok
+          ? undefined
+          : failed && credential.reportMcpSetupFailure
+            ? credential.reportMcpSetupFailure.bind(undefined, response.status)
+            : undefined;
+      if (request.method === "tools/list") {
+        if (response.ok && credential.clearMcpSetupFailure) {
+          destinationPolicyFailure.clearSetupFailure = credential.clearMcpSetupFailure;
+        } else {
+          delete destinationPolicyFailure.clearSetupFailure;
+        }
+      }
+      if (setupAnswer) {
+        try {
+          await setupAnswer();
         } catch {
           // A diagnostic write failure must not replace the provider answer.
         }
@@ -11699,7 +11752,27 @@ export class PrefixedMcpServer implements MCPServer {
   private rawTools(): Promise<unknown[]> {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
-      this.rawToolList = this.inner.listTools() as Promise<unknown[]>;
+      const setup = this.destinationPolicyFailure;
+      if (setup) delete setup.clearSetupFailure;
+      this.rawToolList = (this.inner.listTools() as Promise<unknown[]>).then(
+        async (tools) => {
+          // Only a tool list the client accepted clears a saved setup diagnostic.
+          const clear = setup?.clearSetupFailure;
+          if (setup) delete setup.clearSetupFailure;
+          if (clear) {
+            try {
+              await clear();
+            } catch {
+              // A diagnostic write failure must not replace the tool list.
+            }
+          }
+          return tools;
+        },
+        (error: unknown) => {
+          if (setup) delete setup.clearSetupFailure;
+          throw error;
+        },
+      );
     }
     return this.rawToolList;
   }
